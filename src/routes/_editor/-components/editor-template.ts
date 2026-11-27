@@ -131,14 +131,21 @@ export function resolveEditorTemplate(
 export function normalizeEditorTemplateSearch(
   context: StorefrontThemeEditorDTO,
   search: StorefrontThemeEditorSearch,
+  options: Readonly<{ completeEntryRoute?: boolean }> = {},
 ): StorefrontThemeEditorSearch {
   const template = resolveEditorTemplate(context, search);
-  // An address naming a route's own document by id, with no route, is that
-  // route's page: the document answers for that path and no other. Left
-  // without its route, the preview framed the home page while the editor
-  // held the route's document, which applies to no page on the canvas.
+  // An address the editor is entered on that names a route's own document by
+  // id, with no route, is that route's page: the document answers for that
+  // path and no other. Left without its route, the preview framed the home
+  // page while the editor held the route's document. Only on entry: once the
+  // editor is running, a search without a route is the author leaving the
+  // route (a page switch keeps the route document's id until the switch
+  // settles), and putting the route back would undo the switch.
   const routePath =
-    search.routePath ?? (template?.routePath ? template.routePath : undefined);
+    search.routePath ??
+    (options.completeEntryRoute && template?.routePath
+      ? template.routePath
+      : undefined);
   if (
     !template ||
     (search.templateId === template.id &&
@@ -154,6 +161,27 @@ export function normalizeEditorTemplateSearch(
     templateId: template.id,
     ...(routePath !== undefined ? { routePath } : {}),
   };
+}
+
+/**
+ * The address the editor was entered on, while the search is still that
+ * address: no route yet, and the same template id. `null` once the editor
+ * has left it (a route was named, or another template chosen), after which
+ * no route is completed again (`normalizeEditorTemplateSearch`).
+ */
+export type EditorEntryAddress = Readonly<{
+  templateId: string | undefined;
+}> | null;
+
+export function stillOnEntryAddress(
+  entry: EditorEntryAddress,
+  search: StorefrontThemeEditorSearch,
+): boolean {
+  return (
+    entry !== null &&
+    search.routePath === undefined &&
+    search.templateId === entry.templateId
+  );
 }
 
 /**
