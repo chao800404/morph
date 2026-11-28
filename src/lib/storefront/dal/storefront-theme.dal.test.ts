@@ -5636,6 +5636,16 @@ describe("publishing after a rollback", () => {
     const releasesBefore = sqlite
       .prepare("SELECT COUNT(*) AS count FROM storefront_releases")
       .get();
+    const generations = () =>
+      sqlite
+        .prepare(
+          `SELECT th.release_generation AS release, t.draft_generation AS draft
+             FROM storefront_themes th, storefront_theme_templates t
+            WHERE th.id = 'theme-a' AND t.id = 'template-a'`,
+        )
+        .get();
+    const generationsBefore = generations();
+    expect(generationsBefore).toEqual({ release: 3, draft: 3 });
 
     await expect(
       storefrontThemeDal.publishTemplate({
@@ -5663,6 +5673,9 @@ describe("publishing after a rollback", () => {
     expect(
       sqlite.prepare("SELECT COUNT(*) AS count FROM storefront_releases").get(),
     ).toEqual(releasesBefore);
+    // Nothing was written, so no generation moved: the author's retry is not
+    // met with a false TEMPLATE_DRAFT_CONFLICT or RELEASE_GENERATION_CONFLICT.
+    expect(generations()).toEqual(generationsBefore);
   });
 
   it("does not call a draft live when its build was deployed under an older deployment policy", async () => {

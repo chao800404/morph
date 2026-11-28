@@ -500,6 +500,28 @@ describe("recording what the Theme Worker runs", () => {
     expect(recordDeployedThemeBuild).not.toHaveBeenCalled();
   });
 
+  it("records nothing for a deployer that did not upload (operator-managed)", async () => {
+    const recordDeployedThemeBuild = vi.fn(async () => {});
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: null,
+      deployer: {
+        kind: "operator-managed" as const,
+        deploy: vi.fn(async () => ({
+          success: true as const,
+          scriptName: "morph-theme-sf-1",
+          deploymentId: null,
+          durationMs: 0,
+        })),
+      },
+      r2Bucket: r2(),
+      ports: ports({ recordDeployedThemeBuild }),
+    });
+
+    expect(result.success).toBe(true);
+    expect(recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+
   it("still succeeds when the caller does not implement the port", async () => {
     // A smoke harness or a test that never skips deployments should not be
     // forced to implement it.

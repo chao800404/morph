@@ -69,6 +69,28 @@ Dashboard → Settings → Domains, stored as storefront domains and routed by t
 Do not register the CMS hostname in that storefront domain list (Settings refuses it). See
 [Core deploy and hostname bindings](#core-deploy-and-hostname-bindings).
 
+**Storefront render-context secret.** Core signs each storefront page render's
+content reads with `THEME_PREVIEW_SECRET`, falling back to `BETTER_AUTH_SECRET`,
+then `AUTH_SECRET`. If none of them is set (or each is blank), every storefront
+page that the Theme Worker renders answers
+`503 RENDER_CONTEXT_UNCONFIGURED`, uncached. Core's own storefront answers
+still work: `/_morph/content`, the Store API, media, static pages and client
+assets. Set at least one of these secrets before connecting a storefront
+domain.
+
+**Theme Worker flags.** Production Theme Workers are deployed with
+`global_fetch_strictly_public`, so their content reads on the storefront's own
+hostname reach Core instead of the zone origin. A Theme whose `wrangler.jsonc`
+sets `global_fetch_private_origin` is refused at publish and at rollback.
+
+**Edge cache for `/_morph/content`.** Content answers carry
+`CDN-Cache-Control: no-store` and `Cloudflare-CDN-Cache-Control: no-store`. A
+zone Cache Rule with an Edge TTL override ignores both, and neither evicts an
+entry that is already cached. Before connecting a storefront domain on a zone,
+check that no Cache Rule (or cache-everything Page Rule) matches
+`/_morph/content` on that hostname. If one did, remove it or exclude the path,
+then purge `/_morph/content*` for the hostname.
+
 ### Transactional email providers
 
 The existing `cmsConfig.server: createServerOnlyFn(...)` callback returns

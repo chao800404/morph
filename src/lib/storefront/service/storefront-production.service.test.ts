@@ -2037,6 +2037,33 @@ describe("a storefront with no render-context secret", () => {
     expect(pinned.status).toBe(409);
     expect(theme).not.toHaveBeenCalled();
   });
+
+  it("still serves published media, which branches before the runtime boundary", async () => {
+    const { theme, runtimes } = remoteRuntimes();
+    const key = "assets/11111111-1111-4111-8111-111111111111.png";
+    for (const runtime of runtimes) {
+      const service = new StorefrontProductionService({
+        runtime,
+        r2Bucket: {
+          get: vi.fn(async () => ({
+            body: "png",
+            httpMetadata: { contentType: "image/png" },
+          })),
+        } as any,
+        resolverDeps: resolverDeps(),
+        mediaPorts: {
+          listPublishedAssetKeys: async () =>
+            new Map([["11111111-1111-4111-8111-111111111111", new Set([key])]]),
+        },
+      });
+      const res = await service.handleRequest(
+        req("/_storefront-media/11111111-1111-4111-8111-111111111111"),
+      );
+      expect(res.status, runtime.kind).toBe(200);
+      expect(await res.text()).toBe("png");
+    }
+    expect(theme).not.toHaveBeenCalled();
+  });
 });
 
 /**

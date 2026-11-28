@@ -659,12 +659,17 @@ export class StorefrontProductionService {
           "Cache-Control": pinned
             ? "private, no-store"
             : "public, max-age=60, must-revalidate",
-          // Never kept at the edge, pinned or not. A Theme Worker's reads come
-          // back through the zone's front door, and an edge cache keyed on the
-          // URL alone (a Cache Rule, a cache-everything setting) could answer
-          // a pinned read with the active release's copy, or a fresh read with
-          // an old one, whatever `Vary` says. Browsers keep the
+          // Asks every CDN, Cloudflare's included, not to store the answer,
+          // pinned or not. A Theme Worker's reads come back through the
+          // zone's front door, and an edge cache keyed on the URL alone could
+          // answer a pinned read with the active release's copy, or a fresh
+          // read with an old one, whatever `Vary` says. Browsers keep the
           // `Cache-Control` above; only shared CDN caches read these.
+          //
+          // A request, not a guarantee: a zone Cache Rule with an Edge TTL
+          // override ignores these headers, and nothing here evicts an entry
+          // already cached. DEPLOY.md says what to check (no Cache Rule may
+          // match /_morph/content; purge it if one did).
           ...STOREFRONT_CONTENT_EDGE_CACHE_BYPASS,
           // A scoped read is another answer for the same path, so it is
           // another entity: its tag names the scope. Its path is the

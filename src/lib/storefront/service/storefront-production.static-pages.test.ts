@@ -156,6 +156,33 @@ const req = (path: string, init?: RequestInit) =>
   new Request(`https://${HOST}${path}`, init);
 
 describe("registered static pages on the production storefront", () => {
+  // The RENDER_CONTEXT_UNCONFIGURED 503 sits at the runtime boundary, below
+  // every Core-owned answer: a registered page is Core's, so it is served
+  // with a deployed runtime and no render-context secret, and only a page
+  // the Theme would render is refused.
+  it("serves a registered page with a remote runtime and no render-context secret, refusing only what the Theme would render", async () => {
+    const handle = vi.fn();
+    const remote = { kind: "service-binding", handle } as unknown as ThemeRuntime;
+    const core = new StorefrontProductionService({
+      runtime: remote,
+      r2Bucket: r2(),
+      resolverDeps: resolverDeps(manifest()),
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const page = await core.handleRequest(req("/about"));
+      expect(page.status).toBe(200);
+      expect(await page.text()).toBe(ABOUT_HTML);
+
+      const rendered = await core.handleRequest(req("/not-registered"));
+      expect(rendered.status).toBe(503);
+      expect(await rendered.text()).toMatch(/^RENDER_CONTEXT_UNCONFIGURED: /);
+      expect(handle).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("serves the registered page's HTML from the active release's artifact, with release-bound caching", async () => {
     const { service: core, theme, bucket } = service();
     const response = await core.handleRequest(req("/"));

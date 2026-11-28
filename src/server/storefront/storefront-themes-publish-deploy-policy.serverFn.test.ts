@@ -35,6 +35,7 @@ const state = vi.hoisted(() => ({
   content: "c1",
   workerFlags: ["nodejs_compat"] as string[],
   deployOutcome: "ok" as "ok" | "fail",
+  deployerKind: "sandbox-wrangler" as "sandbox-wrangler" | "operator-managed",
   uploads: [] as Array<{ releaseId: string; plan: Record<string, unknown> }>,
 }));
 const dal = vi.hoisted(() => ({
@@ -120,7 +121,7 @@ vi.mock("@/lib/storefront/dal/storefront-theme-build.dal", () => ({
 }));
 vi.mock("@/lib/storefront/service/theme-worker-deployer.factory", () => ({
   createServerThemeWorkerDeployer: () => ({
-    kind: "sandbox-wrangler",
+    kind: state.deployerKind,
     deploy: async (request: {
       releaseId: string;
       plan: Record<string, unknown>;
@@ -257,6 +258,7 @@ beforeEach(() => {
   state.content = "c1";
   state.workerFlags = ["nodejs_compat"];
   state.deployOutcome = "ok";
+  state.deployerKind = "sandbox-wrangler";
   state.uploads.length = 0;
   dal.publishTemplate.mockImplementation(fakePublishTemplate);
   dal.restoreFailedPublish.mockImplementation(
@@ -396,6 +398,45 @@ describe("publishing over a Worker deployed before the deployment policy", () =>
     expect(state.releases.get(target)!.metadata).toBeNull();
     expect(state.releases.get(prior)!.metadata).toEqual(LEGACY);
     expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe("a deployer that does not upload (operator-managed, local only)", () => {
+  it("records nothing, so a later publish against the same D1 with a real deployer uploads", async () => {
+    state.active = addRelease({ themeBuildId: BUILD, content: "c1", metadata: null });
+    state.content = "c2";
+    state.deployerKind = "operator-managed";
+
+    const local = await publish();
+
+    expect(local).toMatchObject({ success: true });
+    const published = state.active!;
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+    expect(state.releases.get(published)!.metadata).toBeNull();
+
+    // Real credentials now, same D1: the same build is not taken as live.
+    state.deployerKind = "sandbox-wrangler";
+    state.uploads.length = 0;
+    state.content = "c3";
+    const real = await publish();
+    expect(real).toMatchObject({ success: true });
+    expect(state.uploads).toHaveLength(1);
+    expect(state.releases.get(state.active!)!.metadata).toMatchObject({
+      deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+    });
+  });
+
+  it("records nothing for a rollback either", async () => {
+    const target = addRelease({ themeBuildId: BUILD, content: "c1", metadata: null });
+    state.active = addRelease({ themeBuildId: BUILD, content: "c2", metadata: null });
+    state.deployerKind = "operator-managed";
+
+    const rolled = await rollBack(target);
+
+    expect(rolled).toMatchObject({ success: true });
+    expect(state.active).toBe(target);
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+    expect(state.releases.get(target)!.metadata).toBeNull();
   });
 });
 

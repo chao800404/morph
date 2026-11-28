@@ -59,6 +59,7 @@ import {
 } from "@/lib/storefront/storage/theme-storage.server";
 import { canSkipThemeWorkerDeployment } from "@/lib/storefront/service/theme-worker-deployment-state";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
+import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deployer.types";
 import { getRequest } from "@tanstack/react-start/server";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { deploymentThemePreviewRuntime } from "@/lib/storefront/theme-preview-runtime";
@@ -809,6 +810,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               );
             }
 
+            const deployer = createServerThemeWorkerDeployer();
             const deployed = await deployWithRecovery({
               restore: () =>
                 storefrontThemeDal.restoreFailedPublish({
@@ -827,7 +829,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               deploy: () =>
                 deployReleaseArtifact({
                   releaseId,
-                  deployer: createServerThemeWorkerDeployer(),
+                  deployer,
                   r2Bucket: (
                     cloudflareEnv as unknown as { R2_BUCKET?: unknown }
                   ).R2_BUCKET as never,
@@ -876,12 +878,15 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             }
 
             // Recorded only now, so a failed deploy above leaves no trace that
-            // would let the next publish skip a deployment that never landed.
-            await storefrontReleaseDal.recordDeployedThemeBuild({
-              storefrontId: data.storefrontId,
-              releaseId: result.releaseId,
-              themeBuildId: result.themeBuildId,
-            });
+            // would let the next publish skip a deployment that never landed;
+            // and only for a deployer that uploaded (deployerUploadsPlan).
+            if (deployerUploadsPlan(deployer)) {
+              await storefrontReleaseDal.recordDeployedThemeBuild({
+                storefrontId: data.storefrontId,
+                releaseId: result.releaseId,
+                themeBuildId: result.themeBuildId,
+              });
+            }
             await queueReleasePreviewCapture(
               data.storefrontId,
               result.releaseId,

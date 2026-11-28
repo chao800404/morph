@@ -10,6 +10,7 @@ import type {
   ThemeWorkerDeployer,
   ThemeWorkerDeploymentFailureReason,
 } from "./theme-worker-deployer.types";
+import { deployerUploadsPlan } from "./theme-worker-deployer.types";
 
 /**
  * Path of the Worker config the build toolchain generates inside the artifact.
@@ -539,11 +540,14 @@ async function activateReleaseWithDeploymentUnsynchronised(args: {
   // 4. Record what the Worker now runs. Written only on success, and after the
   //    claim, so a later publish that changes nothing but content can skip a
   //    redeploy without treating activation alone as evidence.
-  await args.ports.recordDeployedThemeBuild?.({
-    storefrontId: release.storefrontId,
-    releaseId: release.id,
-    themeBuildId: build.id,
-  });
+  //    Only for a deployer that uploaded (deployerUploadsPlan).
+  if (deployerUploadsPlan(args.deployer)) {
+    await args.ports.recordDeployedThemeBuild?.({
+      storefrontId: release.storefrontId,
+      releaseId: release.id,
+      themeBuildId: build.id,
+    });
+  }
 
   return {
     success: true,

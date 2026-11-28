@@ -78,6 +78,22 @@ export class UnavailableThemeWorkerDeployer implements ThemeWorkerDeployer {
 }
 
 /**
+ * Whether a successful `deploy` from this deployer means Morph uploaded the
+ * plan, with the platform's deployment policy, to Cloudflare. Only then may
+ * the deployed build and policy be recorded: the operator-managed deployer
+ * reports success for an upload it never made, and a record from it would
+ * let a later publish against the same D1 with real credentials skip an
+ * upload that never happened.
+ */
+export function deployerUploadsPlan(
+  deployer: Pick<ThemeWorkerDeployer, "kind">,
+): boolean {
+  return (
+    deployer.kind === "sandbox-wrangler" || deployer.kind === "cloudflare-api"
+  );
+}
+
+/**
  * Local development deployer for an operator-managed Theme Worker.
  *
  * When `MORPH_LOCAL_THEME_ORIGIN` is used, the Theme Worker is started by hand
