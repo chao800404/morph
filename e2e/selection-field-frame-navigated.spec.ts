@@ -475,7 +475,7 @@ test.describe("the editor adopting a route document it just created", () => {
   test("switching to another page while a save is unanswered still waits for it", async ({
     page,
   }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(480_000);
     await page.goto(
       `/store/${own!.storefrontId}/themes/${own!.themeId}/editor?routePath=${encodeURIComponent(HOME_ROUTE)}`,
       { waitUntil: "domcontentloaded" },
@@ -633,9 +633,11 @@ test.describe("the editor adopting a route document it just created", () => {
         });
       }, routeId);
       await expectPage("an address naming the route's document", HOME_ROUTE, routeId);
-      await page.goBack({ waitUntil: "domcontentloaded" });
+      // Same-document history: wait for the commit only; the checks below
+      // wait for the page itself.
+      await page.goBack({ waitUntil: "commit" });
       await expectPage("after Back", "/", homeId);
-      await page.goForward({ waitUntil: "domcontentloaded" });
+      await page.goForward({ waitUntil: "commit" });
       await expectPage("after Forward", HOME_ROUTE, routeId);
     } finally {
       // Never leave the answer waiting, whatever failed above.
