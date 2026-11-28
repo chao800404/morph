@@ -633,11 +633,13 @@ test.describe("the editor adopting a route document it just created", () => {
         });
       }, routeId);
       await expectPage("an address naming the route's document", HOME_ROUTE, routeId);
-      // Same-document history: wait for the commit only; the checks below
-      // wait for the page itself.
-      await page.goBack({ waitUntil: "commit" });
+      // The browser's own Back and Forward, as history.back()/forward(): a
+      // same-document history step gives Playwright's goBack no navigation
+      // to wait for (it hung on Full Start with "domcontentloaded", and once
+      // with "commit"), so the checks below wait for the page itself.
+      await page.evaluate(() => history.back());
       await expectPage("after Back", "/", homeId);
-      await page.goForward({ waitUntil: "commit" });
+      await page.evaluate(() => history.forward());
       await expectPage("after Forward", HOME_ROUTE, routeId);
     } finally {
       // Never leave the answer waiting, whatever failed above.
