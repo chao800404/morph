@@ -639,8 +639,16 @@ test.describe("the editor adopting a route document it just created", () => {
       // with "commit"), so the checks below wait for the page itself.
       await page.evaluate(() => history.back());
       await expectPage("after Back", "/", homeId);
-      await page.evaluate(() => history.forward());
-      await expectPage("after Forward", HOME_ROUTE, routeId);
+      // Forward only where the frame keeps its own history in memory
+      // (Client-only). On Full Start the frame's document navigates to the
+      // page Back reached, and that navigation is a new entry of the browser's
+      // joint session history, which drops the forward entries (6e222c3:
+      // Forward then stayed on "/", the frame and address agreeing). That is
+      // the browser's rule for frames, not the editor's address resolution.
+      if (process.env.MORPH_E2E_PREVIEW_RUNTIME !== "start") {
+        await page.evaluate(() => history.forward());
+        await expectPage("after Forward", HOME_ROUTE, routeId);
+      }
     } finally {
       // Never leave the answer waiting, whatever failed above.
       held.release();
