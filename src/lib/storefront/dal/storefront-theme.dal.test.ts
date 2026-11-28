@@ -330,6 +330,8 @@ function startStructure(
 
 /** The source revision check `publishTemplate` requires, accepting. */
 const acceptRevision = async () => {};
+/** The production build check publish runs before activation; passes. */
+const acceptBuild = async () => {};
 /**
  * The source revision's files `publishTemplate` requires. These tests build
  * from the workspace they seed, so the revision holds the same files.
@@ -991,6 +993,7 @@ describe("storefront theme DAL", () => {
           expectedDraftGeneration: 2,
           expectedReleaseGeneration: 1,
           readSourceRevisionFiles: workspaceRevisionFiles,
+          verifyProductionBuild: acceptBuild,
           verifySourceRevision: acceptRevision,
         }),
       ).rejects.toThrow("PUBLISH_RENDER_POLICY_NOT_READY");
@@ -1081,6 +1084,7 @@ describe("storefront theme DAL", () => {
           expectedDraftGeneration: 2,
           expectedReleaseGeneration: 1,
           readSourceRevisionFiles: workspaceRevisionFiles,
+          verifyProductionBuild: acceptBuild,
           verifySourceRevision: acceptRevision,
         }),
       ).rejects.toThrow("PUBLISH_RENDER_POLICY_NOT_READY");
@@ -1145,6 +1149,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 2,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
       });
       if (mismatch) {
@@ -1222,6 +1227,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 2,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
       });
 
@@ -1303,6 +1309,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 2,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: async () => {
           const changed = await storefrontThemeDal.updateRenderPolicy({
             ...policyWrite(),
@@ -1399,6 +1406,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 1,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
       }),
     ).rejects.toThrow("PUBLISH_RENDER_POLICY_NOT_READY");
@@ -2620,6 +2628,7 @@ export default function Hero() { return <h1 />; }`;
         expectedDraftGeneration: draft!.draftGeneration,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
       });
       expect(published).toMatchObject({ releaseCreated: true });
@@ -2941,6 +2950,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -3007,6 +3017,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: async (revisionId) => {
           verified.push(revisionId);
         },
@@ -3052,6 +3063,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -3073,6 +3085,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -3121,6 +3134,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: async (revisionId) => {
           verified.push(revisionId);
           throw new Error(
@@ -3229,6 +3243,7 @@ export default function SiteHeader() { return <header />; }`;
     const publish = (expectedSharedLayoutRevisionId: string | null) =>
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         ...scopeIds,
         sourceRevisionId: SOURCE_REVISION,
@@ -3394,6 +3409,7 @@ export default function SiteHeader() { return <header />; }`;
 
     const res = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -3444,6 +3460,7 @@ export default function SiteHeader() { return <header />; }`;
 
     const res = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -3483,6 +3500,7 @@ export default function SiteHeader() { return <header />; }`;
 
     const res = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -3549,6 +3567,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -3565,6 +3584,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -3604,6 +3624,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -4526,6 +4547,7 @@ describe("preparing an untouched template for its first publish", () => {
       expectedDraftGeneration: draft!.draftGeneration,
       expectedReleaseGeneration: 1,
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
     });
     expect(result).toMatchObject({
@@ -4576,6 +4598,7 @@ describe("preparing an untouched template for its first publish", () => {
         expectedReleaseGeneration: 1,
         expectedSharedLayoutRevisionId,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
       });
     // Sent as read, the preparation's draft is a layout nobody confirmed.
@@ -4702,6 +4725,7 @@ describe("publish build resolution", () => {
   const publish = () =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -4790,6 +4814,7 @@ describe("publish build resolution", () => {
 
     const result = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -4862,6 +4887,7 @@ describe("publish build resolution", () => {
     const publishNative = () =>
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -5454,6 +5480,7 @@ describe("publishing seals a complete snapshot", () => {
 
     await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -5540,6 +5567,7 @@ describe("publishing after a rollback", () => {
   const publishB = () =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -5595,6 +5623,48 @@ describe("publishing after a rollback", () => {
   // serves the draft and its build is deployed, but under the policy before
   // this one, so the Worker lacks the platform's current settings. The
   // publish is not "already published": it goes through, and deploys.
+  // The production build check (global_fetch_private_origin): run before
+  // the batch, so a refused build is never the active release, not even
+  // until a failed deployment is restored.
+  it("refuses a build the production deployment would refuse before activating anything", async () => {
+    seed("release-1");
+    const verifyProductionBuild = vi.fn(async () => {
+      throw new Error(
+        'CONFLICTING_COMPATIBILITY_FLAG: The build\'s Worker config sets the compatibility flag "global_fetch_private_origin".',
+      );
+    });
+    const releasesBefore = sqlite
+      .prepare("SELECT COUNT(*) AS count FROM storefront_releases")
+      .get();
+
+    await expect(
+      storefrontThemeDal.publishTemplate({
+        readSourceRevisionFiles: workspaceRevisionFiles,
+        verifySourceRevision: acceptRevision,
+        verifyProductionBuild,
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        templateId: "template-a",
+        expectedDraftRevisionId: REV_B,
+        expectedDraftGeneration: 3,
+        expectedReleaseGeneration: 3,
+      }),
+    ).rejects.toThrow(/^CONFLICTING_COMPATIBILITY_FLAG: /);
+
+    expect(verifyProductionBuild).toHaveBeenCalledWith({
+      themeBuildId: BUILD,
+      artifactPrefix: expect.any(String),
+    });
+    expect(
+      sqlite
+        .prepare("SELECT active_release_id AS id FROM storefronts WHERE id = 'storefront-a'")
+        .get(),
+    ).toEqual({ id: "release-1" });
+    expect(
+      sqlite.prepare("SELECT COUNT(*) AS count FROM storefront_releases").get(),
+    ).toEqual(releasesBefore);
+  });
+
   it("does not call a draft live when its build was deployed under an older deployment policy", async () => {
     seed("release-2", null);
 
@@ -6593,6 +6663,7 @@ function Home() {
   ) =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -6767,6 +6838,7 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
   const publish = (files: ReadonlyArray<{ path: string; content: string }>) =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: async () => files,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -7093,6 +7165,7 @@ function Home() { return <main><Hero {...content("hero")} /></main>; }`;
       .get() as { generation: number };
     return storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: revisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -7383,6 +7456,7 @@ function Home() {
   ) =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -7581,6 +7655,7 @@ function Home() { return <main>Home</main>; }`;
   const publish = () =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: revisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
@@ -7798,6 +7873,7 @@ describe("publishing one page after a rollback", () => {
       .get() as { releaseGeneration: number };
     return storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      verifyProductionBuild: acceptBuild,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",

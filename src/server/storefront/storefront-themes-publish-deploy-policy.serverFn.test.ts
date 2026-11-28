@@ -1,0 +1,471 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * The deployment policy (global_fetch_strictly_public, version 1) through
+ * the real publish and rollback handlers (`publishStorefrontThemeTemplate`,
+ * `activateStorefrontRelease`), the real reconciler, planner and deployment
+ * state, against an in-memory store of releases.
+ *
+ * The publish DAL is stood in by `fakePublishTemplate`, which decides
+ * "already published" and the previous release's deployed record with the
+ * real `isPublishAlreadyLive` and readers, as the DAL does, and runs the
+ * production build check before it activates anything, where the DAL does
+ * (storefront-theme.dal.test.ts covers the DAL itself). Every upload goes
+ * through a counting deployer, so "exactly one upload" is counted, not
+ * inferred.
+ */
+
+const BUILD = "00000000-0000-4000-8000-00000000b001";
+const SF = "00000000-0000-4000-8000-000000000001";
+const THEME = "00000000-0000-4000-8000-000000000002";
+const PREFIX = "themes/th/builds/bld_1";
+
+type Release = {
+  themeBuildId: string;
+  content: string;
+  metadata: Record<string, unknown> | null;
+};
+
+const state = vi.hoisted(() => ({
+  releases: new Map<string, Release>(),
+  active: null as string | null,
+  seq: 0,
+  /** The content the draft being published holds. */
+  content: "c1",
+  workerFlags: ["nodejs_compat"] as string[],
+  deployOutcome: "ok" as "ok" | "fail",
+  uploads: [] as Array<{ releaseId: string; plan: Record<string, unknown> }>,
+}));
+const dal = vi.hoisted(() => ({
+  publishTemplate: vi.fn(),
+  restoreFailedPublish: vi.fn(),
+}));
+const releaseDal = vi.hoisted(() => ({
+  acquireDeploymentLease: vi.fn(async () => true),
+  releaseDeploymentLease: vi.fn(async () => undefined),
+  recordDeployedThemeBuild: vi.fn(),
+  getById: vi.fn(),
+  activateRelease: vi.fn(),
+}));
+
+vi.mock("@tanstack/react-start", () => {
+  type Validator = (data: unknown) => unknown;
+  type Handler = (args: {
+    data: unknown;
+    context: { user: { id: string } };
+  }) => unknown;
+  function builder(validator: Validator = (data) => data) {
+    return {
+      validator: (next: Validator) => builder(next),
+      middleware: () => builder(validator),
+      handler:
+        (handler: Handler) =>
+        ({ data }: { data: unknown }) =>
+          handler({ data: validator(data), context: { user: { id: "u1" } } }),
+    };
+  }
+  return { createServerFn: () => builder() };
+});
+vi.mock("@tanstack/react-start/server", () => ({ getRequest: vi.fn() }));
+vi.mock("cloudflare:workers", () => ({
+  env: {
+    R2_BUCKET: {
+      get: async (key: string) =>
+        key === "themes/th/builds/bld_1/runtime/server/wrangler.json"
+          ? {
+              text: async () =>
+                JSON.stringify({
+                  name: "authors-own-name",
+                  main: "index.js",
+                  compatibility_date: "2025-09-02",
+                  compatibility_flags: state.workerFlags,
+                }),
+            }
+          : null,
+    },
+  },
+}));
+vi.mock("../middleware/auth.middleware", () => ({
+  commerceAdminMiddleware: {},
+}));
+vi.mock("@/lib/storefront/dal/storefront-theme.dal", () => ({
+  PUBLISH_SCOPE_CHANGED: "PUBLISH_SCOPE_CHANGED",
+  storefrontThemeDal: dal,
+}));
+vi.mock("@/lib/storefront/dal/storefront-release.dal", () => ({
+  storefrontReleaseDal: releaseDal,
+}));
+vi.mock("@/lib/storefront/dal/storefront-theme-build.dal", () => ({
+  storefrontThemeBuildDal: {
+    getBuildById: async () => ({
+      id: "00000000-0000-4000-8000-00000000b001",
+      storefrontId: "00000000-0000-4000-8000-000000000001",
+      status: "succeeded",
+      artifactPrefix: "themes/th/builds/bld_1",
+      manifestJson: {
+        artifactEntry: "preview/index.html",
+        runtime: {
+          kind: "cloudflare-worker",
+          workerEntry: "runtime/server/index.js",
+          clientAssetsDirectory: "runtime/client",
+        },
+        files: [
+          { path: "runtime/server/index.js", contentType: "application/javascript", sizeBytes: 1, sha256: "0" },
+          { path: "runtime/client/assets/app.js", contentType: "application/javascript", sizeBytes: 1, sha256: "0" },
+        ],
+      },
+    }),
+  },
+}));
+vi.mock("@/lib/storefront/service/theme-worker-deployer.factory", () => ({
+  createServerThemeWorkerDeployer: () => ({
+    kind: "sandbox-wrangler",
+    deploy: async (request: {
+      releaseId: string;
+      plan: Record<string, unknown>;
+    }) => {
+      state.uploads.push({ releaseId: request.releaseId, plan: request.plan });
+      return state.deployOutcome === "ok"
+        ? {
+            success: true,
+            scriptName: "morph-theme-x",
+            deploymentId: null,
+            durationMs: 1,
+          }
+        : {
+            success: false,
+            reason: "UPLOAD_REJECTED",
+            message: "Theme Worker deployment failed: rejected",
+          };
+    },
+  }),
+}));
+
+const {
+  isPublishAlreadyLive,
+  readDeployedThemeBuildId,
+  readDeployedThemeWorkerPolicyVersion,
+  withDeployedThemeBuildId,
+  THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+} = await import("@/lib/storefront/service/theme-worker-deployment-state");
+const { publishStorefrontThemeTemplate } =
+  await import("./storefront-themes.serverFn");
+const { activateStorefrontRelease } =
+  await import("./storefront-releases.serverFn");
+
+type Result = {
+  success: boolean;
+  error?: string;
+  reason?: string;
+  message: string;
+};
+const publish = () =>
+  (
+    publishStorefrontThemeTemplate as unknown as (args: {
+      data: unknown;
+    }) => Promise<Result>
+  )({
+    data: {
+      storefrontId: SF,
+      themeId: THEME,
+      templateId: "00000000-0000-4000-8000-000000000003",
+      expectedDraftRevisionId: "00000000-0000-4000-8000-000000000004",
+      expectedDraftGeneration: 1,
+      expectedReleaseGeneration: 1,
+    },
+  });
+const rollBack = (releaseId: string) =>
+  (
+    activateStorefrontRelease as unknown as (args: {
+      data: unknown;
+    }) => Promise<Result>
+  )({
+    data: {
+      storefrontId: SF,
+      releaseId,
+      expectedActiveReleaseId: state.active,
+    },
+  });
+
+const releaseId = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+function addRelease(release: Release): string {
+  const id = releaseId(++state.seq);
+  state.releases.set(id, release);
+  return id;
+}
+
+/** As the DAL decides, over the in-memory releases. */
+async function fakePublishTemplate(data: {
+  verifyProductionBuild: (build: {
+    themeBuildId: string;
+    artifactPrefix: string;
+  }) => Promise<void>;
+}) {
+  const active = state.active ? state.releases.get(state.active)! : null;
+  const record = {
+    deployedThemeBuildId: readDeployedThemeBuildId(active?.metadata),
+    deployedPolicyVersion: readDeployedThemeWorkerPolicyVersion(
+      active?.metadata,
+    ),
+  };
+  if (
+    active &&
+    isPublishAlreadyLive({
+      templateUnchanged: active.content === state.content,
+      sourceUnchanged: true,
+      activeReleaseSourceRevisionId: "src",
+      activeReleaseThemeBuildId: active.themeBuildId,
+      ...record,
+      sourceRevisionId: "src",
+      themeBuildId: BUILD,
+    })
+  ) {
+    return { unchanged: true, releaseId: state.active, themeBuildId: BUILD };
+  }
+  // Before anything is written, as the DAL runs it.
+  await data.verifyProductionBuild({
+    themeBuildId: BUILD,
+    artifactPrefix: PREFIX,
+  });
+  const previousActiveReleaseId = state.active;
+  const id = addRelease({
+    themeBuildId: BUILD,
+    content: state.content,
+    metadata: null,
+  });
+  state.active = id;
+  return {
+    unchanged: false,
+    releaseId: id,
+    themeBuildId: BUILD,
+    releaseGeneration: 2,
+    releaseCreated: true,
+    previousActiveReleaseId,
+    previousDeployedThemeBuildId: record.deployedThemeBuildId,
+    previousDeployedPolicyVersion: record.deployedPolicyVersion,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.releases.clear();
+  state.active = null;
+  state.seq = 0;
+  state.content = "c1";
+  state.workerFlags = ["nodejs_compat"];
+  state.deployOutcome = "ok";
+  state.uploads.length = 0;
+  dal.publishTemplate.mockImplementation(fakePublishTemplate);
+  dal.restoreFailedPublish.mockImplementation(
+    async (args: { previousActiveReleaseId: string | null }) => {
+      state.active = args.previousActiveReleaseId;
+    },
+  );
+  releaseDal.acquireDeploymentLease.mockImplementation(async () => true);
+  releaseDal.releaseDeploymentLease.mockImplementation(async () => undefined);
+  releaseDal.recordDeployedThemeBuild.mockImplementation(
+    async (args: { releaseId: string; themeBuildId: string }) => {
+      const release = state.releases.get(args.releaseId)!;
+      release.metadata = withDeployedThemeBuildId(
+        release.metadata,
+        args.themeBuildId,
+      );
+      return true;
+    },
+  );
+  releaseDal.getById.mockImplementation(async (_sf: string, id: string) => {
+    const release = state.releases.get(id);
+    return release
+      ? {
+          id,
+          themeId: THEME,
+          themeBuildId: release.themeBuildId,
+          contentPublicationId: null,
+        }
+      : null;
+  });
+  releaseDal.activateRelease.mockImplementation(
+    async (args: { releaseId: string; expectedActiveReleaseId: string | null }) => {
+      if (state.active !== args.expectedActiveReleaseId) {
+        throw new Error("Another release was activated first.");
+      }
+      state.active = args.releaseId;
+      return {};
+    },
+  );
+});
+
+/** A release deployed before the policy: a build id and nothing else. */
+const LEGACY = { deployedThemeBuildId: BUILD };
+
+describe("publishing over a Worker deployed before the deployment policy", () => {
+  it("uploads exactly once, then skips both the unchanged publish and a content-only publish", async () => {
+    state.active = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: { ...LEGACY },
+    });
+
+    // Same content, same build: not "already published", since the Worker
+    // went out under an older policy. One upload, with the platform flag.
+    const first = await publish();
+    expect(first).toMatchObject({ success: true, message: "Theme published" });
+    expect(state.uploads).toHaveLength(1);
+    expect(state.uploads[0]!.plan).toMatchObject({
+      compatibilityFlags: ["nodejs_compat"],
+      platformCompatibilityFlags: ["global_fetch_strictly_public"],
+    });
+    const deployed = state.active!;
+    expect(state.releases.get(deployed)!.metadata).toEqual({
+      deployedThemeBuildId: BUILD,
+      deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+    });
+
+    // Nothing changed since: already published, no upload.
+    const again = await publish();
+    expect(again).toMatchObject({
+      success: true,
+      message: "Theme is already published",
+    });
+    expect(state.uploads).toHaveLength(1);
+    expect(state.active).toBe(deployed);
+
+    // Content only: a new release on the same build skips the upload and
+    // carries the current-policy record forward.
+    state.content = "c2";
+    const contentOnly = await publish();
+    expect(contentOnly).toMatchObject({ success: true });
+    expect(state.uploads).toHaveLength(1);
+    expect(state.active).not.toBe(deployed);
+    expect(state.releases.get(state.active!)!.metadata).toMatchObject({
+      deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+    });
+  });
+
+  it("refuses a build that sets global_fetch_private_origin before activating it, keeping the prior release and its record", async () => {
+    const prior = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: { ...LEGACY },
+    });
+    state.active = prior;
+    state.content = "c2";
+    state.workerFlags = ["nodejs_compat", "global_fetch_private_origin"];
+
+    const result = await publish();
+
+    expect(result).toMatchObject({
+      success: false,
+      error: "PUBLISH_BUILD_REFUSED",
+      reason: "CONFLICTING_COMPATIBILITY_FLAG",
+      message: expect.stringMatching(
+        /^CONFLICTING_COMPATIBILITY_FLAG: .*global_fetch_private_origin/,
+      ),
+    });
+    expect(state.uploads).toEqual([]);
+    expect(state.active).toBe(prior);
+    expect(state.releases.size).toBe(1);
+    expect(dal.restoreFailedPublish).not.toHaveBeenCalled();
+    expect(state.releases.get(prior)!.metadata).toEqual(LEGACY);
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+
+  it("restores the prior release when the deployment fails, and leaves the new release unstamped", async () => {
+    const prior = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: { ...LEGACY },
+    });
+    state.active = prior;
+    state.content = "c2";
+    state.deployOutcome = "fail";
+
+    const result = await publish();
+
+    expect(result).toMatchObject({
+      success: false,
+      error: "RELEASE_DEPLOYMENT_FAILED",
+    });
+    expect(state.uploads).toHaveLength(1);
+    expect(state.active).toBe(prior);
+    const target = state.uploads[0]!.releaseId;
+    expect(target).not.toBe(prior);
+    expect(state.releases.get(target)!.metadata).toBeNull();
+    expect(state.releases.get(prior)!.metadata).toEqual(LEGACY);
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe("rolling back to a release deployed before the deployment policy", () => {
+  it("stamps the policy after its upload, so the next publish of that build does not upload again", async () => {
+    const legacy = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: { ...LEGACY },
+    });
+    state.active = addRelease({
+      themeBuildId: BUILD,
+      content: "c2",
+      metadata: {
+        deployedThemeBuildId: BUILD,
+        deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+      },
+    });
+
+    const rolled = await rollBack(legacy);
+
+    expect(rolled).toMatchObject({ success: true });
+    expect(state.active).toBe(legacy);
+    expect(state.uploads).toHaveLength(1);
+    expect(state.uploads[0]!.plan).toMatchObject({
+      platformCompatibilityFlags: ["global_fetch_strictly_public"],
+    });
+    expect(state.releases.get(legacy)!.metadata).toEqual({
+      deployedThemeBuildId: BUILD,
+      deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+    });
+    // Recorded inside the deployment lease.
+    expect(
+      releaseDal.recordDeployedThemeBuild.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      releaseDal.releaseDeploymentLease.mock.invocationCallOrder[0]!,
+    );
+
+    // The rolled-back release serves "c1"; publishing "c3" on the same build
+    // is content-only and skips the upload.
+    state.content = "c3";
+    const next = await publish();
+    expect(next).toMatchObject({ success: true });
+    expect(state.uploads).toHaveLength(1);
+  });
+
+  it("refuses a rollback to a build that sets global_fetch_private_origin before claiming it", async () => {
+    const legacy = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: { ...LEGACY },
+    });
+    const current = addRelease({
+      themeBuildId: BUILD,
+      content: "c2",
+      metadata: null,
+    });
+    state.active = current;
+    state.workerFlags = ["global_fetch_private_origin"];
+
+    const rolled = await rollBack(legacy);
+
+    expect(rolled).toMatchObject({
+      success: false,
+      error: "RELEASE_NOT_ACTIVATABLE",
+      reason: "CONFLICTING_COMPATIBILITY_FLAG",
+    });
+    expect(state.active).toBe(current);
+    expect(state.uploads).toEqual([]);
+    expect(releaseDal.activateRelease).not.toHaveBeenCalled();
+    expect(state.releases.get(legacy)!.metadata).toEqual(LEGACY);
+  });
+});

@@ -48,6 +48,7 @@ import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.da
 import {
   deployReleaseArtifact,
   deployWithRecovery,
+  assertProductionCompatibilityFlags,
 } from "@/lib/storefront/service/storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "@/lib/storefront/service/release-deployment-failure";
 import { withDeploymentLease } from "@/lib/storefront/service/deployment-lease";
@@ -734,6 +735,14 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 },
                 sourceRevisionId,
               ),
+            // Under the lease, before activation: a build the production
+            // deployment would refuse never becomes the active release.
+            verifyProductionBuild: (build) =>
+              assertProductionCompatibilityFlags({
+                r2Bucket: (cloudflareEnv as unknown as { R2_BUCKET?: unknown })
+                  .R2_BUCKET as never,
+                artifactPrefix: build.artifactPrefix,
+              }),
             readSourceRevisionFiles: async (sourceRevisionId) =>
               (
                 await themeRevisionStore.materializeRevision(
@@ -945,6 +954,18 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
       // was written. Said with the file and the path it would be served at,
       // or why the proof is missing: the author has to change the Theme or
       // rebuild it; the live site is unchanged.
+      // A build whose Worker config sets global_fetch_private_origin,
+      // refused before activation (assertProductionCompatibilityFlags): the
+      // sentence names the flag and the file; the live site is unchanged.
+      if (message.includes("CONFLICTING_COMPATIBILITY_FLAG:")) {
+        return fail(
+          message.slice(message.indexOf("CONFLICTING_COMPATIBILITY_FLAG:")).trim(),
+          {
+            error: "PUBLISH_BUILD_REFUSED",
+            reason: "CONFLICTING_COMPATIBILITY_FLAG",
+          },
+        );
+      }
       for (const code of [
         "NATIVE_PROOF_MISSING",
         "NATIVE_HTML_ASSET_UNAVAILABLE",

@@ -120,6 +120,13 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
           },
           getBuild: (buildId) => storefrontThemeBuildDal.getBuildById(buildId),
           activateRelease: (args) => storefrontReleaseDal.activateRelease(args),
+          // What the Worker now runs, and under which deployment policy,
+          // recorded after the deployment succeeded and still under the
+          // lease, as publish records it; without it a rollback's upload
+          // would not count, and the next publish of the same build would
+          // upload again.
+          recordDeployedThemeBuild: (args) =>
+            storefrontReleaseDal.recordDeployedThemeBuild(args),
           // Serialises the whole activate-and-deploy sequence for this
           // storefront, which the activation CAS alone does not cover.
           deploymentLease: {

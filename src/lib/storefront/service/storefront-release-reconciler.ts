@@ -3,6 +3,7 @@ import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifa
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
   planThemeWorkerDeployment,
+  productionCompatibilityFlagConflict,
   type ThemeWorkerDeploymentPlanFailureReason,
 } from "./theme-worker-deployment-plan";
 import type {
@@ -178,6 +179,26 @@ export function staticPagesContentMismatch(
     return "STATIC_PAGES_CONTENT_MISMATCH: The build's static pages were built from other content than this release publishes.";
   }
   return null;
+}
+
+/**
+ * Refuses, by throwing the planner's own sentence, a build whose generated
+ * Worker config sets the flag production cannot run with. Publish calls it
+ * before it activates the release, so a refused build is never live, not
+ * even until a failed deployment is restored. An unreadable config is left
+ * to the deployment, which refuses it as before (WORKER_CONFIG_UNREADABLE).
+ */
+export async function assertProductionCompatibilityFlags(args: {
+  r2Bucket: R2BucketLike | undefined;
+  artifactPrefix: string;
+}): Promise<void> {
+  const workerConfig = await readGeneratedWorkerConfig(
+    args.r2Bucket,
+    args.artifactPrefix,
+  );
+  if (workerConfig === null) return;
+  const conflict = productionCompatibilityFlagConflict(workerConfig);
+  if (conflict) throw new Error(conflict);
 }
 
 export async function readGeneratedWorkerConfig(

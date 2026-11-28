@@ -147,6 +147,24 @@ export const THEME_WORKER_PLATFORM_COMPATIBILITY_FLAGS = [
 export const THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG =
   "global_fetch_private_origin";
 
+/**
+ * The refusal sentence for a build whose Worker config sets the flag that
+ * production cannot run with, or `null`. One rule, read by the production
+ * planner (every deployment and rollback) and by publish before it activates
+ * anything (`verifyProductionBuild` in storefront-theme.dal.ts).
+ */
+export function productionCompatibilityFlagConflict(
+  workerConfig: unknown,
+): string | null {
+  const flags =
+    isRecord(workerConfig) && Array.isArray(workerConfig.compatibility_flags)
+      ? workerConfig.compatibility_flags
+      : [];
+  return flags.includes(THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG)
+    ? `CONFLICTING_COMPATIBILITY_FLAG: The build's Worker config sets the compatibility flag "${THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG}". A production Theme Worker is deployed with "global_fetch_strictly_public" so its content reads reach Morph; the two cannot be combined. Remove "${THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG}" from compatibility_flags in wrangler.jsonc and rebuild.`
+    : null;
+}
+
 
 /**
  * Who the Worker is deployed for.
@@ -341,14 +359,9 @@ export function planThemeWorkerDeployment(args: {
 
   // Production only, so it also covers a rollback: the reconciler plans
   // before it claims the release. Build Preview keeps what the build said.
-  if (
-    args.target === "production" &&
-    compatibilityFlags.includes(THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG)
-  ) {
-    return fail(
-      "CONFLICTING_COMPATIBILITY_FLAG",
-      `CONFLICTING_COMPATIBILITY_FLAG: The build's Worker config sets the compatibility flag "${THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG}". A production Theme Worker is deployed with "global_fetch_strictly_public" so its content reads reach Morph; the two cannot be combined. Remove "${THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG}" from compatibility_flags in wrangler.jsonc and rebuild.`,
-    );
+  if (args.target === "production") {
+    const conflict = productionCompatibilityFlagConflict(args.workerConfig);
+    if (conflict) return fail("CONFLICTING_COMPATIBILITY_FLAG", conflict);
   }
 
   const assetsConfig = args.workerConfig.assets;
