@@ -322,10 +322,30 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
         ],
       }).compatibility_flags,
     ).toEqual(["global_fetch_strictly_public", "nodejs_compat"]);
-    // A plan with none (every Build Preview) writes the build's flags only.
+    // Even when the build listed it, or another flag, twice.
+    expect(
+      wranglerDeployConfig({
+        ...request.plan,
+        compatibilityFlags: [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+        ],
+        platformCompatibilityFlags: ["global_fetch_strictly_public"],
+      }).compatibility_flags,
+    ).toEqual(["nodejs_compat", "global_fetch_strictly_public"]);
+    // A plan with none (every Build Preview) writes the build's flags only,
+    // exactly as reported, duplicates included.
     expect(wranglerDeployConfig(request.plan).compatibility_flags).toEqual([
       "nodejs_compat",
     ]);
+    expect(
+      wranglerDeployConfig({
+        ...request.plan,
+        compatibilityFlags: ["nodejs_compat", "nodejs_compat"],
+      }).compatibility_flags,
+    ).toEqual(["nodejs_compat", "nodejs_compat"]);
   });
 
   it("gives the Worker its own assets binding when the plan names one", () => {

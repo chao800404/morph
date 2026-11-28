@@ -283,7 +283,13 @@ describe("the render context through the real Worker entry", () => {
       string,
       string,
     ];
-    const flipped = `${signature.slice(0, -1)}${signature.endsWith("A") ? "B" : "A"}`;
+    // One bit of the decoded signature's first byte, re-encoded: changing a
+    // base64url character could touch only padding bits and decode to the
+    // same bytes.
+    const signatureBytes = Buffer.from(signature, "base64url");
+    signatureBytes[0] = signatureBytes[0]! ^ 0x01;
+    const flipped = signatureBytes.toString("base64url");
+    expect(flipped).not.toBe(signature);
     // The same payload naming the other release, with the old signature.
     const payload = JSON.parse(
       Buffer.from(body, "base64url").toString("utf8"),
