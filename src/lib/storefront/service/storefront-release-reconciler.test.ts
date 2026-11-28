@@ -451,6 +451,7 @@ describe("recording what the Theme Worker runs", () => {
       storefrontId: "sf_1",
       releaseId: "rel_1",
       themeBuildId: "bld_1",
+      deploymentPolicyApplied: true,
     });
   });
 
@@ -500,7 +501,7 @@ describe("recording what the Theme Worker runs", () => {
     expect(recordDeployedThemeBuild).not.toHaveBeenCalled();
   });
 
-  it("records nothing for a deployer that did not upload (operator-managed)", async () => {
+  it("records the release as live without the policy for a deployer that did not upload (operator-managed)", async () => {
     const recordDeployedThemeBuild = vi.fn(async () => {});
     const result = await activateReleaseWithDeployment({
       releaseId: "rel_1",
@@ -519,7 +520,48 @@ describe("recording what the Theme Worker runs", () => {
     });
 
     expect(result.success).toBe(true);
-    expect(recordDeployedThemeBuild).not.toHaveBeenCalled();
+    expect(recordDeployedThemeBuild).toHaveBeenCalledWith({
+      storefrontId: "sf_1",
+      releaseId: "rel_1",
+      themeBuildId: "bld_1",
+      deploymentPolicyApplied: false,
+    });
+  });
+
+  it("reports a live activation whose record could not be written as a success with a warning", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await activateReleaseWithDeployment({
+        releaseId: "rel_1",
+        expectedActiveReleaseId: "rel_0",
+        deployer: okDeployer(),
+        r2Bucket: r2(),
+        ports: ports({
+          recordDeployedThemeBuild: vi.fn(async () => {
+            throw new Error("D1_ERROR");
+          }),
+        }),
+      });
+
+      expect(result).toMatchObject({
+        success: true,
+        releaseId: "rel_1",
+        bookkeepingWarning: expect.stringMatching(
+          /^DEPLOYMENT_RECORD_NOT_WRITTEN: /,
+        ),
+      });
+      expect(error).toHaveBeenCalledWith(
+        "[storefront] Deployment record not written",
+        {
+          code: "DEPLOYMENT_RECORD_NOT_WRITTEN",
+          storefrontId: "sf_1",
+          releaseId: "rel_1",
+          themeBuildId: "bld_1",
+        },
+      );
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("still succeeds when the caller does not implement the port", async () => {

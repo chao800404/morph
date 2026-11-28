@@ -16,6 +16,7 @@ describe("theme worker deployment state", () => {
       canSkipThemeWorkerDeployment({
         deployedThemeBuildId: "bld_1",
         deployedPolicyVersion: CURRENT,
+        deploymentPolicyRequired: true,
         releaseThemeBuildId: "bld_1",
       }),
     ).toBe(true);
@@ -29,6 +30,7 @@ describe("theme worker deployment state", () => {
       canSkipThemeWorkerDeployment({
         deployedThemeBuildId: null,
         deployedPolicyVersion: CURRENT,
+        deploymentPolicyRequired: true,
         releaseThemeBuildId: "bld_1",
       }),
     ).toBe(false);
@@ -39,6 +41,7 @@ describe("theme worker deployment state", () => {
       canSkipThemeWorkerDeployment({
         deployedThemeBuildId: "bld_1",
         deployedPolicyVersion: CURRENT,
+        deploymentPolicyRequired: true,
         releaseThemeBuildId: "bld_2",
       }),
     ).toBe(false);
@@ -56,6 +59,7 @@ describe("theme worker deployment state", () => {
         canSkipThemeWorkerDeployment({
           deployedThemeBuildId: deployed,
           deployedPolicyVersion: CURRENT,
+          deploymentPolicyRequired: true,
           releaseThemeBuildId: target,
         }),
       ).toBe(false);
@@ -98,6 +102,7 @@ describe("theme worker deployment state", () => {
             deployedThemeBuildId: "bld_1",
             deployedPolicyVersion,
             releaseThemeBuildId: "bld_1",
+            deploymentPolicyRequired: true,
           }),
           String(deployedPolicyVersion),
         ).toBe(false);
@@ -112,6 +117,7 @@ describe("theme worker deployment state", () => {
           deployedThemeBuildId: readDeployedThemeBuildId(before),
           deployedPolicyVersion: readDeployedThemeWorkerPolicyVersion(before),
           releaseThemeBuildId: "bld_1",
+          deploymentPolicyRequired: true,
         }),
       ).toBe(false);
       // The redeploy succeeds and is recorded.
@@ -121,8 +127,44 @@ describe("theme worker deployment state", () => {
           deployedThemeBuildId: readDeployedThemeBuildId(after),
           deployedPolicyVersion: readDeployedThemeWorkerPolicyVersion(after),
           releaseThemeBuildId: "bld_1",
+          deploymentPolicyRequired: true,
         }),
       ).toBe(true);
+    });
+
+    // An operator-managed (local) deployer uploads nothing, so its records
+    // carry no policy and a skip there does not wait for one.
+    it("does not require the policy where the deployer uploads nothing", () => {
+      expect(
+        canSkipThemeWorkerDeployment({
+          deployedThemeBuildId: "bld_1",
+          deployedPolicyVersion: null,
+          releaseThemeBuildId: "bld_1",
+          deploymentPolicyRequired: false,
+        }),
+      ).toBe(true);
+      expect(
+        canSkipThemeWorkerDeployment({
+          deployedThemeBuildId: "bld_1",
+          deployedPolicyVersion: null,
+          releaseThemeBuildId: "bld_2",
+          deploymentPolicyRequired: false,
+        }),
+      ).toBe(false);
+    });
+
+    it("records the build always, and the policy only when the deployer uploaded", () => {
+      const stamped = withDeployedThemeBuildId(
+        { note: "keep", deployedThemeWorkerPolicyVersion: CURRENT },
+        "bld_3",
+        false,
+      );
+      expect(stamped).toEqual({ note: "keep", deployedThemeBuildId: "bld_3" });
+      expect(withDeployedThemeBuildId({ note: "keep" }, "bld_3", true)).toEqual({
+        note: "keep",
+        deployedThemeBuildId: "bld_3",
+        deployedThemeWorkerPolicyVersion: CURRENT,
+      });
     });
 
     it("reads only an integer version back", () => {
@@ -153,6 +195,7 @@ describe("isPublishAlreadyLive (REL-02)", () => {
     deployedPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
     sourceRevisionId: "src_1",
     themeBuildId: "bld_1",
+    deploymentPolicyRequired: true,
   } as const;
 
   it("is true only when the Worker is running this exact build", () => {

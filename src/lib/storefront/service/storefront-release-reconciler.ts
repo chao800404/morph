@@ -76,6 +76,11 @@ export type ReleaseActivationResult =
       releaseId: string;
       scriptName: string;
       deploymentId: string | null;
+      /**
+       * Set when the release went live but its deployment record could not
+       * be written (`recordDeploymentOrWarn`).
+       */
+      bookkeepingWarning?: string;
     }
   | {
       success: false;
@@ -141,6 +146,8 @@ export type ReleaseReconcilerPorts = Readonly<{
     storefrontId: string;
     releaseId: string;
     themeBuildId: string;
+    /** `deployerUploadsPlan` of the deployer that just succeeded. */
+    deploymentPolicyApplied: boolean;
   }): Promise<unknown>;
 }>;
 
@@ -200,6 +207,36 @@ export async function assertProductionCompatibilityFlags(args: {
   if (workerConfig === null) return;
   const conflict = productionCompatibilityFlagConflict(workerConfig);
   if (conflict) throw new Error(conflict);
+}
+
+export const DEPLOYMENT_RECORD_FAILURE_LOG_LABEL =
+  "[storefront] Deployment record not written";
+
+/** What a caller is told when the deployment record could not be written. */
+export const DEPLOYMENT_RECORD_WARNING =
+  "DEPLOYMENT_RECORD_NOT_WRITTEN: The release is live, but its deployment record could not be saved; the next publish of this build will upload it again.";
+
+/**
+ * Writes a deployment record after the release went live, turning a failure
+ * into a warning instead of a failed publish or rollback. Logged with fixed
+ * fields only (ids, never the error's text, which may quote values).
+ */
+export async function recordDeploymentOrWarn(
+  record: () => Promise<unknown> | undefined,
+  ids: { storefrontId: string; releaseId: string; themeBuildId: string },
+): Promise<string | undefined> {
+  try {
+    await record();
+    return undefined;
+  } catch {
+    console.error(DEPLOYMENT_RECORD_FAILURE_LOG_LABEL, {
+      code: "DEPLOYMENT_RECORD_NOT_WRITTEN",
+      storefrontId: ids.storefrontId,
+      releaseId: ids.releaseId,
+      themeBuildId: ids.themeBuildId,
+    });
+    return DEPLOYMENT_RECORD_WARNING;
+  }
 }
 
 export async function readGeneratedWorkerConfig(
@@ -539,20 +576,32 @@ async function activateReleaseWithDeploymentUnsynchronised(args: {
 
   // 4. Record what the Worker now runs. Written only on success, and after the
   //    claim, so a later publish that changes nothing but content can skip a
-  //    redeploy without treating activation alone as evidence.
-  //    Only for a deployer that uploaded (deployerUploadsPlan).
-  if (deployerUploadsPlan(args.deployer)) {
-    await args.ports.recordDeployedThemeBuild?.({
+  //    redeploy without treating activation alone as evidence. The build id
+  //    always (the release went live); the deployment policy only for a
+  //    deployer that uploaded (deployerUploadsPlan).
+  //
+  //    The release is live and the Worker runs it by now, so a failure here
+  //    is bookkeeping, not a failed activation: logged with fixed fields and
+  //    reported as a warning. A missing record fails safe: the next publish
+  //    of this build uploads again.
+  const bookkeepingWarning = await recordDeploymentOrWarn(() =>
+    args.ports.recordDeployedThemeBuild?.({
       storefrontId: release.storefrontId,
       releaseId: release.id,
       themeBuildId: build.id,
-    });
-  }
+      deploymentPolicyApplied: deployerUploadsPlan(args.deployer),
+    }),
+  {
+    storefrontId: release.storefrontId,
+    releaseId: release.id,
+    themeBuildId: build.id,
+  });
 
   return {
     success: true,
     releaseId: release.id,
     scriptName: planned.plan.scriptName,
     deploymentId: deployed.deploymentId,
+    ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
   };
 }

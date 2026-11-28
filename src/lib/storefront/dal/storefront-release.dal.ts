@@ -2,7 +2,11 @@ import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
 import { paginationOf, type Pagination } from "@/lib/db/server-result";
 import { withReleaseNote } from "@/lib/storefront/release-note";
-import { withDeployedThemeBuildId } from "../service/theme-worker-deployment-state";
+import {
+  DEPLOYED_THEME_BUILD_METADATA_KEY,
+  DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY,
+  THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+} from "../service/theme-worker-deployment-state";
 import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
 import {
   storefrontReleases,
@@ -11,7 +15,7 @@ import {
 } from "@/db/storefront.schema";
 import type { Metadata } from "@/db/json";
 import type { StorefrontReleaseDTO } from "@/lib/storefront/dto/storefront-release.dto";
-import { and, count, desc, eq, isNull } from "drizzle-orm";
+import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 
 function mapReleaseRowToDTO(
   row: typeof storefrontReleases.$inferSelect,
@@ -92,32 +96,26 @@ export const storefrontReleaseDal = {
     storefrontId: string;
     releaseId: string;
     themeBuildId: string;
+    /**
+     * Whether the deployer uploaded the plan with the current deployment
+     * policy (`deployerUploadsPlan`). The build id is written either way:
+     * it is also the record that this release went live, which
+     * `resolveCarriedRevisions` reads. The policy version is written only
+     * when this is true, and removed otherwise (`withDeployedThemeBuildId`).
+     */
+    deploymentPolicyApplied: boolean;
   }): Promise<boolean> {
     const db = await getDb();
-    const [row] = await db
-      .select({ metadata: storefrontReleases.metadata })
-      .from(storefrontReleases)
-      .where(
-        and(
-          eq(storefrontReleases.id, data.releaseId),
-          eq(storefrontReleases.storefrontId, data.storefrontId),
-          isNull(storefrontReleases.deletedAt),
-        ),
-      )
-      .limit(1);
-    if (!row) return false;
-
-    // No driver-specific result shape is read here. This runs after a
-    // deployment has already succeeded, so a throw would turn a published,
-    // deployed release into a reported failure — over a bookkeeping write
-    // against a row whose existence was just confirmed.
-    await db
+    // One UPDATE that sets only these two fields of the stored JSON, so a
+    // concurrent write of another field (a release rename's note) is never
+    // replaced by a copy read before it.
+    const metadata = data.deploymentPolicyApplied
+      ? sql`json_set(coalesce(${storefrontReleases.metadata}, '{}'), ${`$.${DEPLOYED_THEME_BUILD_METADATA_KEY}`}, ${data.themeBuildId}, ${`$.${DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY}`}, ${THEME_WORKER_DEPLOYMENT_POLICY_VERSION})`
+      : sql`json_remove(json_set(coalesce(${storefrontReleases.metadata}, '{}'), ${`$.${DEPLOYED_THEME_BUILD_METADATA_KEY}`}, ${data.themeBuildId}), ${`$.${DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY}`})`;
+    const updated = await db
       .update(storefrontReleases)
       .set({
-        metadata: withDeployedThemeBuildId(
-          row.metadata ?? null,
-          data.themeBuildId,
-        ),
+        metadata: metadata as never,
         updatedAt: new Date().toISOString(),
       })
       .where(
@@ -126,8 +124,9 @@ export const storefrontReleaseDal = {
           eq(storefrontReleases.storefrontId, data.storefrontId),
           isNull(storefrontReleases.deletedAt),
         ),
-      );
-    return true;
+      )
+      .returning({ id: storefrontReleases.id });
+    return updated.length > 0;
   },
 
   /**

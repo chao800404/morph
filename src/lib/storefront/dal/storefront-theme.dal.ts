@@ -66,6 +66,7 @@ import {
   isPublishAlreadyLive,
   readDeployedThemeBuildId,
   readDeployedThemeWorkerPolicyVersion,
+  isDeployedUnderCurrentPolicy,
 } from "@/lib/storefront/service/theme-worker-deployment-state";
 import { isNativeWranglerContractArtifact } from "@/lib/storefront/service/theme-worker-deployment-plan";
 import { nativeProductionAdmission } from "@/lib/storefront/theme-framework/native-start-proof";
@@ -3142,6 +3143,13 @@ export const storefrontThemeDal = {
       artifactPrefix: string;
     }) => Promise<void>;
     /**
+     * Whether this server's deployer uploads (`deployerUploadsPlan`), which
+     * decides whether "already published" needs the current deployment
+     * policy (`isPublishAlreadyLive`). Required so a caller cannot leave it
+     * out and silently pick one meaning.
+     */
+    deploymentPolicyRequired: boolean;
+    /**
      * The files of the source revision this publish resolved (text content,
      * or null for a binary file). Required for the same reason as
      * `verifySourceRevision`: the hidden sections being sealed are judged
@@ -3419,6 +3427,7 @@ export const storefrontThemeDal = {
       ),
       sourceRevisionId,
       themeBuildId,
+      deploymentPolicyRequired: data.deploymentPolicyRequired,
     });
     const resolvePublication = () =>
       storefrontContentPublicationDal.resolveForTheme({
@@ -3548,10 +3557,25 @@ export const storefrontThemeDal = {
       // global_fetch_strictly_public), checked here, before the batch, for
       // the same reason as the native admission above: the release a
       // publish activates must be one the deployment will accept.
-      await data.verifyProductionBuild({
-        themeBuildId,
-        artifactPrefix: build.artifactPrefix,
-      });
+      //
+      // Skipped for the live build already recorded as deployed under the
+      // current policy: it passed this check when it was deployed, and a
+      // content-only publish of it must not fail on an R2 read it does not
+      // need.
+      if (
+        !(
+          activeRelease?.themeBuildId === themeBuildId &&
+          isDeployedUnderCurrentPolicy(
+            activeRelease?.metadata as Record<string, unknown> | null,
+            themeBuildId,
+          )
+        )
+      ) {
+        await data.verifyProductionBuild({
+          themeBuildId,
+          artifactPrefix: build.artifactPrefix,
+        });
+      }
 
       // M3 Hide: every item being sealed that carries a hidden section is
       // judged, so none reaches a release unjudged. A CMS Page item, and

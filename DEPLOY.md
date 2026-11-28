@@ -83,6 +83,26 @@ domain.
 hostname reach Core instead of the zone origin. A Theme whose `wrangler.jsonc`
 sets `global_fetch_private_origin` is refused at publish and at rollback.
 
+Each release records the deployment policy its Theme Worker was uploaded
+under (`deployedThemeWorkerPolicyVersion` in its metadata). A publish skips the
+upload only when that matches the current policy, so the first publish after
+this Core is deployed uploads every storefront's Worker once.
+
+**Core downgrade.** A Core deployed from before this policy existed does not
+know the flag. It can re-activate or redeploy a release that is already
+recorded under the policy, uploading the Worker without
+`global_fetch_strictly_public` while the record stays. After the current Core
+is restored, a publish of the same build would then skip the upload and leave
+the storefront's content reads failing. So after any Core downgrade past this
+change, once the current Core is back, force a redeploy of every Theme Worker
+the old Core deployed:
+
+- remove `deployedThemeWorkerPolicyVersion` from the active release's
+  metadata, so that the next publish uploads; or
+- activate a release from release history through the current Core (every
+  activation uploads, with the flag), then activate the intended release
+  again the same way.
+
 **Edge cache for `/_morph/content`.** Content answers carry
 `CDN-Cache-Control: no-store` and `Cloudflare-CDN-Cache-Control: no-store`. A
 zone Cache Rule with an Edge TTL override ignores both, and neither evicts an

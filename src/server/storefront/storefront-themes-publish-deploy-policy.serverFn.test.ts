@@ -36,6 +36,8 @@ const state = vi.hoisted(() => ({
   workerFlags: ["nodejs_compat"] as string[],
   deployOutcome: "ok" as "ok" | "fail",
   deployerKind: "sandbox-wrangler" as "sandbox-wrangler" | "operator-managed",
+  /** The R2 read of the build's Worker config throws. */
+  r2Throws: false,
   uploads: [] as Array<{ releaseId: string; plan: Record<string, unknown> }>,
 }));
 const dal = vi.hoisted(() => ({
@@ -72,8 +74,9 @@ vi.mock("@tanstack/react-start/server", () => ({ getRequest: vi.fn() }));
 vi.mock("cloudflare:workers", () => ({
   env: {
     R2_BUCKET: {
-      get: async (key: string) =>
-        key === "themes/th/builds/bld_1/runtime/server/wrangler.json"
+      get: async (key: string) => {
+        if (state.r2Throws) throw new Error("R2 unavailable");
+        return key === "themes/th/builds/bld_1/runtime/server/wrangler.json"
           ? {
               text: async () =>
                 JSON.stringify({
@@ -83,7 +86,8 @@ vi.mock("cloudflare:workers", () => ({
                   compatibility_flags: state.workerFlags,
                 }),
             }
-          : null,
+          : null;
+      },
     },
   },
 }));
@@ -144,6 +148,7 @@ vi.mock("@/lib/storefront/service/theme-worker-deployer.factory", () => ({
 }));
 
 const {
+  isDeployedUnderCurrentPolicy,
   isPublishAlreadyLive,
   readDeployedThemeBuildId,
   readDeployedThemeWorkerPolicyVersion,
@@ -204,6 +209,7 @@ async function fakePublishTemplate(data: {
     themeBuildId: string;
     artifactPrefix: string;
   }) => Promise<void>;
+  deploymentPolicyRequired: boolean;
 }) {
   const active = state.active ? state.releases.get(state.active)! : null;
   const record = {
@@ -222,15 +228,24 @@ async function fakePublishTemplate(data: {
       ...record,
       sourceRevisionId: "src",
       themeBuildId: BUILD,
+      deploymentPolicyRequired: data.deploymentPolicyRequired,
     })
   ) {
     return { unchanged: true, releaseId: state.active, themeBuildId: BUILD };
   }
-  // Before anything is written, as the DAL runs it.
-  await data.verifyProductionBuild({
-    themeBuildId: BUILD,
-    artifactPrefix: PREFIX,
-  });
+  // Before anything is written, as the DAL runs it, and skipped as the DAL
+  // skips it for the live build already deployed under the current policy.
+  if (
+    !(
+      active?.themeBuildId === BUILD &&
+      isDeployedUnderCurrentPolicy(active.metadata, BUILD)
+    )
+  ) {
+    await data.verifyProductionBuild({
+      themeBuildId: BUILD,
+      artifactPrefix: PREFIX,
+    });
+  }
   const previousActiveReleaseId = state.active;
   const id = addRelease({
     themeBuildId: BUILD,
@@ -259,6 +274,7 @@ beforeEach(() => {
   state.workerFlags = ["nodejs_compat"];
   state.deployOutcome = "ok";
   state.deployerKind = "sandbox-wrangler";
+  state.r2Throws = false;
   state.uploads.length = 0;
   dal.publishTemplate.mockImplementation(fakePublishTemplate);
   dal.restoreFailedPublish.mockImplementation(
@@ -269,11 +285,16 @@ beforeEach(() => {
   releaseDal.acquireDeploymentLease.mockImplementation(async () => true);
   releaseDal.releaseDeploymentLease.mockImplementation(async () => undefined);
   releaseDal.recordDeployedThemeBuild.mockImplementation(
-    async (args: { releaseId: string; themeBuildId: string }) => {
+    async (args: {
+      releaseId: string;
+      themeBuildId: string;
+      deploymentPolicyApplied: boolean;
+    }) => {
       const release = state.releases.get(args.releaseId)!;
       release.metadata = withDeployedThemeBuildId(
         release.metadata,
         args.themeBuildId,
+        args.deploymentPolicyApplied,
       );
       return true;
     },
@@ -402,32 +423,60 @@ describe("publishing over a Worker deployed before the deployment policy", () =>
 });
 
 describe("a deployer that does not upload (operator-managed, local only)", () => {
-  it("records nothing, so a later publish against the same D1 with a real deployer uploads", async () => {
+  it("records that the release went live without the policy, so an unchanged re-publish is already published and a later real deployer uploads", async () => {
     state.active = addRelease({ themeBuildId: BUILD, content: "c1", metadata: null });
     state.content = "c2";
     state.deployerKind = "operator-managed";
 
     const local = await publish();
 
-    expect(local).toMatchObject({ success: true });
+    expect(local).toMatchObject({ success: true, message: "Theme published" });
     const published = state.active!;
-    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
-    expect(state.releases.get(published)!.metadata).toBeNull();
+    expect(releaseDal.recordDeployedThemeBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        releaseId: published,
+        themeBuildId: BUILD,
+        deploymentPolicyApplied: false,
+      }),
+    );
+    // The release-went-live marker resolveCarriedRevisions reads, and no
+    // policy: Morph uploaded nothing.
+    expect(state.releases.get(published)!.metadata).toEqual({
+      deployedThemeBuildId: BUILD,
+    });
 
-    // Real credentials now, same D1: the same build is not taken as live.
+    // Nothing changed: already published, no new release.
+    const again = await publish();
+    expect(again).toMatchObject({
+      success: true,
+      message: "Theme is already published",
+    });
+    expect(state.active).toBe(published);
+
+    // Real credentials now, same D1: the same build is not taken as
+    // deployed under the policy, so a content-only publish uploads.
     state.deployerKind = "sandbox-wrangler";
     state.uploads.length = 0;
     state.content = "c3";
     const real = await publish();
     expect(real).toMatchObject({ success: true });
     expect(state.uploads).toHaveLength(1);
-    expect(state.releases.get(state.active!)!.metadata).toMatchObject({
+    expect(state.releases.get(state.active!)!.metadata).toEqual({
+      deployedThemeBuildId: BUILD,
       deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
     });
   });
 
-  it("records nothing for a rollback either", async () => {
-    const target = addRelease({ themeBuildId: BUILD, content: "c1", metadata: null });
+  it("records a rollback as live without the policy, and removes a policy the target carried", async () => {
+    const target = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: {
+        note: "launch",
+        deployedThemeBuildId: BUILD,
+        deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+      },
+    });
     state.active = addRelease({ themeBuildId: BUILD, content: "c2", metadata: null });
     state.deployerKind = "operator-managed";
 
@@ -435,8 +484,124 @@ describe("a deployer that does not upload (operator-managed, local only)", () =>
 
     expect(rolled).toMatchObject({ success: true });
     expect(state.active).toBe(target);
-    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
-    expect(state.releases.get(target)!.metadata).toBeNull();
+    expect(releaseDal.recordDeployedThemeBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        releaseId: target,
+        deploymentPolicyApplied: false,
+      }),
+    );
+    expect(state.releases.get(target)!.metadata).toEqual({
+      note: "launch",
+      deployedThemeBuildId: BUILD,
+    });
+  });
+});
+
+/**
+ * The deployment record is written after the release went live; a failure
+ * to write it must not report a live publish or rollback as failed.
+ */
+describe("a deployment record that cannot be written", () => {
+  it("leaves a live publish successful, with a bookkeeping warning and fixed log fields", async () => {
+    state.active = addRelease({ themeBuildId: BUILD, content: "c1", metadata: { ...LEGACY } });
+    state.content = "c2";
+    releaseDal.recordDeployedThemeBuild.mockRejectedValue(
+      new Error("D1_ERROR: database is locked (secret-ish detail)"),
+    );
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = (await publish()) as Result & {
+        data?: { bookkeepingWarning?: string };
+      };
+
+      expect(result).toMatchObject({ success: true, message: "Theme published" });
+      expect(result.data?.bookkeepingWarning).toMatch(
+        /^DEPLOYMENT_RECORD_NOT_WRITTEN: /,
+      );
+      expect(state.uploads).toHaveLength(1);
+      expect(state.active).not.toBeNull();
+      expect(dal.restoreFailedPublish).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        "[storefront] Deployment record not written",
+        {
+          code: "DEPLOYMENT_RECORD_NOT_WRITTEN",
+          storefrontId: SF,
+          releaseId: state.active,
+          themeBuildId: BUILD,
+        },
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain("secret-ish");
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("leaves a live rollback successful, inside the lease, with a bookkeeping warning", async () => {
+    const target = addRelease({ themeBuildId: BUILD, content: "c1", metadata: { ...LEGACY } });
+    state.active = addRelease({ themeBuildId: BUILD, content: "c2", metadata: null });
+    releaseDal.recordDeployedThemeBuild.mockRejectedValue(new Error("D1_ERROR"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const rolled = (await rollBack(target)) as Result & {
+        data?: { bookkeepingWarning?: string };
+      };
+
+      expect(rolled).toMatchObject({ success: true });
+      expect(rolled.data?.bookkeepingWarning).toMatch(
+        /^DEPLOYMENT_RECORD_NOT_WRITTEN: /,
+      );
+      expect(state.active).toBe(target);
+      expect(
+        releaseDal.recordDeployedThemeBuild.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        releaseDal.releaseDeploymentLease.mock.invocationCallOrder[0]!,
+      );
+      // Fails safe: no record, so the next publish of this build uploads.
+      releaseDal.recordDeployedThemeBuild.mockImplementation(async () => true);
+      state.content = "c3";
+      state.uploads.length = 0;
+      await publish();
+      expect(state.uploads).toHaveLength(1);
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+/**
+ * The production build check reads the build's Worker config from R2. A
+ * content-only publish of the live build, recorded as deployed under the
+ * current policy, was checked when it was deployed and does not read it.
+ */
+describe("the production build check on a content-only publish", () => {
+  it("is skipped for the live build already deployed under the current policy", async () => {
+    state.active = addRelease({
+      themeBuildId: BUILD,
+      content: "c1",
+      metadata: {
+        deployedThemeBuildId: BUILD,
+        deployedThemeWorkerPolicyVersion: THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+      },
+    });
+    state.content = "c2";
+    state.r2Throws = true;
+
+    const result = await publish();
+
+    expect(result).toMatchObject({ success: true });
+    expect(state.uploads).toEqual([]);
+  });
+
+  it("still runs for a live build recorded under an older policy", async () => {
+    state.active = addRelease({ themeBuildId: BUILD, content: "c1", metadata: { ...LEGACY } });
+    state.content = "c2";
+    state.r2Throws = true;
+
+    const result = await publish();
+
+    expect(result).toMatchObject({ success: false });
+    expect(state.uploads).toEqual([]);
+    expect(state.releases.size).toBe(1);
   });
 });
 

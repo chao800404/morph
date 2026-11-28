@@ -49,6 +49,7 @@ import {
   deployReleaseArtifact,
   deployWithRecovery,
   assertProductionCompatibilityFlags,
+  recordDeploymentOrWarn,
 } from "@/lib/storefront/service/storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "@/lib/storefront/service/release-deployment-failure";
 import { withDeploymentLease } from "@/lib/storefront/service/deployment-lease";
@@ -57,7 +58,10 @@ import {
   themeRevisionStore,
   themeSourceStore,
 } from "@/lib/storefront/storage/theme-storage.server";
-import { canSkipThemeWorkerDeployment } from "@/lib/storefront/service/theme-worker-deployment-state";
+import {
+  canSkipThemeWorkerDeployment,
+  THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+} from "@/lib/storefront/service/theme-worker-deployment-state";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
 import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deployer.types";
 import { getRequest } from "@tanstack/react-start/server";
@@ -720,9 +724,15 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
         },
         operation: async () => {
+          // Decides what a deployment record means here: with a deployer
+          // that uploads, a skip needs the current deployment policy; with
+          // the local operator-managed one, nothing is uploaded either way.
+          const deployer = createServerThemeWorkerDeployer();
+          const deploymentPolicyRequired = deployerUploadsPlan(deployer);
           const result = await storefrontThemeDal.publishTemplate({
             ...data,
             createdBy: context.user.id,
+            deploymentPolicyRequired,
             verifySourceRevision: (sourceRevisionId) =>
               assertPublishPublicFiles(
                 {
@@ -785,18 +795,36 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 deployedThemeBuildId: result.previousDeployedThemeBuildId,
                 deployedPolicyVersion: result.previousDeployedPolicyVersion,
                 releaseThemeBuildId: result.themeBuildId,
+                deploymentPolicyRequired,
               })
             ) {
-              await storefrontReleaseDal.recordDeployedThemeBuild({
-                storefrontId: data.storefrontId,
-                releaseId: result.releaseId,
-                themeBuildId: result.themeBuildId,
-              });
+              // Carried forward: the Worker already runs this build, under
+              // the policy the previous record names.
+              const skippedReleaseId = result.releaseId;
+              const bookkeepingWarning = await recordDeploymentOrWarn(
+                () =>
+                  storefrontReleaseDal.recordDeployedThemeBuild({
+                    storefrontId: data.storefrontId,
+                    releaseId: skippedReleaseId,
+                    themeBuildId: result.themeBuildId,
+                    deploymentPolicyApplied:
+                      result.previousDeployedPolicyVersion ===
+                      THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+                  }),
+                {
+                  storefrontId: data.storefrontId,
+                  releaseId: skippedReleaseId,
+                  themeBuildId: result.themeBuildId,
+                },
+              );
               await queueReleasePreviewCapture(
                 data.storefrontId,
                 result.releaseId,
               );
-              return ok("Theme published", result);
+              return ok("Theme published", {
+                ...result,
+                ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
+              });
             }
 
             // Narrowed once, here: `releaseId` is nullable, and a deploy without
@@ -810,7 +838,6 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               );
             }
 
-            const deployer = createServerThemeWorkerDeployer();
             const deployed = await deployWithRecovery({
               restore: () =>
                 storefrontThemeDal.restoreFailedPublish({
@@ -878,19 +905,32 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             }
 
             // Recorded only now, so a failed deploy above leaves no trace that
-            // would let the next publish skip a deployment that never landed;
-            // and only for a deployer that uploaded (deployerUploadsPlan).
-            if (deployerUploadsPlan(deployer)) {
-              await storefrontReleaseDal.recordDeployedThemeBuild({
+            // would let the next publish skip a deployment that never landed.
+            // The build id always (the release went live); the policy only
+            // for a deployer that uploaded (deployerUploadsPlan). The release
+            // is live by now, so a failed write is a warning, not a failure.
+            const bookkeepingWarning = await recordDeploymentOrWarn(
+              () =>
+                storefrontReleaseDal.recordDeployedThemeBuild({
+                  storefrontId: data.storefrontId,
+                  releaseId,
+                  themeBuildId: result.themeBuildId,
+                  deploymentPolicyApplied: deploymentPolicyRequired,
+                }),
+              {
                 storefrontId: data.storefrontId,
-                releaseId: result.releaseId,
+                releaseId,
                 themeBuildId: result.themeBuildId,
-              });
-            }
+              },
+            );
             await queueReleasePreviewCapture(
               data.storefrontId,
               result.releaseId,
             );
+            return ok("Theme published", {
+              ...result,
+              ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
+            });
           }
 
           return ok("Theme published", result);

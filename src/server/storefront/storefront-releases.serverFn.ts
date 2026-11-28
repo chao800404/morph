@@ -171,7 +171,14 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
         data.storefrontId,
         result.releaseId,
       );
-      return ok("Storefront release activated", release);
+      // The release is live; a deployment record that could not be written
+      // is said, not turned into a failure (recordDeploymentOrWarn).
+      return ok(
+        "Storefront release activated",
+        release && result.bookkeepingWarning
+          ? { ...release, bookkeepingWarning: result.bookkeepingWarning }
+          : release,
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes("RELEASE_ACTIVATION_CONFLICT")) {

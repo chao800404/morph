@@ -2038,6 +2038,36 @@ describe("a storefront with no render-context secret", () => {
     expect(theme).not.toHaveBeenCalled();
   });
 
+  it("still answers storefront auth, customer and order-transfer routes, which are Core's", async () => {
+    const { theme, runtimes } = remoteRuntimes();
+    const storefrontAuthHandler = vi.fn(async () => Response.json({ session: null }));
+    const storefrontCustomerApiHandler = vi.fn(async () => Response.json({ customer: null }));
+    const orderTransferConfirmationHandler = vi.fn(async () => Response.json({ ok: true }));
+    for (const runtime of runtimes) {
+      const service = new StorefrontProductionService({
+        runtime,
+        r2Bucket: r2(),
+        resolverDeps: resolverDeps(),
+        storefrontAuthHandler,
+        storefrontCustomerApiHandler,
+        orderTransferConfirmationHandler,
+      });
+      const auth = await service.handleRequest(req("/api/auth/get-session"));
+      expect(auth.status, runtime.kind).toBe(200);
+      expect(await auth.json()).toEqual({ session: null });
+      const customer = await service.handleRequest(req("/api/store/customers/me"));
+      expect(customer.status, runtime.kind).toBe(200);
+      const transfer = await service.handleRequest(
+        req("/api/store/orders/order_1/transfer/accept", { method: "POST" }),
+      );
+      expect(transfer.status, runtime.kind).toBe(200);
+    }
+    expect(storefrontAuthHandler).toHaveBeenCalledTimes(2);
+    expect(storefrontCustomerApiHandler).toHaveBeenCalledTimes(2);
+    expect(orderTransferConfirmationHandler).toHaveBeenCalledTimes(2);
+    expect(theme).not.toHaveBeenCalled();
+  });
+
   it("still serves published media, which branches before the runtime boundary", async () => {
     const { theme, runtimes } = remoteRuntimes();
     const key = "assets/11111111-1111-4111-8111-111111111111.png";
