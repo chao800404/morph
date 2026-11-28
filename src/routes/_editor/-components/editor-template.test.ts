@@ -231,7 +231,13 @@ describe("routes with a document of their own", () => {
         withRoutes,
         search("/contact", "aboutus-doc"),
       ),
-    ).toMatchObject({ routePath: "/contact", templateId: "index-template" });
+    ).toMatchObject({ routePath: "/contact" });
+    // ...and keeps neither the other page's id nor a borrowed one (owner
+    // invariant 1: no fallback id is written).
+    expect(
+      normalizeEditorTemplateSearch(withRoutes, search("/contact", "aboutus-doc"))
+        .templateId,
+    ).toBeUndefined();
     // The home and type templates answer for no one route.
     const home = normalizeEditorTemplateSearch(
       withRoutes,
@@ -302,7 +308,9 @@ describe("editor addresses as they settle over renders", () => {
     context: StorefrontThemeEditorDTO,
     start: Record<string, unknown>,
   ) {
-    let url = toUrl(start);
+    // The first pass sees the address as it came (a legacy `routePath=/`
+    // among it); every write after goes through the middleware.
+    let url: Record<string, unknown> = { ...start };
     for (let pass = 0; pass < 6; pass++) {
       const search = read(url);
       const normalized = normalizeEditorTemplateSearch(context, search);
@@ -377,6 +385,39 @@ describe("editor addresses as they settle over renders", () => {
     expect(home.routePath).toBeUndefined();
     // And a reload of that address: the same Home, still no page selected.
     expect(settle(onlyRoutes, home.url).url).toEqual({});
+  });
+
+  it("a page with no document of its own keeps no borrowed id; its first write's document is adopted from no id", () => {
+    // /contact has no document; Home's index is borrowed in memory only.
+    const contactLess = {
+      templates: [
+        { id: "index-template", type: "index", name: "Home" },
+        { id: "aboutus-doc", type: "page", name: "/aboutus", routePath: "/aboutus" },
+      ],
+    } as unknown as StorefrontThemeEditorDTO;
+    const contact = settle(
+      contactLess,
+      switchTo({}, contactLess.templates[0]!, "/contact"),
+    );
+    expect(contact.url).toEqual({ template: "page", routePath: "/contact" });
+    expect(contact.active?.id).toBe("index-template");
+    // An address that came with Home's id on that page loses nothing it
+    // owns, and gains nothing.
+    expect(
+      settle(contactLess, { routePath: "/contact", templateId: "index-template" })
+        .url,
+    ).toEqual({ routePath: "/contact", templateId: "index-template" });
+  });
+
+  it("a legacy Home link carrying another page's document id settles on Home", () => {
+    for (const context of [onlyRoutes, withHome]) {
+      const settled = settle(context, {
+        routePath: "/",
+        templateId: "aboutus-doc",
+      });
+      expect(settled.routePath, JSON.stringify(settled.url)).toBeUndefined();
+      expect(settled.url.templateId).not.toBe("aboutus-doc");
+    }
   });
 
   it("an address naming a route document by id settles on its page; Home by Home's id settles on Home", () => {

@@ -412,7 +412,9 @@ describe("the frame's route when the page takes up the route document it created
   it("is not sent again when the editor takes up the document its own first write created", async () => {
     await openOn(headingReport);
     // On the route with the borrowed shared document, the frame told once.
-    expect(host.search?.templateId).toBe("template-1");
+    // The address carries no borrowed id (PR #495 owner invariant 1; this
+    // used to assert the borrowed "template-1"); the editor still holds it.
+    expect(host.search?.templateId).toBeUndefined();
     const before = routeRequests().length;
     expect(before).toBeGreaterThan(0);
     expect(routeRequests().at(-1)).toMatchObject({
@@ -437,7 +439,8 @@ describe("the frame's route when the page takes up the route document it created
 
   it("control: is sent again when the route's document changes to one this editor did not create", async () => {
     await openOn(headingReport);
-    expect(host.search?.templateId).toBe("template-1");
+    // No borrowed id in the address (as above).
+    expect(host.search?.templateId).toBeUndefined();
     const before = routeRequests().length;
     expect(before).toBeGreaterThan(0);
 

@@ -7037,6 +7037,42 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
     expect(releases()).toEqual([]);
   });
 
+  it("refuses when a Code rename moves the route's document between the route check and the batch", async () => {
+    seed({ type: "page", routePath: "/aboutus" });
+    const files = revision([
+      ["src/routes/aboutus.tsx", productRoute("/aboutus", false)],
+    ]);
+    let renamed = false;
+    await expect(
+      storefrontThemeDal.publishTemplate({
+        // Read after the route check's own read: the rename lands then.
+        readSourceRevisionFiles: async () => {
+          if (!renamed) {
+            renamed = true;
+          } else {
+            sqlite
+              .prepare(
+                "UPDATE storefront_theme_templates SET route_path = '/renamed' WHERE id = 'template-multi'",
+              )
+              .run();
+          }
+          return files;
+        },
+        verifySourceRevision: acceptRevision,
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        templateId: "template-multi",
+        sourceRevisionId: SOURCE,
+        themeBuildId: BUILD,
+        expectedDraftRevisionId: DRAFT,
+        expectedDraftGeneration: 1,
+        expectedReleaseGeneration: 1,
+      }),
+    ).rejects.toThrow();
+    expect(renamed).toBe(true);
+    expect(releases()).toEqual([]);
+  });
+
   it("reverse: a route document whose route the sealed source has passes the route check", async () => {
     seed({ type: "page", routePath: "/aboutus" });
     await expect(

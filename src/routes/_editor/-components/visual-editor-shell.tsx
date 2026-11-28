@@ -6927,6 +6927,8 @@ export function VisualEditorShell({
   const missingRoutePage = useMemo(() => {
     if (
       themeFilesQuery.data === undefined ||
+      // A page switch (a Code rename among them) is still settling.
+      pendingRoutePath !== null ||
       !search.routePath ||
       !routeOwnsDocument(search.routePath)
     ) {
@@ -6943,6 +6945,7 @@ export function VisualEditorShell({
   }, [
     context.theme.framework,
     effectiveThemeFiles,
+    pendingRoutePath,
     search.routePath,
     themeFilesQuery.data,
   ]);
@@ -10848,9 +10851,23 @@ export function VisualEditorShell({
       draftGeneration: number;
     } | null> => {
       if (!activeTemplate) return null;
-      if (missingRoutePage) {
+      if (verb === "publish" && missingRoutePage) {
         toast.error(
           `Cannot ${verb}: ${missingRoutePage.routePath} is not a page of this Theme. Go back to Home, or restore the page in Code mode.`,
+        );
+        return null;
+      }
+      // A document borrowed for a page that has none of its own (Home of a
+      // Theme with only route documents) is not this page's content. A
+      // route-owned page has its document made below; any other page is
+      // refused rather than publishing the borrowed page's draft.
+      if (
+        verb === "publish" &&
+        !(search.routePath && routeOwnsDocument(search.routePath)) &&
+        !templateAppliesToRoute(activeTemplate, search.routePath)
+      ) {
+        toast.error(
+          `Cannot ${verb}: this page has no content of its own yet. Edit a section on it first.`,
         );
         return null;
       }

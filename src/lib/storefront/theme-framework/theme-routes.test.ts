@@ -371,5 +371,52 @@ describe("whether a route Document's page is a page of the source (PR #495)", ()
     expect(
       routePageInThemeSource("next", STARTER_THEME_FILES, page.path),
     ).toMatchObject({ ok: false });
+    // A layout left at the deleted page's path is not the page.
+    const layoutOnly = [
+      ...withoutPage,
+      {
+        path: "src/routes" + page.path + "/route.tsx",
+        content: [
+          'import { createFileRoute, Outlet } from "@tanstack/react-router";',
+          'export const Route = createFileRoute("' +
+            page.path +
+            '")({ component: Outlet });',
+        ].join(String.fromCharCode(10)),
+      },
+      {
+        path: "src/routes" + page.path + "/_wrap.tsx",
+        content: [
+          'import { createFileRoute, Outlet } from "@tanstack/react-router";',
+          'export const Route = createFileRoute("' +
+            page.path +
+            '/_wrap")({ component: Outlet });',
+        ].join(String.fromCharCode(10)),
+      },
+      {
+        path: "src/routes" + page.path + "/_wrap/team.tsx",
+        content: [
+          'import { createFileRoute } from "@tanstack/react-router";',
+          'export const Route = createFileRoute("' +
+            page.path +
+            '/_wrap/team")({ component: () => null });',
+        ].join(String.fromCharCode(10)),
+      },
+    ];
+    const registry = buildThemeRouteRegistry(layoutOnly);
+    const atPath = registry.routes.filter(
+      (route) => route.path.replace(/[/]+$/, "") === page.path,
+    );
+    // The fixture is what it says: something registers at the page's path,
+    // and none of it is a plain page.
+    expect(atPath.length).toBeGreaterThan(0);
+    expect(
+      atPath.every(
+        (route) =>
+          route.isPathless || route.routeType === "layout" || route.dynamic,
+      ),
+    ).toBe(true);
+    expect(
+      routePageInThemeSource("tanstack-start", layoutOnly, page.path),
+    ).toMatchObject({ ok: false });
   });
 });

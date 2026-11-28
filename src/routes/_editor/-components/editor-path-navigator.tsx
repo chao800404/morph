@@ -109,10 +109,13 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
     [themeRoutes],
   );
 
-  const activeRouteItem = templateRoutes.find(
-    (item) =>
-      (search.routePath && item.path === search.routePath) ||
-      (!search.routePath && item.template?.id === activeTemplate?.id),
+  // The page the address shows: Home without a route, never the page of a
+  // document borrowed for it.
+  const activeRouteItem = templateRoutes.find((item) =>
+    item.sourcePath
+      ? item.path === (search.routePath ?? "/")
+      : (search.routePath && item.path === search.routePath) ||
+        (!search.routePath && item.template?.id === activeTemplate?.id),
   );
   const descriptor = activeRouteItem
     ? { name: activeRouteItem.name, path: activeRouteItem.path }

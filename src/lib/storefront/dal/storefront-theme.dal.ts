@@ -3775,6 +3775,7 @@ export const storefrontThemeDal = {
             AND t.draft_revision_id = ?4
             AND t.draft_generation = ?5
             AND th.release_generation = ?6
+            AND t.route_path IS ?8
             AND s.deleted_at IS NULL
             AND th.deleted_at IS NULL
             AND t.deleted_at IS NULL
@@ -3795,6 +3796,10 @@ export const storefrontThemeDal = {
         data.expectedDraftGeneration,
         data.expectedReleaseGeneration,
         sourceRevisionId,
+        // The page the route check above judged: a Code rename moves a
+        // route's document without a new draft generation, and must not
+        // let it be sealed under a path the check did not see.
+        template.routePath ?? null,
       ),
     ];
 

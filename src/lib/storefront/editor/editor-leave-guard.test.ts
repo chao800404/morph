@@ -87,13 +87,29 @@ describe("isRouteDocumentAdoption", () => {
         known,
       ),
     ).toBe(false);
+    // A missing id on the way in: still no adoption without the document
+    // this editor created.
+    expect(
+      isRouteDocumentAdoption(
+        at({ routePath: "/about" }),
+        at({ routePath: "/about", templateId: "someone-elses" }),
+        known,
+      ),
+    ).toBe(false);
+  });
+
+  // PR #495 owner invariant 1: a route without its own document keeps no
+  // borrowed id in the address, so the editor's adoption of the document
+  // its own write created goes from no id to that id. (This used to be
+  // asserted false: the address always carried the borrowed index id.)
+  it("lets the editor move from no id onto the route document it created", () => {
     expect(
       isRouteDocumentAdoption(
         at({ routePath: "/about" }),
         at({ routePath: "/about", templateId: "route-about" }),
         known,
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 });
 

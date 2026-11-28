@@ -155,7 +155,25 @@ export function normalizeEditorTemplateSearch(
   // author navigates: written, the next render would read the stand-in as an
   // address naming that document and open its page.
   const templateId = canonicalEditorTemplateId(template, routePath);
-  if (templateId === undefined) return search;
+  if (templateId === undefined) {
+    // A route's document id the address carries beside a route it does not
+    // own (a legacy `routePath=/` link with another page's id): dropped, as
+    // the route decides and the router drops "/", which would leave the id
+    // naming that document's page.
+    const named = search.templateId
+      ? context.templates.find((each) => each.id === search.templateId)
+      : undefined;
+    if (
+      search.routePath !== undefined &&
+      named?.routePath &&
+      !templateAppliesToRoute(named, search.routePath)
+    ) {
+      const next = { ...search };
+      delete next.templateId;
+      return next;
+    }
+    return search;
+  }
   if (
     search.templateId === templateId &&
     search.template === template.type &&
@@ -182,9 +200,7 @@ export function canonicalEditorTemplateId(
   routePath: string | undefined,
 ): string | undefined {
   if (!template) return undefined;
-  return template.routePath && !templateAppliesToRoute(template, routePath)
-    ? undefined
-    : template.id;
+  return templateAppliesToRoute(template, routePath) ? template.id : undefined;
 }
 
 /**
