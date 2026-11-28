@@ -282,6 +282,52 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
     expect(config.route).toBeUndefined();
   });
 
+  it("writes a production plan's platform flags into the deploy config, after the build's own, each once", async () => {
+    let written: any = null;
+    const session = {
+      mkdir: vi.fn(async () => {}),
+      writeFile: vi.fn(async (path: string, content: any) => {
+        if (path.endsWith("wrangler.json")) written = JSON.parse(content);
+      }),
+      readFile: vi.fn(),
+      exec: vi.fn(async () => ({
+        exitCode: 0,
+        success: true,
+        stdout: "",
+        stderr: "",
+      })),
+      destroy: vi.fn(async () => {}),
+    };
+
+    await deployer(session).deploy({
+      ...request,
+      plan: {
+        ...request.plan,
+        platformCompatibilityFlags: ["global_fetch_strictly_public"],
+      },
+    });
+
+    expect(written.compatibility_flags).toEqual([
+      "nodejs_compat",
+      "global_fetch_strictly_public",
+    ]);
+    // A build that already sets it gets it once, in its own position.
+    expect(
+      wranglerDeployConfig({
+        ...request.plan,
+        compatibilityFlags: ["global_fetch_strictly_public", "nodejs_compat"],
+        platformCompatibilityFlags: [
+          "global_fetch_strictly_public",
+          "global_fetch_strictly_public",
+        ],
+      }).compatibility_flags,
+    ).toEqual(["global_fetch_strictly_public", "nodejs_compat"]);
+    // A plan with none (every Build Preview) writes the build's flags only.
+    expect(wranglerDeployConfig(request.plan).compatibility_flags).toEqual([
+      "nodejs_compat",
+    ]);
+  });
+
   it("gives the Worker its own assets binding when the plan names one", () => {
     expect(
       wranglerDeployConfig({ ...request.plan, assetsBinding: "ASSETS" }).assets,

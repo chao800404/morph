@@ -773,6 +773,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             if (
               canSkipThemeWorkerDeployment({
                 deployedThemeBuildId: result.previousDeployedThemeBuildId,
+                deployedPolicyVersion: result.previousDeployedPolicyVersion,
                 releaseThemeBuildId: result.themeBuildId,
               })
             ) {

@@ -414,6 +414,14 @@ const WRANGLER_KEY_TABLE: Readonly<
   name: { author: OVERRIDE, emitted: OVERRIDE },
   main: { author: KEEP, emitted: KEEP },
   compatibility_date: { author: KEEP, emitted: KEEP },
+  // KEEP: the build's flags are deployed as written. A production deployment
+  // also adds `global_fetch_strictly_public`, written once beside them, and
+  // refuses `global_fetch_private_origin`, which cannot be combined with it
+  // (THEME_WORKER_PLATFORM_COMPATIBILITY_FLAGS in
+  // theme-worker-deployment-plan.ts). That is platform deploy config, as
+  // `name` and `workers_dev` are: the author's wrangler.jsonc is never edited,
+  // and managed Starter and Astro builds get it the same way. Build Preview
+  // deploys the build's flags only.
   compatibility_flags: { author: KEEP, emitted: KEEP },
   assets: { author: KEEP, emitted: KEEP },
   vars: { author: KEEP, emitted: KEEP },

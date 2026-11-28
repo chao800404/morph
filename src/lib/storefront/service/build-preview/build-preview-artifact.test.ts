@@ -28,8 +28,17 @@ describe("readBuildPreviewArtifact", () => {
       workerConfig,
     });
     if (!planned.success) throw new Error(planned.message);
-    expect(artifact.plan).toEqual(planned.plan);
-    expect(artifact.workerConfig).toEqual(wranglerDeployConfig(planned.plan));
+    // ...except the one thing production adds, by owner decision: the
+    // platform's global_fetch_strictly_public. Build Preview keeps the
+    // build's own flags, as it did before that flag existed.
+    const { platformCompatibilityFlags, ...productionPlan } = planned.plan;
+    expect(platformCompatibilityFlags).toEqual(["global_fetch_strictly_public"]);
+    expect(artifact.plan).toEqual(productionPlan);
+    expect(artifact.workerConfig).toEqual(wranglerDeployConfig(productionPlan));
+    expect(artifact.workerConfig).toEqual({
+      ...wranglerDeployConfig(planned.plan),
+      compatibility_flags: planned.plan.compatibilityFlags,
+    });
 
     expect(artifact.modules.map((m) => m.path)).toEqual(["index.js"]);
     expect(artifact.assets.map((a) => a.path)).toEqual(["/app.css"]);

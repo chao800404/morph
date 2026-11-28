@@ -65,6 +65,7 @@ import { buildThemeRouteRegistry } from "@/lib/storefront/compiler/theme-route-r
 import {
   isPublishAlreadyLive,
   readDeployedThemeBuildId,
+  readDeployedThemeWorkerPolicyVersion,
 } from "@/lib/storefront/service/theme-worker-deployment-state";
 import { isNativeWranglerContractArtifact } from "@/lib/storefront/service/theme-worker-deployment-plan";
 import { nativeProductionAdmission } from "@/lib/storefront/theme-framework/native-start-proof";
@@ -3401,6 +3402,9 @@ export const storefrontThemeDal = {
       deployedThemeBuildId: readDeployedThemeBuildId(
         activeRelease?.metadata as Record<string, unknown> | null,
       ),
+      deployedPolicyVersion: readDeployedThemeWorkerPolicyVersion(
+        activeRelease?.metadata as Record<string, unknown> | null,
+      ),
       sourceRevisionId,
       themeBuildId,
     });
@@ -3938,6 +3942,13 @@ export const storefrontThemeDal = {
        * as evidence that a deployment landed.
        */
       previousDeployedThemeBuildId: readDeployedThemeBuildId(
+        activeRelease?.metadata ?? null,
+      ),
+      /**
+       * The deployment policy that build went out under; a skip needs the
+       * current one (THEME_WORKER_DEPLOYMENT_POLICY_VERSION).
+       */
+      previousDeployedPolicyVersion: readDeployedThemeWorkerPolicyVersion(
         activeRelease?.metadata ?? null,
       ),
     };

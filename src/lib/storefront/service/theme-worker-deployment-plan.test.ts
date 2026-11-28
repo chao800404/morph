@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   planThemeWorkerDeployment,
+  type ThemeWorkerDeploymentPlan,
   type ThemeWorkerDeploymentTarget,
 } from "./theme-worker-deployment-plan";
 import { wranglerDeployConfig } from "./sandbox-wrangler-theme-worker-deployer";
@@ -810,8 +811,40 @@ describe("the Wrangler key contract's admission boundary", () => {
   ];
   const TARGETS = ["production", "build-preview"] as const;
 
+  /**
+   * What a production deployment adds to the historical config: the
+   * platform's `global_fetch_strictly_public`, appended to the build's own
+   * flags once, and nothing else. Build Preview adds nothing.
+   */
+  const withPlatformFlags = (deployConfig: string): string => {
+    const config = JSON.parse(deployConfig) as Record<string, unknown>;
+    const own = config.compatibility_flags as string[];
+    return JSON.stringify(
+      {
+        ...config,
+        compatibility_flags: own.includes("global_fetch_strictly_public")
+          ? own
+          : [...own, "global_fetch_strictly_public"],
+      },
+      null,
+      2,
+    );
+  };
+  const expectedDeployConfig = (
+    fixture: Fixture,
+    target: ThemeWorkerDeploymentTarget,
+  ): string =>
+    target === "production"
+      ? withPlatformFlags(fixture.mainAt76efa42.production.deployConfig)
+      : fixture.mainAt76efa42[target].deployConfig;
+  /** The plan as it was on 76efa42: without the production-only field. */
+  const historicalPlan = (plan: ThemeWorkerDeploymentPlan) => {
+    const { platformCompatibilityFlags: _platform, ...rest } = plan;
+    return rest;
+  };
+
   it.each(LEGACY.flatMap((id) => TARGETS.map((target) => [id, target] as const)))(
-    "%s (%s) deploys with exactly the config it had before the contract",
+    "%s (%s) deploys with exactly the config it had before the contract, plus the production platform flag",
     (id, target) => {
       const fixture = fixtures[id]!;
       expect(fixture.compilerId).not.toBe(NATIVE_START_COMPILER_ID);
@@ -819,14 +852,116 @@ describe("the Wrangler key contract's admission boundary", () => {
       if (!result.success) throw new Error(result.message);
       const expected = fixture.mainAt76efa42[target];
       expect(JSON.stringify(wranglerDeployConfig(result.plan), null, 2)).toBe(
-        expected.deployConfig,
+        expectedDeployConfig(fixture, target),
       );
-      expect(sha256(JSON.stringify(result.plan))).toBe(expected.planSha256);
+      if (target === "build-preview") {
+        // Byte for byte, the plan included: Build Preview gains nothing.
+        expect(JSON.stringify(wranglerDeployConfig(result.plan), null, 2)).toBe(
+          expected.deployConfig,
+        );
+        expect(sha256(JSON.stringify(result.plan))).toBe(expected.planSha256);
+        expect(result.plan.platformCompatibilityFlags).toBeUndefined();
+      } else {
+        // The plan differs from 76efa42's in that one field, and the build's
+        // own flags are still what it reported.
+        expect(result.plan.platformCompatibilityFlags).toEqual([
+          "global_fetch_strictly_public",
+        ]);
+        expect(sha256(JSON.stringify(historicalPlan(result.plan)))).toBe(
+          expected.planSha256,
+        );
+        expect(result.plan.compatibilityFlags).toEqual(
+          JSON.parse(expected.deployConfig).compatibility_flags,
+        );
+      }
       expect(result.plan.modules).toHaveLength(expected.moduleCount);
       expect(result.plan.assets).toHaveLength(expected.assetCount);
       expect(result.plan.native).toBeUndefined();
     },
   );
+
+  describe("the production platform flag (global_fetch_strictly_public)", () => {
+    const fixture = fixtures["starter-v32"]!;
+    const flagsOf = (config: Record<string, unknown>) =>
+      config.compatibility_flags as string[];
+
+    it("is written once when the build already sets it, and never into the build's own flags", () => {
+      const config = JSON.parse(fixture.config);
+      config.compatibility_flags = [
+        ...(config.compatibility_flags ?? []),
+        "global_fetch_strictly_public",
+      ];
+      const result = planFor(fixture, "production", config);
+      if (!result.success) throw new Error(result.message);
+      expect(result.plan.compatibilityFlags).toEqual(config.compatibility_flags);
+      const written = flagsOf(wranglerDeployConfig(result.plan));
+      expect(written).toEqual(config.compatibility_flags);
+      expect(
+        written.filter((flag) => flag === "global_fetch_strictly_public"),
+      ).toHaveLength(1);
+    });
+
+    it("leaves a Build Preview of a build that sets its own flags byte for byte as it was", () => {
+      const config = JSON.parse(fixture.config);
+      config.compatibility_flags = ["nodejs_compat", "streams_enable_constructors"];
+      const result = planFor(fixture, "build-preview", config);
+      if (!result.success) throw new Error(result.message);
+      expect(result.plan).not.toHaveProperty("platformCompatibilityFlags");
+      expect(flagsOf(wranglerDeployConfig(result.plan))).toEqual([
+        "nodejs_compat",
+        "streams_enable_constructors",
+      ]);
+    });
+
+    it("refuses a production deployment, publish or rollback alike, of a build that sets global_fetch_private_origin", () => {
+      const config = JSON.parse(fixture.config);
+      config.compatibility_flags = [
+        ...(config.compatibility_flags ?? []),
+        "global_fetch_private_origin",
+      ];
+      expect(planFor(fixture, "production", config)).toEqual({
+        success: false,
+        reason: "CONFLICTING_COMPATIBILITY_FLAG",
+        message: expect.stringMatching(
+          /^CONFLICTING_COMPATIBILITY_FLAG: The build's Worker config sets the compatibility flag "global_fetch_private_origin"\..*Remove "global_fetch_private_origin" from compatibility_flags in wrangler\.jsonc and rebuild\.$/,
+        ),
+      });
+      // A native Start artifact is refused the same way.
+      const native = fixtures["start-native-guide"]!;
+      const nativeConfig = JSON.parse(native.config);
+      nativeConfig.compatibility_flags = [
+        ...(nativeConfig.compatibility_flags ?? []),
+        "global_fetch_private_origin",
+      ];
+      expect(planFor(native, "production", nativeConfig)).toMatchObject({
+        success: false,
+        reason: "CONFLICTING_COMPATIBILITY_FLAG",
+      });
+    });
+
+    it("leaves Build Preview of that build as it was", () => {
+      const config = JSON.parse(fixture.config);
+      config.compatibility_flags = ["global_fetch_private_origin"];
+      const result = planFor(fixture, "build-preview", config);
+      if (!result.success) throw new Error(result.message);
+      expect(flagsOf(wranglerDeployConfig(result.plan))).toEqual([
+        "global_fetch_private_origin",
+      ]);
+    });
+
+    it("is kept with the build match on and off", () => {
+      const result = planFor(fixture, "production");
+      if (!result.success) throw new Error(result.message);
+      for (const buildMatch of [undefined, { themeBuildId: "bld_fixture" }]) {
+        expect(
+          flagsOf(wranglerDeployConfig(result.plan, buildMatch)),
+        ).toEqual(
+          JSON.parse(withPlatformFlags(fixture.mainAt76efa42.production.deployConfig))
+            .compatibility_flags,
+        );
+      }
+    });
+  });
 
   // The release/Worker build match (theme-worker-build-match.ts): with it
   // on, a historical artifact's deploy config differs from the one above in
@@ -871,7 +1006,7 @@ describe("the Wrangler key contract's admission boundary", () => {
     const result = planFor(fixture, "production", config);
     if (!result.success) throw new Error(result.message);
     expect(JSON.stringify(wranglerDeployConfig(result.plan), null, 2)).toBe(
-      fixture.mainAt76efa42.production.deployConfig,
+      withPlatformFlags(fixture.mainAt76efa42.production.deployConfig),
     );
     // ...and is refused for what it was refused for before.
     expect(
@@ -891,7 +1026,7 @@ describe("the Wrangler key contract's admission boundary", () => {
     if (!result.success) throw new Error(result.message);
     expect(result.plan.native).toBeUndefined();
     expect(JSON.stringify(wranglerDeployConfig(result.plan), null, 2)).toBe(
-      native.mainAt76efa42.production.deployConfig,
+      withPlatformFlags(native.mainAt76efa42.production.deployConfig),
     );
   });
 
@@ -1009,12 +1144,16 @@ describe("the Wrangler key contract's admission boundary", () => {
         });
         // The modules and assets are what they were before the contract;
         // the deploy config gains exactly the kept settings.
-        const { native: _native, ...withoutNative } = result.plan;
+        const {
+          native: _native,
+          platformCompatibilityFlags: _platform,
+          ...withoutNative
+        } = result.plan;
         expect(sha256(JSON.stringify(withoutNative))).toBe(
           fixture.mainAt76efa42[target].planSha256,
         );
         expect(wranglerDeployConfig(result.plan)).toEqual({
-          ...JSON.parse(fixture.mainAt76efa42[target].deployConfig),
+          ...JSON.parse(expectedDeployConfig(fixture, target)),
           vars: { STORE_LABEL: "probe", FEATURES: { a: 1 } },
           keep_vars: false,
           observability: { enabled: true },

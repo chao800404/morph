@@ -587,6 +587,8 @@ describe("Core over the stable service binding", () => {
       service: new StorefrontProductionService({
         runtime,
         resolverDeps: resolverDeps(args.releaseBuildId),
+        // A deployed runtime needs one (RENDER_CONTEXT_UNCONFIGURED otherwise).
+        renderContextSecret: "render-context-secret",
       }),
     };
   }

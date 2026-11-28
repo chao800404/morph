@@ -17,6 +17,25 @@
 /** Key the deployed build id is stored under in a release's metadata. */
 export const DEPLOYED_THEME_BUILD_METADATA_KEY = "deployedThemeBuildId";
 
+/**
+ * Key the deployment policy a build was deployed under is stored with, beside
+ * the build id.
+ */
+export const DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY =
+  "deployedThemeWorkerPolicyVersion";
+
+/**
+ * The version of what the platform itself adds to every production Theme
+ * Worker deployment (theme-worker-deployment-plan.ts), apart from the build's
+ * bytes. Raised whenever that changes, so a Worker deployed under an older
+ * policy is redeployed by the next publish even when its build is unchanged:
+ * the deployed build id alone cannot say what the Worker was deployed with.
+ *
+ * - 1: `global_fetch_strictly_public` (same-zone content reads reach Core).
+ *   Every record from before it has no version and counts as older.
+ */
+export const THEME_WORKER_DEPLOYMENT_POLICY_VERSION = 1;
+
 export type StorefrontDeploymentMetadata = Record<string, unknown>;
 
 
@@ -29,26 +48,46 @@ export function readDeployedThemeBuildId(
 }
 
 /**
+ * The deployment policy the Worker was last successfully deployed under, or
+ * `null` when none is recorded (every deployment before the policy existed).
+ */
+export function readDeployedThemeWorkerPolicyVersion(
+  metadata: StorefrontDeploymentMetadata | null | undefined,
+): number | null {
+  const value = metadata?.[DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY];
+  return typeof value === "number" && Number.isInteger(value) ? value : null;
+}
+
+/**
  * Whether a release can go live without touching the Theme Worker.
  *
- * True only when the Worker is recorded as already running exactly this build.
- * Every uncertain case — nothing recorded, a different build, a missing id —
+ * True only when the Worker is recorded as already running exactly this build,
+ * deployed under the current deployment policy. Every uncertain case — nothing
+ * recorded, a different build, a missing id, an older or missing policy —
  * deploys, because a redundant deploy costs time while a skipped one that was
- * needed leaves the storefront serving the wrong bytes with no error anywhere.
+ * needed leaves the storefront serving the wrong bytes, or the right bytes
+ * with the wrong platform settings, with no error anywhere.
  */
 export function canSkipThemeWorkerDeployment(args: {
   deployedThemeBuildId: string | null | undefined;
+  deployedPolicyVersion: number | null | undefined;
   releaseThemeBuildId: string | null | undefined;
 }): boolean {
   const deployed = args.deployedThemeBuildId;
   const target = args.releaseThemeBuildId;
   if (typeof deployed !== "string" || deployed.trim() === "") return false;
   if (typeof target !== "string" || target.trim() === "") return false;
+  if (args.deployedPolicyVersion !== THEME_WORKER_DEPLOYMENT_POLICY_VERSION) {
+    return false;
+  }
   return deployed === target;
 }
 
 /**
- * Metadata to persist after a deployment succeeded.
+ * Metadata to persist after a deployment succeeded: the build, and the
+ * deployment policy it was deployed under (always the current one: this
+ * Morph's planner made the deployment, or a skip proved the Worker already
+ * ran this build under it).
  *
  * Written only on success: recording an attempt would make the next publish
  * skip a deploy that never landed.
@@ -59,6 +98,8 @@ export function withDeployedThemeBuildId<
   return {
     ...(metadata ?? ({} as T)),
     [DEPLOYED_THEME_BUILD_METADATA_KEY]: themeBuildId,
+    [DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY]:
+      THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
   };
 }
 
@@ -72,7 +113,9 @@ export function withDeployedThemeBuildId<
  * content so the identities differed — which is not a recovery, it is a
  * workaround for a state the publish refused to re-enter.
  *
- * So the deployed build is part of the question.
+ * So the deployed build is part of the question, and so is the deployment
+ * policy it went out under: a Worker deployed before the platform's current
+ * settings existed is not live in the sense a publish promises.
  */
 export function isPublishAlreadyLive(args: {
   templateUnchanged: boolean;
@@ -80,6 +123,7 @@ export function isPublishAlreadyLive(args: {
   activeReleaseSourceRevisionId: string | null | undefined;
   activeReleaseThemeBuildId: string | null | undefined;
   deployedThemeBuildId: string | null | undefined;
+  deployedPolicyVersion: number | null | undefined;
   sourceRevisionId: string | null | undefined;
   themeBuildId: string | null | undefined;
 }): boolean {
@@ -90,6 +134,7 @@ export function isPublishAlreadyLive(args: {
     args.activeReleaseThemeBuildId === args.themeBuildId &&
     canSkipThemeWorkerDeployment({
       deployedThemeBuildId: args.deployedThemeBuildId,
+      deployedPolicyVersion: args.deployedPolicyVersion,
       releaseThemeBuildId: args.themeBuildId,
     })
   );

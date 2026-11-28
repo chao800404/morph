@@ -126,7 +126,18 @@ export function wranglerDeployConfig(
     name: plan.scriptName,
     main: buildMatch ? THEME_BUILD_MATCH_MODULE : plan.mainModule,
     compatibility_date: plan.compatibilityDate,
-    compatibility_flags: [...plan.compatibilityFlags],
+    // The build's own flags as it reported them, then each platform flag a
+    // production plan adds (theme-worker-deployment-plan.ts) that the build
+    // did not already set, so every flag is written once. A Build Preview
+    // plan adds none, so its flags are the build's, byte for byte.
+    compatibility_flags: [
+      ...plan.compatibilityFlags,
+      ...(plan.platformCompatibilityFlags ?? []).filter(
+        (flag, index, all) =>
+          !plan.compatibilityFlags.includes(flag) &&
+          all.indexOf(flag) === index,
+      ),
+    ],
     assets: {
       directory: "../client",
       ...(plan.assetsBinding ? { binding: plan.assetsBinding } : {}),

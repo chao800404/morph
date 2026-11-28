@@ -1,4 +1,5 @@
 import { createElement } from "react";
+import { THEME_WORKER_DEPLOYMENT_POLICY_VERSION } from "../service/theme-worker-deployment-state";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { EditorStyleInspector } from "@/routes/_editor/-components/editor-style-inspector";
 import type { StorefrontPageDocument } from "@/db/storefront.schema";
@@ -5498,7 +5499,18 @@ describe("publishing after a rollback", () => {
    * was then rolled back to `active`. The template still records B as
    * published, because a rollback moves only the live pointer.
    */
-  const seed = (active: "release-1" | "release-2") => {
+  const seed = (
+    active: "release-1" | "release-2",
+    // As recordDeployedThemeBuild writes it now; `null` is a record from
+    // before the deployment policy, a build id and nothing else.
+    policyVersion: number | null = THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+  ) => {
+    const deployed = JSON.stringify({
+      deployedThemeBuildId: BUILD,
+      ...(policyVersion === null
+        ? {}
+        : { deployedThemeWorkerPolicyVersion: policyVersion }),
+    });
     sqlite.exec(`
       INSERT INTO storefront_theme_revisions
         (id, storefront_id, theme_id, revision_number, source_generation, snapshot, created_at, updated_at)
@@ -5517,8 +5529,8 @@ describe("publishing after a rollback", () => {
                ('item-b', 'pub-b', 'template', 'template-a', '${REV_B}', '{"templateType":"index"}', 'now', 'now');
       INSERT INTO storefront_releases
         (id, storefront_id, theme_id, source_revision_id, theme_build_id, content_publication_id, status, metadata, created_at, updated_at)
-        VALUES ('release-1', 'storefront-a', 'theme-a', '${SOURCE}', '${BUILD}', 'pub-a', 'available', '{"deployedThemeBuildId":"${BUILD}"}', 'now', 'now'),
-               ('release-2', 'storefront-a', 'theme-a', '${SOURCE}', '${BUILD}', 'pub-b', 'available', '{"deployedThemeBuildId":"${BUILD}"}', 'now', 'now');
+        VALUES ('release-1', 'storefront-a', 'theme-a', '${SOURCE}', '${BUILD}', 'pub-a', 'available', '${deployed}', 'now', 'now'),
+               ('release-2', 'storefront-a', 'theme-a', '${SOURCE}', '${BUILD}', 'pub-b', 'available', '${deployed}', 'now', 'now');
       UPDATE storefront_themes SET published_source_revision_id = '${SOURCE}', release_generation = 3
         WHERE id = 'theme-a';
       UPDATE storefronts SET active_release_id = '${active}' WHERE id = 'storefront-a';
@@ -5577,6 +5589,23 @@ describe("publishing after a rollback", () => {
     expect(
       sqlite.prepare("SELECT COUNT(*) AS count FROM storefront_releases").get(),
     ).toEqual({ count: 2 });
+  });
+
+  // The deployment policy (global_fetch_strictly_public): the live release
+  // serves the draft and its build is deployed, but under the policy before
+  // this one, so the Worker lacks the platform's current settings. The
+  // publish is not "already published": it goes through, and deploys.
+  it("does not call a draft live when its build was deployed under an older deployment policy", async () => {
+    seed("release-2", null);
+
+    const result = await publishB();
+
+    expect(result).toMatchObject({ unchanged: false, releaseCreated: true });
+    // ...and the skip that follows reads the old policy too, so it deploys.
+    expect(result).toMatchObject({
+      previousDeployedThemeBuildId: BUILD,
+      previousDeployedPolicyVersion: null,
+    });
   });
 });
 

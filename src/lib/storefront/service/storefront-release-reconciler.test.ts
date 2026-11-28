@@ -358,6 +358,82 @@ describe("deployReleaseArtifact", () => {
   });
 });
 
+/**
+ * The production platform flag (global_fetch_strictly_public) and the flag
+ * that would turn it off, on the two production paths: a publish's deploy
+ * and a rollback's activation, which plans before its CAS claim.
+ */
+describe("production deployments and global_fetch_strictly_public", () => {
+  const conflicting = r2({
+    ...WORKER_CONFIG,
+    compatibility_flags: ["nodejs_compat", "global_fetch_private_origin"],
+  });
+
+  it("refuses a rollback to a build that sets global_fetch_private_origin, before claiming the release", async () => {
+    const deployer = okDeployer();
+    const activateRelease = vi.fn(async () => ({}));
+    const recordDeployedThemeBuild = vi.fn(async () => {});
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer,
+      r2Bucket: conflicting,
+      ports: ports({ activateRelease, recordDeployedThemeBuild }),
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: "CONFLICTING_COMPATIBILITY_FLAG",
+    });
+    expect(activateRelease).not.toHaveBeenCalled();
+    expect(deployer.deploy).not.toHaveBeenCalled();
+    expect(recordDeployedThemeBuild).not.toHaveBeenCalled();
+    expect(describeReleaseDeploymentFailure(result as never)).toMatchObject({
+      reason: "CONFLICTING_COMPATIBILITY_FLAG",
+      message: expect.stringContaining("change the Theme and publish again"),
+    });
+  });
+
+  it("refuses a publish's deployment of such a build without uploading it", async () => {
+    const deployer = okDeployer();
+    const base = ports();
+    const result = await deployReleaseArtifact({
+      releaseId: "rel_1",
+      deployer,
+      r2Bucket: conflicting,
+      ports: { getRelease: base.getRelease, getBuild: base.getBuild },
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: "CONFLICTING_COMPATIBILITY_FLAG",
+    });
+    expect(deployer.deploy).not.toHaveBeenCalled();
+  });
+
+  it("deploys every production activation with the flag beside the build's own", async () => {
+    const deployer = okDeployer();
+    await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer,
+      r2Bucket: r2(),
+      ports: ports(),
+    });
+
+    expect(deployer.deploy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        plan: expect.objectContaining({
+          compatibilityFlags: ["nodejs_compat"],
+          platformCompatibilityFlags: ["global_fetch_strictly_public"],
+        }),
+      }),
+    );
+  });
+});
+
 describe("recording what the Theme Worker runs", () => {
   it("records the deployed build only after the deployment succeeded", async () => {
     const recordDeployedThemeBuild = vi.fn(async () => ({}));

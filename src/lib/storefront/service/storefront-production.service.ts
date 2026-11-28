@@ -89,6 +89,16 @@ const STOREFRONT_CUSTOMER_PATH =
 export const STOREFRONT_CONTENT_PATH = "/_morph/content";
 
 /**
+ * Headers that keep every `/_morph/content` answer out of Cloudflare's edge
+ * cache (`Cloudflare-CDN-Cache-Control`) and any other CDN's
+ * (`CDN-Cache-Control`), while `Cache-Control` still governs the browser.
+ */
+export const STOREFRONT_CONTENT_EDGE_CACHE_BYPASS = {
+  "CDN-Cache-Control": "no-store",
+  "Cloudflare-CDN-Cache-Control": "no-store",
+} as const;
+
+/**
  * Reads the client assets directory from the canonical manifest.
  *
  * The artifact store maps the runner's `metadata` onto the canonical `runtime`
@@ -138,6 +148,15 @@ const THEME_RUNTIME_NOT_CONFIGURED_HINTS: Record<
 
 export const THEME_RUNTIME_FAILURE_LOG_LABEL =
   "[storefront] Theme runtime failure";
+
+/**
+ * Code a remote Theme runtime answers with when Core holds no secret to sign
+ * the render context: a non-cacheable 503, before any Theme code runs.
+ */
+export const RENDER_CONTEXT_UNCONFIGURED = "RENDER_CONTEXT_UNCONFIGURED";
+
+export const RENDER_CONTEXT_UNCONFIGURED_LOG_LABEL =
+  "[storefront] Render context unconfigured";
 
 /**
  * Logged when the Theme Worker that answered runs another build than the
@@ -353,6 +372,12 @@ export class StorefrontProductionService {
     return this.options.now ? this.options.now() : Date.now();
   }
 
+  /** The signing secret, or `undefined` when it is unset or blank. */
+  private renderContextSecret(): string | undefined {
+    const secret = this.options.renderContextSecret;
+    return secret && secret.trim() !== "" ? secret : undefined;
+  }
+
   async handleRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const resolution = await resolveStorefrontHost(
@@ -489,10 +514,36 @@ export class StorefrontProductionService {
       if (asset) return asset;
     }
 
+    // A deployed Theme Worker reads its content back through Core's public
+    // door, where only the render context keeps one render on one release
+    // (G3). Without a secret to sign it, a render would read whichever
+    // release is active at each read, so the remote runtimes refuse here,
+    // before signing and before any Theme code runs. Local development
+    // (`local-direct`) keeps rendering unpinned, and the unavailable runtime
+    // answers its own 503 below.
+    const renderContextSecret = this.renderContextSecret();
+    if (
+      !renderContextSecret &&
+      (this.options.runtime.kind === "service-binding" ||
+        this.options.runtime.kind === "dispatch-namespace")
+    ) {
+      // Fixed fields only: never a binding's value.
+      console.error(RENDER_CONTEXT_UNCONFIGURED_LOG_LABEL, {
+        code: RENDER_CONTEXT_UNCONFIGURED,
+        runtime: this.options.runtime.kind,
+        storefrontId: resolved.storefrontId,
+        hint: "Set THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET) as a Worker secret.",
+      });
+      return errorResponse(
+        503,
+        `${RENDER_CONTEXT_UNCONFIGURED}: ${THEME_RUNTIME_UNAVAILABLE_PUBLIC_MESSAGE}`,
+      );
+    }
+
     const runtimeResult = await this.options.runtime.handle({
       request,
       resolved,
-      renderContext: this.options.renderContextSecret
+      renderContext: renderContextSecret
         ? await signStorefrontRenderContext({
             pin: {
               storefrontId: resolved.storefrontId,
@@ -500,7 +551,7 @@ export class StorefrontProductionService {
               releaseId: resolved.releaseId,
               contentPublicationId: resolved.contentPublicationId,
             },
-            secret: this.options.renderContextSecret,
+            secret: renderContextSecret,
             now: this.now(),
           })
         : undefined,
@@ -564,10 +615,11 @@ export class StorefrontProductionService {
     let pinned: { releaseId: string; publicationId: string | null } | null =
       null;
     if (renderContext !== null) {
-      const verification = this.options.renderContextSecret
+      const secret = this.renderContextSecret();
+      const verification = secret
         ? await verifyStorefrontRenderContext({
             token: renderContext,
-            secret: this.options.renderContextSecret,
+            secret,
             now: this.now(),
             storefrontId: resolved.storefrontId,
             hostname: resolved.hostname,
@@ -607,6 +659,13 @@ export class StorefrontProductionService {
           "Cache-Control": pinned
             ? "private, no-store"
             : "public, max-age=60, must-revalidate",
+          // Never kept at the edge, pinned or not. A Theme Worker's reads come
+          // back through the zone's front door, and an edge cache keyed on the
+          // URL alone (a Cache Rule, a cache-everything setting) could answer
+          // a pinned read with the active release's copy, or a fresh read with
+          // an old one, whatever `Vary` says. Browsers keep the
+          // `Cache-Control` above; only shared CDN caches read these.
+          ...STOREFRONT_CONTENT_EDGE_CACHE_BYPASS,
           // A scoped read is another answer for the same path, so it is
           // another entity: its tag names the scope. Its path is the
           // canonical URL pathname spelling (storefrontContentScopedRead),
