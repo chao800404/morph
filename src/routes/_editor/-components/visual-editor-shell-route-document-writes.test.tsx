@@ -53,6 +53,9 @@ import {
   realKeyedRefused,
   TREE,
   file,
+  publishTemplate,
+  prepareInitialDraft,
+  contextOf,
   type WriteRequest,
 } from "./visual-editor-shell-route-document-writes.harness";
 import {
@@ -199,6 +202,62 @@ describe("an address naming a page the Theme no longer has", () => {
     await waitFor(() => expect(host.search?.routePath ?? "/").toBe("/"));
     expect(host.search?.templateId).toBe("template-1");
     expect(document.querySelector("[data-editor-page-not-found]")).toBeNull();
+  });
+});
+
+/**
+ * PR #495 Codex round 3, P1: on a Theme whose only documents are route
+ * documents, Home borrows one of them so the editor can load. Publishing
+ * Home must refuse, never prepare or publish the borrowed page's draft.
+ */
+describe("publishing Home that has no document of its own", () => {
+  it("refuses, says why, and writes nothing", async () => {
+    await firstWriteLanded();
+    // The Theme has no Home document: only the route document remains.
+    server.noHome = true;
+    act(() => {
+      client.setQueryData(detailQuery().queryKey, {
+        success: true,
+        message: "ok",
+        data: contextOf(),
+      } as never);
+    });
+    act(() =>
+      host.go!({
+        routePath: undefined,
+        section: undefined,
+        templateId: undefined,
+        template: "index",
+      }),
+    );
+    await waitFor(() => expect(host.search?.routePath).toBeUndefined());
+    await pause();
+    const headingBefore = storedHeading();
+    const generationBefore = server.route!.generation;
+    const before = calls();
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    const confirm = await waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        "[data-publish-confirm]",
+      );
+      expect(button).toBeTruthy();
+      expect(button!.disabled).toBe(false);
+      return button!;
+    });
+    fireEvent.click(confirm);
+    await pause();
+
+    expect(publishTemplate).not.toHaveBeenCalled();
+    expect(prepareInitialDraft).not.toHaveBeenCalled();
+    expect(calls()).toEqual(before);
+    // The borrowed page's draft is as it was.
+    expect(storedHeading()).toBe(headingBefore);
+    expect(server.route!.generation).toBe(generationBefore);
+    // Said, with the reason.
+    expect(toast.error).toHaveBeenCalledWith(
+      "Cannot publish: this page has no content of its own yet. Edit a section on it first.",
+    );
   });
 });
 

@@ -337,7 +337,11 @@ type RouteDocument = {
   /** The card's stored props, once a write stored the section. */
   props: Record<string, unknown> | null;
 };
-let server: { route: RouteDocument | null };
+let server: {
+  route: RouteDocument | null;
+  /** The Theme has no Home (index) document: only route documents. */
+  noHome?: boolean;
+};
 
 const routeSections = (route: RouteDocument) =>
   route.props === null
@@ -372,14 +376,18 @@ function contextOf(): StorefrontThemeEditorDTO {
     },
     theme: { id: "theme-1", name: "Theme", sourceGeneration: 1 },
     templates: [
-      {
-        id: "template-1",
-        type: "index",
-        name: "Home",
-        document: { version: 1, sections: [] },
-        draftGeneration: 1,
-        version: 1,
-      },
+      ...(server.noHome
+        ? []
+        : [
+            {
+              id: "template-1",
+              type: "index",
+              name: "Home",
+              document: { version: 1, sections: [] },
+              draftGeneration: 1,
+              version: 1,
+            },
+          ]),
       ...(server.route ? [routeTemplate(server.route)] : []),
     ],
   } as unknown as StorefrontThemeEditorDTO;
