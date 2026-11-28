@@ -149,28 +149,26 @@ export function normalizeEditorTemplateSearch(
       ? template.routePath
       : undefined);
   if (!template) return search;
-  // The address keeps only an id the page it shows owns (or a shared
-  // template). A route's document resolved as a stand-in for another page (a
-  // missing or stale id, or no shared template at all) is held in memory and
-  // never written: written, the next render would read it as an address
-  // naming that document and open its page.
+  // No address change on a fallback. A route's document resolved as a
+  // stand-in for another page (no id, an unknown id, or no shared template at
+  // all) is held in memory only, and the address stays as it came, until the
+  // author navigates: written, the next render would read the stand-in as an
+  // address naming that document and open its page.
   const templateId = canonicalEditorTemplateId(template, routePath);
-  const template_ = templateId === undefined ? search.template : template.type;
+  if (templateId === undefined) return search;
   if (
     search.templateId === templateId &&
-    search.template === template_ &&
+    search.template === template.type &&
     search.routePath === routePath
   ) {
     return search;
   }
-  const next: StorefrontThemeEditorSearch = {
+  return {
     ...search,
-    template: template_,
+    template: template.type,
+    templateId,
     ...(routePath !== undefined ? { routePath } : {}),
   };
-  if (templateId === undefined) delete next.templateId;
-  else next.templateId = templateId;
-  return next;
 }
 
 /**
@@ -263,9 +261,14 @@ export function toEditorRouteSearch(
   // A route's document borrowed for another page (Home when the Theme has no
   // shared document) is not written: `routePath` "/" is dropped from the
   // address, which would then name that document's own page.
+  const templateId = canonicalEditorTemplateId(template, routePath);
   return {
     ...toEditorTemplateSearch(template),
-    templateId: canonicalEditorTemplateId(template, routePath),
+    // A borrowed document says nothing about the page: the page's own kind.
+    ...(templateId === undefined
+      ? { template: templateTypeForRoute(routePath) }
+      : {}),
+    templateId,
     routePath,
   };
 }

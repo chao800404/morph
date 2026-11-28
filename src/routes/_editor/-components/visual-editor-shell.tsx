@@ -191,6 +191,7 @@ import {
 } from "@/lib/storefront/compiler/theme-route-registry";
 import {
   themeRoutePathAfterFileMovesFor,
+  routePageInThemeSource,
   themeRoutesFor,
 } from "@/lib/storefront/theme-framework/theme-routes";
 import { previewNavigationFor } from "@/lib/storefront/theme-framework/theme-preview-navigation";
@@ -6916,6 +6917,35 @@ export function VisualEditorShell({
     reducePreviewDocumentNavigation,
     initialPreviewDocumentNavigationState,
   );
+  /**
+   * The route-owned page the address names, when the Theme's saved source has
+   * no such page (`routePageInThemeSource`, the rule a publish also seals by).
+   * A page deleted in Code keeps its Document, and an address can still name
+   * it (by id, or by path): the editor says so and offers Home, and Publish
+   * refuses. Judged only once the Theme's files are read.
+   */
+  const missingRoutePage = useMemo(() => {
+    if (
+      themeFilesQuery.data === undefined ||
+      !search.routePath ||
+      !routeOwnsDocument(search.routePath)
+    ) {
+      return null;
+    }
+    const page = routePageInThemeSource(
+      context.theme.framework,
+      effectiveThemeFiles,
+      search.routePath,
+    );
+    // A registry with errors says nothing either way: no claim the page is
+    // gone (a publish still refuses it, against the revision it seals).
+    return page.ok || page.unknown ? null : { routePath: search.routePath };
+  }, [
+    context.theme.framework,
+    effectiveThemeFiles,
+    search.routePath,
+    themeFilesQuery.data,
+  ]);
   /** For the preview message handler, which is not rebuilt for it. */
   const themeRouteRegistryRef = useRef(themeRouteRegistry);
   themeRouteRegistryRef.current = themeRouteRegistry;
@@ -10818,6 +10848,12 @@ export function VisualEditorShell({
       draftGeneration: number;
     } | null> => {
       if (!activeTemplate) return null;
+      if (missingRoutePage) {
+        toast.error(
+          `Cannot ${verb}: ${missingRoutePage.routePath} is not a page of this Theme. Go back to Home, or restore the page in Code mode.`,
+        );
+        return null;
+      }
       const refreshTheme = () =>
         void queryClient.invalidateQueries({
           queryKey: storefrontThemeQueries.detail(
@@ -10928,6 +10964,7 @@ export function VisualEditorShell({
     [
       activeTemplate,
       layoutTemplate,
+      missingRoutePage,
       queryClient,
       search.routePath,
       workspaceScope,
@@ -21878,6 +21915,45 @@ export function VisualEditorShell({
                   : null
               }
             />
+          ) : null}
+          {missingRoutePage ? (
+            <div
+              role="alert"
+              data-editor-page-not-found={missingRoutePage.routePath}
+              className="border-b bg-destructive/5 px-4 py-2 text-xs"
+            >
+              <p className="font-medium text-destructive">Page not found</p>
+              <p className="text-muted-foreground">
+                {missingRoutePage.routePath} is not a page of this Theme. Its
+                content cannot be edited or published here.
+              </p>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="mt-1"
+                onClick={() => {
+                  const home =
+                    templateForRoute(context.templates, "/") ??
+                    context.templates.find(
+                      (template) =>
+                        !template.routePath && template.type !== "layout",
+                    );
+                  onSearchChange(
+                    home
+                      ? toEditorRouteSearch(home, "/")
+                      : {
+                          template: "index",
+                          templateId: undefined,
+                          section: undefined,
+                          routePath: undefined,
+                        },
+                  );
+                }}
+              >
+                Back to Home
+              </Button>
+            </div>
           ) : null}
           {refusedInlineText ? (
             <div

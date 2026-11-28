@@ -28,7 +28,10 @@ import {
   isSourceAnalysisRouteStructure,
   type StorefrontThemeEditorDTO,
 } from "@/lib/storefront/dto/storefront-theme.dto";
-import { themeRoutesFor } from "@/lib/storefront/theme-framework/theme-routes";
+import {
+  routePageInThemeSource,
+  themeRoutesFor,
+} from "@/lib/storefront/theme-framework/theme-routes";
 import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
 import { astroSourceDigest } from "@/lib/storefront/source-language/astro-instance-identity";
 import {
@@ -3344,7 +3347,11 @@ export const storefrontThemeDal = {
         ? { ok: false as const, reason: capability.reason }
         : legacyStart
           ? { ok: true as const }
-          : routePageInSource(capability.via, revisionFiles, routePath);
+          : routePageInThemeSource(
+              template.framework,
+              revisionFiles,
+              routePath,
+            );
       if (!page.ok) {
         throw new Error(
           `PUBLISH_ROUTE_MISSING: ${routePath} is no longer a page of this Theme, so its content cannot be published (${page.reason}). Restore the page in Code mode, or open a page the Theme has.`,

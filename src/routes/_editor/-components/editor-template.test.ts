@@ -350,11 +350,13 @@ describe("editor addresses as they settle over renders", () => {
     ],
   } as unknown as StorefrontThemeEditorDTO;
 
-  it("a blank or stale address with only route documents settles on Home, carrying no borrowed id", () => {
-    for (const start of [{}, { templateId: "gone-doc" }]) {
+  it("a blank or stale address with only route documents settles on Home: the address is never changed, the stand-in is held in memory", () => {
+    for (const start of [{}, { templateId: "gone-doc" }, { template: "page" }]) {
       const settled = settle(onlyRoutes, start);
-      expect(settled.url, JSON.stringify(start)).toEqual({});
+      // No replace: the address the author has is the address that settles.
+      expect(settled.url, JSON.stringify(start)).toEqual(toUrl(start));
       expect(settled.routePath).toBeUndefined();
+      expect(settled.active?.id).toBe("aboutus-doc");
     }
   });
 
@@ -371,8 +373,10 @@ describe("editor addresses as they settle over renders", () => {
       onlyRoutes,
       switchTo(onContact.url, onlyRoutes.templates[1]!, "/"),
     );
-    expect(home.url).toEqual({ template: "page" });
+    expect(home.url).toEqual({});
     expect(home.routePath).toBeUndefined();
+    // And a reload of that address: the same Home, still no page selected.
+    expect(settle(onlyRoutes, home.url).url).toEqual({});
   });
 
   it("an address naming a route document by id settles on its page; Home by Home's id settles on Home", () => {

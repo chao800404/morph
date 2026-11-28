@@ -51,11 +51,20 @@ import {
   pressTryAgain,
   firstWriteLanded,
   realKeyedRefused,
+  TREE,
+  file,
   type WriteRequest,
 } from "./visual-editor-shell-route-document-writes.harness";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
+import { storefrontThemeFileQueries } from "../-queries/storefront-theme-files.queries";
 import { heldContentMessage } from "@/lib/storefront/editor/content-rebase";
 import { MISSING_BASIS_MESSAGE } from "@/lib/storefront/editor/pending-content-write";
 import { UNCONFIRMED_SAVE_HOLD } from "./editor-unconfirmed-saves-notice";
@@ -125,6 +134,71 @@ describe("leaving the route's page once its document is adopted", () => {
     await waitFor(() => expect(host.search?.templateId).toBe("template-1"));
     expect(host.search?.routePath).toBeUndefined();
     expect(host.search?.template).toBe("index");
+  });
+});
+
+/**
+ * PR #495 owner review, invariant 2: a page the address names that the
+ * Theme's source does not have (deleted in Code; its Document kept) shows
+ * "Page not found" with a way Home, never the Document as a live page.
+ */
+describe("an address naming a page the Theme no longer has", () => {
+  it("says the page is not found and goes Home on request", async () => {
+    await openOn(headingReport);
+    // The Theme's routes read without errors (a root route), so the editor
+    // can tell a page the source does not have.
+    act(() => {
+      client.setQueryData(
+        storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
+        {
+          ...TREE,
+          files: [
+            ...TREE.files,
+            file(
+              "src/routes/__root.tsx",
+              [
+                'import { createRootRoute } from "@tanstack/react-router";',
+                "export const Route = createRootRoute({});",
+              ].join("\n"),
+            ),
+          ],
+        } as never,
+      );
+    });
+    // The page the address names was deleted in Code; its Document is kept.
+    act(() =>
+      host.go!({
+        routePath: "/gone-page",
+        section: undefined,
+        templateId: undefined,
+      }),
+    );
+    const banner = await waitFor(() => {
+      const element = document.querySelector(
+        '[data-editor-page-not-found="/gone-page"]',
+      );
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    expect(banner.textContent).toContain("Page not found");
+    // The page that exists is not one.
+    act(() => host.go!({ routePath: ROUTE_PATH }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-editor-page-not-found]")).toBeNull(),
+    );
+    act(() => host.go!({ routePath: "/gone-page" }));
+    const again = await waitFor(() => {
+      const element = document.querySelector(
+        '[data-editor-page-not-found="/gone-page"]',
+      );
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    fireEvent.click(within(again).getByRole("button", { name: "Back to Home" }));
+    // Home: "/" (the editor route drops it from the address), Home's own id.
+    await waitFor(() => expect(host.search?.routePath ?? "/").toBe("/"));
+    expect(host.search?.templateId).toBe("template-1");
+    expect(document.querySelector("[data-editor-page-not-found]")).toBeNull();
   });
 });
 

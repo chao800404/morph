@@ -13,6 +13,7 @@ import { tanstackStartFramework } from "./tanstack-start.framework";
 import { THEME_FRAMEWORK_IDS } from "./theme-framework.types";
 import {
   THEME_FRAMEWORK_ROUTES,
+  routePageInThemeSource,
   routeSourceContentTarget,
   routeSourcePathInfo,
   themeRoutePathAfterFileMovesFor,
@@ -318,5 +319,57 @@ describe("a source file as a route of the recorded framework (D7)", () => {
         contentTargetForRoutePath(info.routePath),
       );
     }
+  });
+});
+
+describe("whether a route Document's page is a page of the source (PR #495)", () => {
+  // A static page of the Starter's own routes, and the Starter without it.
+  const page = buildThemeRouteRegistry(STARTER_THEME_FILES).routes.find(
+    (route) =>
+      route.kind === "route" &&
+      route.path !== "/" &&
+      !route.path.includes("$"),
+  )!;
+  const withoutPage = STARTER_THEME_FILES.filter(
+    (file) => file.path !== page.sourcePath,
+  );
+
+  it("answers from the registry of the recorded framework, never a Document row", () => {
+    expect(page).toBeTruthy();
+    expect(
+      routePageInThemeSource("tanstack-start", STARTER_THEME_FILES, page.path),
+    ).toEqual({ ok: true });
+    expect(routePageInThemeSource(null, STARTER_THEME_FILES, page.path)).toEqual(
+      { ok: true },
+    );
+    expect(routePageInThemeSource("astro", ASTRO_PAGES, "/about/")).toEqual({
+      ok: true,
+    });
+  });
+
+  it("refuses a page the source no longer has, an endpoint, and an unknown framework", () => {
+    // The page deleted: its Document would still exist.
+    expect(
+      routePageInThemeSource("tanstack-start", withoutPage, page.path),
+    ).toMatchObject({ ok: false });
+    expect(
+      routePageInThemeSource("astro", ASTRO_PAGES.slice(0, 2), "/about"),
+    ).toEqual({ ok: false, reason: "/about is not a page in the Theme source" });
+    expect(
+      routePageInThemeSource(
+        "astro",
+        [
+          ...ASTRO_PAGES,
+          {
+            path: "src/pages/feed.ts",
+            content: "export const GET = () => new Response();",
+          },
+        ],
+        "/feed",
+      ),
+    ).toMatchObject({ ok: false });
+    expect(
+      routePageInThemeSource("next", STARTER_THEME_FILES, page.path),
+    ).toMatchObject({ ok: false });
   });
 });
