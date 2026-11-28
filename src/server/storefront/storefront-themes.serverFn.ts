@@ -724,11 +724,14 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
         },
         operation: async () => {
-          // Decides what a deployment record means here: with a deployer
-          // that uploads, a skip needs the current deployment policy; with
-          // the local operator-managed one, nothing is uploaded either way.
+          // Decides what a deployment record means here: a skip needs the
+          // current deployment policy unless the deployer is the local
+          // operator-managed one, which uploads nothing either way. Every
+          // other kind is held to it, an unavailable deployer included: with
+          // its binding or credentials missing it can upload nothing, so a
+          // publish must not report success by skipping an upload it needed.
           const deployer = createServerThemeWorkerDeployer();
-          const deploymentPolicyRequired = deployerUploadsPlan(deployer);
+          const deploymentPolicyRequired = deployer.kind !== "operator-managed";
           const result = await storefrontThemeDal.publishTemplate({
             ...data,
             createdBy: context.user.id,
@@ -915,7 +918,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                   storefrontId: data.storefrontId,
                   releaseId,
                   themeBuildId: result.themeBuildId,
-                  deploymentPolicyApplied: deploymentPolicyRequired,
+                  deploymentPolicyApplied: deployerUploadsPlan(deployer),
                 }),
               {
                 storefrontId: data.storefrontId,

@@ -35,7 +35,10 @@ const state = vi.hoisted(() => ({
   content: "c1",
   workerFlags: ["nodejs_compat"] as string[],
   deployOutcome: "ok" as "ok" | "fail",
-  deployerKind: "sandbox-wrangler" as "sandbox-wrangler" | "operator-managed",
+  deployerKind: "sandbox-wrangler" as
+    | "sandbox-wrangler"
+    | "operator-managed"
+    | "unavailable",
   /** The R2 read of the build's Worker config throws. */
   r2Throws: false,
   uploads: [] as Array<{ releaseId: string; plan: Record<string, unknown> }>,
@@ -130,6 +133,13 @@ vi.mock("@/lib/storefront/service/theme-worker-deployer.factory", () => ({
       releaseId: string;
       plan: Record<string, unknown>;
     }) => {
+      if (state.deployerKind === "unavailable") {
+        return {
+          success: false,
+          reason: "DEPLOYER_NOT_CONFIGURED",
+          message: "Cloudflare Sandbox binding or provider is not configured for deployment.",
+        };
+      }
       state.uploads.push({ releaseId: request.releaseId, plan: request.plan });
       return state.deployOutcome === "ok"
         ? {
@@ -501,6 +511,45 @@ describe("a deployer that does not upload (operator-managed, local only)", () =>
  * The deployment record is written after the release went live; a failure
  * to write it must not report a live publish or rollback as failed.
  */
+/**
+ * An unavailable deployer (its Sandbox binding or credentials missing) is not
+ * the operator-managed one: it can upload nothing, so a publish over a
+ * legacy record must neither be "already published" nor skip, and must not
+ * report success (Codex P2 on 1d420f3).
+ */
+describe("an unavailable deployer over a legacy record", () => {
+  it("does not call an unchanged publish already published, and fails rather than skipping", async () => {
+    const prior = addRelease({ themeBuildId: BUILD, content: "c1", metadata: { ...LEGACY } });
+    state.active = prior;
+    state.deployerKind = "unavailable";
+
+    const result = await publish();
+
+    expect(result).toMatchObject({
+      success: false,
+      error: "RELEASE_DEPLOYMENT_FAILED",
+    });
+    expect(state.active).toBe(prior);
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+
+  it("does not skip the upload of a content-only publish, and fails", async () => {
+    const prior = addRelease({ themeBuildId: BUILD, content: "c1", metadata: { ...LEGACY } });
+    state.active = prior;
+    state.content = "c2";
+    state.deployerKind = "unavailable";
+
+    const result = await publish();
+
+    expect(result).toMatchObject({
+      success: false,
+      error: "RELEASE_DEPLOYMENT_FAILED",
+    });
+    expect(state.active).toBe(prior);
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+});
+
 describe("a deployment record that cannot be written", () => {
   it("leaves a live publish successful, with a bookkeeping warning and fixed log fields", async () => {
     state.active = addRelease({ themeBuildId: BUILD, content: "c1", metadata: { ...LEGACY } });
@@ -528,6 +577,7 @@ describe("a deployment record that cannot be written", () => {
           storefrontId: SF,
           releaseId: state.active,
           themeBuildId: BUILD,
+          attempts: 3,
         },
       );
       expect(JSON.stringify(error.mock.calls)).not.toContain("secret-ish");

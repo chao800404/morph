@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
 import { paginationOf, type Pagination } from "@/lib/db/server-result";
-import { withReleaseNote } from "@/lib/storefront/release-note";
+import { normalizeReleaseNote } from "@/lib/storefront/release-note";
+import type { ReleasePreview } from "@/lib/storefront/release-preview";
 import {
   DEPLOYED_THEME_BUILD_METADATA_KEY,
   DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY,
@@ -13,7 +14,6 @@ import {
   storefrontThemeBuilds,
   storefronts,
 } from "@/db/storefront.schema";
-import type { Metadata } from "@/db/json";
 import type { StorefrontReleaseDTO } from "@/lib/storefront/dto/storefront-release.dto";
 import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 
@@ -301,22 +301,26 @@ export const storefrontReleaseDal = {
    * Scoped by storefront so a release id alone never authorises the write.
    */
   /**
-   * Replaces a release's metadata wholesale.
+   * Records a release's preview capture (`preview` in its metadata).
    *
-   * Separate from `renameRelease` because the caller here is the queue, which
-   * has already merged what it is changing into the metadata it read. Still
-   * scoped by storefront, and still touches nothing but `metadata`: a release
-   * points at an immutable build, and no write here may alter what is served.
+   * One UPDATE that sets that one field of the stored JSON. Every metadata
+   * writer works this way (the note, the deployment record), so none can
+   * restore or erase another's fields from a copy it read earlier. Scoped by
+   * storefront, and touches nothing but `metadata`: a release points at an
+   * immutable build, and no write here may alter what is served.
    */
-  async setReleaseMetadata(data: {
+  async setReleasePreview(data: {
     storefrontId: string;
     releaseId: string;
-    metadata: Metadata | null;
+    preview: ReleasePreview;
   }): Promise<void> {
     const db = await getDb();
     await db
       .update(storefrontReleases)
-      .set({ metadata: data.metadata, updatedAt: new Date().toISOString() })
+      .set({
+        metadata: sql`json_set(coalesce(${storefrontReleases.metadata}, '{}'), '$.preview', json(${JSON.stringify(data.preview)}))` as never,
+        updatedAt: new Date().toISOString(),
+      })
       .where(
         and(
           eq(storefrontReleases.id, data.releaseId),
@@ -326,23 +330,32 @@ export const storefrontReleaseDal = {
       );
   },
 
+  /**
+   * Rewrites what a release says it was for.
+   *
+   * Only the note changes: a release points at an immutable build and content
+   * publication, and renaming must not become a way to alter what is served.
+   * Scoped by storefront so a release id alone never authorises the write.
+   *
+   * One UPDATE that sets (or, for an empty note, removes) only the `note`
+   * field of the stored JSON, so a deployment record or preview written
+   * meanwhile is neither restored nor erased. Metadata left with no field
+   * at all is stored as NULL, as before.
+   */
   async renameRelease(data: {
     storefrontId: string;
     releaseId: string;
     note: string;
   }): Promise<StorefrontReleaseDTO> {
-    const existing = await this.getById(data.storefrontId, data.releaseId);
-    if (!existing) {
-      throw new Error(
-        `RELEASE_NOT_FOUND: Release "${data.releaseId}" was not found for this storefront.`,
-      );
-    }
-
+    const note = normalizeReleaseNote(data.note);
+    const next = note
+      ? sql`json_set(coalesce(${storefrontReleases.metadata}, '{}'), '$.note', ${note})`
+      : sql`json_remove(coalesce(${storefrontReleases.metadata}, '{}'), '$.note')`;
     const db = await getDb();
     const [updated] = await db
       .update(storefrontReleases)
       .set({
-        metadata: withReleaseNote(existing.metadata, data.note),
+        metadata: sql`nullif(${next}, '{}')` as never,
         updatedAt: new Date().toISOString(),
       })
       .where(

@@ -216,27 +216,47 @@ export const DEPLOYMENT_RECORD_FAILURE_LOG_LABEL =
 export const DEPLOYMENT_RECORD_WARNING =
   "DEPLOYMENT_RECORD_NOT_WRITTEN: The release is live, but its deployment record could not be saved; the next publish of this build will upload it again.";
 
+/** Attempts at the deployment record before it becomes a warning. */
+export const DEPLOYMENT_RECORD_ATTEMPTS = 3;
+
+/** Waits between attempts: short, since the caller still holds the lease. */
+const DEPLOYMENT_RECORD_BACKOFF_MS = [50, 150] as const;
+
 /**
  * Writes a deployment record after the release went live, turning a failure
- * into a warning instead of a failed publish or rollback. Logged with fixed
- * fields only (ids, never the error's text, which may quote values).
+ * into a warning instead of a failed publish or rollback.
+ *
+ * The record is one idempotent UPDATE, so it is tried up to
+ * DEPLOYMENT_RECORD_ATTEMPTS times with a short backoff, still under the
+ * caller's lease, before giving up: a missing went-live marker lets a later
+ * publish re-seal content a rollback took off (resolveCarriedRevisions), and
+ * a missing policy removal can leave a stale stamp. Logged with fixed fields
+ * only (ids, never the error's text, which may quote values).
  */
 export async function recordDeploymentOrWarn(
   record: () => Promise<unknown> | undefined,
   ids: { storefrontId: string; releaseId: string; themeBuildId: string },
+  wait: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms)),
 ): Promise<string | undefined> {
-  try {
-    await record();
-    return undefined;
-  } catch {
-    console.error(DEPLOYMENT_RECORD_FAILURE_LOG_LABEL, {
-      code: "DEPLOYMENT_RECORD_NOT_WRITTEN",
-      storefrontId: ids.storefrontId,
-      releaseId: ids.releaseId,
-      themeBuildId: ids.themeBuildId,
-    });
-    return DEPLOYMENT_RECORD_WARNING;
+  for (let attempt = 1; attempt <= DEPLOYMENT_RECORD_ATTEMPTS; attempt += 1) {
+    try {
+      await record();
+      return undefined;
+    } catch {
+      if (attempt < DEPLOYMENT_RECORD_ATTEMPTS) {
+        await wait(DEPLOYMENT_RECORD_BACKOFF_MS[attempt - 1] ?? 150);
+      }
+    }
   }
+  console.error(DEPLOYMENT_RECORD_FAILURE_LOG_LABEL, {
+    code: "DEPLOYMENT_RECORD_NOT_WRITTEN",
+    storefrontId: ids.storefrontId,
+    releaseId: ids.releaseId,
+    themeBuildId: ids.themeBuildId,
+    attempts: DEPLOYMENT_RECORD_ATTEMPTS,
+  });
+  return DEPLOYMENT_RECORD_WARNING;
 }
 
 export async function readGeneratedWorkerConfig(

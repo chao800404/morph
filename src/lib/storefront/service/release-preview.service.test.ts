@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Metadata } from "@/db/json";
-import { readReleasePreview } from "@/lib/storefront/release-preview";
+import {
+  readReleasePreview,
+  withReleasePreview,
+} from "@/lib/storefront/release-preview";
 import {
   captureReleasePreview,
   type CaptureReleasePreviewPorts,
@@ -28,9 +31,9 @@ function makePorts(
     putObject: async (key, bytes) => {
       stored.set(key, bytes);
     },
-    getReleaseMetadata: async () => metadata.value,
-    setReleaseMetadata: async (_id, next) => {
-      metadata.value = next;
+    // As the DAL writes it: the one `preview` field, beside the rest.
+    setReleasePreview: async (_id, preview) => {
+      metadata.value = withReleasePreview(metadata.value, preview);
     },
     now: () => new Date("2026-09-02T10:00:00.000Z"),
     ...overrides,

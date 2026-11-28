@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   activateReleaseWithDeployment,
+  DEPLOYMENT_RECORD_ATTEMPTS,
   deployReleaseArtifact,
   deployWithRecovery,
+  recordDeploymentOrWarn,
 } from "./storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "./release-deployment-failure";
 import { UnavailableThemeWorkerDeployer } from "./theme-worker-deployer.types";
@@ -528,6 +530,48 @@ describe("recording what the Theme Worker runs", () => {
     });
   });
 
+  it("retries the record write, and needs no warning when a later attempt lands", async () => {
+    const recordDeployedThemeBuild = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("D1_ERROR"))
+      .mockResolvedValue(true);
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer: okDeployer(),
+      r2Bucket: r2(),
+      ports: ports({ recordDeployedThemeBuild }),
+    });
+
+    expect(result.success).toBe(true);
+    expect(result).not.toHaveProperty("bookkeepingWarning");
+    expect(recordDeployedThemeBuild).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns only after every attempt failed, waiting between them", async () => {
+    const record = vi.fn(async () => {
+      throw new Error("D1_ERROR");
+    });
+    const waits: number[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const warning = await recordDeploymentOrWarn(
+        record,
+        { storefrontId: "sf_1", releaseId: "rel_1", themeBuildId: "bld_1" },
+        async (ms) => {
+          waits.push(ms);
+        },
+      );
+      expect(warning).toMatch(/^DEPLOYMENT_RECORD_NOT_WRITTEN: /);
+      expect(record).toHaveBeenCalledTimes(DEPLOYMENT_RECORD_ATTEMPTS);
+      expect(DEPLOYMENT_RECORD_ATTEMPTS).toBe(3);
+      expect(waits).toEqual([50, 150]);
+      expect(error).toHaveBeenCalledOnce();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("reports a live activation whose record could not be written as a success with a warning", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -557,6 +601,7 @@ describe("recording what the Theme Worker runs", () => {
           storefrontId: "sf_1",
           releaseId: "rel_1",
           themeBuildId: "bld_1",
+          attempts: 3,
         },
       );
     } finally {

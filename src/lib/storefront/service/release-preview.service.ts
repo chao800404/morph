@@ -1,8 +1,7 @@
-import type { Metadata } from "@/db/json";
 import {
   RELEASE_PREVIEW_VIEWPORTS,
   releasePreviewKey,
-  withReleasePreview,
+  type ReleasePreview,
   type ReleasePreviewViewport,
 } from "@/lib/storefront/release-preview";
 import type { ThemeScreenshotter } from "./theme-screenshot.types";
@@ -18,11 +17,14 @@ export interface CaptureReleasePreviewPorts {
   /** Where the release can be reached, or null when it is not servable. */
   resolvePreviewUrl: (releaseId: string) => Promise<string | null>;
   putObject: (key: string, bytes: Uint8Array) => Promise<void>;
-  /** Reads the metadata to merge into, so the publish note is not lost. */
-  getReleaseMetadata: (releaseId: string) => Promise<Metadata | null>;
-  setReleaseMetadata: (
+  /**
+   * Records the capture on the release. Writes that one field only
+   * (`storefrontReleaseDal.setReleasePreview`), so the publish note and the
+   * deployment record beside it are never replaced by an earlier copy.
+   */
+  setReleasePreview: (
     releaseId: string,
-    metadata: Metadata | null,
+    preview: ReleasePreview,
   ) => Promise<void>;
   now?: () => Date;
 }
@@ -74,15 +76,11 @@ export async function captureReleasePreview(
       string
     >;
 
-    const existing = await ports.getReleaseMetadata(releaseId);
-    await ports.setReleaseMetadata(
-      releaseId,
-      withReleasePreview(existing, {
-        desktopKey: keys.desktop,
-        mobileKey: keys.mobile,
-        capturedAt: (ports.now?.() ?? new Date()).toISOString(),
-      }),
-    );
+    await ports.setReleasePreview(releaseId, {
+      desktopKey: keys.desktop,
+      mobileKey: keys.mobile,
+      capturedAt: (ports.now?.() ?? new Date()).toISOString(),
+    });
 
     return {
       status: "captured",
