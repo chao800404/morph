@@ -487,6 +487,31 @@ async function readThemeSourceGeneration(
  * The page an Astro Theme's registry lists at `routePath`: a route, not an
  * endpoint, not dynamic (the registry's `dynamic` alone decides, Q6).
  */
+/**
+ * Whether the saved source (or a source revision) still has the page a route
+ * document holds content for, by the routes of the framework the Theme
+ * records: Start's route files, or an Astro Theme's pages. One rule for the
+ * route ensure and for a publish of the route's document: deleting a page
+ * keeps its document, which must then not be sealed as a live page.
+ */
+function routePageInSource(
+  via: "start" | "astro",
+  files: readonly { path: string; content: string }[],
+  routePath: string,
+): Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }> {
+  if (via === "astro") {
+    const page = astroPageAt(files, routePath);
+    return page.ok ? { ok: true } : { ok: false, reason: page.reason };
+  }
+  const registry = buildThemeRouteRegistry(files);
+  return registry.valid && findBoundTemplateRoute(registry, routePath)
+    ? { ok: true }
+    : {
+        ok: false,
+        reason: `${routePath} is not a route in the saved Theme source.`,
+      };
+}
+
 function astroPageAt(
   files: readonly { path: string; content: string }[],
   routePath: string,
@@ -2591,21 +2616,8 @@ export const storefrontThemeDal = {
     if (!capability.ok) return { ok: false, reason: capability.reason };
 
     const files = await listThemeSourceFiles(data.storefrontId, data.themeId);
-    if (capability.via === "astro") {
-      const page = astroPageAt(files, target.routePath);
-      if (!page.ok) return { ok: false, reason: page.reason };
-    } else {
-      const registry = buildThemeRouteRegistry(files);
-      if (
-        !registry.valid ||
-        !findBoundTemplateRoute(registry, target.routePath)
-      ) {
-        return {
-          ok: false,
-          reason: `${target.routePath} is not a route in the saved Theme source.`,
-        };
-      }
-    }
+    const page = routePageInSource(capability.via, files, target.routePath);
+    if (!page.ok) return page;
 
     const readExisting = async () => {
       const [row] = await db
@@ -3167,6 +3179,7 @@ export const storefrontThemeDal = {
         draftRevisionId: storefrontThemeTemplates.draftRevisionId,
         publishedRevisionId: storefrontThemeTemplates.publishedRevisionId,
         draftGeneration: storefrontThemeTemplates.draftGeneration,
+        routePath: storefrontThemeTemplates.routePath,
         publishedSourceRevisionId: storefrontThemes.publishedSourceRevisionId,
         releaseGeneration: storefrontThemes.releaseGeneration,
         sourceGeneration: storefrontThemes.sourceGeneration,
@@ -3304,6 +3317,40 @@ export const storefrontThemeDal = {
 
     // The revision and its build are settled, and nothing has been written.
     await data.verifySourceRevision(sourceRevisionId);
+
+    // A route's own document is sealed only while the source this publish
+    // seals still has that page. Deleting a page keeps its document, and an
+    // editor address can still name it (by id, or by its stored path): it is
+    // refused, never published as a live page nothing serves.
+    if (template.routePath) {
+      const routePath = template.routePath;
+      const capability = designWriteCapability(
+        template.framework,
+        "route-document-create",
+      );
+      const revisionFiles = (
+        await data.readSourceRevisionFiles(sourceRevisionId)
+      ).filter(
+        (file): file is { path: string; content: string } =>
+          typeof file.content === "string",
+      );
+      // A Start source with no route files is a legacy Theme, which has no
+      // route registry to judge against (as `resolveSectionSourceComponent`).
+      const legacyStart =
+        capability.ok &&
+        capability.via === "start" &&
+        !revisionFiles.some((file) => file.path.startsWith("src/routes/"));
+      const page = !capability.ok
+        ? { ok: false as const, reason: capability.reason }
+        : legacyStart
+          ? { ok: true as const }
+          : routePageInSource(capability.via, revisionFiles, routePath);
+      if (!page.ok) {
+        throw new Error(
+          `PUBLISH_ROUTE_MISSING: ${routePath} is no longer a page of this Theme, so its content cannot be published (${page.reason}). Restore the page in Code mode, or open a page the Theme has.`,
+        );
+      }
+    }
 
     const [revision] = await db
       .select({ document: storefrontThemeTemplateRevisions.document })

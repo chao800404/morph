@@ -583,6 +583,7 @@ import {
   type PreviewFrameLoadWatchdog,
 } from "./preview-frame-load-watchdog";
 import {
+  canonicalEditorTemplateId,
   editorPublishTargetKey,
   editorRoutePathsMatch,
   resolveEditorTemplate,
@@ -13303,14 +13304,24 @@ export function VisualEditorShell({
         )),
   });
 
+  // The address names the document it shows; a route's document borrowed
+  // for another page is never written into it (`canonicalEditorTemplateId`).
+  const canonicalTemplateId = canonicalEditorTemplateId(
+    activeTemplate,
+    search.routePath,
+  );
   useEffect(() => {
-    if (activeTemplate && search.templateId !== activeTemplate.id) {
+    if (
+      activeTemplate &&
+      canonicalTemplateId !== undefined &&
+      search.templateId !== canonicalTemplateId
+    ) {
       onSearchChange({
         template: activeTemplate.type,
-        templateId: activeTemplate.id,
+        templateId: canonicalTemplateId,
       });
     }
-  }, [activeTemplate, onSearchChange, search.templateId]);
+  }, [activeTemplate, canonicalTemplateId, onSearchChange, search.templateId]);
 
   useEffect(() => {
     const nextWidth =

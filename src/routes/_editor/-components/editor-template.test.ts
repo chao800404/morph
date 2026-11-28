@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import {
+  canonicalEditorTemplateId,
   editorPublishTargetKey,
   editorRoutePathsMatch,
   normalizeEditorTemplateSearch,
@@ -11,6 +12,7 @@ import {
   routeTemplatePlaceholderId,
   templateAppliesToRoute,
   templateForRoute,
+  toEditorRouteSearch,
 } from "./editor-template";
 
 const context = {
@@ -267,5 +269,126 @@ describe("editorRoutePathsMatch", () => {
     expect(editorRoutePathsMatch("/products", undefined)).toBe(false);
     expect(editorRoutePathsMatch("/products", "/")).toBe(false);
     expect(editorRoutePathsMatch("/products", "/products/$slug")).toBe(false);
+  });
+});
+
+/**
+ * PR #495 review (Codex round 2, item 1): navigation as it settles, over the
+ * renders the editor makes. Each pass is what one render does with the
+ * address: the editor route's normalization (`normalizeEditorTemplateSearch`,
+ * written back by its effect), the shell's own write of the document it
+ * shows (`canonicalEditorTemplateId`), and the route's search middleware,
+ * which drops default values (`stripSearchParams` in the editor route:
+ * template "index", viewport "desktop", routePath "/") and undefined keys.
+ */
+describe("editor addresses as they settle over renders", () => {
+  const DEFAULTS = { template: "index", viewport: "desktop", routePath: "/" };
+  const toUrl = (search: Record<string, unknown>) => {
+    const url: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(search)) {
+      if (value === undefined) continue;
+      if (DEFAULTS[key as keyof typeof DEFAULTS] === value) continue;
+      url[key] = value;
+    }
+    return url;
+  };
+  const read = (url: Record<string, unknown>) =>
+    ({
+      template: "index",
+      viewport: "desktop",
+      ...url,
+    }) as StorefrontThemeEditorSearch;
+  function settle(
+    context: StorefrontThemeEditorDTO,
+    start: Record<string, unknown>,
+  ) {
+    let url = toUrl(start);
+    for (let pass = 0; pass < 6; pass++) {
+      const search = read(url);
+      const normalized = normalizeEditorTemplateSearch(context, search);
+      let next: Record<string, unknown> =
+        normalized === search
+          ? { ...search }
+          : {
+              ...search,
+              template: normalized.template,
+              templateId: normalized.templateId,
+              ...(normalized.routePath !== undefined
+                ? { routePath: normalized.routePath }
+                : {}),
+            };
+      const active = resolveEditorTemplate(context, normalized);
+      const canonical = canonicalEditorTemplateId(active, normalized.routePath);
+      if (active && canonical !== undefined && normalized.templateId !== canonical) {
+        next = { ...next, template: active.type, templateId: canonical };
+      }
+      const nextUrl = toUrl(next);
+      if (JSON.stringify(nextUrl) === JSON.stringify(url)) {
+        return { url, active, routePath: normalized.routePath };
+      }
+      url = nextUrl;
+    }
+    throw new Error(`never settled: ${JSON.stringify(url)}`);
+  }
+  /** A page-list switch, as the shell sends it (`toEditorRouteSearch`). */
+  const switchTo = (
+    url: Record<string, unknown>,
+    template: StorefrontThemeEditorDTO["templates"][number],
+    routePath: string,
+  ) => ({ ...url, ...toEditorRouteSearch(template, routePath) });
+
+  const onlyRoutes = {
+    templates: [
+      { id: "aboutus-doc", type: "page", name: "/aboutus", routePath: "/aboutus" },
+      { id: "contact-doc", type: "page", name: "/contact", routePath: "/contact" },
+    ],
+  } as unknown as StorefrontThemeEditorDTO;
+  const withHome = {
+    templates: [
+      { id: "index-template", type: "index", name: "Home" },
+      { id: "aboutus-doc", type: "page", name: "/aboutus", routePath: "/aboutus" },
+    ],
+  } as unknown as StorefrontThemeEditorDTO;
+
+  it("a blank or stale address with only route documents settles on Home, carrying no borrowed id", () => {
+    for (const start of [{}, { templateId: "gone-doc" }]) {
+      const settled = settle(onlyRoutes, start);
+      expect(settled.url, JSON.stringify(start)).toEqual({});
+      expect(settled.routePath).toBeUndefined();
+    }
+  });
+
+  it("Home from the page list with no Home document settles on Home, not on the borrowed document's page", () => {
+    const onContact = settle(onlyRoutes, { routePath: "/contact" });
+    expect(onContact.url).toEqual({
+      template: "page",
+      templateId: "contact-doc",
+      routePath: "/contact",
+    });
+    // The page list borrows a route document for Home (borrowableTemplate);
+    // "/" is dropped from the address by the middleware.
+    const home = settle(
+      onlyRoutes,
+      switchTo(onContact.url, onlyRoutes.templates[1]!, "/"),
+    );
+    expect(home.url).toEqual({ template: "page" });
+    expect(home.routePath).toBeUndefined();
+  });
+
+  it("an address naming a route document by id settles on its page; Home by Home's id settles on Home", () => {
+    const about = settle(withHome, { templateId: "aboutus-doc" });
+    expect(about.url).toEqual({
+      template: "page",
+      templateId: "aboutus-doc",
+      routePath: "/aboutus",
+    });
+    expect(about.active?.id).toBe("aboutus-doc");
+    const home = settle(
+      withHome,
+      switchTo(about.url, withHome.templates[0]!, "/"),
+    );
+    expect(home.url).toEqual({ templateId: "index-template" });
+    expect(home.active?.id).toBe("index-template");
+    expect(home.routePath).toBeUndefined();
   });
 });

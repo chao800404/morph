@@ -7025,12 +7025,25 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
     expect(releases()).toEqual([]);
   });
 
+  // PR #495 review (Codex round 2, item 2): a route document is now refused
+  // for its missing page before any hidden section is judged, whether or not
+  // it hides one (`PUBLISH_ROUTE_MISSING`); this used to reach the hidden
+  // section check and be refused there as no-call-site.
   it("refuses a route document whose route is no longer in the Theme", async () => {
     seed({ type: "page", routePath: "/aboutus" });
     await expect(publish(twoRoutes(false))).rejects.toThrow(
-      /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: .*"hero" on the \/aboutus page \(no-call-site\)/,
+      "PUBLISH_ROUTE_MISSING: /aboutus is no longer a page of this Theme",
     );
     expect(releases()).toEqual([]);
+  });
+
+  it("reverse: a route document whose route the sealed source has passes the route check", async () => {
+    seed({ type: "page", routePath: "/aboutus" });
+    await expect(
+      publish(
+        revision([["src/routes/aboutus.tsx", productRoute("/aboutus", false)]]),
+      ),
+    ).resolves.toMatchObject({ releaseId: expect.any(String) });
   });
 
   /**
@@ -8593,6 +8606,15 @@ export const Route = createRootRoute({ component: () => <main /> });`,
 export const Route = createFileRoute("/")({ component: () => <main /> });`,
         mime: "text/typescript",
         entry: 1,
+      },
+      // The page `tpl-about` holds content for: a publish seals a route's
+      // document only while the source has its page (PUBLISH_ROUTE_MISSING).
+      {
+        path: "src/routes/about.tsx",
+        content: `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("/about")({ component: () => <main /> });`,
+        mime: "text/typescript",
+        entry: 0,
       },
       {
         path: "src/components/sections/Hero.tsx",
