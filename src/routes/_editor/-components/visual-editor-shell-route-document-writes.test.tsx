@@ -84,6 +84,51 @@ describe("the fixture", () => {
 });
 
 /**
+ * PR #495 review P1, on the mounted editor: once the route's own document is
+ * adopted, an address that keeps its id and drops the route is that route's
+ * page again (the frame and the document never part); Home is reached by
+ * Home's own id, and then nothing of the route's document is held.
+ */
+describe("leaving the route's page once its document is adopted", () => {
+  it("an address keeping the route document's id is its page; Home by Home's id holds Home's document", async () => {
+    await openOn(headingReport);
+    await type("Default heading", "Value 1");
+    await pause();
+    await expectAdopted();
+    expect(host.search?.routePath).toBe(ROUTE_PATH);
+
+    // The editor's address names the adopted document (the editor route
+    // writes the normalized id into it; this host keeps only what it is
+    // given), and the route is dropped.
+    act(() =>
+      host.go!({
+        routePath: undefined,
+        section: undefined,
+        templateId: ROUTE_DOC_ID,
+      }),
+    );
+    await waitFor(() =>
+      expect(host.search).toMatchObject({
+        templateId: ROUTE_DOC_ID,
+        routePath: ROUTE_PATH,
+      }),
+    );
+
+    act(() =>
+      host.go!({
+        routePath: undefined,
+        section: undefined,
+        template: "index",
+        templateId: "template-1",
+      }),
+    );
+    await waitFor(() => expect(host.search?.templateId).toBe("template-1"));
+    expect(host.search?.routePath).toBeUndefined();
+    expect(host.search?.template).toBe("index");
+  });
+});
+
+/**
  * Stage 1 of "refuse an existing-Document content write that has no version
  * basis": input made while the route had no document carries no basis, and
  * goes with none only onto a document this editor confirmed creating (the

@@ -131,19 +131,21 @@ export function resolveEditorTemplate(
 export function normalizeEditorTemplateSearch(
   context: StorefrontThemeEditorDTO,
   search: StorefrontThemeEditorSearch,
-  options: Readonly<{ completeEntryRoute?: boolean }> = {},
 ): StorefrontThemeEditorSearch {
   const template = resolveEditorTemplate(context, search);
-  // An address the editor is entered on that names a route's own document by
-  // id, with no route, is that route's page: the document answers for that
-  // path and no other. Left without its route, the preview framed the home
-  // page while the editor held the route's document. Only on entry: once the
-  // editor is running, a search without a route is the author leaving the
-  // route (a page switch keeps the route document's id until the switch
-  // settles), and putting the route back would undo the switch.
+  // An address naming a route's own document by id, with no route, is that
+  // route's page: the document answers for that path and no other. Decided by
+  // the address alone, so arrival, reload and history agree. Left without its
+  // route, the preview framed the home page while the editor held (and would
+  // publish) the route's document. Only an exact match of the id the address
+  // supplies: a missing or unknown id that falls back to some document names
+  // no route. A switch to Home carries Home's own id (`toEditorRouteSearch`),
+  // never the left page's.
   const routePath =
     search.routePath ??
-    (options.completeEntryRoute && template?.routePath
+    (search.templateId !== undefined &&
+    template?.id === search.templateId &&
+    template.routePath
       ? template.routePath
       : undefined);
   if (
@@ -161,27 +163,6 @@ export function normalizeEditorTemplateSearch(
     templateId: template.id,
     ...(routePath !== undefined ? { routePath } : {}),
   };
-}
-
-/**
- * The address the editor was entered on, while the search is still that
- * address: no route yet, and the same template id. `null` once the editor
- * has left it (a route was named, or another template chosen), after which
- * no route is completed again (`normalizeEditorTemplateSearch`).
- */
-export type EditorEntryAddress = Readonly<{
-  templateId: string | undefined;
-}> | null;
-
-export function stillOnEntryAddress(
-  entry: EditorEntryAddress,
-  search: StorefrontThemeEditorSearch,
-): boolean {
-  return (
-    entry !== null &&
-    search.routePath === undefined &&
-    search.templateId === entry.templateId
-  );
 }
 
 /**

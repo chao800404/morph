@@ -21,11 +21,7 @@ import {
   VisualEditorShell,
   type EditorNavigationGuard,
 } from "../../../../-components/visual-editor-shell";
-import {
-  normalizeEditorTemplateSearch,
-  stillOnEntryAddress,
-  type EditorEntryAddress,
-} from "../../../../-components/editor-template";
+import { normalizeEditorTemplateSearch } from "../../../../-components/editor-template";
 import { storefrontThemeFileQueries } from "../../../../-queries/storefront-theme-files.queries";
 import { storefrontThemeQueries } from "../../../../-queries/storefront-theme.queries";
 
@@ -221,18 +217,7 @@ function ReadyVisualEditorRoute({
   themeReadSentUnder: number | undefined;
   onRetryThemeRead: () => void;
 }) {
-  // The address the editor was entered on; left for good once the search
-  // names a route or another template (`stillOnEntryAddress`).
-  const entryAddress = useRef<EditorEntryAddress>({
-    templateId: search.templateId,
-  });
-  const onEntryAddress = stillOnEntryAddress(entryAddress.current, search);
-  useEffect(() => {
-    if (!onEntryAddress) entryAddress.current = null;
-  }, [onEntryAddress]);
-  const normalizedSearch = normalizeEditorTemplateSearch(context, search, {
-    completeEntryRoute: onEntryAddress,
-  });
+  const normalizedSearch = normalizeEditorTemplateSearch(context, search);
   const shouldNormalizeSearch = normalizedSearch !== search;
   const normalizedTemplateId = normalizedSearch.templateId;
   const normalizedTemplateType = normalizedSearch.template;

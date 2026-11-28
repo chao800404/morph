@@ -12,6 +12,7 @@ import {
   enableSelection,
   openContentTab,
   previewFrame,
+  previewFrameOf,
 } from "./helpers";
 import { isServerFn } from "./helpers/editor-writes-paused";
 import { THEMES, serverFn } from "./native-acceptance";
@@ -498,8 +499,14 @@ test.describe("the editor adopting a route document it just created", () => {
       await titleField(page).press("Tab");
       await expect.poll(() => held.reached, { timeout: 30_000 }).toBe(true);
 
-      // The author goes to the home page: a real page switch.
-      await page.evaluate(() => {
+      // The author goes to the home page: a real page switch. As the page list
+      // does it (`toEditorRouteSearch` for "/", whose default route the
+      // address drops), the address names Home's own document: an address
+      // keeping this page's document id is this page (PR #495 review P1:
+      // leaving it there framed / while the editor held, and would publish,
+      // the route's document).
+      const homeId = homeTemplateId!;
+      await page.evaluate((homeId) => {
         const router = (
           window as unknown as {
             __TSR_ROUTER__: {
@@ -518,10 +525,12 @@ test.describe("the editor adopting a route document it just created", () => {
             const next = { ...previous };
             delete next.routePath;
             delete next.section;
+            next.template = "index";
+            next.templateId = homeId;
             return next;
           },
         });
-      });
+      }, homeId);
       await expect(leaveDialog(page)).toHaveAttribute(
         "data-editor-leave-kind",
         "switch-page",
@@ -540,6 +549,37 @@ test.describe("the editor adopting a route document it just created", () => {
       await expect
         .poll(async () => (await storedOn(page)).route, { timeout: 30_000 })
         .toBe(third);
+
+      // Home, and only Home: the frame shows / and the address names Home's
+      // document, after the switch, a reload, and Back then Forward.
+      const framePath = () => {
+        const frame = previewFrameOf(page);
+        return frame ? new URL(frame.url()).pathname : null;
+      };
+      const expectHome = async (when: string) => {
+        await expect
+          .poll(framePath, { timeout: 90_000, message: `${when}: the frame shows /` })
+          .toBe("/");
+        expect(urlTemplateId(page), `${when}: the address names Home's document`).toBe(homeId);
+        expect(new URL(page.url()).searchParams.get("routePath")).toBeNull();
+      };
+      await expectHome("after the switch");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("button", { name: /^Publish$/ })).toBeVisible({
+        timeout: 45_000,
+      });
+      await expectHome("after a reload");
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect
+        .poll(framePath, {
+          timeout: 90_000,
+          message: "Back: the frame shows the route again",
+        })
+        .toBe(HOME_ROUTE);
+      expect(new URL(page.url()).searchParams.get("routePath")).toBe(HOME_ROUTE);
+      expect(urlTemplateId(page)).toBe((await storedOn(page)).routeTemplateId);
+      await page.goForward({ waitUntil: "domcontentloaded" });
+      await expectHome("after Forward");
     } finally {
       // Never leave the answer waiting, whatever failed above.
       held.release();

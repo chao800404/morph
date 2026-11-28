@@ -9,7 +9,6 @@ import {
   routeOwnsDocument,
   routePathFromTemplatePlaceholder,
   routeTemplatePlaceholderId,
-  stillOnEntryAddress,
   templateAppliesToRoute,
   templateForRoute,
 } from "./editor-template";
@@ -141,18 +140,16 @@ describe("routes with a document of their own", () => {
     expect(routeOwnsDocument("/journal/$slug")).toBe(false);
   });
 
-  const entry = { completeEntryRoute: true } as const;
-
   it("opens an address naming a route's own document on that route's page", () => {
     // Before: the search kept no route, so the preview framed the home page
     // while the editor held the /aboutus document (D3 batch 1, seen on
     // `07e9158`).
     expect(
-      normalizeEditorTemplateSearch(
-        withRoutes,
-        { template: "page", templateId: "aboutus-doc", viewport: "desktop" },
-        entry,
-      ),
+      normalizeEditorTemplateSearch(withRoutes, {
+        template: "page",
+        templateId: "aboutus-doc",
+        viewport: "desktop",
+      }),
     ).toEqual({
       template: "page",
       templateId: "aboutus-doc",
@@ -161,49 +158,68 @@ describe("routes with a document of their own", () => {
     });
     // Without the type, too: the id alone names the page.
     expect(
-      normalizeEditorTemplateSearch(
-        withRoutes,
-        { templateId: "aboutus-doc", viewport: "desktop" } as StorefrontThemeEditorSearch,
-        entry,
-      ).routePath,
+      normalizeEditorTemplateSearch(withRoutes, {
+        templateId: "aboutus-doc",
+        viewport: "desktop",
+      } as StorefrontThemeEditorSearch).routePath,
     ).toBe("/aboutus");
   });
 
-  it("puts no route back once the editor left its entry address (a page switch from a route document)", () => {
-    // selection-field-frame-navigated.spec.ts: the author leaves the route
-    // they adopted a document on; the search drops the route while it still
-    // carries that document's id. Completing the route there undid the switch
-    // (PR #495 CI, "switching to another page while a save is unanswered").
-    const leaving = {
+  it("decides a route document's address by the address alone: arrival, reload and history agree, and Home is Home's id (PR #495 review P1)", () => {
+    // Left at a route document's id with no route, the frame showed / while
+    // the editor held (and would publish) the route's document.
+    const leftWithOldId = {
       template: "page",
       templateId: "aboutus-doc",
       viewport: "desktop",
     } satisfies StorefrontThemeEditorSearch;
-    expect(normalizeEditorTemplateSearch(withRoutes, leaving).routePath).toBe(
-      undefined,
+    const reached = normalizeEditorTemplateSearch(withRoutes, leftWithOldId);
+    expect(reached.routePath).toBe("/aboutus");
+    expect(resolveEditorTemplate(withRoutes, reached)?.id).toBe("aboutus-doc");
+    expect(templateAppliesToRoute(resolveEditorTemplate(withRoutes, reached), reached.routePath)).toBe(true);
+    // The same address again (a reload, Back or Forward) is the same page.
+    expect(normalizeEditorTemplateSearch(withRoutes, leftWithOldId)).toEqual(
+      reached,
     );
-    expect(
-      normalizeEditorTemplateSearch(withRoutes, leaving, {
-        completeEntryRoute: false,
-      }),
-    ).toBe(leaving);
+    // Home by Home's identity, as the page list switches (toEditorRouteSearch
+    // for "/", whose default route the address drops): Home's document, no
+    // route, nothing of the page left behind.
+    const home = {
+      template: "index",
+      templateId: "index-template",
+      viewport: "desktop",
+    } satisfies StorefrontThemeEditorSearch;
+    expect(normalizeEditorTemplateSearch(withRoutes, home)).toBe(home);
+    expect(resolveEditorTemplate(withRoutes, home)?.id).toBe("index-template");
+    expect(templateAppliesToRoute(resolveEditorTemplate(withRoutes, home), undefined)).toBe(true);
   });
 
-  it("is on the entry address only until a route or another template is named", () => {
-    const entered = { templateId: "aboutus-doc" };
-    const at = (routePath?: string, templateId = "aboutus-doc") =>
-      ({
-        templateId,
+  it("infers no route from a missing or unknown id that falls back to a route document (PR #495 review P2)", () => {
+    // Only route documents and no shared page template: the resolver falls
+    // back to the first document, which the address never named.
+    const onlyRoutes = {
+      templates: [
+        { id: "aboutus-doc", type: "page", name: "/aboutus", routePath: "/aboutus" },
+        { id: "contact-doc", type: "page", name: "/contact", routePath: "/contact" },
+      ],
+    } as unknown as StorefrontThemeEditorDTO;
+    for (const address of [
+      { viewport: "desktop" },
+      { templateId: "gone-doc", viewport: "desktop" },
+      { template: "page", viewport: "desktop" },
+    ] as StorefrontThemeEditorSearch[]) {
+      expect(
+        normalizeEditorTemplateSearch(onlyRoutes, address).routePath,
+        JSON.stringify(address),
+      ).toBeUndefined();
+    }
+    // An exact id still names its page.
+    expect(
+      normalizeEditorTemplateSearch(onlyRoutes, {
+        templateId: "contact-doc",
         viewport: "desktop",
-        ...(routePath ? { routePath } : {}),
-      }) as StorefrontThemeEditorSearch;
-    expect(stillOnEntryAddress(entered, at())).toBe(true);
-    expect(stillOnEntryAddress(entered, at("/aboutus"))).toBe(false);
-    expect(stillOnEntryAddress(entered, at(undefined, "index-template"))).toBe(
-      false,
-    );
-    // Once left, never again: the same search no longer completes.
-    expect(stillOnEntryAddress(null, at())).toBe(false);
+      } as StorefrontThemeEditorSearch).routePath,
+    ).toBe("/contact");
   });
 
   it("keeps the route an address names, and adds none for a shared template", () => {
@@ -212,14 +228,12 @@ describe("routes with a document of their own", () => {
       normalizeEditorTemplateSearch(
         withRoutes,
         search("/contact", "aboutus-doc"),
-        entry,
       ),
     ).toMatchObject({ routePath: "/contact", templateId: "index-template" });
     // The home and type templates answer for no one route.
     const home = normalizeEditorTemplateSearch(
       withRoutes,
       { template: "index", templateId: "index-template", viewport: "desktop" },
-      entry,
     );
     expect(home.routePath).toBeUndefined();
     const canonical = {
@@ -228,7 +242,7 @@ describe("routes with a document of their own", () => {
       viewport: "desktop",
       routePath: "/aboutus",
     } satisfies StorefrontThemeEditorSearch;
-    expect(normalizeEditorTemplateSearch(withRoutes, canonical, entry)).toBe(
+    expect(normalizeEditorTemplateSearch(withRoutes, canonical)).toBe(
       canonical,
     );
   });
