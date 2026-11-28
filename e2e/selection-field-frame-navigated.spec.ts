@@ -550,48 +550,93 @@ test.describe("the editor adopting a route document it just created", () => {
         .toBe(third);
 
       // Home, and only Home: the frame shows / and the address names Home's
-      // document, after the switch, a reload, and Back then Forward.
+      // document, after the switch and after a reload.
       // The page the frame's router is on: its memory history on Client-only
       // (the document stays the preview entry), the document's own path on
       // Full Start.
       const framePath = () =>
         previewFrame(page)
           .locator("body")
-          .evaluate(() => {
-            const router = (
-              window as unknown as {
-                __morphPreviewRouter?: {
-                  state?: { location?: { pathname?: string } };
-                };
-              }
-            ).__morphPreviewRouter;
-            return router?.state?.location?.pathname ?? location.pathname;
-          }, undefined, { timeout: 5_000 })
+          .evaluate(
+            () => {
+              const router = (
+                window as unknown as {
+                  __morphPreviewRouter?: {
+                    state?: { location?: { pathname?: string } };
+                  };
+                }
+              ).__morphPreviewRouter;
+              return router?.state?.location?.pathname ?? location.pathname;
+            },
+            undefined,
+            { timeout: 5_000 },
+          )
           .catch(() => null);
-      const expectHome = async (when: string) => {
+      const routeId = (await storedOn(page)).routeTemplateId!;
+      const expectPage = async (
+        when: string,
+        path: string,
+        templateId: string,
+      ) => {
         await expect
-          .poll(framePath, { timeout: 90_000, message: `${when}: the frame shows /` })
-          .toBe("/");
-        expect(urlTemplateId(page), `${when}: the address names Home's document`).toBe(homeId);
-        expect(new URL(page.url()).searchParams.get("routePath")).toBeNull();
+          .poll(framePath, {
+            timeout: 90_000,
+            message: `${when}: the frame shows ${path}`,
+          })
+          .toBe(path);
+        await expect
+          .poll(() => urlTemplateId(page), {
+            timeout: 30_000,
+            message: `${when}: the address names the document of ${path}`,
+          })
+          .toBe(templateId);
+        expect(new URL(page.url()).searchParams.get("routePath")).toBe(
+          path === "/" ? null : path,
+        );
       };
-      await expectHome("after the switch");
+      await expectPage("after the switch", "/", homeId);
       await page.reload({ waitUntil: "domcontentloaded" });
-      await expect(page.getByRole("button", { name: /^Publish$/ })).toBeVisible({
-        timeout: 45_000,
-      });
-      await expectHome("after a reload");
+      await expect(page.getByRole("button", { name: /^Publish$/ })).toBeVisible(
+        { timeout: 45_000 },
+      );
+      await expectPage("after a reload", "/", homeId);
+
+      // History inside the mounted editor. The editor's own page switches
+      // replace its entry, so the entries are made here, as a link would:
+      // one naming the route's document by id alone (no route), which is
+      // that route's page, on arrival as after Back and Forward.
+      await page.evaluate((routeId) => {
+        const router = (
+          window as unknown as {
+            __TSR_ROUTER__: {
+              navigate(options: {
+                to: string;
+                search: (
+                  previous: Record<string, unknown>,
+                ) => Record<string, unknown>;
+              }): unknown;
+            };
+          }
+        ).__TSR_ROUTER__;
+        void router.navigate({
+          to: location.pathname,
+          search: (previous) => {
+            const next: Record<string, unknown> = {
+              ...previous,
+              templateId: routeId,
+            };
+            delete next.template;
+            delete next.routePath;
+            delete next.section;
+            return next;
+          },
+        });
+      }, routeId);
+      await expectPage("an address naming the route's document", HOME_ROUTE, routeId);
       await page.goBack({ waitUntil: "domcontentloaded" });
-      await expect
-        .poll(framePath, {
-          timeout: 90_000,
-          message: "Back: the frame shows the route again",
-        })
-        .toBe(HOME_ROUTE);
-      expect(new URL(page.url()).searchParams.get("routePath")).toBe(HOME_ROUTE);
-      expect(urlTemplateId(page)).toBe((await storedOn(page)).routeTemplateId);
+      await expectPage("after Back", "/", homeId);
       await page.goForward({ waitUntil: "domcontentloaded" });
-      await expectHome("after Forward");
+      await expectPage("after Forward", HOME_ROUTE, routeId);
     } finally {
       // Never leave the answer waiting, whatever failed above.
       held.release();
