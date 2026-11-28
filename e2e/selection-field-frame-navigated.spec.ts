@@ -12,7 +12,6 @@ import {
   enableSelection,
   openContentTab,
   previewFrame,
-  previewFrameOf,
 } from "./helpers";
 import { isServerFn } from "./helpers/editor-writes-paused";
 import { THEMES, serverFn } from "./native-acceptance";
@@ -552,10 +551,23 @@ test.describe("the editor adopting a route document it just created", () => {
 
       // Home, and only Home: the frame shows / and the address names Home's
       // document, after the switch, a reload, and Back then Forward.
-      const framePath = () => {
-        const frame = previewFrameOf(page);
-        return frame ? new URL(frame.url()).pathname : null;
-      };
+      // The page the frame's router is on: its memory history on Client-only
+      // (the document stays the preview entry), the document's own path on
+      // Full Start.
+      const framePath = () =>
+        previewFrame(page)
+          .locator("body")
+          .evaluate(() => {
+            const router = (
+              window as unknown as {
+                __morphPreviewRouter?: {
+                  state?: { location?: { pathname?: string } };
+                };
+              }
+            ).__morphPreviewRouter;
+            return router?.state?.location?.pathname ?? location.pathname;
+          }, undefined, { timeout: 5_000 })
+          .catch(() => null);
       const expectHome = async (when: string) => {
         await expect
           .poll(framePath, { timeout: 90_000, message: `${when}: the frame shows /` })
