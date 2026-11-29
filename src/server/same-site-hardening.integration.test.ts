@@ -671,3 +671,124 @@ describe("/api/store/* writes that carry the session cookie", () => {
     );
   });
 });
+
+describe("/api/auth/* writes", () => {
+  // A Live Preview on the CMS's own site: `pv-<id>.<zone>` beside
+  // `admin-stg.<zone>`. Better Auth checks `Origin` only for a request that
+  // carries a cookie, so the route checks every write itself, first.
+  const PREVIEW_ORIGIN = `https://pv-${"0123456789abcdef".repeat(2)}.showtrue.com.tw`;
+  const sameSitePreview = { "sec-fetch-site": "same-site", origin: PREVIEW_ORIGIN };
+
+  let authRoute: ServerRoute;
+  beforeAll(async () => {
+    authRoute = (await import("@/routes/_backend/api/auth/$"))
+      .Route as unknown as ServerRoute;
+  });
+
+  const post = (
+    path: string,
+    headers: Record<string, string>,
+    body: unknown = {},
+  ) =>
+    authRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/auth/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }),
+    });
+
+  const refused = async (response: Response) => {
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: "CROSS_ORIGIN_REQUEST",
+    });
+  };
+
+  it("refuses a cookie-less sign-up from a same-site preview (credentials: omit), and no user is created", async () => {
+    const before = await count("users");
+    await refused(
+      await post("sign-up/email", sameSitePreview, {
+        email: "planted@same-site.invalid",
+        password: PASSWORD,
+        name: "planted",
+      }),
+    );
+    expect(await count("users")).toBe(before);
+  });
+
+  it.each([
+    ["email-otp/send-verification-otp", { email: "admin@same-site.invalid", type: "forget-password" }],
+    ["email-otp/reset-password", { email: "admin@same-site.invalid", otp: "000000", password: PASSWORD }],
+    ["sign-in/email", { email: "admin@same-site.invalid", password: PASSWORD }],
+  ])("refuses a cookie-less %s from a same-site preview", async (path, body) => {
+    const verifications = await count("verifications");
+    const sessions = await count("sessions");
+    await refused(await post(path, sameSitePreview, body));
+    expect(await count("verifications")).toBe(verifications);
+    expect(await count("sessions")).toBe(sessions);
+  });
+
+  it("refuses a cookie-carrying sign-out and revoke-other-sessions from a same-site preview, and the session stays", async () => {
+    const before = await count("sessions");
+    for (const path of ["sign-out", "revoke-other-sessions"]) {
+      await refused(
+        await post(path, { ...sameSitePreview, cookie: adminSessionCookie }),
+      );
+    }
+    expect(await count("sessions")).toBe(before);
+  });
+
+  it("refuses a write that states only a same-site Sec-Fetch-Site, whatever Origin it also claims", async () => {
+    await refused(
+      await post(
+        "sign-in/email",
+        { "sec-fetch-site": "same-site", origin: ADMIN_ORIGIN },
+        { email: accounts.admin.email, password: PASSWORD },
+      ),
+    );
+  });
+
+  it("refuses a write with neither Sec-Fetch-Site nor Origin", async () => {
+    const before = await count("sessions");
+    await refused(
+      await post(
+        "sign-in/email",
+        {},
+        { email: accounts.admin.email, password: PASSWORD },
+      ),
+    );
+    expect(await count("sessions")).toBe(before);
+  });
+
+  it("control: the CMS's own origin signs in", async () => {
+    const before = await count("sessions");
+    const response = await post("sign-in/email", sameOriginCms, {
+      email: accounts.editor.email,
+      password: PASSWORD,
+    });
+    expect(response.status).toBe(200);
+    expect(await count("sessions")).toBe(before + 1);
+  });
+
+  it("control: Origin alone, when it is the CMS's, signs in (a script, an end-to-end helper)", async () => {
+    const response = await post(
+      "sign-in/email",
+      { origin: ADMIN_ORIGIN },
+      { email: accounts.editor.email, password: PASSWORD },
+    );
+    // Better Auth's own answer (a session, or its sign-in rate limit after
+    // the control above), not the origin check's.
+    expect(response.status).not.toBe(403);
+    expect([200, 429]).toContain(response.status);
+  });
+
+  it("leaves reads alone: get-session is not a write", async () => {
+    const response = await authRoute.options.server.handlers.GET!({
+      request: new Request(`${ADMIN_ORIGIN}/api/auth/get-session`, {
+        headers: { cookie: adminSessionCookie },
+      }),
+    });
+    expect(response.status).toBe(200);
+  });
+});

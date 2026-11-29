@@ -7,7 +7,10 @@ import {
   carriesPlatformCredentialCookie,
   isPlatformCredentialCookieName,
 } from "./platform-cookies";
-import { resetAccessCookieHeader } from "./reset-access-token";
+import {
+  RESET_ACCESS_COOKIE_NAMES,
+  resetAccessCookieHeader,
+} from "./reset-access-token";
 
 describe("the session cookies over HTTPS", () => {
   const cookies = getCookies({
@@ -110,9 +113,20 @@ describe("the platform's credential cookie names", () => {
     }
   });
 
-  it("covers the password-reset grant", () => {
-    const name = resetAccessCookieHeader("a".repeat(64), true).split("=")[0];
-    expect(isPlatformCredentialCookieName(name)).toBe(true);
+  it("covers the password-reset grant under both names it is issued with", () => {
+    // `__Host-verify_access` over https, `verify_access` over plain http.
+    expect([...RESET_ACCESS_COOKIE_NAMES]).toEqual([
+      "verify_access",
+      "__Host-verify_access",
+    ]);
+    for (const secure of [true, false]) {
+      const name = resetAccessCookieHeader("a".repeat(64), secure).split("=")[0]!;
+      expect(RESET_ACCESS_COOKIE_NAMES).toContain(name);
+      expect(isPlatformCredentialCookieName(name)).toBe(true);
+    }
+    for (const name of RESET_ACCESS_COOKIE_NAMES) {
+      expect(isPlatformCredentialCookieName(name)).toBe(true);
+    }
   });
 
   it("covers the __Secure- and __Host- forms, in any case", () => {

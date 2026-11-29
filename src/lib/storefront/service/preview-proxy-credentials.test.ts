@@ -5,12 +5,15 @@ import {
   isSandboxPreviewRequest,
   previewRequestFor,
   previewRequestHeaders,
+  withoutClearSiteData,
   withoutPlatformCookies,
 } from "./preview-proxy-credentials";
 import { finishPreviewResponse } from "./preview-proxy-response";
 
 const ENV = { THEME_PREVIEW_HOSTNAME: "preview.example.net" };
-const PREVIEW_URL = "https://5173-abc123-tok_en.preview.example.net/page";
+// The SDK's own shape: the exposed port, the preview id, a token with `_`.
+const SANDBOX_ID = "0123456789abcdef".repeat(2);
+const PREVIEW_URL = `https://5173-${SANDBOX_ID}-tok_en.preview.example.net/page`;
 
 describe("which requests go to a preview container", () => {
   it("is a <port>- label directly under the configured preview host", () => {
@@ -24,6 +27,11 @@ describe("which requests go to a preview container", () => {
       "https://5173-abc-tok.admin.example.com/",
       "https://www.preview.example.net/",
       "https://5173-abc-tok.x.preview.example.net/",
+      // Digit-led names that are not the SDK's shape: a storefront could be
+      // called any of these once the preview host is a zone apex.
+      "https://2026-sale.preview.example.net/",
+      "https://5173-abc123-tok_en.preview.example.net/",
+      `https://8080-${SANDBOX_ID}-tok.preview.example.net/`,
       "http://localhost:3000/",
     ]) {
       expect(isSandboxPreviewRequest(new URL(url), ENV)).toBe(false);
@@ -298,5 +306,50 @@ describe("what of a response reaches the browser", () => {
       );
       expect(result.headers.getSetCookie()).toEqual(theme);
     }
+  });
+});
+
+describe("Clear-Site-Data from a preview container", () => {
+  // Its "cookies" directive clears the whole registrable domain, host-only
+  // cookies of sibling hosts included: on a shared site, the CMS session.
+  it.each(['"cookies"', '"*"', '"cache", "cookies", "storage"', '"storage"'])(
+    "is removed from a Live Preview response: %s",
+    (value) => {
+      const result = finishPreviewResponse(
+        new Response("<p>page</p>", {
+          status: 200,
+          headers: {
+            "content-type": "text/html",
+            "Clear-Site-Data": value,
+            "x-theme": "kept",
+            "set-cookie": "cart=1; Path=/",
+          },
+        }),
+      );
+      expect(result.headers.has("clear-site-data")).toBe(false);
+      expect(result.headers.get("x-theme")).toBe("kept");
+      expect(result.headers.getSetCookie()).toEqual(["cart=1; Path=/"]);
+      expect(result.status).toBe(200);
+    },
+  );
+
+  it("is removed from an error response and a redirect as well", () => {
+    for (const status of [302, 404, 500]) {
+      const result = finishPreviewResponse(
+        new Response(null, { status, headers: { "clear-site-data": '"cookies"' } }),
+      );
+      expect(result.status).toBe(status);
+      expect(result.headers.has("clear-site-data")).toBe(false);
+    }
+  });
+
+  it("keeps the body and status, and returns an untouched response as it is", async () => {
+    const stripped = withoutClearSiteData(
+      new Response("body", { status: 201, headers: { "clear-site-data": '"cookies"' } }),
+    );
+    expect(stripped.status).toBe(201);
+    expect(await stripped.text()).toBe("body");
+    const plain = new Response("body");
+    expect(withoutClearSiteData(plain)).toBe(plain);
   });
 });

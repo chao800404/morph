@@ -19,9 +19,11 @@ const PREVIEW_ACCESS_COOKIE_STEM = "morph-pv";
  * older `<prefix>-<name>` too), so the whole prefix is reserved rather than a
  * list of today's names: a plugin that adds a cookie is covered without
  * anyone remembering to add it here. `verify_access` is the password-reset
- * grant. The `__Secure-` and `__Host-` forms are the same cookie to the
- * platform, so they are the same name here; browsers match those prefixes
- * without regard to case.
+ * grant, issued as `__Host-verify_access` over https and under the bare name
+ * over plain http (`RESET_ACCESS_COOKIE_NAMES`, reset-access-token.ts); both
+ * are covered here. The `__Secure-` and `__Host-` forms are the same cookie
+ * to the platform, so they are the same name here; browsers match those
+ * prefixes without regard to case.
  *
  * `morph-pv-<flow>` and `morph-pvb-<flow>` are Live Preview's own grant and
  * binder cookies (preview-access-cookies.ts). They authorise a preview host,

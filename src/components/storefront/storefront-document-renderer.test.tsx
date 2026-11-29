@@ -486,3 +486,40 @@ ${hero?.content ?? ""}`.replace(
     ).toContain("not allowed");
   });
 });
+
+describe("StorefrontDocumentRenderer fallback CategoryShowcase links", () => {
+  // The built-in section, used when no Theme component renders it (here:
+  // no Theme files at all). Its item links are content values and are held
+  // to the rule every other Theme link is.
+  const render_ = (items: Array<{ title: string; href?: string; image: string }>) =>
+    render(
+      <StorefrontDocumentRenderer
+        document={{
+          version: 1,
+          sections: [
+            {
+              id: "categories-1",
+              type: "category-showcase",
+              componentRef: "category-showcase.default",
+              enabled: true,
+              props: { heading: "Shop", items },
+            },
+          ],
+        } as StorefrontPageDocument}
+      />,
+    );
+
+  it("drops a script URL and keeps an ordinary link", () => {
+    const { container } = render_([
+      { title: "Bad", href: "javascript:alert(1)", image: "/a.png" },
+      { title: "Worse", href: "data:text/html,<script>alert(1)</script>", image: "/b.png" },
+      { title: "Sneaky", href: " java\tscript:alert(1)", image: "/c.png" },
+      { title: "Fine", href: "/collections/chairs", image: "/d.png" },
+    ]);
+    const links = [
+      ...container.querySelectorAll('[data-storefront-component="collection-item"]'),
+    ].map((link) => link.getAttribute("href"));
+    expect(links).toEqual(["#", "#", "#", "/collections/chairs"]);
+  });
+});
+

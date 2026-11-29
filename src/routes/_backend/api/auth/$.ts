@@ -1,4 +1,5 @@
-import { createAuth } from "@/auth";
+import { createAuth, resolveAuthBaseURL } from "@/auth";
+import { originOf, refuseCrossOriginWrite } from "@/server/same-origin-write";
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
 
@@ -9,6 +10,15 @@ const DIAGNOSTICS = process.env.MORPH_E2E_AUTH_DIAGNOSTICS === "1";
 // server on a port other than 3000 accepts the sign-in it just served; in
 // production the request is ignored and `PUBLIC_URL` decides, so a forged
 // `Host` cannot widen what the server trusts.
+//
+// A write must come from the CMS's own origin (same-origin-write.ts), checked
+// here before Better Auth sees the request. Better Auth checks `Origin` itself,
+// but only for a request that carries a cookie: a page on a sibling host of
+// the same site (a preview, the storefront) can send
+// `fetch(..., { credentials: "omit" })` and reach sign-up, the OTP senders
+// and password reset from a staff member's browser and address. A request
+// with neither `Sec-Fetch-Site` nor `Origin` is refused too; every browser
+// sends `Origin` on a POST, and a script that signs in sends it as well.
 export const Route = createFileRoute("/_backend/api/auth/$")({
   server: {
     handlers: {
@@ -43,6 +53,16 @@ export const Route = createFileRoute("/_backend/api/auth/$")({
         const t0 = Date.now();
         if (DIAGNOSTICS) {
           console.log(`[auth-route] POST ${pathname} start`);
+        }
+        const refused = await refuseCrossOriginWrite(
+          request,
+          originOf(resolveAuthBaseURL(env, request.url)),
+        );
+        if (refused) {
+          if (DIAGNOSTICS) {
+            console.log(`[auth-route] POST ${pathname} refused: cross-origin`);
+          }
+          return refused;
         }
         try {
           const auth = createAuth(env, request.url);
