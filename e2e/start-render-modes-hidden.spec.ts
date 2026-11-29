@@ -971,21 +971,32 @@ test.describe("Start render modes keep hidden sections out", () => {
       }
     });
     const canvas = previewFrame(page);
-    /** Released until the deferred sections render; how many were held. */
+    /**
+     * Released until the deferred sections render; how many were held. A
+     * suspended boundary keeps what it showed in the DOM, styled out of view,
+     * so the section is counted only once it is visible and no fallback is on
+     * screen.
+     */
     const releaseUntilDeferredRender = async () => {
       let held = 0;
       await expect
         .poll(
           async () => {
             held += await releaseOnce(page, previewOrigin!);
-            return canvas
-              .locator(`[${renderModeRendered(mode, "loadshown")}]`)
+            const fallback = await canvas
+              .locator("[data-rm-defer-pending]")
               .count()
-              .catch(() => 0);
+              .catch(() => 1);
+            const shown = await canvas
+              .locator(`[${renderModeRendered(mode, "loadshown")}]`)
+              .first()
+              .isVisible()
+              .catch(() => false);
+            return fallback === 0 && shown;
           },
           { timeout: 90_000, intervals: [1_000], message: "the deferred sections render" },
         )
-        .toBe(1);
+        .toBe(true);
       return held;
     };
     await openEditor(page, editorPathFor(mode));
