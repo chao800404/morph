@@ -42,13 +42,21 @@
  * Morph's own static files (platform-assets.ts) are answered before this
  * gate: they are public files that read no cookie.
  */
-const PUBLIC_SAME_SITE_READ_PREFIXES = [
-  "/_morph/preview-media/",
-  "/api/store/",
-] as const;
+import { isPublicStoreReadPath } from "@/lib/storefront/service/storefront-request-routing";
+
+const PREVIEW_MEDIA_READ_PREFIX = "/_morph/preview-media/";
 
 function header(request: Request, name: string): string {
   return (request.headers.get(name) ?? "").trim().toLowerCase();
+}
+
+function isNonDocumentAdminEndpoint(pathname: string): boolean {
+  return (
+    pathname === "/api" ||
+    pathname.startsWith("/api/") ||
+    pathname === "/_serverFn" ||
+    pathname.startsWith("/_serverFn/")
+  );
 }
 
 /** `null` when the request may proceed, or the 403 to answer it with. */
@@ -57,13 +65,6 @@ export function refuseSameSiteAdminRequest(request: Request): Response | null {
 
   const method = request.method.toUpperCase();
   const read = method === "GET" || method === "HEAD";
-  if (
-    read &&
-    header(request, "sec-fetch-mode") === "navigate" &&
-    header(request, "sec-fetch-dest") === "document"
-  ) {
-    return null;
-  }
 
   let pathname: string;
   try {
@@ -71,9 +72,27 @@ export function refuseSameSiteAdminRequest(request: Request): Response | null {
   } catch {
     pathname = "";
   }
+
+  // Only genuine user-activated top-level navigations (`Sec-Fetch-User: ?1`)
+  // to non-API UI document routes may cross from a sibling origin into the CMS.
+  // Script-initiated navigations (`location.href = ...`) and any navigation to
+  // `/api/*` or `/_serverFn/*` are refused so a preview tab cannot silently
+  // trigger GET handlers with side effects (e.g. inventory reconcile or editor
+  // provisioning).
+  if (
+    read &&
+    header(request, "sec-fetch-mode") === "navigate" &&
+    header(request, "sec-fetch-dest") === "document" &&
+    header(request, "sec-fetch-user") === "?1" &&
+    !isNonDocumentAdminEndpoint(pathname)
+  ) {
+    return null;
+  }
+
   if (
     (read || method === "OPTIONS") &&
-    PUBLIC_SAME_SITE_READ_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+    (pathname.startsWith(PREVIEW_MEDIA_READ_PREFIX) ||
+      isPublicStoreReadPath(pathname))
   ) {
     return null;
   }
@@ -90,7 +109,7 @@ export function refuseSameSiteAdminRequest(request: Request): Response | null {
         "cache-control": "private, no-store",
         "content-type": "application/json; charset=utf-8",
         "x-content-type-options": "nosniff",
-        vary: "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest",
+        vary: "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest, Sec-Fetch-User",
       },
     },
   );

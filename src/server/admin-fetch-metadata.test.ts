@@ -74,13 +74,49 @@ describe("same-site requests to the CMS that are refused", () => {
       ).toBe(403);
     }
   });
+
+  it("script-initiated top-level navigation (missing Sec-Fetch-User: ?1)", () => {
+    for (const path of ["/", "/dashboard", "/store/sf/themes/th/editor"]) {
+      const res = refuseSameSiteAdminRequest(request(path, sameSite("navigate", "document"), "GET"));
+      expect(res?.status, path).toBe(403);
+      expect(res?.headers.get("vary")).toContain("Sec-Fetch-User");
+    }
+  });
+
+  it("top-level navigation to /api/* or /_serverFn/* even with Sec-Fetch-User: ?1", () => {
+    for (const path of ["/api/admin/inventory-items", "/api/auth/get-session", "/_serverFn/abc", "/api/store/carts/c1"]) {
+      expect(
+        refuseSameSiteAdminRequest(
+          request(path, { ...sameSite("navigate", "document"), "sec-fetch-user": "?1" }, "GET"),
+        )?.status,
+        path,
+      ).toBe(403);
+    }
+  });
+
+  it("stateful or session-backed Store API paths (carts, customers, orders)", () => {
+    for (const path of ["/api/store/carts/c1", "/api/store/customers/me", "/api/store/orders/o1", "/api/store/products-extra"]) {
+      expect(
+        refuseSameSiteAdminRequest(request(path, sameSite("cors", "empty"), "GET"))?.status,
+        `GET ${path}`,
+      ).toBe(403);
+      expect(
+        refuseSameSiteAdminRequest(request(path, sameSite("cors", "empty"), "OPTIONS"))?.status,
+        `OPTIONS ${path}`,
+      ).toBe(403);
+    }
+  });
 });
 
 describe("same-site requests to the CMS that pass", () => {
-  it("a top-level navigation: a link or redirect into the CMS", () => {
+  it("a user-activated top-level navigation: clicking a link into the CMS", () => {
     for (const method of ["GET", "HEAD"]) {
       for (const path of ["/", "/dashboard", "/sign-in?callbackURL=/dashboard", "/store/sf/themes/th/editor"]) {
-        expect(refuseSameSiteAdminRequest(request(path, sameSite("navigate", "document"), method))).toBeNull();
+        expect(
+          refuseSameSiteAdminRequest(
+            request(path, { ...sameSite("navigate", "document"), "sec-fetch-user": "?1" }, method),
+          ),
+        ).toBeNull();
       }
     }
   });

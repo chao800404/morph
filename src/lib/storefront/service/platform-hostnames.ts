@@ -56,7 +56,11 @@ export function collectPlatformHostnames(
   const publicUrl = typeof env?.PUBLIC_URL === "string" ? env.PUBLIC_URL : null;
   if (publicUrl) {
     try {
-      hosts.add(new URL(publicUrl).hostname.toLowerCase());
+      const parsedHost = new URL(publicUrl).hostname;
+      const canonical =
+        normalizeStorefrontHostname(parsedHost) ??
+        parsedHost.toLowerCase().replace(/\.$/, "");
+      if (canonical) hosts.add(canonical);
     } catch {
       // A malformed PUBLIC_URL must not widen storefront routing.
     }
@@ -215,6 +219,25 @@ export const SANDBOX_PREVIEW_PORT = 5173;
  * loose `<digits>-...` rule would claim a storefront such as `2026-sale`.
  */
 export type PreviewHostKind = "live" | "build" | "sandbox-port";
+
+const SANDBOX_PORT_SUFFIX = /^[0-9a-f]{32}-[a-z0-9_]{1,63}$/;
+
+/**
+ * Exact Sandbox SDK preview label matcher: `<literal port>-<32hex>-<token>`.
+ * Compares the literal decimal port prefix so leading-zero forms like `05173`
+ * are refused consistently by both admission and request routing.
+ */
+export function isSandboxPreviewPortLabel(
+  label: string,
+  port: number = SANDBOX_PREVIEW_PORT,
+): boolean {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  const prefix = `${port}-`;
+  return (
+    label.startsWith(prefix) &&
+    SANDBOX_PORT_SUFFIX.test(label.slice(prefix.length))
+  );
+}
 
 const PREVIEW_HOST_LABELS: ReadonlyArray<readonly [PreviewHostKind, RegExp]> = [
   ["live", /^pv-[0-9a-f]{32}$/],

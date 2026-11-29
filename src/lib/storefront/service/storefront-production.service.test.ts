@@ -2443,4 +2443,21 @@ describe("Theme Worker responses on the public storefront", () => {
     expect(handle).toHaveBeenCalledOnce();
     expect(seen[0]!.headers.get("cookie")).toBe(cookie);
   });
+
+  it("strips Clear-Site-Data from Theme Worker responses on the public storefront", async () => {
+    const { service } = serviceAnswering(
+      () =>
+        new Response("<p>ok</p>", {
+          headers: {
+            "content-type": "text/html",
+            "clear-site-data": '"cookies", "storage"',
+          },
+        }),
+    );
+
+    const res = await service.handleRequest(req("/"));
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("clear-site-data")).toBeNull();
+  });
 });

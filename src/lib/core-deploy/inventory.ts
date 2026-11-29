@@ -106,6 +106,58 @@ export function dnsRecordsNamed(snapshot: InventorySnapshot, name: string): read
  * Custom Domain takes precedence over a Route). A DNS-only record is never
  * captured: Routes run only on proxied traffic.
  */
+/**
+ * Whether a DNS record is proxied directly or through an in-zone CNAME target
+ * chain (Cloudflare proxies a DNS-only CNAME when its in-zone target is
+ * proxied). Bounded cycle guard prevents infinite loops on malformed chains.
+ */
+export function isEffectivelyProxied(
+  record: DnsRecord,
+  allRecords: readonly DnsRecord[],
+): boolean {
+  if (record.proxied) return true;
+  if (record.type.toUpperCase() !== "CNAME") return false;
+  const visited = new Set<string>([record.name.toLowerCase()]);
+  let target = record.content.trim().toLowerCase().replace(/\.$/, "");
+  for (let depth = 0; depth < 16 && target; depth += 1) {
+    if (visited.has(target)) return false;
+    visited.add(target);
+    const next = allRecords.filter((r) => r.name.toLowerCase() === target);
+    if (next.length === 0) return false;
+    if (next.some((r) => r.proxied)) return true;
+    const cname = next.find((r) => r.type.toUpperCase() === "CNAME");
+    if (!cname) return false;
+    target = cname.content.trim().toLowerCase().replace(/\.$/, "");
+  }
+  return false;
+}
+
+/**
+ * Proxied wildcard records strictly above `base` (within the zone) whose
+ * traffic a deeper `*.<base>/*` Route would inherit and capture.
+ */
+export function ancestorProxiedWildcards(
+  pattern: string,
+  snapshot: InventorySnapshot,
+): DnsRecord[] {
+  const base = routePatternHostname(pattern).toLowerCase();
+  const zone = snapshot.zone.name.toLowerCase();
+  if (!base || base === zone || !base.endsWith(`.${zone}`)) return [];
+  const ancestors: string[] = [];
+  let cursor = base;
+  while (cursor.includes(".") && cursor !== zone) {
+    cursor = cursor.slice(cursor.indexOf(".") + 1);
+    ancestors.push(`*.${cursor}`);
+    if (cursor === zone) break;
+  }
+  const all = snapshot.zoneDnsRecords ?? [];
+  return all.filter(
+    (record) =>
+      ancestors.includes(record.name.toLowerCase()) &&
+      isEffectivelyProxied(record, all),
+  );
+}
+
 export function capturedProxiedRecords(
   pattern: string,
   snapshot: InventorySnapshot,
@@ -113,14 +165,17 @@ export function capturedProxiedRecords(
 ): DnsRecord[] {
   const base = routePatternHostname(pattern);
   const wildcard = `*.${base}`;
-  return (snapshot.zoneDnsRecords ?? []).filter(
+  const all = snapshot.zoneDnsRecords ?? [];
+  const direct = all.filter(
     (record) =>
-      record.proxied &&
+      isEffectivelyProxied(record, all) &&
       record.name !== wildcard &&
       record.name.endsWith(`.${base}`) &&
       routeMatchesHostname(pattern, record.name.replace(/^\*\./, "x.")) &&
       !snapshot.customDomains.some((domain) => domain.hostname === record.name && isOurs(domain)),
   );
+  const ancestors = ancestorProxiedWildcards(pattern, snapshot);
+  return [...direct, ...ancestors];
 }
 
 function toRow(raw: Record<string, unknown>): StorefrontDomainRow {

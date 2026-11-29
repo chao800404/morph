@@ -290,3 +290,13 @@ describe("validating the origin the editor frames, with the namespace at a zone 
     });
   });
 });
+
+describe("sandbox port-label canonicalization", () => {
+  it("rejects leading-zero port labels like 05173-<id>", () => {
+    expect(sdk(`https://05173-${ID}-abc123.preview.example.com/`)).toEqual({
+      ok: false,
+      reason: "PREVIEW_URL_OFF_HOST",
+    });
+    expect(sdk(`https://5173-${ID}-abc123.preview.example.com/`).ok).toBe(true);
+  });
+});

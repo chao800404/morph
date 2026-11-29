@@ -376,4 +376,45 @@ describe("platform:ensure at the zone apex", () => {
     expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/new\.example\.com/);
     expect(api.requests.some((r) => r.method === "DELETE")).toBe(false);
   });
+
+  it("refuses when an unproxied CNAME under the wildcard resolves via a CNAME chain to an in-zone proxied record", async () => {
+    const state = clientZone({ route: false });
+    state.dns![ZONE]!.push(
+      { id: "dns-target", type: "A", name: `origin.${APEX}`, content: "192.0.2.9", proxied: true },
+      { id: "dns-cname", type: "CNAME", name: `alias.${APEX}`, content: `origin.${APEX}`, proxied: false },
+    );
+    const { api, run } = await setup(state);
+    const result = await run();
+    expect(result.status).toBe("refused");
+    expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/alias\.example\.com/);
+    expect(api.writes()).toEqual([]);
+  });
+
+  it("refuses when an ancestor proxied wildcard covers the preview namespace", async () => {
+    const state = clientZone({ route: false });
+    const subHostname = `sub.${APEX}`;
+    // *.example.com is already a proxied wildcard in clientZone(); now ensure *.sub.example.com
+    state.dns![ZONE]!.push({
+      id: "dns-sub-wc",
+      type: "AAAA",
+      name: `*.${subHostname}`,
+      content: "100::",
+      proxied: true,
+    });
+    const subManifest = manifestOf({
+      PUBLIC_URL: `https://admin-stg.${APEX}`,
+      CLOUDFLARE_ZONE_ID: ZONE,
+      THEME_PREVIEW_HOSTNAME: subHostname,
+    });
+    const { api, inventory, bootstrap } = await start(state);
+    const result = await ensurePlatformBindings({
+      target: TARGET,
+      manifest: subManifest,
+      read: () => readInventory(inventory, TARGET, subManifest),
+      api: bootstrap,
+    });
+    expect(result.status).toBe("refused");
+    expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/\*\.example\.com/);
+    expect(api.writes()).toEqual([]);
+  });
 });

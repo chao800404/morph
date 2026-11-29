@@ -463,8 +463,9 @@ record DNS-only, connect it as a storefront domain, or remove it.
 
 **Wildcard DNS, create-only.** After the Route, `platform:ensure` ensures
 `*.<namespace>` exists as a proxied `AAAA 100::`. A record already at exactly
-that name, of any type and content, is never changed: accepted when proxied,
-refused (nothing written in that run) when not. No DNS record is ever updated
+that name is never changed: accepted only when it is already a proxied
+`AAAA 100::` placeholder, and refused (nothing written in that run) when
+unproxied or carrying any other type or content. No DNS record is ever updated
 or deleted; the bootstrap client has no such call. It re-reads after the
 create, and any 4xx answer is a failure. Explicit records win over a wildcard
 in DNS, so `www` and the apex are never affected. The inventory reports a

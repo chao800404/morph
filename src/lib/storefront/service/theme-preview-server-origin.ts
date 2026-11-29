@@ -1,6 +1,7 @@
 import { getDomain } from "tldts";
 import { normalizeStorefrontHostname } from "./storefront-host-resolver";
 import { collectPlatformHostnames } from "./storefront-request-routing";
+import { isSandboxPreviewPortLabel } from "./platform-hostnames";
 import { isLoopbackPreviewHostname } from "@/lib/storefront/compiler/local-preview-host";
 
 /**
@@ -182,8 +183,7 @@ export function validateSdkPreviewAddress({
 }): ExposedPreviewUrlResult {
   const read = parsePreviewUrl(url, hostname, env);
   if (!read.ok) return read;
-  const match = /^(\d{4,5})-([0-9a-f]{32})-([a-z0-9_]{1,63})$/.exec(read.label);
-  if (!match || Number(match[1]) !== port) {
+  if (!isSandboxPreviewPortLabel(read.label, port)) {
     return { ok: false, reason: "PREVIEW_URL_OFF_HOST" };
   }
   return { ok: true, url: read.parsed.toString(), origin: read.parsed.origin };
