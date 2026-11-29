@@ -419,4 +419,156 @@ describe("whether a route Document's page is a page of the source (PR #495)", ()
       routePageInThemeSource("tanstack-start", layoutOnly, page.path),
     ).toMatchObject({ ok: false });
   });
+
+  /**
+   * PR #495 round 4 (Codex 4, agy 2): the page rule follows TanStack Router's
+   * own matching, not the file's name. A directory route file is the page at
+   * its path when the URL ends on it.
+   */
+  describe("Start route files that are and are not pages", () => {
+    const NL = String.fromCharCode(10);
+    const rootFile = {
+      path: "src/routes/__root.tsx",
+      content: [
+        'import { Outlet, createRootRoute } from "@tanstack/react-router";',
+        "export const Route = createRootRoute({ component: Root });",
+        "function Root() { return <Outlet />; }",
+      ].join(NL),
+    };
+    const routeFile = (path: string, id: string, options: string) => ({
+      path,
+      content: [
+        'import { createFileRoute, Outlet } from "@tanstack/react-router";',
+        `export const Route = createFileRoute("${id}")(${options});`,
+        "function Page() { return <main />; }",
+      ].join(NL),
+    });
+    const isPage = (
+      files: ReadonlyArray<{ path: string; content: string }>,
+      routePath: string,
+    ) => {
+      const all = [rootFile, ...files];
+      // The fixture's routes read without errors, so the answer is the rule's.
+      expect(
+        buildThemeRouteRegistry(all).diagnostics.filter(
+          (diagnostic) => diagnostic.level === "error",
+        ),
+      ).toEqual([]);
+      return routePageInThemeSource("tanstack-start", all, routePath).ok;
+    };
+
+    it("a standalone directory route file with a component serves its path: a page", () => {
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/about/route.tsx",
+              "/about",
+              "{ component: Page }",
+            ),
+          ],
+          "/about",
+        ),
+      ).toBe(true);
+      // The component in a piece file counts as the route's component.
+      expect(
+        isPage(
+          [
+            routeFile("src/routes/about/route.tsx", "/about", "{}"),
+            {
+              path: "src/routes/about/route.lazy.tsx",
+              content: [
+                'import { createLazyFileRoute } from "@tanstack/react-router";',
+                'export const Route = createLazyFileRoute("/about")({ component: () => null });',
+              ].join(NL),
+            },
+          ],
+          "/about",
+        ),
+      ).toBe(true);
+    });
+
+    it("a directory route file with routes under it is their layout, and one with no component renders nothing: not pages", () => {
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/shop/route.tsx",
+              "/shop",
+              "{ component: Page }",
+            ),
+            routeFile(
+              "src/routes/shop/cart.tsx",
+              "/shop/cart",
+              "{ component: Page }",
+            ),
+          ],
+          "/shop",
+        ),
+      ).toBe(false);
+      expect(
+        isPage(
+          [routeFile("src/routes/shop/route.tsx", "/shop", "{}")],
+          "/shop",
+        ),
+      ).toBe(false);
+      // Its index is the page at the path, when there is one.
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/shop/route.tsx",
+              "/shop",
+              "{ component: Page }",
+            ),
+            routeFile(
+              "src/routes/shop/index.tsx",
+              "/shop/",
+              "{ component: Page }",
+            ),
+          ],
+          "/shop",
+        ),
+      ).toBe(true);
+    });
+
+    it("a pathless layout and a handler-only route are not pages, whatever path they sit at", () => {
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/_marketing.tsx",
+              "/_marketing",
+              "{ component: Page }",
+            ),
+          ],
+          "/",
+        ),
+      ).toBe(false);
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/shop/_auth.tsx",
+              "/shop/_auth",
+              "{ component: Page }",
+            ),
+          ],
+          "/shop",
+        ),
+      ).toBe(false);
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/feed[.]xml.ts",
+              "/feed.xml",
+              "{ server: { handlers: { GET: () => new Response() } } }",
+            ),
+          ],
+          "/feed.xml",
+        ),
+      ).toBe(false);
+    });
+  });
 });

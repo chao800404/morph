@@ -1,5 +1,5 @@
 import {
-  isThemeEndpointRoute,
+  staticThemePageRoutesAt,
   type ThemeRouteRecord,
 } from "@/lib/storefront/compiler/theme-route-registry";
 
@@ -36,25 +36,17 @@ export function previewStructureMatchesRoute(
  * The Theme page a frame's own navigation landed on, when the editor may
  * follow it there; null otherwise.
  *
- * Only a static page that exactly one registry record names: a dynamic route
- * would need the address the author opened, which a report does not carry,
- * and a layout, a pathless layout, a handler-only route or an endpoint is
- * not a page the editor can show. Compared as `previewStructureMatchesRoute`
- * compares, so an index route's trailing slash still names its page.
+ * Only a static page that exactly one registry record names, by the one
+ * page rule (`isStaticThemePageRoute`): a dynamic route would need the
+ * address the author opened, which a report does not carry, and a layout, a
+ * pathless layout, a handler-only route or an endpoint is not a page the
+ * editor can show. Compared as `previewStructureMatchesRoute` compares, so
+ * an index route's trailing slash still names its page.
  */
 export function previewFrameNavigationRoute(
   reportedRoutePath: string,
   routes: readonly ThemeRouteRecord[],
 ): ThemeRouteRecord | null {
-  const reported = normalizeRoutePattern(reportedRoutePath);
-  const matches = routes.filter(
-    (route) =>
-      route.kind === "route" &&
-      !route.dynamic &&
-      !route.isPathless &&
-      route.routeType !== "layout" &&
-      !isThemeEndpointRoute(route) &&
-      normalizeRoutePattern(route.path) === reported,
-  );
+  const matches = staticThemePageRoutesAt(routes, reportedRoutePath);
   return matches.length === 1 ? matches[0]! : null;
 }

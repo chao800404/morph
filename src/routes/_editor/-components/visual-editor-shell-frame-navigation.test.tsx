@@ -173,6 +173,12 @@ const file = (path: string, content: string) => ({
  * Two static pages besides Home, and one of each kind of route the editor
  * must not follow to: a dynamic page, a pathless layout, a layout and a
  * handler-only route. `/nowhere` is in no file at all.
+ *
+ * `/shop` is a layout because a route nests under it (`shop/cart.tsx`); a
+ * directory route file with a component and nothing under it
+ * (`company/route.tsx`) is the page at its path, as TanStack Router serves
+ * it (PR #495 round 4, Codex 4: `/shop` here used to be such a file, and was
+ * taken for a layout by its name alone).
  */
 const FILES = [
   file("src/routes/index.tsx", routeSource("/")),
@@ -181,6 +187,8 @@ const FILES = [
   file("src/routes/products/$handle.tsx", routeSource("/products/$handle")),
   file("src/routes/deals/_promo.tsx", routeSource("/deals/_promo")),
   file("src/routes/shop/route.tsx", routeSource("/shop")),
+  file("src/routes/shop/cart.tsx", routeSource("/shop/cart")),
+  file("src/routes/company/route.tsx", routeSource("/company")),
   file(
     "src/routes/api.tsx",
     routeSource(
@@ -631,6 +639,14 @@ describe("following the author's navigation inside the preview frame", () => {
     report("/c/");
     await tick(0);
     expect(routesAsked(harness)).toEqual(["/c"]);
+  });
+
+  it("follows to a directory route file that serves its path", async () => {
+    const harness = await settled();
+    report("/company");
+    await tick(0);
+    expect(routesAsked(harness)).toEqual(["/company"]);
+    expect(shownRoute(harness)).toBe("/company");
   });
 
   describe("does not follow", () => {

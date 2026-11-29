@@ -1025,6 +1025,17 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           });
         }
       }
+      // A route Document whose page the sealed source does not have, or one
+      // moved after the build was made: said as it is, since the way out
+      // (restore the page, open another, or build again) is in the message.
+      for (const code of ["PUBLISH_ROUTE_MISSING", "PUBLISH_ROUTE_MOVED"]) {
+        if (message.includes(`${code}:`)) {
+          return fail(
+            message.slice(message.indexOf(`${code}:`) + code.length + 1).trim(),
+            { error: code },
+          );
+        }
+      }
       if (message.includes("PUBLISH_BUILD_CONTENT_MISMATCH")) {
         return fail(
           "The build uses a different content version. Rebuild for the selected content before publishing; the existing release is unchanged.",

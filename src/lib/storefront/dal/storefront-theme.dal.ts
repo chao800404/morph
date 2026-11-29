@@ -64,7 +64,11 @@ import {
   type B1Instance,
 } from "@/lib/storefront/ast/theme-content-provenance";
 import { normalizeThemeSourcePath } from "@/lib/storefront/ast/theme-content-binding";
-import { buildThemeRouteRegistry } from "@/lib/storefront/compiler/theme-route-registry";
+import {
+  buildThemeRouteRegistry,
+  isThemePageRoute,
+  staticThemePageRoutesAt,
+} from "@/lib/storefront/compiler/theme-route-registry";
 import {
   isPublishAlreadyLive,
   readDeployedThemeBuildId,
@@ -154,7 +158,9 @@ function findDefaultTemplateRoute(registry: ThemeRouteRegistry, type: string) {
   return (
     registry.routes.find(
       (candidate) =>
-        candidate.kind === "route" &&
+        // A page, by the one page rule: a pathless layout at "/" sorts
+        // before `index.tsx` and is not what renders the template.
+        isThemePageRoute(candidate, registry.routes) &&
         (expectedPath === "/"
           ? candidate.path === "/"
           : candidate.path.startsWith(expectedPath)),
@@ -162,18 +168,16 @@ function findDefaultTemplateRoute(registry: ThemeRouteRegistry, type: string) {
   );
 }
 
-/** The registry route a route template is bound to, matched on the normalised path. */
+/**
+ * The registry route a route template is bound to: the page at its path, by
+ * the one page rule (`isStaticThemePageRoute`), never a layout, a pathless
+ * layout or a handler-only route that happens to sit at the same path.
+ */
 function findBoundTemplateRoute(
   registry: ThemeRouteRegistry,
   routePath: string,
 ) {
-  return (
-    registry.routes.find(
-      (candidate) =>
-        candidate.kind === "route" &&
-        routeTemplatePathForRequest(candidate.path) === routePath,
-    ) ?? null
-  );
+  return staticThemePageRoutesAt(registry.routes, routePath)[0] ?? null;
 }
 
 function deriveTemplateRouteStructure(args: {
@@ -406,10 +410,13 @@ export function resolveSectionSourceComponent(args: {
       };
     }
   } else if (args.routePath !== undefined) {
+    // The page at the path (a pattern included), never a pathless layout
+    // sorted before it: `_marketing.tsx` sits at "/" beside `index.tsx`.
     route =
       registry.routes.find(
         (candidate) =>
-          candidate.kind === "route" && candidate.path === args.routePath,
+          candidate.path === args.routePath &&
+          isThemePageRoute(candidate, registry.routes),
       ) ?? null;
     if (!route || templateTypeForRoutePath(route.path) !== args.templateType) {
       return {
@@ -487,34 +494,34 @@ async function readThemeSourceGeneration(
 }
 
 /**
- * The page an Astro Theme's registry lists at `routePath`: a route, not an
- * endpoint, not dynamic (the registry's `dynamic` alone decides, Q6).
- */
-/**
- * Whether the saved source (or a source revision) still has the page a route
- * document holds content for, by the routes of the framework the Theme
- * records: Start's route files, or an Astro Theme's pages. One rule for the
- * route ensure and for a publish of the route's document: deleting a page
- * keeps its document, which must then not be sealed as a live page.
+ * Whether the saved source still has the page a route document is asked
+ * for. Decided by `routePageInThemeSource`, the rule a publish of the
+ * route's document and the editor's address also go by; only the wording of
+ * a refusal is this function's (an Astro refusal names a dynamic page as
+ * such, as `astroPageAt` does).
  */
 function routePageInSource(
+  framework: string | null | undefined,
   via: "start" | "astro",
   files: readonly { path: string; content: string }[],
   routePath: string,
 ): Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }> {
+  const page = routePageInThemeSource(framework, files, routePath);
+  if (page.ok) return { ok: true };
   if (via === "astro") {
-    const page = astroPageAt(files, routePath);
-    return page.ok ? { ok: true } : { ok: false, reason: page.reason };
+    const astro = astroPageAt(files, routePath);
+    if (!astro.ok) return { ok: false, reason: astro.reason };
   }
-  const registry = buildThemeRouteRegistry(files);
-  return registry.valid && findBoundTemplateRoute(registry, routePath)
-    ? { ok: true }
-    : {
-        ok: false,
-        reason: `${routePath} is not a route in the saved Theme source.`,
-      };
+  return {
+    ok: false,
+    reason: `${routePath} is not a page in the saved Theme source.`,
+  };
 }
 
+/**
+ * The page an Astro Theme's registry lists at `routePath`: a route, not an
+ * endpoint, not dynamic (the registry's `dynamic` alone decides, Q6).
+ */
 function astroPageAt(
   files: readonly { path: string; content: string }[],
   routePath: string,
@@ -2619,7 +2626,12 @@ export const storefrontThemeDal = {
     if (!capability.ok) return { ok: false, reason: capability.reason };
 
     const files = await listThemeSourceFiles(data.storefrontId, data.themeId);
-    const page = routePageInSource(capability.via, files, target.routePath);
+    const page = routePageInSource(
+      theme.framework,
+      capability.via,
+      files,
+      target.routePath,
+    );
     if (!page.ok) return page;
 
     const readExisting = async () => {
@@ -3325,33 +3337,55 @@ export const storefrontThemeDal = {
     // seals still has that page. Deleting a page keeps its document, and an
     // editor address can still name it (by id, or by its stored path): it is
     // refused, never published as a live page nothing serves.
-    if (template.routePath) {
-      const routePath = template.routePath;
+    let sealedSourceTextFiles:
+      | readonly { path: string; content: string }[]
+      | null = null;
+    /**
+     * Whether `routePath` is a page of the source revision this publish
+     * seals, by the one page rule (`routePageInThemeSource`). `judged` is
+     * false where there is no route registry to ask: a framework Design
+     * does not write, or a legacy Start source with no route files (as
+     * `resolveSectionSourceComponent`).
+     */
+    const pageInSealedSource = async (
+      routePath: string,
+    ): Promise<
+      | Readonly<{ ok: true; judged: boolean }>
+      | Readonly<{ ok: false; judged: boolean; reason: string }>
+    > => {
       const capability = designWriteCapability(
         template.framework,
         "route-document-create",
       );
-      const revisionFiles = (
+      if (!capability.ok) {
+        return { ok: false, judged: false, reason: capability.reason };
+      }
+      sealedSourceTextFiles ??= (
         await data.readSourceRevisionFiles(sourceRevisionId)
       ).filter(
         (file): file is { path: string; content: string } =>
           typeof file.content === "string",
       );
-      // A Start source with no route files is a legacy Theme, which has no
-      // route registry to judge against (as `resolveSectionSourceComponent`).
-      const legacyStart =
-        capability.ok &&
+      if (
         capability.via === "start" &&
-        !revisionFiles.some((file) => file.path.startsWith("src/routes/"));
-      const page = !capability.ok
-        ? { ok: false as const, reason: capability.reason }
-        : legacyStart
-          ? { ok: true as const }
-          : routePageInThemeSource(
-              template.framework,
-              revisionFiles,
-              routePath,
-            );
+        !sealedSourceTextFiles.some((file) =>
+          file.path.startsWith("src/routes/"),
+        )
+      ) {
+        return { ok: true, judged: false };
+      }
+      const page = routePageInThemeSource(
+        template.framework,
+        sealedSourceTextFiles,
+        routePath,
+      );
+      return page.ok
+        ? { ok: true, judged: true }
+        : { ok: false, judged: !page.unknown, reason: page.reason };
+    };
+    if (template.routePath) {
+      const routePath = template.routePath;
+      const page = await pageInSealedSource(routePath);
       if (!page.ok) {
         throw new Error(
           `PUBLISH_ROUTE_MISSING: ${routePath} is no longer a page of this Theme, so its content cannot be published (${page.reason}). Restore the page in Code mode, or open a page the Theme has.`,
@@ -3761,6 +3795,111 @@ export const storefrontThemeDal = {
       }
     }
 
+    // The route path each template of this release is sealed under, as
+    // `resolveForTheme` read it from the rows. A Code rename moves a route's
+    // Document without a new draft or release generation, so these paths
+    // are checked here and held in the batch below (`sealedRoutePathsGuard`).
+    const sealedTemplatePaths = (contentPublication?.items ?? [])
+      .filter((item) => item.itemType === "template")
+      .map((item) => ({
+        id: item.contentId,
+        routePath:
+          typeof item.metadata?.routePath === "string"
+            ? item.metadata.routePath
+            : null,
+      }));
+    if (contentPublication) {
+      // The target is sealed under the path the page check above judged,
+      // and no other: a move away and back around the read that sealed it
+      // would pass the batch's own comparison with the row.
+      const sealedTarget = sealedTemplatePaths.find(
+        (sealed) => sealed.id === data.templateId,
+      );
+      if (
+        !sealedTarget ||
+        sealedTarget.routePath !== (template.routePath ?? null)
+      ) {
+        throw new Error(
+          "CONFLICT_PUBLISH_GUARD_FAILED: This page's route changed while it was being published. Review the latest state and publish again.",
+        );
+      }
+      // A Document carried from the live release, moved in Code after the
+      // build being published was made: the build still serves the old
+      // path, and sealing the content under the new one would take it off
+      // that page. Refused until a build of the moved source exists. A page
+      // deleted in Code is not this: its Document stays sealed where it
+      // was, and other pages publish as before.
+      const movedCandidates: Array<{ id: string; routePath: string }> = [];
+      for (const sealed of sealedTemplatePaths) {
+        if (sealed.id === data.templateId || sealed.routePath === null) {
+          continue;
+        }
+        const page = await pageInSealedSource(sealed.routePath);
+        if (!page.ok && page.judged) {
+          movedCandidates.push({ id: sealed.id, routePath: sealed.routePath });
+        }
+      }
+      if (movedCandidates.length > 0 && activeRelease?.contentPublicationId) {
+        const pinned = new Map(
+          (
+            await db
+              .select({
+                contentId: storefrontContentPublicationItems.contentId,
+                metadata: storefrontContentPublicationItems.metadata,
+              })
+              .from(storefrontContentPublicationItems)
+              .where(
+                and(
+                  eq(
+                    storefrontContentPublicationItems.publicationId,
+                    activeRelease.contentPublicationId,
+                  ),
+                  eq(storefrontContentPublicationItems.itemType, "template"),
+                  isNull(storefrontContentPublicationItems.deletedAt),
+                ),
+              )
+          ).map((item) => [
+            item.contentId,
+            typeof item.metadata?.routePath === "string"
+              ? item.metadata.routePath
+              : null,
+          ]),
+        );
+        for (const moved of movedCandidates) {
+          const livePath = pinned.get(moved.id);
+          if (!livePath || livePath === moved.routePath) continue;
+          const livePage = await pageInSealedSource(livePath);
+          if (livePage.ok && livePage.judged) {
+            throw new Error(
+              `PUBLISH_ROUTE_MOVED: ${livePath} was moved to ${moved.routePath} after this build was made, so publishing now would take ${livePath}'s content off the live site. Build the Theme again, then publish. The live site is unchanged.`,
+            );
+          }
+        }
+      }
+    }
+    /**
+     * Every template this release seals still holds the route path it is
+     * sealed under (null for a shared template), in the same batch as the
+     * writes: a carried sibling renamed in Code after its path was read
+     * refuses the publish. One JSON parameter, so the number of templates
+     * never meets D1's bound-parameter limit.
+     */
+    const sealedRoutePathsGuard =
+      sealedTemplatePaths.length > 0
+        ? env.DATABASE.prepare(
+            `SELECT CASE WHEN NOT EXISTS (
+               SELECT 1
+               FROM json_each(?1) AS sealed
+               LEFT JOIN storefront_theme_templates t
+                 ON t.id = json_extract(sealed.value, '$.id')
+                AND t.theme_id = ?2
+                AND t.deleted_at IS NULL
+               WHERE t.id IS NULL
+                  OR t.route_path IS NOT json_extract(sealed.value, '$.routePath')
+             ) THEN 1 ELSE json('') END AS ok`,
+          ).bind(JSON.stringify(sealedTemplatePaths), data.themeId)
+        : null;
+
     const statements = [
       env.DATABASE.prepare(
         `
@@ -3825,6 +3964,8 @@ export const storefrontThemeDal = {
         ),
       );
     }
+
+    if (sealedRoutePathsGuard) statements.push(sealedRoutePathsGuard);
 
     if (contentPublication) {
       statements.push(

@@ -88,6 +88,78 @@ export function isThemeEndpointRoute(route: ThemeRouteRecord): boolean {
   return route.isServerOnly === true || route.isEndpoint === true;
 }
 
+/**
+ * Whether a registry record is a page: the route a URL of its path ends on.
+ * The one rule for "this route is a page of the Theme", read as TanStack
+ * Router matches a URL and as Astro lists a page:
+ * - a handler-only route and an endpoint are not pages;
+ * - a pathless layout (`_marketing.tsx`, `shop/_auth.tsx`) matches no URL of
+ *   its own, whatever path its folder gives it;
+ * - a directory route file (`about/route.tsx`) is the page at its path only
+ *   when it renders a component and no other route nests under it: it is then
+ *   the route the URL ends on. With routes under it, it is their layout (the
+ *   page at its path, if any, is its `index`); with no component it renders
+ *   nothing of its own.
+ * Every other route file is a page, as before. A dynamic pattern is a page
+ * too; {@link isStaticThemePageRoute} is the rule for one fixed path.
+ */
+export function isThemePageRoute(
+  route: ThemeRouteRecord,
+  routes: readonly ThemeRouteRecord[],
+): boolean {
+  if (
+    route.kind !== "route" ||
+    route.isPathless ||
+    route.routeType === "pathless_layout" ||
+    isThemeEndpointRoute(route)
+  ) {
+    return false;
+  }
+  if (route.routeType !== "layout") return true;
+  const rendersComponent =
+    route.componentName !== null ||
+    Boolean(route.routePieces?.component || route.routePieces?.lazy);
+  return (
+    rendersComponent &&
+    !routes.some(
+      (other) =>
+        other !== route &&
+        other.kind === "route" &&
+        other.parentSourcePath === route.sourcePath,
+    )
+  );
+}
+
+/**
+ * Whether a registry record is a page served at its own fixed path: what a
+ * route Document's page, the page a frame's navigation landed on and the
+ * page a publish seals content for all are. {@link isThemePageRoute}, and
+ * not a pattern with parameters.
+ */
+export function isStaticThemePageRoute(
+  route: ThemeRouteRecord,
+  routes: readonly ThemeRouteRecord[],
+): boolean {
+  return !route.dynamic && isThemePageRoute(route, routes);
+}
+
+/**
+ * The pages of a registry at one fixed path (a trailing slash ignored), by
+ * {@link isStaticThemePageRoute}. More than one is an ambiguity the caller
+ * decides about.
+ */
+export function staticThemePageRoutesAt(
+  routes: readonly ThemeRouteRecord[],
+  routePath: string,
+): ThemeRouteRecord[] {
+  const normalize = (path: string) => path.replace(/\/+$/, "") || "/";
+  const target = normalize(routePath);
+  return routes.filter(
+    (route) =>
+      normalize(route.path) === target && isStaticThemePageRoute(route, routes),
+  );
+}
+
 export type ThemeRouteDiagnostic = {
   level: "error" | "warning";
   code:

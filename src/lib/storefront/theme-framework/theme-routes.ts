@@ -3,6 +3,7 @@ import {
   buildThemeRouteRegistry,
   parseThemeRouteSourcePath,
   isThemeEndpointRoute,
+  staticThemePageRoutesAt,
   themeRoutePathAfterFileMoves,
   type ThemeRouteRegistry,
 } from "../compiler/theme-route-registry";
@@ -105,18 +106,10 @@ export function routePageInThemeSource(
       reason: "the Theme's routes have errors, so its pages cannot be read",
     };
   }
-  // A page: not a layout, a pathless layout, a dynamic pattern or an
-  // endpoint (as `previewFrameNavigationRoute` reads a page), so a layout
-  // left under a deleted page's path is no evidence the page exists.
-  const found = read.registry.routes.some(
-    (route) =>
-      route.kind === "route" &&
-      !route.dynamic &&
-      !route.isPathless &&
-      route.routeType !== "layout" &&
-      !isThemeEndpointRoute(route) &&
-      routeTemplatePathForRequest(route.path) === target,
-  );
+  // A page by the one page rule (`isStaticThemePageRoute`): a layout left
+  // under a deleted page's path is no evidence the page exists, and a
+  // directory route file that serves its path is one.
+  const found = staticThemePageRoutesAt(read.registry.routes, target).length > 0;
   return found
     ? { ok: true }
     : { ok: false, reason: `${target} is not a page in the Theme source` };

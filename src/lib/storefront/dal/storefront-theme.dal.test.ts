@@ -2545,6 +2545,104 @@ export default function Hero() { return <h1 />; }`;
     });
 
     /**
+     * PR #495 round 4 (Codex 4, agy 2): the ensure creates a document only
+     * for a page, by the one page rule (`isStaticThemePageRoute`): never for
+     * a path only a pathless layout, a layout with routes under it or a
+     * handler-only route sits at, and always for a directory route file that
+     * serves its path.
+     */
+    describe("which Start route files a document is created for", () => {
+      const addFile = (path: string, content: string) =>
+        sqlite
+          .prepare(
+            `INSERT INTO storefront_theme_files
+              (id, storefront_id, theme_id, path, content, created_at, updated_at)
+            VALUES (?, 'storefront-a', 'theme-a', ?, ?, 'now', 'now')`,
+          )
+          .run(`r-${path}`, path, content);
+      const layout = (id: string) =>
+        `import { Outlet, createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("${id}")({ component: Wrap });
+function Wrap() { return <Outlet />; }`;
+      const routeDocuments = () =>
+        sqlite
+          .prepare(
+            "SELECT route_path FROM storefront_theme_templates WHERE route_path IS NOT NULL ORDER BY route_path",
+          )
+          .all();
+
+      it("refuses a path only a pathless layout, a layout with routes under it, or a handler-only route sits at", async () => {
+        seed();
+        // /shop: a pathless layout (`shop/_auth.tsx`) and a directory layout
+        // with a route under it, and no page of its own.
+        addFile("src/routes/shop/route.tsx", layout("/shop"));
+        addFile("src/routes/shop/_auth.tsx", layout("/shop/_auth"));
+        addFile(
+          "src/routes/shop/_auth/cart.tsx",
+          route("/shop/_auth/cart", "cart-hero"),
+        );
+        // /feed.xml: handlers only.
+        addFile(
+          "src/routes/feed[.]xml.ts",
+          `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("/feed.xml")({
+  server: { handlers: { GET: () => new Response("<rss />") } },
+});`,
+        );
+        // /deals: only a pathless layout's folder gives it the path.
+        addFile("src/routes/deals/_wrap.tsx", layout("/deals/_wrap"));
+        for (const path of ["/shop", "/feed.xml", "/deals"]) {
+          expect(await ensure(path), path).toMatchObject({ ok: false });
+        }
+        expect(routeDocuments()).toEqual([]);
+        // The page under the layouts is a page.
+        expect(await ensure("/shop/cart")).toMatchObject({ ok: true });
+      });
+
+      it("creates one for a directory route file that serves its path, and for the index of a layout", async () => {
+        seed();
+        addFile("src/routes/company/route.tsx", route("/company", "company-hero"));
+        addFile("src/routes/shop/route.tsx", layout("/shop"));
+        addFile("src/routes/shop/_auth.tsx", layout("/shop/_auth"));
+        addFile("src/routes/shop/index.tsx", route("/shop/", "shop-hero"));
+        expect(await ensure("/company")).toMatchObject({
+          ok: true,
+          createdByThisCall: true,
+        });
+        expect(await ensure("/shop")).toMatchObject({
+          ok: true,
+          createdByThisCall: true,
+        });
+        expect(routeDocuments()).toEqual([
+          { route_path: "/company" },
+          { route_path: "/shop" },
+        ]);
+      });
+
+      it("binds a route document's sections to the page, never to a pathless layout sorted before it", async () => {
+        seed();
+        // `_auth.tsx` sorts before `index.tsx`; both are at /shop.
+        addFile("src/routes/shop/_auth.tsx", layout("/shop/_auth"));
+        addFile(
+          "src/routes/shop/index.tsx",
+          // One folder down: its imports climb one more.
+          route("/shop/", "shop-hero").replaceAll('from "../', 'from "../../'),
+        );
+        const ensured = await ensure("/shop");
+        if (!ensured.ok) throw new Error(ensured.reason);
+        const saved = await write(
+          ensured.template.id,
+          "shop-hero",
+          "/shop",
+          "Shop heading",
+        );
+        expect(saved?.document.sections).toMatchObject([
+          { id: "shop-hero", props: { heading: "Shop heading" } },
+        ]);
+      });
+    });
+
+    /**
      * Stage 1 of "refuse a write with no version basis": the editor writes
      * with no copy of a route document only onto one it created itself, so
      * the ensure says whether this call created it. A row found existing,
@@ -7528,6 +7626,359 @@ function Home() { return <main><Hero {...content("hero")} /></main>; }`;
       );
       expect(livePageRevision()).toBe("page-rev-shown");
       expect(liveState().active.id).toBe(live?.releaseId);
+    });
+  });
+});
+
+/**
+ * PR #495 round 4 (agy 4): a publish seals every route Document it carries
+ * under the path it read for it, and a Code rename moves a route's Document
+ * without a new draft or release generation. The batch therefore holds every
+ * sealed route Document to the path sealed for it, the target's to the path
+ * the page check judged, and a Document moved after the build was made is
+ * not sealed away from the page the build still serves.
+ */
+describe("publishing while a Code rename moves a route's document", () => {
+  const SOURCE = "22222222-2222-4222-8222-222222222222";
+  const BUILD = "33333333-3333-4333-8333-333333333333";
+  const root = `import { Outlet, createRootRoute } from "@tanstack/react-router";
+export const Route = createRootRoute({ component: Root });
+function Root() { return <Outlet />; }`;
+  const page = (id: string) =>
+    `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("${id}")({ component: Page });
+function Page() { return <main />; }`;
+  const sourceWith = (...routes: string[]) => [
+    { path: "src/routes/__root.tsx", content: root },
+    { path: "src/routes/index.tsx", content: page("/") },
+    ...routes.map((route) => ({
+      path: `src/routes${route}.tsx`,
+      content: page(route),
+    })),
+  ];
+  const documentOf = (heading: string) =>
+    JSON.stringify({
+      version: 1,
+      sections: [{ id: "hero", type: "hero", enabled: true, props: { heading } }],
+    });
+  const insertTemplate = (row: {
+    id: string;
+    type: string;
+    routePath: string | null;
+    draft: string;
+    published: string | null;
+  }) => {
+    const document = documentOf(row.id);
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_templates
+          (id, theme_id, type, name, route_path, document, draft_revision_id, published_revision_id, draft_generation, created_at, updated_at)
+        VALUES (?, 'theme-a', ?, ?, ?, ?, ?, ?, 1, 'now', 'now')`,
+      )
+      .run(
+        row.id,
+        row.type,
+        row.id,
+        row.routePath,
+        document,
+        row.draft,
+        row.published,
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_template_revisions
+          (id, template_id, version, document, created_at)
+        VALUES (?, ?, 1, ?, 'now')`,
+      )
+      .run(row.draft, row.id, document);
+  };
+  /** Home (the publish target) and /about's own Document, already published. */
+  function seed() {
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_revisions
+          (id, storefront_id, theme_id, revision_number, message, source, snapshot, created_at, updated_at)
+        VALUES (?, 'storefront-a', 'theme-a', 1, 'Checkpoint', 'publish', '[]', 'now', 'now')`,
+      )
+      .run(SOURCE);
+    insertTemplate({
+      id: "tpl-home",
+      type: "index",
+      routePath: null,
+      draft: "home-d1",
+      published: null,
+    });
+    insertTemplate({
+      id: "tpl-about",
+      type: "page",
+      routePath: "/about",
+      draft: "about-p1",
+      published: "about-p1",
+    });
+  }
+  const moveAbout = (to: string) =>
+    sqlite
+      .prepare(
+        "UPDATE storefront_theme_templates SET route_path = ? WHERE id = 'tpl-about'",
+      )
+      .run(to);
+  const publish = (
+    files: ReadonlyArray<{ path: string; content: string }>,
+    target: { templateId: string; draft: string } = {
+      templateId: "tpl-home",
+      draft: "home-d1",
+    },
+  ) => {
+    const { release } = sqlite
+      .prepare(
+        "SELECT release_generation AS release FROM storefront_themes WHERE id = 'theme-a'",
+      )
+      .get() as { release: number };
+    const { generation } = sqlite
+      .prepare(
+        "SELECT draft_generation AS generation FROM storefront_theme_templates WHERE id = ?",
+      )
+      .get(target.templateId) as { generation: number };
+    return storefrontThemeDal.publishTemplate({
+      readSourceRevisionFiles: async () => files,
+      verifySourceRevision: acceptRevision,
+      storefrontId: "storefront-a",
+      themeId: "theme-a",
+      templateId: target.templateId,
+      sourceRevisionId: SOURCE,
+      themeBuildId: BUILD,
+      expectedDraftRevisionId: target.draft,
+      expectedDraftGeneration: generation,
+      expectedReleaseGeneration: release,
+    });
+  };
+  const releases = () =>
+    sqlite.prepare("SELECT id FROM storefront_releases").all();
+  /** The route path each template item of the newest publication was sealed under. */
+  const sealedPaths = () => {
+    const latest = sqlite
+      .prepare(
+        "SELECT content_publication_id AS id FROM storefront_releases ORDER BY rowid DESC LIMIT 1",
+      )
+      .get() as { id: string } | undefined;
+    if (!latest) return null;
+    return Object.fromEntries(
+      (
+        sqlite
+          .prepare(
+            `SELECT content_id AS id, json_extract(metadata, '$.routePath') AS path
+               FROM storefront_content_publication_items
+              WHERE publication_id = ? AND item_type = 'template'`,
+          )
+          .all(latest.id) as Array<{ id: string; path: string | null }>
+      ).map((row) => [row.id, row.path]),
+    );
+  };
+  /** A new draft of Home, so the next publish seals a new publication. */
+  const saveHomeDraft = (id: string) => {
+    const document = documentOf(id);
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_template_revisions
+          (id, template_id, version, document, created_at)
+        VALUES (?, 'tpl-home', 2, ?, 'now')`,
+      )
+      .run(id, document);
+    sqlite
+      .prepare(
+        "UPDATE storefront_theme_templates SET draft_revision_id = ?, document = ? WHERE id = 'tpl-home'",
+      )
+      .run(id, document);
+  };
+
+  it("control: Home publishes, carrying /about's Document under /about", async () => {
+    seed();
+    await expect(publish(sourceWith("/about"))).resolves.toMatchObject({
+      releaseId: expect.any(String),
+    });
+    expect(sealedPaths()).toEqual({ "tpl-home": null, "tpl-about": "/about" });
+  });
+
+  it("refuses when a carried sibling's Document is moved after its path was read, and writes nothing", async () => {
+    seed();
+    const original = storefrontContentPublicationDal.readDocumentsForDraft.bind(
+      storefrontContentPublicationDal,
+    );
+    // After the publication captured /about, before the batch.
+    const spy = vi
+      .spyOn(storefrontContentPublicationDal, "readDocumentsForDraft")
+      .mockImplementation(async (args) => {
+        const documents = await original(args);
+        moveAbout("/company");
+        return documents;
+      });
+    try {
+      await expect(publish(sourceWith("/about"))).rejects.toThrow();
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(releases()).toEqual([]);
+    expect(
+      sqlite.prepare("SELECT id FROM storefront_content_publications").all(),
+    ).toEqual([]);
+  });
+
+  it("refuses a target moved away and back (ABA) around the read that seals its path, and writes nothing", async () => {
+    seed();
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_template_revisions
+          (id, template_id, version, document, created_at)
+        VALUES ('about-d2', 'tpl-about', 2, ?, 'now')`,
+      )
+      .run(documentOf("about-d2"));
+    sqlite
+      .prepare(
+        "UPDATE storefront_theme_templates SET draft_revision_id = 'about-d2' WHERE id = 'tpl-about'",
+      )
+      .run();
+    const original = storefrontContentPublicationDal.resolveForTheme.bind(
+      storefrontContentPublicationDal,
+    );
+    // /about was judged a page; the row reads /company while the publication
+    // is resolved, and /about again by the time the batch runs.
+    const spy = vi
+      .spyOn(storefrontContentPublicationDal, "resolveForTheme")
+      .mockImplementation(async (args) => {
+        moveAbout("/company");
+        const publication = await original(args);
+        moveAbout("/about");
+        return publication;
+      });
+    try {
+      await expect(
+        publish(sourceWith("/about", "/company"), {
+          templateId: "tpl-about",
+          draft: "about-d2",
+        }),
+      ).rejects.toThrow(/^CONFLICT_PUBLISH_GUARD_FAILED/);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(releases()).toEqual([]);
+  });
+
+  describe("a Document moved after the build being published was made", () => {
+    /** Release 1: Home and /about live, from a build that serves /about. */
+    async function liveWithAbout() {
+      seed();
+      const live = await publish(sourceWith("/about"));
+      expect(sealedPaths()).toEqual({
+        "tpl-home": null,
+        "tpl-about": "/about",
+      });
+      saveHomeDraft("home-d2");
+      return live;
+    }
+
+    it("refuses to seal /about's content away under /company while the build still serves /about", async () => {
+      const live = await liveWithAbout();
+      // Renamed in Code after the build: the build has /about, not /company.
+      moveAbout("/company");
+      await expect(
+        publish(sourceWith("/about"), {
+          templateId: "tpl-home",
+          draft: "home-d2",
+        }),
+      ).rejects.toThrow(
+        /^PUBLISH_ROUTE_MOVED: \/about was moved to \/company after this build was made/,
+      );
+      expect(releases()).toEqual([{ id: live!.releaseId }]);
+    });
+
+    it("control: a build made after the move, serving /company, seals it under /company", async () => {
+      await liveWithAbout();
+      moveAbout("/company");
+      await expect(
+        publish(sourceWith("/company"), {
+          templateId: "tpl-home",
+          draft: "home-d2",
+        }),
+      ).resolves.toMatchObject({ releaseId: expect.any(String) });
+      expect(sealedPaths()).toEqual({
+        "tpl-home": null,
+        "tpl-about": "/company",
+      });
+    });
+
+    it("control: a page deleted in Code does not stop other pages publishing; its Document stays sealed where it was", async () => {
+      await liveWithAbout();
+      await expect(
+        publish(sourceWith(), { templateId: "tpl-home", draft: "home-d2" }),
+      ).resolves.toMatchObject({ releaseId: expect.any(String) });
+      expect(sealedPaths()).toEqual({
+        "tpl-home": null,
+        "tpl-about": "/about",
+      });
+    });
+  });
+
+  /**
+   * PR #495 round 4 (agy, missing test): the page check a publish makes is
+   * the recorded framework's, so an Astro Theme's route Document is refused
+   * for a page its sealed source does not have.
+   */
+  describe("an Astro Theme's route document", () => {
+    const astroSource = (
+      ...pages: ReadonlyArray<{ path: string; content: string }>
+    ) => [
+      { path: "astro.config.mjs", content: "export default {};" },
+      { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
+      ...pages,
+    ];
+    const publishAbout = (
+      files: ReadonlyArray<{ path: string; content: string }>,
+    ) => publish(files, { templateId: "tpl-about", draft: "about-p1" });
+    beforeEach(() => {
+      sqlite.exec(
+        "UPDATE storefront_themes SET framework = 'astro' WHERE id = 'theme-a'",
+      );
+    });
+
+    it("refuses with PUBLISH_ROUTE_MISSING when the sealed source has no such page, only an endpoint, or only a dynamic page there", async () => {
+      seed();
+      sqlite.exec(
+        "UPDATE storefront_theme_templates SET published_revision_id = NULL WHERE id = 'tpl-about'",
+      );
+      for (const files of [
+        astroSource(),
+        astroSource({
+          path: "src/pages/about.ts",
+          content: "export const GET = () => new Response('x');",
+        }),
+        astroSource({
+          path: "src/pages/[page].astro",
+          content: "<h1>Any</h1>",
+        }),
+      ]) {
+        await expect(publishAbout(files)).rejects.toThrow(
+          "PUBLISH_ROUTE_MISSING: /about is no longer a page of this Theme",
+        );
+      }
+      expect(releases()).toEqual([]);
+    });
+
+    it("reverse: publishes when the sealed source has the page", async () => {
+      seed();
+      sqlite.exec(
+        "UPDATE storefront_theme_templates SET published_revision_id = NULL WHERE id = 'tpl-about'",
+      );
+      await expect(
+        publishAbout(
+          astroSource({
+            path: "src/pages/about.astro",
+            content: "<h1>About</h1>",
+          }),
+        ),
+      ).resolves.toMatchObject({ releaseId: expect.any(String) });
+      expect(sealedPaths()).toMatchObject({ "tpl-about": "/about" });
     });
   });
 });
