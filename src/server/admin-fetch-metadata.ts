@@ -50,6 +50,21 @@ function header(request: Request, name: string): string {
   return (request.headers.get(name) ?? "").trim().toLowerCase();
 }
 
+/**
+ * True when the browser marked the request `same-site` or `cross-site`.
+ * SSR loaders and read server functions that normally perform lazy setup
+ * writes (Starter provisioning, inventory reconciliation, currency/store
+ * seeding) must skip those writes when this returns true so top-level
+ * document navigations from sibling/external origins stay strictly read-only.
+ */
+export function isUntrustedFetchSiteRequest(
+  request: Request | null | undefined,
+): boolean {
+  if (!request) return false;
+  const site = header(request, "sec-fetch-site");
+  return site === "same-site" || site === "cross-site";
+}
+
 function isNonDocumentAdminEndpoint(pathname: string): boolean {
   return (
     pathname === "/api" ||

@@ -65,6 +65,7 @@ import {
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
 import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deployer.types";
 import { getRequest } from "@tanstack/react-start/server";
+import { isUntrustedFetchSiteRequest } from "@/server/admin-fetch-metadata";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { deploymentThemePreviewRuntime } from "@/lib/storefront/theme-preview-runtime";
 import {
@@ -92,12 +93,7 @@ export const getStorefrontThemeEditor = createServerFn({ method: "POST" })
       const editorOrigin = request
         ? new URL(request.url).origin
         : process.env.PUBLIC_URL || "http://localhost:3000";
-      const fetchSite = (request?.headers?.get("sec-fetch-site") ?? "")
-        .trim()
-        .toLowerCase();
-      // Never mutate Starter files or home documents during a same-site or
-      // cross-site top-level navigation GET (even when user-activated).
-      if (fetchSite !== "same-site" && fetchSite !== "cross-site") {
+      if (!isUntrustedFetchSiteRequest(request)) {
         await storefrontDal.ensureStoredStarterPreview({
           storefrontId: data.storefrontId,
           themeId: data.themeId,

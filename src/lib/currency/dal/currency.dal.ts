@@ -163,8 +163,13 @@ const currencySelection = {
 };
 
 export const currencyDal = {
-  async listAvailable(query?: string): Promise<CurrencyDTO[]> {
-    await ensureCurrencyData();
+  async listAvailable(
+    query?: string,
+    options?: { skipInit?: boolean },
+  ): Promise<CurrencyDTO[]> {
+    if (!options?.skipInit) {
+      await ensureCurrencyData();
+    }
     const db = await getDb();
 
     const rows = await db
@@ -182,8 +187,12 @@ export const currencyDal = {
     );
   },
 
-  async getStoreSettings(): Promise<StoreCurrencySettingsDTO> {
-    await ensureCurrencyData();
+  async getStoreSettings(
+    options?: { skipInit?: boolean },
+  ): Promise<StoreCurrencySettingsDTO> {
+    if (!options?.skipInit) {
+      await ensureCurrencyData();
+    }
     const db = await getDb();
 
     const [store] = await db

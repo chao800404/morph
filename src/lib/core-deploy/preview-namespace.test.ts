@@ -389,7 +389,9 @@ describe("platform:ensure at the zone apex", () => {
     const { api, run } = await setup(state);
     const result = await run();
     expect(result.status).toBe("refused");
-    expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/ext\.example\.com/);
+    const detail = result.steps.find((s) => s.kind === "route")!.detail;
+    expect(detail).toMatch(/ext\.example\.com/);
+    expect(detail).toMatch(/non-CNAME DNS-only/i);
     expect(api.writes()).toEqual([]);
   });
 
@@ -402,8 +404,14 @@ describe("platform:ensure at the zone apex", () => {
     const { api, run } = await setup(state);
     const result = await run();
     expect(result.status).toBe("refused");
-    expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/alias\.example\.com/);
+    const detail = result.steps.find((s) => s.kind === "route")!.detail;
+    expect(detail).toMatch(/alias\.example\.com/);
+    expect(detail).toMatch(/non-CNAME DNS-only/i);
     expect(api.writes()).toEqual([]);
+    const snapshot = await readInventory(createInventoryApi({ baseUrl: api.baseUrl, token: "t", accountId: ACCOUNT }), TARGET, MANIFEST);
+    const found = compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" });
+    const cap = found.discrepancies.find((f) => f.kind === "wildcard-captures-proxied-record" && f.detail.includes("alias.example.com"));
+    expect(cap?.detail).toMatch(/non-CNAME DNS-only/i);
   });
 
   it("refuses when an ancestor proxied wildcard covers the preview namespace", async () => {

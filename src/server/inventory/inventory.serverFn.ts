@@ -17,6 +17,7 @@ import {
 } from "@/lib/validations/inventory";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
+import { isUntrustedFetchSiteRequest } from "@/server/admin-fetch-metadata";
 import {
   commerceAdminMiddleware,
   commerceReadMiddleware,
@@ -60,12 +61,7 @@ export const listInventory = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      const fetchSite = (getRequest()?.headers?.get("sec-fetch-site") ?? "")
-        .trim()
-        .toLowerCase();
-      // Never mutate inventory rows during a same-site or cross-site top-level
-      // navigation SSR prefetch.
-      if (fetchSite !== "same-site" && fetchSite !== "cross-site") {
+      if (!isUntrustedFetchSiteRequest(getRequest())) {
         await inventoryDal.reconcileManagedVariants();
       }
       const page = await inventoryDal.listPage(data);

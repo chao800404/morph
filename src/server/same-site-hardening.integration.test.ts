@@ -34,7 +34,28 @@ import { isPublicStoreReadPath } from "@/lib/storefront/service/storefront-reque
  */
 
 const state = vi.hoisted(() => ({ env: {} as Record<string, unknown> }));
-vi.mock("cloudflare:workers", () => ({ env: state.env }));
+vi.mock("cloudflare:workers", () => ({ env: state.env, waitUntil: () => {} }));
+vi.mock("@/server/build-sandbox", () => ({ Sandbox: class {} }));
+vi.mock("@/server/preview-sandbox", () => ({ PreviewSandbox: class {} }));
+vi.mock("@/server/build-preview-sandbox", () => ({ BuildPreviewSandbox: class {} }));
+vi.mock("@cloudflare/sandbox", () => ({
+  ContainerProxy: class {},
+  proxyToSandbox: async () => null,
+  getSandbox: () => ({}),
+}));
+vi.mock("@tanstack/react-start/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-start/server")>();
+  return {
+    ...actual,
+    createStartHandler: () => async (request: Request) => {
+      const pathname = new URL(request.url).pathname;
+      if (pathname.startsWith("/api/store/") && request.method === "GET") {
+        return storeRoute.options.server.handlers.GET!({ request });
+      }
+      return new Response("not-handled", { status: 404 });
+    },
+  };
+});
 vi.mock("@/lib/email", () => ({
   sendAuthVerificationEmail: async () => {},
   sendPasswordResetEmail: async () => {},
@@ -851,6 +872,9 @@ describe("/api/store/* same-site GET allowlist through the real Store handler", 
     });
     expect(linkRes.status).toBe(200);
 
+    const worker = (await import("@/server")).default;
+    state.env.THEME_PREVIEW_HOSTNAME = "showtrue.com.tw";
+
     for (const hostOrigin of [ADMIN_ORIGIN, PV_ORIGIN]) {
       const req = new Request(`${hostOrigin}/api/store/products?limit=1`, {
         method: "GET",
@@ -863,11 +887,9 @@ describe("/api/store/* same-site GET allowlist through the real Store handler", 
           cookie: adminSessionCookie,
         },
       });
-      if (hostOrigin === ADMIN_ORIGIN) {
-        expect(refuseSameSiteAdminRequest(req)).toBeNull();
-      }
-      expect(isPublicStoreReadPath(new URL(req.url).pathname)).toBe(true);
-      const res = await storeRoute.options.server.handlers.GET!({ request: req });
+      // Dispatches through the real src/server.ts Worker entry (host routing +
+      // Fetch Metadata / preview-host allowlist) into the real Store GET handler.
+      const res = await worker.fetch(req);
       expect(res.status, hostOrigin).toBe(200);
       const body = (await res.json()) as { products?: unknown[] };
       expect(Array.isArray(body.products)).toBe(true);
