@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test, type Page } from "@playwright/test";
+import { execLocalD1, queryLocalD1 } from "./helpers/editor-writes-paused";
 
 /**
  * An admin write sent from a page that is same-site with the CMS but not the
@@ -226,4 +228,114 @@ test("same-site navigations: script-initiated and /api/* links are 403; user-act
   );
   await page.locator("#ss-nav-inv").click();
   expect((await userNavResponse).status()).toBe(200);
+});
+
+test("authenticated SSR document GETs to inventory, shipping-options, and editor leave real D1 state unchanged under same-site/cross-site and write under direct control", async ({
+  page,
+}) => {
+  const suffix = String(Date.now());
+  const prodId = randomUUID();
+  const varId = randomUUID();
+  const scId = randomUUID();
+  const sfId = randomUUID();
+  const thId = randomUUID();
+  const now = new Date().toISOString();
+
+  const users = queryLocalD1<{ id: string }>("SELECT id FROM users WHERE role = 'admin' LIMIT 1");
+  const adminUserId = users[0]?.id;
+  expect(adminUserId).toBeTruthy();
+
+  const locationId = randomUUID();
+
+  // Seed fixtures that genuinely trigger SSR writes when visited with Sec-Fetch-Site: none:
+  // 1. Unreconciled managed variant (for /dashboard/inventory)
+  // 2. Stock location + missing unused currency 'afn' (for /dashboard/settings/locations/:id/shipping-options -> ensureCurrencyData)
+  // 3. Provisionable Starter theme with preview_runtime='start' & starterTemplateVersion=1 (for /store/:sf/themes/:th/editor)
+  execLocalD1(`
+    INSERT INTO stock_locations (id, name, created_at, updated_at)
+      VALUES ('${locationId}', 'SSR RO Location ${suffix}', '${now}', '${now}');
+    INSERT INTO products (id, title, handle, status, created_by, updated_by, created_at, updated_at)
+      VALUES ('${prodId}', 'SSR Readonly Product ${suffix}', 'ssr-ro-${suffix}', 'published', '${adminUserId}', '${adminUserId}', '${now}', '${now}');
+    INSERT INTO product_variants (id, product_id, title, sku, manage_inventory, allow_backorder, created_by, updated_by, created_at, updated_at)
+      VALUES ('${varId}', '${prodId}', 'Default', 'SKU-SSR-RO-${suffix}', 1, 0, '${adminUserId}', '${adminUserId}', '${now}', '${now}');
+    DELETE FROM currencies WHERE code = 'afn';
+    INSERT INTO sales_channels (id, name, created_at, updated_at)
+      VALUES ('${scId}', 'SSR RO Channel ${suffix}', '${now}', '${now}');
+    INSERT INTO storefronts (id, sales_channel_id, name, status, created_at, updated_at)
+      VALUES ('${sfId}', '${scId}', 'SSR RO Storefront ${suffix}', 'draft', '${now}', '${now}');
+    INSERT INTO storefront_themes (id, storefront_id, name, status, preview_runtime, metadata, created_at, updated_at)
+      VALUES ('${thId}', '${sfId}', 'SSR RO Theme ${suffix}', 'draft', 'start', '{"starterTemplateVersion":1}', '${now}', '${now}');
+  `);
+
+  const invLinks = () =>
+    queryLocalD1<{ inventory_item_id: string }>(
+      `SELECT inventory_item_id FROM product_variant_inventory_items WHERE variant_id = '${varId}'`,
+    );
+  const hasAfn = () =>
+    queryLocalD1<{ code: string }>("SELECT code FROM currencies WHERE code = 'afn'").length;
+  const themeFileCount = () =>
+    queryLocalD1<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM storefront_theme_files WHERE theme_id = '${thId}' AND deleted_at IS NULL`,
+    )[0]?.c ?? 0;
+
+  try {
+    const routes = [
+      `${adminOrigin()}/dashboard/inventory`,
+      `${adminOrigin()}/dashboard/settings/locations/${encodeURIComponent(locationId!)}/shipping-options`,
+      `${adminOrigin()}/store/${encodeURIComponent(sfId)}/themes/${encodeURIComponent(thId)}/editor`,
+    ];
+
+    // Under same-site and cross-site top-level document GETs, all 3 real Start
+    // SSR routes respond 200 and skip their lazy D1 setup writes.
+    for (const site of ["same-site", "cross-site"]) {
+      for (const routeUrl of routes) {
+        const res = await page.request.get(routeUrl, {
+          headers: {
+            "sec-fetch-site": site,
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+            "sec-fetch-user": "?1",
+          },
+        });
+        expect(res.status(), `${site} ${routeUrl}`).toBe(200);
+        await res.text();
+      }
+      // Allow any un-awaited void prefetchQuery work in dashboard loaders to flush.
+      await new Promise((r) => setTimeout(r, 800));
+      expect(invLinks().length, `${site} inventory`).toBe(0);
+      expect(hasAfn(), `${site} currency`).toBe(0);
+      expect(themeFileCount(), `${site} editor files`).toBe(0);
+    }
+
+    // Control: the exact same 3 authenticated document GETs under Sec-Fetch-Site: none
+    // execute the real Start SSR loaders and trigger all 3 D1 writes.
+    for (const routeUrl of routes) {
+      const res = await page.request.get(routeUrl, {
+        headers: {
+          "sec-fetch-site": "none",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      });
+      expect(res.status(), `none ${routeUrl}`).toBe(200);
+      await res.text();
+    }
+
+    await expect.poll(() => invLinks().length, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+    await expect.poll(hasAfn, { timeout: 10_000 }).toBe(1);
+    await expect.poll(themeFileCount, { timeout: 10_000 }).toBeGreaterThan(0);
+  } finally {
+    const createdInvIds = invLinks().map((r) => `'${r.inventory_item_id}'`).join(",");
+    execLocalD1(`
+      DELETE FROM storefront_theme_files WHERE theme_id = '${thId}';
+      DELETE FROM storefront_themes WHERE id = '${thId}';
+      DELETE FROM storefronts WHERE id = '${sfId}';
+      DELETE FROM sales_channels WHERE id = '${scId}';
+      DELETE FROM stock_locations WHERE id = '${locationId}';
+      DELETE FROM product_variant_inventory_items WHERE variant_id = '${varId}';
+      ${createdInvIds ? `DELETE FROM inventory_items WHERE id IN (${createdInvIds});` : ""}
+      DELETE FROM product_variants WHERE id = '${varId}';
+      DELETE FROM products WHERE id = '${prodId}';
+    `);
+  }
 });
