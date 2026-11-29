@@ -937,12 +937,52 @@ describe("/api/store/* same-site GET allowlist through the real Store handler", 
     expect(await count("inventory_items")).toBe(before);
   });
 
-  it("leaves real D1 state unchanged when currency, inventory, or Starter helpers run under a same-site or cross-site document GET", async () => {
+  it("leaves real D1 state unchanged under same-site/cross-site for fixtures that genuinely write on same-origin", async () => {
     const [{ currencyDal }, { inventoryDal }, { storefrontDal }] = await Promise.all([
       import("@/lib/currency/dal/currency.dal"),
       import("@/lib/inventory/dal/inventory.dal"),
       import("@/lib/storefront/dal/storefront.dal"),
     ]);
+
+    // Seed real fixtures that WOULD trigger writes if the DAL guards were missing:
+    // 1. A managed product variant with no inventory_item row yet.
+    const now = new Date().toISOString();
+    await d1
+      .prepare(
+        "INSERT INTO products (id, title, handle, status, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind("prod_readonly", "Readonly Product", "readonly-product", "published", accounts.admin.id, accounts.admin.id, now, now)
+      .run();
+    await d1
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, title, sku, manage_inventory, allow_backorder, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?)",
+      )
+      .bind("var_readonly", "prod_readonly", "Default", "SKU-RO-1", accounts.admin.id, accounts.admin.id, now, now)
+      .run();
+    // 2. A sales channel + storefront + Starter theme with no storefront_theme_files yet.
+    await d1
+      .prepare(
+        "INSERT INTO sales_channels (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+      )
+      .bind("sc_readonly", "Readonly Channel", now, now)
+      .run();
+    await d1
+      .prepare(
+        "INSERT INTO storefronts (id, sales_channel_id, name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .bind("sf_readonly", "sc_readonly", "Readonly Storefront", "draft", now, now)
+      .run();
+    await d1
+      .prepare(
+        "INSERT INTO storefront_themes (id, storefront_id, name, status, preview_runtime, metadata, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind("th_readonly", "sf_readonly", "Starter Theme", "draft", "start", JSON.stringify({ starterTemplateVersion: 1 }), now, now)
+      .run();
+
+    await d1.prepare("DELETE FROM store_supported_currencies").run();
+    await d1.prepare("DELETE FROM store_locales").run();
+    await d1.prepare("DELETE FROM stores").run();
+    await d1.prepare("DELETE FROM currencies").run();
     const storesBefore = await count("stores");
     const currenciesBefore = await count("currencies");
     const invBefore = await count("inventory_items");
@@ -971,13 +1011,38 @@ describe("/api/store/* same-site GET allowlist through the real Store handler", 
           site,
         ).toBe(false);
       }
+
+      expect(await count("stores")).toBe(storesBefore);
+      expect(await count("currencies")).toBe(currenciesBefore);
+      expect(await count("inventory_items")).toBe(invBefore);
+      expect(await count("storefront_theme_files")).toBe(filesBefore);
+
+      // Control: the exact same fixtures DO trigger real D1 writes on same-origin.
+      state.activeRequest = new Request(`${ADMIN_ORIGIN}/dashboard/settings/store`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          cookie: adminSessionCookie,
+        },
+      });
+      await currencyDal.getStoreSettings();
+      expect(await inventoryDal.reconcileManagedVariants()).toBeGreaterThanOrEqual(1);
+      expect(
+        await storefrontDal.ensureStoredStarterPreview({
+          storefrontId: "sf_readonly",
+          themeId: "th_readonly",
+          createdBy: accounts.admin.id,
+        }),
+      ).toBe(true);
+
+      expect(await count("stores")).toBeGreaterThan(storesBefore);
+      expect(await count("currencies")).toBeGreaterThan(currenciesBefore);
+      expect(await count("inventory_items")).toBeGreaterThan(invBefore);
+      expect(await count("storefront_theme_files")).toBeGreaterThan(filesBefore);
     } finally {
       state.activeRequest = undefined;
     }
-
-    expect(await count("stores")).toBe(storesBefore);
-    expect(await count("currencies")).toBe(currenciesBefore);
-    expect(await count("inventory_items")).toBe(invBefore);
-    expect(await count("storefront_theme_files")).toBe(filesBefore);
   });
 });
