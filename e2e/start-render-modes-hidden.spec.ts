@@ -792,7 +792,7 @@ test.describe("Start render modes keep hidden sections out", () => {
   test("editor: selection, Hide and Show work on the full SSR, ssr: false, data-only and ssr() routes; the bridge's wait on a held deferred value is recorded", async () => {
     const page = shared!;
     const errors = recordReads(page, () => null).errors;
-    // /rm-defer has a case of its own below (KNOWN GAP).
+    // /rm-defer has a case of its own below.
     for (const mode of RENDER_MODES.filter((each) => each !== "defer")) {
       await openEditor(page, editorPathFor(mode));
       const canvas = previewFrame(page);
@@ -941,35 +941,164 @@ test.describe("Start render modes keep hidden sections out", () => {
     expectNoCrash(errors, "editor");
   });
 
-  // Seen on the Mac container lane (runs rm-evidence-4 and -5, 2026-11-28):
-  // on /rm-defer, Hide takes the section out of the canvas, but the Sections
-  // panel then keeps its Show control disabled and does not let it go after
-  // the held value is released either. Run rm-evidence-7's preview lines name
-  // the cause: the hidden section inside `<Await>` (rmdeferloadhidden) is
-  // answered `not-applied reason=section-missing cause=not-rendered`, the
-  // editor's ack wait expires on it ("cannot confirm sections="), and the
-  // panel says "This preview cannot confirm what it shows, so content edits
-  // are paused." The hidden sections outside `<Await>` on the same route are
-  // acknowledged. Asserted as it is, so this fails once
-  // the gap closes and has to become an ordinary Show assertion; the panel's
-  // status text and the preview's own lines are recorded for diagnosis. The
-  // Document is put back through the same write the Show control sends.
-  test("KNOWN GAP: on the deferred <Await> route, Show stays disabled after Hide, even once the held value is released", async () => {
+  // Render finding 2 (#511, runs rm-evidence-4 to -17): Show used to stay
+  // disabled after Hide here. A content refresh re-runs the route's loader,
+  // so <Await> waits on a new deferred value, and the gate of the hidden
+  // section inside it (rmdeferloadhidden) is not mounted. The frame answered
+  // that section not-rendered, and the editor's ack wait stalled ("cannot
+  // confirm"). The frame now confirms a hidden section with no gate mounted
+  // from the hidden list its gate reads (the root route's context).
+  // The Hide is made while a deferred value is held: the frame's router
+  // re-runs the loader first, as a content refresh does, and the route's
+  // deferred promise is read back as pending. Show has to come back within a
+  // bounded time while that value is still pending, and stay enabled once it
+  // resolves. Show then brings the section back, and the deferred sections
+  // stream again with the hidden one still absent. The panel's status text
+  // and the preview's own lines are recorded for diagnosis. If Show fails,
+  // the Document is put back through the write the Show control sends.
+  test("on the deferred <Await> route, Show is enabled after Hide while the value is held and after its release, and shows the section again", async () => {
     const page = shared!;
     const mode = "defer" as const;
     const shownSlot = renderModeSlot(mode, "shown");
     const templateId = routeTemplateIds.get(mode)!;
+    // Below the held value's own 20 s timeout (render-modes-theme.ts); that
+    // the value was still held is read back, not inferred from the time.
+    const SHOW_ENABLED_WITHIN_MS = 15_000;
     const lines: string[] = [];
     page.on("console", (message) => {
       if (/^\[preview-|^\[editor-|presentation/i.test(message.text())) {
         lines.push(message.text().slice(0, 300));
       }
     });
+    const canvas = previewFrame(page);
+    /**
+     * Released until the deferred sections render; how many were held. A
+     * suspended boundary keeps what it showed in the DOM, styled out of view,
+     * so the section is counted only once it is visible and no fallback is on
+     * screen.
+     */
+    const releaseUntilDeferredRender = async () => {
+      let held = 0;
+      await expect
+        .poll(
+          async () => {
+            held += await releaseOnce(page, previewOrigin!);
+            const fallback = await canvas
+              .locator("[data-rm-defer-pending]")
+              .count()
+              .catch(() => 1);
+            const shown = await canvas
+              .locator(`[${renderModeRendered(mode, "loadshown")}]`)
+              .first()
+              .isVisible()
+              .catch(() => false);
+            return fallback === 0 && shown;
+          },
+          { timeout: 90_000, intervals: [1_000], message: "the deferred sections render" },
+        )
+        .toBe(true);
+      return held;
+    };
     await openEditor(page, editorPathFor(mode));
     await releaseFromSecondTab(page, previewOrigin!).catch(() => {});
-    const canvas = previewFrame(page);
     const section = canvas.locator(`[data-storefront-section-id="${shownSlot}"]`);
     await expect(section).toHaveCount(1, { timeout: 180_000 });
+    await releaseUntilDeferredRender();
+    /** The route's deferred value as the frame's router holds it now. */
+    const deferredState = async () =>
+      (await previewDocument(page)).evaluate(async () => {
+        const router = (
+          window as unknown as {
+            __TSR_ROUTER__?: { state?: { matches?: Array<{ loaderData?: unknown }> } };
+          }
+        ).__TSR_ROUTER__;
+        const leaf = router?.state?.matches?.at(-1);
+        const released = (leaf?.loaderData as { released?: unknown } | undefined)?.released;
+        if (!released || typeof (released as Promise<unknown>).then !== "function") {
+          return "none";
+        }
+        return Promise.race([
+          (released as Promise<unknown>).then(
+            () => "resolved",
+            () => "rejected",
+          ),
+          new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 200)),
+        ]);
+      });
+    expect(await deferredState(), "the deferred value is in before Hide").toBe("resolved");
+    // Record the pre-Hide promise identity on window so we can prove Hide's
+    // own content refresh triggered a fresh suspended deferred promise.
+    await (await previewDocument(page)).evaluate(() => {
+      const w = window as unknown as {
+        __TSR_ROUTER__?: { state?: { matches?: Array<{ loaderData?: { released?: unknown } }> } };
+        __morphBeforeHideReleased?: unknown;
+      };
+      w.__morphBeforeHideReleased = w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
+    });
+    const captureHideDeferredPending = async () =>
+      (await previewDocument(page)).evaluate(async () => {
+        const w = window as unknown as {
+          __TSR_ROUTER__?: { state?: { matches?: Array<{ loaderData?: { released?: unknown } }> } };
+          __morphBeforeHideReleased?: unknown;
+          __morphHideReleased?: unknown;
+        };
+        const current = w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
+        if (
+          !current ||
+          current === w.__morphBeforeHideReleased ||
+          typeof (current as Promise<unknown>).then !== "function"
+        ) {
+          return "not-captured";
+        }
+        if (!w.__morphHideReleased) {
+          w.__morphHideReleased = current;
+        }
+        const tracked = w.__morphHideReleased as Promise<unknown>;
+        const state = await Promise.race([
+          tracked.then(
+            (v) => `resolved:${String(v)}`,
+            () => "rejected",
+          ),
+          new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
+        ]);
+        const afterCurrent = w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
+        return current === tracked && afterCurrent === tracked ? state : `replaced:${state}`;
+      });
+    const trackedHideDeferredState = async () =>
+      (await previewDocument(page)).evaluate(async () => {
+        const w = window as unknown as { __morphHideReleased?: unknown };
+        const tracked = w.__morphHideReleased;
+        if (!tracked || typeof (tracked as Promise<unknown>).then !== "function") {
+          return "missing";
+        }
+        return Promise.race([
+          (tracked as Promise<unknown>).then(
+            (v) => `resolved:${String(v)}`,
+            () => "rejected",
+          ),
+          new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
+        ]);
+      });
+    const loadHiddenGateMounted = async () =>
+      (await previewDocument(page)).evaluate((slotId) => {
+        const commits = (
+          window as unknown as {
+            __morphSectionGateCommits?: Set<{ slot: string; hidden: boolean }>;
+          }
+        ).__morphSectionGateCommits;
+        if (!(commits instanceof Set)) return false;
+        for (const entry of commits) {
+          if (entry.slot === slotId) return true;
+        }
+        return false;
+      }, renderModeSlot(mode, "loadhidden"));
+    // Prove rmdeferloadhidden's gate is actually registered in the commit
+    // registry before Hide, so its later disappearance proves suspension rather
+    // than a missing commit registry.
+    expect(
+      await loadHiddenGateMounted(),
+      "rmdeferloadhidden's gate is mounted and committed before Hide",
+    ).toBe(true);
     const node = page.locator(`[data-editor-tree-node-id^="${shownSlot}:"]`).first();
     await node.hover();
     const hide = node.getByRole("button", { name: /^Hide section / });
@@ -977,59 +1106,124 @@ test.describe("Start render modes keep hidden sections out", () => {
       /^Hide section /,
       "",
     );
+    expect(sectionType, "the Hide control names the section").not.toBe("");
     const hideAnswer = page.waitForResponse(
       (response) => isServerFunctionCall(response.url(), "updateStorefrontThemeSectionProps"),
       { timeout: 30_000 },
     );
+    let shownAgain = false;
     await hide.click();
     try {
       expect(await (await hideAnswer).text(), "Hide is not refused").not.toContain(
         "SECTION_HIDE_UNSUPPORTED",
       );
-      // Hide itself works: gone from the canvas, nothing left behind.
+      // Hide itself triggers the content refresh that suspends <Await> on a
+      // fresh deferred promise and renders the fallback while Show becomes enabled.
       await expect(section, "hidden in the canvas").toHaveCount(0, { timeout: 20_000 });
       await expect(canvas.getByText(stored(mode, "shown"))).toHaveCount(0);
       await expect(canvas.getByText(renderModeDefault(mode, "shown"))).toHaveCount(0);
       expect((await storedSection(page, templateId, shownSlot))?.enabled).toBe(false);
 
+      // The tree names a hidden section by another node id, so the node
+      // hovered for Hide may be gone: a short hover, not the action timeout.
       const show = page.getByRole("button", { name: `Show section ${sectionType}` }).first();
-      await node.hover().catch(() => {});
+      await node.hover({ timeout: 2_000 }).catch(() => {});
       await expect(show).toBeVisible({ timeout: 20_000 });
-      const disabledAfterHide = await show.isDisabled();
-      const released = await releaseFromSecondTab(page, previewOrigin!).then(
-        () => true,
-        () => false,
-      );
-      // Bounded wait for the control to come back.
-      const enabledWithin60s = await expect(show)
-        .toBeEnabled({ timeout: 60_000 })
-        .then(
-          () => true,
-          () => false,
-        );
+      // Atomically verify in the same polling attempt that Show is enabled,
+      // the <Await> fallback is visible, and the exact promise created by
+      // Hide's content refresh is still pending.
+      // Bracket the Show + fallback read on BOTH sides with the tracked Hide
+      // promise current and pending so Show cannot be sampled before suspension
+      // or after a replacement/timeout.
+      await expect
+        .poll(
+          async () => {
+            const beforeState = await captureHideDeferredPending().catch(() => "error");
+            if (beforeState !== "pending") {
+              return { beforeState, showEnabled: false, fallbackVisible: false, afterState: "skipped" };
+            }
+            const showEnabled = await show.isEnabled().catch(() => false);
+            const fallbackVisible = await canvas
+              .locator("[data-rm-defer-pending]")
+              .isVisible()
+              .catch(() => false);
+            // Hiding rmdefershown requires the bridge to confirm every hidden
+            // section on the page, including rmdeferloadhidden inside <Await>.
+            // Verifying rmdeferloadhidden's gate is unmounted while Show is
+            // enabled proves the suspended-gate confirmation path was exercised.
+            const loadHiddenMounted = await loadHiddenGateMounted().catch(() => true);
+            const afterState = await captureHideDeferredPending().catch(() => "error");
+            return { beforeState, showEnabled, fallbackVisible, loadHiddenMounted, afterState };
+          },
+          {
+            timeout: SHOW_ENABLED_WITHIN_MS,
+            intervals: [250],
+            message:
+              "Show is enabled and <Await> fallback is visible with rmdeferloadhidden's gate suspended while Hide's tracked promise is current and pending before and after the read",
+          },
+        )
+        .toEqual({
+          beforeState: "pending",
+          showEnabled: true,
+          fallbackVisible: true,
+          loadHiddenMounted: false,
+          afterState: "pending",
+        });
+
+      // Confirm the tracked Hide promise is still pending immediately before
+      // explicit release (not already auto-released by timeout), then release
+      // and verify that exact tracked promise resolves.
+      expect(
+        await trackedHideDeferredState(),
+        "the tracked Hide promise is still pending immediately before explicit release",
+      ).toBe("pending");
+      const explicitlyReleased = await releaseOnce(page, previewOrigin!);
+      expect(
+        explicitlyReleased,
+        "an explicit release unblocked the held deferred value",
+      ).toBeGreaterThanOrEqual(1);
+      await expect
+        .poll(trackedHideDeferredState, {
+          timeout: 30_000,
+          intervals: [500],
+          message: "the tracked Hide deferred promise resolves via explicit release (not timeout)",
+        })
+        .toBe("resolved:rm-defer-released");
+      await expect(canvas.locator("[data-rm-defer-resolved]")).toBeVisible({ timeout: 20_000 });
+      await node.hover({ timeout: 2_000 }).catch(() => {});
+      await expect(show, "Show is enabled after the release").toBeEnabled({
+        timeout: SHOW_ENABLED_WITHIN_MS,
+      });
+      await expect(canvas.locator(`[${renderModeRendered(mode, "loadhidden")}]`)).toHaveCount(0);
       const status = await page
         .getByRole("status")
         .filter({ hasText: /Preview syncing|paused/i })
         .first()
         .textContent({ timeout: 5_000 })
         .catch(() => null);
-      test.info().annotations.push({
-        type: "defer-show-after-hide",
-        description: JSON.stringify({
-          disabledAfterHide,
-          releasedAHeldValue: released,
-          enabledWithin60sOfRelease: enabledWithin60s,
-          panelStatus: status,
-          lines: lines.slice(-40),
-        }),
-      });
-      expect(disabledAfterHide, "KNOWN GAP: Show is disabled right after Hide").toBe(true);
-      expect(enabledWithin60s, "KNOWN GAP: Show is still disabled 60 s after the release").toBe(
-        false,
+      expect(status ?? "", "the panel does not say the preview cannot confirm").not.toMatch(
+        /cannot confirm/i,
       );
+
+      // Show brings the section back, and the deferred sections stream again.
+      await show.click();
+      await expect(section, "shown again").toHaveCount(1, { timeout: 20_000 });
+      await expect(canvas.getByText(stored(mode, "shown")).first()).toBeVisible();
+      expect(
+        (await storedSection(page, templateId, shownSlot))?.enabled,
+        "the Document shows it again",
+      ).toBe(true);
+      shownAgain = true;
+      await releaseUntilDeferredRender();
+      await expectRouteDom(await previewDocument(page), {
+        mode,
+        path: "/rm-defer",
+        label: "editor canvas after Show",
+        server: true,
+      });
     } finally {
       // Put the Document back through the write the Show control sends.
-      if ((await storedSection(page, templateId, shownSlot))?.enabled === false) {
+      if (!shownAgain && (await storedSection(page, templateId, shownSlot))?.enabled === false) {
         await writeSection(page, templateId, shownSlot, { enabled: true }, renderModePath(mode));
       }
     }

@@ -258,7 +258,16 @@ function isSectionPresentationCommitted(sectionId, enabled) {
   // taken) is hidden by being absent, as before the gate.
   if (enabled === false) {
     if (!gated) return matches.length === 0;
-    return matches.length === 0 && hiddenGates > 0 && shownGates === 0;
+    if (matches.length !== 0 || shownGates > 0) return false;
+    if (hiddenGates > 0) return true;
+    // No gate for it is mounted now. A Suspense fallback may stand in for it:
+    // a deferred <Await> suspends again each time a content refresh re-runs
+    // its route's loader, and stays so while its value is held. Absence alone
+    // proves nothing then, but what such a gate renders once it mounts does:
+    // every gate reads the root route's hidden list as it renders, so a list
+    // that names the section, on a page with no match in error, means it
+    // renders nothing whenever it renders.
+    return rootRouteHidesSection(sectionId);
   }
   if (matches.length !== 1 || hiddenGates > 0) return false;
   const element = matches[0];
@@ -266,6 +275,176 @@ function isSectionPresentationCommitted(sectionId, enabled) {
     !element.hasAttribute("hidden") &&
     !element.hasAttribute("data-morph-section-hidden")
   );
+}
+
+/**
+ * Read a property only if it is an own data property (never invoking getters
+ * that might throw or cause side effects during a bridge token flush).
+ */
+function ownDataProperty(target, key) {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (!desc || !("value" in desc)) return undefined;
+    return desc.value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a fiber subtree (specifically the hidden OffscreenComponent child of
+ * a suspended SuspenseComponent) contains a mounted MorphSectionGate or
+ * MorphPageSectionGate fiber for sectionId.
+ */
+function subtreeContainsGateForSection(startFiber, sectionId) {
+  const stack = [startFiber];
+  const visited = new Set();
+  let steps = 0;
+  while (stack.length > 0 && steps < 5000) {
+    steps += 1;
+    const fiber = stack.pop();
+    if (!fiber || typeof fiber !== "object" || visited.has(fiber)) continue;
+    visited.add(fiber);
+    const fnName =
+      typeof fiber.type === "function" ? fiber.type.name : undefined;
+    if (
+      (fnName === "MorphSectionGate" || fnName === "MorphPageSectionGate") &&
+      fiber.memoizedProps &&
+      ownDataProperty(fiber.memoizedProps, "slot") === sectionId
+    ) {
+      return true;
+    }
+    if (fiber.sibling) stack.push(fiber.sibling);
+    if (fiber.child) stack.push(fiber.child);
+  }
+  return false;
+}
+
+/**
+ * Locate the committed React root fiber(s) mounted in the document and verify
+ * that a suspended SuspenseComponent (React Fiber tag 13, memoizedState !== null)
+ * on the committed root (HostRoot.stateNode.current, never a stale alternate)
+ * owns a hidden OffscreenComponent (tag 22) subtree containing the mounted
+ * MorphSectionGate/MorphPageSectionGate fiber for sectionId.
+ * Fails closed (returns false) if no committed root can be inspected or if any
+ * error occurs.
+ */
+function hasCommittedSuspendedGate(sectionId) {
+  try {
+    const candidates = [document, document.documentElement, document.body];
+    if (document.body && document.body.children) {
+      const children = document.body.children;
+      for (let i = 0; i < children.length && i < 16; i += 1) {
+        candidates.push(children[i]);
+      }
+    }
+    const roots = [];
+    const seenRoots = new Set();
+    for (let i = 0; i < candidates.length; i += 1) {
+      const node = candidates[i];
+      if (!node || typeof node !== "object") continue;
+      const keys = Object.keys(node);
+      for (let k = 0; k < keys.length; k += 1) {
+        const key = keys[k];
+        if (key.startsWith("__reactContainer$") || key.startsWith("__reactFiber$")) {
+          let fiber = node[key];
+          if (fiber && typeof fiber === "object") {
+            while (fiber.return) fiber = fiber.return;
+            // Dereference HostRoot (tag 3) -> FiberRoot.current so we only
+            // ever walk the currently committed tree, never a stale alternate.
+            if (fiber.tag === 3 && fiber.stateNode && fiber.stateNode.current) {
+              fiber = fiber.stateNode.current;
+            }
+            if (!seenRoots.has(fiber)) {
+              seenRoots.add(fiber);
+              roots.push(fiber);
+            }
+          }
+        }
+      }
+    }
+    if (roots.length === 0) return false;
+    const stack = roots.slice();
+    const visited = new Set();
+    let steps = 0;
+    while (stack.length > 0 && steps < 10000) {
+      steps += 1;
+      const fiber = stack.pop();
+      if (!fiber || typeof fiber !== "object" || visited.has(fiber)) continue;
+      visited.add(fiber);
+      // Tag 13 = SuspenseComponent; non-null memoizedState means suspended.
+      // Its child OffscreenComponent (tag 22) holds the suspended subtree.
+      // If a CatchBoundary or CatchNotFound replaced the route, React unmounted
+      // this SuspenseComponent and its gate, so it will not be found here.
+      if (fiber.tag === 13 && fiber.memoizedState !== null) {
+        let child = fiber.child;
+        while (child) {
+          if (
+            child.tag === 22 &&
+            child.child &&
+            subtreeContainsGateForSection(child.child, sectionId)
+          ) {
+            return true;
+          }
+          child = child.sibling;
+        }
+      }
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the hidden list a section gate reads (the root route's
+ * morphContent.hiddenSlots, its route context) names the section, while
+ * every match of the page the router shows has loaded without error/notFound
+ * AND the committed React tree has a suspended Suspense boundary whose hidden
+ * Offscreen subtree owns the mounted MorphSectionGate for this section.
+ * Note: React 19's <Await> uses React.use() directly on plain streamed
+ * Promises (without tagging TSR_DEFERRED_PROMISE), so the committed Suspense
+ * fiber check is the authoritative proof that this gate is suspended rather
+ * than unmounted by an ErrorBoundary or notFound() screen.
+ */
+function rootRouteHidesSection(sectionId) {
+  try {
+    const router =
+      typeof window === "undefined" ? undefined : window.__morphPreviewRouter;
+    const matches = router && router.state && router.state.matches;
+    if (!Array.isArray(matches) || matches.length === 0) return false;
+    for (let i = 0; i < matches.length; i += 1) {
+      const match = matches[i];
+      if (
+        !match ||
+        match.status !== "success" ||
+        match.error ||
+        match.globalNotFound === true
+      ) {
+        return false;
+      }
+    }
+    if (!hasCommittedSuspendedGate(sectionId)) return false;
+    const root = matches.find((match) => match && match.routeId === "__root__");
+    const context = root && root.context;
+    const morphContent =
+      context && typeof context === "object" ? context.morphContent : null;
+    const hiddenSlots =
+      morphContent && typeof morphContent === "object"
+        ? morphContent.hiddenSlots
+        : null;
+    if (
+      !Array.isArray(hiddenSlots) ||
+      !hiddenSlots.every((slot) => typeof slot === "string")
+    ) {
+      return false;
+    }
+    return hiddenSlots.includes(sectionId);
+  } catch {
+    return false;
+  }
 }
 
 function flushPendingPresentationTokens() {
