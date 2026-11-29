@@ -375,7 +375,7 @@ function subtreeContainsGateForSection(startFiber, sectionId) {
  * Fails closed (returns false) if no committed root can be inspected or if any
  * error occurs.
  */
-function hasCommittedSuspendedGateWithoutErrorBoundary(sectionId) {
+function hasCommittedSuspendedGate(sectionId) {
   try {
     const candidates = [document, document.documentElement, document.body];
     if (document.body && document.body.children) {
@@ -410,22 +410,6 @@ function hasCommittedSuspendedGateWithoutErrorBoundary(sectionId) {
       }
     }
     if (roots.length === 0) return false;
-    const hasTrippedAncestorErrorBoundary = (startFiber) => {
-      let cur = startFiber ? startFiber.return : null;
-      let hops = 0;
-      while (cur && hops < 500) {
-        hops += 1;
-        if (cur.tag === 1) {
-          const inst = cur.stateNode;
-          const st = inst && typeof inst === "object" ? inst.state : null;
-          if (st && typeof st === "object" && st.error != null) {
-            return true;
-          }
-        }
-        cur = cur.return;
-      }
-      return false;
-    };
     const stack = roots.slice();
     const visited = new Set();
     let steps = 0;
@@ -436,14 +420,15 @@ function hasCommittedSuspendedGateWithoutErrorBoundary(sectionId) {
       visited.add(fiber);
       // Tag 13 = SuspenseComponent; non-null memoizedState means suspended.
       // Its child OffscreenComponent (tag 22) holds the suspended subtree.
+      // If a CatchBoundary or CatchNotFound replaced the route, React unmounted
+      // this SuspenseComponent and its gate, so it will not be found here.
       if (fiber.tag === 13 && fiber.memoizedState !== null) {
         let child = fiber.child;
         while (child) {
           if (
             child.tag === 22 &&
             child.child &&
-            subtreeContainsGateForSection(child.child, sectionId) &&
-            !hasTrippedAncestorErrorBoundary(fiber)
+            subtreeContainsGateForSection(child.child, sectionId)
           ) {
             return true;
           }
@@ -491,7 +476,7 @@ function rootRouteHidesSection(sectionId) {
       }
     }
     if (!hasPendingDeferred) return false;
-    if (!hasCommittedSuspendedGateWithoutErrorBoundary(sectionId)) return false;
+    if (!hasCommittedSuspendedGate(sectionId)) return false;
     const root = matches.find((match) => match && match.routeId === "__root__");
     const context = root && root.context;
     const morphContent =

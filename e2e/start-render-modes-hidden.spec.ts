@@ -1092,6 +1092,13 @@ test.describe("Start render modes keep hidden sections out", () => {
         }
         return false;
       }, renderModeSlot(mode, "loadhidden"));
+    // Prove rmdeferloadhidden's gate is actually registered in the commit
+    // registry before Hide, so its later disappearance proves suspension rather
+    // than a missing commit registry.
+    expect(
+      await loadHiddenGateMounted(),
+      "rmdeferloadhidden's gate is mounted and committed before Hide",
+    ).toBe(true);
     const node = page.locator(`[data-editor-tree-node-id^="${shownSlot}:"]`).first();
     await node.hover();
     const hide = node.getByRole("button", { name: /^Hide section / });
