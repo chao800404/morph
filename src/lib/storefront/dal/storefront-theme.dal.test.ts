@@ -7156,6 +7156,8 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
           }
           return files;
         },
+        verifyProductionBuild: acceptBuild,
+        deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
         storefrontId: "storefront-a",
         themeId: "theme-a",
@@ -7741,6 +7743,8 @@ function Page() { return <main />; }`;
       .get(target.templateId) as { generation: number };
     return storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: async () => files,
+      verifyProductionBuild: acceptBuild,
+      deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
       storefrontId: "storefront-a",
       themeId: "theme-a",
