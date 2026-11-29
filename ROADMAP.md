@@ -417,7 +417,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
   - **時程：** 只估開發工作量，SSR 雲端驗收加固定網址 SSG 約 1～2 週，逐頁四種模式含發布與回滾驗證約 3～5 週，加上動態路由 SSG 與全站 SPA 約 4～7 週。實際日曆時間預期更長：每個 PR 要完整驗證與 CI，容器驗收一次只能跑一組，staging 要另外核准。
   - **畫布中的 Theme cookie（2026-11-25 決定）：** 編輯器的預覽是跨站 iframe，Theme 以 `SameSite=Lax`／`Strict` 設定的 cookie 在畫布中不會保留，省略 SameSite 時依瀏覽器與隱私設定而定（原生相容 spec 以測試記錄；新分頁開啟的預覽與正式網站一致）。保留編輯器與預覽跨站的設計，不改成同站。
     1. 提示加「在新分頁開啟預覽」：排在 Starter v32 與固定網址 SSG 之後。沿用現有的新分頁授權流程；代理看到 Theme 的 `Set-Cookie` 明寫 `Lax` 或 `Strict` 時提示畫布限制，省略 SameSite 時改用「可能無法在畫布中保留」；只傳提示需要的狀態，不把 cookie 值送進編輯器或日誌。驗收：新分頁能設定 cookie、後續請求讀得回，並與公開站的回應對照。
-    2. 跨商家預覽的 cookie 隔離是正式開放前的必要條件：現在選定正式預覽網域；若沿用共用父網域，把專用的預覽父網域加入 Public Suffix List 的 PRIVATE 區段（各瀏覽器更新時間不同，要預留時間）。正式開放前以兩個商家的測試預覽驗證：任何一方都無法把 Theme cookie 寫到另一方會收到的範圍，原有的預覽授權仍可用。
+    2. （2026-11-29 修訂：目前是一對一部署，本項只適用於未來的多商家 SaaS，見 1.7「部署型態與預覽主機」。）跨商家預覽的 cookie 隔離是正式開放前的必要條件：現在選定正式預覽網域；若沿用共用父網域，把專用的預覽父網域加入 Public Suffix List 的 PRIVATE 區段（各瀏覽器更新時間不同，要預留時間）。正式開放前以兩個商家的測試預覽驗證：任何一方都無法把 Theme cookie 寫到另一方會收到的範圍，原有的預覽授權仍可用。
     3. 平台在預覽中改寫 Theme 的 `Set-Cookie`（`SameSite=None; Secure; Partitioned`）：只作為有明確需求的 Theme 的選用功能。先在真實 HTTPS 預覽測 Chrome、Firefox、Safari，再單獨確認本機 HTTP，驗證設定、更新與刪除；`Partitioned` 依頂層網站分區，同一個編輯器嵌入兩個 Theme 時，跨商家隔離仍由預覽網域提供。
 
 **里程碑進度（2026-11-09，更新至 2026-11-27）。** 只記已合併或已有證據的事；未跑到的驗收不寫成通過。
@@ -762,7 +762,18 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 
 **優先順序（使用者 2026-11-28 核准）。** 1.5 的 R 線仍保留自己的步驟編號，這份清單是整體排序。
 
-1. 雲端發布閉環：Cloudflare staging。現況（lead 回報 2026-11-28，repo 內尚無對應 PR）：Release A 雲端建置成功、發佈失敗（容器 ID 超過 63 字元；修正 1af1aa97 待合併）。雲端發布驗收要等同一個固定 SHA 實際完成「發佈 A → 發佈 B → 回滾 A」，且每一步用店面網址讀到對應版本才算通過；在那之前一律是未通過。
+1. 雲端發布閉環：Cloudflare staging。**現況（2026-11-29）：原始碼改動的閉環已通過，CMS 內容改動尚未驗證。**
+   - 已通過的範圍：在 `be857e1` 上依序完成「發佈 A → 發佈 B → 回滾 A」，每一步都以店面網址讀到對應版本。Release B 是 Code 模式的原始碼修改（`Footer.tsx`）。
+   - 修正前 stg.showtrue.com.tw 回 500，修正後回 200。B 與 A 的 release 紀錄都寫入了部署政策版本 1。
+   - 另外量測了 A ↔ B 切換：每約 1.7 秒探測一次，切換期間 100% 回 200，沒有錯誤，也沒有新舊版本交錯出現。A→B 約 15 秒、B→A 約 8 秒生效。
+   - 證據在 handoff 的 `rollback-probe-toB.log`、`rollback-probe-toA.log` 與 `overnight-decisions.md`。
+   - 過程中修正的阻擋問題：
+     - 容器 ID 超過 63 字元（#505）；
+     - service binding 判斷錯誤造成 503（#507）；
+     - 部署 Core 時洗掉已綁定網域（#512，部署時不帶 `routes`，部署前後比對網域綁定）；
+     - Theme 向同一 zone 的 Core 取內容得到 522（#513，正式 Theme Worker 加上 `global_fetch_strictly_public`，並以部署政策版本觸發一次重新部署）。
+     - #512 上線後，staging 連續兩次部署 Core，網域綁定前後都一致，後台全程回 200。
+   - 尚未驗證：CMS 欄位修改與 CMS 內容回滾。原因是 staging 沒有預覽主機，Design 畫布與內容寫入無法啟動。預覽主機的做法見下方「部署型態與預覽主機」，完成後補驗。
 2. 原生專案匯入與相依套件快照：一個官方 Astro 範例與一個官方 Start 範例，各含一項 integration。
 3. Design 表單模式備援。
 4. 兩份渲染模式驗收表（Start、Astro），維護在本節。
@@ -770,24 +781,73 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 6. 以隨附模板雜湊建立 `vite.config` 允許清單，自訂設定給警告或拒絕（僅限過渡期的託管 Start）。
 7. 停止新增只適用託管模式的功能。
 
-**已合併到 `main`（依 git log，origin/main `0e444ed`）。** #490 原生 Wrangler 設定契約；#496 release／Worker 版本比對（休眠，正式環境關閉）；#497 binding taint 修正；#499 共用 layout 與頁面專屬 section 的 SDK 讀取；#500、#502 測試不穩修正；#498、#503 E2E／CI 強化。原生 PR2（SSR 准入與 SDK 解析證明）：CI 中（PR 待合併）。尚未合併：Astro 執行期記錄、統一 SDK 各步。
+**已合併到 `main`（依 git log，origin/main `be857e1`）。**
+- 2026-11-28 以前：
+  - #490 原生 Wrangler 設定契約；
+  - #496 release／Worker 版本比對（休眠，正式環境關閉）；
+  - #497 binding taint 修正；
+  - #499 共用 layout 與頁面專屬 section 的 SDK 讀取；
+  - #500、#502 測試不穩修正；
+  - #498、#503 E2E／CI 強化。
+- 2026-11-28 到 11-29：
+  - #504 原生 PR2：SSR 准入，以及容器驗收目標；
+  - #505 容器 ID 長度；
+  - #506 svl 測試與 ROADMAP；
+  - #507 service binding 判斷；
+  - #508 Worker 資產網址防護；
+  - #509 編輯器清單測試不穩；
+  - #510 三個原生 spec 改為容器 CI 目標，並拒絕「只能在容器跑、CI 卻沒跑」的 spec；
+  - #511 Start 渲染模式隱藏區塊證據接入容器 CI；
+  - #512 Core 部署保留網域綁定；
+  - #513 同 zone 取內容。
+- 尚未合併：Astro 執行期記錄、統一 SDK 各步、#495（Astro D3 第二批，第 4 輪審查要求修改，修正中）。
+
+**部署型態與預覽主機（2026-11-29，使用者決定）。**
+- 目前是一對一專案：每個客戶一個部署，放在客戶自己的 Cloudflare 帳號。多商家 SaaS 是未來才考慮的方案。
+- **主線只做一對一（使用者 2026-11-29 指示）。** SaaS 是這個專案未來可能的另一個方向，不是主線。主線的設計、驗收與安全取捨一律以一對一為準，不為 SaaS 預先加限制、加網域或加隔離層。只在 SaaS 才需要的項目，標註「SaaS 方向」並移出主線排程。
+- 一個客戶只需要一個網域。每個部署的配置：
+
+  | 用途 | 主機 |
+  |---|---|
+  | 後台與 CMS | 客戶網域下的子網域（staging：`admin-stg.showtrue.com.tw`），不使用 workers.dev |
+  | 店面 | 客戶網域下的 Custom Domain（staging：`stg.showtrue.com.tw`） |
+  | 預覽 | 同一個客戶網域的第一層：`pv-*`、`bp-*` 與 SDK 埠號主機，免費 Universal SSL 涵蓋 |
+
+- 安全模型：預覽、店面與後台同屬一個網站，後台改靠既有的同網站防線，不再要求預覽是不同網站：
+  - server function 經 TanStack Start CSRF 中介層（`Sec-Fetch-Site` 必須是 `same-origin`）；
+  - `/api/admin`、上傳與 `/api/store` 寫入經 `same-origin-write.ts`；
+  - 後台登入 cookie 為 `__Host-`。
+- 待做（先寫設計，經 Codex 與 Gemini 審查後實作）：
+  - 放寬 `SAME_SITE_PREVIEW_HOST`，允許同網站但不同來源的預覽；
+  - 盤點後台所有寫入入口（含預覽 WebSocket 與有副作用的 GET），確認都經過上述防線；
+  - 預覽主機分類只認 `pv-`、`bp-` 與埠號開頭；萬用路由不得蓋過 zone 內其他經代理的主機；萬用 DNS 只新增、不修改；
+  - 部署 staging 後，從 `pv-` 網址用真實瀏覽器攻擊後台每一種寫入，全部被拒絕才算通過。
+- 之後評估：固定單一 `preview.客戶網域`，免掉萬用 DNS。需要重新設計預覽路由（目前靠網址中的 `pv-<id>` 選容器），客戶交付前再做。
+- 已放棄：後台改用 workers.dev；為預覽另買網域。`feat/workers-dev-admin-preview` 分支保留不合併，其中預覽主機分類與萬用路由檢查的部分會拿回來用。`morphcms.app` 不用於主線。
+- Public Suffix List：一對一不需要。PSL 的收錄門檻約 2,000 到 3,000 名使用者，一對一專案也達不到。下方 2026-11-25「跨商家預覽 cookie 隔離」改為只適用於未來的 SaaS。
+
+**Design 畫布與渲染模式（2026-11-29，使用者確認）。**
+- Design 只有一套，不會因渲染模式不同而分開。
+- 畫布是 Live Preview：Theme 自己的開發伺服器（完整 Start 預覽或 `astro dev`），請求時即時渲染，並照實執行各路由的 `ssr` 與串流設定。畫布負責「改」。
+- Build Preview（`bp-`）是編譯後的正式 build，唯讀，負責「確認發布後的樣子」。
+- 下方各渲染模式表中「Design 能編輯」一欄的意思：該模式下 Design 能點選、即時更新、隱藏。對 SSG 與 ISR 而言，還要證明在畫布上的修改與發布結果一致，也就是 build 時預先產生的頁面或快取中的頁面沒有落差。
 
 **支援現況：能執行／能發布／Design 能編輯。**
 
 | 目標 | 能執行（預覽） | 能發布 | Design 能編輯 |
 |---|---|---|---|
 | Start 託管（Starter v32） | 是，完整 Start 預覽；M1 第 4 輪驗收 PASS（本機，`166c058`，本檔 M1 紀錄；Starter v32 為 #461） | 是，SSR（本機，同 M1 驗收）；真實 Cloudflare 未驗證 | 是，經 `content.ts` 或 SDK 讀取（M1 驗收，`166c058`）；SDK 讀取為 #499 |
-| Start 原生（自備 `vite.config`） | 部分：預覽用平台設定，不是作者的（本檔 1.6 的 2026-11-27 審查）；Wrangler 設定契約 #490 | 否：正式環境拒絕（`NATIVE_START_BUILD_UNAVAILABLE`，本檔 2026-11-27 發現），到原生 PR6 為止 | 否：Hide 拒絕 `custom-build`（`theme-hide-capability.ts:1417`，審查檔 `start-render-modes-audit.md`）；信任需原生 PR4；原生 PR2 為 CI 中 |
+| Start 原生（自備 `vite.config`） | 部分：預覽用平台設定，不是作者的（本檔 1.6 的 2026-11-27 審查）；Wrangler 設定契約 #490 | 否：正式環境拒絕（`NATIVE_START_BUILD_UNAVAILABLE`，本檔 2026-11-27 發現），到原生 PR6 為止 | 否：Hide 拒絕 `custom-build`（`theme-hide-capability.ts:1417`，審查檔 `start-render-modes-audit.md`）；信任需原生 PR4；原生 PR2 已合併（#504，SSR 准入）；#510 起三個原生 spec 在容器 CI 實際執行 |
 | Astro 原生 | 是，預覽（#478、#481、#482 已合併）；真實 Cloudflare 未驗證 | 否：Astro 在正式環境關閉（本檔 1.6 的 2026-11-27 審查） | 點選定位：選取已合併（#482）；M2 案例未驗收。<br>Inspector 修改 Document 欄位：Inspector 已合併（#482）；四項驗收（選到正確欄位、畫布更新、原始值、重載一致）未通過；預設 slot 欄位等執行期記錄，未驗證。<br>修改 `.astro` 樣式／結構原始碼：未驗證（找不到證據） |
 
-**Start 渲染模式**（來自 2026-11-28 在 `12969ee` 上的審查，檔案 `start-render-modes-audit.md`；S 支援、P 部分、R 拒絕、U 未驗證；之後的 #500 到 #503 不涉及渲染）。引用的程式位置見審查檔。
+**Start 渲染模式**（來自 2026-11-28 在 `12969ee` 上的審查，檔案 `start-render-modes-audit.md`；2026-11-29 依 #511 的容器證據更新。S 支援、P 部分、R 拒絕、U 未驗證）。引用的程式位置見審查檔。#511 的證據是本機與容器 CI，不是真實 Cloudflare。
 
 | 模式 | 能執行（預覽） | 能發布 | Design 能編輯 |
 |---|---|---|---|
 | 完整 SSR | S（Starter v32，#461） | S（本機，M1） | S，Hide 已涵蓋（`starter-v32-full-start-acceptance`、`build-preview-isolated`） |
-| Streaming（延遲資料） | Live Preview S（`native-compat-preview.spec.ts:197`）；Build Preview 未驗證 | 渲染 S（`native-compat-published.spec.ts:484`）；串流中讀 Morph 內容未驗證 | P：bridge 最多等串流 30 秒（`theme-preview-start-runtime.ts:714-738`） |
-| 選擇性 SSR（`ssr: false`、`'data-only'`） | Live Preview S（`theme-preview-start-runtime.ts:278`）；Build Preview 未驗證 | S（`native-compat-published.spec.ts:539`） | 未驗證 |
-| `ssr` 函式、`defaultSsr` | 未驗證 | 未驗證 | 未驗證；`defaultSsr` 或根路由 `ssr: false` 會停用 Hide（`theme-hide-capability.ts:1417`） |
+| Streaming（延遲資料） | Live Preview S（`native-compat-preview.spec.ts:197`；隱藏區塊在 shell 與延遲片段中皆不出現，#511）；Build Preview P：隱藏區塊不出現，但**沒有串流**，整個 body 在資料到齊後一次送出（#511 發現 3） | 渲染 S（`native-compat-published.spec.ts:484`）；隱藏區塊不出現、分 5 段串流（#511）；未帶 render context 的串流讀取可能混到兩個 release（#511 發現 5，先寫設計） | P：Hide 正常；`<Await>` 內的區塊隱藏後「顯示」一直無法使用（#511 發現 2，修正中）；bridge 要等串流結束才載入 |
+| 選擇性 SSR（`ssr: false`、`'data-only'`） | Live Preview S；Build Preview S（隱藏區塊不出現，#511） | S（`native-compat-published.spec.ts:539`；隱藏區塊不出現，#511） | S：選取、Hide、Show（#511，容器 CI） |
+| `ssr` 函式、`defaultSsr` | `ssr()` 兩個分支皆 S（#511）；`defaultSsr` 未驗證 | `ssr()` S（#511）；`defaultSsr` 未驗證 | `ssr()` S（#511）；`defaultSsr` 或根路由 `ssr: false` 會停用 Hide（`theme-hide-capability.ts:1417`） |
 | SPA | R（`theme-sandbox-workspace.ts:1073`） | R | R |
 | SSG／預先渲染 | 未驗證 | R（`assertRenderingModeReady`，`storefront-theme.dal.ts:1367`）；Core 送出已就緒（本檔 SSG PR1、PR2） | 未驗證 |
 | ISR | 未驗證 | 未接線；Core 送出 `private, no-store`（#487） | 未驗證 |
@@ -1196,7 +1256,7 @@ Starter bootstrap 與 workspace upgrade 契約：
 - 預覽外連允許清單的介面訊息須說明是預覽政策拒絕，不是 TanStack Start 不支援
 - Wrangler 版本升級時必須一併重跑部署目的地與 `.env` 對照測試（`sandbox-wrangler-deploy-destination.test.ts` 已比對容器固定版本與 repo 版本）
 - 資源預算：單一容器上限，以及每人啟動頻率、並行數與存活時間
-- 跨預覽 Cookie 注入：所有預覽共用預覽網域的父網域，Theme 可用 `document.cookie` 設定父網域 Cookie 送到其他人的預覽，代理無法攔截。長期方向是把預覽網域列入 PSL 私有區段；在那之前預覽之間不算隔離
+- 跨預覽 Cookie 注入：所有預覽共用預覽網域的父網域，Theme 可用 `document.cookie` 設定父網域 Cookie 送到其他人的預覽，代理無法攔截。長期方向是把預覽網域列入 PSL 私有區段；在那之前預覽之間不算隔離（2026-11-29：目前一對一部署只有一個商家，這項只影響未來的 SaaS，見 1.7「部署型態與預覽主機」）
 - 控制服務授權未確認，不依賴容器內隔離作為防線；容器內快取、設定目錄與正式環境的秘密盤點仍未完成
 - ✅ 部署加固：wrangler 在平台建立、產物無法寫入的專用工作目錄執行，設定檔用絕對路徑，`--env-file` 指向空檔不載入任何 `.env`，API 位址／環境／合規區域以非空官方值寫死（代理與全域 API key 無法以空值寫死，故 `.env` 不載入才是主防線）。測試以固定版本的真實 wrangler、假 API 與假 token 驗證各目錄的 `.env`／`.env.local` 不能改變目的地，並以對照組證明未加固時會。部署 token 的實際權限範圍仍待建立正式 token 時限縮
 

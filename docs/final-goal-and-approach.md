@@ -1,6 +1,6 @@
 # Final goal and implementation approach
 
-Status: direction record, owner decisions of 2026-11-26 to 2026-11-28. Plans below are not yet implemented unless a
+Status: direction record, owner decisions of 2026-11-26 to 2026-11-29. Plans below are not yet implemented unless a
 PR is named. Delivery order and per-feature status live in [`ROADMAP.md`](../ROADMAP.md) section 1.7; this file
 records the goal and the reasoning rules the roadmap follows.
 
@@ -16,6 +16,44 @@ records the goal and the reasoning rules the roadmap follows.
 Related: ROADMAP sections 1.2 and 1.6, [`docs/multi-runtime-theme-plan.md`](multi-runtime-theme-plan.md).
 
 ## Approach decisions
+
+### Deployment model and hosts (2026-11-29)
+
+- Morph is built as one-to-one projects: one client and merchant per deployment, deployed into the client's own
+  Cloudflare account. A multi-merchant SaaS is a possible future plan only.
+- **The mainline is one-to-one only (owner, 2026-11-29).** SaaS is a possible separate future direction, not the
+  mainline. Mainline design, acceptance and security trade-offs are judged for one-to-one. Do not add restrictions,
+  domains or isolation layers in advance for SaaS. Items needed only for SaaS are labelled "SaaS direction" and kept
+  out of the mainline schedule.
+- One client needs one domain:
+  - Admin/CMS: a subdomain of the client's domain (staging: `admin-stg.showtrue.com.tw`). workers.dev is not used.
+  - Storefront: Custom Domains in the client's zone (staging: `stg.showtrue.com.tw`).
+  - Preview: one label under the same zone (`pv-*`, `bp-*`, the SDK port host), covered by free Universal SSL.
+- Security model: preview, storefront and admin share one site. The admin relies on the existing same-site defences
+  instead of requiring a cross-site preview: Start's CSRF middleware for server functions (`Sec-Fetch-Site` must be
+  `same-origin`), `same-origin-write.ts` for `/api/admin`, uploads and `/api/store` writes, and `__Host-` session
+  cookies.
+- To do (design first, reviewed by Codex and Gemini): relax `SAME_SITE_PREVIEW_HOST` to allow same-site,
+  different-origin previews; inventory every admin write entry point (including the preview WebSocket and GETs with
+  side effects); prefix-only preview host classification; refuse a wildcard Route that would capture another proxied
+  host; create-only wildcard DNS; after the staging deploy, real-browser attacks from a `pv-` host against every admin
+  write must all be refused.
+- Later: a single fixed `preview.<client domain>` host, removing wildcard DNS. It needs a preview routing redesign
+  (the container is chosen by the `pv-<id>` host label today); evaluate before client delivery.
+- Dropped: a workers.dev admin, and buying a separate preview domain. Branch `feat/workers-dev-admin-preview` stays
+  unmerged; its preview host classification and wildcard checks will be reused. `morphcms.app` is not used on the
+  mainline.
+- Public Suffix List: not needed for one-to-one, and not reachable for it either (the inclusion guideline is about
+  2,000 to 3,000 users). The 2026-11-25 cross-merchant isolation requirement now applies to a future SaaS only.
+
+### Design canvas and render modes (2026-11-29)
+
+- There is one Design, not a Design per render mode.
+- The canvas is Live Preview: the Theme's own dev server (full Start preview or `astro dev`) rendering at request
+  time and honouring each route's `ssr` and streaming settings. Editing happens there.
+- Build Preview (`bp-`) runs the compiled production build. It is read-only and shows what publishing will produce.
+- "Design editable" for a render mode means Design can select, live-update and Hide in that mode. For SSG and ISR it
+  also means what was edited on the canvas equals the published output (prerendered at build, or cached).
 
 ### Render configuration has one source (2026-11-28)
 
@@ -95,6 +133,14 @@ Code.
 
 Passes only when one fixed SHA completes publish A, publish B and rollback to A, with the storefront URL reading the
 matching version at each step. Until then it is not passed.
+
+Status 2026-11-29:
+
+- **Passed for a source edit.** On staging at `be857e1`, publish A, publish B (a Code-mode source edit) and rollback to
+  A each read the matching version on the storefront URL.
+- **Switching measured.** A probe every ~1.7 s saw only 200s while switching A↔B, with no mixed versions. Each switch
+  took effect in 8–15 s.
+- **Not yet verified:** a CMS field edit and its rollback. These wait for the staging preview host.
 
 ### Evidence references
 
