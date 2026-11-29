@@ -1021,9 +1021,16 @@ test.describe("Start render modes keep hidden sections out", () => {
         .__TSR_ROUTER__;
       void router.invalidate();
     });
+    const t0 = Date.now();
+    /** When each step was reached, and the deferred value then (recorded). */
+    const marks: Array<[string, number, string]> = [];
+    const mark = async (label: string) => {
+      marks.push([label, Date.now() - t0, await deferredState().catch(() => "unread")]);
+    };
     await expect
       .poll(deferredState, { timeout: 10_000, message: "a deferred value is held" })
       .toBe("pending");
+    await mark("held");
     const node = page.locator(`[data-editor-tree-node-id^="${shownSlot}:"]`).first();
     await node.hover();
     const hide = node.getByRole("button", { name: /^Hide section / });
@@ -1038,24 +1045,31 @@ test.describe("Start render modes keep hidden sections out", () => {
     );
     let shownAgain = false;
     await hide.click();
+    await mark("hide-clicked");
     try {
       expect(await (await hideAnswer).text(), "Hide is not refused").not.toContain(
         "SECTION_HIDE_UNSUPPORTED",
       );
       // Hide itself works: gone from the canvas, nothing left behind.
+      await mark("hide-answered");
       await expect(section, "hidden in the canvas").toHaveCount(0, { timeout: 20_000 });
+      await mark("hidden-in-canvas");
       await expect(canvas.getByText(stored(mode, "shown"))).toHaveCount(0);
       await expect(canvas.getByText(renderModeDefault(mode, "shown"))).toHaveCount(0);
       expect((await storedSection(page, templateId, shownSlot))?.enabled).toBe(false);
 
+      // The tree names a hidden section by another node id, so the node
+      // hovered for Hide may be gone: a short hover, not the action timeout.
       const show = page.getByRole("button", { name: `Show section ${sectionType}` }).first();
-      await node.hover().catch(() => {});
+      await node.hover({ timeout: 2_000 }).catch(() => {});
       await expect(show).toBeVisible({ timeout: 20_000 });
       const disabledAfterHide = await show.isDisabled();
+      await mark("show-visible");
       await expect(show, "Show is enabled while the deferred value is held").toBeEnabled({
         timeout: SHOW_ENABLED_WITHIN_MS,
       });
       const deferredWhenEnabled = await deferredState();
+      await mark("show-enabled");
       // After the release: the value resolves, the deferred sections render,
       // the hidden one stays out, and Show stays enabled.
       const heldAfter = await releaseUntilDeferredRender();
@@ -1068,7 +1082,7 @@ test.describe("Start render modes keep hidden sections out", () => {
           { timeout: 60_000, intervals: [1_000], message: "the deferred value resolves" },
         )
         .toBe("resolved");
-      await node.hover().catch(() => {});
+      await node.hover({ timeout: 2_000 }).catch(() => {});
       await expect(show, "Show is enabled after the release").toBeEnabled({
         timeout: SHOW_ENABLED_WITHIN_MS,
       });
@@ -1084,15 +1098,17 @@ test.describe("Start render modes keep hidden sections out", () => {
         description: JSON.stringify({
           disabledAfterHide,
           deferredWhenEnabled,
+          marks,
           heldAfterRelease: heldAfter,
           panelStatus: status,
           lines: lines.slice(-40),
         }),
       });
+      console.log("DEFER-MARKS " + JSON.stringify(marks));
       expect(deferredWhenEnabled, "Show was enabled while the deferred value was held").toBe(
         "pending",
       );
-      expect(status, "the panel does not say the preview cannot confirm").not.toMatch(
+      expect(status ?? "", "the panel does not say the preview cannot confirm").not.toMatch(
         /cannot confirm/i,
       );
 
