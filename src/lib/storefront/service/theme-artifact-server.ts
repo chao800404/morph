@@ -191,6 +191,39 @@ export type ThemeArtifactResult =
   | { success: true; response: Response }
   | { success: false; failure: ThemeArtifactFailure };
 
+/**
+ * Whether a `Content-Type` is one a browser renders as a document that can
+ * run script when navigated to: HTML, XHTML, and generic XML (which a
+ * browser renders with any XHTML or XSLT it carries). Case-insensitive, any
+ * parameters. SVG is not listed: it has stricter isolation headers of its
+ * own (theme-svg-isolation.ts), which a document policy must not replace.
+ */
+export function isDocumentContentType(value: string | null | undefined): boolean {
+  const essence = (value ?? "").split(";")[0]!.trim().toLowerCase();
+  if (isSvgContentType(essence)) return false;
+  return (
+    essence === "text/html" ||
+    essence === "application/xhtml+xml" ||
+    essence === "text/xml" ||
+    essence === "application/xml" ||
+    essence.endsWith("+xml")
+  );
+}
+
+/** The document-only headers a policy asks for. */
+function documentPolicyHeaders(
+  policy: ThemeArtifactServingPolicy,
+): Record<string, string> {
+  return {
+    ...(policy.htmlFrameOptions
+      ? { "X-Frame-Options": policy.htmlFrameOptions }
+      : {}),
+    ...(policy.htmlContentSecurityPolicy
+      ? { "Content-Security-Policy": policy.htmlContentSecurityPolicy }
+      : {}),
+  };
+}
+
 function immutableCacheControl(visibility: "private" | "public"): string {
   return `${visibility}, max-age=31536000, immutable`;
 }
@@ -332,10 +365,21 @@ export async function serveThemeArtifact(
     }
   }
 
+  // What the browser will be told this is. `nosniff` is always sent, so this
+  // alone decides whether a direct navigation renders a document.
+  const contentType =
+    manifestFile?.contentType ||
+    object.httpMetadata?.contentType ||
+    resolveMimeFallback(canonicalPath);
+
+  // A document by what it is served as, not only by how its path is spelled:
+  // the build assigns MIME types from the lowercased extension, so `a.HTML`
+  // is `text/html` too, and it must get the same sandbox, frame policy and
+  // cache rule as `a.html` when its URL is opened directly.
   const isHtml =
     isEntryFile ||
-    canonicalPath.endsWith(".html") ||
-    canonicalPath.endsWith(".htm");
+    /\.html?$/i.test(canonicalPath) ||
+    isDocumentContentType(contentType);
 
   const corsHeaders: Record<string, string> = {
     "Cross-Origin-Resource-Policy": "cross-origin",
@@ -366,15 +410,14 @@ export async function serveThemeArtifact(
           "X-Content-Type-Options": "nosniff",
           Vary: "Origin",
           ...corsHeaders,
+          // A 304 updates the stored response's headers, so a document a
+          // browser kept from before it was recognised as one gets its
+          // policy on revalidation.
+          ...(isHtml ? documentPolicyHeaders(policy) : {}),
         },
       }),
     };
   }
-
-  const contentType =
-    manifestFile?.contentType ||
-    object.httpMetadata?.contentType ||
-    resolveMimeFallback(canonicalPath);
 
   const headers = new Headers();
   headers.set("Content-Type", contentType);
@@ -393,11 +436,8 @@ export async function serveThemeArtifact(
   }
 
   if (isHtml) {
-    if (policy.htmlFrameOptions) {
-      headers.set("X-Frame-Options", policy.htmlFrameOptions);
-    }
-    if (policy.htmlContentSecurityPolicy) {
-      headers.set("Content-Security-Policy", policy.htmlContentSecurityPolicy);
+    for (const [name, value] of Object.entries(documentPolicyHeaders(policy))) {
+      headers.set(name, value);
     }
   }
 

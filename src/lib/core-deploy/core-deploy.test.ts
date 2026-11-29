@@ -447,9 +447,12 @@ describe("pnpm run platform:ensure and deploy:verify", () => {
   it("refuses to bootstrap over a storefront domain inside the preview namespace, writing nothing", async () => {
     const h = await harness();
     h.api.state.domains = h.api.state.domains.filter((d) => d.hostname !== "admin.example.com");
-    const hidden = domain("shop.preview.localhost");
+    // A preview host's label under the configured namespace. (Was
+    // `shop.preview.localhost`: only pv-/bp-/SDK labels are the preview's
+    // now, and `preview.localhost` is no longer reserved on its own account.)
+    const hidden = domain("pv-shop.preview.localhost");
     h.api.state.domains.push(hidden);
-    h.api.state.d1[D1_ID]!.push(row("shop.preview.localhost", hidden.id));
+    h.api.state.d1[D1_ID]!.push(row("pv-shop.preview.localhost", hidden.id));
     const result = await runCoreDeploy("ensure-platform-bindings", { targetPath: null, bootstrap: false }, h.deps);
     expect(result.exitCode).toBe(EXIT.refused);
     expect(h.api.writes()).toEqual([]);

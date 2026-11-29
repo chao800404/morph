@@ -11,6 +11,8 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPlatformProxy } from "wrangler";
+import { refuseSameSiteAdminRequest } from "./admin-fetch-metadata";
+import { isPublicStoreReadPath } from "@/lib/storefront/service/storefront-request-routing";
 
 /**
  * A storefront and the CMS on one site (`stg.showtrue.com.tw` and
@@ -31,8 +33,33 @@ import { getPlatformProxy } from "wrangler";
  * local D1) and the mailer.
  */
 
-const state = vi.hoisted(() => ({ env: {} as Record<string, unknown> }));
-vi.mock("cloudflare:workers", () => ({ env: state.env }));
+const state = vi.hoisted(() => ({
+  env: {} as Record<string, unknown>,
+  activeRequest: undefined as Request | undefined,
+}));
+vi.mock("cloudflare:workers", () => ({ env: state.env, waitUntil: () => {} }));
+vi.mock("@/server/build-sandbox", () => ({ Sandbox: class {} }));
+vi.mock("@/server/preview-sandbox", () => ({ PreviewSandbox: class {} }));
+vi.mock("@/server/build-preview-sandbox", () => ({ BuildPreviewSandbox: class {} }));
+vi.mock("@cloudflare/sandbox", () => ({
+  ContainerProxy: class {},
+  proxyToSandbox: async () => null,
+  getSandbox: () => ({}),
+}));
+vi.mock("@tanstack/react-start/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-start/server")>();
+  return {
+    ...actual,
+    getRequest: () => state.activeRequest,
+    createStartHandler: () => async (request: Request) => {
+      const pathname = new URL(request.url).pathname;
+      if (pathname.startsWith("/api/store/") && request.method === "GET") {
+        return storeRoute.options.server.handlers.GET!({ request });
+      }
+      return new Response("not-handled", { status: 404 });
+    },
+  };
+});
 vi.mock("@/lib/email", () => ({
   sendAuthVerificationEmail: async () => {},
   sendPasswordResetEmail: async () => {},
@@ -669,5 +696,353 @@ describe("/api/store/* writes that carry the session cookie", () => {
     expect(response.headers.get("access-control-allow-methods")).toBe(
       "GET, OPTIONS",
     );
+  });
+});
+
+describe("/api/auth/* writes", () => {
+  // A Live Preview on the CMS's own site: `pv-<id>.<zone>` beside
+  // `admin-stg.<zone>`. Better Auth checks `Origin` only for a request that
+  // carries a cookie, so the route checks every write itself, first.
+  const PREVIEW_ORIGIN = `https://pv-${"0123456789abcdef".repeat(2)}.showtrue.com.tw`;
+  const sameSitePreview = { "sec-fetch-site": "same-site", origin: PREVIEW_ORIGIN };
+
+  let authRoute: ServerRoute;
+  beforeAll(async () => {
+    authRoute = (await import("@/routes/_backend/api/auth/$"))
+      .Route as unknown as ServerRoute;
+  });
+
+  const post = (
+    path: string,
+    headers: Record<string, string>,
+    body: unknown = {},
+  ) =>
+    authRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/auth/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }),
+    });
+
+  const refused = async (response: Response) => {
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: "CROSS_ORIGIN_REQUEST",
+    });
+  };
+
+  it("refuses a cookie-less sign-up from a same-site preview (credentials: omit), and no user is created", async () => {
+    const before = await count("users");
+    await refused(
+      await post("sign-up/email", sameSitePreview, {
+        email: "planted@same-site.invalid",
+        password: PASSWORD,
+        name: "planted",
+      }),
+    );
+    expect(await count("users")).toBe(before);
+  });
+
+  it.each([
+    ["email-otp/send-verification-otp", { email: "admin@same-site.invalid", type: "forget-password" }],
+    ["email-otp/reset-password", { email: "admin@same-site.invalid", otp: "000000", password: PASSWORD }],
+    ["sign-in/email", { email: "admin@same-site.invalid", password: PASSWORD }],
+  ])("refuses a cookie-less %s from a same-site preview", async (path, body) => {
+    const verifications = await count("verifications");
+    const sessions = await count("sessions");
+    await refused(await post(path, sameSitePreview, body));
+    expect(await count("verifications")).toBe(verifications);
+    expect(await count("sessions")).toBe(sessions);
+  });
+
+  it("refuses a cookie-carrying sign-out and revoke-other-sessions from a same-site preview, and the session stays", async () => {
+    const before = await count("sessions");
+    for (const path of ["sign-out", "revoke-other-sessions"]) {
+      await refused(
+        await post(path, { ...sameSitePreview, cookie: adminSessionCookie }),
+      );
+    }
+    expect(await count("sessions")).toBe(before);
+  });
+
+  it("refuses a write that states only a same-site Sec-Fetch-Site, whatever Origin it also claims", async () => {
+    await refused(
+      await post(
+        "sign-in/email",
+        { "sec-fetch-site": "same-site", origin: ADMIN_ORIGIN },
+        { email: accounts.admin.email, password: PASSWORD },
+      ),
+    );
+  });
+
+  it("refuses a write with neither Sec-Fetch-Site nor Origin", async () => {
+    const before = await count("sessions");
+    await refused(
+      await post(
+        "sign-in/email",
+        {},
+        { email: accounts.admin.email, password: PASSWORD },
+      ),
+    );
+    expect(await count("sessions")).toBe(before);
+  });
+
+  it("control: the CMS's own origin signs in", async () => {
+    const before = await count("sessions");
+    const response = await post("sign-in/email", sameOriginCms, {
+      email: accounts.editor.email,
+      password: PASSWORD,
+    });
+    expect(response.status).toBe(200);
+    expect(await count("sessions")).toBe(before + 1);
+  });
+
+  it("control: Origin alone, when it is the CMS's, signs in (a script, an end-to-end helper)", async () => {
+    const response = await post(
+      "sign-in/email",
+      { origin: ADMIN_ORIGIN },
+      { email: accounts.editor.email, password: PASSWORD },
+    );
+    // Better Auth's own answer (a session, or its sign-in rate limit after
+    // the control above), not the origin check's.
+    expect(response.status).not.toBe(403);
+    expect([200, 429]).toContain(response.status);
+  });
+
+  it("leaves reads alone: get-session is not a write", async () => {
+    const response = await authRoute.options.server.handlers.GET!({
+      request: new Request(`${ADMIN_ORIGIN}/api/auth/get-session`, {
+        headers: { cookie: adminSessionCookie },
+      }),
+    });
+    expect(response.status).toBe(200);
+  });
+});
+
+describe("/api/store/* same-site GET allowlist through the real Store handler", () => {
+  const PV_ORIGIN = "https://pv-0123456789abcdef0123456789abcdef.showtrue.com.tw";
+
+  it("returns 200 for public catalog GET /api/store/products through the real Store handler on both CMS and pv- hosts", async () => {
+    // Create a real publishable API key via the admin route on D1.
+    const keyRes = await adminRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/admin/api-keys`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: ADMIN_ORIGIN,
+          "sec-fetch-site": "same-origin",
+          cookie: adminSessionCookie,
+        },
+        body: JSON.stringify({ title: "same-site catalog test", type: "publishable" }),
+      }),
+    });
+    expect(keyRes.status).toBe(201);
+    const keyBody = (await keyRes.json()) as { api_key?: { id?: string; token?: string } };
+    const keyId = keyBody.api_key?.id;
+    const publishableKey = keyBody.api_key?.token;
+    expect(typeof keyId).toBe("string");
+    expect(typeof publishableKey).toBe("string");
+
+    // Create a sales channel and attach it to the publishable key so /api/store/products resolves a real catalog context.
+    const scRes = await adminRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/admin/sales-channels`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: ADMIN_ORIGIN,
+          "sec-fetch-site": "same-origin",
+          cookie: adminSessionCookie,
+        },
+        body: JSON.stringify({ name: "same-site test channel" }),
+      }),
+    });
+    expect(scRes.status).toBe(201);
+    const scBody = (await scRes.json()) as { sales_channel?: { id?: string } };
+    const salesChannelId = scBody.sales_channel?.id;
+    expect(typeof salesChannelId).toBe("string");
+
+    const linkRes = await adminRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/admin/api-keys/${encodeURIComponent(keyId!)}/sales-channels`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: ADMIN_ORIGIN,
+          "sec-fetch-site": "same-origin",
+          cookie: adminSessionCookie,
+        },
+        body: JSON.stringify({ add: [salesChannelId!] }),
+      }),
+    });
+    expect(linkRes.status).toBe(200);
+
+    const worker = (await import("@/server")).default;
+    state.env.THEME_PREVIEW_HOSTNAME = "showtrue.com.tw";
+
+    for (const hostOrigin of [ADMIN_ORIGIN, PV_ORIGIN]) {
+      const req = new Request(`${hostOrigin}/api/store/products?limit=1`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": "same-site",
+          "sec-fetch-mode": "cors",
+          "sec-fetch-dest": "empty",
+          origin: STOREFRONT_ORIGIN,
+          "x-publishable-api-key": publishableKey!,
+          cookie: adminSessionCookie,
+        },
+      });
+      // Dispatches through the real src/server.ts Worker entry (host routing +
+      // Fetch Metadata / preview-host allowlist) into the real Store GET handler.
+      const res = await worker.fetch(req);
+      expect(res.status, hostOrigin).toBe(200);
+      const body = (await res.json()) as { products?: unknown[] };
+      expect(Array.isArray(body.products)).toBe(true);
+    }
+  });
+
+  it("refuses stateful cart and customer GETs at both the CMS same-site gate and preview-host allowlist", async () => {
+    for (const path of ["/api/store/carts/cart_1", "/api/store/customers/me"]) {
+      const req = new Request(`${ADMIN_ORIGIN}${path}`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": "same-site",
+          "sec-fetch-mode": "cors",
+          "sec-fetch-dest": "empty",
+          origin: STOREFRONT_ORIGIN,
+          cookie: adminSessionCookie,
+        },
+      });
+      const refused = refuseSameSiteAdminRequest(req);
+      expect(refused?.status, path).toBe(403);
+      expect(await refused!.json()).toMatchObject({ error: "SAME_SITE_REQUEST" });
+      expect(isPublicStoreReadPath(path), path).toBe(false);
+    }
+  });
+
+  it("refuses same-site and cross-site GET /api/admin/inventory-items before dispatch with zero inventory_items writes", async () => {
+    const before = await count("inventory_items");
+    for (const site of ["same-site", "cross-site"]) {
+      const req = new Request(`${ADMIN_ORIGIN}/api/admin/inventory-items`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": site,
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          "sec-fetch-user": "?1",
+          cookie: adminSessionCookie,
+        },
+      });
+      expect(refuseSameSiteAdminRequest(req)?.status, site).toBe(403);
+    }
+    expect(await count("inventory_items")).toBe(before);
+  });
+
+  it("leaves real D1 state unchanged under same-site/cross-site for fixtures that genuinely write on same-origin", async () => {
+    const [{ currencyDal }, { inventoryDal }, { storefrontDal }] = await Promise.all([
+      import("@/lib/currency/dal/currency.dal"),
+      import("@/lib/inventory/dal/inventory.dal"),
+      import("@/lib/storefront/dal/storefront.dal"),
+    ]);
+
+    // Seed real fixtures that WOULD trigger writes if the DAL guards were missing:
+    // 1. A managed product variant with no inventory_item row yet.
+    const now = new Date().toISOString();
+    await d1
+      .prepare(
+        "INSERT INTO products (id, title, handle, status, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind("prod_readonly", "Readonly Product", "readonly-product", "published", accounts.admin.id, accounts.admin.id, now, now)
+      .run();
+    await d1
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, title, sku, manage_inventory, allow_backorder, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?)",
+      )
+      .bind("var_readonly", "prod_readonly", "Default", "SKU-RO-1", accounts.admin.id, accounts.admin.id, now, now)
+      .run();
+    // 2. A sales channel + storefront + Starter theme with no storefront_theme_files yet.
+    await d1
+      .prepare(
+        "INSERT INTO sales_channels (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+      )
+      .bind("sc_readonly", "Readonly Channel", now, now)
+      .run();
+    await d1
+      .prepare(
+        "INSERT INTO storefronts (id, sales_channel_id, name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .bind("sf_readonly", "sc_readonly", "Readonly Storefront", "draft", now, now)
+      .run();
+    await d1
+      .prepare(
+        "INSERT INTO storefront_themes (id, storefront_id, name, status, preview_runtime, metadata, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind("th_readonly", "sf_readonly", "Starter Theme", "draft", "start", JSON.stringify({ starterTemplateVersion: 1 }), now, now)
+      .run();
+
+    await d1.prepare("DELETE FROM store_supported_currencies").run();
+    await d1.prepare("DELETE FROM store_locales").run();
+    await d1.prepare("DELETE FROM stores").run();
+    await d1.prepare("DELETE FROM currencies").run();
+    const storesBefore = await count("stores");
+    const currenciesBefore = await count("currencies");
+    const invBefore = await count("inventory_items");
+    const filesBefore = await count("storefront_theme_files");
+
+    try {
+      for (const site of ["same-site", "cross-site"]) {
+        state.activeRequest = new Request(`${ADMIN_ORIGIN}/dashboard/settings/store`, {
+          method: "GET",
+          headers: {
+            "sec-fetch-site": site,
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+            "sec-fetch-user": "?1",
+            cookie: adminSessionCookie,
+          },
+        });
+        await currencyDal.getStoreSettings();
+        expect(await inventoryDal.reconcileManagedVariants(), site).toBe(0);
+        expect(
+          await storefrontDal.ensureStoredStarterPreview({
+            storefrontId: "sf_readonly",
+            themeId: "th_readonly",
+            createdBy: accounts.admin.id,
+          }),
+          site,
+        ).toBe(false);
+      }
+
+      expect(await count("stores")).toBe(storesBefore);
+      expect(await count("currencies")).toBe(currenciesBefore);
+      expect(await count("inventory_items")).toBe(invBefore);
+      expect(await count("storefront_theme_files")).toBe(filesBefore);
+
+      // Control: the exact same fixtures DO trigger real D1 writes on same-origin.
+      state.activeRequest = new Request(`${ADMIN_ORIGIN}/dashboard/settings/store`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          cookie: adminSessionCookie,
+        },
+      });
+      await currencyDal.getStoreSettings();
+      expect(await inventoryDal.reconcileManagedVariants()).toBeGreaterThanOrEqual(1);
+      expect(
+        await storefrontDal.ensureStoredStarterPreview({
+          storefrontId: "sf_readonly",
+          themeId: "th_readonly",
+          createdBy: accounts.admin.id,
+        }),
+      ).toBe(true);
+
+      expect(await count("stores")).toBeGreaterThan(storesBefore);
+      expect(await count("currencies")).toBeGreaterThan(currenciesBefore);
+      expect(await count("inventory_items")).toBeGreaterThan(invBefore);
+      expect(await count("storefront_theme_files")).toBeGreaterThan(filesBefore);
+    } finally {
+      state.activeRequest = undefined;
+    }
   });
 });

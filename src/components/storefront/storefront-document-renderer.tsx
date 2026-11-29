@@ -718,7 +718,9 @@ function CategoryShowcase({
         {displayItems.map((item, index) => (
           <a
             key={item.href ?? index}
-            href={item.href ?? "#"}
+            // A content value, so it is held to the link rule every other
+            // Theme link is: no `javascript:`, `data:` or other script URL.
+            href={sanitizeThemeLinkHref(item.href) ?? "#"}
             data-storefront-component="collection-item"
             data-storefront-field="items"
             data-storefront-field-path={`items.${index}`}

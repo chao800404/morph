@@ -40,6 +40,7 @@ import {
 import { prepareChangedSourcesForLivePreview } from "@/lib/storefront/source-language/tsx-source-language";
 import { deriveThemePreviewSessionId } from "@/lib/storefront/service/theme-preview-session-id";
 import { createServerThemePreviewServer } from "@/lib/storefront/service/theme-preview-server.factory";
+import { validateFramedPreviewOrigin } from "@/lib/storefront/service/theme-preview-server-origin";
 import {
   previewProxyEnv,
   previewSandboxBinding,
@@ -324,6 +325,33 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       selection.kind === "cloudflare-sandbox"
         ? framedPreviewAddress(url.url, previewId, selection.previewHostname)
         : { url: url.url, origin: url.origin, access: "open" as const };
+    // The address above was the SDK's, checked as one. This is the origin a
+    // browser is given, checked as what it must be: this preview's own `pv-`
+    // host under the preview hostname, and nothing else there (not the
+    // storefront, not the CMS, not the SDK host with its token).
+    if (selection.kind === "cloudflare-sandbox") {
+      const admitted = validateFramedPreviewOrigin({
+        url: framed.url,
+        hostname: selection.previewHostname,
+        env: env as unknown as Record<string, unknown>,
+        previewId,
+      });
+      if (!admitted.ok) {
+        await server.stop(previewId, started.processId);
+        const traceId = recordPreviewStartFailure({
+          stage: "preview-origin-rejected",
+          errorMessage: admitted.reason,
+          logs: started.logs,
+          storefrontId,
+          themeId,
+          previewId,
+        });
+        return fail(
+          `The Live Preview server returned an unusable address. (reference ${traceId})`,
+          { error: admitted.reason },
+        );
+      }
+    }
 
     const workspaceFingerprint = await computePreviewWorkspaceFingerprint([
       PREVIEW_BRIDGE_SOURCE_HASH,

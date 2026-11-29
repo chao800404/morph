@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
+import { isCurrentRequestUntrustedFetchSite } from "@/server/admin-fetch-metadata";
 import { cartLineItems } from "@/db/cart.schema";
 import {
   inventoryItems,
@@ -1482,6 +1483,7 @@ export const inventoryDal = {
   },
 
   async reconcileManagedVariants(): Promise<number> {
+    if (isCurrentRequestUntrustedFetchSite()) return 0;
     const db = await getDb();
     const rows = await db
       .select({ variant: productVariants, productTitle: products.title })

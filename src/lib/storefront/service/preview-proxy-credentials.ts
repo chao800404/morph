@@ -1,6 +1,6 @@
 import { isPlatformCredentialCookieName } from "@/lib/auth/platform-cookies";
 import { parseSecretApiKeyAuthorization } from "@/server/admin-api/secret-api-key-auth";
-import { normalizeStorefrontHostname } from "./storefront-host-resolver";
+import { previewHostKind } from "./platform-hostnames";
 
 /**
  * What of a browser's request reaches a Live Preview container, and what of
@@ -30,7 +30,12 @@ import { normalizeStorefrontHostname } from "./storefront-host-resolver";
  * In the other direction a container's `Set-Cookie` may not carry a platform
  * credential's name, nor a nameless value that would come back under one. This
  * is defence in depth for server-set cookies only: Theme code in the browser
- * can still write `document.cookie` or send `Clear-Site-Data`.
+ * can still write `document.cookie`.
+ *
+ * A preview response may not carry `Clear-Site-Data` either
+ * (`withoutClearSiteData`): its `"cookies"` directive clears the cookies of
+ * the whole registrable domain, host-only ones of sibling hosts included, so
+ * a preview on the CMS's site could sign the CMS out with one header.
  *
  * Not covered, and not coverable here: Theme code in the browser can write
  * `document.cookie` with a `Domain` of the preview host's parent, which then
@@ -38,12 +43,10 @@ import { normalizeStorefrontHostname } from "./storefront-host-resolver";
  * other in that respect; it is a known limit, not a solved one.
  */
 
-/** The shape of the first label of a sandbox preview host: `<port>-...`. */
-const SANDBOX_PREVIEW_LABEL = /^\d{4,5}-[^.]+$/;
-
 /**
- * Whether a request is addressed to a sandbox preview: a `<port>-...` label
- * directly under the configured preview host.
+ * Whether a request is addressed to a sandbox preview: the Sandbox SDK's own
+ * port host directly under the configured preview host, in the exact shape
+ * the SDK builds (`previewHostKind`, platform-hostnames.ts).
  *
  * Asked before the request is rewritten, because rewriting it takes its body.
  * A request this says no to is left exactly as it arrived for Morph to handle.
@@ -53,15 +56,7 @@ export function isSandboxPreviewRequest(
   url: URL,
   env: Record<string, unknown> | undefined,
 ): boolean {
-  const configured =
-    typeof env?.THEME_PREVIEW_HOSTNAME === "string"
-      ? normalizeStorefrontHostname(env.THEME_PREVIEW_HOSTNAME)
-      : null;
-  if (!configured) return false;
-  const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  if (!host.endsWith(`.${configured}`)) return false;
-  const label = host.slice(0, host.length - configured.length - 1);
-  return SANDBOX_PREVIEW_LABEL.test(label);
+  return previewHostKind(url.hostname, env) === "sandbox-port";
 }
 
 /** The request as it may reach Theme code. Takes the original's body. */
@@ -117,6 +112,31 @@ export function withoutPlatformCookies(response: Response): Response {
   for (const value of kept) headers.append("set-cookie", value);
   // A WebSocket upgrade is answered with its socket; a rebuilt response has
   // to carry it on, or the upgrade would be lost.
+  const webSocket = (response as { webSocket?: unknown }).webSocket;
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+    ...(webSocket ? { webSocket } : {}),
+  } as ResponseInit);
+}
+
+/**
+ * The response without `Clear-Site-Data`.
+ *
+ * Applied to what a Live Preview or Build Preview container answers. The
+ * header is the only way Theme code can clear cookies it cannot see: its
+ * `"cookies"` (and `"*"`) directive covers the response origin's registrable
+ * domain and every subdomain (Clear Site Data, "clear cookies"), which on a
+ * shared site includes the CMS's `__Host-` session. A preview has no use for
+ * it that outweighs that, so it is removed whatever it names. A response
+ * without it is returned as it is.
+ */
+export function withoutClearSiteData(response: Response): Response {
+  if (!response.headers.has("clear-site-data")) return response;
+  const headers = new Headers(response.headers);
+  headers.delete("clear-site-data");
+  // A WebSocket upgrade is answered with its socket; see above.
   const webSocket = (response as { webSocket?: unknown }).webSocket;
   return new Response(response.body, {
     status: response.status,

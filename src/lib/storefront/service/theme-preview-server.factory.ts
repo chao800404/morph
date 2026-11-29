@@ -1,6 +1,9 @@
 import type { PreviewContentWriteResult } from "@/lib/storefront/compiler/preview-content-write";
 import { env } from "cloudflare:workers";
-import { CloudflareSandboxVitePreviewServer } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
+import {
+  CloudflareSandboxVitePreviewServer,
+  THEME_PREVIEW_SERVER_PORT,
+} from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
 import { readLocalPreviewOrigin } from "@/lib/storefront/compiler/local-preview-host";
 import type { ThemePreviewServer } from "@/lib/storefront/compiler/theme-preview-server.types";
 import type { PreviewServedInstance } from "@/lib/storefront/editor/preview-protocol";
@@ -14,7 +17,7 @@ import type {
 } from "./local-preview-sidecar.protocol";
 import {
   resolveThemePreviewServerHost,
-  validateExposedPreviewUrl,
+  validateSdkPreviewAddress,
   validateLoopbackPreviewUrl,
   type ExposedPreviewUrlResult,
 } from "./theme-preview-server-origin";
@@ -130,7 +133,7 @@ export function createServerThemePreviewServer(
         enabled: false,
         reason: host.reason,
         message:
-          "The Live Preview server needs a hostname on a site of its own, separate from every Morph hostname.",
+          "The Live Preview server needs a preview hostname (THEME_PREVIEW_HOSTNAME) that is not itself a Morph hostname.",
       };
     }
     return {
@@ -146,7 +149,12 @@ export function createServerThemePreviewServer(
       }),
       previewHostname: host.hostname,
       admitAddress: ({ url, env: requestEnv }) =>
-        validateExposedPreviewUrl({ url, hostname: host.hostname, env: requestEnv }),
+        validateSdkPreviewAddress({
+          url,
+          hostname: host.hostname,
+          port: THEME_PREVIEW_SERVER_PORT,
+          env: requestEnv,
+        }),
     };
   }
 

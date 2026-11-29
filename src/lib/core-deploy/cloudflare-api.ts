@@ -4,12 +4,12 @@
  * Two clients over one transport, so that each carries its own credential:
  *
  * - the inventory client only reads (Custom Domains, zone Routes, the zone,
- *   and one `SELECT` against D1 — sent as an HTTP POST, which is how D1's
- *   query endpoint takes read-only SQL);
+ *   the zone's DNS records, and one `SELECT` against D1 — sent as an
+ *   HTTP POST, which is how D1's query endpoint takes read-only SQL);
  * - the bootstrap client only creates. It has no delete and no update: the
  *   one PUT it sends is the Custom Domain attach, which the API names an
  *   update, so the caller reads before and after it (see
- *   `ensure-platform-bindings.ts`).
+ *   `ensure-platform-bindings.ts`). DNS records are only ever POSTed.
  *
  * Every read is validated before it is believed. A list that cannot be shown
  * complete, a response that is not `success: true`, or an entry missing a
@@ -38,6 +38,15 @@ export type ZoneRoute = Readonly<{
 }>;
 
 export type Zone = Readonly<{ id: string; name: string }>;
+
+export type DnsRecord = Readonly<{
+  id: string;
+  type: string;
+  /** Lowercased, as hostnames are compared. */
+  name: string;
+  content: string;
+  proxied: boolean;
+}>;
 
 export class CloudflareReadError extends Error {
   override readonly name = "CloudflareReadError";
@@ -268,12 +277,26 @@ function toZoneRoute(entry: unknown): ZoneRoute {
   return { id: raw.id, pattern: raw.pattern, script: str(raw.script) ? raw.script : null };
 }
 
+function toDnsRecord(entry: unknown): DnsRecord {
+  const raw = (entry ?? {}) as Record<string, unknown>;
+  if (!str(raw.id) || !str(raw.type) || !str(raw.name) || typeof raw.content !== "string" || typeof raw.proxied !== "boolean") {
+    throw new CloudflareReadError(`DNS records: an entry lacks id, type, name, content or proxied (${JSON.stringify(entry)})`);
+  }
+  return { id: raw.id, type: raw.type, name: raw.name.toLowerCase(), content: raw.content, proxied: raw.proxied };
+}
+
 export type InventoryApi = Readonly<{
   getZone(zoneId: string): Promise<Zone>;
   /** Every Custom Domain in the account, unfiltered: ownership is decided by the caller. */
   listWorkerDomains(): Promise<WorkerDomain[]>;
   /** Every Workers Route in the zone, whatever Worker it names. */
   listZoneRoutes(zoneId: string): Promise<ZoneRoute[]>;
+  /**
+   * Every DNS record in the zone, unfiltered (the caller picks the name), read
+   * as the paginated list it is. A server-side name filter that matched
+   * differently from the caller's comparison would read as "nothing there".
+   */
+  listDnsRecords(zoneId: string): Promise<DnsRecord[]>;
   queryD1(databaseId: string, sql: string): Promise<Record<string, unknown>[]>;
 }>;
 
@@ -302,6 +325,10 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
       const items = await readCloudflareList(transport, `Workers Routes (zone ${zoneId})`, `/zones/${zoneId}/workers/routes`, { paged: false });
       return items.map(toZoneRoute);
     },
+    async listDnsRecords(zoneId) {
+      const items = await readCloudflareList(transport, `DNS records (zone ${zoneId})`, `/zones/${zoneId}/dns_records`, { paged: true });
+      return items.map(toDnsRecord);
+    },
     async queryD1(databaseId, sql) {
       let answer: Awaited<ReturnType<typeof send>>;
       try {
@@ -328,6 +355,11 @@ export type BootstrapApi = Readonly<{
     zoneId: string;
   }): Promise<WorkerDomain>;
   createZoneRoute(zoneId: string, input: { pattern: string; script: string }): Promise<ZoneRoute>;
+  /** A POST: creates a record and never changes one. There is no DNS update or delete here. */
+  createDnsRecord(
+    zoneId: string,
+    input: { type: "AAAA"; name: string; content: string; proxied: true; comment: string },
+  ): Promise<void>;
 }>;
 
 async function write(
@@ -372,6 +404,10 @@ export function createBootstrapApi(transport: CloudflareTransport): BootstrapApi
       const raw = (result ?? {}) as Record<string, unknown>;
       if (!str(raw.id)) throw new CloudflareWriteError("the create answer carries no route id", true, 200);
       return { id: raw.id, pattern: str(raw.pattern) ? raw.pattern : input.pattern, script: str(raw.script) ? raw.script : input.script };
+    },
+    async createDnsRecord(zoneId, input) {
+      // ttl 1 is "automatic", the only value a proxied record takes.
+      await write(transport, "POST", `/zones/${zoneId}/dns_records`, { ...input, ttl: 1 });
     },
   };
 }

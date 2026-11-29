@@ -1,7 +1,9 @@
 import {
   collectPlatformHostnames,
+  isConfiguredPlatformHostname,
   isPlatformHostname,
   isPreviewHostname,
+  previewHostKind,
 } from "./platform-hostnames";
 import {
   DispatchNamespaceThemeRuntime,
@@ -19,9 +21,12 @@ import { releaseWorkerMatchEnabled } from "./theme-worker-build-match";
 // are exported from here too, where every existing caller imports them.
 export {
   collectPlatformHostnames,
+  isConfiguredPlatformHostname,
   isPlatformHostname,
   isPreviewHostname,
+  isPreviewReservedHostname,
   isReservedPlatformHostname,
+  previewHostKind,
   pickPlatformHostnameEnv,
   type PlatformHostnameEnv,
 } from "./platform-hostnames";
@@ -56,20 +61,89 @@ export function shouldRouteToStorefront(
 /**
  * Whether Morph Core's own static files may answer this request.
  *
- * Only on a platform hostname. A storefront hostname is the merchant's site
- * and a preview hostname is a Theme's, so neither may be answered with the
- * platform's favicon, robots.txt or build assets — whatever those happen to
- * be. Decided by hostname, like the storefront routing above, never by a list
- * of file names: a file added to Morph's `public/` later must not reach a
- * storefront either.
+ * Only on an exact platform hostname. A storefront hostname is the merchant's
+ * site and a preview hostname is a Theme's, so neither may be answered with
+ * the platform's favicon, robots.txt or build assets — whatever those happen
+ * to be — and a host that is none of the three (malformed, or simply unknown
+ * under a wildcard Route) gets nothing either. Decided by hostname, like the
+ * storefront routing above, never by a list of file names: a file added to
+ * Morph's `public/` later must not reach a storefront either.
  */
 export function mayServePlatformAssets(
   request: Request,
   env: Record<string, unknown> | undefined,
 ): boolean {
-  const host = request.headers.get("host") ?? safeUrlHostname(request.url);
-  if (isPreviewHostname(host, env)) return false;
-  return isPlatformHostname(host, collectPlatformHostnames(env));
+  return resolveRequestPlane(request, env) === "platform";
+}
+
+/** The Store API prefix a Live Preview host hands to Morph, not the container. */
+/**
+ * Public, session-less, read-only Store API endpoints that a Live Preview or
+ * sibling origin may read via GET/HEAD/OPTIONS. Explicitly excludes `/api/store/carts`
+ * (whose GET renews inventory reservations) and `/api/store/customers` (session-backed).
+ */
+const PUBLIC_STORE_READ_PATTERN =
+  /^\/api\/store\/(?:products(?:\/|$)|assets\/|collections\/?$|categories\/?$|regions\/?$)/;
+
+export function isPublicStoreReadPath(pathname: string): boolean {
+  return PUBLIC_STORE_READ_PATTERN.test(pathname);
+}
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * Which part of the Worker answers a request, once the preview handlers
+ * (`bp-`, `pv-`, the SDK port host) have had their turn.
+ *
+ * - `storefront`: a merchant hostname; every path goes to the storefront.
+ * - `platform`: an exact configured platform hostname. The only plane on
+ *   which the CMS (the Start app, Morph's static files) may answer.
+ * - `preview-store-api`: the one path a preview host shares with the CMS
+ *   app. A Live Preview page reads the catalog and product images from its
+ *   own origin (`/api/store/…`, as a published storefront does), and Morph
+ *   answers those itself rather than the container. Exactly a `pv-<32 hex>`
+ *   host, that prefix, and a read (GET, HEAD, OPTIONS): a published
+ *   storefront host serves only catalog reads there too
+ *   (storefront-production.service.ts), so nothing a Theme can rely on in
+ *   production needs a write on its preview host.
+ * - `refused`: everything else, answered 404. A preview host on any other
+ *   path that its own handler declined, and any host that is neither a
+ *   configured platform hostname nor a routable storefront name (one with
+ *   `_`, an unparseable one). Under a wildcard Route the Worker receives
+ *   such names, and "not a storefront" must not mean "the CMS".
+ */
+export type RequestPlane =
+  | "storefront"
+  | "platform"
+  | "preview-store-api"
+  | "refused";
+
+export function resolveRequestPlane(
+  request: Request,
+  env: Record<string, unknown> | undefined,
+): RequestPlane {
+  const url = safeUrl(request.url);
+  const host = request.headers.get("host") ?? url?.hostname ?? null;
+  const preview = previewHostKind(host, env);
+  if (preview !== null) {
+    return preview === "live" &&
+      url !== null &&
+      isPublicStoreReadPath(url.pathname) &&
+      SAFE_METHODS.has(request.method.toUpperCase())
+      ? "preview-store-api"
+      : "refused";
+  }
+  const platformHostnames = collectPlatformHostnames(env);
+  if (isConfiguredPlatformHostname(host, platformHostnames)) return "platform";
+  // Malformed and missing hosts are never storefront traffic either.
+  return isPlatformHostname(host, platformHostnames) ? "refused" : "storefront";
+}
+
+function safeUrl(url: string): URL | null {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
 }
 
 export const DEFAULT_THEME_SERVICE_BINDING = "THEME_WORKER";

@@ -3,6 +3,7 @@ import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-arti
 import type { StorefrontBuildPreviewCapabilityDAL } from "../../dal/storefront-build-preview-capability.dal";
 import {
   previewRequestHeaders,
+  withoutClearSiteData,
   withoutPlatformCookies,
 } from "../preview-proxy-credentials";
 import type { ContentRuntimePorts } from "../storefront-content-runtime";
@@ -388,7 +389,9 @@ async function answerFromInstance(
       );
     }
   }
-  const answered = withoutPlatformCookies(isolateSvgResponse(response));
+  const answered = withoutClearSiteData(
+    withoutPlatformCookies(isolateSvgResponse(response)),
+  );
   const headers = new Headers(answered.headers);
   headers.set("x-robots-tag", "noindex");
   const nullBody = [101, 204, 205, 304].includes(answered.status);

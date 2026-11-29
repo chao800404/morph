@@ -9,6 +9,8 @@ import {
   updateStoreCurrencyInputSchema,
 } from "@/lib/validations/currency";
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
+import { isUntrustedFetchSiteRequest } from "@/server/admin-fetch-metadata";
 import {
   productAdminMiddleware,
   productReadMiddleware,
@@ -27,7 +29,7 @@ export const listAvailableCurrencies = createServerFn({ method: "POST" })
     return {
       success: true as const,
       message: "Currencies fetched successfully",
-      data: await currencyDal.listAvailable(input.data.query),
+      data: await currencyDal.listAvailable(input.data.query, { skipInit: isUntrustedFetchSiteRequest(getRequest()) }),
     };
   });
 
@@ -36,7 +38,7 @@ export const getStoreCurrencySettings = createServerFn({ method: "GET" })
   .handler(async () => ({
     success: true,
     message: "Store currencies fetched successfully",
-    data: await currencyDal.getStoreSettings(),
+    data: await currencyDal.getStoreSettings({ skipInit: isUntrustedFetchSiteRequest(getRequest()) }),
   }));
 
 export const addStoreCurrencies = createServerFn({ method: "POST" })

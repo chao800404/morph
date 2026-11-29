@@ -46,8 +46,8 @@ export const requestPasswordResetAccessServerFn = createServerFn({
 export const checkVerifyAccessServerFn = createServerFn({
   method: "GET",
 }).handler(async () => {
-  const { request } = requestSecurity();
-  const token = readResetAccessCookie(request.headers.get("Cookie"));
+  const { request, secure } = requestSecurity();
+  const token = readResetAccessCookie(request.headers.get("Cookie"), secure);
   if (!token) return { email: null, expiresAt: null };
   const access = await resetAccessDal.resolve(token);
   return access ?? { email: null, expiresAt: null };
@@ -57,7 +57,7 @@ export const clearVerifyAccessCookieServerFn = createServerFn({
   method: "POST",
 }).handler(async () => {
   const { request, secure } = requestSecurity();
-  const token = readResetAccessCookie(request.headers.get("Cookie"));
+  const token = readResetAccessCookie(request.headers.get("Cookie"), secure);
   if (token) await resetAccessDal.revoke(token);
   setResponseHeader("Set-Cookie", clearResetAccessCookieHeader(secure));
   return { success: true };

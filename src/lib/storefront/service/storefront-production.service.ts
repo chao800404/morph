@@ -40,7 +40,7 @@ import type {
   ThemeRuntimeNotConfigured,
 } from "./theme-runtime.types";
 import { isolateSvgResponse, isSvgContentType } from "../theme-svg-isolation";
-import { withoutPlatformCookies } from "./preview-proxy-credentials";
+import { withoutClearSiteData, withoutPlatformCookies } from "./preview-proxy-credentials";
 import { THEME_BUILD_MISMATCH_RETRY_AFTER_SECONDS } from "./theme-worker-build-match";
 import { carriesPlatformCredentialCookie } from "@/lib/auth/platform-cookies";
 import { refuseCrossOriginWrite } from "@/server/same-origin-write";
@@ -565,12 +565,13 @@ export class StorefrontProductionService {
     }
     // A Theme route may answer with an SVG of its own; it is isolated like
     // any other the storefront sends. Its Set-Cookie may not carry a platform
-    // credential's name either, as in Live and Build Preview: defence in depth
-    // for server-set cookies. Theme code in the browser can still write
-    // document.cookie or send Clear-Site-Data; this does not cover that.
+    // credential's name, and Clear-Site-Data is stripped as in Live and Build
+    // Preview so a Theme on the shared site cannot wipe CMS host-only cookies.
     // Whatever the Theme said about caching, nothing may store it (until ISR).
     return withThemeResponseCachePolicy(
-      withoutPlatformCookies(isolateSvgResponse(runtimeResult.response)),
+      withoutClearSiteData(
+        withoutPlatformCookies(isolateSvgResponse(runtimeResult.response)),
+      ),
     );
   }
 

@@ -428,9 +428,70 @@ one owner, and `wrangler deploy` is neither:
 | Storefront domains | Dashboard → Settings → Domains (the storefront domain provider) | D1 `storefront_domains` |
 | CMS / platform hostnames (`PUBLIC_URL`, `MORPH_CMS_HOSTNAME`, `MORPH_PLATFORM_HOSTNAMES`) | `pnpm run platform:ensure` | the Worker vars |
 | The preview namespace's wildcard Route (`*.<THEME_PREVIEW_HOSTNAME>/*`, when it is a public name) | `pnpm run platform:ensure` | the Worker vars |
+| The preview namespace's wildcard DNS record (`*.<THEME_PREVIEW_HOSTNAME>`, proxied `AAAA 100::`) | `pnpm run platform:ensure` (create-only) | the Worker vars |
 
 The runtime reads the same vars to reserve those hostnames: Settings refuses a
-platform hostname and any host in the preview namespace as a storefront domain.
+platform hostname and every preview host as a storefront domain.
+
+### The preview namespace
+
+Preview hosts are exactly one label directly under `THEME_PREVIEW_HOSTNAME`:
+`pv-<32 hex>` (Live Preview), `bp-<40 hex>` (Build Preview) and the Sandbox
+SDK's `5173-<32 hex>-<token>` host (and `preview.localhost` only when
+`THEME_PREVIEW_HOSTNAME` is explicitly configured as `preview.localhost` for
+local work). The namespace itself and every other host under it are ordinary
+storefront or platform hosts, so the namespace can be the client's own zone apex
+(`THEME_PREVIEW_HOSTNAME=showtrue.com.tw`, CMS on `admin-stg.showtrue.com.tw`,
+previews on `pv-….showtrue.com.tw`, storefront on `stg.showtrue.com.tw`).
+Settings refuses any `pv-…` or `bp-…` label under the namespace: the Worker
+answers those labels itself. A platform Custom Domain inside the namespace is
+allowed (only a namespace equal to a platform hostname itself is refused): the
+CMS shares a site with previews on a distinct origin and is defended by
+`__Host-` session and reset cookies, the admin Fetch Metadata `same-origin`
+gate, `/api/auth` unsafe-method origin enforcement, `Clear-Site-Data` stripping
+on Theme responses, and MIME-based sandboxing of HTML/SVG artifacts.
+
+**The wildcard Route captures proxied hosts.** `*.<namespace>/*` runs this
+Worker for every proxied hostname under the namespace that no Custom Domain
+claims. `platform:ensure` therefore reads every DNS record in the zone
+(paginated, unfiltered) and refuses the Route, writing nothing, while any
+effectively proxied record under it (other than `*.<namespace>` itself) is not
+a Custom Domain bound to this Worker, or when an ancestor proxied wildcard covers
+the namespace. Direct DNS-only A/AAAA/MX/TXT records (`www` pointing to a
+DNS-only in-zone apex, the apex itself, mail) are fine, whereas a DNS-only CNAME
+that resolves to an in-zone proxied record or an unresolved external target
+(which Cloudflare may still proxy across zones in the same account) is refused
+fail-closed. The inventory repeats the check on every `deploy:verify` and before
+and after every deploy: a new proxied or effectively proxied record under the
+wildcard is drift (`wildcard-captures-proxied-record`). Point it directly to a
+DNS-only non-CNAME target, connect it as a storefront domain, or remove it.
+
+**Wildcard DNS, create-only.** After the Route, `platform:ensure` ensures
+`*.<namespace>` exists as a proxied `AAAA 100::`. A record already at exactly
+that name is never changed: accepted only when it is already a proxied
+`AAAA 100::` placeholder, and refused (nothing written in that run) when
+unproxied or carrying any other type or content. No DNS record is ever updated
+or deleted; the bootstrap client has no such call. It re-reads after the
+create, and any 4xx answer is a failure. Explicit records win over a wildcard
+in DNS, so `www` and the apex are never affected. The inventory reports a
+missing record as `preview-dns-missing` (tolerated by `deploy:bootstrap` only,
+like a missing Route), an unproxied one as `preview-dns-not-proxied`, and a
+change during a deploy as `preview-dns-changed`. TLS (Universal SSL covers
+`*.<zone>` for a namespace at the zone apex; a deeper namespace needs its own
+certificate) and HTTP still need a manual check after `platform:ensure`.
+
+**Residual (accepted for one deployment per client).** The preview hosts, the
+CMS and the client's own storefront share a site on distinct origins. Draft
+Theme code running in a preview can set `Domain=<zone>` cookies that the live
+storefront and CMS then receive in the same staff browser. CMS session and
+reset cookies are `__Host-` cookies on the admin host, so a sibling origin
+cannot overwrite or read them, and Morph strips `Clear-Site-Data` on Theme
+responses and tolerates sibling-set garbage cookies. However, **cookie bombing
+(>128 KiB of `Domain=<zone>` cookies)** from a preview page can cause
+Cloudflare's edge to reject requests to the admin or storefront host with a
+4xx header-size error before the Worker runs (local availability DoS in that
+staff browser only, no privilege escalation). Recovery: clear site data for
+`<zone>` in the browser and sign in again.
 
 ### Why `routes` is refused
 
@@ -487,8 +548,8 @@ Pass it as `--target <file>` or `MORPH_DEPLOY_TARGET=<file>`.
 | Variable | Used by | Needs |
 | -------- | ------- | ----- |
 | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | the build and `wrangler deploy` | Workers Scripts edit, Containers edit, Queues edit, account read. **No** Workers Routes or DNS edit, and no zone access: an ordinary deploy never writes a binding. |
-| `MORPH_INVENTORY_API_TOKEN` | the migration check, the inventory before and after a deploy, `deploy:verify` | Account → Workers Scripts → Read (Custom Domains list); Zone → Zone → Read and Zone → Workers Routes → Read for the platform zone (some token templates offer Workers Routes only as Edit: grant the narrowest the dashboard allows); Account → D1 → **Edit**, because the D1 `/query` endpoint requires Edit even for the two `SELECT`s it sends. The token can therefore write D1; the runner only ever sends those two `SELECT`s. Never passed to Wrangler. |
-| `MORPH_BOOTSTRAP_API_TOKEN` | `platform:ensure` writes | Workers Scripts edit (Custom Domain attach), Workers Routes edit and DNS edit for the platform zone. Used only for that command; never passed to Wrangler. |
+| `MORPH_INVENTORY_API_TOKEN` | the migration check, the inventory before and after a deploy, `deploy:verify` | Account → Workers Scripts → Read (Custom Domains list); Zone → Zone → Read and Zone → Workers Routes → Read for the platform zone (some token templates offer Workers Routes only as Edit: grant the narrowest the dashboard allows); Zone → DNS → **Read** for the platform zone (the wildcard record and the capture check); Account → D1 → **Edit**, because the D1 `/query` endpoint requires Edit even for the two `SELECT`s it sends. The token can therefore write D1; the runner only ever sends those two `SELECT`s. Never passed to Wrangler. |
+| `MORPH_BOOTSTRAP_API_TOKEN` | `platform:ensure` writes | Workers Scripts edit (Custom Domain attach), Zone → Workers Routes → **Edit** (the preview wildcard Route) and Zone → DNS → **Edit** (the create-only wildcard DNS record) for the platform zone. Used only for that command; never passed to Wrangler. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` **Worker secrets** | the runtime storefront domain provider (Settings) and the Theme Worker deployer | Workers Scripts edit, Workers Routes/DNS edit for the storefront zone. Set with `wrangler secret put`; not the deploy shell's token. |
 
 ### Commands
@@ -529,7 +590,7 @@ outright (any 4xx, whatever its body) is a failure, even if the hostname looks
 bound afterwards, and a
 storefront domain row seen on the re-read is a refusal. The target's
 `environment` must be `production`: Core deploys and the storefront provider
-both use the production environment. A Route existing proves nothing about wildcard DNS, TLS or HTTP for the
+both use the production environment. A Route and its wildcard DNS record existing prove nothing about TLS or HTTP for the
 preview namespace: check a preview host resolves, presents a valid certificate
 and reaches the Worker, separately. The same limitation applies to the preview wildcard Route: a Custom Domain someone else binds under it between the last read and the Route create is shadowed by the new Route. `platform:ensure` re-reads the Custom Domains under the wildcard after creating it and, if a foreign one appeared, exits with drift (exit 3) and deletes nothing. A person then decides which of the two goes.
 
@@ -542,7 +603,10 @@ Before and after a deploy, the inventory reads, through the API:
 - every Custom Domain in the account, unfiltered, compared by hostname, domain
   id, service, environment and zone;
 - every Workers Route in the platform zone, unfiltered, compared by pattern, id
-  and Worker.
+  and Worker;
+- with a preview Route, every DNS record in the zone: the records at exactly
+  `*.<namespace>` must exist and all be proxied, and no other proxied record
+  under the namespace may lack a Custom Domain of this Worker.
 
 There is no count rule. A finding on one read is re-read, and so is a read
 with a pending row (a connect in progress); findings in both of the last two
@@ -566,7 +630,8 @@ Each list is read the way its endpoint is defined. The two Workers lists
 (`/accounts/{a}/workers/domains` and `/zones/{z}/workers/routes`) are
 unpaginated (the pinned Wrangler's bundled Cloudflare SDK models both as
 `SinglePage`): one request is the whole list, and a `result_info` that says it
-is only part of a list is "verification unavailable". A paginated endpoint is
+is only part of a list is "verification unavailable". The DNS record list
+(`/zones/{z}/dns_records`) is paginated. A paginated endpoint is
 read strictly: every stated page (`total_pages`), or until `total_count` is
 reached, or, without totals, until a short or empty page; an early empty page,
 a page that disagrees with page 1, or any entry repeated across pages is

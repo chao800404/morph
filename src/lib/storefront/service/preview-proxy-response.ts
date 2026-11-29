@@ -1,6 +1,9 @@
 import { THEME_PREVIEW_STUB_MODULE_PATHS } from "../compiler/theme-preview-server-stub";
 import { isolateSvgResponse } from "../theme-svg-isolation";
-import { withoutPlatformCookies } from "./preview-proxy-credentials";
+import {
+  withoutClearSiteData,
+  withoutPlatformCookies,
+} from "./preview-proxy-credentials";
 import { previewRuntimeInterruptedResponse } from "./preview-runtime-interruption";
 
 /**
@@ -180,12 +183,14 @@ export function uncacheablePreviewError(response: Response): Response {
 
 /**
  * What the preview proxy sends for a container's response: no cookie under a
- * platform credential's name; a refusal that is never stored, since it is
+ * platform credential's name and no `Clear-Site-Data`; a refusal that is never stored, since it is
  * about this moment and a browser that kept it would stop asking; and an SVG,
  * whatever in the container sent it, with the platform's isolation headers.
  */
 export function finishPreviewResponse(response: Response): Response {
   return isolateSvgResponse(
-    uncacheablePreviewError(withoutPlatformCookies(response)),
+    uncacheablePreviewError(
+      withoutClearSiteData(withoutPlatformCookies(response)),
+    ),
   );
 }

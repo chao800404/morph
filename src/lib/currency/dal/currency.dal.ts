@@ -23,12 +23,14 @@ import { salesChannels } from "@/db/sales-channel.schema";
 import { and, asc, count, eq, inArray, isNull } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { storefrontDal } from "@/lib/storefront/dal/storefront.dal";
+import { isCurrentRequestUntrustedFetchSite } from "@/server/admin-fetch-metadata";
 
 export const DEFAULT_STORE_ID = "default";
 const DEFAULT_CURRENCY_CODE = "twd";
 const DEFAULT_SALES_CHANNEL_ID = "00000000-0000-4000-8000-000000000001";
 
 const ensureCurrencyData = async () => {
+  if (isCurrentRequestUntrustedFetchSite()) return;
   const db = await getDb();
   const catalog = getCurrencyCatalog();
 
@@ -163,8 +165,13 @@ const currencySelection = {
 };
 
 export const currencyDal = {
-  async listAvailable(query?: string): Promise<CurrencyDTO[]> {
-    await ensureCurrencyData();
+  async listAvailable(
+    query?: string,
+    options?: { skipInit?: boolean },
+  ): Promise<CurrencyDTO[]> {
+    if (!options?.skipInit) {
+      await ensureCurrencyData();
+    }
     const db = await getDb();
 
     const rows = await db
@@ -182,8 +189,12 @@ export const currencyDal = {
     );
   },
 
-  async getStoreSettings(): Promise<StoreCurrencySettingsDTO> {
-    await ensureCurrencyData();
+  async getStoreSettings(
+    options?: { skipInit?: boolean },
+  ): Promise<StoreCurrencySettingsDTO> {
+    if (!options?.skipInit) {
+      await ensureCurrencyData();
+    }
     const db = await getDb();
 
     const [store] = await db

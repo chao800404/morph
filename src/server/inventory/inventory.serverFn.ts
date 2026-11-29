@@ -16,6 +16,8 @@ import {
   updateManualReservationInputSchema,
 } from "@/lib/validations/inventory";
 import { createServerFn } from "@tanstack/react-start";
+import { getRequest } from "@tanstack/react-start/server";
+import { isUntrustedFetchSiteRequest } from "@/server/admin-fetch-metadata";
 import {
   commerceAdminMiddleware,
   commerceReadMiddleware,
@@ -59,7 +61,9 @@ export const listInventory = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      await inventoryDal.reconcileManagedVariants();
+      if (!isUntrustedFetchSiteRequest(getRequest())) {
+        await inventoryDal.reconcileManagedVariants();
+      }
       const page = await inventoryDal.listPage(data);
       return ok("Inventory fetched successfully", {
         items: page.items,

@@ -177,3 +177,93 @@ describe("sanitizeArtifactPath", () => {
     }
   });
 });
+
+describe("document isolation follows what a file is served as, not how its path is spelled", () => {
+  // The build assigns MIME types from the lowercased extension, so each of
+  // these is served as a document a browser renders when its URL is opened
+  // directly, outside the editor's sandboxed frame.
+  const documents = {
+    artifactEntry: "preview/index.html",
+    files: [
+      file("preview/index.html", "text/html"),
+      file("preview/extra.html", "text/html"),
+      file("preview/PAGE.HTML", "text/html"),
+      file("preview/Page.Htm", "text/html; charset=utf-8"),
+      file("preview/shouting.html", "TEXT/HTML; Charset=UTF-8"),
+      file("preview/page.xhtml", "application/xhtml+xml"),
+      file("preview/feed.xml", "application/xml"),
+      file("preview/odd.bin", "text/html"),
+      file("preview/logo.svg", "image/svg+xml"),
+      file("preview/assets/app.js", "application/javascript"),
+      file("preview/data.json", "application/json"),
+    ],
+  } as unknown as CanonicalThemeBuildManifest;
+
+  const open = async (
+    artifactPath: string,
+    policy = PREVIEW_ARTIFACT_POLICY,
+    headers: Record<string, string> = {},
+  ) => {
+    const result = await serveThemeArtifact({
+      request: new Request(`https://admin.example.test/preview-build/b/t/${artifactPath}`, { headers }),
+      artifactPrefix: "builds/b1",
+      manifest: documents,
+      artifactPath,
+      r2Bucket: r2(),
+      policy,
+    });
+    if (!result.success) throw new Error(result.failure.message);
+    return result.response;
+  };
+
+  it.each([
+    "preview/index.html",
+    "preview/extra.html",
+    "preview/PAGE.HTML",
+    "preview/Page.Htm",
+    "preview/shouting.html",
+    "preview/page.xhtml",
+    "preview/feed.xml",
+    "preview/odd.bin",
+  ])("sandboxes a direct navigation to %s", async (path) => {
+    const response = await open(path);
+    const csp = response.headers.get("Content-Security-Policy");
+    expect(csp).toBe(PREVIEW_ARTIFACT_POLICY.htmlContentSecurityPolicy);
+    // An opaque origin: scripts run, but not as the CMS.
+    expect(csp).toMatch(/^sandbox allow-scripts;/);
+    expect(csp).not.toMatch(/allow-same-origin/);
+    expect(response.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  });
+
+  it("gives a revalidated document its policy too, so a copy kept from before is corrected", async () => {
+    const response = await open("preview/PAGE.HTML", PREVIEW_ARTIFACT_POLICY, {
+      "if-none-match": '"etag"',
+    });
+    expect(response.status).toBe(304);
+    expect(response.headers.get("Content-Security-Policy")).toBe(
+      PREVIEW_ARTIFACT_POLICY.htmlContentSecurityPolicy,
+    );
+  });
+
+  it("keeps an SVG on its own, stricter isolation", async () => {
+    const response = await open("preview/logo.svg");
+    expect(response.headers.get("Content-Security-Policy")).toMatch(/sandbox$/);
+    expect(response.headers.get("Content-Security-Policy")).not.toMatch(/allow-scripts/);
+  });
+
+  it("leaves scripts and data as immutable assets", async () => {
+    for (const path of ["preview/assets/app.js", "preview/data.json"]) {
+      const response = await open(path);
+      expect(response.headers.get("Content-Security-Policy")).toBeNull();
+      expect(response.headers.get("Cache-Control")).toContain("immutable");
+    }
+  });
+
+  it("adds no sandbox on the production plane, where the policy has none", async () => {
+    const response = await open("preview/PAGE.HTML", PRODUCTION_ARTIFACT_POLICY);
+    expect(response.headers.get("Content-Security-Policy")).toBeNull();
+    expect(response.headers.get("Cache-Control")).toBe("private, no-cache");
+  });
+});

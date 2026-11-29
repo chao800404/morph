@@ -8,6 +8,7 @@ import {
   resolveThemeServiceBindingName,
   shouldRouteToStorefront,
 } from "./storefront-request-routing";
+import { isPublicStoreReadPath } from "./storefront-request-routing";
 
 describe("collectPlatformHostnames", () => {
   it("always includes local development hosts", () => {
@@ -276,5 +277,44 @@ describe("mayServePlatformAssets", () => {
         env,
       ),
     ).toBe(false);
+  });
+});
+
+describe("isPublicStoreReadPath", () => {
+  it("allows only public read-only Store API resource prefixes", () => {
+    for (const path of [
+      "/api/store/products",
+      "/api/store/products/p1",
+      "/api/store/assets/a1",
+      "/api/store/collections",
+      "/api/store/categories",
+      "/api/store/regions",
+    ]) {
+      expect(isPublicStoreReadPath(path), path).toBe(true);
+    }
+  });
+
+  it("rejects stateful or session-backed Store API routes and look-alikes", () => {
+    for (const path of [
+      "/api/store/carts",
+      "/api/store/carts/c1",
+      "/api/store/customers/me",
+      "/api/store/orders",
+      "/api/store/products-evil",
+      "/api/store",
+      "/api/admin/products",
+    ]) {
+      expect(isPublicStoreReadPath(path), path).toBe(false);
+    }
+  });
+});
+
+describe("collectPlatformHostnames trailing dot canonicalization", () => {
+  it("canonicalizes trailing dots on PUBLIC_URL", () => {
+    const hosts = collectPlatformHostnames({
+      PUBLIC_URL: "https://admin.example.com./",
+    });
+    expect(hosts.has("admin.example.com")).toBe(true);
+    expect(hosts.has("admin.example.com.")).toBe(false);
   });
 });
