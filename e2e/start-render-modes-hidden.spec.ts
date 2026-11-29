@@ -1035,11 +1035,12 @@ test.describe("Start render modes keep hidden sections out", () => {
       };
       w.__morphBeforeHideReleased = w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
     });
-    const isFreshHideDeferredPending = async () =>
+    const captureHideDeferredPending = async () =>
       (await previewDocument(page)).evaluate(async () => {
         const w = window as unknown as {
           __TSR_ROUTER__?: { state?: { matches?: Array<{ loaderData?: { released?: unknown } }> } };
           __morphBeforeHideReleased?: unknown;
+          __morphHideReleased?: unknown;
         };
         const current = w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
         if (
@@ -1047,16 +1048,35 @@ test.describe("Start render modes keep hidden sections out", () => {
           current === w.__morphBeforeHideReleased ||
           typeof (current as Promise<unknown>).then !== "function"
         ) {
-          return false;
+          return "not-captured";
         }
+        if (!w.__morphHideReleased) {
+          w.__morphHideReleased = current;
+        }
+        const tracked = w.__morphHideReleased as Promise<unknown>;
         const state = await Promise.race([
-          (current as Promise<unknown>).then(
+          tracked.then(
             () => "resolved",
             () => "rejected",
           ),
-          new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 200)),
+          new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
         ]);
-        return state === "pending";
+        return current === tracked ? state : `replaced:${state}`;
+      });
+    const trackedHideDeferredState = async () =>
+      (await previewDocument(page)).evaluate(async () => {
+        const w = window as unknown as { __morphHideReleased?: unknown };
+        const tracked = w.__morphHideReleased;
+        if (!tracked || typeof (tracked as Promise<unknown>).then !== "function") {
+          return "missing";
+        }
+        return Promise.race([
+          (tracked as Promise<unknown>).then(
+            () => "resolved",
+            () => "rejected",
+          ),
+          new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
+        ]);
       });
     const node = page.locator(`[data-editor-tree-node-id^="${shownSlot}:"]`).first();
     await node.hover();
@@ -1088,26 +1108,42 @@ test.describe("Start render modes keep hidden sections out", () => {
       const show = page.getByRole("button", { name: `Show section ${sectionType}` }).first();
       await node.hover({ timeout: 2_000 }).catch(() => {});
       await expect(show).toBeVisible({ timeout: 20_000 });
-      await expect(show, "Show is enabled while the deferred value is held").toBeEnabled({
-        timeout: SHOW_ENABLED_WITHIN_MS,
-      });
-      // Prove the Hide-triggered <Await> boundary is still suspended and
-      // rendering its fallback at the moment Show is enabled.
-      await expect(
-        canvas.locator("[data-rm-defer-pending]"),
-        "<Await> fallback is visible while Show is enabled",
-      ).toBeVisible({ timeout: 5_000 });
-      expect(
-        await isFreshHideDeferredPending(),
-        "Show was enabled while Hide's fresh deferred value was still pending",
-      ).toBe(true);
+      // Atomically verify in the same polling attempt that Show is enabled,
+      // the <Await> fallback is visible, and the exact promise created by
+      // Hide's content refresh is still pending.
+      await expect
+        .poll(
+          async () => {
+            const [showEnabled, fallbackVisible, promiseState] = await Promise.all([
+              show.isEnabled().catch(() => false),
+              canvas.locator("[data-rm-defer-pending]").isVisible().catch(() => false),
+              captureHideDeferredPending().catch(() => "error"),
+            ]);
+            return { showEnabled, fallbackVisible, promiseState };
+          },
+          {
+            timeout: SHOW_ENABLED_WITHIN_MS,
+            intervals: [250],
+            message:
+              "Show is enabled while Hide's fresh <Await> fallback is visible and its promise is pending",
+          },
+        )
+        .toEqual({ showEnabled: true, fallbackVisible: true, promiseState: "pending" });
 
       // Explicitly release the held deferred value (must release >= 1 waiter
-      // rather than relying on the fixture's 20-second timeout).
+      // rather than relying on the fixture's 20-second timeout), then verify
+      // that the exact tracked Hide promise resolves.
       const explicitlyReleased = await releaseOnce(page, previewOrigin!);
-      expect(explicitlyReleased, "an explicit release unblocked the held deferred value").toBeGreaterThanOrEqual(1);
+      expect(
+        explicitlyReleased,
+        "an explicit release unblocked the held deferred value",
+      ).toBeGreaterThanOrEqual(1);
       await expect
-        .poll(deferredState, { timeout: 30_000, intervals: [500], message: "the deferred value resolves after explicit release" })
+        .poll(trackedHideDeferredState, {
+          timeout: 30_000,
+          intervals: [500],
+          message: "the tracked Hide deferred promise resolves after explicit release",
+        })
         .toBe("resolved");
       await expect(canvas.locator("[data-rm-defer-resolved]")).toBeVisible({ timeout: 20_000 });
       await node.hover({ timeout: 2_000 }).catch(() => {});

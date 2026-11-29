@@ -280,70 +280,180 @@ function isSectionPresentationCommitted(sectionId, enabled) {
 const TSR_DEFERRED_PROMISE = Symbol.for("TSR_DEFERRED_PROMISE");
 
 /**
+ * Read a property only if it is an own data property (never invoking getters
+ * that might throw or cause side effects during a bridge token flush).
+ */
+function ownDataProperty(target, key) {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (!desc || !("value" in desc)) return undefined;
+    return desc.value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Whether a route match's loaderData holds an unsettled TanStack deferred
- * promise (tagged by defer() / <Await> with status "pending"). Bounded
- * walk with cycle guard so arbitrary loader data stays safe.
+ * promise (tagged by defer() / <Await> with status "pending"). Bounded,
+ * fail-closed walk that never evaluates getters.
  */
 function hasPendingDeferredPromise(value, seen, depth) {
-  if (!value || (typeof value !== "object" && typeof value !== "function")) {
-    return false;
-  }
-  const deferred = value[TSR_DEFERRED_PROMISE];
-  if (deferred && typeof deferred === "object" && deferred.status === "pending") {
-    return true;
-  }
-  if (depth >= 4 || seen.has(value)) return false;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      if (hasPendingDeferredPromise(value[i], seen, depth + 1)) return true;
+  try {
+    if (!value || (typeof value !== "object" && typeof value !== "function")) {
+      return false;
+    }
+    const deferred = ownDataProperty(value, TSR_DEFERRED_PROMISE);
+    if (
+      deferred &&
+      typeof deferred === "object" &&
+      ownDataProperty(deferred, "status") === "pending"
+    ) {
+      return true;
+    }
+    if (depth >= 4 || seen.has(value)) return false;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (hasPendingDeferredPromise(ownDataProperty(value, i), seen, depth + 1)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (hasPendingDeferredPromise(ownDataProperty(value, keys[i]), seen, depth + 1)) {
+        return true;
+      }
     }
     return false;
+  } catch {
+    return false;
   }
-  const keys = Object.keys(value);
-  for (let i = 0; i < keys.length; i += 1) {
-    if (hasPendingDeferredPromise(value[keys[i]], seen, depth + 1)) return true;
+}
+
+/**
+ * Locate the live React root fiber(s) mounted in the document and verify:
+ * 1. At least one Suspense boundary (React Fiber tag 13) is currently
+ *    suspended (memoizedState !== null) in the active tree.
+ * 2. No ClassComponent error boundary (React Fiber tag 1, which includes
+ *    TanStack Router's CatchBoundaryImpl for both render-time Error and
+ *    render-time notFound()) currently holds a non-null state.error.
+ * Fails closed (returns false) if no React root can be inspected or if any
+ * error occurs.
+ */
+function hasActiveSuspenseWithoutErrorBoundary() {
+  try {
+    const candidates = [document, document.documentElement, document.body];
+    if (document.body && document.body.children) {
+      const children = document.body.children;
+      for (let i = 0; i < children.length && i < 16; i += 1) {
+        candidates.push(children[i]);
+      }
+    }
+    const roots = [];
+    const seenRoots = new Set();
+    for (let i = 0; i < candidates.length; i += 1) {
+      const node = candidates[i];
+      if (!node || typeof node !== "object") continue;
+      const keys = Object.keys(node);
+      for (let k = 0; k < keys.length; k += 1) {
+        const key = keys[k];
+        if (key.startsWith("__reactContainer$") || key.startsWith("__reactFiber$")) {
+          let fiber = node[key];
+          if (fiber && typeof fiber === "object") {
+            while (fiber.return) fiber = fiber.return;
+            if (!seenRoots.has(fiber)) {
+              seenRoots.add(fiber);
+              roots.push(fiber);
+            }
+          }
+        }
+      }
+    }
+    if (roots.length === 0) return false;
+    let foundSuspended = false;
+    const stack = roots.slice();
+    const visited = new Set();
+    let steps = 0;
+    while (stack.length > 0 && steps < 10000) {
+      steps += 1;
+      const fiber = stack.pop();
+      if (!fiber || typeof fiber !== "object" || visited.has(fiber)) continue;
+      visited.add(fiber);
+      // Tag 1 = ClassComponent (CatchBoundaryImpl / CatchNotFound / ErrorBoundary)
+      if (fiber.tag === 1) {
+        const inst = fiber.stateNode;
+        const st = inst && typeof inst === "object" ? inst.state : null;
+        if (st && typeof st === "object" && st.error != null) {
+          return false;
+        }
+      }
+      // Tag 13 = SuspenseComponent; non-null memoizedState means suspended
+      if (fiber.tag === 13 && fiber.memoizedState !== null) {
+        foundSuspended = true;
+      }
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+    return foundSuspended;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 /**
  * Whether the hidden list a section gate reads (the root route's
  * morphContent.hiddenSlots, its route context) names the section, while
- * every match of the page the router shows has loaded without error/notFound
- * AND at least one match has a pending deferred <Await> promise in its
- * loaderData. Requiring a pending deferred promise prevents false-positive
- * Hide confirmations when a non-Suspense render-time ErrorBoundary or
- * notFound() screen has unmounted the gate while matches still report
- * status === "success".
+ * every match of the page the router shows has loaded without error/notFound,
+ * at least one match has a pending deferred <Await> promise in its loaderData,
+ * AND the live React tree has an active suspended Suspense boundary with no
+ * tripped error/not-found boundary.
  */
 function rootRouteHidesSection(sectionId) {
-  const router =
-    typeof window === "undefined" ? undefined : window.__morphPreviewRouter;
-  const matches = router?.state?.matches;
-  if (!Array.isArray(matches) || matches.length === 0) return false;
-  if (
-    !matches.every(
-      (match) =>
-        match &&
-        match.status === "success" &&
-        !match.error &&
-        match.globalNotFound !== true,
-    )
-  ) {
+  try {
+    const router =
+      typeof window === "undefined" ? undefined : window.__morphPreviewRouter;
+    const matches = router && router.state && router.state.matches;
+    if (!Array.isArray(matches) || matches.length === 0) return false;
+    let hasPendingDeferred = false;
+    for (let i = 0; i < matches.length; i += 1) {
+      const match = matches[i];
+      if (
+        !match ||
+        match.status !== "success" ||
+        match.error ||
+        match.globalNotFound === true
+      ) {
+        return false;
+      }
+      if (!hasPendingDeferred && match.loaderData !== undefined) {
+        if (hasPendingDeferredPromise(match.loaderData, new Set(), 0)) {
+          hasPendingDeferred = true;
+        }
+      }
+    }
+    if (!hasPendingDeferred) return false;
+    if (!hasActiveSuspenseWithoutErrorBoundary()) return false;
+    const root = matches.find((match) => match && match.routeId === "__root__");
+    const context = root && root.context;
+    const morphContent =
+      context && typeof context === "object" ? context.morphContent : null;
+    const hiddenSlots =
+      morphContent && typeof morphContent === "object"
+        ? morphContent.hiddenSlots
+        : null;
+    if (
+      !Array.isArray(hiddenSlots) ||
+      !hiddenSlots.every((slot) => typeof slot === "string")
+    ) {
+      return false;
+    }
+    return hiddenSlots.includes(sectionId);
+  } catch {
     return false;
   }
-  const hasPendingDeferred = matches.some((match) =>
-    hasPendingDeferredPromise(match.loaderData, new Set(), 0),
-  );
-  if (!hasPendingDeferred) return false;
-  const root = matches.find((match) => match.routeId === "__root__");
-  const hidden = root?.context?.morphContent?.hiddenSlots;
-  return (
-    Array.isArray(hidden) &&
-    hidden.every((slot) => typeof slot === "string") &&
-    hidden.includes(sectionId)
-  );
 }
 
 function flushPendingPresentationTokens() {

@@ -3,6 +3,17 @@ import { act, cleanup, render } from "@testing-library/react";
 import * as React from "react";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  Await,
+  Outlet,
+  RouterProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  defer,
+  notFound,
+} from "@tanstack/react-router";
 import { previewSectionSelector } from "@/lib/storefront/editor/preview-dom";
 import { themePreviewBridgeEntrySource } from "./theme-preview-bridge-entry";
 import { themeSectionGateSource } from "./theme-section-gate";
@@ -587,3 +598,187 @@ describe("the gates a route rendered do not follow a client navigation", () => {
   });
 });
 
+
+describe("real @tanstack/react-router render-time error, notFound, and getter safety", () => {
+  it("refuses Hide when a child route throws a render-time Error while a parent loader has an unrelated pending deferred promise", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const parentDeferred = defer(new Promise<string>(() => {}));
+      let shouldThrow = false;
+      const rootRoute = createRootRoute({
+        beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
+        loader: () => ({ parentDeferred }),
+        component: () => <Outlet />,
+      });
+      const indexRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/",
+        loader: () => ({ shouldThrow }),
+        errorComponent: () => <div data-testid="err-screen">Error screen</div>,
+        component: () => {
+          const data = indexRoute.useLoaderData() as { shouldThrow: boolean };
+          if (data.shouldThrow) throw new Error("render-time boom");
+          return (
+            <gate.MorphSectionGate
+              slot="hero"
+              render={() => <div data-storefront-section-id="hero">HERO</div>}
+            />
+          );
+        },
+      });
+      const router = createRouter({
+        routeTree: rootRoute.addChildren([indexRoute]),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+      });
+      await router.load();
+      (window as unknown as { __morphPreviewRouter?: unknown }).__morphPreviewRouter = router;
+      routeContext.current = visibility(["hero"]);
+      window.history.pushState({}, "", "/");
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<RouterProvider router={router} />);
+      });
+      // Gate initially mounted on "/" (recorded in __morphSectionGateSlots)
+      expect(committed("hero", false)).toBe(true);
+      // Now trigger a render-time error caught by real CatchBoundary while parentDeferred is still pending
+      shouldThrow = true;
+      await act(async () => {
+        await router.invalidate();
+      });
+      expect(view.getByTestId("err-screen")).toBeTruthy();
+      expect(router.state.matches.every((m) => m.status === "success")).toBe(true);
+      expect(committed("hero", false)).toBe(false);
+    } finally {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("refuses Hide when a child route throws render-time notFound() while a parent loader has an unrelated pending deferred promise", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const parentDeferred = defer(new Promise<string>(() => {}));
+      let shouldNotFound = false;
+      const rootRoute = createRootRoute({
+        beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
+        loader: () => ({ parentDeferred }),
+        component: () => <Outlet />,
+      });
+      const indexRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/",
+        loader: () => ({ shouldNotFound }),
+        notFoundComponent: () => <div data-testid="nf-screen">Not Found screen</div>,
+        component: () => {
+          const data = indexRoute.useLoaderData() as { shouldNotFound: boolean };
+          if (data.shouldNotFound) throw notFound();
+          return (
+            <gate.MorphSectionGate
+              slot="hero"
+              render={() => <div data-storefront-section-id="hero">HERO</div>}
+            />
+          );
+        },
+      });
+      const router = createRouter({
+        routeTree: rootRoute.addChildren([indexRoute]),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+      });
+      await router.load();
+      (window as unknown as { __morphPreviewRouter?: unknown }).__morphPreviewRouter = router;
+      routeContext.current = visibility(["hero"]);
+      window.history.pushState({}, "", "/");
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<RouterProvider router={router} />);
+      });
+      expect(committed("hero", false)).toBe(true);
+      shouldNotFound = true;
+      await act(async () => {
+        await router.invalidate();
+      });
+      expect(view.getByTestId("nf-screen")).toBeTruthy();
+      expect(router.state.matches.every((m) => m.status === "success")).toBe(true);
+      expect(committed("hero", false)).toBe(false);
+    } finally {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("confirms Hide with a real RouterProvider when <Await> is genuinely suspended", async () => {
+    let currentDeferred = defer(Promise.resolve("ok"));
+    const rootRoute = createRootRoute({
+      beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
+      component: () => <Outlet />,
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      loader: () => ({ released: currentDeferred }),
+      component: () => {
+        const { released } = indexRoute.useLoaderData() as { released: ReturnType<typeof defer<string>> };
+        return (
+          <Await promise={released} fallback={<div data-testid="await-fb">Loading...</div>}>
+            {() => (
+              <gate.MorphSectionGate
+                slot="hero"
+                render={() => <div data-storefront-section-id="hero">HERO</div>}
+              />
+            )}
+          </Await>
+        );
+      },
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    await router.load();
+    (window as unknown as { __morphPreviewRouter?: unknown }).__morphPreviewRouter = router;
+    routeContext.current = visibility(["hero"]);
+    window.history.pushState({}, "", "/");
+    let view!: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<RouterProvider router={router} />);
+    });
+    expect(committed("hero", false)).toBe(true);
+    // Now suspend <Await> on a fresh pending deferred promise
+    currentDeferred = defer(new Promise<string>(() => {}));
+    await act(async () => {
+      await router.invalidate();
+    });
+    expect(view.getByTestId("await-fb")).toBeTruthy();
+    expect(committed("hero", false)).toBe(true);
+  });
+
+  it("fails closed without throwing when loaderData contains a throwing getter", () => {
+    const loaderData: Record<string, unknown> = {};
+    Object.defineProperty(loaderData, "boom", {
+      enumerable: true,
+      get() {
+        throw new Error("getter exploded");
+      },
+    });
+    (window as unknown as { __morphPreviewRouter?: unknown }).__morphPreviewRouter = {
+      state: {
+        matches: [
+          { routeId: "__root__", status: "success", context: visibility(["hero"]) },
+          { routeId: "/defer", status: "success", loaderData },
+        ],
+      },
+    };
+    window.history.pushState({}, "", "/defer");
+    routeContext.current = visibility([]);
+    const view = render(
+      <main>
+        <gate.MorphSectionGate slot="hero" render={() => <p>shown</p>} />
+      </main>,
+    );
+    view.rerender(<main />);
+    expect(() => committed("hero", false)).not.toThrow();
+    expect(committed("hero", false)).toBe(false);
+  });
+});
