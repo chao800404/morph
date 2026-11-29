@@ -796,23 +796,82 @@ describe("/api/auth/* writes", () => {
 });
 
 describe("/api/store/* same-site GET allowlist through the real Store handler", () => {
-  it("allows public catalog GET /api/store/products through the gate into the real Store handler", async () => {
-    const req = new Request(`${ADMIN_ORIGIN}/api/store/products?limit=1`, {
-      method: "GET",
-      headers: {
-        "sec-fetch-site": "same-site",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-dest": "empty",
-        origin: STOREFRONT_ORIGIN,
-        cookie: adminSessionCookie,
-      },
+  const PV_ORIGIN = "https://pv-0123456789abcdef0123456789abcdef.showtrue.com.tw";
+
+  it("returns 200 for public catalog GET /api/store/products through the real Store handler on both CMS and pv- hosts", async () => {
+    // Create a real publishable API key via the admin route on D1.
+    const keyRes = await adminRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/admin/api-keys`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: ADMIN_ORIGIN,
+          "sec-fetch-site": "same-origin",
+          cookie: adminSessionCookie,
+        },
+        body: JSON.stringify({ title: "same-site catalog test", type: "publishable" }),
+      }),
     });
-    expect(refuseSameSiteAdminRequest(req)).toBeNull();
-    expect(isPublicStoreReadPath(new URL(req.url).pathname)).toBe(true);
-    const res = await storeRoute.options.server.handlers.GET!({ request: req });
-    // Reaches the real Store handler (publishable key check or 200), not the 403 same-site gate.
-    expect(res.status).not.toBe(403);
-    expect([200, 400, 401]).toContain(res.status);
+    expect(keyRes.status).toBe(201);
+    const keyBody = (await keyRes.json()) as { api_key?: { id?: string; token?: string } };
+    const keyId = keyBody.api_key?.id;
+    const publishableKey = keyBody.api_key?.token;
+    expect(typeof keyId).toBe("string");
+    expect(typeof publishableKey).toBe("string");
+
+    // Create a sales channel and attach it to the publishable key so /api/store/products resolves a real catalog context.
+    const scRes = await adminRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/admin/sales-channels`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: ADMIN_ORIGIN,
+          "sec-fetch-site": "same-origin",
+          cookie: adminSessionCookie,
+        },
+        body: JSON.stringify({ name: "same-site test channel" }),
+      }),
+    });
+    expect(scRes.status).toBe(201);
+    const scBody = (await scRes.json()) as { sales_channel?: { id?: string } };
+    const salesChannelId = scBody.sales_channel?.id;
+    expect(typeof salesChannelId).toBe("string");
+
+    const linkRes = await adminRoute.options.server.handlers.POST!({
+      request: new Request(`${ADMIN_ORIGIN}/api/admin/api-keys/${encodeURIComponent(keyId!)}/sales-channels`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: ADMIN_ORIGIN,
+          "sec-fetch-site": "same-origin",
+          cookie: adminSessionCookie,
+        },
+        body: JSON.stringify({ add: [salesChannelId!] }),
+      }),
+    });
+    expect(linkRes.status).toBe(200);
+
+    for (const hostOrigin of [ADMIN_ORIGIN, PV_ORIGIN]) {
+      const req = new Request(`${hostOrigin}/api/store/products?limit=1`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": "same-site",
+          "sec-fetch-mode": "cors",
+          "sec-fetch-dest": "empty",
+          origin: STOREFRONT_ORIGIN,
+          "x-publishable-api-key": publishableKey!,
+          cookie: adminSessionCookie,
+        },
+      });
+      if (hostOrigin === ADMIN_ORIGIN) {
+        expect(refuseSameSiteAdminRequest(req)).toBeNull();
+      }
+      expect(isPublicStoreReadPath(new URL(req.url).pathname)).toBe(true);
+      const res = await storeRoute.options.server.handlers.GET!({ request: req });
+      expect(res.status, hostOrigin).toBe(200);
+      const body = (await res.json()) as { products?: unknown[] };
+      expect(Array.isArray(body.products)).toBe(true);
+    }
   });
 
   it("refuses stateful cart and customer GETs at both the CMS same-site gate and preview-host allowlist", async () => {
@@ -832,5 +891,23 @@ describe("/api/store/* same-site GET allowlist through the real Store handler", 
       expect(await refused!.json()).toMatchObject({ error: "SAME_SITE_REQUEST" });
       expect(isPublicStoreReadPath(path), path).toBe(false);
     }
+  });
+
+  it("refuses same-site and cross-site GET /api/admin/inventory-items before dispatch with zero inventory_items writes", async () => {
+    const before = await count("inventory_items");
+    for (const site of ["same-site", "cross-site"]) {
+      const req = new Request(`${ADMIN_ORIGIN}/api/admin/inventory-items`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": site,
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          "sec-fetch-user": "?1",
+          cookie: adminSessionCookie,
+        },
+      });
+      expect(refuseSameSiteAdminRequest(req)?.status, site).toBe(403);
+    }
+    expect(await count("inventory_items")).toBe(before);
   });
 });

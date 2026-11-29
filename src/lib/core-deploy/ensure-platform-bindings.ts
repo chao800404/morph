@@ -182,7 +182,7 @@ function plan(snapshot: InventorySnapshot, target: DeployTarget, manifest: Platf
         kind: "route",
         pattern,
         action: "refuse",
-        detail: `it would capture proxied records that are not Custom Domains of this Worker: ${captured.map((r) => `${r.name} (${r.type} ${r.content}, ${r.id})`).join("; ")}. Make them DNS-only, connect them as storefront domains, or remove them.`,
+        detail: `it would capture effectively proxied records that are not Custom Domains of this Worker: ${captured.map((r) => `${r.name} (${r.type} ${r.content}, ${r.id})`).join("; ")}. Point them to non-CNAME DNS-only targets (or remove any ancestor proxied wildcard), connect them as storefront domains, or remove them.`,
       });
     } else if (matches.length === 0 && foreignWildcardRecords(pattern, snapshot).length > 0) {
       // The Route is what takes the hosts over, so it is refused here rather

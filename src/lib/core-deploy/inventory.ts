@@ -437,7 +437,7 @@ export function compareInventory(input: {
       add(
         "wildcard-captures-proxied-record",
         `${pattern}|${record.id}|${record.name}`,
-        `${record.name} (${record.type} ${record.content}, ${record.id}) is proxied under ${pattern} and is not a Custom Domain of this Worker: the wildcard Route would capture it. Make it DNS-only, connect it as a storefront domain, or remove it.`,
+        `${record.name} (${record.type} ${record.content}, ${record.id}) is effectively proxied under ${pattern} and is not a Custom Domain of this Worker: the wildcard Route would capture it. Point it to a non-CNAME DNS-only target (or remove any ancestor proxied wildcard), connect it as a storefront domain, or remove it.`,
       );
     }
   }
