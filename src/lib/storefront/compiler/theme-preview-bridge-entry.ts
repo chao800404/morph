@@ -277,21 +277,66 @@ function isSectionPresentationCommitted(sectionId, enabled) {
   );
 }
 
+const TSR_DEFERRED_PROMISE = Symbol.for("TSR_DEFERRED_PROMISE");
+
+/**
+ * Whether a route match's loaderData holds an unsettled TanStack deferred
+ * promise (tagged by defer() / <Await> with status "pending"). Bounded
+ * walk with cycle guard so arbitrary loader data stays safe.
+ */
+function hasPendingDeferredPromise(value, seen, depth) {
+  if (!value || (typeof value !== "object" && typeof value !== "function")) {
+    return false;
+  }
+  const deferred = value[TSR_DEFERRED_PROMISE];
+  if (deferred && typeof deferred === "object" && deferred.status === "pending") {
+    return true;
+  }
+  if (depth >= 4 || seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (hasPendingDeferredPromise(value[i], seen, depth + 1)) return true;
+    }
+    return false;
+  }
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (hasPendingDeferredPromise(value[keys[i]], seen, depth + 1)) return true;
+  }
+  return false;
+}
+
 /**
  * Whether the hidden list a section gate reads (the root route's
  * morphContent.hiddenSlots, its route context) names the section, while
- * every match of the page the router shows has loaded. False when there is
- * no router, a match is pending, failed or not found, or the list cannot be
- * read: then the gate's render is not known, and nothing is acknowledged.
+ * every match of the page the router shows has loaded without error/notFound
+ * AND at least one match has a pending deferred <Await> promise in its
+ * loaderData. Requiring a pending deferred promise prevents false-positive
+ * Hide confirmations when a non-Suspense render-time ErrorBoundary or
+ * notFound() screen has unmounted the gate while matches still report
+ * status === "success".
  */
 function rootRouteHidesSection(sectionId) {
   const router =
     typeof window === "undefined" ? undefined : window.__morphPreviewRouter;
   const matches = router?.state?.matches;
   if (!Array.isArray(matches) || matches.length === 0) return false;
-  if (!matches.every((match) => match && match.status === "success")) {
+  if (
+    !matches.every(
+      (match) =>
+        match &&
+        match.status === "success" &&
+        !match.error &&
+        match.globalNotFound !== true,
+    )
+  ) {
     return false;
   }
+  const hasPendingDeferred = matches.some((match) =>
+    hasPendingDeferredPromise(match.loaderData, new Set(), 0),
+  );
+  if (!hasPendingDeferred) return false;
   const root = matches.find((match) => match.routeId === "__root__");
   const hidden = root?.context?.morphContent?.hiddenSlots;
   return (

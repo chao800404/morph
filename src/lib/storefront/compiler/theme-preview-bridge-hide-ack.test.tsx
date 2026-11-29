@@ -52,7 +52,28 @@ afterEach(() => {
   delete holder.__morphPreviewRouter;
 });
 
-type StandInMatch = { routeId: string; status: string; context: unknown };
+const TSR_DEFERRED_PROMISE = Symbol.for("TSR_DEFERRED_PROMISE");
+
+function pendingDeferred(): Promise<never> {
+  const promise = new Promise<never>(() => {}) as Promise<never> & Record<symbol, unknown>;
+  promise[TSR_DEFERRED_PROMISE] = { status: "pending" };
+  return promise;
+}
+
+function settledDeferred(status: "success" | "error"): Promise<void> {
+  const promise = Promise.resolve() as Promise<void> & Record<symbol, unknown>;
+  promise[TSR_DEFERRED_PROMISE] = { status };
+  return promise;
+}
+
+type StandInMatch = {
+  routeId: string;
+  status: string;
+  context: unknown;
+  loaderData?: unknown;
+  error?: unknown;
+  globalNotFound?: boolean;
+};
 /**
  * The router the preview hands the bridge, as far as the check reads it:
  * the page's matches, the root's carrying the route context its gates read.
@@ -67,10 +88,16 @@ const rootMatch = (context: unknown, status = "success"): StandInMatch => ({
   status,
   context,
 });
-const leafMatch = (status = "success"): StandInMatch => ({
+const leafMatch = (
+  status = "success",
+  extra: Partial<Pick<StandInMatch, "loaderData" | "error" | "globalNotFound">> = {
+    loaderData: { released: pendingDeferred() },
+  },
+): StandInMatch => ({
   routeId: "/rm-defer",
   status,
   context: {},
+  ...extra,
 });
 
 /** The gate as the workspace carries it, with a stand-in router context. */
@@ -354,6 +381,44 @@ describe("a hidden section a Suspense fallback stands in for (render finding 2)"
     page.suspend();
     showRouter([rootMatch(visibility([])), leafMatch()]);
     expect(committed("hero", true)).toBe(false);
+  });
+
+  it("does not acknowledge Hide on a render-time error or notFound screen where matches stay success without a pending deferred promise", () => {
+    // Reproduces Codex P2-1: TanStack Router matches can all report status
+    // "success" after a render-time ErrorBoundary or notFound() unmounts the
+    // gate. Without a pending TSR_DEFERRED_PROMISE in loaderData, the bridge
+    // must NOT falsely confirm Hide.
+    const page = deferredPage(["hero"]);
+    page.suspend();
+    showRouter([
+      rootMatch(visibility(["hero"])),
+      leafMatch("success", { loaderData: { title: "ordinary route" } }),
+    ]);
+    expect(committed("hero", false)).toBe(false);
+
+    showRouter([
+      rootMatch(visibility(["hero"])),
+      leafMatch("success", { loaderData: { released: settledDeferred("success") } }),
+    ]);
+    expect(committed("hero", false)).toBe(false);
+
+    showRouter([
+      rootMatch(visibility(["hero"])),
+      leafMatch("success", { loaderData: { released: settledDeferred("error") } }),
+    ]);
+    expect(committed("hero", false)).toBe(false);
+
+    showRouter([
+      rootMatch(visibility(["hero"])),
+      leafMatch("success", { loaderData: { released: pendingDeferred() }, error: new Error("boom") }),
+    ]);
+    expect(committed("hero", false)).toBe(false);
+
+    showRouter([
+      rootMatch(visibility(["hero"])),
+      leafMatch("success", { loaderData: { released: pendingDeferred() }, globalNotFound: true }),
+    ]);
+    expect(committed("hero", false)).toBe(false);
   });
 });
 
