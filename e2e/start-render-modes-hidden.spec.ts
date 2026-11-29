@@ -999,6 +999,72 @@ test.describe("Start render modes keep hidden sections out", () => {
         .toBe(true);
       return held;
     };
+    /**
+     * Releases the deferred value Show's content refresh installs. Waiting for
+     * that new promise is what makes this deterministic: while the route is
+     * suspending, the previous render is still in the DOM (styled out of
+     * view), so a DOM-only wait can return before the held value exists and
+     * leave it unreleased — the visibility assertion below then outlasts the
+     * server's 20 s hold. Returns how many releases it sent.
+     */
+    const releaseShowDeferredRender = async () => {
+      let held = 0;
+      await expect
+        .poll(
+          async () => {
+            const state = await (await previewDocument(page)).evaluate(async () => {
+              const w = window as unknown as {
+                __TSR_ROUTER__?: {
+                  state?: { matches?: Array<{ loaderData?: { released?: unknown } }> };
+                };
+                __morphBeforeShowReleased?: unknown;
+                __morphShowReleased?: unknown;
+              };
+              const current = w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
+              if (!current || typeof (current as Promise<unknown>).then !== "function") {
+                return "none";
+              }
+              if (current === w.__morphBeforeShowReleased) return "before-show";
+              if (w.__morphShowReleased !== current) {
+                // Show's refresh installed a value the release has not seen.
+                w.__morphShowReleased = current;
+                return "new";
+              }
+              const tracked = current as Promise<unknown>;
+              return Promise.race([
+                tracked.then(
+                  () => "resolved",
+                  () => "rejected",
+                ),
+                new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
+              ]);
+            });
+            if (state === "pending") {
+              held += await releaseOnce(page, previewOrigin!);
+              return false;
+            }
+            if (state !== "resolved") return false;
+            const fallback = await canvas
+              .locator("[data-rm-defer-pending]")
+              .count()
+              .catch(() => 1);
+            const shown = await canvas
+              .locator(`[${renderModeRendered(mode, "loadshown")}]`)
+              .first()
+              .isVisible()
+              .catch(() => false);
+            return fallback === 0 && shown;
+          },
+          {
+            timeout: 90_000,
+            intervals: [500],
+            message:
+              "Show's new deferred value was released and the deferred sections render with none held",
+          },
+        )
+        .toBe(true);
+      return held;
+    };
     await openEditor(page, editorPathFor(mode));
     await releaseFromSecondTab(page, previewOrigin!).catch(() => {});
     const section = canvas.locator(`[data-storefront-section-id="${shownSlot}"]`);
@@ -1206,7 +1272,26 @@ test.describe("Start render modes keep hidden sections out", () => {
       );
 
       // Show brings the section back, and the deferred sections stream again.
+      // Record the promise Show starts from before its write: its content
+      // refresh installs a new one, and releasing before that lands is the
+      // race that let a held value outlive the assertion below.
+      await (await previewDocument(page)).evaluate(() => {
+        const w = window as unknown as {
+          __TSR_ROUTER__?: {
+            state?: { matches?: Array<{ loaderData?: { released?: unknown } }> };
+          };
+          __morphBeforeShowReleased?: unknown;
+          __morphShowReleased?: unknown;
+        };
+        w.__morphBeforeShowReleased =
+          w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
+        delete w.__morphShowReleased;
+      });
       await show.click();
+      // Release the value Show's content refresh installs before asserting on
+      // the DOM: if the refresh lands while the text is still the previous
+      // render's, a visibility wait here can outlast the server's 20 s hold.
+      const heldAfterShow = await releaseShowDeferredRender();
       await expect(section, "shown again").toHaveCount(1, { timeout: 20_000 });
       await expect(canvas.getByText(stored(mode, "shown")).first()).toBeVisible();
       expect(
@@ -1214,7 +1299,10 @@ test.describe("Start render modes keep hidden sections out", () => {
         "the Document shows it again",
       ).toBe(true);
       shownAgain = true;
-      await releaseUntilDeferredRender();
+      test.info().annotations.push({
+        type: "show-deferred-release",
+        description: JSON.stringify({ heldAfterShow }),
+      });
       await expectRouteDom(await previewDocument(page), {
         mode,
         path: "/rm-defer",
