@@ -475,7 +475,7 @@ test.describe("the editor adopting a route document it just created", () => {
   test("switching to another page while a save is unanswered still waits for it", async ({
     page,
   }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(480_000);
     await page.goto(
       `/store/${own!.storefrontId}/themes/${own!.themeId}/editor?routePath=${encodeURIComponent(HOME_ROUTE)}`,
       { waitUntil: "domcontentloaded" },
@@ -498,8 +498,14 @@ test.describe("the editor adopting a route document it just created", () => {
       await titleField(page).press("Tab");
       await expect.poll(() => held.reached, { timeout: 30_000 }).toBe(true);
 
-      // The author goes to the home page: a real page switch.
-      await page.evaluate(() => {
+      // The author goes to the home page: a real page switch. As the page list
+      // does it (`toEditorRouteSearch` for "/", whose default route the
+      // address drops), the address names Home's own document: an address
+      // keeping this page's document id is this page (PR #495 review P1:
+      // leaving it there framed / while the editor held, and would publish,
+      // the route's document).
+      const homeId = homeTemplateId!;
+      await page.evaluate((homeId) => {
         const router = (
           window as unknown as {
             __TSR_ROUTER__: {
@@ -518,10 +524,12 @@ test.describe("the editor adopting a route document it just created", () => {
             const next = { ...previous };
             delete next.routePath;
             delete next.section;
+            next.template = "index";
+            next.templateId = homeId;
             return next;
           },
         });
-      });
+      }, homeId);
       await expect(leaveDialog(page)).toHaveAttribute(
         "data-editor-leave-kind",
         "switch-page",
@@ -540,6 +548,131 @@ test.describe("the editor adopting a route document it just created", () => {
       await expect
         .poll(async () => (await storedOn(page)).route, { timeout: 30_000 })
         .toBe(third);
+
+      // Home, and only Home: the frame shows / and the address names Home's
+      // document, after the switch and after a reload.
+      // The page the frame's router is on: its memory history on Client-only
+      // (the document stays the preview entry), the document's own path on
+      // Full Start.
+      const framePath = () =>
+        previewFrame(page)
+          .locator("body")
+          .evaluate(
+            () => {
+              const router = (
+                window as unknown as {
+                  __morphPreviewRouter?: {
+                    state?: { location?: { pathname?: string } };
+                  };
+                }
+              ).__morphPreviewRouter;
+              return router?.state?.location?.pathname ?? location.pathname;
+            },
+            undefined,
+            { timeout: 5_000 },
+          )
+          .catch(() => null);
+      const routeId = (await storedOn(page)).routeTemplateId!;
+      const expectPage = async (
+        when: string,
+        path: string,
+        templateId: string,
+      ) => {
+        await expect
+          .poll(framePath, {
+            timeout: 90_000,
+            message: `${when}: the frame shows ${path}`,
+          })
+          .toBe(path);
+        await expect
+          .poll(() => urlTemplateId(page), {
+            timeout: 30_000,
+            message: `${when}: the address names the document of ${path}`,
+          })
+          .toBe(templateId);
+        expect(new URL(page.url()).searchParams.get("routePath")).toBe(
+          path === "/" ? null : path,
+        );
+      };
+      await expectPage("after the switch", "/", homeId);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("button", { name: /^Publish$/ })).toBeVisible(
+        { timeout: 45_000 },
+      );
+      await expectPage("after a reload", "/", homeId);
+
+      // History inside the mounted editor. The editor's own page switches
+      // replace its entry, so the entries are made here, as a link would:
+      // one naming the route's document by id alone (no route), which is
+      // that route's page, on arrival as after Back and Forward.
+      await page.evaluate((routeId) => {
+        const router = (
+          window as unknown as {
+            __TSR_ROUTER__: {
+              navigate(options: {
+                to: string;
+                search: (
+                  previous: Record<string, unknown>,
+                ) => Record<string, unknown>;
+              }): unknown;
+            };
+          }
+        ).__TSR_ROUTER__;
+        void router.navigate({
+          to: location.pathname,
+          search: (previous) => {
+            const next: Record<string, unknown> = {
+              ...previous,
+              templateId: routeId,
+            };
+            delete next.template;
+            delete next.routePath;
+            delete next.section;
+            return next;
+          },
+        });
+      }, routeId);
+      await expectPage("an address naming the route's document", HOME_ROUTE, routeId);
+      // The browser's own Back and Forward, as history.back()/forward(): a
+      // same-document history step gives Playwright's goBack no navigation
+      // to wait for (it hung on Full Start with "domcontentloaded", and once
+      // with "commit"), so the checks below wait for the page itself.
+      await page.evaluate(() => history.back());
+      await expectPage("after Back", "/", homeId);
+      // Forward only where the frame keeps its own history in memory
+      // (Client-only: its router never touches the tab's history).
+      //
+      // Not on Full Start, and this is the browser's rule, not something the
+      // spec can arrange around: there the frame's router is on the browser
+      // history, the frame and the editor share one joint session history,
+      // and the editor answers Back by sending the frame to the page Back
+      // reached, which is a new entry made inside the frame. A new entry in
+      // any frame of the tab discards every entry ahead of the current one,
+      // so after Back there is no forward entry left to go to (measured on
+      // 6e222c3: `history.forward()` stayed on "/", the frame and the
+      // address agreeing). What Forward would show is the address "an
+      // address naming the route's document" above, which is checked on
+      // arrival in both lanes. Making Forward itself reachable on Full Start
+      // would need the frame not to add an entry for a page the editor asked
+      // for, a preview-bridge change (follow-up in the PR body).
+      if (process.env.MORPH_E2E_PREVIEW_RUNTIME !== "start") {
+        await page.evaluate(() => history.forward());
+        await expectPage("after Forward", HOME_ROUTE, routeId);
+      }
+
+      // A legacy Home link that still spells `routePath=/` and carries
+      // another page's document id, loaded directly (PR #495 round 4, Codex
+      // 2). The router drops "/" from an arrival before the editor renders;
+      // the id went on standing alone, which names that document's page, so
+      // the link opened this route's page instead of Home.
+      await page.goto(
+        `/store/${own!.storefrontId}/themes/${own!.themeId}/editor?routePath=${encodeURIComponent("/")}&templateId=${encodeURIComponent(routeId)}`,
+        { waitUntil: "domcontentloaded" },
+      );
+      await expect(page.getByRole("button", { name: /^Publish$/ })).toBeVisible(
+        { timeout: 45_000 },
+      );
+      await expectPage("a legacy Home link with the route's id", "/", homeId);
     } finally {
       // Never leave the answer waiting, whatever failed above.
       held.release();
@@ -765,7 +898,11 @@ function AsideRoute() {
       // The order this test is for: the editor has not taken up the route
       // document yet, and the frame has already moved.
       expect(held.answered).toBe(false);
-      expect(urlTemplateId(page)).toBe(homeTemplateId);
+      // Not taken up: the address names no document. This page has none of
+      // its own yet, and the Home id the test opened it with is not this
+      // page's, so the address does not keep it (PR #495 round 4: this used
+      // to assert the borrowed Home id was still there).
+      expect(urlTemplateId(page)).toBeNull();
 
       // The first answer arrives and the editor takes up the document the
       // server created for this route.
@@ -1534,6 +1671,17 @@ test.describe("keyboard append across the page taking up its route document", ()
     // Fixed after the run: serverFn needs a page on the app origin first.
     await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
     const { theme, homeTemplateId } = await freshTheme(page, label);
+    /**
+     * Whether the page has taken up its route document: the address names
+     * the document the server created for the route. Before that it names
+     * none (the Home id it was opened with is not this page's and is not
+     * kept; PR #495 round 4), so "no longer Home's id" would be true at
+     * once and wait for nothing.
+     */
+    const adopted = async () => {
+      const created = (await storedOn(page, theme)).routeTemplateId;
+      return created !== null && urlTemplateId(page) === created;
+    };
     let releaseHeld: (() => void) | null = null;
     try {
       await page.goto(
@@ -1566,9 +1714,7 @@ test.describe("keyboard append across the page taking up its route document", ()
       if (held) {
         await expect.poll(() => held.reached, { timeout: 30_000 }).toBe(true);
       } else {
-        await expect
-          .poll(() => urlTemplateId(page), { timeout: 30_000 })
-          .not.toBe(homeTemplateId);
+        await expect.poll(() => adopted(), { timeout: 30_000 }).toBe(true);
         await expect
           .poll(async () => (await storedOn(page, theme)).route, {
             timeout: 30_000,
@@ -1599,9 +1745,7 @@ test.describe("keyboard append across the page taking up its route document", ()
       if (held) {
         held.release();
         await expect.poll(() => held.answered, { timeout: 30_000 }).toBe(true);
-        await expect
-          .poll(() => urlTemplateId(page), { timeout: 30_000 })
-          .not.toBe(homeTemplateId);
+        await expect.poll(() => adopted(), { timeout: 30_000 }).toBe(true);
         await page.waitForTimeout(800);
         const afterAdoption = await fieldState(page);
         await note("after the answer and adoption", { writes: writeTitles() });

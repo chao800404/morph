@@ -1,16 +1,12 @@
-import {
-  storefrontThemeEditorSearchSchema,
-  type StorefrontThemeEditorSearch,
-} from "@/lib/validations/storefront-theme";
+import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import {
   createFileRoute,
-  stripSearchParams,
   useBlocker,
   useRouterState,
 } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useRef } from "react";
 import { classifyEditorNavigation } from "@/lib/storefront/editor/editor-leave-guard";
 import {
   resolveEditorRouteView,
@@ -21,26 +17,19 @@ import {
   VisualEditorShell,
   type EditorNavigationGuard,
 } from "../../../../-components/visual-editor-shell";
-import { normalizeEditorTemplateSearch } from "../../../../-components/editor-template";
+import {
+  editorRouteSearchOptions,
+  editorSearchUpdate,
+  useNormalizedEditorSearch,
+} from "../../../../-components/editor-route-search";
 import { storefrontThemeFileQueries } from "../../../../-queries/storefront-theme-files.queries";
 import { storefrontThemeQueries } from "../../../../-queries/storefront-theme.queries";
 
 export const Route = createFileRoute(
   "/_editor/store/$storefrontId/themes/$themeId/editor",
 )({
-  validateSearch: storefrontThemeEditorSearchSchema,
-  // Keep shareable editor URLs focused on state that cannot be inferred from
-  // the current editor. The search validator still accepts these values, so
-  // existing bookmarks continue to work and are canonicalized on entry.
-  search: {
-    middlewares: [
-      stripSearchParams({
-        template: "index",
-        viewport: "desktop",
-        routePath: "/",
-      }),
-    ],
-  },
+  // The search schema and middlewares: see `editorRouteSearchOptions`.
+  ...editorRouteSearchOptions,
   loader: async ({ context, params }) => {
     const detailQuery = storefrontThemeQueries.detail(
       params.storefrontId,
@@ -74,7 +63,7 @@ function VisualEditorRoute() {
   const handleSearchChange = useCallback(
     (next: Partial<StorefrontThemeEditorSearch>) =>
       void navigate({
-        search: (previous) => ({ ...previous, ...next }),
+        search: editorSearchUpdate(next),
         replace: true,
       }),
     [navigate],
@@ -217,32 +206,11 @@ function ReadyVisualEditorRoute({
   themeReadSentUnder: number | undefined;
   onRetryThemeRead: () => void;
 }) {
-  const normalizedSearch = normalizeEditorTemplateSearch(context, search);
-  const shouldNormalizeSearch = normalizedSearch !== search;
-  const normalizedTemplateId = normalizedSearch.templateId;
-  const normalizedTemplateType = normalizedSearch.template;
-  const didCanonicalizeSearch = useRef(false);
-
-  useEffect(() => {
-    if (!shouldNormalizeSearch) return;
-    onSearchChange({
-      template: normalizedTemplateType,
-      templateId: normalizedTemplateId,
-    });
-  }, [
-    normalizedTemplateId,
-    normalizedTemplateType,
+  const normalizedSearch = useNormalizedEditorSearch(
+    context,
+    search,
     onSearchChange,
-    shouldNormalizeSearch,
-  ]);
-
-  useEffect(() => {
-    if (shouldNormalizeSearch || didCanonicalizeSearch.current) return;
-    didCanonicalizeSearch.current = true;
-    // The route search middleware removes default-valued keys. Running one
-    // replace on entry also shortens legacy links that already contain them.
-    onSearchChange({});
-  }, [onSearchChange, shouldNormalizeSearch]);
+  );
 
   return (
     <VisualEditorShell

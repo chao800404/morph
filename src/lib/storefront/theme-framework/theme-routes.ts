@@ -3,11 +3,13 @@ import {
   buildThemeRouteRegistry,
   parseThemeRouteSourcePath,
   isThemeEndpointRoute,
+  staticThemePageRoutesAt,
   themeRoutePathAfterFileMoves,
   type ThemeRouteRegistry,
 } from "../compiler/theme-route-registry";
 import {
   contentTargetForRoutePath,
+  routeTemplatePathForRequest,
   type RouteContentTarget,
 } from "../theme-template-routes";
 import {
@@ -71,6 +73,46 @@ export function themeRoutesFor(
     framework,
     registry: THEME_FRAMEWORK_ROUTES[framework](files),
   };
+}
+
+/**
+ * Whether a route Document's page is a page of the Theme's source: the route
+ * registry of the framework the Theme records, read from `files` (the
+ * editor's saved workspace, or the source revision a publish seals). The one
+ * existence rule for the editor's address and for publishing: a Document row
+ * is never evidence its page exists, since deleting a page keeps it.
+ * A release already sealed is not judged by this (rollback serves its own
+ * snapshot).
+ */
+export function routePageInThemeSource(
+  recorded: string | null | undefined,
+  files: ThemeRouteFiles,
+  routePath: string,
+):
+  | Readonly<{ ok: true }>
+  | Readonly<{ ok: false; reason: string; unknown?: true }> {
+  const read = themeRoutesFor(recorded, files);
+  const target = routeTemplatePathForRequest(routePath);
+  if (!read.ok) {
+    return {
+      ok: false,
+      reason: `this Theme records an unknown framework (${read.framework})`,
+    };
+  }
+  if (!read.registry.valid) {
+    return {
+      ok: false,
+      unknown: true,
+      reason: "the Theme's routes have errors, so its pages cannot be read",
+    };
+  }
+  // A page by the one page rule (`isStaticThemePageRoute`): a layout left
+  // under a deleted page's path is no evidence the page exists, and a
+  // directory route file that serves its path is one.
+  const found = staticThemePageRoutesAt(read.registry.routes, target).length > 0;
+  return found
+    ? { ok: true }
+    : { ok: false, reason: `${target} is not a page in the Theme source` };
 }
 
 /**

@@ -51,11 +51,23 @@ import {
   pressTryAgain,
   firstWriteLanded,
   realKeyedRefused,
+  TREE,
+  file,
+  publishTemplate,
+  prepareInitialDraft,
+  contextOf,
   type WriteRequest,
 } from "./visual-editor-shell-route-document-writes.harness";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
+import { storefrontThemeFileQueries } from "../-queries/storefront-theme-files.queries";
 import { heldContentMessage } from "@/lib/storefront/editor/content-rebase";
 import { MISSING_BASIS_MESSAGE } from "@/lib/storefront/editor/pending-content-write";
 import { UNCONFIRMED_SAVE_HOLD } from "./editor-unconfirmed-saves-notice";
@@ -80,6 +92,175 @@ describe("the fixture", () => {
     });
     await expectAdopted();
     expect(PLACEHOLDER).toBe(`route-template:${ROUTE_PATH}`);
+  });
+});
+
+/**
+ * PR #495 review P1, on the mounted editor: once the route's own document is
+ * adopted, an address that keeps its id and drops the route is that route's
+ * page again (the frame and the document never part); Home is reached by
+ * Home's own id, and then nothing of the route's document is held.
+ */
+describe("leaving the route's page once its document is adopted", () => {
+  it("an address keeping the route document's id is its page; Home by Home's id holds Home's document", async () => {
+    await openOn(headingReport);
+    await type("Default heading", "Value 1");
+    await pause();
+    await expectAdopted();
+    expect(host.search?.routePath).toBe(ROUTE_PATH);
+
+    // The editor's address names the adopted document (the editor route
+    // writes the normalized id into it; this host keeps only what it is
+    // given), and the route is dropped.
+    act(() =>
+      host.go!({
+        routePath: undefined,
+        section: undefined,
+        templateId: ROUTE_DOC_ID,
+      }),
+    );
+    await waitFor(() =>
+      expect(host.search).toMatchObject({
+        templateId: ROUTE_DOC_ID,
+        routePath: ROUTE_PATH,
+      }),
+    );
+
+    act(() =>
+      host.go!({
+        routePath: undefined,
+        section: undefined,
+        template: "index",
+        templateId: "template-1",
+      }),
+    );
+    await waitFor(() => expect(host.search?.templateId).toBe("template-1"));
+    expect(host.search?.routePath).toBeUndefined();
+    expect(host.search?.template).toBe("index");
+  });
+});
+
+/**
+ * PR #495 owner review, invariant 2: a page the address names that the
+ * Theme's source does not have (deleted in Code; its Document kept) shows
+ * "Page not found" with a way Home, never the Document as a live page.
+ */
+describe("an address naming a page the Theme no longer has", () => {
+  it("says the page is not found and goes Home on request", async () => {
+    await openOn(headingReport);
+    // The Theme's routes read without errors (a root route), so the editor
+    // can tell a page the source does not have.
+    act(() => {
+      client.setQueryData(
+        storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
+        {
+          ...TREE,
+          files: [
+            ...TREE.files,
+            file(
+              "src/routes/__root.tsx",
+              [
+                'import { createRootRoute } from "@tanstack/react-router";',
+                "export const Route = createRootRoute({});",
+              ].join("\n"),
+            ),
+          ],
+        } as never,
+      );
+    });
+    // The page the address names was deleted in Code; its Document is kept.
+    act(() =>
+      host.go!({
+        routePath: "/gone-page",
+        section: undefined,
+        templateId: undefined,
+      }),
+    );
+    const banner = await waitFor(() => {
+      const element = document.querySelector(
+        '[data-editor-page-not-found="/gone-page"]',
+      );
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    expect(banner.textContent).toContain("Page not found");
+    // The page that exists is not one.
+    act(() => host.go!({ routePath: ROUTE_PATH }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-editor-page-not-found]")).toBeNull(),
+    );
+    act(() => host.go!({ routePath: "/gone-page" }));
+    const again = await waitFor(() => {
+      const element = document.querySelector(
+        '[data-editor-page-not-found="/gone-page"]',
+      );
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    fireEvent.click(within(again).getByRole("button", { name: "Back to Home" }));
+    // Home: "/" (the editor route drops it from the address), Home's own id.
+    await waitFor(() => expect(host.search?.routePath ?? "/").toBe("/"));
+    expect(host.search?.templateId).toBe("template-1");
+    expect(document.querySelector("[data-editor-page-not-found]")).toBeNull();
+  });
+});
+
+/**
+ * PR #495 Codex round 3, P1: on a Theme whose only documents are route
+ * documents, Home borrows one of them so the editor can load. Publishing
+ * Home must refuse, never prepare or publish the borrowed page's draft.
+ */
+describe("publishing Home that has no document of its own", () => {
+  // Round 4 (Codex 3): this used to open the confirmation, confirm, and
+  // assert the refusal's toast. Opening the confirmation is itself what
+  // committed a queued shared-layout edit before the refusal, so the
+  // confirmation no longer opens for such a page: the refusal is on the
+  // Publish button, with the same reason. The other page-rule cases (a
+  // shared non-index document, Build Preview, a deleted page) are in
+  // visual-editor-shell-route-document-page-rule.test.tsx.
+  it("cannot be published from: the reason is on the button, and nothing is asked or written", async () => {
+    await firstWriteLanded();
+    // The Theme has no Home document: only the route document remains.
+    server.noHome = true;
+    act(() => {
+      client.setQueryData(detailQuery().queryKey, {
+        success: true,
+        message: "ok",
+        data: contextOf(),
+      } as never);
+    });
+    act(() =>
+      host.go!({
+        routePath: undefined,
+        section: undefined,
+        templateId: undefined,
+        template: "index",
+      }),
+    );
+    await waitFor(() => expect(host.search?.routePath).toBeUndefined());
+    await pause();
+    const headingBefore = storedHeading();
+    const generationBefore = server.route!.generation;
+    const before = calls();
+
+    const publish = screen.getByRole("button", {
+      name: "Publish",
+    }) as HTMLButtonElement;
+    expect(publish.disabled).toBe(true);
+    // Said, with the reason.
+    expect(publish.title).toBe(
+      "Cannot publish: this page has no content of its own yet. Edit a section on it first.",
+    );
+    fireEvent.click(publish);
+    await pause();
+    expect(document.querySelector("[data-publish-confirm]")).toBeNull();
+
+    expect(publishTemplate).not.toHaveBeenCalled();
+    expect(prepareInitialDraft).not.toHaveBeenCalled();
+    expect(calls()).toEqual(before);
+    // The borrowed page's draft is as it was.
+    expect(storedHeading()).toBe(headingBefore);
+    expect(server.route!.generation).toBe(generationBefore);
   });
 });
 
@@ -293,7 +474,9 @@ describe("the frame's route when the page takes up the route document it created
   it("is not sent again when the editor takes up the document its own first write created", async () => {
     await openOn(headingReport);
     // On the route with the borrowed shared document, the frame told once.
-    expect(host.search?.templateId).toBe("template-1");
+    // The address carries no borrowed id (PR #495 owner invariant 1; this
+    // used to assert the borrowed "template-1"); the editor still holds it.
+    expect(host.search?.templateId).toBeUndefined();
     const before = routeRequests().length;
     expect(before).toBeGreaterThan(0);
     expect(routeRequests().at(-1)).toMatchObject({
@@ -318,7 +501,8 @@ describe("the frame's route when the page takes up the route document it created
 
   it("control: is sent again when the route's document changes to one this editor did not create", async () => {
     await openOn(headingReport);
-    expect(host.search?.templateId).toBe("template-1");
+    // No borrowed id in the address (as above).
+    expect(host.search?.templateId).toBeUndefined();
     const before = routeRequests().length;
     expect(before).toBeGreaterThan(0);
 

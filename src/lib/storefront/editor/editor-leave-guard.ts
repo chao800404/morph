@@ -102,10 +102,12 @@ export function isRouteDocumentAdoption(
   if (routePath !== locationRoutePath(next.search)) return false;
   const from = locationTemplateId(current.search);
   const to = locationTemplateId(next.search);
-  if (!from || !to || from === to) return false;
+  if (!to || from === to) return false;
+  // From no id, too: a route without its own document keeps no borrowed id
+  // in the address (editor-template.ts, canonicalEditorTemplateId).
   return (
     known.createdRouteDocuments.get(routePath) === to &&
-    known.isSharedDocument(from)
+    (!from || known.isSharedDocument(from))
   );
 }
 

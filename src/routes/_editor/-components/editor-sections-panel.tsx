@@ -123,7 +123,7 @@ import { splitPageRoots } from "@/lib/storefront/editor/page-structure";
 import {
   resolveEditorTemplate,
   routeOwnsDocument,
-  templateAppliesToRoute,
+  templateAppliesToAddress,
 } from "./editor-template";
 import { EditorPagesSearch } from "./editor-pages-search";
 import {
@@ -952,7 +952,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
     // place of the borrowed template's, and the first write creates the
     // document they are stored in.
     if (
-      !templateAppliesToRoute(activeTemplate, search.routePath) &&
+      !templateAppliesToAddress(activeTemplate, search) &&
       !routeOwnsDocument(search.routePath)
     ) {
       return NO_SECTIONS;

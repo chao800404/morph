@@ -86,33 +86,43 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
           path: route.path,
           type: template?.type ?? templateTypeForRoute(route.path),
           sourcePath: route.sourcePath,
+          routePath: route.path,
         };
       });
     }
 
-    return context.templates.map((template) => {
-      const isHome = template.type === "index";
-      const path = isHome ? "/" : `/${template.type}`;
+    // The shell is no page (`resolveEditorTemplate`), and a route's own
+    // document is listed at the path it answers for, never as its kind.
+    return context.templates
+      .filter((template) => template.type !== "layout")
+      .map((template) => {
+        const isHome = template.type === "index" && !template.routePath;
+        const path =
+          template.routePath ?? (isHome ? "/" : `/${template.type}`);
 
-      return {
-        id: template.id,
-        template,
-        name: isHome ? "Home" : template.name,
-        path,
-        type: template.type,
-        sourcePath: undefined,
-      };
-    });
+        return {
+          id: template.id,
+          template,
+          name: isHome ? "Home" : template.name,
+          path,
+          type: template.type,
+          sourcePath: undefined,
+          routePath: template.routePath ?? undefined,
+        };
+      });
   }, [context.templates, themeRoutes]);
   const sourceRoutesByPath = useMemo(
     () => new Map(themeRoutes.map((route) => [route.sourcePath, route])),
     [themeRoutes],
   );
 
-  const activeRouteItem = templateRoutes.find(
-    (item) =>
-      (search.routePath && item.path === search.routePath) ||
-      (!search.routePath && item.template?.id === activeTemplate?.id),
+  // The page the address shows: Home without a route, never the page of a
+  // document borrowed for it.
+  const activeRouteItem = templateRoutes.find((item) =>
+    item.sourcePath
+      ? item.path === (search.routePath ?? "/")
+      : (search.routePath && item.path === search.routePath) ||
+        (!search.routePath && item.template?.id === activeTemplate?.id),
   );
   const descriptor = activeRouteItem
     ? { name: activeRouteItem.name, path: activeRouteItem.path }
@@ -152,10 +162,7 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
       e.preventDefault();
       if (filteredTemplates.length > 0) {
         const first = filteredTemplates[0];
-        handleSelectTemplate(
-          first?.template,
-          first?.sourcePath ? first.path : undefined,
-        );
+        handleSelectTemplate(first?.template, first?.routePath);
       }
     }
   };
@@ -237,10 +244,7 @@ export const EditorPathNavigator = memo(function EditorPathNavigator({
                       }
                     }}
                     onClick={() =>
-                      handleSelectTemplate(
-                        item.template,
-                        item.sourcePath ? item.path : undefined,
-                      )
+                      handleSelectTemplate(item.template, item.routePath)
                     }
                     className={cn(
                       "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 dark:hover:bg-white/10",
