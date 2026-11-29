@@ -59,9 +59,7 @@ export const Route = createFileRoute("/_backend/api/auth/$")({
           originOf(resolveAuthBaseURL(env, request.url)),
         );
         if (refused) {
-          if (DIAGNOSTICS) {
-            console.log(`[auth-route] POST ${pathname} refused: cross-origin`);
-          }
+          console.warn(`[auth-route] refused a cross-origin write to ${pathname}`);
           return refused;
         }
         try {
