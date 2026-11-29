@@ -1111,28 +1111,45 @@ test.describe("Start render modes keep hidden sections out", () => {
       // Atomically verify in the same polling attempt that Show is enabled,
       // the <Await> fallback is visible, and the exact promise created by
       // Hide's content refresh is still pending.
+      // Bracket the Show + fallback read on BOTH sides with the tracked Hide
+      // promise current and pending so Show cannot be sampled before suspension
+      // or after a replacement/timeout.
       await expect
         .poll(
           async () => {
-            const [showEnabled, fallbackVisible, promiseState] = await Promise.all([
-              show.isEnabled().catch(() => false),
-              canvas.locator("[data-rm-defer-pending]").isVisible().catch(() => false),
-              captureHideDeferredPending().catch(() => "error"),
-            ]);
-            return { showEnabled, fallbackVisible, promiseState };
+            const beforeState = await captureHideDeferredPending().catch(() => "error");
+            if (beforeState !== "pending") {
+              return { beforeState, showEnabled: false, fallbackVisible: false, afterState: "skipped" };
+            }
+            const showEnabled = await show.isEnabled().catch(() => false);
+            const fallbackVisible = await canvas
+              .locator("[data-rm-defer-pending]")
+              .isVisible()
+              .catch(() => false);
+            const afterState = await captureHideDeferredPending().catch(() => "error");
+            return { beforeState, showEnabled, fallbackVisible, afterState };
           },
           {
             timeout: SHOW_ENABLED_WITHIN_MS,
             intervals: [250],
             message:
-              "Show is enabled while Hide's fresh <Await> fallback is visible and its promise is pending",
+              "Show is enabled and <Await> fallback is visible while Hide's tracked promise is current and pending before and after the read",
           },
         )
-        .toEqual({ showEnabled: true, fallbackVisible: true, promiseState: "pending" });
+        .toEqual({
+          beforeState: "pending",
+          showEnabled: true,
+          fallbackVisible: true,
+          afterState: "pending",
+        });
 
-      // Explicitly release the held deferred value (must release >= 1 waiter
-      // rather than relying on the fixture's 20-second timeout), then verify
-      // that the exact tracked Hide promise resolves.
+      // Confirm the tracked Hide promise is still pending immediately before
+      // explicit release (not already auto-released by timeout), then release
+      // and verify that exact tracked promise resolves.
+      expect(
+        await trackedHideDeferredState(),
+        "the tracked Hide promise is still pending immediately before explicit release",
+      ).toBe("pending");
       const explicitlyReleased = await releaseOnce(page, previewOrigin!);
       expect(
         explicitlyReleased,

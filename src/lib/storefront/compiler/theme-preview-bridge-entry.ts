@@ -334,16 +334,48 @@ function hasPendingDeferredPromise(value, seen, depth) {
 }
 
 /**
- * Locate the live React root fiber(s) mounted in the document and verify:
- * 1. At least one Suspense boundary (React Fiber tag 13) is currently
- *    suspended (memoizedState !== null) in the active tree.
+ * Whether a fiber subtree (specifically the hidden OffscreenComponent child of
+ * a suspended SuspenseComponent) contains a mounted MorphSectionGate or
+ * MorphPageSectionGate fiber for sectionId.
+ */
+function subtreeContainsGateForSection(startFiber, sectionId) {
+  const stack = [startFiber];
+  const visited = new Set();
+  let steps = 0;
+  while (stack.length > 0 && steps < 5000) {
+    steps += 1;
+    const fiber = stack.pop();
+    if (!fiber || typeof fiber !== "object" || visited.has(fiber)) continue;
+    visited.add(fiber);
+    const fnName =
+      typeof fiber.type === "function" ? fiber.type.name : undefined;
+    if (
+      (fnName === "MorphSectionGate" || fnName === "MorphPageSectionGate") &&
+      fiber.memoizedProps &&
+      ownDataProperty(fiber.memoizedProps, "slot") === sectionId
+    ) {
+      return true;
+    }
+    if (fiber.sibling) stack.push(fiber.sibling);
+    if (fiber.child) stack.push(fiber.child);
+  }
+  return false;
+}
+
+/**
+ * Locate the committed React root fiber(s) mounted in the document and verify:
+ * 1. Always dereference HostRoot.stateNode.current so stale alternate trees
+ *    are never inspected.
  * 2. No ClassComponent error boundary (React Fiber tag 1, which includes
  *    TanStack Router's CatchBoundaryImpl for both render-time Error and
  *    render-time notFound()) currently holds a non-null state.error.
- * Fails closed (returns false) if no React root can be inspected or if any
+ * 3. A suspended SuspenseComponent (React Fiber tag 13, memoizedState !== null)
+ *    on the committed root owns a hidden OffscreenComponent (tag 22) subtree
+ *    containing the mounted MorphSectionGate/MorphPageSectionGate for sectionId.
+ * Fails closed (returns false) if no committed root can be inspected or if any
  * error occurs.
  */
-function hasActiveSuspenseWithoutErrorBoundary() {
+function hasCommittedSuspendedGateWithoutErrorBoundary(sectionId) {
   try {
     const candidates = [document, document.documentElement, document.body];
     if (document.body && document.body.children) {
@@ -364,6 +396,11 @@ function hasActiveSuspenseWithoutErrorBoundary() {
           let fiber = node[key];
           if (fiber && typeof fiber === "object") {
             while (fiber.return) fiber = fiber.return;
+            // Dereference HostRoot (tag 3) -> FiberRoot.current so we only
+            // ever walk the currently committed tree, never a stale alternate.
+            if (fiber.tag === 3 && fiber.stateNode && fiber.stateNode.current) {
+              fiber = fiber.stateNode.current;
+            }
             if (!seenRoots.has(fiber)) {
               seenRoots.add(fiber);
               roots.push(fiber);
@@ -373,7 +410,7 @@ function hasActiveSuspenseWithoutErrorBoundary() {
       }
     }
     if (roots.length === 0) return false;
-    let foundSuspended = false;
+    let foundGateSuspended = false;
     const stack = roots.slice();
     const visited = new Set();
     let steps = 0;
@@ -390,14 +427,26 @@ function hasActiveSuspenseWithoutErrorBoundary() {
           return false;
         }
       }
-      // Tag 13 = SuspenseComponent; non-null memoizedState means suspended
-      if (fiber.tag === 13 && fiber.memoizedState !== null) {
-        foundSuspended = true;
+      // Tag 13 = SuspenseComponent; non-null memoizedState means suspended.
+      // Its child OffscreenComponent (tag 22) holds the suspended subtree.
+      if (!foundGateSuspended && fiber.tag === 13 && fiber.memoizedState !== null) {
+        let child = fiber.child;
+        while (child) {
+          if (
+            child.tag === 22 &&
+            child.child &&
+            subtreeContainsGateForSection(child.child, sectionId)
+          ) {
+            foundGateSuspended = true;
+            break;
+          }
+          child = child.sibling;
+        }
       }
       if (fiber.sibling) stack.push(fiber.sibling);
       if (fiber.child) stack.push(fiber.child);
     }
-    return foundSuspended;
+    return foundGateSuspended;
   } catch {
     return false;
   }
@@ -435,7 +484,7 @@ function rootRouteHidesSection(sectionId) {
       }
     }
     if (!hasPendingDeferred) return false;
-    if (!hasActiveSuspenseWithoutErrorBoundary()) return false;
+    if (!hasCommittedSuspendedGateWithoutErrorBoundary(sectionId)) return false;
     const root = matches.find((match) => match && match.routeId === "__root__");
     const context = root && root.context;
     const morphContent =

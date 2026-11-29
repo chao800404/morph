@@ -599,8 +599,21 @@ describe("the gates a route rendered do not follow a client navigation", () => {
 });
 
 
-describe("real @tanstack/react-router render-time error, notFound, and getter safety", () => {
-  it("refuses Hide when a child route throws a render-time Error while a parent loader has an unrelated pending deferred promise", async () => {
+describe("real @tanstack/react-router render-time error, notFound, sibling Suspense, and getter safety", () => {
+  const hasRegisteredHiddenGate = (slot: string): boolean => {
+    const commits = (
+      window as unknown as {
+        __morphSectionGateCommits?: Set<{ slot: string; hidden: boolean }>;
+      }
+    ).__morphSectionGateCommits;
+    if (!(commits instanceof Set)) return false;
+    for (const entry of commits) {
+      if (entry.slot === slot && entry.hidden) return true;
+    }
+    return false;
+  };
+
+  it("refuses Hide when a child route throws a render-time Error even with a concurrently suspended unrelated sibling <Suspense>", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -609,7 +622,19 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
       const rootRoute = createRootRoute({
         beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
         loader: () => ({ parentDeferred }),
-        component: () => <Outlet />,
+        component: () => {
+          const { parentDeferred: pd } = rootRoute.useLoaderData() as {
+            parentDeferred: ReturnType<typeof defer<string>>;
+          };
+          return (
+            <div>
+              <Await promise={pd} fallback={<span data-testid="sibling-fb">Sibling pending</span>}>
+                {(v) => <span>{v}</span>}
+              </Await>
+              <Outlet />
+            </div>
+          );
+        },
       });
       const indexRoute = createRoute({
         getParentRoute: () => rootRoute,
@@ -639,15 +664,17 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
       await act(async () => {
         view = render(<RouterProvider router={router} />);
       });
-      // Gate initially mounted on "/" (recorded in __morphSectionGateSlots)
+      expect(hasRegisteredHiddenGate("hero")).toBe(true);
+      expect(await view.findByTestId("sibling-fb")).toBeTruthy();
       expect(committed("hero", false)).toBe(true);
-      // Now trigger a render-time error caught by real CatchBoundary while parentDeferred is still pending
       shouldThrow = true;
       await act(async () => {
-        await router.invalidate();
+        await router.invalidate({ sync: true });
       });
-      expect(view.getByTestId("err-screen")).toBeTruthy();
+      expect(await view.findByTestId("err-screen")).toBeTruthy();
+      expect(await view.findByTestId("sibling-fb")).toBeTruthy();
       expect(router.state.matches.every((m) => m.status === "success")).toBe(true);
+      expect(hasRegisteredHiddenGate("hero")).toBe(false);
       expect(committed("hero", false)).toBe(false);
     } finally {
       errSpy.mockRestore();
@@ -655,7 +682,7 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
     }
   });
 
-  it("refuses Hide when a child route throws render-time notFound() while a parent loader has an unrelated pending deferred promise", async () => {
+  it("refuses Hide when a child route throws render-time notFound() even with a concurrently suspended unrelated sibling <Suspense>", async () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -664,7 +691,19 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
       const rootRoute = createRootRoute({
         beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
         loader: () => ({ parentDeferred }),
-        component: () => <Outlet />,
+        component: () => {
+          const { parentDeferred: pd } = rootRoute.useLoaderData() as {
+            parentDeferred: ReturnType<typeof defer<string>>;
+          };
+          return (
+            <div>
+              <Await promise={pd} fallback={<span data-testid="sibling-fb">Sibling pending</span>}>
+                {(v) => <span>{v}</span>}
+              </Await>
+              <Outlet />
+            </div>
+          );
+        },
       });
       const indexRoute = createRoute({
         getParentRoute: () => rootRoute,
@@ -694,13 +733,16 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
       await act(async () => {
         view = render(<RouterProvider router={router} />);
       });
+      expect(hasRegisteredHiddenGate("hero")).toBe(true);
       expect(committed("hero", false)).toBe(true);
       shouldNotFound = true;
       await act(async () => {
-        await router.invalidate();
+        await router.invalidate({ sync: true });
       });
-      expect(view.getByTestId("nf-screen")).toBeTruthy();
+      expect(await view.findByTestId("nf-screen")).toBeTruthy();
+      expect(await view.findByTestId("sibling-fb")).toBeTruthy();
       expect(router.state.matches.every((m) => m.status === "success")).toBe(true);
+      expect(hasRegisteredHiddenGate("hero")).toBe(false);
       expect(committed("hero", false)).toBe(false);
     } finally {
       errSpy.mockRestore();
@@ -708,8 +750,9 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
     }
   });
 
-  it("confirms Hide with a real RouterProvider when <Await> is genuinely suspended", async () => {
+  it("confirms Hide with a real RouterProvider when <Await> is genuinely suspended, and refuses if the gate is unmounted instead of suspended", async () => {
     let currentDeferred = defer(Promise.resolve("ok"));
+    let mountAwait = true;
     const rootRoute = createRootRoute({
       beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
       component: () => <Outlet />,
@@ -717,9 +760,13 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
     const indexRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
-      loader: () => ({ released: currentDeferred }),
+      loader: () => ({ released: currentDeferred, mountAwait }),
       component: () => {
-        const { released } = indexRoute.useLoaderData() as { released: ReturnType<typeof defer<string>> };
+        const { released, mountAwait: showAwait } = indexRoute.useLoaderData() as {
+          released: ReturnType<typeof defer<string>>;
+          mountAwait: boolean;
+        };
+        if (!showAwait) return <div data-testid="unmounted-screen">No gate here</div>;
         return (
           <Await promise={released} fallback={<div data-testid="await-fb">Loading...</div>}>
             {() => (
@@ -744,14 +791,24 @@ describe("real @tanstack/react-router render-time error, notFound, and getter sa
     await act(async () => {
       view = render(<RouterProvider router={router} />);
     });
+    expect(hasRegisteredHiddenGate("hero")).toBe(true);
     expect(committed("hero", false)).toBe(true);
-    // Now suspend <Await> on a fresh pending deferred promise
+    // Suspend <Await> on a fresh pending deferred promise: gate is suspended inside Offscreen
     currentDeferred = defer(new Promise<string>(() => {}));
     await act(async () => {
-      await router.invalidate();
+      await router.invalidate({ sync: true });
     });
-    expect(view.getByTestId("await-fb")).toBeTruthy();
+    expect(await view.findByTestId("await-fb")).toBeTruthy();
+    expect(hasRegisteredHiddenGate("hero")).toBe(false);
     expect(committed("hero", false)).toBe(true);
+    // Unmount <Await> completely while the deferred promise is still pending:
+    // committed tree no longer has a suspended Suspense owning hero's gate -> must fail closed!
+    mountAwait = false;
+    await act(async () => {
+      await router.invalidate({ sync: true });
+    });
+    expect(await view.findByTestId("unmounted-screen")).toBeTruthy();
+    expect(committed("hero", false)).toBe(false);
   });
 
   it("fails closed without throwing when loaderData contains a throwing getter", () => {
