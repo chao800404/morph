@@ -898,7 +898,11 @@ function AsideRoute() {
       // The order this test is for: the editor has not taken up the route
       // document yet, and the frame has already moved.
       expect(held.answered).toBe(false);
-      expect(urlTemplateId(page)).toBe(homeTemplateId);
+      // Not taken up: the address names no document. This page has none of
+      // its own yet, and the Home id the test opened it with is not this
+      // page's, so the address does not keep it (PR #495 round 4: this used
+      // to assert the borrowed Home id was still there).
+      expect(urlTemplateId(page)).toBeNull();
 
       // The first answer arrives and the editor takes up the document the
       // server created for this route.
@@ -1667,6 +1671,17 @@ test.describe("keyboard append across the page taking up its route document", ()
     // Fixed after the run: serverFn needs a page on the app origin first.
     await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
     const { theme, homeTemplateId } = await freshTheme(page, label);
+    /**
+     * Whether the page has taken up its route document: the address names
+     * the document the server created for the route. Before that it names
+     * none (the Home id it was opened with is not this page's and is not
+     * kept; PR #495 round 4), so "no longer Home's id" would be true at
+     * once and wait for nothing.
+     */
+    const adopted = async () => {
+      const created = (await storedOn(page, theme)).routeTemplateId;
+      return created !== null && urlTemplateId(page) === created;
+    };
     let releaseHeld: (() => void) | null = null;
     try {
       await page.goto(
@@ -1699,9 +1714,7 @@ test.describe("keyboard append across the page taking up its route document", ()
       if (held) {
         await expect.poll(() => held.reached, { timeout: 30_000 }).toBe(true);
       } else {
-        await expect
-          .poll(() => urlTemplateId(page), { timeout: 30_000 })
-          .not.toBe(homeTemplateId);
+        await expect.poll(() => adopted(), { timeout: 30_000 }).toBe(true);
         await expect
           .poll(async () => (await storedOn(page, theme)).route, {
             timeout: 30_000,
@@ -1732,9 +1745,7 @@ test.describe("keyboard append across the page taking up its route document", ()
       if (held) {
         held.release();
         await expect.poll(() => held.answered, { timeout: 30_000 }).toBe(true);
-        await expect
-          .poll(() => urlTemplateId(page), { timeout: 30_000 })
-          .not.toBe(homeTemplateId);
+        await expect.poll(() => adopted(), { timeout: 30_000 }).toBe(true);
         await page.waitForTimeout(800);
         const afterAdoption = await fieldState(page);
         await note("after the answer and adoption", { writes: writeTitles() });
