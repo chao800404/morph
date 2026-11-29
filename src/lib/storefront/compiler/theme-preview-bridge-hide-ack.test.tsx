@@ -49,6 +49,28 @@ afterEach(() => {
   const holder = window as unknown as Record<string, unknown>;
   delete holder.__morphSectionGateCommits;
   delete holder.__morphSectionGateSlots;
+  delete holder.__morphPreviewRouter;
+});
+
+type StandInMatch = { routeId: string; status: string; context: unknown };
+/**
+ * The router the preview hands the bridge, as far as the check reads it:
+ * the page's matches, the root's carrying the route context its gates read.
+ */
+function showRouter(matches: StandInMatch[]) {
+  (window as unknown as { __morphPreviewRouter?: unknown }).__morphPreviewRouter = {
+    state: { matches },
+  };
+}
+const rootMatch = (context: unknown, status = "success"): StandInMatch => ({
+  routeId: "__root__",
+  status,
+  context,
+});
+const leafMatch = (status = "success"): StandInMatch => ({
+  routeId: "/rm-defer",
+  status,
+  context: {},
 });
 
 /** The gate as the workspace carries it, with a stand-in router context. */
@@ -116,7 +138,9 @@ describe("a Hide is acknowledged only once the section is gone", () => {
 // Review P2-7: no section on the page is not the same as a Hide applied.
 // The route may have rendered its error state, or a Suspense fallback may be
 // on screen instead of it; only a gate that committed the section as hidden
-// acknowledges a Hide.
+// acknowledges a Hide, or (render finding 2, below) the hidden list every
+// gate reads as it renders, on a page whose matches all loaded. These cases
+// have no router, so neither is known.
 describe("a Hide is acknowledged only by a committed render that hid it", () => {
   class Boundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
     state = { failed: false };
@@ -203,6 +227,231 @@ describe("a Hide is acknowledged only by a committed render that hid it", () => 
     act(() => view.rerender(<Page />));
     expect(document.body.textContent).toContain("Loading");
     expect(committed("hero", false)).toBe(false);
+  });
+});
+
+/**
+ * Render finding 2 (#511): on /rm-defer a section hidden inside a deferred
+ * <Await> lost its gate's commit each time a content refresh re-ran the
+ * route's loader and the boundary suspended again on a new held value. The
+ * frame answered its Hide token not-rendered, nothing asked again once the
+ * value streamed, and the editor kept Show disabled. What the gate will
+ * render is proven by the list it reads, the root route's context.
+ */
+describe("a hidden section a Suspense fallback stands in for (render finding 2)", () => {
+  const never = new Promise<never>(() => {});
+  /** The /rm-defer shape: the gated section rendered under a boundary. */
+  function deferredPage(hidden: string[]) {
+    routeContext.current = visibility(hidden);
+    let suspend = false;
+    const Deferred = () => {
+      if (suspend) throw never;
+      return (
+        <gate.MorphSectionGate
+          slot="hero"
+          render={() => <div data-storefront-section-id="hero">HERO</div>}
+        />
+      );
+    };
+    const Page = () => (
+      <main>
+        <React.Suspense fallback={<p>Pending</p>}>
+          <Deferred />
+        </React.Suspense>
+      </main>
+    );
+    const view = render(<Page />);
+    return {
+      suspend() {
+        suspend = true;
+        act(() => view.rerender(<Page />));
+        expect(document.body.textContent).toContain("Pending");
+      },
+    };
+  }
+
+  it("acknowledges the Hide of a section its gate hid, while the fallback stands in", () => {
+    const page = deferredPage(["hero"]);
+    expect(committed("hero", false)).toBe(true);
+    page.suspend();
+    showRouter([rootMatch(routeContext.current), leafMatch()]);
+    expect(committed("hero", false)).toBe(true);
+  });
+
+  it("still holds a Hide while the suspended boundary keeps the section's shown render (P2-7's shape)", () => {
+    const page = deferredPage([]);
+    expect(committed("hero", true)).toBe(true);
+    routeContext.current = visibility(["hero"]);
+    page.suspend();
+    showRouter([rootMatch(routeContext.current), leafMatch()]);
+    // React keeps what the boundary showed in the DOM, styled out of view,
+    // while the fallback stands in: still rendered, so not a Hide applied.
+    expect(document.querySelector('[data-storefront-section-id="hero"]')).not.toBeNull();
+    expect(committed("hero", false)).toBe(false);
+  });
+
+  it("does not acknowledge it when the list the gates read does not hide it", () => {
+    const page = deferredPage([]);
+    page.suspend();
+    showRouter([rootMatch(visibility(["other"])), leafMatch()]);
+    expect(committed("hero", false)).toBe(false);
+  });
+
+  it("does not acknowledge it with no router to read the list from", () => {
+    const page = deferredPage(["hero"]);
+    page.suspend();
+    expect(committed("hero", false)).toBe(false);
+  });
+
+  it.each(["error", "pending", "notFound", "redirected"])(
+    "does not acknowledge it while a match of the page is %s",
+    (status) => {
+      const page = deferredPage(["hero"]);
+      page.suspend();
+      showRouter([rootMatch(visibility(["hero"])), leafMatch(status)]);
+      expect(committed("hero", false)).toBe(false);
+      showRouter([rootMatch(visibility(["hero"]), status), leafMatch()]);
+      expect(committed("hero", false)).toBe(false);
+    },
+  );
+
+  it.each([
+    ["no root match", [leafMatch()]],
+    ["no morphContent", [rootMatch({}), leafMatch()]],
+    ["a list that is not a list", [rootMatch({ morphContent: { hiddenSlots: "hero" } }), leafMatch()]],
+    ["a list with a non-string id", [rootMatch({ morphContent: { hiddenSlots: ["hero", 1] } }), leafMatch()]],
+  ])("does not acknowledge it with %s", (_label, matches) => {
+    const page = deferredPage(["hero"]);
+    page.suspend();
+    showRouter(matches as StandInMatch[]);
+    expect(committed("hero", false)).toBe(false);
+  });
+
+  it("still holds a Hide while a mounted gate shows the section, whatever the list says", () => {
+    routeContext.current = visibility([]);
+    render(
+      <main>
+        <gate.MorphSectionGate slot="hero" render={() => <p>no section marker</p>} />
+      </main>,
+    );
+    showRouter([rootMatch(visibility(["hero"])), leafMatch()]);
+    expect(committed("hero", false)).toBe(false);
+  });
+
+  it("still holds a Hide while the section is in the DOM, whatever the list says", () => {
+    const page = deferredPage(["hero"]);
+    page.suspend();
+    showRouter([rootMatch(visibility(["hero"])), leafMatch()]);
+    const kept = document.createElement("div");
+    kept.setAttribute("data-storefront-section-id", "hero");
+    kept.setAttribute("hidden", "");
+    document.body.appendChild(kept);
+    expect(committed("hero", false)).toBe(false);
+  });
+
+  it("control: a Show is still answered only by the section on screen", () => {
+    const page = deferredPage(["hero"]);
+    page.suspend();
+    showRouter([rootMatch(visibility([])), leafMatch()]);
+    expect(committed("hero", true)).toBe(false);
+  });
+});
+
+/**
+ * The same case through the frame's answer: the token the editor waits on
+ * is answered applied, where it was answered not-applied (section-missing,
+ * not-rendered) and never again. Run as written, cut from the script.
+ */
+describe("the frame's answer for a hidden section under a suspended boundary", () => {
+  const ackStart = BRIDGE.indexOf("const pendingPresentationTokens = new Map();");
+  const ackEnd = BRIDGE.indexOf("function withdrawAppliedPresentationAcks");
+
+  function frame() {
+    const posted: Array<Record<string, unknown>> = [];
+    const lines: string[] = [];
+    const build = new Function(
+      "channel",
+      "postPreviewToEditorMessage",
+      "previewSectionSelector",
+      "document",
+      "window",
+      "location",
+      "console",
+      "settleArrivalWithdrawal",
+      "currentRoutePattern",
+      "pendingArrivalWithdrawal",
+      `${BRIDGE.slice(ackStart, ackEnd)}
+      return { queuePresentationToken, flushPendingPresentationTokens };`,
+    );
+    const bridge = build(
+      { previewSession: "s1" },
+      (message: Record<string, unknown>) => posted.push(message),
+      previewSectionSelector,
+      document,
+      window,
+      window.location,
+      { info: (line: string) => lines.push(line) },
+      () => {},
+      () => "/rm-defer",
+      undefined,
+    ) as {
+      queuePresentationToken: (sectionId: string, enabled: boolean, token: unknown) => void;
+      flushPendingPresentationTokens: () => void;
+    };
+    const answer = (operationId: string) => {
+      bridge.queuePresentationToken("hero", false, {
+        operationId,
+        sectionId: "hero",
+        routePath: "/rm-defer",
+      });
+      bridge.flushPendingPresentationTokens();
+      return posted.at(-1);
+    };
+    return { answer, lines };
+  }
+
+  it("found the ack lifecycle in the bridge", () => {
+    expect(ackStart).toBeGreaterThan(0);
+    expect(ackEnd).toBeGreaterThan(ackStart);
+  });
+
+  it("answers applied while the fallback stands in, and before that answered not-rendered without a router", () => {
+    routeContext.current = visibility(["hero"]);
+    let suspend = false;
+    const Deferred = () => {
+      if (suspend) throw new Promise<never>(() => {});
+      return (
+        <gate.MorphSectionGate
+          slot="hero"
+          render={() => <div data-storefront-section-id="hero">HERO</div>}
+        />
+      );
+    };
+    const Page = () => (
+      <React.Suspense fallback={<p>Pending</p>}>
+        <Deferred />
+      </React.Suspense>
+    );
+    const view = render(<Page />);
+    suspend = true;
+    act(() => view.rerender(<Page />));
+    const { answer, lines } = frame();
+
+    expect(answer("op-1")).toMatchObject({
+      type: "morph:storefront-preview-section-presentation-ack",
+      operationId: "op-1",
+      status: "not-applied",
+      reason: "section-missing",
+    });
+    expect(lines.at(-1)).toContain("cause=not-rendered");
+
+    showRouter([rootMatch(routeContext.current), leafMatch()]);
+    expect(answer("op-2")).toMatchObject({
+      type: "morph:storefront-preview-section-presentation-ack",
+      operationId: "op-2",
+      status: "applied",
+    });
+    expect(document.querySelector('[data-storefront-section-id="hero"]')).toBeNull();
   });
 });
 

@@ -258,13 +258,46 @@ function isSectionPresentationCommitted(sectionId, enabled) {
   // taken) is hidden by being absent, as before the gate.
   if (enabled === false) {
     if (!gated) return matches.length === 0;
-    return matches.length === 0 && hiddenGates > 0 && shownGates === 0;
+    if (matches.length !== 0 || shownGates > 0) return false;
+    if (hiddenGates > 0) return true;
+    // No gate for it is mounted now. A Suspense fallback may stand in for it:
+    // a deferred <Await> suspends again each time a content refresh re-runs
+    // its route's loader, and stays so while its value is held. Absence alone
+    // proves nothing then, but what such a gate renders once it mounts does:
+    // every gate reads the root route's hidden list as it renders, so a list
+    // that names the section, on a page with no match in error, means it
+    // renders nothing whenever it renders.
+    return rootRouteHidesSection(sectionId);
   }
   if (matches.length !== 1 || hiddenGates > 0) return false;
   const element = matches[0];
   return (
     !element.hasAttribute("hidden") &&
     !element.hasAttribute("data-morph-section-hidden")
+  );
+}
+
+/**
+ * Whether the hidden list a section gate reads (the root route's
+ * morphContent.hiddenSlots, its route context) names the section, while
+ * every match of the page the router shows has loaded. False when there is
+ * no router, a match is pending, failed or not found, or the list cannot be
+ * read: then the gate's render is not known, and nothing is acknowledged.
+ */
+function rootRouteHidesSection(sectionId) {
+  const router =
+    typeof window === "undefined" ? undefined : window.__morphPreviewRouter;
+  const matches = router?.state?.matches;
+  if (!Array.isArray(matches) || matches.length === 0) return false;
+  if (!matches.every((match) => match && match.status === "success")) {
+    return false;
+  }
+  const root = matches.find((match) => match.routeId === "__root__");
+  const hidden = root?.context?.morphContent?.hiddenSlots;
+  return (
+    Array.isArray(hidden) &&
+    hidden.every((slot) => typeof slot === "string") &&
+    hidden.includes(sectionId)
   );
 }
 
