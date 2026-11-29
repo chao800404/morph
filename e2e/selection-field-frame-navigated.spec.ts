@@ -640,15 +640,39 @@ test.describe("the editor adopting a route document it just created", () => {
       await page.evaluate(() => history.back());
       await expectPage("after Back", "/", homeId);
       // Forward only where the frame keeps its own history in memory
-      // (Client-only). On Full Start the frame's document navigates to the
-      // page Back reached, and that navigation is a new entry of the browser's
-      // joint session history, which drops the forward entries (6e222c3:
-      // Forward then stayed on "/", the frame and address agreeing). That is
-      // the browser's rule for frames, not the editor's address resolution.
+      // (Client-only: its router never touches the tab's history).
+      //
+      // Not on Full Start, and this is the browser's rule, not something the
+      // spec can arrange around: there the frame's router is on the browser
+      // history, the frame and the editor share one joint session history,
+      // and the editor answers Back by sending the frame to the page Back
+      // reached, which is a new entry made inside the frame. A new entry in
+      // any frame of the tab discards every entry ahead of the current one,
+      // so after Back there is no forward entry left to go to (measured on
+      // 6e222c3: `history.forward()` stayed on "/", the frame and the
+      // address agreeing). What Forward would show is the address "an
+      // address naming the route's document" above, which is checked on
+      // arrival in both lanes. Making Forward itself reachable on Full Start
+      // would need the frame not to add an entry for a page the editor asked
+      // for, a preview-bridge change (follow-up in the PR body).
       if (process.env.MORPH_E2E_PREVIEW_RUNTIME !== "start") {
         await page.evaluate(() => history.forward());
         await expectPage("after Forward", HOME_ROUTE, routeId);
       }
+
+      // A legacy Home link that still spells `routePath=/` and carries
+      // another page's document id, loaded directly (PR #495 round 4, Codex
+      // 2). The router drops "/" from an arrival before the editor renders;
+      // the id went on standing alone, which names that document's page, so
+      // the link opened this route's page instead of Home.
+      await page.goto(
+        `/store/${own!.storefrontId}/themes/${own!.themeId}/editor?routePath=${encodeURIComponent("/")}&templateId=${encodeURIComponent(routeId)}`,
+        { waitUntil: "domcontentloaded" },
+      );
+      await expect(page.getByRole("button", { name: /^Publish$/ })).toBeVisible(
+        { timeout: 45_000 },
+      );
+      await expectPage("a legacy Home link with the route's id", "/", homeId);
     } finally {
       // Never leave the answer waiting, whatever failed above.
       held.release();
