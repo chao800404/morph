@@ -49,8 +49,16 @@ const listen = (s: Server) =>
   );
 
 test.beforeAll(async () => {
-  server = createServer((_request, response) => {
+  server = createServer((request, response) => {
+    const reqUrl = new URL(request.url ?? "/", "http://localhost");
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    if (reqUrl.pathname === "/auto-nav") {
+      const to = reqUrl.searchParams.get("to") ?? "";
+      response.end(
+        `<!doctype html><title>Auto nav</title><script>window.location.replace(${JSON.stringify(to)});</script>`,
+      );
+      return;
+    }
     response.end("<!doctype html><title>Same-site page</title><p>storefront");
   });
   siblingOrigin = await listen(server);
@@ -168,4 +176,54 @@ test("a same-site page cannot create an admin API key; the CMS can", async ({
     return [revoked.status, deleted.status];
   }, created.id!);
   expect(cleanup).toEqual([200, 200]);
+});
+
+test("same-site navigations: script-initiated and /api/* links are 403; user-activated dashboard link is 200", async ({
+  page,
+}) => {
+  // 1. Script-initiated same-site navigation (no Sec-Fetch-User: ?1) is refused 403.
+  const scriptNavResponse = page.waitForResponse(
+    (r) =>
+      r.url().startsWith(`${adminOrigin()}/dashboard/inventory`) &&
+      r.request().resourceType() === "document",
+  );
+  await page.goto(
+    `${siblingOrigin}/auto-nav?to=${encodeURIComponent(`${adminOrigin()}/dashboard/inventory`)}`,
+  );
+  expect((await scriptNavResponse).status()).toBe(403);
+
+  // 2. User-activated same-site link click to /api/admin/* is still refused 403.
+  await page.goto(siblingOrigin);
+  await page.evaluate((target) => {
+    const a = document.createElement("a");
+    a.id = "ss-nav-api";
+    a.href = target;
+    a.textContent = "Open Admin API";
+    document.body.appendChild(a);
+  }, `${adminOrigin()}/api/admin/inventory-items`);
+  const apiNavResponse = page.waitForResponse(
+    (r) =>
+      r.url().startsWith(`${adminOrigin()}/api/admin/inventory-items`) &&
+      r.request().resourceType() === "document",
+  );
+  await page.locator("#ss-nav-api").click();
+  expect((await apiNavResponse).status()).toBe(403);
+
+  // 3. User-activated same-site link click to a CMS document route (/dashboard/inventory)
+  //    is admitted (200) for a signed-in staff user.
+  await page.goto(siblingOrigin);
+  await page.evaluate((target) => {
+    const a = document.createElement("a");
+    a.id = "ss-nav-inv";
+    a.href = target;
+    a.textContent = "Open Inventory";
+    document.body.appendChild(a);
+  }, `${adminOrigin()}/dashboard/inventory`);
+  const userNavResponse = page.waitForResponse(
+    (r) =>
+      r.url().startsWith(`${adminOrigin()}/dashboard/inventory`) &&
+      r.request().resourceType() === "document",
+  );
+  await page.locator("#ss-nav-inv").click();
+  expect((await userNavResponse).status()).toBe(200);
 });
