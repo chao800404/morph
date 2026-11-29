@@ -942,25 +942,27 @@ test.describe("Start render modes keep hidden sections out", () => {
   });
 
   // Render finding 2 (#511, runs rm-evidence-4 to -17): Show used to stay
-  // disabled after Hide here. The Hide's refresh re-runs the route's loader,
-  // so <Await> suspends again on a new held value, and the gate of the
-  // hidden section inside it (rmdeferloadhidden) unmounts. The frame
-  // answered that section not-rendered, and the editor's ack wait stalled
-  // ("cannot confirm"). The frame now confirms a hidden section with no gate
-  // mounted from the hidden list its gate reads (the root route's context).
-  // Show comes back within a bounded time while the value is held, and stays
-  // enabled after the value is released. Show then brings the section back,
-  // and the deferred sections stream again with the hidden one still absent.
-  // The panel's status text and the preview's own lines are recorded for
-  // diagnosis. If Show fails, the Document is put back through the write the
-  // Show control sends.
+  // disabled after Hide here. A content refresh re-runs the route's loader,
+  // so <Await> waits on a new deferred value, and the gate of the hidden
+  // section inside it (rmdeferloadhidden) is not mounted. The frame answered
+  // that section not-rendered, and the editor's ack wait stalled ("cannot
+  // confirm"). The frame now confirms a hidden section with no gate mounted
+  // from the hidden list its gate reads (the root route's context).
+  // The Hide is made while a deferred value is held: the frame's router
+  // re-runs the loader first, as a content refresh does, and the route's
+  // deferred promise is read back as pending. Show has to come back within a
+  // bounded time while that value is still pending, and stay enabled once it
+  // resolves. Show then brings the section back, and the deferred sections
+  // stream again with the hidden one still absent. The panel's status text
+  // and the preview's own lines are recorded for diagnosis. If Show fails,
+  // the Document is put back through the write the Show control sends.
   test("on the deferred <Await> route, Show is enabled after Hide while the value is held and after its release, and shows the section again", async () => {
     const page = shared!;
     const mode = "defer" as const;
     const shownSlot = renderModeSlot(mode, "shown");
     const templateId = routeTemplateIds.get(mode)!;
-    // Below the held value's own 20 s timeout (render-modes-theme.ts), so an
-    // enabled Show inside it was enabled while the value was still held.
+    // Below the held value's own 20 s timeout (render-modes-theme.ts); that
+    // the value was still held is read back, not inferred from the time.
     const SHOW_ENABLED_WITHIN_MS = 15_000;
     const lines: string[] = [];
     page.on("console", (message) => {
@@ -991,6 +993,37 @@ test.describe("Start render modes keep hidden sections out", () => {
     const section = canvas.locator(`[data-storefront-section-id="${shownSlot}"]`);
     await expect(section).toHaveCount(1, { timeout: 180_000 });
     await releaseUntilDeferredRender();
+    /** The route's deferred value as the frame's router holds it now. */
+    const deferredState = async () =>
+      (await previewDocument(page)).evaluate(async () => {
+        const router = (
+          window as unknown as {
+            __TSR_ROUTER__?: { state?: { matches?: Array<{ loaderData?: unknown }> } };
+          }
+        ).__TSR_ROUTER__;
+        const leaf = router?.state?.matches?.at(-1);
+        const released = (leaf?.loaderData as { released?: unknown } | undefined)?.released;
+        if (!released || typeof (released as Promise<unknown>).then !== "function") {
+          return "none";
+        }
+        return Promise.race([
+          (released as Promise<unknown>).then(
+            () => "resolved",
+            () => "rejected",
+          ),
+          new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 200)),
+        ]);
+      });
+    expect(await deferredState(), "the deferred value is in before the hold").toBe("resolved");
+    // Hold a new deferred value: the loader re-run a content refresh makes.
+    await (await previewDocument(page)).evaluate(() => {
+      const router = (window as unknown as { __TSR_ROUTER__: { invalidate: () => Promise<void> } })
+        .__TSR_ROUTER__;
+      void router.invalidate();
+    });
+    await expect
+      .poll(deferredState, { timeout: 10_000, message: "a deferred value is held" })
+      .toBe("pending");
     const node = page.locator(`[data-editor-tree-node-id^="${shownSlot}:"]`).first();
     await node.hover();
     const hide = node.getByRole("button", { name: /^Hide section / });
@@ -1019,16 +1052,22 @@ test.describe("Start render modes keep hidden sections out", () => {
       await node.hover().catch(() => {});
       await expect(show).toBeVisible({ timeout: 20_000 });
       const disabledAfterHide = await show.isDisabled();
-      // While held: the Hide's refresh held a new deferred value, and the
-      // fallback stands in for the deferred sections.
       await expect(show, "Show is enabled while the deferred value is held").toBeEnabled({
         timeout: SHOW_ENABLED_WITHIN_MS,
       });
-      const fallbackWhileEnabled = await canvas.locator("[data-rm-defer-pending]").count();
-      const heldWhenEnabled = await releaseOnce(page, previewOrigin!);
-      // After the release: the deferred sections stream, the hidden one
-      // stays out, and Show stays enabled.
+      const deferredWhenEnabled = await deferredState();
+      // After the release: the value resolves, the deferred sections render,
+      // the hidden one stays out, and Show stays enabled.
       const heldAfter = await releaseUntilDeferredRender();
+      await expect
+        .poll(
+          async () => {
+            await releaseOnce(page, previewOrigin!);
+            return deferredState();
+          },
+          { timeout: 60_000, intervals: [1_000], message: "the deferred value resolves" },
+        )
+        .toBe("resolved");
       await node.hover().catch(() => {});
       await expect(show, "Show is enabled after the release").toBeEnabled({
         timeout: SHOW_ENABLED_WITHIN_MS,
@@ -1044,17 +1083,15 @@ test.describe("Start render modes keep hidden sections out", () => {
         type: "defer-show-after-hide",
         description: JSON.stringify({
           disabledAfterHide,
-          fallbackWhileEnabled,
-          heldWhenEnabled,
+          deferredWhenEnabled,
           heldAfterRelease: heldAfter,
           panelStatus: status,
           lines: lines.slice(-40),
         }),
       });
-      expect(
-        fallbackWhileEnabled + heldWhenEnabled,
-        "a deferred value was held when Show was enabled (its fallback on screen, or a release let one go)",
-      ).toBeGreaterThan(0);
+      expect(deferredWhenEnabled, "Show was enabled while the deferred value was held").toBe(
+        "pending",
+      );
       expect(status, "the panel does not say the preview cannot confirm").not.toMatch(
         /cannot confirm/i,
       );
