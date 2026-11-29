@@ -279,29 +279,53 @@ test("authenticated SSR document GETs to inventory, shipping-options, and editor
     )[0]?.c ?? 0;
 
   try {
-    const routes = [
-      `${adminOrigin()}/dashboard/inventory`,
-      `${adminOrigin()}/dashboard/settings/locations/${encodeURIComponent(locationId!)}/shipping-options`,
-      `${adminOrigin()}/store/${encodeURIComponent(sfId)}/themes/${encodeURIComponent(thId)}/editor`,
+    const routes: Array<{ url: string; settledMarkers: string[] }> = [
+      {
+        url: `${adminOrigin()}/dashboard/inventory`,
+        settledMarkers: ["Inventory fetched successfully"],
+      },
+      {
+        url: `${adminOrigin()}/dashboard/settings/locations/${encodeURIComponent(locationId)}/shipping-options`,
+        settledMarkers: ["Shipping options fetched successfully", locationId],
+      },
+      {
+        url: `${adminOrigin()}/store/${encodeURIComponent(sfId)}/themes/${encodeURIComponent(thId)}/editor`,
+        settledMarkers: ["Storefront theme editor fetched", `SSR RO Theme ${suffix}`],
+      },
     ];
 
-    // Under same-site and cross-site top-level document GETs, all 3 real Start
-    // SSR routes respond 200 and skip their lazy D1 setup writes.
-    for (const site of ["same-site", "cross-site"]) {
-      for (const routeUrl of routes) {
-        const res = await page.request.get(routeUrl, {
-          headers: {
-            "sec-fetch-site": site,
-            "sec-fetch-mode": "navigate",
-            "sec-fetch-dest": "document",
-            "sec-fetch-user": "?1",
-          },
-        });
-        expect(res.status(), `${site} ${routeUrl}`).toBe(200);
-        await res.text();
+    const getAuthenticatedSsrRoute = async (
+      site: "same-site" | "cross-site" | "none",
+      route: { url: string; settledMarkers: string[] },
+      includeFetchUser: boolean,
+    ) => {
+      const res = await page.request.get(route.url, {
+        maxRedirects: 0,
+        headers: {
+          "sec-fetch-site": site,
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          ...(includeFetchUser ? { "sec-fetch-user": "?1" } : {}),
+        },
+      });
+      expect(res.headers()["location"], `${site} ${route.url} redirect`).toBeUndefined();
+      expect(res.status(), `${site} ${route.url}`).toBe(200);
+      const body = await res.text();
+      expect(body, `${site} ${route.url} should not render sign-in`).not.toContain(
+        "Sign in to your account",
+      );
+      for (const marker of route.settledMarkers) {
+        expect(body, `${site} ${route.url} missing SSR marker ${marker}`).toContain(marker);
       }
-      // Allow any un-awaited void prefetchQuery work in dashboard loaders to flush.
-      await new Promise((r) => setTimeout(r, 800));
+    };
+
+    // Under same-site and cross-site top-level document GETs, all 3 real Start
+    // SSR routes respond 200 (never redirect to sign-in), settle their SSR
+    // loader/query stream, and skip their lazy D1 setup writes.
+    for (const site of ["same-site", "cross-site"] as const) {
+      for (const route of routes) {
+        await getAuthenticatedSsrRoute(site, route, true);
+      }
       expect(invLinks().length, `${site} inventory`).toBe(0);
       expect(hasAfn(), `${site} currency`).toBe(0);
       expect(themeFileCount(), `${site} editor files`).toBe(0);
@@ -309,21 +333,13 @@ test("authenticated SSR document GETs to inventory, shipping-options, and editor
 
     // Control: the exact same 3 authenticated document GETs under Sec-Fetch-Site: none
     // execute the real Start SSR loaders and trigger all 3 D1 writes.
-    for (const routeUrl of routes) {
-      const res = await page.request.get(routeUrl, {
-        headers: {
-          "sec-fetch-site": "none",
-          "sec-fetch-mode": "navigate",
-          "sec-fetch-dest": "document",
-        },
-      });
-      expect(res.status(), `none ${routeUrl}`).toBe(200);
-      await res.text();
+    for (const route of routes) {
+      await getAuthenticatedSsrRoute("none", route, false);
     }
 
-    await expect.poll(() => invLinks().length, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
-    await expect.poll(hasAfn, { timeout: 10_000 }).toBe(1);
-    await expect.poll(themeFileCount, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(invLinks().length, "none inventory").toBeGreaterThanOrEqual(1);
+    expect(hasAfn(), "none currency").toBe(1);
+    expect(themeFileCount(), "none editor files").toBeGreaterThan(0);
   } finally {
     const createdInvIds = invLinks().map((r) => `'${r.inventory_item_id}'`).join(",");
     execLocalD1(`
