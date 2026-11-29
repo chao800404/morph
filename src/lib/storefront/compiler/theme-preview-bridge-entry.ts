@@ -277,8 +277,6 @@ function isSectionPresentationCommitted(sectionId, enabled) {
   );
 }
 
-const TSR_DEFERRED_PROMISE = Symbol.for("TSR_DEFERRED_PROMISE");
-
 /**
  * Read a property only if it is an own data property (never invoking getters
  * that might throw or cause side effects during a bridge token flush).
@@ -290,46 +288,6 @@ function ownDataProperty(target, key) {
     return desc.value;
   } catch {
     return undefined;
-  }
-}
-
-/**
- * Whether a route match's loaderData holds an unsettled TanStack deferred
- * promise (tagged by defer() / <Await> with status "pending"). Bounded,
- * fail-closed walk that never evaluates getters.
- */
-function hasPendingDeferredPromise(value, seen, depth) {
-  try {
-    if (!value || (typeof value !== "object" && typeof value !== "function")) {
-      return false;
-    }
-    const deferred = ownDataProperty(value, TSR_DEFERRED_PROMISE);
-    if (
-      deferred &&
-      typeof deferred === "object" &&
-      ownDataProperty(deferred, "status") === "pending"
-    ) {
-      return true;
-    }
-    if (depth >= 4 || seen.has(value)) return false;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i += 1) {
-        if (hasPendingDeferredPromise(ownDataProperty(value, i), seen, depth + 1)) {
-          return true;
-        }
-      }
-      return false;
-    }
-    const keys = Object.keys(value);
-    for (let i = 0; i < keys.length; i += 1) {
-      if (hasPendingDeferredPromise(ownDataProperty(value, keys[i]), seen, depth + 1)) {
-        return true;
-      }
-    }
-    return false;
-  } catch {
-    return false;
   }
 }
 
@@ -363,15 +321,11 @@ function subtreeContainsGateForSection(startFiber, sectionId) {
 }
 
 /**
- * Locate the committed React root fiber(s) mounted in the document and verify:
- * 1. Always dereference HostRoot.stateNode.current so stale alternate trees
- *    are never inspected.
- * 2. No ClassComponent error boundary (React Fiber tag 1, which includes
- *    TanStack Router's CatchBoundaryImpl for both render-time Error and
- *    render-time notFound()) currently holds a non-null state.error.
- * 3. A suspended SuspenseComponent (React Fiber tag 13, memoizedState !== null)
- *    on the committed root owns a hidden OffscreenComponent (tag 22) subtree
- *    containing the mounted MorphSectionGate/MorphPageSectionGate for sectionId.
+ * Locate the committed React root fiber(s) mounted in the document and verify
+ * that a suspended SuspenseComponent (React Fiber tag 13, memoizedState !== null)
+ * on the committed root (HostRoot.stateNode.current, never a stale alternate)
+ * owns a hidden OffscreenComponent (tag 22) subtree containing the mounted
+ * MorphSectionGate/MorphPageSectionGate fiber for sectionId.
  * Fails closed (returns false) if no committed root can be inspected or if any
  * error occurs.
  */
@@ -447,10 +401,13 @@ function hasCommittedSuspendedGate(sectionId) {
 /**
  * Whether the hidden list a section gate reads (the root route's
  * morphContent.hiddenSlots, its route context) names the section, while
- * every match of the page the router shows has loaded without error/notFound,
- * at least one match has a pending deferred <Await> promise in its loaderData,
- * AND the live React tree has an active suspended Suspense boundary with no
- * tripped error/not-found boundary.
+ * every match of the page the router shows has loaded without error/notFound
+ * AND the committed React tree has a suspended Suspense boundary whose hidden
+ * Offscreen subtree owns the mounted MorphSectionGate for this section.
+ * Note: React 19's <Await> uses React.use() directly on plain streamed
+ * Promises (without tagging TSR_DEFERRED_PROMISE), so the committed Suspense
+ * fiber check is the authoritative proof that this gate is suspended rather
+ * than unmounted by an ErrorBoundary or notFound() screen.
  */
 function rootRouteHidesSection(sectionId) {
   try {
@@ -458,7 +415,6 @@ function rootRouteHidesSection(sectionId) {
       typeof window === "undefined" ? undefined : window.__morphPreviewRouter;
     const matches = router && router.state && router.state.matches;
     if (!Array.isArray(matches) || matches.length === 0) return false;
-    let hasPendingDeferred = false;
     for (let i = 0; i < matches.length; i += 1) {
       const match = matches[i];
       if (
@@ -469,13 +425,7 @@ function rootRouteHidesSection(sectionId) {
       ) {
         return false;
       }
-      if (!hasPendingDeferred && match.loaderData !== undefined) {
-        if (hasPendingDeferredPromise(match.loaderData, new Set(), 0)) {
-          hasPendingDeferred = true;
-        }
-      }
     }
-    if (!hasPendingDeferred) return false;
     if (!hasCommittedSuspendedGate(sectionId)) return false;
     const root = matches.find((match) => match && match.routeId === "__root__");
     const context = root && root.context;

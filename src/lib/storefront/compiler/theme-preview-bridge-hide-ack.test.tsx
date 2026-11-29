@@ -71,12 +71,6 @@ function pendingDeferred(): Promise<never> {
   return promise;
 }
 
-function settledDeferred(status: "success" | "error"): Promise<void> {
-  const promise = Promise.resolve() as Promise<void> & Record<symbol, unknown>;
-  promise[TSR_DEFERRED_PROMISE] = { status };
-  return promise;
-}
-
 type StandInMatch = {
   routeId: string;
   status: string;
@@ -394,30 +388,9 @@ describe("a hidden section a Suspense fallback stands in for (render finding 2)"
     expect(committed("hero", true)).toBe(false);
   });
 
-  it("does not acknowledge Hide on a render-time error or notFound screen where matches stay success without a pending deferred promise", () => {
-    // Reproduces Codex P2-1: TanStack Router matches can all report status
-    // "success" after a render-time ErrorBoundary or notFound() unmounts the
-    // gate. Without a pending TSR_DEFERRED_PROMISE in loaderData, the bridge
-    // must NOT falsely confirm Hide.
+  it("does not acknowledge Hide when a match carries error or globalNotFound even if Suspense is suspended", () => {
     const page = deferredPage(["hero"]);
     page.suspend();
-    showRouter([
-      rootMatch(visibility(["hero"])),
-      leafMatch("success", { loaderData: { title: "ordinary route" } }),
-    ]);
-    expect(committed("hero", false)).toBe(false);
-
-    showRouter([
-      rootMatch(visibility(["hero"])),
-      leafMatch("success", { loaderData: { released: settledDeferred("success") } }),
-    ]);
-    expect(committed("hero", false)).toBe(false);
-
-    showRouter([
-      rootMatch(visibility(["hero"])),
-      leafMatch("success", { loaderData: { released: settledDeferred("error") } }),
-    ]);
-    expect(committed("hero", false)).toBe(false);
 
     showRouter([
       rootMatch(visibility(["hero"])),
@@ -979,6 +952,56 @@ describe("real @tanstack/react-router render-time error, notFound, sibling Suspe
       await router.invalidate({ sync: true });
     });
     expect(await view.findByTestId("await-fb")).toBeTruthy();
+    expect(hasRegisteredHiddenGate("hero")).toBe(false);
+    expect(committed("hero", false)).toBe(true);
+  });
+
+  it("confirms Hide with a real RouterProvider when <Await> suspends on a plain un-deferred Promise (React 19 / createServerFn streaming)", async () => {
+    let currentPromise: Promise<string> = Promise.resolve("ok");
+    const rootRoute = createRootRoute({
+      beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
+      component: () => <Outlet />,
+    });
+    const indexRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      loader: () => ({ released: currentPromise }),
+      component: () => {
+        const { released } = indexRoute.useLoaderData() as {
+          released: Promise<string>;
+        };
+        return (
+          <Await promise={released} fallback={<div data-testid="plain-await-fb">Loading...</div>}>
+            {() => (
+              <gate.MorphSectionGate
+                slot="hero"
+                render={() => <div data-storefront-section-id="hero">HERO</div>}
+              />
+            )}
+          </Await>
+        );
+      },
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([indexRoute]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    await router.load();
+    (window as unknown as { __morphPreviewRouter?: unknown }).__morphPreviewRouter = router;
+    routeContext.current = visibility(["hero"]);
+    window.history.pushState({}, "", "/");
+    let view!: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<RouterProvider router={router} />);
+    });
+    expect(hasRegisteredHiddenGate("hero")).toBe(true);
+    expect(committed("hero", false)).toBe(true);
+    // Plain un-deferred Promise (no TSR_DEFERRED_PROMISE symbol) — exact React 19 + seroval shape
+    currentPromise = new Promise<string>(() => {});
+    await act(async () => {
+      await router.invalidate({ sync: true });
+    });
+    expect(await view.findByTestId("plain-await-fb")).toBeTruthy();
     expect(hasRegisteredHiddenGate("hero")).toBe(false);
     expect(committed("hero", false)).toBe(true);
   });
