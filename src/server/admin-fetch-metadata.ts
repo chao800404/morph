@@ -61,7 +61,8 @@ function isNonDocumentAdminEndpoint(pathname: string): boolean {
 
 /** `null` when the request may proceed, or the 403 to answer it with. */
 export function refuseSameSiteAdminRequest(request: Request): Response | null {
-  if (header(request, "sec-fetch-site") !== "same-site") return null;
+  const site = header(request, "sec-fetch-site");
+  if (site !== "same-site" && site !== "cross-site") return null;
 
   const method = request.method.toUpperCase();
   const read = method === "GET" || method === "HEAD";
@@ -71,6 +72,36 @@ export function refuseSameSiteAdminRequest(request: Request): Response | null {
     pathname = new URL(request.url).pathname;
   } catch {
     pathname = "";
+  }
+
+  // For cross-site requests, ordinary document navigations rely on SameSite=Lax
+  // cookies, but /api/* and /_serverFn/* endpoints (other than the public
+  // session-less read allowlist below) are never legitimate cross-site
+  // navigation targets (including redirect chains that preserve cross-site).
+  if (site === "cross-site") {
+    if (!isNonDocumentAdminEndpoint(pathname)) return null;
+    if (
+      (read || method === "OPTIONS") &&
+      (pathname.startsWith(PREVIEW_MEDIA_READ_PREFIX) ||
+        isPublicStoreReadPath(pathname))
+    ) {
+      return null;
+    }
+    return new Response(
+      JSON.stringify({
+        error: "CROSS_SITE_API_REQUEST",
+        message: "This endpoint cannot be accessed via a cross-site browser request",
+      }),
+      {
+        status: 403,
+        headers: {
+          "cache-control": "private, no-store",
+          "content-type": "application/json; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          vary: "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest, Sec-Fetch-User",
+        },
+      },
+    );
   }
 
   // Only genuine user-activated top-level navigations (`Sec-Fetch-User: ?1`)

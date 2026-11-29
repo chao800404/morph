@@ -120,16 +120,18 @@ export function isEffectivelyProxied(
   const visited = new Set<string>([record.name.toLowerCase()]);
   let target = record.content.trim().toLowerCase().replace(/\.$/, "");
   for (let depth = 0; depth < 16 && target; depth += 1) {
-    if (visited.has(target)) return false;
+    if (visited.has(target)) return true;
     visited.add(target);
     const next = allRecords.filter((r) => r.name.toLowerCase() === target);
-    if (next.length === 0) return false;
+    // An unresolved target (e.g. another zone in the same Cloudflare account)
+    // cannot be proven unproxied from this zone's DNS list alone: fail closed.
+    if (next.length === 0) return true;
     if (next.some((r) => r.proxied)) return true;
     const cname = next.find((r) => r.type.toUpperCase() === "CNAME");
     if (!cname) return false;
     target = cname.content.trim().toLowerCase().replace(/\.$/, "");
   }
-  return false;
+  return true;
 }
 
 /**

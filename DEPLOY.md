@@ -437,8 +437,9 @@ platform hostname and every preview host as a storefront domain.
 
 Preview hosts are exactly one label directly under `THEME_PREVIEW_HOSTNAME`:
 `pv-<32 hex>` (Live Preview), `bp-<40 hex>` (Build Preview) and the Sandbox
-SDK's `5173-<32 hex>-<token>` host, plus anything under `preview.localhost` for
-local work. The namespace itself and every other host under it are ordinary
+SDK's `5173-<32 hex>-<token>` host (and `preview.localhost` only when
+`THEME_PREVIEW_HOSTNAME` is explicitly configured as `preview.localhost` for
+local work). The namespace itself and every other host under it are ordinary
 storefront or platform hosts, so the namespace can be the client's own zone apex
 (`THEME_PREVIEW_HOSTNAME=showtrue.com.tw`, CMS on `admin-stg.showtrue.com.tw`,
 previews on `pv-….showtrue.com.tw`, storefront on `stg.showtrue.com.tw`).
@@ -454,12 +455,16 @@ on Theme responses, and MIME-based sandboxing of HTML/SVG artifacts.
 Worker for every proxied hostname under the namespace that no Custom Domain
 claims. `platform:ensure` therefore reads every DNS record in the zone
 (paginated, unfiltered) and refuses the Route, writing nothing, while any
-proxied record under it (other than `*.<namespace>` itself) is not a Custom
-Domain bound to this Worker. DNS-only records (`www`, the apex, mail) are
-fine: Routes run only on proxied traffic. The inventory repeats the check on
-every `deploy:verify` and before and after every deploy: a new proxied record
-under the wildcard is drift (`wildcard-captures-proxied-record`). Make such a
-record DNS-only, connect it as a storefront domain, or remove it.
+effectively proxied record under it (other than `*.<namespace>` itself) is not
+a Custom Domain bound to this Worker, or when an ancestor proxied wildcard covers
+the namespace. Direct DNS-only A/AAAA/MX/TXT records (`www` pointing to a
+DNS-only in-zone apex, the apex itself, mail) are fine, whereas a DNS-only CNAME
+that resolves to an in-zone proxied record or an unresolved external target
+(which Cloudflare may still proxy across zones in the same account) is refused
+fail-closed. The inventory repeats the check on every `deploy:verify` and before
+and after every deploy: a new proxied or effectively proxied record under the
+wildcard is drift (`wildcard-captures-proxied-record`). Point it directly to a
+DNS-only non-CNAME target, connect it as a storefront domain, or remove it.
 
 **Wildcard DNS, create-only.** After the Route, `platform:ensure` ensures
 `*.<namespace>` exists as a proxied `AAAA 100::`. A record already at exactly

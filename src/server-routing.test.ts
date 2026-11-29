@@ -362,17 +362,32 @@ describe("the Worker entry's host routing", () => {
       expect(answered.core).toBe(0);
     });
 
-    it("may navigate to the CMS at the top level", async () => {
+    it("may navigate to the CMS at the top level when user-activated", async () => {
       const { body, answered } = await route(
         "cms.morph.example",
         "/store/sf/themes/th/editor",
-        sameSite("navigate", "document"),
+        {
+          headers: {
+            ...sameSite("navigate", "document").headers,
+            "sec-fetch-user": "?1",
+          },
+        },
       );
       expect(body).toBe("core");
       expect(answered.core).toBe(1);
     });
 
-    it("may read signed preview media and the public Store API", async () => {
+    it("is refused a script-initiated top-level navigation (no Sec-Fetch-User: ?1)", async () => {
+      const { status, answered } = await route(
+        "cms.morph.example",
+        "/store/sf/themes/th/editor",
+        sameSite("navigate", "document"),
+      );
+      expect(status).toBe(403);
+      expect(answered.core).toBe(0);
+    });
+
+    it("may read signed preview media and the public Store API, but not stateful Store routes", async () => {
       const media = await route(
         "cms.morph.example",
         "/_morph/preview-media/0b0e7f0a-1111-4222-8333-444455556666?e=1&s=x",
@@ -385,6 +400,21 @@ describe("the Worker entry's host routing", () => {
         sameSite("cors", "empty"),
       );
       expect(catalog.body).toBe("core");
+      for (const path of ["/api/store/carts/c1", "/api/store/customers/me"]) {
+        const refusedCms = await route(
+          "cms.morph.example",
+          path,
+          sameSite("cors", "empty"),
+        );
+        expect(refusedCms.status, `cms ${path}`).toBe(403);
+        expect(refusedCms.answered.core, `cms ${path}`).toBe(catalog.answered.core);
+        const refusedPv = await route(
+          "pv-0123456789abcdef0123456789abcdef.preview.morph.example",
+          path,
+          sameSite("cors", "empty"),
+        );
+        expect(refusedPv.answered.core, `pv ${path}`).toBe(catalog.answered.core);
+      }
     });
 
     it("may load Morph's own static files, which read no cookie", async () => {

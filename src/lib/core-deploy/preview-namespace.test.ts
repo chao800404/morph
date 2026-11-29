@@ -377,6 +377,22 @@ describe("platform:ensure at the zone apex", () => {
     expect(api.requests.some((r) => r.method === "DELETE")).toBe(false);
   });
 
+  it("refuses when an unproxied CNAME under the wildcard points to an unresolved external target (fail-closed)", async () => {
+    const state = clientZone({ route: false });
+    state.dns![ZONE]!.push({
+      id: "dns-ext-cname",
+      type: "CNAME",
+      name: `ext.${APEX}`,
+      content: "app.other-zone.example.net",
+      proxied: false,
+    });
+    const { api, run } = await setup(state);
+    const result = await run();
+    expect(result.status).toBe("refused");
+    expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/ext\.example\.com/);
+    expect(api.writes()).toEqual([]);
+  });
+
   it("refuses when an unproxied CNAME under the wildcard resolves via a CNAME chain to an in-zone proxied record", async () => {
     const state = clientZone({ route: false });
     state.dns![ZONE]!.push(

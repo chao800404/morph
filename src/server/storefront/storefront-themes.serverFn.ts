@@ -92,11 +92,18 @@ export const getStorefrontThemeEditor = createServerFn({ method: "POST" })
       const editorOrigin = request
         ? new URL(request.url).origin
         : process.env.PUBLIC_URL || "http://localhost:3000";
-      await storefrontDal.ensureStoredStarterPreview({
-        storefrontId: data.storefrontId,
-        themeId: data.themeId,
-        createdBy: authContext.user.id,
-      });
+      const fetchSite = (request?.headers?.get("sec-fetch-site") ?? "")
+        .trim()
+        .toLowerCase();
+      // Never mutate Starter files or home documents during a same-site or
+      // cross-site top-level navigation GET (even when user-activated).
+      if (fetchSite !== "same-site" && fetchSite !== "cross-site") {
+        await storefrontDal.ensureStoredStarterPreview({
+          storefrontId: data.storefrontId,
+          themeId: data.themeId,
+          createdBy: authContext.user.id,
+        });
+      }
       // The product catalog is no longer installed or updated here: like a
       // Starter upgrade, it waits for its author's review.
       const [context, starterUpgrade] = await Promise.all([

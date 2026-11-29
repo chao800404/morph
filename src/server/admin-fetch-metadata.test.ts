@@ -140,11 +140,31 @@ describe("requests that are not this gate's to judge", () => {
   it.each([
     ["the CMS's own pages", { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" }],
     ["a typed address or bookmark", { "sec-fetch-site": "none", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }],
-    ["another site, where SameSite=Lax already withholds the session", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors" }],
     ["a client that sends no Fetch Metadata: an API key, the sync CLI, a container", {}],
   ])("passes %s through to the route's own checks", (_label, headers) => {
     for (const method of ["GET", "POST", "DELETE"]) {
       expect(refuseSameSiteAdminRequest(request("/api/admin/products", headers, method))).toBeNull();
+    }
+  });
+
+  it("passes cross-site document navigations and public Store reads, but refuses cross-site /api/* and /_serverFn/*", () => {
+    expect(
+      refuseSameSiteAdminRequest(
+        request("/dashboard", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }),
+      ),
+    ).toBeNull();
+    expect(
+      refuseSameSiteAdminRequest(
+        request("/api/store/products", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors" }),
+      ),
+    ).toBeNull();
+    for (const path of ["/api/admin/inventory-items", "/_serverFn/abc", "/api/store/carts/c1"]) {
+      expect(
+        refuseSameSiteAdminRequest(
+          request(path, { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-user": "?1" }),
+        )?.status,
+        path,
+      ).toBe(403);
     }
   });
 });

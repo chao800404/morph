@@ -11,6 +11,8 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPlatformProxy } from "wrangler";
+import { refuseSameSiteAdminRequest } from "./admin-fetch-metadata";
+import { isPublicStoreReadPath } from "@/lib/storefront/service/storefront-request-routing";
 
 /**
  * A storefront and the CMS on one site (`stg.showtrue.com.tw` and
@@ -790,5 +792,45 @@ describe("/api/auth/* writes", () => {
       }),
     });
     expect(response.status).toBe(200);
+  });
+});
+
+describe("/api/store/* same-site GET allowlist through the real Store handler", () => {
+  it("allows public catalog GET /api/store/products through the gate into the real Store handler", async () => {
+    const req = new Request(`${ADMIN_ORIGIN}/api/store/products?limit=1`, {
+      method: "GET",
+      headers: {
+        "sec-fetch-site": "same-site",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-dest": "empty",
+        origin: STOREFRONT_ORIGIN,
+        cookie: adminSessionCookie,
+      },
+    });
+    expect(refuseSameSiteAdminRequest(req)).toBeNull();
+    expect(isPublicStoreReadPath(new URL(req.url).pathname)).toBe(true);
+    const res = await storeRoute.options.server.handlers.GET!({ request: req });
+    // Reaches the real Store handler (publishable key check or 200), not the 403 same-site gate.
+    expect(res.status).not.toBe(403);
+    expect([200, 400, 401]).toContain(res.status);
+  });
+
+  it("refuses stateful cart and customer GETs at both the CMS same-site gate and preview-host allowlist", async () => {
+    for (const path of ["/api/store/carts/cart_1", "/api/store/customers/me"]) {
+      const req = new Request(`${ADMIN_ORIGIN}${path}`, {
+        method: "GET",
+        headers: {
+          "sec-fetch-site": "same-site",
+          "sec-fetch-mode": "cors",
+          "sec-fetch-dest": "empty",
+          origin: STOREFRONT_ORIGIN,
+          cookie: adminSessionCookie,
+        },
+      });
+      const refused = refuseSameSiteAdminRequest(req);
+      expect(refused?.status, path).toBe(403);
+      expect(await refused!.json()).toMatchObject({ error: "SAME_SITE_REQUEST" });
+      expect(isPublicStoreReadPath(path), path).toBe(false);
+    }
   });
 });
