@@ -42,6 +42,7 @@
  * Morph's own static files (platform-assets.ts) are answered before this
  * gate: they are public files that read no cookie.
  */
+import { getRequest } from "@tanstack/react-start/server";
 import { isPublicStoreReadPath } from "@/lib/storefront/service/storefront-request-routing";
 
 const PREVIEW_MEDIA_READ_PREFIX = "/_morph/preview-media/";
@@ -63,6 +64,20 @@ export function isUntrustedFetchSiteRequest(
   if (!request) return false;
   const site = header(request, "sec-fetch-site");
   return site === "same-site" || site === "cross-site";
+}
+
+/**
+ * Ambient-request variant for DAL lazy-initialization helpers that may be
+ * reached indirectly from any dashboard SSR loader (e.g. shipping options ->
+ * currencyDal.getStoreSettings -> ensureCurrencyData). Safe to call outside
+ * an HTTP request context (returns false when getRequest() is unavailable).
+ */
+export function isCurrentRequestUntrustedFetchSite(): boolean {
+  try {
+    return isUntrustedFetchSiteRequest(getRequest());
+  } catch {
+    return false;
+  }
 }
 
 function isNonDocumentAdminEndpoint(pathname: string): boolean {

@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
+import { isCurrentRequestUntrustedFetchSite } from "@/server/admin-fetch-metadata";
 import {
   storefronts,
   storefrontThemes,
@@ -1055,6 +1056,7 @@ export const storefrontDal = {
     themeId: string;
     createdBy: string;
   }): Promise<boolean> {
+    if (isCurrentRequestUntrustedFetchSite()) return false;
     const db = await getDb();
     const stored = await readStoredStarterVersion(
       db,

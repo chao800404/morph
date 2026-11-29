@@ -33,7 +33,10 @@ import { isPublicStoreReadPath } from "@/lib/storefront/service/storefront-reque
  * local D1) and the mailer.
  */
 
-const state = vi.hoisted(() => ({ env: {} as Record<string, unknown> }));
+const state = vi.hoisted(() => ({
+  env: {} as Record<string, unknown>,
+  activeRequest: undefined as Request | undefined,
+}));
 vi.mock("cloudflare:workers", () => ({ env: state.env, waitUntil: () => {} }));
 vi.mock("@/server/build-sandbox", () => ({ Sandbox: class {} }));
 vi.mock("@/server/preview-sandbox", () => ({ PreviewSandbox: class {} }));
@@ -47,6 +50,7 @@ vi.mock("@tanstack/react-start/server", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-start/server")>();
   return {
     ...actual,
+    getRequest: () => state.activeRequest,
     createStartHandler: () => async (request: Request) => {
       const pathname = new URL(request.url).pathname;
       if (pathname.startsWith("/api/store/") && request.method === "GET") {
@@ -931,5 +935,49 @@ describe("/api/store/* same-site GET allowlist through the real Store handler", 
       expect(refuseSameSiteAdminRequest(req)?.status, site).toBe(403);
     }
     expect(await count("inventory_items")).toBe(before);
+  });
+
+  it("leaves real D1 state unchanged when currency, inventory, or Starter helpers run under a same-site or cross-site document GET", async () => {
+    const [{ currencyDal }, { inventoryDal }, { storefrontDal }] = await Promise.all([
+      import("@/lib/currency/dal/currency.dal"),
+      import("@/lib/inventory/dal/inventory.dal"),
+      import("@/lib/storefront/dal/storefront.dal"),
+    ]);
+    const storesBefore = await count("stores");
+    const currenciesBefore = await count("currencies");
+    const invBefore = await count("inventory_items");
+    const filesBefore = await count("storefront_theme_files");
+
+    try {
+      for (const site of ["same-site", "cross-site"]) {
+        state.activeRequest = new Request(`${ADMIN_ORIGIN}/dashboard/settings/store`, {
+          method: "GET",
+          headers: {
+            "sec-fetch-site": site,
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+            "sec-fetch-user": "?1",
+            cookie: adminSessionCookie,
+          },
+        });
+        await currencyDal.getStoreSettings();
+        expect(await inventoryDal.reconcileManagedVariants(), site).toBe(0);
+        expect(
+          await storefrontDal.ensureStoredStarterPreview({
+            storefrontId: "sf_readonly",
+            themeId: "th_readonly",
+            createdBy: accounts.admin.id,
+          }),
+          site,
+        ).toBe(false);
+      }
+    } finally {
+      state.activeRequest = undefined;
+    }
+
+    expect(await count("stores")).toBe(storesBefore);
+    expect(await count("currencies")).toBe(currenciesBefore);
+    expect(await count("inventory_items")).toBe(invBefore);
+    expect(await count("storefront_theme_files")).toBe(filesBefore);
   });
 });
