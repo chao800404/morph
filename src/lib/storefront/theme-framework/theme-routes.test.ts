@@ -570,5 +570,35 @@ describe("whether a route Document's page is a page of the source (PR #495)", ()
         ),
       ).toBe(false);
     });
+
+    it("an index route inside a pathless group is the page at its path", () => {
+      // `(marketing)/index.tsx` and `shop/_auth/index.tsx` add no URL segment
+      // of their own: an index matches its parent exactly, so it is the page
+      // there, even though its last file segment is pathless.
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/(marketing)/index.tsx",
+              "/",
+              "{ component: Page }",
+            ),
+          ],
+          "/",
+        ),
+      ).toBe(true);
+      expect(
+        isPage(
+          [
+            routeFile(
+              "src/routes/shop/_auth/index.tsx",
+              "/shop/",
+              "{ component: Page }",
+            ),
+          ],
+          "/shop",
+        ),
+      ).toBe(true);
+    });
   });
 });
