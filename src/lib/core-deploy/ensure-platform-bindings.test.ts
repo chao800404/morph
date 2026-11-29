@@ -39,6 +39,11 @@ afterEach(async () => {
 });
 
 async function setup(state: MockState) {
+  // platform:ensure now also creates the preview's wildcard DNS record. These
+  // tests are about Custom Domains and Routes, so the zone already has a
+  // proxied `*.preview.example.com` and DNS is never a step here; the DNS
+  // step has its own suite (preview-namespace.test.ts).
+  state.dns ??= { [ZONE]: [{ id: "dns-preview", type: "AAAA", name: "*.preview.example.com", content: "100::", proxied: true }] };
   const api = await startMockCloudflareApi(state);
   apis.push(api);
   const inventory = createInventoryApi({ baseUrl: api.baseUrl, token: "inventory-token", accountId: ACCOUNT });
@@ -67,6 +72,8 @@ describe("platform:ensure", () => {
       "admin.example.com:created",
       "ops.example.com:created",
       "*.preview.example.com/*:created",
+      // The DNS step, after the Route: the zone's record is already there.
+      "*.preview.example.com:present",
     ]);
     expect(writes(api)).toEqual([
       `PUT /accounts/${ACCOUNT}/workers/domains`,
@@ -99,17 +106,18 @@ describe("platform:ensure", () => {
     // First attach (admin) refused by the API; nothing after it is attempted.
     const first = await run();
     expect(first.status).toBe("failed");
-    expect(first.steps.map((s) => s.outcome)).toEqual(["failed", "not-attempted", "not-attempted"]);
+    // Four steps: two Custom Domains, the Route, the (present) DNS record.
+    expect(first.steps.map((s) => s.outcome)).toEqual(["failed", "not-attempted", "not-attempted", "not-attempted"]);
     expect(writes(api)).toEqual([`PUT /accounts/${ACCOUNT}/workers/domains`]);
 
     // Second run: the route create fails once, after both domains are bound.
     api.faults.push({ method: "POST", path: `/zones/${ZONE}/workers/routes`, times: 1, status: 400 });
     const second = await run();
-    expect(second.steps.map((s) => s.outcome)).toEqual(["created", "created", "failed"]);
+    expect(second.steps.map((s) => s.outcome)).toEqual(["created", "created", "failed", "not-attempted"]);
 
     const third = await run();
     expect(third.status).toBe("complete");
-    expect(third.steps.map((s) => s.outcome)).toEqual(["present", "present", "created"]);
+    expect(third.steps.map((s) => s.outcome)).toEqual(["present", "present", "created", "present"]);
     expect(writes(api).filter((w) => w.startsWith("PUT"))).toHaveLength(3);
     expect(writes(api).filter((w) => w.startsWith("POST"))).toHaveLength(2);
   });
@@ -151,6 +159,7 @@ describe("platform:ensure", () => {
       "admin.example.com:refused",
       "ops.example.com:not-attempted",
       "*.preview.example.com/*:not-attempted",
+      "*.preview.example.com:not-attempted",
     ]);
     expect(result.steps[0]!.detail).toMatch(/ops\.example\.com changed since the first read/);
     expect(api.writes()).toEqual([]);

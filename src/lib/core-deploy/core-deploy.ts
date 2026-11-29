@@ -286,7 +286,7 @@ async function ensureLocked(deps: CoreDeployDeps, prepared: Prepared): Promise<R
   const verdict = await inventory(deps, prepared, "strict");
   report(deps, "ensure-verify", verdict, target.workerName);
   if (prepared.manifest.routes.length > 0) {
-    deps.log("[core-deploy] platform:ensure: a Route exists; verify the preview namespace's wildcard DNS, TLS and HTTP separately (DEPLOY.md).");
+    deps.log("[core-deploy] platform:ensure: the preview Route and wildcard DNS record exist; verify the preview hosts' TLS and HTTP separately (DEPLOY.md).");
   }
   return { exitCode: verdictExit(verdict), problems: [] };
 }

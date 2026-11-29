@@ -7,8 +7,10 @@ import { normalizeStorefrontHostname } from "../storefront/service/storefront-ho
 import type { Parsed } from "./deploy-target";
 
 /**
- * What Morph Core binds to its own Worker: the platform's Custom Domains and
- * the preview namespace's wildcard Route.
+ * What Morph Core binds to its own Worker: the platform's Custom Domains, the
+ * preview namespace's wildcard Route, and the wildcard DNS record that makes
+ * the namespace resolve (`*.<namespace>`, create-only; see
+ * ensure-platform-bindings.ts).
  *
  * Derived from the Worker vars — the same values the request path reads to
  * reserve these hostnames (`platform-hostnames.ts`) — so nothing is bound
@@ -29,6 +31,18 @@ export type PlatformManifest = Readonly<{
 
 export function previewRoutePattern(previewHostname: string): string {
   return `*.${previewHostname}/*`;
+}
+
+/**
+ * The wildcard DNS record each preview Route needs, `*.<host>` for
+ * `*.<host>/*`: derived from the Routes, so a manifest that names a Route
+ * always names its record.
+ */
+export function previewDnsNames(manifest: PlatformManifest): string[] {
+  return manifest.routes
+    .map((route) => normalizeRoutePattern(route.pattern))
+    .filter((pattern) => pattern.startsWith("*."))
+    .map((pattern) => `*.${routePatternHostname(pattern)}`);
 }
 
 export function platformManifest(
@@ -55,7 +69,7 @@ export function platformManifest(
       throw new Error(`platform hostname ${hostname} is not reserved by the runtime`);
     }
   }
-  if (read.previewHostname && !isPreviewHostname(`a.${read.previewHostname}`, vars)) {
+  if (read.previewHostname && !isPreviewHostname(`pv-${"0".repeat(32)}.${read.previewHostname}`, vars)) {
     throw new Error(`preview namespace ${read.previewHostname} is not reserved by the runtime`);
   }
 

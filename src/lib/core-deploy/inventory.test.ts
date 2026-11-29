@@ -42,7 +42,12 @@ afterEach(async () => {
   for (const api of apis.splice(0)) await api.close();
 });
 
-/** A healthy account: the platform domain and Route, and two storefronts' domains. */
+/**
+ * A healthy account: the platform domain and Route, and two storefronts'
+ * domains. Since the preview Route also needs its wildcard DNS record (the
+ * inventory reports a missing one, preview-namespace.test.ts), the healthy
+ * zone has a proxied `*.preview.example.com`.
+ */
 function healthyState(): MockState {
   const admin = domain("admin.example.com");
   const shopA = domain("shop-a.example.com");
@@ -55,6 +60,7 @@ function healthyState(): MockState {
         { id: "route-foreign", pattern: "blog.example.com/*", script: "blog-worker" },
       ],
     },
+    dns: { [ZONE]: [{ id: "dns-preview", type: "AAAA", name: "*.preview.example.com", content: "100::", proxied: true }] },
     d1: {
       [D1_ID]: [
         row("shop-a.example.com", shopA.id),
@@ -220,11 +226,14 @@ describe("the binding inventory", () => {
   });
 
   it("reports a storefront domain inside the preview namespace", async () => {
+    // A preview host's label (pv-…): since only pv-/bp-/SDK labels are
+    // preview hosts, the former `t1.preview.example.com` is an ordinary
+    // storefront host now (platform-hostnames.ts, isPreviewHostname).
     const state = healthyState();
     state.d1[D1_ID] = state.d1[D1_ID]!.filter((r) => r.status !== "pending");
-    const hidden = domain("t1.preview.example.com");
+    const hidden = domain("pv-t1.preview.example.com");
     state.domains.push(hidden);
-    state.d1[D1_ID]!.push(row("t1.preview.example.com", hidden.id));
+    state.d1[D1_ID]!.push(row("pv-t1.preview.example.com", hidden.id));
     const { verdict } = await verdictFor(state);
     expect(kinds(verdict)).toEqual(["storefront-domain-in-preview-namespace"]);
   });

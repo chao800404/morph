@@ -1,13 +1,20 @@
 import {
   CloudflareReadError,
+  type DnsRecord,
   type InventoryApi,
   type WorkerDomain,
   type Zone,
   type ZoneRoute,
 } from "./cloudflare-api";
-import { isPreviewHostname } from "../storefront/service/platform-hostnames";
+import { isPreviewReservedHostname } from "../storefront/service/platform-hostnames";
 import type { DeployTarget } from "./deploy-target";
-import { isInZone, routePatternHostname, type PlatformManifest } from "./platform-manifest";
+import {
+  isInZone,
+  previewDnsNames,
+  routeMatchesHostname,
+  routePatternHostname,
+  type PlatformManifest,
+} from "./platform-manifest";
 
 /**
  * The Worker's hostname bindings, read before and after a Core deploy and
@@ -24,7 +31,12 @@ import { isInZone, routePatternHostname, type PlatformManifest } from "./platfor
  * - every Custom Domain in the account, unfiltered, so a hostname bound to
  *   another Worker is visible rather than filtered out;
  * - every Workers Route in the platform zone, unfiltered, for the same reason;
- * - the zone itself, to check that each platform hostname belongs to it.
+ * - the zone itself, to check that each platform hostname belongs to it;
+ * - when a preview Route is expected, every DNS record in the zone
+ *   (unfiltered, every page): the wildcard record `*.<namespace>` must exist
+ *   and be Morph's own placeholder (proxied `AAAA 100::`), and no other
+ *   proxied record under the namespace may be left for the wildcard Route to
+ *   capture.
  *
  * There is no count rule. A count can hide a dropped binding behind a new
  * one; every expectation is a hostname or pattern with its identity.
@@ -54,7 +66,62 @@ export type InventorySnapshot = Readonly<{
   storefrontDomains: readonly StorefrontDomainRow[];
   customDomains: readonly WorkerDomain[];
   zoneRoutes: readonly ZoneRoute[];
+  /** Every DNS record in the zone; read only when the manifest names a preview Route. */
+  zoneDnsRecords?: readonly DnsRecord[];
 }>;
+
+/**
+ * The wildcard record `platform:ensure` creates for a preview namespace: a
+ * proxied AAAA to the discard prefix. It names no origin; it exists only so
+ * that the names resolve to Cloudflare, where the wildcard Route answers.
+ */
+export const PREVIEW_DNS_RECORD = { type: "AAAA", content: "100::" } as const;
+
+/**
+ * Whether a record at the wildcard name is that placeholder, whoever made it.
+ *
+ * Anything else there is an existing wildcard with a meaning of its own: a
+ * proxied record to an origin is already serving every unnamed host under the
+ * zone, and the preview Route would take all of those hosts over the moment
+ * it exists. That is never accepted as "the record is already there".
+ */
+export function isPreviewPlaceholderRecord(record: DnsRecord): boolean {
+  return (
+    record.proxied &&
+    record.type.toUpperCase() === PREVIEW_DNS_RECORD.type &&
+    record.content.trim().toLowerCase() === PREVIEW_DNS_RECORD.content
+  );
+}
+
+/** The records named exactly `name` (lowercased, as read). */
+export function dnsRecordsNamed(snapshot: InventorySnapshot, name: string): readonly DnsRecord[] {
+  const wanted = name.toLowerCase();
+  return (snapshot.zoneDnsRecords ?? []).filter((record) => record.name === wanted);
+}
+
+/**
+ * Proxied records a wildcard Route would capture: strictly under the Route's
+ * host (a Route `*.<ns>/*` never matches `<ns>` itself), other than the
+ * wildcard record `*.<ns>`, and not a Custom Domain `isOurs` accepts (a
+ * Custom Domain takes precedence over a Route). A DNS-only record is never
+ * captured: Routes run only on proxied traffic.
+ */
+export function capturedProxiedRecords(
+  pattern: string,
+  snapshot: InventorySnapshot,
+  isOurs: (domain: WorkerDomain) => boolean,
+): DnsRecord[] {
+  const base = routePatternHostname(pattern);
+  const wildcard = `*.${base}`;
+  return (snapshot.zoneDnsRecords ?? []).filter(
+    (record) =>
+      record.proxied &&
+      record.name !== wildcard &&
+      record.name.endsWith(`.${base}`) &&
+      routeMatchesHostname(pattern, record.name.replace(/^\*\./, "x.")) &&
+      !snapshot.customDomains.some((domain) => domain.hostname === record.name && isOurs(domain)),
+  );
+}
 
 function toRow(raw: Record<string, unknown>): StorefrontDomainRow {
   const text = (key: string) => (typeof raw[key] === "string" ? (raw[key] as string) : null);
@@ -86,6 +153,7 @@ export async function readInventory(
   const rows = (await api.queryD1(databaseId, STOREFRONT_DOMAIN_ROWS_SQL)).map(toRow);
   const customDomains = await api.listWorkerDomains();
   const zoneRoutes = await api.listZoneRoutes(manifest.zoneId);
+  const zoneDnsRecords = previewDnsNames(manifest).length > 0 ? await api.listDnsRecords(manifest.zoneId) : undefined;
   return {
     readAt: now().toISOString(),
     accountId: target.accountId,
@@ -93,6 +161,7 @@ export async function readInventory(
     storefrontDomains: rows,
     customDomains,
     zoneRoutes,
+    ...(zoneDnsRecords ? { zoneDnsRecords } : {}),
   };
 }
 
@@ -116,7 +185,12 @@ export type DiscrepancyKind =
   | "storefront-domain-pending"
   | "binding-removed"
   | "binding-reassigned"
-  | "custom-domain-disabled";
+  | "custom-domain-disabled"
+  | "preview-dns-missing"
+  | "preview-dns-not-proxied"
+  | "preview-dns-foreign-wildcard"
+  | "preview-dns-changed"
+  | "wildcard-captures-proxied-record";
 
 export type Discrepancy = Readonly<{
   kind: DiscrepancyKind;
@@ -131,7 +205,12 @@ export type CompareMode = "strict" | "bootstrap";
 const BOOTSTRAP_TOLERATED: ReadonlySet<DiscrepancyKind> = new Set([
   "platform-domain-missing",
   "platform-route-missing",
+  "preview-dns-missing",
 ]);
+
+function dnsIdentity(record: DnsRecord): string {
+  return `${record.id}:${record.type}:${record.content}:proxied=${record.proxied}`;
+}
 
 function identity(domain: WorkerDomain): string {
   return `${domain.hostname} id=${domain.id} service=${domain.service} environment=${domain.environment} zone=${domain.zoneId} enabled=${domain.enabled ?? "?"} previews=${domain.previewsEnabled ?? "?"}`;
@@ -211,11 +290,12 @@ export function compareInventory(input: {
   for (const row of snapshot.storefrontDomains) {
     if (platform.has(row.hostname)) continue;
     const bound = byHostname.get(row.hostname) ?? [];
-    // Routing classifies preview hosts first (the runtime's own predicate), so
-    // a storefront domain inside the preview namespace is not served as the
-    // storefront, whatever its binding says.
-    if (row.status !== "failed" && isPreviewHostname(row.hostname, previewEnv)) {
-      add("storefront-domain-in-preview-namespace", `${row.hostname}|${row.id}`, `${row.hostname} (row ${row.id}, ${row.status}) is inside the preview namespace ${manifest.previewNamespace ?? "preview.localhost"}; routing treats it as a preview host`);
+    // Routing answers preview hosts first (pv-/bp- labels and the SDK host
+    // under the namespace), so a storefront domain there is not served as
+    // the storefront, whatever its binding says. Other hosts under the
+    // namespace (stg., www., the apex) are ordinary storefront hosts.
+    if (row.status !== "failed" && isPreviewReservedHostname(row.hostname, previewEnv)) {
+      add("storefront-domain-in-preview-namespace", `${row.hostname}|${row.id}`, `${row.hostname} (row ${row.id}, ${row.status}) has a preview host's label under the preview namespace ${manifest.previewNamespace ?? "(none)"}; routing treats it as a preview host`);
     }
     if (row.status === "pending") pending.push(`${row.id}|${row.hostname}`);
     if (row.status === "active" && input.baseline) {
@@ -291,10 +371,57 @@ export function compareInventory(input: {
         add("platform-route-changed", `${pattern}|${before}|${after}`, `${pattern} changed during the deploy: before ${before}, after ${after || "nothing"}`);
       }
     }
+    // The wildcard Route runs this Worker for every proxied host under it
+    // that no Custom Domain claims: such a record would be served by Core
+    // (as a storefront host) without anyone having connected it. Checked
+    // whether or not the Route exists yet, and on every read: a new proxied
+    // record under the namespace is drift.
+    for (const record of capturedProxiedRecords(pattern, snapshot, ours)) {
+      add(
+        "wildcard-captures-proxied-record",
+        `${pattern}|${record.id}|${record.name}`,
+        `${record.name} (${record.type} ${record.content}, ${record.id}) is proxied under ${pattern} and is not a Custom Domain of this Worker: the wildcard Route would capture it. Make it DNS-only, connect it as a storefront domain, or remove it.`,
+      );
+    }
   }
   for (const route of snapshot.zoneRoutes) {
     if (route.script === target.workerName && !expectedPatterns.has(route.pattern)) {
       add("unknown-route", `${route.pattern}|${route.id}`, `Route ${route.pattern} (${route.id}) runs this Worker and is not in the platform config`);
+    }
+  }
+
+  // The preview namespace's wildcard DNS record. Only Morph's placeholder
+  // (proxied AAAA 100::) is accepted at the exact name. One that is not
+  // proxied sends preview hosts past the Worker; a proxied one to an origin
+  // is somebody's existing wildcard, whose hosts the Route would take over.
+  // Neither is tolerated by a bootstrap, and neither is ever changed here.
+  for (const name of previewDnsNames(manifest)) {
+    const present = dnsRecordsNamed(snapshot, name);
+    if (present.length === 0) {
+      add("preview-dns-missing", name, `${name} has no DNS record in zone ${snapshot.zone.name}; preview hosts do not resolve`);
+    }
+    for (const record of present) {
+      if (!record.proxied) {
+        add(
+          "preview-dns-not-proxied",
+          `${name}|${record.id}`,
+          `${name} has a ${record.type} record (${record.id}, ${record.content}) that is not proxied: preview hosts would bypass the Worker. Proxy or remove it by hand; platform:ensure never changes a DNS record.`,
+        );
+      } else if (!isPreviewPlaceholderRecord(record)) {
+        add(
+          "preview-dns-foreign-wildcard",
+          `${name}|${record.id}`,
+          `${name} already has a proxied ${record.type} record (${record.id}) to ${record.content}: an existing wildcard that serves every unnamed host under ${snapshot.zone.name} from that origin. The preview Route would run this Worker for all of those hosts instead. Decide what happens to them, then remove the record or replace it by hand with a proxied ${PREVIEW_DNS_RECORD.type} ${PREVIEW_DNS_RECORD.content}; platform:ensure never changes a DNS record.`,
+        );
+      }
+    }
+    if (input.baseline) {
+      const ids = (s: InventorySnapshot) => dnsRecordsNamed(s, name).map(dnsIdentity).sort().join(",");
+      const before = ids(input.baseline);
+      const after = ids(snapshot);
+      if (before !== "" && before !== after) {
+        add("preview-dns-changed", `${name}|${before}|${after}`, `${name} changed during the deploy: before ${before}, after ${after || "nothing"}`);
+      }
     }
   }
 
@@ -507,6 +634,15 @@ export function bindingIdentities(snapshot: InventorySnapshot, workerName: strin
     zoneRoutes: snapshot.zoneRoutes
       .filter((r) => r.script === workerName)
       .map((r) => ({ pattern: r.pattern, id: r.id })),
+    // The wildcard records and every proxied record, by identity; DNS-only
+    // records are left out of the report.
+    ...(snapshot.zoneDnsRecords
+      ? {
+          proxiedDnsRecords: snapshot.zoneDnsRecords
+            .filter((r) => r.proxied || r.name.startsWith("*."))
+            .map((r) => ({ name: r.name, id: r.id, type: r.type, content: r.content, proxied: r.proxied })),
+        }
+      : {}),
     storefrontDomains: snapshot.storefrontDomains.map((r) => ({
       hostname: r.hostname,
       status: r.status,

@@ -32,6 +32,17 @@ export type MockDomain = {
 
 export type MockRoute = { id: string; pattern: string; script?: string };
 
+export type MockDnsRecord = {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  proxied: boolean;
+  proxiable?: boolean;
+  ttl?: number;
+  comment?: string | null;
+};
+
 export type MockState = {
   accountId: string;
   zones: Array<{ id: string; name: string }>;
@@ -39,7 +50,12 @@ export type MockState = {
   routes: Record<string, MockRoute[]>;
   /** database_id to `storefront_domains` rows as the D1 query returns them. */
   d1: Record<string, Array<Record<string, unknown>>>;
+  /** zone id to its DNS records; a zone without an entry has none. */
+  dns?: Record<string, MockDnsRecord[]>;
 };
+
+/** Page size of the mock's DNS list (the real endpoint's default is 100). */
+export const MOCK_DNS_PER_PAGE = 2;
 
 export type Reply = Readonly<{ status: number; body: unknown; headers?: Record<string, string> }>;
 
@@ -135,6 +151,41 @@ function coreHandler(request: RecordedRequest, state: MockState): Reply | undefi
       const route: MockRoute = { id: mockId("r"), pattern: input.pattern, ...(input.script ? { script: input.script } : {}) };
       routes.push(route);
       return ok(route);
+    }
+  }
+  if ((match = path.match(/^\/zones\/([^/]+)\/dns_records$/))) {
+    const zoneId = match[1]!;
+    if (!state.zones.some((z) => z.id === zoneId)) return apiError(404, 1001, "Invalid zone identifier");
+    const records = ((state.dns ??= {})[zoneId] ??= []);
+    if (method === "GET") {
+      // Paginated, as the real endpoint is: page/per_page in, result_info out.
+      const perPage = Number(request.query.get("per_page") ?? MOCK_DNS_PER_PAGE);
+      const page = Number(request.query.get("page") ?? 1);
+      const slice = records.slice((page - 1) * perPage, page * perPage);
+      return ok(slice, {
+        result_info: {
+          page,
+          per_page: perPage,
+          count: slice.length,
+          total_count: records.length,
+          total_pages: Math.max(1, Math.ceil(records.length / perPage)),
+        },
+      });
+    }
+    if (method === "POST") {
+      const input = JSON.parse(request.body) as Partial<MockDnsRecord> & { type: string; name: string; content: string };
+      const record: MockDnsRecord = {
+        id: mockId("dns"),
+        type: input.type,
+        name: input.name,
+        content: input.content,
+        proxied: input.proxied === true,
+        proxiable: true,
+        ttl: input.ttl ?? 1,
+        comment: input.comment ?? null,
+      };
+      records.push(record);
+      return ok(record);
     }
   }
   if (method === "POST" && (match = path.match(new RegExp(`^${account}/d1/database/([^/]+)/query$`)))) {
