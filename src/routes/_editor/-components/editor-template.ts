@@ -87,9 +87,10 @@ export function routePathFromTemplatePlaceholder(
  * The template the editor is loaded against.
  *
  * Always resolves to something: the editor context is fetched per template and
- * cannot load without one, so a route with no template of its own still has to
- * borrow an id. Use {@link templateAppliesToRoute} before treating the result
- * as the content behind the previewed page.
+ * cannot load without one, so a page with no template of its own still has to
+ * borrow one. Use {@link editorPageDocument} (or the rule under it,
+ * {@link templateAppliesToAddress}) before treating the result as the content
+ * behind the previewed page.
  */
 export function resolveEditorTemplate(
   context: StorefrontThemeEditorDTO,
@@ -149,30 +150,22 @@ export function normalizeEditorTemplateSearch(
       ? template.routePath
       : undefined);
   if (!template) return search;
-  // No address change on a fallback. A route's document resolved as a
-  // stand-in for another page (no id, an unknown id, or no shared template at
-  // all) is held in memory only, and the address stays as it came, until the
-  // author navigates: written, the next render would read the stand-in as an
+  // No fallback is written. A document resolved as a stand-in for the page
+  // (no id, an unknown id, or no document of the page's own at all) is held
+  // in memory only: written, the next render would read the stand-in as an
   // address naming that document and open its page.
-  const templateId = canonicalEditorTemplateId(template, routePath);
+  const templateId = canonicalEditorTemplateId(template, {
+    ...search,
+    routePath,
+  });
   if (templateId === undefined) {
-    // A route's document id the address carries beside a route it does not
-    // own (a legacy `routePath=/` link with another page's id): dropped, as
-    // the route decides and the router drops "/", which would leave the id
-    // naming that document's page.
-    const named = search.templateId
-      ? context.templates.find((each) => each.id === search.templateId)
-      : undefined;
-    if (
-      search.routePath !== undefined &&
-      named?.routePath &&
-      !templateAppliesToRoute(named, search.routePath)
-    ) {
-      const next = { ...search };
-      delete next.templateId;
-      return next;
-    }
-    return search;
+    // The page has no document of its own, so the address carries no id: one
+    // it came with (borrowed for this page, another page's, or of a document
+    // that no longer exists) is dropped, never kept and never replaced.
+    if (search.templateId === undefined) return search;
+    const next = { ...search };
+    delete next.templateId;
+    return next;
   }
   if (
     search.templateId === templateId &&
@@ -190,17 +183,27 @@ export function normalizeEditorTemplateSearch(
 }
 
 /**
- * The template id an editor address may carry for this page: the template,
- * unless it is a route's own document standing in for another page (`null`
- * routePath is Home). Such a stand-in is borrowed only so the editor can load;
- * an address carrying it would name that document's page instead.
+ * The part of an editor address that says which page it is on: the route,
+ * or, with none, the template it names by id or by kind.
+ */
+export type EditorPageAddress = Readonly<{
+  routePath?: string | undefined;
+  template?: EditorTemplate["type"] | undefined;
+  templateId?: string | undefined;
+}>;
+
+/**
+ * The template id an editor address may carry for its page: the page's own
+ * document (`templateAppliesToAddress`), and nothing else. A document
+ * borrowed so the editor can load is never written: an address carrying it
+ * would name that document's page instead.
  */
 export function canonicalEditorTemplateId(
   template: EditorTemplate | undefined,
-  routePath: string | undefined,
+  address: EditorPageAddress,
 ): string | undefined {
   if (!template) return undefined;
-  return templateAppliesToRoute(template, routePath) ? template.id : undefined;
+  return templateAppliesToAddress(template, address) ? template.id : undefined;
 }
 
 /**
@@ -211,19 +214,86 @@ export function canonicalEditorTemplateId(
  * loading, but presenting its sections as the page's content is how the panel
  * came to offer the product template for editing while an About page was on
  * the canvas.
+ *
+ * For a route. An address with none is judged by
+ * {@link templateAppliesToAddress}: "no route" is not "any shared document".
  */
 export function templateAppliesToRoute(
   template: EditorTemplate | undefined,
-  routePath: string | undefined,
+  routePath: string,
 ): boolean {
   if (!template) return false;
-  if (!routePath) return !template.routePath;
   const target = contentTargetForRoutePath(routePath);
   if (target.kind === "template") {
     return template.type === target.type && !template.routePath;
   }
   if (target.kind === "route") return template.routePath === target.routePath;
   return false;
+}
+
+/**
+ * Whether the loaded template is the document of the page an address is on.
+ * The one rule for what the editor may read, write, seal and publish as the
+ * page's content, and for the id the address may carry.
+ *
+ * - With a route: that route's document ({@link templateAppliesToRoute}).
+ * - With no route the page is Home ("/" is dropped from the address), whose
+ *   document is the `index` template; or, on a link that names a shared
+ *   template by id or by kind (`?template=product`), that template's page.
+ *   A route's own document is never the page of an address with no route,
+ *   and a shared template of another kind that merely resolved as a
+ *   fallback (Home of a Theme with a `product` document and no `index`) is
+ *   borrowed, not Home's.
+ */
+export function templateAppliesToAddress(
+  template: EditorTemplate | undefined,
+  address: EditorPageAddress,
+): boolean {
+  if (!template) return false;
+  if (address.routePath) {
+    return templateAppliesToRoute(template, address.routePath);
+  }
+  if (template.routePath || template.type === "layout") return false;
+  return (
+    template.type === "index" ||
+    template.id === address.templateId ||
+    template.type === address.template
+  );
+}
+
+/**
+ * The document the page an address is on may use.
+ *
+ * - `document`: the page's own, which the loaded template is.
+ * - `route-uncreated`: a route that keeps its content in a document of its
+ *   own which does not exist yet; its first write, or a publish or build of
+ *   the page, creates it (`ensureStorefrontThemeRouteTemplate`).
+ * - `none`: nothing. The loaded template is borrowed only so the editor can
+ *   load, or the Theme's source no longer has the page (`pageMissing`, a
+ *   page deleted in Code keeps its Document). Nothing of it is written,
+ *   prepared, sealed or published as this page's content.
+ */
+export type EditorPageDocument =
+  | Readonly<{ kind: "document"; template: EditorTemplate }>
+  | Readonly<{ kind: "route-uncreated"; routePath: string }>
+  | Readonly<{ kind: "none"; reason: "borrowed" | "page-missing" }>;
+
+export function editorPageDocument(
+  template: EditorTemplate | undefined,
+  address: EditorPageAddress,
+  options: { pageMissing?: boolean } = {},
+): EditorPageDocument {
+  if (options.pageMissing) return { kind: "none", reason: "page-missing" };
+  if (template && templateAppliesToAddress(template, address)) {
+    return { kind: "document", template };
+  }
+  if (address.routePath) {
+    const target = contentTargetForRoutePath(address.routePath);
+    if (target.kind === "route") {
+      return { kind: "route-uncreated", routePath: target.routePath };
+    }
+  }
+  return { kind: "none", reason: "borrowed" };
 }
 
 /**
@@ -274,10 +344,12 @@ export function toEditorRouteSearch(
   StorefrontThemeEditorSearch,
   "template" | "templateId" | "section" | "routePath"
 > {
-  // A route's document borrowed for another page (Home when the Theme has no
-  // shared document) is not written: `routePath` "/" is dropped from the
-  // address, which would then name that document's own page.
-  const templateId = canonicalEditorTemplateId(template, routePath);
+  // A document borrowed for the page (Home when the Theme has no `index`
+  // document) is not written: with no route beside it, the id alone would
+  // name that document's own page.
+  const templateId = templateAppliesToRoute(template, routePath)
+    ? template.id
+    : undefined;
   return {
     ...toEditorTemplateSearch(template),
     // A borrowed document says nothing about the page: the page's own kind.

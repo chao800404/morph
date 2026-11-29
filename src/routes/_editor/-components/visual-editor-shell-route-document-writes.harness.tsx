@@ -110,6 +110,15 @@ vi.mock(
     createPreviewBuild,
   }),
 );
+/** The source snapshot a build freezes first; answers so the build is asked. */
+const createThemeRevision = vi.hoisted(() => vi.fn());
+vi.mock(
+  "@/server/storefront/storefront-theme-files.serverFn",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    createStorefrontThemeRevision: createThemeRevision,
+  }),
+);
 vi.mock(
   "@/server/storefront/storefront-publish-check.serverFn",
   async (importOriginal) => ({
@@ -341,7 +350,18 @@ let server: {
   route: RouteDocument | null;
   /** The Theme has no Home (index) document: only route documents. */
   noHome?: boolean;
+  /** The Theme has a shared `product` document (and, with `noHome`, no index). */
+  product?: boolean;
+  /**
+   * A Document kept for a page deleted in Code: its route path, which the
+   * Theme's source does not have.
+   */
+  orphanRoutePath?: string;
+  /** The route document has this unpublished draft revision. */
+  routeDraftRevisionId?: string;
 };
+const PRODUCT_DOC_ID = "template-product";
+const ORPHAN_DOC_ID = "route-doc-orphan";
 
 const routeSections = (route: RouteDocument) =>
   route.props === null
@@ -360,7 +380,7 @@ const routeTemplate = (route: RouteDocument) => ({
   name: "About us",
   routePath: ROUTE_PATH,
   document: { version: 1, sections: routeSections(route) },
-  draftRevisionId: null,
+  draftRevisionId: server.routeDraftRevisionId ?? null,
   publishedRevisionId: null,
   draftGeneration: route.generation,
   version: 1,
@@ -388,7 +408,36 @@ function contextOf(): StorefrontThemeEditorDTO {
               version: 1,
             },
           ]),
+      ...(server.product
+        ? [
+            {
+              id: PRODUCT_DOC_ID,
+              type: "product",
+              name: "Product",
+              document: { version: 1, sections: [] },
+              draftRevisionId: null,
+              publishedRevisionId: null,
+              draftGeneration: 1,
+              version: 1,
+            },
+          ]
+        : []),
       ...(server.route ? [routeTemplate(server.route)] : []),
+      ...(server.orphanRoutePath
+        ? [
+            {
+              id: ORPHAN_DOC_ID,
+              type: "page",
+              name: server.orphanRoutePath,
+              routePath: server.orphanRoutePath,
+              document: { version: 1, sections: [] },
+              draftRevisionId: null,
+              publishedRevisionId: null,
+              draftGeneration: 1,
+              version: 1,
+            },
+          ]
+        : []),
     ],
   } as unknown as StorefrontThemeEditorDTO;
 }
@@ -864,6 +913,12 @@ beforeEach(() => {
     step.mockReset();
     step.mockImplementation(notExpected);
   }
+  createThemeRevision.mockReset();
+  createThemeRevision.mockImplementation(async () => ({
+    success: true,
+    message: "ok",
+    data: { id: "source-revision-1" },
+  }));
   checkPublishMedia.mockReset();
   checkPublishMedia.mockImplementation(async () => ({
     success: true,
@@ -1100,7 +1155,61 @@ async function realKeyedRefused() {
   expect(storedHeading()).toBe("Theirs");
 }
 
+/**
+ * The Theme's routes read without errors (a root route beside the fixture's
+ * pages), so the editor can tell a page the source does not have. With
+ * `published`, the last published revision is this same source: nothing of
+ * the source is then unpublished, and the publish state is the content's.
+ */
+function withReadableRoutes(options: { published?: boolean } = {}) {
+  const files = [
+    ...TREE.files,
+    file(
+      "src/routes/__root.tsx",
+      [
+        'import { createRootRoute } from "@tanstack/react-router";',
+        "export const Route = createRootRoute({});",
+      ].join("\n"),
+    ),
+  ];
+  act(() => {
+    client.setQueryData(
+      storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
+      {
+        ...TREE,
+        files,
+        latestPublishedRevision: options.published
+          ? {
+              id: "published-revision",
+              snapshot: files.map((each) => ({
+                path: each.path,
+                content: each.content,
+                encoding: "utf8",
+              })),
+            }
+          : null,
+      } as never,
+    );
+  });
+}
+
+/** Hands the shell the Theme as the server holds it now. */
+function readTheme() {
+  act(() => {
+    client.setQueryData(detailQuery().queryKey, {
+      success: true,
+      message: "ok",
+      data: contextOf(),
+    } as never);
+  });
+}
+
 export {
+  PRODUCT_DOC_ID,
+  ORPHAN_DOC_ID,
+  createThemeRevision,
+  withReadableRoutes,
+  readTheme,
   EDITOR_ORIGIN,
   PREVIEW_ORIGIN,
   PREVIEW_SESSION,

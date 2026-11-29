@@ -3,6 +3,7 @@ import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-t
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import {
   canonicalEditorTemplateId,
+  editorPageDocument,
   editorPublishTargetKey,
   editorRoutePathsMatch,
   normalizeEditorTemplateSearch,
@@ -10,6 +11,7 @@ import {
   routeOwnsDocument,
   routePathFromTemplatePlaceholder,
   routeTemplatePlaceholderId,
+  templateAppliesToAddress,
   templateAppliesToRoute,
   templateForRoute,
   toEditorRouteSearch,
@@ -178,7 +180,7 @@ describe("routes with a document of their own", () => {
     const reached = normalizeEditorTemplateSearch(withRoutes, leftWithOldId);
     expect(reached.routePath).toBe("/aboutus");
     expect(resolveEditorTemplate(withRoutes, reached)?.id).toBe("aboutus-doc");
-    expect(templateAppliesToRoute(resolveEditorTemplate(withRoutes, reached), reached.routePath)).toBe(true);
+    expect(templateAppliesToAddress(resolveEditorTemplate(withRoutes, reached), reached)).toBe(true);
     // The same address again (a reload, Back or Forward) is the same page.
     expect(normalizeEditorTemplateSearch(withRoutes, leftWithOldId)).toEqual(
       reached,
@@ -193,7 +195,7 @@ describe("routes with a document of their own", () => {
     } satisfies StorefrontThemeEditorSearch;
     expect(normalizeEditorTemplateSearch(withRoutes, home)).toBe(home);
     expect(resolveEditorTemplate(withRoutes, home)?.id).toBe("index-template");
-    expect(templateAppliesToRoute(resolveEditorTemplate(withRoutes, home), undefined)).toBe(true);
+    expect(templateAppliesToAddress(resolveEditorTemplate(withRoutes, home), home)).toBe(true);
   });
 
   it("infers no route from a missing or unknown id that falls back to a route document (PR #495 review P2)", () => {
@@ -238,6 +240,17 @@ describe("routes with a document of their own", () => {
       normalizeEditorTemplateSearch(withRoutes, search("/contact", "aboutus-doc"))
         .templateId,
     ).toBeUndefined();
+    // Round 4 (Codex 2, agy 5): nor Home's id it came with, nor one of a
+    // document that no longer exists. This used to be kept "as it came";
+    // the id is not the page's, so the address does not carry it.
+    for (const stale of ["index-template", "deleted-doc"]) {
+      const normalized = normalizeEditorTemplateSearch(
+        withRoutes,
+        search("/contact", stale),
+      );
+      expect(normalized.templateId, stale).toBeUndefined();
+      expect(normalized.routePath, stale).toBe("/contact");
+    }
     // The home and type templates answer for no one route.
     const home = normalizeEditorTemplateSearch(
       withRoutes,
@@ -279,161 +292,156 @@ describe("editorRoutePathsMatch", () => {
 });
 
 /**
- * PR #495 review (Codex round 2, item 1): navigation as it settles, over the
- * renders the editor makes. Each pass is what one render does with the
- * address: the editor route's normalization (`normalizeEditorTemplateSearch`,
- * written back by its effect), the shell's own write of the document it
- * shows (`canonicalEditorTemplateId`), and the route's search middleware,
- * which drops default values (`stripSearchParams` in the editor route:
- * template "index", viewport "desktop", routePath "/") and undefined keys.
+ * PR #495 round 4: one rule for the document a page may use, read by the
+ * address, the publish state, a publish and a build alike. The settled
+ * addresses themselves are checked through the real router, with the real
+ * search schema and middlewares, in editor-route-search.test.tsx: the model
+ * of them this file used to hold gave the editor the raw query, which the
+ * router never does (Codex round 4, item 2).
  */
-describe("editor addresses as they settle over renders", () => {
-  const DEFAULTS = { template: "index", viewport: "desktop", routePath: "/" };
-  const toUrl = (search: Record<string, unknown>) => {
-    const url: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(search)) {
-      if (value === undefined) continue;
-      if (DEFAULTS[key as keyof typeof DEFAULTS] === value) continue;
-      url[key] = value;
-    }
-    return url;
+describe("the document the page of an address may use", () => {
+  const index = { id: "index-template", type: "index", name: "Home" };
+  const product = { id: "product-template", type: "product", name: "Product" };
+  const about = {
+    id: "about-doc",
+    type: "page",
+    name: "/about",
+    routePath: "/about",
   };
-  const read = (url: Record<string, unknown>) =>
-    ({
-      template: "index",
-      viewport: "desktop",
-      ...url,
-    }) as StorefrontThemeEditorSearch;
-  function settle(
-    context: StorefrontThemeEditorDTO,
-    start: Record<string, unknown>,
-  ) {
-    // The first pass sees the address as it came (a legacy `routePath=/`
-    // among it); every write after goes through the middleware.
-    let url: Record<string, unknown> = { ...start };
-    for (let pass = 0; pass < 6; pass++) {
-      const search = read(url);
-      const normalized = normalizeEditorTemplateSearch(context, search);
-      let next: Record<string, unknown> =
-        normalized === search
-          ? { ...search }
-          : {
-              ...search,
-              template: normalized.template,
-              templateId: normalized.templateId,
-              ...(normalized.routePath !== undefined
-                ? { routePath: normalized.routePath }
-                : {}),
-            };
-      const active = resolveEditorTemplate(context, normalized);
-      const canonical = canonicalEditorTemplateId(active, normalized.routePath);
-      if (active && canonical !== undefined && normalized.templateId !== canonical) {
-        next = { ...next, template: active.type, templateId: canonical };
-      }
-      const nextUrl = toUrl(next);
-      if (JSON.stringify(nextUrl) === JSON.stringify(url)) {
-        return { url, active, routePath: normalized.routePath };
-      }
-      url = nextUrl;
-    }
-    throw new Error(`never settled: ${JSON.stringify(url)}`);
-  }
-  /** A page-list switch, as the shell sends it (`toEditorRouteSearch`). */
-  const switchTo = (
-    url: Record<string, unknown>,
-    template: StorefrontThemeEditorDTO["templates"][number],
-    routePath: string,
-  ) => ({ ...url, ...toEditorRouteSearch(template, routePath) });
+  const layout = { id: "layout", type: "layout", name: "Shell" };
+  type Template = StorefrontThemeEditorDTO["templates"][number];
+  const t = (template: unknown) => template as Template;
 
-  const onlyRoutes = {
-    templates: [
-      { id: "aboutus-doc", type: "page", name: "/aboutus", routePath: "/aboutus" },
-      { id: "contact-doc", type: "page", name: "/contact", routePath: "/contact" },
-    ],
-  } as unknown as StorefrontThemeEditorDTO;
-  const withHome = {
-    templates: [
-      { id: "index-template", type: "index", name: "Home" },
-      { id: "aboutus-doc", type: "page", name: "/aboutus", routePath: "/aboutus" },
-    ],
-  } as unknown as StorefrontThemeEditorDTO;
-
-  it("a blank or stale address with only route documents settles on Home: the address is never changed, the stand-in is held in memory", () => {
-    for (const start of [{}, { templateId: "gone-doc" }, { template: "page" }]) {
-      const settled = settle(onlyRoutes, start);
-      // No replace: the address the author has is the address that settles.
-      expect(settled.url, JSON.stringify(start)).toEqual(toUrl(start));
-      expect(settled.routePath).toBeUndefined();
-      expect(settled.active?.id).toBe("aboutus-doc");
-    }
+  it("with no route the page is Home: only the index document is its own", () => {
+    expect(templateAppliesToAddress(t(index), {})).toBe(true);
+    expect(templateAppliesToAddress(t(index), { template: "index" })).toBe(true);
+    // Codex round 4, item 1: a shared document of another kind that only
+    // resolved as a fallback is borrowed, not Home's.
+    expect(templateAppliesToAddress(t(product), { template: "index" })).toBe(
+      false,
+    );
+    expect(templateAppliesToAddress(t(product), {})).toBe(false);
+    // A route's own document and the shell are never the page of an address
+    // with no route, whatever id the address carries.
+    expect(
+      templateAppliesToAddress(t(about), { templateId: "about-doc" }),
+    ).toBe(false);
+    expect(templateAppliesToAddress(t(layout), { template: "layout" })).toBe(
+      false,
+    );
+    expect(templateAppliesToAddress(undefined, {})).toBe(false);
   });
 
-  it("Home from the page list with no Home document settles on Home, not on the borrowed document's page", () => {
-    const onContact = settle(onlyRoutes, { routePath: "/contact" });
-    expect(onContact.url).toEqual({
-      template: "page",
-      templateId: "contact-doc",
+  it("a legacy address naming a shared template by kind or by id is that template's page", () => {
+    expect(templateAppliesToAddress(t(product), { template: "product" })).toBe(
+      true,
+    );
+    expect(
+      templateAppliesToAddress(t(product), {
+        template: "index",
+        templateId: "product-template",
+      }),
+    ).toBe(true);
+  });
+
+  it("with a route, the route decides, whatever else the address says", () => {
+    for (const address of [
+      { routePath: "/about" },
+      {
+        routePath: "/about",
+        template: "index" as const,
+        templateId: "index-template",
+      },
+    ]) {
+      expect(templateAppliesToAddress(t(about), address)).toBe(true);
+      expect(templateAppliesToAddress(t(index), address)).toBe(false);
+    }
+    expect(templateAppliesToAddress(t(index), { routePath: "/" })).toBe(true);
+    expect(templateAppliesToAddress(t(product), { routePath: "/" })).toBe(false);
+    expect(
+      templateAppliesToAddress(t(product), { routePath: "/products/shoe" }),
+    ).toBe(true);
+    expect(
+      templateAppliesToAddress(t(index), { routePath: "/products/shoe" }),
+    ).toBe(false);
+  });
+
+  it("names the page's own document, a route document still to be created, or nothing", () => {
+    expect(editorPageDocument(t(index), {})).toEqual({
+      kind: "document",
+      template: index,
+    });
+    expect(editorPageDocument(t(about), { routePath: "/about" })).toEqual({
+      kind: "document",
+      template: about,
+    });
+    // A route that owns its document, before the document exists: the
+    // borrowed template is not it, and the first write or publish creates it.
+    expect(editorPageDocument(t(index), { routePath: "/contact/" })).toEqual({
+      kind: "route-uncreated",
       routePath: "/contact",
     });
-    // The page list borrows a route document for Home (borrowableTemplate);
-    // "/" is dropped from the address by the middleware.
-    const home = settle(
-      onlyRoutes,
-      switchTo(onContact.url, onlyRoutes.templates[1]!, "/"),
-    );
-    expect(home.url).toEqual({});
-    expect(home.routePath).toBeUndefined();
-    // And a reload of that address: the same Home, still no page selected.
-    expect(settle(onlyRoutes, home.url).url).toEqual({});
-  });
-
-  it("a page with no document of its own keeps no borrowed id; its first write's document is adopted from no id", () => {
-    // /contact has no document; Home's index is borrowed in memory only.
-    const contactLess = {
-      templates: [
-        { id: "index-template", type: "index", name: "Home" },
-        { id: "aboutus-doc", type: "page", name: "/aboutus", routePath: "/aboutus" },
-      ],
-    } as unknown as StorefrontThemeEditorDTO;
-    const contact = settle(
-      contactLess,
-      switchTo({}, contactLess.templates[0]!, "/contact"),
-    );
-    expect(contact.url).toEqual({ template: "page", routePath: "/contact" });
-    expect(contact.active?.id).toBe("index-template");
-    // An address that came with Home's id on that page loses nothing it
-    // owns, and gains nothing.
+    // Home with only a borrowed document; a type page with none of its kind.
+    expect(editorPageDocument(t(product), {})).toEqual({
+      kind: "none",
+      reason: "borrowed",
+    });
+    expect(editorPageDocument(t(about), {})).toEqual({
+      kind: "none",
+      reason: "borrowed",
+    });
     expect(
-      settle(contactLess, { routePath: "/contact", templateId: "index-template" })
-        .url,
-    ).toEqual({ routePath: "/contact", templateId: "index-template" });
+      editorPageDocument(t(index), { routePath: "/products/shoe" }),
+    ).toEqual({ kind: "none", reason: "borrowed" });
+    expect(editorPageDocument(undefined, {})).toEqual({
+      kind: "none",
+      reason: "borrowed",
+    });
   });
 
-  it("a legacy Home link carrying another page's document id settles on Home", () => {
-    for (const context of [onlyRoutes, withHome]) {
-      const settled = settle(context, {
-        routePath: "/",
-        templateId: "aboutus-doc",
-      });
-      expect(settled.routePath, JSON.stringify(settled.url)).toBeUndefined();
-      expect(settled.url.templateId).not.toBe("aboutus-doc");
+  it("a page the Theme no longer has may use nothing, its kept Document included", () => {
+    for (const template of [t(about), t(index), undefined]) {
+      expect(
+        editorPageDocument(
+          template,
+          { routePath: "/about", templateId: "about-doc" },
+          { pageMissing: true },
+        ),
+      ).toEqual({ kind: "none", reason: "page-missing" });
     }
   });
 
-  it("an address naming a route document by id settles on its page; Home by Home's id settles on Home", () => {
-    const about = settle(withHome, { templateId: "aboutus-doc" });
-    expect(about.url).toEqual({
-      template: "page",
-      templateId: "aboutus-doc",
-      routePath: "/aboutus",
-    });
-    expect(about.active?.id).toBe("aboutus-doc");
-    const home = settle(
-      withHome,
-      switchTo(about.url, withHome.templates[0]!, "/"),
+  it("the address carries the id of the page's own document and no other", () => {
+    expect(canonicalEditorTemplateId(t(index), {})).toBe("index-template");
+    expect(canonicalEditorTemplateId(t(product), {})).toBeUndefined();
+    expect(canonicalEditorTemplateId(t(about), {})).toBeUndefined();
+    expect(canonicalEditorTemplateId(t(about), { routePath: "/about" })).toBe(
+      "about-doc",
     );
-    expect(home.url).toEqual({ templateId: "index-template" });
-    expect(home.active?.id).toBe("index-template");
-    expect(home.routePath).toBeUndefined();
+    expect(
+      canonicalEditorTemplateId(t(index), { routePath: "/contact" }),
+    ).toBeUndefined();
+  });
+
+  it("a switch to Home carries Home's own id, or none when the document is borrowed", () => {
+    expect(toEditorRouteSearch(t(index), "/")).toEqual({
+      template: "index",
+      templateId: "index-template",
+      section: undefined,
+      routePath: "/",
+    });
+    for (const borrowed of [t(product), t(about)]) {
+      expect(toEditorRouteSearch(borrowed, "/")).toEqual({
+        template: "index",
+        templateId: undefined,
+        section: undefined,
+        routePath: "/",
+      });
+    }
+    expect(toEditorRouteSearch(t(about), "/about")).toMatchObject({
+      template: "page",
+      templateId: "about-doc",
+      routePath: "/about",
+    });
   });
 });

@@ -584,17 +584,18 @@ import {
   type PreviewFrameLoadWatchdog,
 } from "./preview-frame-load-watchdog";
 import {
-  canonicalEditorTemplateId,
+  editorPageDocument,
   editorPublishTargetKey,
   editorRoutePathsMatch,
   resolveEditorTemplate,
   routeOwnsDocument,
   routePathFromTemplatePlaceholder,
   routeTemplatePlaceholderId,
-  templateAppliesToRoute,
+  templateAppliesToAddress,
   templateForRoute,
   toEditorRouteSearch,
 } from "./editor-template";
+import { useCanonicalTemplateIdInAddress } from "./editor-route-search";
 import { contentTargetForRoutePath } from "@/lib/storefront/theme-template-routes";
 import {
   previewFrameNavigationRoute,
@@ -669,6 +670,7 @@ import {
   publishConfirmation,
   publishMediaCheckQuery,
   publishMediaCheckState,
+  type PublishMediaCheckState,
 } from "./editor-publish-media-check";
 import {
   chainLayoutPreparation,
@@ -1865,10 +1867,7 @@ export function VisualEditorShell({
    * template, and writing this page's sections into it is exactly what the
    * server refuses.
    */
-  const pageTemplateId = templateAppliesToRoute(
-    activeTemplate,
-    search.routePath,
-  )
+  const pageTemplateId = templateAppliesToAddress(activeTemplate, search)
     ? (activeTemplate?.id ?? null)
     : search.routePath && routeOwnsDocument(search.routePath)
       ? routeTemplatePlaceholderId(contentTargetRoutePath(search.routePath))
@@ -6521,19 +6520,6 @@ export function VisualEditorShell({
   });
   const [isPublishNoteOpen, setIsPublishNoteOpen] = useState(false);
   const [publishNote, setPublishNote] = useState("");
-  // Checked when the confirmation opens, so broken images are named before
-  // the release goes live rather than after.
-  const publishMediaCheck = publishMediaCheckState(
-    useQuery({
-      ...publishMediaCheckQuery({
-        storefrontId: context.storefront.id,
-        themeId: context.theme.id,
-        templateId: activeTemplate?.id ?? "",
-      }),
-      enabled: isPublishNoteOpen && Boolean(activeTemplate?.id),
-    }),
-  );
-  const publishConfirm = publishConfirmation(publishMediaCheck);
   /**
    * Stops waiting on a build, and on an explicit cancel also stops the build.
    *
@@ -6949,6 +6935,60 @@ export function VisualEditorShell({
     search.routePath,
     themeFilesQuery.data,
   ]);
+  /**
+   * The document this page may use (`editorPageDocument`): the one rule for
+   * what a publish and a build prepare, seal and send, for what the publish
+   * state and its confirmation are read from, and (without the page-missing
+   * half) for the id the address carries. `none` when the loaded template is
+   * only borrowed (Home of a Theme with no `index` document) or the Theme's
+   * source no longer has the page: nothing of it is then written, prepared,
+   * sealed or published, and a build is of the source alone.
+   */
+  const pageDocument = useMemo(
+    () =>
+      editorPageDocument(
+        activeTemplate,
+        {
+          routePath: search.routePath,
+          template: search.template,
+          templateId: search.templateId,
+        },
+        { pageMissing: missingRoutePage !== null },
+      ),
+    [
+      activeTemplate,
+      missingRoutePage,
+      search.routePath,
+      search.template,
+      search.templateId,
+    ],
+  );
+  /** The page's own document, when it has one. */
+  const pageOwnTemplate =
+    pageDocument.kind === "document" ? pageDocument.template : undefined;
+  /** Why this page cannot be published, or null when it can. */
+  const publishUnavailableReason =
+    pageDocument.kind !== "none"
+      ? null
+      : pageDocument.reason === "page-missing"
+        ? `${missingRoutePage?.routePath ?? "This page"} is not a page of this Theme. Go back to Home, or restore the page in Code mode.`
+        : "this page has no content of its own yet. Edit a section on it first.";
+  // Checked when the confirmation opens, so broken images are named before
+  // the release goes live rather than after. Of the page's own document
+  // only: a borrowed one's images are not this page's, and a route whose
+  // document does not exist yet has none to check.
+  const publishMediaCheckResult = useQuery({
+    ...publishMediaCheckQuery({
+      storefrontId: context.storefront.id,
+      themeId: context.theme.id,
+      templateId: pageOwnTemplate?.id ?? "",
+    }),
+    enabled: isPublishNoteOpen && Boolean(pageOwnTemplate?.id),
+  });
+  const publishMediaCheck: PublishMediaCheckState = pageOwnTemplate
+    ? publishMediaCheckState(publishMediaCheckResult)
+    : { status: "done", brokenImages: [] };
+  const publishConfirm = publishConfirmation(publishMediaCheck);
   /** For the preview message handler, which is not rebuilt for it. */
   const themeRouteRegistryRef = useRef(themeRouteRegistry);
   themeRouteRegistryRef.current = themeRouteRegistry;
@@ -7119,7 +7159,7 @@ export function VisualEditorShell({
     }
     // The editor context is fetched per template, so the URL always needs a
     // valid id even for a route that has no template of its own. Borrow one
-    // to keep the editor loading; `templateAppliesToRoute` is what stops the
+    // to keep the editor loading; `editorPageDocument` is what stops the
     // panel presenting it as this page's content.
     const routeTemplate =
       templateForRoute(context.templates, pendingRoutePath) ??
@@ -7454,13 +7494,23 @@ export function VisualEditorShell({
   // Asked when the confirmation opens, from the same selection the publish
   // seals: whether the shared layout goes live with this page. The layout's
   // pending edits are committed first so they are part of the answer.
+  // Never for a page that cannot be published (`pageDocument` none): the
+  // question would be asked of a borrowed or deleted page's document, and
+  // asking it commits the layout's queued edits for a publish that is then
+  // refused. A route whose document does not exist yet asks through the
+  // template the editor loaded with: the answer is about the layout alone,
+  // and the server needs a template of the Theme to scope the read.
   const publishScopeLayoutId = layoutTemplate?.id;
+  const publishScopeTemplateId =
+    pageDocument.kind === "none"
+      ? undefined
+      : (pageOwnTemplate?.id ?? activeTemplate?.id);
   const publishScopeQueryResult = useQuery({
     ...publishScopeQuery(
       {
         storefrontId: context.storefront.id,
         themeId: context.theme.id,
-        templateId: activeTemplate?.id ?? "",
+        templateId: publishScopeTemplateId ?? "",
       },
       publishScopeLayoutId
         ? () =>
@@ -7470,7 +7520,7 @@ export function VisualEditorShell({
             flushTemplatePendingProps(publishScopeLayoutId).catch(() => {})
         : undefined,
     ),
-    enabled: isPublishNoteOpen && Boolean(activeTemplate?.id),
+    enabled: isPublishNoteOpen && Boolean(publishScopeTemplateId),
   });
   const publishScope = publishScopeState(publishScopeQueryResult);
   const publishScopeConfirm = publishScopeConfirmation(
@@ -9345,9 +9395,11 @@ export function VisualEditorShell({
   );
 
   // What this page's publish would seal: the page and the shared layout,
-  // the same scope the server seals (`publishTemplate`).
+  // the same scope the server seals (`publishTemplate`). The page's own
+  // document only (`pageDocument`): a borrowed or deleted page's draft is
+  // not this page's unpublished change.
   const contentDiff = describeContentChanges({
-    page: activeTemplate,
+    page: pageOwnTemplate,
     layout: layoutTemplate,
   });
   const hasUnpublishedChanges = contentDiff.changed || themeSourceDiff.changed;
@@ -10851,24 +10903,15 @@ export function VisualEditorShell({
       draftGeneration: number;
     } | null> => {
       if (!activeTemplate) return null;
-      if (verb === "publish" && missingRoutePage) {
-        toast.error(
-          `Cannot ${verb}: ${missingRoutePage.routePath} is not a page of this Theme. Go back to Home, or restore the page in Code mode.`,
-        );
-        return null;
-      }
-      // A document borrowed for a page that has none of its own (Home of a
-      // Theme with only route documents) is not this page's content. A
-      // route-owned page has its document made below; any other page is
-      // refused rather than publishing the borrowed page's draft.
-      if (
-        verb === "publish" &&
-        !(search.routePath && routeOwnsDocument(search.routePath)) &&
-        !templateAppliesToRoute(activeTemplate, search.routePath)
-      ) {
-        toast.error(
-          `Cannot ${verb}: this page has no content of its own yet. Edit a section on it first.`,
-        );
+      // One rule for a publish and a build (`pageDocument`): a document
+      // borrowed for a page that has none of its own (Home of a Theme with no
+      // `index` document), or the document of a page the Theme no longer
+      // has, is not this page's content. Nothing of it is ensured, prepared
+      // or sealed. A build of such a page is of the source alone and does
+      // not come here (`handleToolbarBuildPreview`); a publish is refused
+      // before it flushes anything (`handlePublish`).
+      if (pageDocument.kind === "none") {
+        toast.error(`Cannot ${verb}: ${publishUnavailableReason}`);
         return null;
       }
       const refreshTheme = () =>
@@ -10890,18 +10933,13 @@ export function VisualEditorShell({
         templateDraftGenerationRef.current.get(activeTemplate.id) ??
         activeTemplate.draftGeneration ??
         1;
-      const routeTarget = search.routePath
-        ? contentTargetForRoutePath(search.routePath)
-        : null;
-      if (
-        routeTarget?.kind === "route" &&
-        activeTemplate.routePath !== routeTarget.routePath
-      ) {
+      if (pageDocument.kind === "route-uncreated") {
+        const routePath = pageDocument.routePath;
         // Extend the same idempotent route-document path used by Design writes.
         // No guessed document from the borrowed homepage enters publication.
         const ensured = await sendEditorWrite(workspaceScope, "theme", () =>
           ensureStorefrontThemeRouteTemplate({
-            data: { ...workspaceScope, routePath: routeTarget.routePath },
+            data: { ...workspaceScope, routePath },
           }),
         ).catch(() => null);
         if (!ensured?.success) {
@@ -10981,9 +11019,9 @@ export function VisualEditorShell({
     [
       activeTemplate,
       layoutTemplate,
-      missingRoutePage,
+      pageDocument,
+      publishUnavailableReason,
       queryClient,
-      search.routePath,
       workspaceScope,
     ],
   );
@@ -11044,6 +11082,15 @@ export function VisualEditorShell({
 
       if (!activeTemplate) {
         toast.error("Cannot publish: template is missing.");
+        return;
+      }
+
+      // A page that cannot be published (`pageDocument` none: its document
+      // is borrowed, or the Theme no longer has the page) is refused here,
+      // before anything is flushed: a queued shared-layout edit must not be
+      // committed by a publish that then publishes nothing.
+      if (pageDocument.kind === "none") {
+        toast.error(`Cannot publish: ${publishUnavailableReason}`);
         return;
       }
 
@@ -11129,10 +11176,16 @@ export function VisualEditorShell({
       // a fake Design edit or a bypass of the normal publish preconditions.
       // Source generation alone cannot prove non-SSR HTML contains this draft.
       // SSR keeps the existing content-only publication behavior.
+      // The page's own document's policy; a route whose document this
+      // publish creates has none yet (a borrowed template's is not its).
+      const pageRenderPolicy =
+        pageDocument.kind === "document"
+          ? pageDocument.template.document.renderPolicy
+          : undefined;
       const requiresContentBuild =
-        (activeTemplate.document.renderPolicy !== undefined &&
-          activeTemplate.document.renderPolicy.mode !== "inherit" &&
-          activeTemplate.document.renderPolicy.mode !== "ssr") ||
+        (pageRenderPolicy !== undefined &&
+          pageRenderPolicy.mode !== "inherit" &&
+          pageRenderPolicy.mode !== "ssr") ||
         (layoutTemplate?.document.websiteRenderPolicy !== undefined &&
           layoutTemplate.document.websiteRenderPolicy.mode !== "ssr");
       const buildPlan = (buildContentCurrent: boolean) =>
@@ -11325,6 +11378,8 @@ export function VisualEditorShell({
     },
     [
       activeTemplate,
+      pageDocument,
+      publishUnavailableReason,
       search.routePath,
       activeBuildPreview,
       activeBuildSourceGeneration,
@@ -12651,6 +12706,11 @@ export function VisualEditorShell({
     const workspace = useThemeWorkspaceStore.getState();
     if (
       !activeTemplate ||
+      // No content of this page's to seal (`pageDocument` none): the
+      // template the editor loaded with is borrowed, or the Theme no longer
+      // has the page. The build is of the source alone: nothing is flushed,
+      // ensured or prepared, and no other page's draft is sealed into it.
+      pageDocument.kind === "none" ||
       themeFiles.length === 0 ||
       monacoDirtyFiles.length > 0 ||
       workspace.hasUnsavedEdits(workspaceScope) ||
@@ -12713,6 +12773,7 @@ export function VisualEditorShell({
     isBuildPending,
     layoutTemplate,
     monacoDirtyFiles,
+    pageDocument,
     prepareContentDraftForBuild,
     themeFiles,
     workspaceScope,
@@ -13358,24 +13419,9 @@ export function VisualEditorShell({
         )),
   });
 
-  // The address names the document it shows; a route's document borrowed
-  // for another page is never written into it (`canonicalEditorTemplateId`).
-  const canonicalTemplateId = canonicalEditorTemplateId(
-    activeTemplate,
-    search.routePath,
-  );
-  useEffect(() => {
-    if (
-      activeTemplate &&
-      canonicalTemplateId !== undefined &&
-      search.templateId !== canonicalTemplateId
-    ) {
-      onSearchChange({
-        template: activeTemplate.type,
-        templateId: canonicalTemplateId,
-      });
-    }
-  }, [activeTemplate, canonicalTemplateId, onSearchChange, search.templateId]);
+  // The address names the document it shows; a document borrowed for
+  // another page is never written into it (`canonicalEditorTemplateId`).
+  useCanonicalTemplateIdInAddress(activeTemplate, search, onSearchChange);
 
   useEffect(() => {
     const nextWidth =
@@ -21787,7 +21833,10 @@ export function VisualEditorShell({
             screen reader, and the accessible name follows the visible label so
             the two never disagree.
           */}
-          <Popover open={isPublishNoteOpen} onOpenChange={setIsPublishNoteOpen}>
+          <Popover
+            open={isPublishNoteOpen && publishUnavailableReason === null}
+            onOpenChange={setIsPublishNoteOpen}
+          >
             <PopoverTrigger asChild>
               <Button
                 type="button"
@@ -21800,7 +21849,20 @@ export function VisualEditorShell({
                     ? "true"
                     : "false"
                 }
+                // A page with no content of its own, or one the Theme no
+                // longer has, cannot be published from (`pageDocument`):
+                // said on the button, so the confirmation never opens for
+                // it (opening it commits the layout's queued edits).
+                data-publish-unavailable={
+                  publishUnavailableReason === null ? undefined : "true"
+                }
+                title={
+                  publishUnavailableReason === null
+                    ? undefined
+                    : `Cannot publish: ${publishUnavailableReason}`
+                }
                 disabled={
+                  publishUnavailableReason !== null ||
                   !hasUnpublishedChanges ||
                   draftSaveState !== "idle" ||
                   Object.values(themeFileSaveStatus).some(

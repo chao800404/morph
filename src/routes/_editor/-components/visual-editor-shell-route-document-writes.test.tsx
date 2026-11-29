@@ -211,7 +211,14 @@ describe("an address naming a page the Theme no longer has", () => {
  * Home must refuse, never prepare or publish the borrowed page's draft.
  */
 describe("publishing Home that has no document of its own", () => {
-  it("refuses, says why, and writes nothing", async () => {
+  // Round 4 (Codex 3): this used to open the confirmation, confirm, and
+  // assert the refusal's toast. Opening the confirmation is itself what
+  // committed a queued shared-layout edit before the refusal, so the
+  // confirmation no longer opens for such a page: the refusal is on the
+  // Publish button, with the same reason. The other page-rule cases (a
+  // shared non-index document, Build Preview, a deleted page) are in
+  // visual-editor-shell-route-document-page-rule.test.tsx.
+  it("cannot be published from: the reason is on the button, and nothing is asked or written", async () => {
     await firstWriteLanded();
     // The Theme has no Home document: only the route document remains.
     server.noHome = true;
@@ -236,17 +243,17 @@ describe("publishing Home that has no document of its own", () => {
     const generationBefore = server.route!.generation;
     const before = calls();
 
-    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-    const confirm = await waitFor(() => {
-      const button = document.querySelector<HTMLButtonElement>(
-        "[data-publish-confirm]",
-      );
-      expect(button).toBeTruthy();
-      expect(button!.disabled).toBe(false);
-      return button!;
-    });
-    fireEvent.click(confirm);
+    const publish = screen.getByRole("button", {
+      name: "Publish",
+    }) as HTMLButtonElement;
+    expect(publish.disabled).toBe(true);
+    // Said, with the reason.
+    expect(publish.title).toBe(
+      "Cannot publish: this page has no content of its own yet. Edit a section on it first.",
+    );
+    fireEvent.click(publish);
     await pause();
+    expect(document.querySelector("[data-publish-confirm]")).toBeNull();
 
     expect(publishTemplate).not.toHaveBeenCalled();
     expect(prepareInitialDraft).not.toHaveBeenCalled();
@@ -254,10 +261,6 @@ describe("publishing Home that has no document of its own", () => {
     // The borrowed page's draft is as it was.
     expect(storedHeading()).toBe(headingBefore);
     expect(server.route!.generation).toBe(generationBefore);
-    // Said, with the reason.
-    expect(toast.error).toHaveBeenCalledWith(
-      "Cannot publish: this page has no content of its own yet. Edit a section on it first.",
-    );
   });
 });
 
