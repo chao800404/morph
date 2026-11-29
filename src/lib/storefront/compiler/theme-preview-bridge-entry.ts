@@ -410,7 +410,22 @@ function hasCommittedSuspendedGateWithoutErrorBoundary(sectionId) {
       }
     }
     if (roots.length === 0) return false;
-    let foundGateSuspended = false;
+    const hasTrippedAncestorErrorBoundary = (startFiber) => {
+      let cur = startFiber ? startFiber.return : null;
+      let hops = 0;
+      while (cur && hops < 500) {
+        hops += 1;
+        if (cur.tag === 1) {
+          const inst = cur.stateNode;
+          const st = inst && typeof inst === "object" ? inst.state : null;
+          if (st && typeof st === "object" && st.error != null) {
+            return true;
+          }
+        }
+        cur = cur.return;
+      }
+      return false;
+    };
     const stack = roots.slice();
     const visited = new Set();
     let steps = 0;
@@ -419,26 +434,18 @@ function hasCommittedSuspendedGateWithoutErrorBoundary(sectionId) {
       const fiber = stack.pop();
       if (!fiber || typeof fiber !== "object" || visited.has(fiber)) continue;
       visited.add(fiber);
-      // Tag 1 = ClassComponent (CatchBoundaryImpl / CatchNotFound / ErrorBoundary)
-      if (fiber.tag === 1) {
-        const inst = fiber.stateNode;
-        const st = inst && typeof inst === "object" ? inst.state : null;
-        if (st && typeof st === "object" && st.error != null) {
-          return false;
-        }
-      }
       // Tag 13 = SuspenseComponent; non-null memoizedState means suspended.
       // Its child OffscreenComponent (tag 22) holds the suspended subtree.
-      if (!foundGateSuspended && fiber.tag === 13 && fiber.memoizedState !== null) {
+      if (fiber.tag === 13 && fiber.memoizedState !== null) {
         let child = fiber.child;
         while (child) {
           if (
             child.tag === 22 &&
             child.child &&
-            subtreeContainsGateForSection(child.child, sectionId)
+            subtreeContainsGateForSection(child.child, sectionId) &&
+            !hasTrippedAncestorErrorBoundary(fiber)
           ) {
-            foundGateSuspended = true;
-            break;
+            return true;
           }
           child = child.sibling;
         }
@@ -446,7 +453,7 @@ function hasCommittedSuspendedGateWithoutErrorBoundary(sectionId) {
       if (fiber.sibling) stack.push(fiber.sibling);
       if (fiber.child) stack.push(fiber.child);
     }
-    return foundGateSuspended;
+    return false;
   } catch {
     return false;
   }

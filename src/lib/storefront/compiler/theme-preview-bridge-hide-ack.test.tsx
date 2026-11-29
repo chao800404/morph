@@ -838,4 +838,81 @@ describe("real @tanstack/react-router render-time error, notFound, sibling Suspe
     expect(() => committed("hero", false)).not.toThrow();
     expect(committed("hero", false)).toBe(false);
   });
+
+  it("still confirms Hide when an unrelated sibling widget catches its own React error while the target <Await> is suspended", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      class WidgetErrorBoundary extends React.Component<
+        { children: React.ReactNode },
+        { error: Error | null }
+      > {
+        state: { error: Error | null } = { error: null };
+        static getDerivedStateFromError(error: Error) {
+          return { error };
+        }
+        render() {
+          if (this.state.error) return <span data-testid="widget-err">widget fallback</span>;
+          return this.props.children;
+        }
+      }
+      function BrokenWidget(): React.ReactNode {
+        throw new Error("isolated widget boom");
+      }
+      let currentDeferred = defer(Promise.resolve("ok"));
+      const rootRoute = createRootRoute({
+        beforeLoad: () => ({ morphContent: { hiddenSlots: ["hero"] } }),
+        component: () => (
+          <div>
+            <WidgetErrorBoundary>
+              <BrokenWidget />
+            </WidgetErrorBoundary>
+            <Outlet />
+          </div>
+        ),
+      });
+      const indexRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/",
+        loader: () => ({ released: currentDeferred }),
+        component: () => {
+          const { released } = indexRoute.useLoaderData() as {
+            released: ReturnType<typeof defer<string>>;
+          };
+          return (
+            <Await promise={released} fallback={<div data-testid="await-fb">Loading...</div>}>
+              {() => (
+                <gate.MorphSectionGate
+                  slot="hero"
+                  render={() => <div data-storefront-section-id="hero">HERO</div>}
+                />
+              )}
+            </Await>
+          );
+        },
+      });
+      const router = createRouter({
+        routeTree: rootRoute.addChildren([indexRoute]),
+        history: createMemoryHistory({ initialEntries: ["/"] }),
+      });
+      await router.load();
+      (window as unknown as { __morphPreviewRouter?: unknown }).__morphPreviewRouter = router;
+      routeContext.current = visibility(["hero"]);
+      window.history.pushState({}, "", "/");
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<RouterProvider router={router} />);
+      });
+      expect(await view.findByTestId("widget-err")).toBeTruthy();
+      expect(hasRegisteredHiddenGate("hero")).toBe(true);
+      currentDeferred = defer(new Promise<string>(() => {}));
+      await act(async () => {
+        await router.invalidate({ sync: true });
+      });
+      expect(await view.findByTestId("await-fb")).toBeTruthy();
+      expect(hasRegisteredHiddenGate("hero")).toBe(false);
+      expect(committed("hero", false)).toBe(true);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

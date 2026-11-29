@@ -113,7 +113,7 @@ ${imports}
 
 const readHeld = createServerFn({ method: "GET" }).handler(() => ({
   shell: "rm-defer-shell",
-  released: held().then(() => "rm-defer-released"),
+  released: held().then((reason) => (reason === "released" ? "rm-defer-released" : "rm-defer-timeout")),
 }));
 
 export const Route = createFileRoute("${path}")({
@@ -177,23 +177,23 @@ ${guarded}
  * open for good). It reads no content itself (a module that does would be a
  * reader the Hide proof has to follow); the route reads the page after it.
  */
-const HELD_SOURCE = `const waiting = new Set<() => void>();
+const HELD_SOURCE = `const waiting = new Set<(reason: "released" | "timeout") => void>();
 
 export function held() {
-  return new Promise<void>((resolve) => {
-    const release = () => {
+  return new Promise<"released" | "timeout">((resolve) => {
+    const finish = (reason: "released" | "timeout") => {
       clearTimeout(timer);
-      waiting.delete(release);
-      resolve();
+      waiting.delete(finish);
+      resolve(reason);
     };
-    const timer = setTimeout(release, 20_000);
-    waiting.add(release);
+    const timer = setTimeout(() => finish("timeout"), 20_000);
+    waiting.add(finish);
   });
 }
 
 export function releaseHeld(): number {
   const all = [...waiting];
-  for (const release of all) release();
+  for (const finish of all) finish("released");
   return all.length;
 }
 `;

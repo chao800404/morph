@@ -1056,12 +1056,13 @@ test.describe("Start render modes keep hidden sections out", () => {
         const tracked = w.__morphHideReleased as Promise<unknown>;
         const state = await Promise.race([
           tracked.then(
-            () => "resolved",
+            (v) => `resolved:${String(v)}`,
             () => "rejected",
           ),
           new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
         ]);
-        return current === tracked ? state : `replaced:${state}`;
+        const afterCurrent = w.__TSR_ROUTER__?.state?.matches?.at(-1)?.loaderData?.released;
+        return current === tracked && afterCurrent === tracked ? state : `replaced:${state}`;
       });
     const trackedHideDeferredState = async () =>
       (await previewDocument(page)).evaluate(async () => {
@@ -1072,12 +1073,25 @@ test.describe("Start render modes keep hidden sections out", () => {
         }
         return Promise.race([
           (tracked as Promise<unknown>).then(
-            () => "resolved",
+            (v) => `resolved:${String(v)}`,
             () => "rejected",
           ),
           new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 100)),
         ]);
       });
+    const loadHiddenGateMounted = async () =>
+      (await previewDocument(page)).evaluate((slotId) => {
+        const commits = (
+          window as unknown as {
+            __morphSectionGateCommits?: Set<{ slot: string; hidden: boolean }>;
+          }
+        ).__morphSectionGateCommits;
+        if (!(commits instanceof Set)) return false;
+        for (const entry of commits) {
+          if (entry.slot === slotId) return true;
+        }
+        return false;
+      }, renderModeSlot(mode, "loadhidden"));
     const node = page.locator(`[data-editor-tree-node-id^="${shownSlot}:"]`).first();
     await node.hover();
     const hide = node.getByRole("button", { name: /^Hide section / });
@@ -1126,20 +1140,26 @@ test.describe("Start render modes keep hidden sections out", () => {
               .locator("[data-rm-defer-pending]")
               .isVisible()
               .catch(() => false);
+            // Hiding rmdefershown requires the bridge to confirm every hidden
+            // section on the page, including rmdeferloadhidden inside <Await>.
+            // Verifying rmdeferloadhidden's gate is unmounted while Show is
+            // enabled proves the suspended-gate confirmation path was exercised.
+            const loadHiddenMounted = await loadHiddenGateMounted().catch(() => true);
             const afterState = await captureHideDeferredPending().catch(() => "error");
-            return { beforeState, showEnabled, fallbackVisible, afterState };
+            return { beforeState, showEnabled, fallbackVisible, loadHiddenMounted, afterState };
           },
           {
             timeout: SHOW_ENABLED_WITHIN_MS,
             intervals: [250],
             message:
-              "Show is enabled and <Await> fallback is visible while Hide's tracked promise is current and pending before and after the read",
+              "Show is enabled and <Await> fallback is visible with rmdeferloadhidden's gate suspended while Hide's tracked promise is current and pending before and after the read",
           },
         )
         .toEqual({
           beforeState: "pending",
           showEnabled: true,
           fallbackVisible: true,
+          loadHiddenMounted: false,
           afterState: "pending",
         });
 
@@ -1159,9 +1179,9 @@ test.describe("Start render modes keep hidden sections out", () => {
         .poll(trackedHideDeferredState, {
           timeout: 30_000,
           intervals: [500],
-          message: "the tracked Hide deferred promise resolves after explicit release",
+          message: "the tracked Hide deferred promise resolves via explicit release (not timeout)",
         })
-        .toBe("resolved");
+        .toBe("resolved:rm-defer-released");
       await expect(canvas.locator("[data-rm-defer-resolved]")).toBeVisible({ timeout: 20_000 });
       await node.hover({ timeout: 2_000 }).catch(() => {});
       await expect(show, "Show is enabled after the release").toBeEnabled({
