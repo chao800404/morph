@@ -32,6 +32,8 @@ const EXPLANATIONS: Record<ReleaseDeploymentFailureCode, string> = {
     "the native build carries no proof that it reads content through Morph's SDK; rebuild the Theme",
   NATIVE_HTML_ASSET_UNAVAILABLE:
     "the native build serves static HTML, which is not published yet; remove the prerender setting or the HTML file",
+  CONFLICTING_COMPATIBILITY_FLAG:
+    "the build's Worker config sets global_fetch_private_origin, which a production Theme Worker cannot run with; remove it from compatibility_flags",
   RELEASE_NOT_FOUND: "the release was not found",
   BUILD_NOT_DEPLOYABLE: "the release has no succeeded build to deploy",
   WORKER_CONFIG_UNREADABLE: "the build's Worker config could not be read",
@@ -53,6 +55,7 @@ const BUILD_SHAPE_CODES = new Set<ReleaseDeploymentFailureCode>([
   "INVALID_STATIC_PAGES",
   "NATIVE_PROOF_MISSING",
   "NATIVE_HTML_ASSET_UNAVAILABLE",
+  "CONFLICTING_COMPATIBILITY_FLAG",
 ]);
 
 function isCode(value: unknown): value is ReleaseDeploymentFailureCode {

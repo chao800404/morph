@@ -29,6 +29,7 @@ vi.mock("@tanstack/react-start/server", () => ({
 
 import { morph as startMorph } from "../../../../packages/morph-sdk/start/index";
 import {
+  RENDER_CONTEXT_UNCONFIGURED_LOG_LABEL,
   StorefrontProductionService,
   THEME_RUNTIME_FAILURE_LOG_LABEL,
   THEME_RUNTIME_UNAVAILABLE_PUBLIC_MESSAGE,
@@ -603,6 +604,9 @@ describe("StorefrontProductionService", () => {
             runtime,
             r2Bucket: r2(),
             resolverDeps: resolverDeps(),
+            // Configured, so the runtime's own outcome is what answers; a
+            // missing secret is refused first (RENDER_CONTEXT_UNCONFIGURED).
+            renderContextSecret: "render-context-secret",
           });
 
           const res = await service.handleRequest(req("/"));
@@ -727,6 +731,7 @@ describe("StorefrontProductionService", () => {
         }),
         r2Bucket: r2(),
         resolverDeps: resolverDeps(),
+        renderContextSecret: "render-context-secret",
       });
       const res = await service.handleRequest(req("/"));
       expect(res.status).toBe(503);
@@ -1840,17 +1845,286 @@ describe("a page render during a release change (G3)", () => {
     expect(site.state.reads).toEqual([]);
   });
 
-  it("without a signing secret, issues no context, and a straddling render reads each release as it is active", async () => {
-    const site = storefront();
-    expect(await issuedContext("")).toBeNull();
+  // Replaces the unpinned render this suite used to state: without a
+  // secret, a deployed Theme is never run, so no render can straddle.
+  it("without a signing secret, a service-binding render is refused with 503 RENDER_CONTEXT_UNCONFIGURED before the Theme runs", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const secret of [undefined, "", "   "]) {
+        const site = storefront({ secret });
+        site.state.reads.length = 0;
 
-    const res = await site.page("/");
+        const res = await site.page("/");
 
-    // Stated, not hidden: this is the unpinned behaviour G3 removes.
-    expect(await res.json()).toEqual({
-      release: "rel_1",
-      headings: ["pub_1", "pub_2"],
+        expect(res.status, String(secret)).toBe(503);
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(await res.text()).toBe(
+          `RENDER_CONTEXT_UNCONFIGURED: ${THEME_RUNTIME_UNAVAILABLE_PUBLIC_MESSAGE}`,
+        );
+        // The Theme never ran: it reads content first, and nothing was read.
+        expect(site.state.reads).toEqual([]);
+        expect(site.state.active).toBe(0);
+      }
+      expect(error).toHaveBeenCalledWith(RENDER_CONTEXT_UNCONFIGURED_LOG_LABEL, {
+        code: "RENDER_CONTEXT_UNCONFIGURED",
+        runtime: "service-binding",
+        storefrontId: "sf_1",
+        hint: expect.any(String),
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+/**
+ * Fail closed without a render-context secret (same-zone fetch design,
+ * owner decision 2026-11-28): a deployed Theme (service binding, dispatch
+ * namespace) reads its content back through Core's public door, where only
+ * the signed context pins one render to one release. Without a secret Core
+ * answers 503 at the runtime boundary, before signing and before any Theme
+ * code runs. Core's own endpoints, local development and the unavailable
+ * runtime answer as they did.
+ */
+describe("a storefront with no render-context secret", () => {
+  const quietly = async <T,>(run: () => Promise<T>): Promise<T> => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      return await run();
+    } finally {
+      error.mockRestore();
+    }
+  };
+
+  const remoteRuntimes = () => {
+    const theme = vi.fn(async () => new Response("rendered"));
+    return {
+      theme,
+      runtimes: [
+        new ServiceBindingThemeRuntime(bound({ fetch: theme })),
+        new DispatchNamespaceThemeRuntime({ get: () => ({ fetch: theme }) }),
+      ] as ThemeRuntime[],
+    };
+  };
+
+  it.each(["service-binding", "dispatch-namespace"] as const)(
+    "refuses a %s page render with a non-cacheable 503, and never calls the Theme",
+    async (kind) => {
+      const { theme, runtimes } = remoteRuntimes();
+      const runtime = runtimes.find((candidate) => candidate.kind === kind)!;
+      const service = new StorefrontProductionService({
+        runtime,
+        r2Bucket: r2(),
+        resolverDeps: resolverDeps(),
+      });
+
+      for (const method of ["GET", "POST"]) {
+        const res = await quietly(() =>
+          service.handleRequest(req("/products/a", { method })),
+        );
+        expect(res.status).toBe(503);
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(await res.text()).toMatch(/^RENDER_CONTEXT_UNCONFIGURED: /);
+      }
+      expect(theme).not.toHaveBeenCalled();
+    },
+  );
+
+  it("logs fixed fields only, never a binding's value", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const service = new StorefrontProductionService({
+        runtime: createThemeRuntime({
+          THEME_WORKER: { fetch: async () => new Response("rendered") },
+          BETTER_AUTH_SECRET: "   ",
+          MORPH_SOME_VALUE: "do-not-log-this-value",
+        }),
+        r2Bucket: r2(),
+        resolverDeps: resolverDeps(),
+      });
+      await service.handleRequest(req("/"));
+      expect(error).toHaveBeenCalledOnce();
+      const logged = JSON.stringify(error.mock.calls[0]);
+      expect(logged).not.toContain("do-not-log-this-value");
+      expect(error.mock.calls[0]![1]).toEqual({
+        code: "RENDER_CONTEXT_UNCONFIGURED",
+        runtime: "service-binding",
+        storefrontId: "sf_1",
+        hint: "Set THEME_PREVIEW_SECRET (or BETTER_AUTH_SECRET) as a Worker secret.",
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("renders through a remote runtime as before once a secret is set, with a signed context", async () => {
+    const { theme, runtimes } = remoteRuntimes();
+    for (const runtime of runtimes) {
+      const service = new StorefrontProductionService({
+        runtime,
+        r2Bucket: r2(),
+        resolverDeps: resolverDeps(),
+        renderContextSecret: "a-secret",
+      });
+      const res = await service.handleRequest(req("/"));
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("rendered");
+    }
+    expect(theme).toHaveBeenCalledTimes(2);
+    for (const [request] of theme.mock.calls as unknown as Array<[Request]>) {
+      expect(request.headers.get("x-morph-render-context")).toEqual(
+        expect.any(String),
+      );
+    }
+  });
+
+  it("keeps local development rendering, unpinned", async () => {
+    const handle = vi.fn(async () => ({
+      success: true as const,
+      response: new Response("local"),
+    }));
+    const service = new StorefrontProductionService({
+      runtime: { kind: "local-direct", handle } as ThemeRuntime,
+      r2Bucket: r2(),
+      resolverDeps: resolverDeps(),
     });
+
+    const res = await service.handleRequest(req("/"));
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("local");
+    expect(handle).toHaveBeenCalledWith(
+      expect.objectContaining({ renderContext: undefined }),
+    );
+  });
+
+  it("keeps the unavailable runtime's own 503", async () => {
+    const res = await quietly(() =>
+      new StorefrontProductionService({
+        runtime: new UnavailableThemeRuntime(),
+        r2Bucket: r2(),
+        resolverDeps: resolverDeps(),
+      }).handleRequest(req("/")),
+    );
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain("RENDER_CONTEXT_UNCONFIGURED");
+  });
+
+  it("still answers Core's own endpoints: content, catalog, client assets", async () => {
+    const { theme, runtimes } = remoteRuntimes();
+    const service = new StorefrontProductionService({
+      runtime: runtimes[0]!,
+      r2Bucket: r2(),
+      resolverDeps: resolverDeps(),
+      catalogHandler: async () => new Response("catalog"),
+      contentPorts: {
+        getPublishedDocument: async () => ({ sections: [] }),
+      } as never,
+    });
+
+    const content = await service.handleRequest(req("/_morph/content?path=/"));
+    expect(content.status).toBe(200);
+    const catalog = await service.handleRequest(req("/api/store/products"));
+    expect(await catalog.text()).toBe("catalog");
+    const asset = await service.handleRequest(req("/assets/app-abc123.js"));
+    expect(asset.status).toBe(200);
+    // A read naming a render context still cannot be checked, so it is 409.
+    const pinned = await service.handleRequest(
+      req("/_morph/content?path=/", {
+        headers: { "x-morph-render-context": "anything" },
+      }),
+    );
+    expect(pinned.status).toBe(409);
+    expect(theme).not.toHaveBeenCalled();
+  });
+
+  it("still answers storefront auth, customer and order-transfer routes, which are Core's", async () => {
+    const { theme, runtimes } = remoteRuntimes();
+    const storefrontAuthHandler = vi.fn(async () => Response.json({ session: null }));
+    const storefrontCustomerApiHandler = vi.fn(async () => Response.json({ customer: null }));
+    const orderTransferConfirmationHandler = vi.fn(async () => Response.json({ ok: true }));
+    for (const runtime of runtimes) {
+      const service = new StorefrontProductionService({
+        runtime,
+        r2Bucket: r2(),
+        resolverDeps: resolverDeps(),
+        storefrontAuthHandler,
+        storefrontCustomerApiHandler,
+        orderTransferConfirmationHandler,
+      });
+      const auth = await service.handleRequest(req("/api/auth/get-session"));
+      expect(auth.status, runtime.kind).toBe(200);
+      expect(await auth.json()).toEqual({ session: null });
+      const customer = await service.handleRequest(req("/api/store/customers/me"));
+      expect(customer.status, runtime.kind).toBe(200);
+      const transfer = await service.handleRequest(
+        req("/api/store/orders/order_1/transfer/accept", { method: "POST" }),
+      );
+      expect(transfer.status, runtime.kind).toBe(200);
+    }
+    expect(storefrontAuthHandler).toHaveBeenCalledTimes(2);
+    expect(storefrontCustomerApiHandler).toHaveBeenCalledTimes(2);
+    expect(orderTransferConfirmationHandler).toHaveBeenCalledTimes(2);
+    expect(theme).not.toHaveBeenCalled();
+  });
+
+  it("still serves published media, which branches before the runtime boundary", async () => {
+    const { theme, runtimes } = remoteRuntimes();
+    const key = "assets/11111111-1111-4111-8111-111111111111.png";
+    for (const runtime of runtimes) {
+      const service = new StorefrontProductionService({
+        runtime,
+        r2Bucket: {
+          get: vi.fn(async () => ({
+            body: "png",
+            httpMetadata: { contentType: "image/png" },
+          })),
+        } as any,
+        resolverDeps: resolverDeps(),
+        mediaPorts: {
+          listPublishedAssetKeys: async () =>
+            new Map([["11111111-1111-4111-8111-111111111111", new Set([key])]]),
+        },
+      });
+      const res = await service.handleRequest(
+        req("/_storefront-media/11111111-1111-4111-8111-111111111111"),
+      );
+      expect(res.status, runtime.kind).toBe(200);
+      expect(await res.text()).toBe("png");
+    }
+    expect(theme).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The edge-cache bypass for `/_morph/content` (same-zone fetch design): a
+ * Theme Worker's content reads now come through the zone's front door, so no
+ * shared edge cache may keep an answer, pinned or not. Browsers keep the
+ * `Cache-Control` they had.
+ */
+describe("the content endpoint and edge caches", () => {
+  it("tells every CDN, Cloudflare's included, never to store a content answer", async () => {
+    const service = new StorefrontProductionService({
+      runtime: new UnavailableThemeRuntime(),
+      r2Bucket: r2(),
+      resolverDeps: resolverDeps(),
+      contentPorts: {
+        getPublishedDocument: async () => ({ sections: [] }),
+      } as never,
+    });
+
+    for (const path of [
+      "/_morph/content?path=/",
+      "/_morph/content?path=/about",
+    ]) {
+      const res = await service.handleRequest(req(path));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+      expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+      expect(res.headers.get("Cache-Control")).toBe(
+        "public, max-age=60, must-revalidate",
+      );
+    }
   });
 });
 

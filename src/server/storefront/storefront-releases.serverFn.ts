@@ -120,6 +120,13 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
           },
           getBuild: (buildId) => storefrontThemeBuildDal.getBuildById(buildId),
           activateRelease: (args) => storefrontReleaseDal.activateRelease(args),
+          // What the Worker now runs, and under which deployment policy,
+          // recorded after the deployment succeeded and still under the
+          // lease, as publish records it; without it a rollback's upload
+          // would not count, and the next publish of the same build would
+          // upload again.
+          recordDeployedThemeBuild: (args) =>
+            storefrontReleaseDal.recordDeployedThemeBuild(args),
           // Serialises the whole activate-and-deploy sequence for this
           // storefront, which the activation CAS alone does not cover.
           deploymentLease: {
@@ -164,7 +171,14 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
         data.storefrontId,
         result.releaseId,
       );
-      return ok("Storefront release activated", release);
+      // The release is live; a deployment record that could not be written
+      // is said, not turned into a failure (recordDeploymentOrWarn).
+      return ok(
+        "Storefront release activated",
+        release && result.bookkeepingWarning
+          ? { ...release, bookkeepingWarning: result.bookkeepingWarning }
+          : release,
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message.includes("RELEASE_ACTIVATION_CONFLICT")) {

@@ -48,6 +48,8 @@ import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.da
 import {
   deployReleaseArtifact,
   deployWithRecovery,
+  assertProductionCompatibilityFlags,
+  recordDeploymentOrWarn,
 } from "@/lib/storefront/service/storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "@/lib/storefront/service/release-deployment-failure";
 import { withDeploymentLease } from "@/lib/storefront/service/deployment-lease";
@@ -56,8 +58,12 @@ import {
   themeRevisionStore,
   themeSourceStore,
 } from "@/lib/storefront/storage/theme-storage.server";
-import { canSkipThemeWorkerDeployment } from "@/lib/storefront/service/theme-worker-deployment-state";
+import {
+  canSkipThemeWorkerDeployment,
+  THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+} from "@/lib/storefront/service/theme-worker-deployment-state";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
+import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deployer.types";
 import { getRequest } from "@tanstack/react-start/server";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { deploymentThemePreviewRuntime } from "@/lib/storefront/theme-preview-runtime";
@@ -718,9 +724,18 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
         },
         operation: async () => {
+          // Decides what a deployment record means here: a skip needs the
+          // current deployment policy unless the deployer is the local
+          // operator-managed one, which uploads nothing either way. Every
+          // other kind is held to it, an unavailable deployer included: with
+          // its binding or credentials missing it can upload nothing, so a
+          // publish must not report success by skipping an upload it needed.
+          const deployer = createServerThemeWorkerDeployer();
+          const deploymentPolicyRequired = deployer.kind !== "operator-managed";
           const result = await storefrontThemeDal.publishTemplate({
             ...data,
             createdBy: context.user.id,
+            deploymentPolicyRequired,
             verifySourceRevision: (sourceRevisionId) =>
               assertPublishPublicFiles(
                 {
@@ -734,6 +749,14 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 },
                 sourceRevisionId,
               ),
+            // Under the lease, before activation: a build the production
+            // deployment would refuse never becomes the active release.
+            verifyProductionBuild: (build) =>
+              assertProductionCompatibilityFlags({
+                r2Bucket: (cloudflareEnv as unknown as { R2_BUCKET?: unknown })
+                  .R2_BUCKET as never,
+                artifactPrefix: build.artifactPrefix,
+              }),
             readSourceRevisionFiles: async (sourceRevisionId) =>
               (
                 await themeRevisionStore.materializeRevision(
@@ -773,19 +796,38 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             if (
               canSkipThemeWorkerDeployment({
                 deployedThemeBuildId: result.previousDeployedThemeBuildId,
+                deployedPolicyVersion: result.previousDeployedPolicyVersion,
                 releaseThemeBuildId: result.themeBuildId,
+                deploymentPolicyRequired,
               })
             ) {
-              await storefrontReleaseDal.recordDeployedThemeBuild({
-                storefrontId: data.storefrontId,
-                releaseId: result.releaseId,
-                themeBuildId: result.themeBuildId,
-              });
+              // Carried forward: the Worker already runs this build, under
+              // the policy the previous record names.
+              const skippedReleaseId = result.releaseId;
+              const bookkeepingWarning = await recordDeploymentOrWarn(
+                () =>
+                  storefrontReleaseDal.recordDeployedThemeBuild({
+                    storefrontId: data.storefrontId,
+                    releaseId: skippedReleaseId,
+                    themeBuildId: result.themeBuildId,
+                    deploymentPolicyApplied:
+                      result.previousDeployedPolicyVersion ===
+                      THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+                  }),
+                {
+                  storefrontId: data.storefrontId,
+                  releaseId: skippedReleaseId,
+                  themeBuildId: result.themeBuildId,
+                },
+              );
               await queueReleasePreviewCapture(
                 data.storefrontId,
                 result.releaseId,
               );
-              return ok("Theme published", result);
+              return ok("Theme published", {
+                ...result,
+                ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
+              });
             }
 
             // Narrowed once, here: `releaseId` is nullable, and a deploy without
@@ -817,7 +859,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               deploy: () =>
                 deployReleaseArtifact({
                   releaseId,
-                  deployer: createServerThemeWorkerDeployer(),
+                  deployer,
                   r2Bucket: (
                     cloudflareEnv as unknown as { R2_BUCKET?: unknown }
                   ).R2_BUCKET as never,
@@ -867,15 +909,31 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
 
             // Recorded only now, so a failed deploy above leaves no trace that
             // would let the next publish skip a deployment that never landed.
-            await storefrontReleaseDal.recordDeployedThemeBuild({
-              storefrontId: data.storefrontId,
-              releaseId: result.releaseId,
-              themeBuildId: result.themeBuildId,
-            });
+            // The build id always (the release went live); the policy only
+            // for a deployer that uploaded (deployerUploadsPlan). The release
+            // is live by now, so a failed write is a warning, not a failure.
+            const bookkeepingWarning = await recordDeploymentOrWarn(
+              () =>
+                storefrontReleaseDal.recordDeployedThemeBuild({
+                  storefrontId: data.storefrontId,
+                  releaseId,
+                  themeBuildId: result.themeBuildId,
+                  deploymentPolicyApplied: deployerUploadsPlan(deployer),
+                }),
+              {
+                storefrontId: data.storefrontId,
+                releaseId,
+                themeBuildId: result.themeBuildId,
+              },
+            );
             await queueReleasePreviewCapture(
               data.storefrontId,
               result.releaseId,
             );
+            return ok("Theme published", {
+              ...result,
+              ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
+            });
           }
 
           return ok("Theme published", result);
@@ -944,6 +1002,18 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
       // was written. Said with the file and the path it would be served at,
       // or why the proof is missing: the author has to change the Theme or
       // rebuild it; the live site is unchanged.
+      // A build whose Worker config sets global_fetch_private_origin,
+      // refused before activation (assertProductionCompatibilityFlags): the
+      // sentence names the flag and the file; the live site is unchanged.
+      if (message.includes("CONFLICTING_COMPATIBILITY_FLAG:")) {
+        return fail(
+          message.slice(message.indexOf("CONFLICTING_COMPATIBILITY_FLAG:")).trim(),
+          {
+            error: "PUBLISH_BUILD_REFUSED",
+            reason: "CONFLICTING_COMPATIBILITY_FLAG",
+          },
+        );
+      }
       for (const code of [
         "NATIVE_PROOF_MISSING",
         "NATIVE_HTML_ASSET_UNAVAILABLE",

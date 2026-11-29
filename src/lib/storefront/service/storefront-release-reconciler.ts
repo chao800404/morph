@@ -3,12 +3,14 @@ import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifa
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
   planThemeWorkerDeployment,
+  productionCompatibilityFlagConflict,
   type ThemeWorkerDeploymentPlanFailureReason,
 } from "./theme-worker-deployment-plan";
 import type {
   ThemeWorkerDeployer,
   ThemeWorkerDeploymentFailureReason,
 } from "./theme-worker-deployer.types";
+import { deployerUploadsPlan } from "./theme-worker-deployer.types";
 
 /**
  * Path of the Worker config the build toolchain generates inside the artifact.
@@ -74,6 +76,11 @@ export type ReleaseActivationResult =
       releaseId: string;
       scriptName: string;
       deploymentId: string | null;
+      /**
+       * Set when the release went live but its deployment record could not
+       * be written (`recordDeploymentOrWarn`).
+       */
+      bookkeepingWarning?: string;
     }
   | {
       success: false;
@@ -139,6 +146,8 @@ export type ReleaseReconcilerPorts = Readonly<{
     storefrontId: string;
     releaseId: string;
     themeBuildId: string;
+    /** `deployerUploadsPlan` of the deployer that just succeeded. */
+    deploymentPolicyApplied: boolean;
   }): Promise<unknown>;
 }>;
 
@@ -178,6 +187,76 @@ export function staticPagesContentMismatch(
     return "STATIC_PAGES_CONTENT_MISMATCH: The build's static pages were built from other content than this release publishes.";
   }
   return null;
+}
+
+/**
+ * Refuses, by throwing the planner's own sentence, a build whose generated
+ * Worker config sets the flag production cannot run with. Publish calls it
+ * before it activates the release, so a refused build is never live, not
+ * even until a failed deployment is restored. An unreadable config is left
+ * to the deployment, which refuses it as before (WORKER_CONFIG_UNREADABLE).
+ */
+export async function assertProductionCompatibilityFlags(args: {
+  r2Bucket: R2BucketLike | undefined;
+  artifactPrefix: string;
+}): Promise<void> {
+  const workerConfig = await readGeneratedWorkerConfig(
+    args.r2Bucket,
+    args.artifactPrefix,
+  );
+  if (workerConfig === null) return;
+  const conflict = productionCompatibilityFlagConflict(workerConfig);
+  if (conflict) throw new Error(conflict);
+}
+
+export const DEPLOYMENT_RECORD_FAILURE_LOG_LABEL =
+  "[storefront] Deployment record not written";
+
+/** What a caller is told when the deployment record could not be written. */
+export const DEPLOYMENT_RECORD_WARNING =
+  "DEPLOYMENT_RECORD_NOT_WRITTEN: The release is live, but its deployment record could not be saved; the next publish of this build will upload it again.";
+
+/** Attempts at the deployment record before it becomes a warning. */
+export const DEPLOYMENT_RECORD_ATTEMPTS = 3;
+
+/** Waits between attempts: short, since the caller still holds the lease. */
+const DEPLOYMENT_RECORD_BACKOFF_MS = [50, 150] as const;
+
+/**
+ * Writes a deployment record after the release went live, turning a failure
+ * into a warning instead of a failed publish or rollback.
+ *
+ * The record is one idempotent UPDATE, so it is tried up to
+ * DEPLOYMENT_RECORD_ATTEMPTS times with a short backoff, still under the
+ * caller's lease, before giving up: a missing went-live marker lets a later
+ * publish re-seal content a rollback took off (resolveCarriedRevisions), and
+ * a missing policy removal can leave a stale stamp. Logged with fixed fields
+ * only (ids, never the error's text, which may quote values).
+ */
+export async function recordDeploymentOrWarn(
+  record: () => Promise<unknown> | undefined,
+  ids: { storefrontId: string; releaseId: string; themeBuildId: string },
+  wait: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<string | undefined> {
+  for (let attempt = 1; attempt <= DEPLOYMENT_RECORD_ATTEMPTS; attempt += 1) {
+    try {
+      await record();
+      return undefined;
+    } catch {
+      if (attempt < DEPLOYMENT_RECORD_ATTEMPTS) {
+        await wait(DEPLOYMENT_RECORD_BACKOFF_MS[attempt - 1] ?? 150);
+      }
+    }
+  }
+  console.error(DEPLOYMENT_RECORD_FAILURE_LOG_LABEL, {
+    code: "DEPLOYMENT_RECORD_NOT_WRITTEN",
+    storefrontId: ids.storefrontId,
+    releaseId: ids.releaseId,
+    themeBuildId: ids.themeBuildId,
+    attempts: DEPLOYMENT_RECORD_ATTEMPTS,
+  });
+  return DEPLOYMENT_RECORD_WARNING;
 }
 
 export async function readGeneratedWorkerConfig(
@@ -517,8 +596,22 @@ async function activateReleaseWithDeploymentUnsynchronised(args: {
 
   // 4. Record what the Worker now runs. Written only on success, and after the
   //    claim, so a later publish that changes nothing but content can skip a
-  //    redeploy without treating activation alone as evidence.
-  await args.ports.recordDeployedThemeBuild?.({
+  //    redeploy without treating activation alone as evidence. The build id
+  //    always (the release went live); the deployment policy only for a
+  //    deployer that uploaded (deployerUploadsPlan).
+  //
+  //    The release is live and the Worker runs it by now, so a failure here
+  //    is bookkeeping, not a failed activation: logged with fixed fields and
+  //    reported as a warning. A missing record fails safe: the next publish
+  //    of this build uploads again.
+  const bookkeepingWarning = await recordDeploymentOrWarn(() =>
+    args.ports.recordDeployedThemeBuild?.({
+      storefrontId: release.storefrontId,
+      releaseId: release.id,
+      themeBuildId: build.id,
+      deploymentPolicyApplied: deployerUploadsPlan(args.deployer),
+    }),
+  {
     storefrontId: release.storefrontId,
     releaseId: release.id,
     themeBuildId: build.id,
@@ -529,5 +622,6 @@ async function activateReleaseWithDeploymentUnsynchronised(args: {
     releaseId: release.id,
     scriptName: planned.plan.scriptName,
     deploymentId: deployed.deploymentId,
+    ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
   };
 }

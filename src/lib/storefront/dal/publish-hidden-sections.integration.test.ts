@@ -217,6 +217,8 @@ async function publish(seeded: Seeded) {
     expectedDraftGeneration: draft.generation,
     expectedReleaseGeneration: generation,
     createdBy: "merchant",
+    verifyProductionBuild: async () => {},
+    deploymentPolicyRequired: true,
     verifySourceRevision: async () => {},
     readSourceRevisionFiles: async () => sourceFiles,
   });

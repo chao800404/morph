@@ -10,6 +10,7 @@ import {
   wranglerDeployConfig,
   wranglerDeployInvocation,
 } from "./sandbox-wrangler-theme-worker-deployer";
+import { planThemeWorkerDeployment } from "./theme-worker-deployment-plan";
 
 /**
  * Runs the real wrangler, the version the deploy container pins, the way the
@@ -87,6 +88,88 @@ async function recordingServer(): Promise<{ origin: string; seen: Seen[] }> {
   );
   const { port } = server.address() as AddressInfo;
   return { origin: `http://127.0.0.1:${port}`, seen };
+}
+
+type Upload = Readonly<{ url: string; metadata: Record<string, unknown> }>;
+
+/**
+ * A loopback stand-in for the API that answers what `wrangler deploy` asks
+ * before uploading — the script is new (10007), it has no deployments, its
+ * assets need no upload — accepts the script upload, and records the upload's
+ * multipart `metadata` part. Any later call is refused, which ends the run
+ * after the upload; only the upload is checked.
+ */
+async function uploadAnsweringServer(): Promise<{
+  origin: string;
+  seen: Seen[];
+  uploads: Upload[];
+}> {
+  const seen: Seen[] = [];
+  const uploads: Upload[] = [];
+  const answer = (
+    response: import("node:http").ServerResponse,
+    status: number,
+    result: unknown,
+    errors: unknown[] = [],
+  ) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({ success: status < 400, errors, messages: [], result }),
+    );
+  };
+  const server: Server = createServer((request, response) => {
+    const url = request.url ?? "";
+    seen.push({
+      kind: "request",
+      url,
+      authorization: request.headers.authorization ?? null,
+      authKey: (request.headers["x-auth-key"] as string | undefined) ?? null,
+    });
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      const pathname = url.split("?")[0]!;
+      if (request.method === "GET" && pathname.includes("/workers/services/")) {
+        return answer(response, 404, null, [
+          { code: 10007, message: "This Worker does not exist." },
+        ]);
+      }
+      if (request.method === "GET" && pathname.endsWith("/deployments")) {
+        return answer(response, 200, { deployments: [] });
+      }
+      if (
+        request.method === "POST" &&
+        pathname.endsWith("/assets-upload-session")
+      ) {
+        return answer(response, 200, { jwt: "fake-assets-jwt", buckets: [] });
+      }
+      if (
+        request.method === "PUT" &&
+        /\/workers\/scripts\/[^/]+$/.test(pathname)
+      ) {
+        const body = Buffer.concat(chunks).toString("utf8");
+        const metadata =
+          /name="metadata"\r\n(?:[^\r\n]+\r\n)*\r\n([^\r\n]*)\r\n/.exec(
+            body,
+          )?.[1];
+        uploads.push({ url, metadata: metadata ? JSON.parse(metadata) : {} });
+        return answer(response, 200, {
+          id: "fake-script",
+          etag: "fake-etag",
+          startup_time_ms: 1,
+        });
+      }
+      return answer(response, 400, null, [
+        { code: 10000, message: "fake API: not answered" },
+      ]);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(
+    () => new Promise<void>((resolve) => server.close(() => resolve())),
+  );
+  const { port } = server.address() as AddressInfo;
+  return { origin: `http://127.0.0.1:${port}`, seen, uploads };
 }
 
 /** A deployment's directories, with `hostileEnv` as `.env` and `.env.local` in each. */
@@ -201,6 +284,89 @@ describe("where a deployment sends its token", () => {
       expect(seen.url).not.toContain("hostile-account");
     }
   }, 120_000);
+
+  /**
+   * The production platform flag reaches Cloudflare: the real wrangler,
+   * given the deploy config the production planner and writer produce,
+   * uploads a script whose metadata carries `global_fetch_strictly_public`,
+   * once, after the build's own flags. Build Preview's config carries the
+   * build's flags only. The fake API answers the calls wrangler makes before
+   * the upload (the script lookup, its deployments, the assets session) so
+   * the multipart upload itself is what is read.
+   */
+  it.each([
+    ["production", ["nodejs_compat", "global_fetch_strictly_public"]],
+    ["build-preview", ["nodejs_compat"]],
+  ] as const)(
+    "uploads a %s Theme Worker with exactly the compatibility flags %j",
+    async (target, expectedFlags) => {
+      const api = await uploadAnsweringServer();
+      const dirs = await deploymentLayout("");
+      const planned = planThemeWorkerDeployment({
+        target,
+        storefrontId: "sf_upload_flags",
+        manifest: {
+          artifactEntry: "runtime/server/index.js",
+          runtime: {
+            kind: "cloudflare-worker",
+            workerEntry: "runtime/server/index.js",
+            clientAssetsDirectory: "runtime/client",
+          },
+          files: [
+            {
+              path: "runtime/server/index.js",
+              contentType: "application/javascript",
+              sizeBytes: 60,
+              sha256: "0".repeat(64),
+            },
+            {
+              path: "runtime/client/index.html",
+              contentType: "text/html",
+              sizeBytes: 10,
+              sha256: "0".repeat(64),
+            },
+          ],
+        } as never,
+        workerConfig: {
+          compatibility_date: "2025-09-02",
+          compatibility_flags: ["nodejs_compat"],
+        },
+      });
+      if (!planned.success) throw new Error(planned.message);
+      await writeFile(
+        path.join(dirs.server, "wrangler.json"),
+        JSON.stringify(wranglerDeployConfig(planned.plan), null, 2),
+      );
+      const invocation = wranglerDeployInvocation({
+        apiToken: FAKE_TOKEN,
+        accountId: FAKE_ACCOUNT,
+        wranglerBin: WRANGLER_BIN,
+        configPath: path.join(dirs.server, "wrangler.json"),
+        workingDir: dirs.run,
+        apiBaseUrl: `${api.origin}/client/v4`,
+      });
+
+      const output = await runWrangler(invocation.argv, invocation.cwd, {
+        ...baseEnv(dirs.home),
+        ...invocation.env,
+      });
+
+      const uploads = api.uploads.filter((upload) =>
+        upload.url.startsWith(
+          `/client/v4/accounts/${FAKE_ACCOUNT}/workers/scripts/${planned.plan.scriptName}?`,
+        ),
+      );
+      expect(uploads, output).toHaveLength(1);
+      expect(uploads[0]!.metadata.compatibility_flags, output).toEqual(
+        expectedFlags,
+      );
+      expect(uploads[0]!.metadata.compatibility_date).toBe("2025-09-02");
+      for (const seen of api.seen) {
+        expect(seen.authorization).toBe(`Bearer ${FAKE_TOKEN}`);
+      }
+    },
+    120_000,
+  );
 
   it("control: the same .env does move the token when nothing stops it", async () => {
     // Wrangler run as the deployer ran it before: from the directory holding

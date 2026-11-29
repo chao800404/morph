@@ -432,4 +432,158 @@ describe("renameRelease", () => {
 
     expect(readMetadata(targetReleaseId)).toBeNull();
   });
+
+  /**
+   * Every metadata writer sets only its own fields in one UPDATE (Codex P2
+   * on 1d420f3). A rename that read the release before another writer ran
+   * used to write that old copy back: restoring a deployment policy an
+   * operator-managed rollback had just cleared, or erasing a went-live
+   * marker just written. Both orders now keep both writers' fields.
+   */
+  describe("beside the other metadata writers", () => {
+    const stamped = {
+      deployedThemeBuildId: "build-b",
+      deployedThemeWorkerPolicyVersion: 1,
+    };
+    const rename = (note: string) =>
+      storefrontReleaseDal.renameRelease({
+        storefrontId: "storefront-a",
+        releaseId: targetReleaseId,
+        note,
+      });
+    const record = (deploymentPolicyApplied: boolean) =>
+      storefrontReleaseDal.recordDeployedThemeBuild({
+        storefrontId: "storefront-a",
+        releaseId: targetReleaseId,
+        themeBuildId: "build-b",
+        deploymentPolicyApplied,
+      });
+    const seedMetadata = (metadata: unknown) =>
+      sqlite
+        .prepare("UPDATE storefront_releases SET metadata = ? WHERE id = ?")
+        .run(JSON.stringify(metadata), targetReleaseId);
+
+    it("an operator-managed rollback clearing the policy, then a rename: the policy stays cleared", async () => {
+      seedMetadata(stamped);
+      await record(false);
+      await rename("Launch");
+      expect(readMetadata(targetReleaseId)).toEqual({
+        deployedThemeBuildId: "build-b",
+        note: "Launch",
+      });
+    });
+
+    it("a rename, then an operator-managed rollback clearing the policy: the note stays", async () => {
+      seedMetadata(stamped);
+      await rename("Launch");
+      await record(false);
+      expect(readMetadata(targetReleaseId)).toEqual({
+        deployedThemeBuildId: "build-b",
+        note: "Launch",
+      });
+    });
+
+    it("the went-live marker, then a rename: the marker stays", async () => {
+      await record(true);
+      await rename("Launch");
+      expect(readMetadata(targetReleaseId)).toEqual({
+        ...stamped,
+        note: "Launch",
+      });
+    });
+
+    it("a rename, then the went-live marker: the note stays", async () => {
+      await rename("Launch");
+      await record(true);
+      expect(readMetadata(targetReleaseId)).toEqual({
+        ...stamped,
+        note: "Launch",
+      });
+    });
+
+    /**
+     * The other writer lands while a rename is in flight: right after any
+     * read the rename makes, or (with no read to make) before its single
+     * UPDATE runs. A rename that writes back a copy it read restores or
+     * erases the other writer's fields; a field-level one cannot.
+     */
+    async function renameWhile(note: string, other: () => Promise<unknown>) {
+      let ran = false;
+      const realGetById = storefrontReleaseDal.getById.bind(storefrontReleaseDal);
+      const spy = vi
+        .spyOn(storefrontReleaseDal, "getById")
+        .mockImplementation(async (...args) => {
+          const row = await realGetById(...args);
+          if (!ran) {
+            ran = true;
+            await other();
+          }
+          return row;
+        });
+      try {
+        if (!ran) {
+          // No read in the rename: the other write simply comes first, the
+          // only order a single UPDATE leaves.
+          const renamed = rename(note);
+          if (!ran) {
+            ran = true;
+            await other();
+          }
+          await renamed;
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    it("a rename in flight while an operator-managed rollback clears the policy: the policy stays cleared", async () => {
+      seedMetadata(stamped);
+      await renameWhile("Launch", () => record(false));
+      expect(readMetadata(targetReleaseId)).toEqual({
+        deployedThemeBuildId: "build-b",
+        note: "Launch",
+      });
+    });
+
+    it("a rename in flight while the went-live marker is written: the marker stays", async () => {
+      await renameWhile("Launch", () => record(true));
+      expect(readMetadata(targetReleaseId)).toEqual({
+        ...stamped,
+        note: "Launch",
+      });
+    });
+
+    it("a rename to nothing keeps the marker, and the preview capture keeps both", async () => {
+      await record(true);
+      await rename("Launch");
+      await storefrontReleaseDal.setReleasePreview({
+        storefrontId: "storefront-a",
+        releaseId: targetReleaseId,
+        preview: {
+          desktopKey: "d.png",
+          mobileKey: "m.png",
+          capturedAt: "2026-11-29T00:00:00.000Z",
+        },
+      });
+      await rename("  ");
+      expect(readMetadata(targetReleaseId)).toEqual({
+        ...stamped,
+        preview: {
+          desktopKey: "d.png",
+          mobileKey: "m.png",
+          capturedAt: "2026-11-29T00:00:00.000Z",
+        },
+      });
+    });
+
+    it("the preview capture writes only its field, and never for another storefront", async () => {
+      seedMetadata({ note: "Launch", ...stamped });
+      await storefrontReleaseDal.setReleasePreview({
+        storefrontId: "storefront-b",
+        releaseId: targetReleaseId,
+        preview: { desktopKey: "x", mobileKey: "y", capturedAt: "z" },
+      });
+      expect(readMetadata(targetReleaseId)).toEqual({ note: "Launch", ...stamped });
+    });
+  });
 });

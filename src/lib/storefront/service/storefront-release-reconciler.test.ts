@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   activateReleaseWithDeployment,
+  DEPLOYMENT_RECORD_ATTEMPTS,
   deployReleaseArtifact,
   deployWithRecovery,
+  recordDeploymentOrWarn,
 } from "./storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "./release-deployment-failure";
 import { UnavailableThemeWorkerDeployer } from "./theme-worker-deployer.types";
@@ -358,6 +360,82 @@ describe("deployReleaseArtifact", () => {
   });
 });
 
+/**
+ * The production platform flag (global_fetch_strictly_public) and the flag
+ * that would turn it off, on the two production paths: a publish's deploy
+ * and a rollback's activation, which plans before its CAS claim.
+ */
+describe("production deployments and global_fetch_strictly_public", () => {
+  const conflicting = r2({
+    ...WORKER_CONFIG,
+    compatibility_flags: ["nodejs_compat", "global_fetch_private_origin"],
+  });
+
+  it("refuses a rollback to a build that sets global_fetch_private_origin, before claiming the release", async () => {
+    const deployer = okDeployer();
+    const activateRelease = vi.fn(async () => ({}));
+    const recordDeployedThemeBuild = vi.fn(async () => {});
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer,
+      r2Bucket: conflicting,
+      ports: ports({ activateRelease, recordDeployedThemeBuild }),
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: "CONFLICTING_COMPATIBILITY_FLAG",
+    });
+    expect(activateRelease).not.toHaveBeenCalled();
+    expect(deployer.deploy).not.toHaveBeenCalled();
+    expect(recordDeployedThemeBuild).not.toHaveBeenCalled();
+    expect(describeReleaseDeploymentFailure(result as never)).toMatchObject({
+      reason: "CONFLICTING_COMPATIBILITY_FLAG",
+      message: expect.stringContaining("change the Theme and publish again"),
+    });
+  });
+
+  it("refuses a publish's deployment of such a build without uploading it", async () => {
+    const deployer = okDeployer();
+    const base = ports();
+    const result = await deployReleaseArtifact({
+      releaseId: "rel_1",
+      deployer,
+      r2Bucket: conflicting,
+      ports: { getRelease: base.getRelease, getBuild: base.getBuild },
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: "CONFLICTING_COMPATIBILITY_FLAG",
+    });
+    expect(deployer.deploy).not.toHaveBeenCalled();
+  });
+
+  it("deploys every production activation with the flag beside the build's own", async () => {
+    const deployer = okDeployer();
+    await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer,
+      r2Bucket: r2(),
+      ports: ports(),
+    });
+
+    expect(deployer.deploy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        plan: expect.objectContaining({
+          compatibilityFlags: ["nodejs_compat"],
+          platformCompatibilityFlags: ["global_fetch_strictly_public"],
+        }),
+      }),
+    );
+  });
+});
+
 describe("recording what the Theme Worker runs", () => {
   it("records the deployed build only after the deployment succeeded", async () => {
     const recordDeployedThemeBuild = vi.fn(async () => ({}));
@@ -375,6 +453,7 @@ describe("recording what the Theme Worker runs", () => {
       storefrontId: "sf_1",
       releaseId: "rel_1",
       themeBuildId: "bld_1",
+      deploymentPolicyApplied: true,
     });
   });
 
@@ -422,6 +501,112 @@ describe("recording what the Theme Worker runs", () => {
 
     expect(result.success).toBe(false);
     expect(recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+
+  it("records the release as live without the policy for a deployer that did not upload (operator-managed)", async () => {
+    const recordDeployedThemeBuild = vi.fn(async () => {});
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: null,
+      deployer: {
+        kind: "operator-managed" as const,
+        deploy: vi.fn(async () => ({
+          success: true as const,
+          scriptName: "morph-theme-sf-1",
+          deploymentId: null,
+          durationMs: 0,
+        })),
+      },
+      r2Bucket: r2(),
+      ports: ports({ recordDeployedThemeBuild }),
+    });
+
+    expect(result.success).toBe(true);
+    expect(recordDeployedThemeBuild).toHaveBeenCalledWith({
+      storefrontId: "sf_1",
+      releaseId: "rel_1",
+      themeBuildId: "bld_1",
+      deploymentPolicyApplied: false,
+    });
+  });
+
+  it("retries the record write, and needs no warning when a later attempt lands", async () => {
+    const recordDeployedThemeBuild = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("D1_ERROR"))
+      .mockResolvedValue(true);
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer: okDeployer(),
+      r2Bucket: r2(),
+      ports: ports({ recordDeployedThemeBuild }),
+    });
+
+    expect(result.success).toBe(true);
+    expect(result).not.toHaveProperty("bookkeepingWarning");
+    expect(recordDeployedThemeBuild).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns only after every attempt failed, waiting between them", async () => {
+    const record = vi.fn(async () => {
+      throw new Error("D1_ERROR");
+    });
+    const waits: number[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const warning = await recordDeploymentOrWarn(
+        record,
+        { storefrontId: "sf_1", releaseId: "rel_1", themeBuildId: "bld_1" },
+        async (ms) => {
+          waits.push(ms);
+        },
+      );
+      expect(warning).toMatch(/^DEPLOYMENT_RECORD_NOT_WRITTEN: /);
+      expect(record).toHaveBeenCalledTimes(DEPLOYMENT_RECORD_ATTEMPTS);
+      expect(DEPLOYMENT_RECORD_ATTEMPTS).toBe(3);
+      expect(waits).toEqual([50, 150]);
+      expect(error).toHaveBeenCalledOnce();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("reports a live activation whose record could not be written as a success with a warning", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await activateReleaseWithDeployment({
+        releaseId: "rel_1",
+        expectedActiveReleaseId: "rel_0",
+        deployer: okDeployer(),
+        r2Bucket: r2(),
+        ports: ports({
+          recordDeployedThemeBuild: vi.fn(async () => {
+            throw new Error("D1_ERROR");
+          }),
+        }),
+      });
+
+      expect(result).toMatchObject({
+        success: true,
+        releaseId: "rel_1",
+        bookkeepingWarning: expect.stringMatching(
+          /^DEPLOYMENT_RECORD_NOT_WRITTEN: /,
+        ),
+      });
+      expect(error).toHaveBeenCalledWith(
+        "[storefront] Deployment record not written",
+        {
+          code: "DEPLOYMENT_RECORD_NOT_WRITTEN",
+          storefrontId: "sf_1",
+          releaseId: "rel_1",
+          themeBuildId: "bld_1",
+          attempts: 3,
+        },
+      );
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("still succeeds when the caller does not implement the port", async () => {

@@ -76,19 +76,11 @@ export async function runReleasePreviewCapture(payload: {
       await bucket.put(key, bytes);
     },
 
-    getReleaseMetadata: async (releaseId) => {
-      const release = await storefrontReleaseDal.getById(
-        payload.storefrontId,
-        releaseId,
-      );
-      return release?.metadata ?? null;
-    },
-
-    setReleaseMetadata: async (releaseId, metadata) => {
-      await storefrontReleaseDal.setReleaseMetadata({
+    setReleasePreview: async (releaseId, preview) => {
+      await storefrontReleaseDal.setReleasePreview({
         storefrontId: payload.storefrontId,
         releaseId,
-        metadata,
+        preview,
       });
     },
   });

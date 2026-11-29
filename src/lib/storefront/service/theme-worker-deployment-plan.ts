@@ -62,7 +62,15 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
    */
   assets: readonly ThemeWorkerAsset[];
   compatibilityDate: string;
+  /** The build's own `compatibility_flags`, exactly as its config reports them. */
   compatibilityFlags: readonly string[];
+  /**
+   * Flags the platform adds to a production deployment, never to a Build
+   * Preview (`THEME_WORKER_PLATFORM_COMPATIBILITY_FLAGS`). Kept apart from
+   * the build's own flags so the plan still says what the build reported;
+   * the deploy config writes the union, each flag once.
+   */
+  platformCompatibilityFlags?: readonly string[];
   /**
    * The name the Worker reads its own static assets through
    * (`assets.binding` in the build's Worker config), when it names one.
@@ -105,7 +113,57 @@ export type ThemeWorkerDeploymentPlanFailureReason =
   | "INVALID_SCRIPT_NAME"
   | "INVALID_STATIC_PAGES"
   | "NATIVE_PROOF_MISSING"
-  | "NATIVE_HTML_ASSET_UNAVAILABLE";
+  | "NATIVE_HTML_ASSET_UNAVAILABLE"
+  | "CONFLICTING_COMPATIBILITY_FLAG";
+
+/**
+ * Compatibility flags every production Theme Worker is deployed with.
+ *
+ * `global_fetch_strictly_public`: a Theme reads its content and catalog from
+ * Morph Core on its own storefront hostname (`/_morph/content`,
+ * `/api/store/*`) with a global `fetch`. That hostname is on the same zone
+ * as the Worker, and without this flag Cloudflare sends a same-zone `fetch`
+ * to the zone's origin, skipping the Workers in front of it, so Core never
+ * receives the read. With it, the fetch goes through the front door, as any
+ * visitor's request does. No compatibility date turns it on.
+ *
+ * Platform deploy-layer config, required by Morph's topology, in the same
+ * class as the forced `name`, `workers_dev: false` and `preview_urls: false`:
+ * the author's `wrangler.jsonc` is never edited, and every build (managed
+ * Starter, native Start, Astro) gets it. Every same-zone global `fetch` from
+ * Theme code now goes through the front door: a fetch to a same-zone host
+ * that has no Worker or origin no longer fails the way it did, and an
+ * integration that relied on reaching the zone's origin directly changes too.
+ */
+export const THEME_WORKER_PLATFORM_COMPATIBILITY_FLAGS = [
+  "global_fetch_strictly_public",
+] as const;
+
+/**
+ * The flag that turns `global_fetch_strictly_public` off. workerd refuses the
+ * two together, so a build that sets it cannot be deployed to production; it
+ * is refused here, with a sentence, rather than by Cloudflare at upload.
+ */
+export const THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG =
+  "global_fetch_private_origin";
+
+/**
+ * The refusal sentence for a build whose Worker config sets the flag that
+ * production cannot run with, or `null`. One rule, read by the production
+ * planner (every deployment and rollback) and by publish before it activates
+ * anything (`verifyProductionBuild` in storefront-theme.dal.ts).
+ */
+export function productionCompatibilityFlagConflict(
+  workerConfig: unknown,
+): string | null {
+  const flags =
+    isRecord(workerConfig) && Array.isArray(workerConfig.compatibility_flags)
+      ? workerConfig.compatibility_flags
+      : [];
+  return flags.includes(THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG)
+    ? `CONFLICTING_COMPATIBILITY_FLAG: The build's Worker config sets the compatibility flag "${THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG}". A production Theme Worker is deployed with "global_fetch_strictly_public" so its content reads reach Morph; the two cannot be combined. Remove "${THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG}" from compatibility_flags in wrangler.jsonc and rebuild.`
+    : null;
+}
 
 
 /**
@@ -299,6 +357,13 @@ export function planThemeWorkerDeployment(args: {
       )
     : [];
 
+  // Production only, so it also covers a rollback: the reconciler plans
+  // before it claims the release. Build Preview keeps what the build said.
+  if (args.target === "production") {
+    const conflict = productionCompatibilityFlagConflict(args.workerConfig);
+    if (conflict) return fail("CONFLICTING_COMPATIBILITY_FLAG", conflict);
+  }
+
   const assetsConfig = args.workerConfig.assets;
   const assetsBinding = isRecord(assetsConfig)
     ? assetsConfig.binding
@@ -386,6 +451,13 @@ export function planThemeWorkerDeployment(args: {
       assets,
       compatibilityDate,
       compatibilityFlags,
+      ...(args.target === "production"
+        ? {
+            platformCompatibilityFlags: [
+              ...THEME_WORKER_PLATFORM_COMPATIBILITY_FLAGS,
+            ],
+          }
+        : {}),
       ...(assetsBinding ? { assetsBinding } : {}),
       ...(contract ? { native: nativeSettings(args.workerConfig) } : {}),
     },

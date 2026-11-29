@@ -77,6 +77,9 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
     ]);
   // No secret means no render context is issued, and a content read naming
   // one is refused: an unsigned pin would be any visitor's choice of release.
+  // A deployed Theme runtime (service binding, dispatch namespace) then
+  // answers 503 RENDER_CONTEXT_UNCONFIGURED instead of rendering unpinned
+  // (storefront-production.service.ts); only local development renders.
   const renderContextSecret = (bindings: unknown): string | undefined => {
     try {
       return resolveThemePreviewSecret(undefined, bindings);
