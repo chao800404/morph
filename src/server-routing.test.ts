@@ -25,6 +25,7 @@ const spies = vi.hoisted(() => ({
   storefront: vi.fn(),
   core: vi.fn(),
   platformAsset: vi.fn(),
+  previewMedia: vi.fn(),
 }));
 
 vi.mock("cloudflare:workers", () => ({
@@ -78,6 +79,9 @@ vi.mock("@/lib/storefront/dal/storefront-content-publication.dal", () => ({
 vi.mock("@/server/platform-assets", () => ({
   servePlatformAsset: spies.platformAsset,
 }));
+vi.mock("@/server/preview-media-request", () => ({
+  handlePreviewMediaRequest: spies.previewMedia,
+}));
 vi.mock("@tanstack/react-start/server", () => ({
   createStartHandler: () => spies.core,
   defaultStreamHandler: {},
@@ -89,6 +93,9 @@ const entry = (await import("./server")).default;
 
 const PREVIEW_HOSTNAME = "preview.morph.example";
 const TOKEN = "a".repeat(40);
+const PREVIEW_ID = "0123456789abcdef".repeat(2);
+// The Sandbox SDK's own address, as it builds it: port, preview id, token.
+const SDK_LABEL = `5173-${PREVIEW_ID}-tok_en`;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -111,11 +118,21 @@ beforeEach(() => {
   spies.storefront.mockImplementation(async () => new Response("storefront"));
   spies.core.mockImplementation(async () => new Response("core"));
   spies.platformAsset.mockImplementation(async () => null);
+  spies.previewMedia.mockImplementation(
+    async () => new Response("preview-media"),
+  );
 });
 
-async function route(host: string, path = "/") {
+async function route(host: string, path = "/", init: RequestInit = {}) {
+  // The Host header as well as the URL: a name with `_` is not one a URL
+  // can spell, and the entry reads both.
+  const url = /^[a-z0-9.-]+$/.test(host)
+    ? `https://${host}${path}`
+    : `https://placeholder.invalid${path}`;
+  const headers = new Headers(init.headers);
+  headers.set("host", host);
   const response = await entry.fetch(
-    ...([new Request(`https://${host}${path}`)] as unknown as Parameters<
+    ...([new Request(url, { ...init, headers })] as unknown as Parameters<
       typeof entry.fetch
     >),
   );
@@ -162,7 +179,7 @@ describe("the Worker entry's host routing", () => {
 
   it("refuses the Sandbox SDK's own preview host from outside, and hands it to nothing (#214 P2)", async () => {
     const { status, body, previewAccess, answered } = await route(
-      `5173-sandbox-abc.${PREVIEW_HOSTNAME}`,
+      `${SDK_LABEL}.${PREVIEW_HOSTNAME}`,
       "/_morph/content?path=/",
     );
     expect(status).toBe(404);
@@ -216,6 +233,12 @@ describe("the Worker entry's host routing", () => {
     "bp-shoes.example.com",
     // Ends like the preview hostname without being under it.
     `5173-sandbox-abc.not${PREVIEW_HOSTNAME}`,
+    // Digit-led storefront names under the preview hostname itself, which a
+    // loose `<digits>-…` rule used to claim as the SDK's host. With the
+    // preview hostname at a zone apex these are ordinary campaign hosts.
+    `2026-sale.${PREVIEW_HOSTNAME}`,
+    `5173-sandbox-abc.${PREVIEW_HOSTNAME}`,
+    `stg.${PREVIEW_HOSTNAME}`,
   ])("never treats the merchant domain %s as a preview", async (host) => {
     const { body, answered } = await route(host, "/_morph/content?path=/");
     expect(body).toBe("storefront");
@@ -239,6 +262,142 @@ describe("the Worker entry's host routing", () => {
       sandbox: 0,
       storefront: 0,
       core: 1,
+    });
+  });
+
+  it("serves the CMS on no host but an exact platform hostname", async () => {
+    // Under a wildcard Route the Worker receives every proxied name. One the
+    // hostname rules cannot read is not a storefront, and must not be the
+    // CMS for want of anything else.
+    for (const host of [
+      `foo_bar.${PREVIEW_HOSTNAME}`,
+      `bp-bad_token.${PREVIEW_HOSTNAME}`,
+      "foo_bar.morph.example",
+      "cms_morph.example",
+    ]) {
+      for (const path of ["/", "/dashboard", "/sign-in", "/api/admin/products", "/favicon.ico"]) {
+        const { status, body, answered } = await route(host, path);
+        expect(status, `${host}${path}`).toBe(404);
+        expect(body).toBe("Not found.");
+        expect(answered).toMatchObject({ storefront: 0, core: 0 });
+      }
+    }
+    expect(spies.platformAsset).not.toHaveBeenCalled();
+  });
+
+  it("never serves the CMS on a preview-shaped host its own handler declined", async () => {
+    // A bp- label that is not a token, and a pv- host the access check hands
+    // back: neither falls through to Morph Core.
+    spies.previewAccess.mockImplementation(async () => null);
+    for (const host of [
+      `bp-short.${PREVIEW_HOSTNAME}`,
+      `pv-${PREVIEW_ID}.${PREVIEW_HOSTNAME}`,
+      `pv-short.${PREVIEW_HOSTNAME}`,
+    ]) {
+      const { answered } = await route(host, "/dashboard");
+      expect(answered.core, host).toBe(0);
+    }
+    expect(spies.platformAsset).not.toHaveBeenCalled();
+  });
+
+  it("answers a Live Preview host's Store API reads from Morph's own app, past the access check", async () => {
+    const host = `pv-${PREVIEW_ID}.${PREVIEW_HOSTNAME}`;
+    for (const path of ["/api/store/products?limit=12", "/api/store/assets/abc"]) {
+      const { body, previewAccess, answered } = await route(host, path);
+      expect(body).toBe("core");
+      expect(previewAccess).toBe(0);
+      expect(answered).toMatchObject({ storefront: 0, sandbox: 0 });
+    }
+    expect(spies.core).toHaveBeenCalledTimes(2);
+    expect(spies.platformAsset).not.toHaveBeenCalled();
+  });
+
+  it("refuses a Store API write on a Live Preview host, and the carve-out on any other preview host", async () => {
+    const host = `pv-${PREVIEW_ID}.${PREVIEW_HOSTNAME}`;
+    for (const method of ["POST", "PATCH", "DELETE"]) {
+      const { status, answered } = await route(host, "/api/store/carts", { method });
+      expect(status, method).toBe(404);
+      expect(answered).toMatchObject({ storefront: 0, core: 0, sandbox: 0 });
+    }
+    // The SDK's host is refused outright. A pv- label that names no preview
+    // is not a preview host at all: it is left to the storefront plane,
+    // which has no such domain (Settings refuses the label). Never the CMS.
+    const sdk = await route(`${SDK_LABEL}.${PREVIEW_HOSTNAME}`, "/api/store/products");
+    expect(sdk.status).toBe(404);
+    expect(sdk.answered.core).toBe(0);
+    const unnamed = await route(`pv-short.${PREVIEW_HOSTNAME}`, "/api/store/products");
+    expect(unnamed.answered).toMatchObject({ core: 0, storefront: 1 });
+  });
+
+  describe("a sibling origin of the same site asking the CMS", () => {
+    const sameSite = (mode: string, dest: string) => ({
+      headers: {
+        "sec-fetch-site": "same-site",
+        "sec-fetch-mode": mode,
+        "sec-fetch-dest": dest,
+        cookie: "__Host-better-auth.session_token=staff",
+      },
+    });
+
+    it("is refused a fetch() and an <img> before the app runs", async () => {
+      for (const [path, init] of [
+        ["/api/admin/inventory-items", sameSite("cors", "empty")],
+        ["/api/admin/inventory-items", sameSite("no-cors", "image")],
+        ["/store/sf/themes/th/editor", sameSite("no-cors", "image")],
+        ["/store/sf/themes/th/editor", sameSite("navigate", "iframe")],
+        ["/assets/abc.png", sameSite("no-cors", "image")],
+      ] as const) {
+        const { status, answered } = await route("cms.morph.example", path, init);
+        expect(status, path).toBe(403);
+        expect(answered.core).toBe(0);
+      }
+    });
+
+    it("is refused a POST, form navigation included", async () => {
+      const { status, answered } = await route("cms.morph.example", "/api/auth/sign-out", {
+        method: "POST",
+        ...sameSite("navigate", "document"),
+      });
+      expect(status).toBe(403);
+      expect(answered.core).toBe(0);
+    });
+
+    it("may navigate to the CMS at the top level", async () => {
+      const { body, answered } = await route(
+        "cms.morph.example",
+        "/store/sf/themes/th/editor",
+        sameSite("navigate", "document"),
+      );
+      expect(body).toBe("core");
+      expect(answered.core).toBe(1);
+    });
+
+    it("may read signed preview media and the public Store API", async () => {
+      const media = await route(
+        "cms.morph.example",
+        "/_morph/preview-media/0b0e7f0a-1111-4222-8333-444455556666?e=1&s=x",
+        sameSite("no-cors", "image"),
+      );
+      expect(media.body).toBe("preview-media");
+      const catalog = await route(
+        "cms.morph.example",
+        "/api/store/products",
+        sameSite("cors", "empty"),
+      );
+      expect(catalog.body).toBe("core");
+    });
+
+    it("may load Morph's own static files, which read no cookie", async () => {
+      spies.platformAsset.mockImplementation(async () => new Response("asset"));
+      const { body } = await route("cms.morph.example", "/favicon.ico", sameSite("no-cors", "image"));
+      expect(body).toBe("asset");
+    });
+
+    it("control: the CMS's own pages are not judged by this", async () => {
+      const { body } = await route("cms.morph.example", "/api/admin/inventory-items", {
+        headers: { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
+      });
+      expect(body).toBe("core");
     });
   });
 });

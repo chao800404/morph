@@ -38,7 +38,7 @@ function buildPreviewHost(errorTitle: string) {
         errorTitle,
         new Error(host.reason),
         "PREVIEW_HOST_UNAVAILABLE",
-        "Build Preview needs a preview hostname on a site of its own.",
+        "Build Preview needs a preview hostname (THEME_PREVIEW_HOSTNAME) that is not itself a Morph hostname.",
       ),
     };
   }

@@ -250,13 +250,20 @@ const loadBuildPreviewRequest = keepImport(
   () => import("@/server/build-preview-request"),
 );
 
-async function isStorefrontHost(request: Request): Promise<boolean> {
-  const { shouldRouteToStorefront } = await loadStorefrontRouting();
+async function requestPlane(request: Request) {
+  const { resolveRequestPlane } = await loadStorefrontRouting();
   const { env } = await loadWorkersRuntime();
-  return shouldRouteToStorefront(
-    request,
-    env as unknown as Record<string, unknown>,
-  );
+  return resolveRequestPlane(request, env as unknown as Record<string, unknown>);
+}
+
+function notFound(): Response {
+  return new Response("Not found.", {
+    status: 404,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
 }
 
 /**
@@ -378,7 +385,9 @@ export default {
     // answers it there, refusal included; nothing for it falls through to the
     // handlers below, so an error is a 503 rather than Morph's own app.
     // Store APIs are the exception they always were on a preview host:
-    // Morph-owned public catalog reads that bypass the container.
+    // Morph-owned public catalog reads that bypass the container. Which of
+    // them reach the app is `resolveRequestPlane`'s decision below (reads on
+    // an exact `pv-` host); the rest of that prefix is a 404.
     if (url.hostname.startsWith("pv-") && !url.pathname.startsWith("/api/store/")) {
       try {
         const { servePreviewAccessRequest } = await loadPreviewAccessRequest();
@@ -398,23 +407,21 @@ export default {
       }
     }
 
-    if (await isSandboxPreviewHostRequest(request)) {
-      return new Response("Not found.", {
-        status: 404,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "no-store",
-        },
-      });
-    }
+    if (await isSandboxPreviewHostRequest(request)) return notFound();
 
-    if (await isStorefrontHost(request)) {
-      return handleStorefrontRequest(request);
-    }
+    // Everything below is decided by a positive reading of the host. The CMS
+    // (the Start app, Morph's static files) answers only on an exact
+    // configured platform hostname; a storefront host gets the storefront;
+    // a `pv-` host gets the Store API reads it shares with the CMS app and
+    // nothing else of it. Any other host is a 404, never the CMS: under a
+    // wildcard Route the Worker receives names nobody configured (see
+    // `resolveRequestPlane`).
+    const plane = await requestPlane(request);
+    if (plane === "storefront") return handleStorefrontRequest(request);
+    if (plane === "refused") return notFound();
 
-    // Morph's own static files, on a platform hostname only. A storefront
-    // never gets this far, and a preview hostname is refused inside.
-    {
+    if (plane === "platform") {
+      // Morph's own static files: public, and read no cookie.
       const [{ servePlatformAsset }, { env }] = await Promise.all([
         import("@/server/platform-assets"),
         import("cloudflare:workers"),
@@ -424,14 +431,22 @@ export default {
         env as unknown as Record<string, unknown>,
       );
       if (asset) return asset;
-    }
 
-    // Library media for Live Preview pages, which hold no session. Answered
-    // on the platform host only, and only for a signed address.
-    if (url.pathname.startsWith("/_morph/preview-media/")) {
-      const { handlePreviewMediaRequest } =
-        await import("@/server/preview-media-request");
-      return handlePreviewMediaRequest(request);
+      // A sibling origin of the same site (a preview, the storefront) may
+      // navigate to the CMS and read its public routes, and nothing more;
+      // see admin-fetch-metadata.ts.
+      const { refuseSameSiteAdminRequest } =
+        await import("@/server/admin-fetch-metadata");
+      const refused = refuseSameSiteAdminRequest(request);
+      if (refused) return refused;
+
+      // Library media for Live Preview pages, which hold no session. Answered
+      // on the platform host only, and only for a signed address.
+      if (url.pathname.startsWith("/_morph/preview-media/")) {
+        const { handlePreviewMediaRequest } =
+          await import("@/server/preview-media-request");
+        return handlePreviewMediaRequest(request);
+      }
     }
 
     let response = await (await getHandler())(...args);

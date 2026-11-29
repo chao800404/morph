@@ -67,52 +67,10 @@ import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deplo
 import { getRequest } from "@tanstack/react-start/server";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { deploymentThemePreviewRuntime } from "@/lib/storefront/theme-preview-runtime";
-
-/** Inspector tab the browser last used, so SSR renders the same one. */
-function parseEditorPanelTab(cookieHeader: string | null | undefined) {
-  if (!cookieHeader) return undefined;
-  for (const segment of cookieHeader.split(";")) {
-    const [rawKey, rawVal] = segment.trim().split("=");
-    if (!rawKey || !rawVal) continue;
-    if (decodeURIComponent(rawKey) !== "morph:editor-assistant-panel-tab") {
-      continue;
-    }
-    const value = decodeURIComponent(rawVal);
-    // Validated here rather than trusted: the value reaches a render.
-    if (["chat", "content", "styles"].includes(value)) return value;
-  }
-  return undefined;
-}
-
-function parseEditorPanelWidths(cookieHeader: string | null | undefined) {
-  const defaults = { left: 260, right: 380 };
-  if (!cookieHeader) return defaults;
-  let left = defaults.left;
-  let right = defaults.right;
-  for (const segment of cookieHeader.split(";")) {
-    const [rawKey, rawVal] = segment.trim().split("=");
-    if (!rawKey || !rawVal) continue;
-    const key = decodeURIComponent(rawKey);
-    const val = Number(decodeURIComponent(rawVal));
-    if (
-      key === "morph:editor-left-panel-width" &&
-      Number.isFinite(val) &&
-      val >= 220 &&
-      val <= 460
-    ) {
-      left = val;
-    }
-    if (
-      key === "morph:editor-right-panel-width" &&
-      Number.isFinite(val) &&
-      val >= 280 &&
-      val <= 640
-    ) {
-      right = val;
-    }
-  }
-  return { left, right };
-}
+import {
+  parseEditorPanelTab,
+  parseEditorPanelWidths,
+} from "./editor-panel-cookies";
 
 export const getStorefrontThemeEditor = createServerFn({ method: "POST" })
   .validator((data: unknown) =>

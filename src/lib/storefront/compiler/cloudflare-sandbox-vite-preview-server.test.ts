@@ -321,7 +321,6 @@ const startWith = (
     files: THEME,
     entry: "src/pages/index.tsx",
     previewHostname: "preview.example.com",
-    // A different site from the preview host's: the same site is refused.
     platformHostEnv: { PUBLIC_URL: "https://admin.example.net" },
     ...overrides,
   });
@@ -689,16 +688,17 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     expect(harness.commands).toEqual([]);
   });
 
-  it("refuses a host on a Morph host's site before touching the container", async () => {
+  it("runs on a host that shares a site with a Morph host (one domain)", async () => {
+    // Was refused as SAME_SITE_PREVIEW_HOST. `admin.example.net` and a
+    // preview under `preview.example.net` are different origins of one site,
+    // which is allowed; only a Morph hostname itself is refused (above).
     const harness = createSession("ready");
     const result = await startWith(harness, {
       previewHostname: "preview.example.net",
     });
 
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.errorMessage).toContain("SAME_SITE_PREVIEW_HOST");
-    expect(harness.commands).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(harness.commands.length).toBeGreaterThan(0);
   });
 
   it("fails closed when no preview host is configured", async () => {
