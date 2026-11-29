@@ -93,6 +93,9 @@ export function isThemeEndpointRoute(route: ThemeRouteRecord): boolean {
  * The one rule for "this route is a page of the Theme", read as TanStack
  * Router matches a URL and as Astro lists a page:
  * - a handler-only route and an endpoint are not pages;
+ * - an index route is the page at its parent's URL, even inside a pathless
+ *   group (`(marketing)/index.tsx` is `/`, `shop/_auth/index.tsx` is `/shop`):
+ *   the group adds no segment, so the index matches the parent exactly;
  * - a pathless layout (`_marketing.tsx`, `shop/_auth.tsx`) matches no URL of
  *   its own, whatever path its folder gives it;
  * - a directory route file (`about/route.tsx`) is the page at its path only
@@ -107,12 +110,14 @@ export function isThemePageRoute(
   route: ThemeRouteRecord,
   routes: readonly ThemeRouteRecord[],
 ): boolean {
-  if (
-    route.kind !== "route" ||
-    route.isPathless ||
-    route.routeType === "pathless_layout" ||
-    isThemeEndpointRoute(route)
-  ) {
+  if (route.kind !== "route" || isThemeEndpointRoute(route)) {
+    return false;
+  }
+  // The registry marks a route pathless by its last file segment, which an
+  // index route inside a pathless group has; the URL it matches is its
+  // parent's, so it is the page there. A pathless layout file is not an index.
+  if (route.isIndex) return true;
+  if (route.isPathless || route.routeType === "pathless_layout") {
     return false;
   }
   if (route.routeType !== "layout") return true;
