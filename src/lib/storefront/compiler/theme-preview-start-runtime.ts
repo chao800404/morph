@@ -712,9 +712,38 @@ const receiveEarlyContent = (event) => {
 window.addEventListener("message", receiveEarlyContent);
 
 const HYDRATION_WAIT_LIMIT_MS = 30_000;
+// One frame gets this long to arrive. A page that cannot paint gets none: the
+// two frames below let React commit before the bridge reads the DOM, they are
+// not there to hold the bridge until someone looks at the tab.
+const FRAME_WAIT_LIMIT_MS = 250;
+
+// Chrome stops animation frames in a background tab, so waiting for one there
+// has no deadline of its own. A preview opened in a background tab (a reload,
+// a link, an editor in another window) would never load its bridge.
+function pageCannotPaint() {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
 
 function nextFrame() {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve(undefined);
+    };
+    if (pageCannotPaint()) return finish();
+    const timer =
+      typeof setTimeout === "function"
+        ? setTimeout(finish, FRAME_WAIT_LIMIT_MS)
+        : null;
+    requestAnimationFrame(() => {
+      if (timer !== null && typeof clearTimeout === "function") {
+        clearTimeout(timer);
+      }
+      finish();
+    });
+  });
 }
 
 async function whenHydrated() {
@@ -727,8 +756,12 @@ async function whenHydrated() {
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  await nextFrame();
-  await nextFrame();
+  // The frames are only meaningful on a page that can paint them. A wait that
+  // timed out, or a tab in the background, has nothing to commit first.
+  if (!timedOut && !pageCannotPaint()) {
+    await nextFrame();
+    await nextFrame();
+  }
   return {
     timedOut,
     router: Boolean(window.__TSR_ROUTER__),
