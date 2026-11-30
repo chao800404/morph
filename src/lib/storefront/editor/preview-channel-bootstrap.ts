@@ -238,18 +238,6 @@ function isExactHttpOrigin(value: unknown): value is string {
   }
 }
 
-function hasUrlChannel(href: string): boolean {
-  try {
-    const url = new URL(href);
-    return (
-      isExactHttpOrigin(url.searchParams.get("editorOrigin")) &&
-      SESSION.test(url.searchParams.get("previewSession") ?? "")
-    );
-  } catch {
-    return false;
-  }
-}
-
 function readOffer(data: unknown): PreviewChannelOfferFields | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -284,10 +272,21 @@ export function installPreviewChannelBootstrap(
   const { window: win } = environment;
   if (installed.has(win)) return;
   installed.add(win);
-  if (hasUrlChannel(win.location.href)) return;
+  // A document whose URL names a channel used to install nothing. On staging
+  // that document's runtime channel was never established, so it had no
+  // listener either: the editor's offer was dropped and the page stayed on
+  // "Preview syncing" with no way back. The receiver is installed in every
+  // document now, and an offer is ignored only once the document is really
+  // connected (the runtime channel path says so).
   let attempted = false;
   win.addEventListener("message", (event: MessageEvent) => {
     if (attempted) return;
+    if (
+      (win as unknown as { __morphPreviewChannelEstablished?: boolean })
+        .__morphPreviewChannelEstablished === true
+    ) {
+      return;
+    }
     if (win.parent === win || !win.parent) return;
     if (event.source !== win.parent) return;
     if (!isExactHttpOrigin(event.origin)) return;

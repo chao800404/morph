@@ -2308,6 +2308,14 @@ let documentChannel: PreviewMessageChannel | null = null;
 export function documentPreviewRuntimeChannel(): PreviewMessageChannel | null {
   if (documentChannel) return documentChannel;
   documentChannel = readPreviewRuntimeChannel(window.location.href);
+  if (documentChannel) {
+    // A document that really has a channel says so. The offer receiver is
+    // installed in every document now, and must never reload a page that is
+    // already connected.
+    (
+      window as unknown as { __morphPreviewChannelEstablished?: boolean }
+    ).__morphPreviewChannelEstablished = true;
+  }
   if (!channelBootstrapStarted) {
     channelBootstrapStarted = true;
     // A document with no channel in its URL waits for the editor's verified

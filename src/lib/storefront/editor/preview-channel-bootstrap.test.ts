@@ -106,6 +106,32 @@ async function settle() {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
+describe("a document whose URL still names a channel", () => {
+  // The staging case: the address carried editorOrigin and previewSession, so
+  // the receiver installed nothing, and the runtime channel was never
+  // established either. With no listener the editor's offer was dropped and
+  // the page stayed on "Preview syncing" with no way back.
+  it("installs the receiver when its own channel was never established", async () => {
+    const frame = frameWindow({
+      href: `https://pv-x.preview.test/?editorOrigin=${encodeURIComponent(EDITOR)}&previewSession=${SESSION}`,
+    });
+    const fetchImpl = ok();
+    installPreviewChannelBootstrap({
+      window: frame.win,
+      fetch: fetchImpl as never,
+    });
+
+    frame.fire("message", {
+      source: frame.parent,
+      origin: EDITOR,
+      data: offer(),
+    });
+    await settle();
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a queryless document's receiver", () => {
   it("stays silent until a verified offer, then loads itself again with the channel", async () => {
     const frame = frameWindow();
@@ -396,9 +422,14 @@ describe("a receiver that fails closed", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("does not let a URL channel stand in for a refused offer", async () => {
+  it("does not let an offer reload a document that is already connected", async () => {
     const href = `https://pv-x.preview.test/x?editorOrigin=${encodeURIComponent(EDITOR)}&previewSession=${SESSION}`;
     const frame = frameWindow({ href });
+    // The address naming a channel is not the same as the document having one
+    // (the staging case). What settles it is the runtime channel saying so.
+    (
+      frame.win as unknown as { __morphPreviewChannelEstablished?: boolean }
+    ).__morphPreviewChannelEstablished = true;
     const fetchImpl = refused();
     installPreviewChannelBootstrap({
       window: frame.win,
@@ -410,7 +441,7 @@ describe("a receiver that fails closed", () => {
       data: offer(),
     });
     await settle();
-    // A document that already has its channel has no use for an offer.
+    // A document that really has its channel has no use for an offer.
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(frame.replace).not.toHaveBeenCalled();
   });
