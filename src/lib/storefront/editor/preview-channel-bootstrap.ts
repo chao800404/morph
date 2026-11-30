@@ -187,9 +187,8 @@ export type PreviewChannelBootstrapEnvironment = Readonly<{
 /**
  * A bootstrap loads the document again; a Theme that redirects the channel
  * away must not loop. Handoffs that fail to confirm are counted per session:
- * at most three in thirty seconds. Taking the nonce does not clear the count;
- * a handoff is confirmed only when the bridge starts with the channel
- * (`confirmBootstrapRunning`), so a bridge that throws cannot loop.
+ * at most three in thirty seconds. A handoff whose document reaches its own
+ * start with the nonce (`takeBootstrapNonce`) is confirmed and no longer counts.
  */
 const ATTEMPTS_KEY = "morph:preview-channel-bootstrap-attempts:";
 /** The nonce a receiver handed to the document it is about to load, per session. */
