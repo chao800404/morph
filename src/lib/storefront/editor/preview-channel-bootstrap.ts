@@ -163,6 +163,13 @@ export type PreviewChannelWindow = {
 
 export type PreviewChannelBootstrapEnvironment = Readonly<{
   window: PreviewChannelWindow;
+  /**
+   * Whether this document really has a channel. Asked at each offer, because
+   * an address naming a channel is not the same thing as having one. Owned by
+   * the module that knows the channel, never a window global: Theme code runs
+   * in this window and must not be able to change the answer.
+   */
+  isConnected?: () => boolean;
   fetch: (
     input: string,
     init: {
@@ -281,12 +288,7 @@ export function installPreviewChannelBootstrap(
   let attempted = false;
   win.addEventListener("message", (event: MessageEvent) => {
     if (attempted) return;
-    if (
-      (win as unknown as { __morphPreviewChannelEstablished?: boolean })
-        .__morphPreviewChannelEstablished === true
-    ) {
-      return;
-    }
+    if (environment.isConnected?.() === true) return;
     if (win.parent === win || !win.parent) return;
     if (event.source !== win.parent) return;
     if (!isExactHttpOrigin(event.origin)) return;

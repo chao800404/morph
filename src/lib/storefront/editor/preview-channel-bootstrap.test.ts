@@ -426,14 +426,12 @@ describe("a receiver that fails closed", () => {
     const href = `https://pv-x.preview.test/x?editorOrigin=${encodeURIComponent(EDITOR)}&previewSession=${SESSION}`;
     const frame = frameWindow({ href });
     // The address naming a channel is not the same as the document having one
-    // (the staging case). What settles it is the runtime channel saying so.
-    (
-      frame.win as unknown as { __morphPreviewChannelEstablished?: boolean }
-    ).__morphPreviewChannelEstablished = true;
+    // (the staging case). What settles it is the channel owner saying so.
     const fetchImpl = refused();
     installPreviewChannelBootstrap({
       window: frame.win,
       fetch: fetchImpl as never,
+      isConnected: () => true,
     });
     frame.fire("message", {
       source: frame.parent,
