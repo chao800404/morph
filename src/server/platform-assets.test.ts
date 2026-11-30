@@ -17,25 +17,26 @@ describe("the Worker's static asset configuration", () => {
     const parsed = parseJsonc(readFileSync("wrangler.jsonc", "utf8"));
     expect(parsed.ok).toBe(true);
     expect(parsed.value.assets.binding).toBe("ASSETS");
-    const rules: string[] = parsed.value.assets.run_worker_first;
-    expect(rules).toContain("/*");
-    // The only paths assets may answer first are Vite's own dev-server
-    // modules, which no deployed asset directory has. Excluding anything else
-    // — a favicon, `/assets/*` — would hand that path back to the platform's
-    // files on every hostname.
-    const exceptions = rules.filter((rule) => rule.startsWith("!"));
+    expect(parsed.value.assets.run_worker_first).toBe(true);
+  });
+
+  // A path rule here is not a throughput tuning: it decides which requests the
+  // Worker never sees. A Live Preview is served from its own `pv-` host through
+  // this same Worker, and its Theme's modules are Vite URLs (`/src/...`,
+  // `/@vite/client`, `/@id/...`, `/@fs/...`, `/@react-refresh`,
+  // `/node_modules/...`). Excepted from run_worker_first, those requests are
+  // answered by the asset layer — an empty 404, no Worker invocation — on every
+  // hostname, so the preview's container is never asked for them and the page
+  // cannot load. The local dev server keeps them off the Worker through its own
+  // dev-only setting (vite.config.ts, dev-vite-module-routing.ts); a built
+  // Worker must never inherit that.
+  it("excepts no path from the deployed Worker", () => {
+    const parsed = parseJsonc(readFileSync("wrangler.jsonc", "utf8"));
+    const rules = parsed.value.assets.run_worker_first;
     expect(
-      exceptions.filter(
-        (rule) =>
-          ![
-            "!/@vite/*",
-            "!/@id/*",
-            "!/@fs/*",
-            "!/@react-refresh",
-            "!/src/*",
-            "!/node_modules/*",
-          ].includes(rule),
-      ),
+      Array.isArray(rules)
+        ? rules.filter((rule: string) => rule.startsWith("!"))
+        : [],
     ).toEqual([]);
   });
 });
