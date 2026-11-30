@@ -11,6 +11,10 @@ import {
   DEV_PREVIEW_PASSTHROUGH_PATH,
   isDevPreviewHost,
 } from "./src/server/dev-preview-passthrough";
+import {
+  devAssetsRunWorkerFirst,
+  isDevServerConfig,
+} from "./src/server/dev-vite-module-routing";
 import { e2eWorkerConfig } from "./src/server/e2e-container-isolation";
 import { browserOnlyServerGuard } from "./src/lib/build/browser-only-server-guard";
 import { e2eKeepIdleConnections } from "./src/lib/build/e2e-keep-idle-connections";
@@ -296,9 +300,28 @@ const config = defineConfig({
       // `pnpm dev` and builds keep `morph` and the shared image.
       // `MORPH_E2E_ASTRO_PARSER=1` also binds `ASTRO_PARSER` for that run (the
       // container transport's default environment declares no services).
-      config: e2eWorkerConfig(process.env.MORPH_E2E_WORKER_NAME, {
-        astroParser: process.env.MORPH_E2E_ASTRO_PARSER === "1",
-      }),
+      //
+      // A running dev server also keeps Vite's module paths off the Worker
+      // (dev-vite-module-routing.ts): this Vite answers Morph's own pages, but
+      // a Live Preview's Theme modules must still reach the Worker and its
+      // container. `wrangler.jsonc` excepts no path, so a build — the config
+      // `wrangler deploy` ships — never carries this.
+      config: (workerConfig) => {
+        const e2eConfig = e2eWorkerConfig(process.env.MORPH_E2E_WORKER_NAME, {
+          astroParser: process.env.MORPH_E2E_ASTRO_PARSER === "1",
+        });
+        return {
+          ...(e2eConfig ? e2eConfig(workerConfig) : {}),
+          ...(isDevServerConfig(process.env.NODE_ENV)
+            ? {
+                assets: {
+                  ...workerConfig.assets,
+                  run_worker_first: devAssetsRunWorkerFirst(),
+                },
+              }
+            : {}),
+        };
+      },
     }),
     tailwindcss(),
     tanstackStart(),

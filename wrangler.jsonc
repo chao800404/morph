@@ -30,20 +30,18 @@
   // the Worker sees the hostname, so a merchant's storefront would get Morph's
   // /favicon.ico, /robots.txt or /manifest.json. See src/server/platform-assets.ts.
   // The directory is the build's client output, which the Vite plugin sets.
-  // The exceptions are Vite's dev-server module paths, which no deployed asset
-  // directory has: sent through the Worker, each of a page's ~90 modules waits
-  // on it in local dev, and sign-in took ~37s to hydrate instead of ~2s.
+  // The Worker runs first for every path, on every hostname: the hostname is
+  // what decides whether Morph's files, a storefront's page or a Live Preview's
+  // module may answer. A path rule here would answer that path before the
+  // Worker — an empty 404 when no asset matches — and the request would never
+  // reach the preview proxy. That is how a `pv-` preview's Vite modules
+  // (`/src/...`, `/@vite/client`, `/@id/...`) broke in staging: they were
+  // excepted here for local-dev speed. A running dev server keeps those paths
+  // off the Worker through its own setting only (vite.config.ts,
+  // dev-vite-module-routing.ts); a built Worker never inherits it.
   "assets": {
     "binding": "ASSETS",
-    "run_worker_first": [
-      "/*",
-      "!/@vite/*",
-      "!/@id/*",
-      "!/@fs/*",
-      "!/@react-refresh",
-      "!/src/*",
-      "!/node_modules/*",
-    ],
+    "run_worker_first": true,
   },
   "observability": {
     "enabled": true,
