@@ -775,7 +775,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
      - #512 上線後，staging 連續兩次部署 Core，網域綁定前後都一致，後台全程回 200。
    - 🧪 CMS 驗收（部分；2026-11-30，staging `3aa5769e`／main `4f2f386`，Live Preview 的模組 404 由 #519 修好之後）：
      - 已驗：草稿持久化（Hero heading 經 Content 欄位寫入後，重新載入編輯器仍在）、Publish 產生並上線 release、Release history 切換與回滾（`280772e2` → `d6b263a0` → `280772e2`，`stg.` 全程 200）、Hide/Show、Build Preview。
-     - **未驗（CMS 內容閉環仍未完成）**：目前兩個 release 的店面 HTML 只差 SSR 時間戳，還沒證明「兩版有可見差異的 CMS 內容」在啟用與回滾後讀到正確版本。要等兩個內容真的不同的 release 各發布一次並在店面比對，才可把這條標成完成。
+     - **未驗（CMS 內容閉環仍未完成）**：目前兩個 release 的店面 HTML 只差 SSR 時間戳，還沒證明「兩版有可見差異的 CMS 內容」在啟用與回滾後讀到正確版本。要等兩個內容真的不同的 release 各發布一次並在店面比對，才可把這條標成完成。重做步驟與每一步要記錄的 release id／店面 HTML 片段：`~/handoff/2026-11-30/cms-content-loop-redo.md`（等 preview handshake 修好並部署後執行）。
      - CMS 欄位修改（草稿）：Hero heading 經 Content 欄位寫入，重新載入整個編輯器後仍在（草稿），店面未變；發布前已把 heading 改回原句（`Objects for everyday rituals.`），所以發布出去的 `280772e2` 不含這次草稿編輯。證據 `~/handoff/2026-11-30/stg-attack/cms-acceptance.md`。
      - 發布：按 Publish 產生並上線 release `Untitled 280772e2`（2026-11-30 14:57），`stg.` 200。
      - Release 啟用與回滾：Release history 啟用上一版 `Release B: footer source edit`（`d6b263a0`）→ Live，`stg.` 200；再啟用 `280772e2` 回到最新。這證明的是**啟用與回滾機制**，不是 CMS 內容的閉環（見下一條）。
