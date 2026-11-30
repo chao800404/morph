@@ -83,6 +83,7 @@ import {
   previewSlotHidden,
   updatePreviewContent,
 } from "./preview-content";
+import { markPreviewChannelRunning } from "./preview/preview-protocol";
 
 // No channel means this page was opened without an editor behind it — someone
 // following the preview URL directly. It renders; it just says nothing.
@@ -1965,6 +1966,9 @@ function reportReady() {
 }
 
 if (channel) {
+  // This document is connected from here on: the offer receiver must not
+  // reload it any more.
+  markPreviewChannelRunning();
   // For the page's first script, which reports load progress to the editor
   // and cannot import anything from this graph.
   window.dispatchEvent(new Event("${THEME_PREVIEW_BRIDGE_STARTED_EVENT}"));

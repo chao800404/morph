@@ -445,6 +445,34 @@ describe("a receiver that fails closed", () => {
   });
 });
 
+describe("a verification already in flight", () => {
+  it("does not replace a page that connected while it waited", async () => {
+    const frame = frameWindow();
+    let connected = false;
+    let answer: ((value: unknown) => void) | null = null;
+    const fetchImpl = vi.fn(
+      () => new Promise((resolve) => { answer = resolve; }),
+    );
+    installPreviewChannelBootstrap({
+      window: frame.win,
+      fetch: fetchImpl as never,
+      isConnected: () => connected,
+    });
+    frame.fire("message", {
+      source: frame.parent,
+      origin: EDITOR,
+      data: offer(),
+    });
+    await settle();
+    // The document acquires its channel while the question is in flight.
+    connected = true;
+    answer!({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    await settle();
+    expect(frame.replace).not.toHaveBeenCalled();
+    expect(frame.stored.has(HANDOFF)).toBe(false);
+  });
+});
+
 describe("the bootstrap nonce a reloaded document carries", () => {
   it("is read once and removed from the address, so a reload carries none", () => {
     const frame = frameWindow({
