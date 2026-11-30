@@ -1882,7 +1882,7 @@ export function VisualEditorShell({
   const currentSearchRoutePathRef = useRef(search.routePath);
   currentSearchRoutePathRef.current = search.routePath;
   // Read by the preview message handler, which is not rebuilt for either.
-  const pendingRoutePathAddressRef = useRef<string | null>(null);
+  const pendingRoutePathOriginRef = useRef<string | null>(null);
   const pendingRoutePathRef = useRef(pendingRoutePath);
   pendingRoutePathRef.current = pendingRoutePath;
   const navigatingRoutePathRef = useRef(navigatingRoutePath);
@@ -1901,11 +1901,11 @@ export function VisualEditorShell({
   /** Sends the frame back to the page on screen; set beside the route sync. */
   const returnFrameToPageRef = useRef<() => void>(() => {});
   const handleRouteIntent = useCallback((routePath?: string) => {
-    // Remember the address the frame's report belongs to: a completion
-    // computed for an address that has since changed (a Back) must not
-    // overwrite the entry the author is looking at.
-    pendingRoutePathAddressRef.current = routePath
-      ? `${location.pathname}${location.search}`
+    // Remember the page the intent belongs to: a completion computed for a
+    // page that has since moved (a Back) must not overwrite the entry the
+    // author is looking at.
+    pendingRoutePathOriginRef.current = routePath
+      ? (currentSearchRoutePathRef.current ?? "/")
       : null;
     setPendingRoutePath(routePath ?? null);
   }, []);
@@ -1917,7 +1917,11 @@ export function VisualEditorShell({
         currentSearchRoutePathRef.current,
         moves,
       );
-      if (nextRoutePath) setPendingRoutePath(nextRoutePath);
+      if (nextRoutePath) {
+        pendingRoutePathOriginRef.current =
+          currentSearchRoutePathRef.current ?? "/";
+        setPendingRoutePath(nextRoutePath);
+      }
     },
     [context.theme.framework],
   );
@@ -1927,7 +1931,7 @@ export function VisualEditorShell({
       pendingRoutePath !== null &&
       editorRoutePathsMatch(pendingRoutePath, search.routePath)
     ) {
-      pendingRoutePathAddressRef.current = null;
+      pendingRoutePathOriginRef.current = null;
       setPendingRoutePath(null);
     }
   }, [pendingRoutePath, search.routePath]);
@@ -7155,19 +7159,19 @@ export function VisualEditorShell({
   useEffect(() => {
     const decision = routeIntentDecision({
       pendingRoutePath,
-      intentAddress: pendingRoutePathAddressRef.current,
-      currentAddress: `${location.pathname}${location.search}`,
+      intentRoutePath: pendingRoutePathOriginRef.current,
+      currentRoutePath: search.routePath,
       searchRoutePath: search.routePath,
       navigatingRoutePath,
       hasRoute: pendingThemeRoute !== null,
       pathsMatch: editorRoutePathsMatch,
     });
     if (decision === "dropped") {
-      // The address moved after the frame reported this route (the author
-      // pressed Back). That address is what they are looking at; completing
-      // it with the page the editor left would put the frame and the address
-      // on different pages.
-      pendingRoutePathAddressRef.current = null;
+      // The editor's page moved after this intent was recorded (the author
+      // pressed Back). That page is what they are looking at; completing the
+      // address with the page the editor left would put the frame and the
+      // address on different pages.
+      pendingRoutePathOriginRef.current = null;
       setPendingRoutePath(null);
       return;
     }
@@ -7180,7 +7184,6 @@ export function VisualEditorShell({
       templateForRoute(context.templates, pendingRoutePath) ??
       borrowableTemplate(context.templates, activeTemplate);
     if (!routeTemplate) return;
-    pendingRoutePathAddressRef.current = null;
     onSearchChange(toEditorRouteSearch(routeTemplate, pendingRoutePath));
   }, [
     activeTemplate,
@@ -12064,6 +12067,7 @@ export function VisualEditorShell({
       // The switch asked for is not happening. Left pending, the route
       // would be asked for again on a later render, and the author would be
       // taken there after all.
+      pendingRoutePathOriginRef.current = null;
       setPendingRoutePath(null);
       setPendingRouteSelection(null);
       // The frame went to that page by itself and is still there. Asked
@@ -14427,6 +14431,9 @@ export function VisualEditorShell({
                 routePath: route.path,
                 epoch: message.frameNavigationEpoch ?? null,
               };
+              // Paired with the intent, exactly as the toolbar records it.
+              pendingRoutePathOriginRef.current =
+                currentSearchRoutePathRef.current ?? "/";
               setPendingRoutePath(route.path);
             }
           }
