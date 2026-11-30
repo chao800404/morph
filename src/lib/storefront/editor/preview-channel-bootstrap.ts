@@ -320,6 +320,9 @@ export function installPreviewChannelBootstrap(
         if (!response.ok) return;
         const answer = (await response.json()) as { ok?: unknown } | null;
         if (!answer || answer.ok !== true) return;
+        // The document may have connected while the question was in flight: a
+        // successful answer must not replace a page that no longer needs it.
+        if (environment.isConnected?.() === true) return;
         const next = new URL(win.location.href);
         // A key the Theme's own address does not use: its parameter reaches
         // the replacement request untouched, and only ours is removed.
