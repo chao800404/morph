@@ -459,11 +459,13 @@ effectively proxied record under it (other than `*.<namespace>` itself) is not
 a Custom Domain bound to this Worker, or when an ancestor proxied wildcard covers
 the namespace. Direct DNS-only A/AAAA/MX/TXT records (`www` pointing to a
 DNS-only in-zone apex, the apex itself, mail) are fine, whereas a DNS-only CNAME
-that resolves to an in-zone proxied record or an unresolved external target
-(which Cloudflare may still proxy across zones in the same account) is refused
-fail-closed. The inventory repeats the check on every `deploy:verify` and before
-and after every deploy: a new proxied or effectively proxied record under the
-wildcard is drift (`wildcard-captures-proxied-record`). Point it directly to a
+that resolves to an in-zone proxied record, or whose in-zone target has no
+record, is refused fail-closed. A DNS-only CNAME whose target is outside the
+zone is fine: that target's own zone answers the request, so this zone's Route
+never runs for it (the staging zone's `_domainconnect` -> GoDaddy is one).
+The inventory repeats the check on every `deploy:verify` and before and after
+every deploy: a new proxied or effectively proxied record under the wildcard
+is drift (`wildcard-captures-proxied-record`). Point it directly to a
 DNS-only non-CNAME target, connect it as a storefront domain, or remove it.
 
 **Wildcard DNS, create-only.** After the Route, `platform:ensure` ensures
