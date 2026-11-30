@@ -764,6 +764,42 @@ describe("Style history writes and refusals", () => {
     },
   );
 
+  it("keeps the draft and offers to save it when writes are paused", async () => {
+    // Paused is not refused: nothing was sent, and the draft is kept so the
+    // author can resume it. What it must not do is look saved — the editor
+    // offers "Save my changes" and the file stays paused.
+    const server = controlledThemeFile(STYLE_SOURCE);
+    useEditorWriteGateStore
+      .getState()
+      .pause(scope, "ACCESS_DENIED", "theme");
+    renderShellWithHero(STYLE_SOURCE);
+
+    applyStylePatch();
+    await waitFor(() => expect(localThemeFile()?.authPaused).toBe(true));
+    expect(server.save).not.toHaveBeenCalled();
+    // The draft is kept, and the file says it is paused rather than saved.
+    expect(localThemeFile()?.localContent).toBe(STYLE_AFTER);
+    expect(localThemeFile()?.saveState).not.toBe("clean");
+  });
+
+  it("puts the canvas back when a Style save is refused", async () => {
+    // The server answered 200 with a refusal. The author must not be left
+    // looking at a colour the Theme does not have: the write did not land, so
+    // the workspace and the canvas go back to the stored source.
+    const server = controlledThemeFile(STYLE_SOURCE);
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+    renderShellWithHero(STYLE_SOURCE);
+
+    applyStylePatch();
+    server.outcomes.push("server-refusal");
+    await waitFor(() => expect(server.save).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(error).toHaveBeenCalled());
+
+    expect(server.file().content).toBe(STYLE_SOURCE);
+    await waitFor(() => expect(localThemeFile()?.localContent).toBe(STYLE_SOURCE));
+    expect(localThemeFile()?.saveState).not.toBe("saving");
+  });
+
   it("keeps a resumed Style write pending until an unanswered save is read back", async () => {
     const server = controlledThemeFile(STYLE_SOURCE);
     server.outcomes.push("offline-after-landing");

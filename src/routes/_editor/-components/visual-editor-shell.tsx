@@ -874,6 +874,14 @@ export const PREVIEW_RELOAD_CONTENT_UNREAD_MESSAGE =
 class DesignElementRefusedError extends Error {}
 
 /**
+ * The server refused an ordinary Theme file write outright: it answered that
+ * it wrote nothing (a stale generation, a version mismatch, a path it will not
+ * write). An answer, not an unknown outcome — so the edit must not stay on the
+ * canvas. The style path takes it back in `onError`.
+ */
+class ThemeFileRefusedError extends Error {}
+
+/**
  * Text that builds on a Design write not yet saved, from a sender that is
  * not the author in Code; see `pending-design-writes`. Kept, not sent.
  */
@@ -9983,7 +9991,14 @@ export function VisualEditorShell({
                   .markRefused(filePath, res.message, workspaceScope);
                 throw new DesignStructureRefusedError(res.message);
               }
-              throw new Error(res.message);
+              // Any other refusal is still an answer: the server wrote
+              // nothing. Marked as refused, so the workspace does not report
+              // the edit as saved, and thrown as a class the style path can
+              // recognise to take the optimistic change back off the canvas.
+              useThemeWorkspaceStore
+                .getState()
+                .markRefused(filePath, res.message, workspaceScope);
+              throw new ThemeFileRefusedError(res.message);
             }
 
             markWorkspaceSaved(res.data, workspaceScope);
@@ -13208,6 +13223,30 @@ export function VisualEditorShell({
           retainOnError: (error) =>
             error instanceof UnconfirmedThemeFileWriteError,
           onError: (error) => {
+            if (error instanceof ThemeFileRefusedError) {
+              // Refused: nothing was written, so the canvas and the workspace
+              // go back to the source the server holds. Leaving the colour on
+              // screen would be the one outcome an author cannot detect: the
+              // Theme does not have it, and the next reload takes it away.
+              updateWorkspaceLocal(stylePath, styleBefore, workspaceScope);
+              const currentFiles = useThemeWorkspaceStore
+                .getState()
+                .getWorkspaceFiles(
+                  workspaceScope.storefrontId,
+                  workspaceScope.themeId,
+                );
+              const revertedFiles = themeFiles.map((file) => ({
+                path: file.path,
+                content:
+                  file.path === stylePath
+                    ? styleBefore
+                    : (currentFiles[file.path]?.localContent ?? file.content),
+              }));
+              if (!revertedFiles.some((file) => file.path === stylePath)) {
+                revertedFiles.push({ path: stylePath, content: styleBefore });
+              }
+              postPreviewThemeFiles(revertedFiles);
+            }
             toast.error(
               `Failed to save source file ${targetFilePath}: ${
                 (error as { message?: string }).message
