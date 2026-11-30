@@ -773,7 +773,13 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
      - 部署 Core 時洗掉已綁定網域（#512，部署時不帶 `routes`，部署前後比對網域綁定）；
      - Theme 向同一 zone 的 Core 取內容得到 522（#513，正式 Theme Worker 加上 `global_fetch_strictly_public`，並以部署政策版本觸發一次重新部署）。
      - #512 上線後，staging 連續兩次部署 Core，網域綁定前後都一致，後台全程回 200。
-   - 尚未驗證：CMS 欄位修改與 CMS 內容回滾。原因是 staging 沒有預覽主機，Design 畫布與內容寫入無法啟動。預覽主機的做法見下方「部署型態與預覽主機」，完成後補驗。
+   - ✅ CMS 驗收（2026-11-30，staging `3aa5769e`／main `4f2f386`，Live Preview 由 #519 修好之後）：
+     - CMS 欄位修改：Hero heading 經 Content 欄位寫入，重新載入整個編輯器後仍在（草稿），店面未變；證據 `~/handoff/2026-11-30/stg-attack/cms-acceptance.md`。
+     - 發布：按 Publish 產生並上線 release `Untitled 280772e2`（2026-11-30 14:57），`stg.` 200。
+     - CMS 內容回滾：Release history 啟用上一版 `Release B: footer source edit`（`d6b263a0`）→ Live，`stg.` 200；再啟用 `280772e2` 回到最新。
+     - Hide：Hero 隱藏後從預覽消失（編輯器顯示 Marked as hidden），再顯示回來。
+     - Build Preview：`bp-d70ce682…showtrue.com.tw` 200、14,678 B 的建置產物（含 `/assets/…`）。
+     - 未驗／觀察：Undo/Redo 對 Design 與 Content 寫入一直 disabled（對 section 顯示/隱藏可用）；Design 改色重新載入後回到原值。需要真人再確認一次。
 2. 原生專案匯入與相依套件快照：一個官方 Astro 範例與一個官方 Start 範例，各含一項 integration。
 3. Design 表單模式備援。
 4. 兩份渲染模式驗收表（Start、Astro），維護在本節。
@@ -821,7 +827,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
   - 放寬 `SAME_SITE_PREVIEW_HOST`，允許同網站但不同來源的預覽；
   - 盤點後台所有寫入入口（含預覽 WebSocket 與有副作用的 GET），確認都經過上述防線；
   - 預覽主機分類只認 `pv-`、`bp-` 與埠號開頭；萬用路由不得蓋過 zone 內其他經代理的主機；萬用 DNS 只新增、不修改；
-  - 部署 staging 後，從 `pv-` 網址用真實瀏覽器攻擊後台每一種寫入，全部被拒絕才算通過。
+  - ✅ 部署 staging 後，從 `pv-` 網址用真實瀏覽器攻擊後台每一種寫入，全部被拒絕才算通過（2026-11-30，staging `3aa5769e`／main `4f2f386`）：server function、`/api/admin`、theme-binary-file、`/api/store/carts`、auth 端點全部 403；WebSocket 拒絕；偽造 editor 訊息沒有寫入；pv- 內嵌後台 403；CORS 讀取被封鎖；cookie 亂丟後 session 仍是本人；cookie bomb（601,417 B）讓請求在 Cloudflare 層失敗，清站台資料後登出。證據 `~/handoff/2026-11-30/stg-attack/real-browser.md`。
 - 之後評估：固定單一 `preview.客戶網域`，免掉萬用 DNS。需要重新設計預覽路由（目前靠網址中的 `pv-<id>` 選容器），客戶交付前再做。
 - 已放棄：後台改用 workers.dev；為預覽另買網域。`feat/workers-dev-admin-preview` 分支保留不合併，其中預覽主機分類與萬用路由檢查的部分會拿回來用。`morphcms.app` 不用於主線。
 - Public Suffix List：一對一不需要。PSL 的收錄門檻約 2,000 到 3,000 名使用者，一對一專案也達不到。下方 2026-11-25「跨商家預覽 cookie 隔離」改為只適用於未來的 SaaS。
@@ -1232,7 +1238,7 @@ Starter bootstrap 與 workspace upgrade 契約：
 | 順序 | 項目                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 類別   |
 | ---: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
 |    1 | ✅ 相容性測試進 repo，已知缺口以 `KNOWN GAP` 斷言                                                                                                                                                                                                                                                                                                                                                                                                                   | 驗證   |
-|    2 | ✅ 商家網域不得拿到平台靜態檔：Worker 先於靜態資產（`run_worker_first`，僅 Vite dev 模組路徑例外），只在平台網域取平台檔（依網域而非檔名）；`/assets/` 依網域區分擁有者；Theme 有檔與沒檔（404）都測。部署後需驗 Cloudflare 真實行為                                                                                                                                                                                                                                | 正確性 |
+|    2 | ✅ 商家網域不得拿到平台靜態檔：Worker 先於靜態資產（`run_worker_first: true`，部署設定不含任何路徑例外；Vite dev 的例外只在 `vite dev`，見 `src/server/dev-vite-module-routing.ts`），只在平台網域取平台檔（依網域而非檔名）；`/assets/` 依網域區分擁有者；Theme 有檔與沒檔（404）都測。2026-11-30 在 staging 驗到 Cloudflare 真實行為：被 `run_worker_first` 負向規則排除的路徑由 asset 層回空 404、Worker 不會被叫用——這正是 Live Preview 模組 404 的成因，已用 `run_worker_first: true` 修掉（#519） | 正確性 |
 |    3 | ✅ 預覽專用替身不再拖垮正式建置：`@tanstack/react-start/server` 的替身改由真實模組讀出全部匯出名稱，每個都在呼叫時明確回報預覽不支援，不在匯入時讓建置失敗（`getCookie` 等）；Theme 匯入檢查接受 file route `server` 屬性內的 server-only 匯入（Start 於 client 移除該屬性）。預覽產物本身待第 4 步完成後退役                                                                                                                                                       | 正確性 |
 |    4 | 🧪 完整 TanStack Start 預覽已接入既有編輯器與兩種傳輸，仍為 opt-in：只有平台明確設定 `MORPH_THEME_PREVIEW_RUNTIME=start` 才啟用，不設仍為原有純前端預覽。本機真實 Sandbox 已驗證 SSR、server functions、cookies、middleware、server routes、HMR、Design、SVG 隔離、文字升級與發布後店面；證據見 `docs/evidence/full-start-preview-2026-10-03.md`。這不代表雲端驗收完成或可以一般開放，下列開放前條件仍全部保留；預覽的 server 程式不得取得正式商店寫入權限或 secret | 架構   |
 |    5 | `public/` 開放經格式檢查的文字檔（`.txt`、`.xml`、`.json`、`.webmanifest`；SVG 仍驗證）；新店不需先改 Design 即可發布初始 Document（仍走 revision、OCC、publication）                                                                                                                                                                                                                                                                                               | 功能   |
