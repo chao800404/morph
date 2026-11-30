@@ -7,7 +7,6 @@ import {
   PREVIEW_CHANNEL_VERIFY_PATH,
   channelOfferMessage,
   createPreviewChannelOffers,
-  confirmBootstrapRunning,
   installPreviewChannelBootstrap,
   installPreviewDocumentRestoreGuard,
   takeBootstrapNonce,
@@ -482,12 +481,8 @@ describe("the bootstrap nonce a reloaded document carries", () => {
     frame.stored.set(HANDOFF, RECORD);
     frame.stored.set(ATTEMPTS, JSON.stringify([Date.now()]));
     expect(takeBootstrapNonce(frame.win)).toBe(NONCE);
-    // The handoff reached its document. The budget stays until the bridge
-    // really starts: a bridge that throws before it starts must not get a
-    // fresh budget every load.
+    // The handoff reached its document: it is confirmed, and no longer counts.
     expect(frame.stored.has(HANDOFF)).toBe(false);
-    expect(frame.stored.has(ATTEMPTS)).toBe(true);
-    confirmBootstrapRunning(frame.win, SESSION);
     expect(frame.stored.has(ATTEMPTS)).toBe(false);
     const replaceState = frame.win.history.replaceState as ReturnType<
       typeof vi.fn
@@ -629,9 +624,6 @@ describe("a Theme that sends the channel away", () => {
       const arrival = frameWindow({ href: loaded.href });
       for (const [key, value] of next.stored) arrival.stored.set(key, value);
       expect(takeBootstrapNonce(arrival.win)).toBe(String(load).repeat(32));
-      // The loaded document starts its bridge: the handoff is confirmed and
-      // the session's budget is cleared.
-      confirmBootstrapRunning(arrival.win, SESSION);
       shared.clear();
       for (const [key, value] of arrival.stored) shared.set(key, value);
     }
