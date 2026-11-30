@@ -270,8 +270,9 @@ const installed = new WeakSet<object>();
 const nonceTaken = new WeakSet<object>();
 
 /**
- * The receiver, for a document that has no channel in its URL. A document that
- * has one installs nothing. One verification at most is made per document.
+ * The receiver, installed in every document. It accepts an offer unless the
+ * document is running a bridge with its channel (the `isConnected` predicate),
+ * and makes at most one verification per document.
  */
 export function installPreviewChannelBootstrap(
   environment: PreviewChannelBootstrapEnvironment,
@@ -347,6 +348,20 @@ export function installPreviewChannelBootstrap(
   });
 }
 
+/** The bridge started with the channel this document was given: the handoff is
+ * confirmed, and the session's retry budget may be cleared. */
+export function confirmBootstrapRunning(
+  win: PreviewChannelWindow,
+  session: string,
+): void {
+  try {
+    win.sessionStorage?.removeItem(ATTEMPTS_KEY + session);
+    win.sessionStorage?.removeItem(HANDOFF_KEY + session);
+  } catch {
+    // No storage: the budget was never counted either.
+  }
+}
+
 /**
  * The nonce this document was loaded with, once. It is taken out of the
  * address at the same time, so a reload of this document carries none.
@@ -388,8 +403,9 @@ export function takeBootstrapNonce(win: PreviewChannelWindow): string | null {
     key = handoff.key;
     value = handoff.nonce;
     storage.removeItem(HANDOFF_KEY + session);
-    // Confirmed: the handoff reached its document.
-    storage.removeItem(ATTEMPTS_KEY + session);
+    // The handoff reached its document, but the budget is only cleared once
+    // the bridge really starts (confirmBootstrapRunning): a bridge that throws
+    // before it starts must not get a fresh six-load budget every time.
   } catch {
     return null;
   }

@@ -14,6 +14,7 @@ import {
   type PreviewSpacingOverlayMode,
 } from "./spacing-overlay";
 import {
+  confirmBootstrapRunning,
   installPreviewChannelBootstrap,
   installPreviewDocumentRestoreGuard,
 } from "./preview-channel-bootstrap";
@@ -2303,6 +2304,11 @@ let previewChannelRunning = false;
  */
 export function markPreviewChannelRunning(): void {
   previewChannelRunning = true;
+  // Only now is the handoff confirmed: a bridge that never got this far keeps
+  // its retry budget, so a failing startup cannot reload the frame forever.
+  if (documentChannel) {
+    confirmBootstrapRunning(window as never, documentChannel.previewSession);
+  }
 }
 
 /**
