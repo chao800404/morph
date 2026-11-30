@@ -2293,18 +2293,6 @@ export function readPreviewRuntimeChannel(
 /** The channel this document was loaded with, once one has been read. */
 let documentChannel: PreviewMessageChannel | null = null;
 
-/** Whether the bridge is running with this document's channel. */
-let previewChannelRunning = false;
-
-/**
- * The bridge calls this once it has the channel and starts talking on it.
- * Until then a document is not connected — even if its address named a
- * channel — and the offer receiver may still recover it.
- */
-export function markPreviewChannelRunning(): void {
-  previewChannelRunning = true;
-}
-
 /**
  * The editor channel this preview document was loaded with.
  *
@@ -2331,10 +2319,8 @@ export function documentPreviewRuntimeChannel(): PreviewMessageChannel | null {
       fetch: window.fetch.bind(window) as never,
       // This module owns the channel, so it owns the answer. Theme code runs
       // in this window; a global it could set would let it decide whether its
-      // own preview reloads. "Connected" means the bridge is running with
-      // this document's channel: a URL tuple that was read but never reached
-      // the bridge is exactly the state staging was stuck in.
-      isConnected: () => previewChannelRunning,
+      // own preview reloads.
+      isConnected: () => documentChannel !== null,
     });
   }
   return documentChannel;
