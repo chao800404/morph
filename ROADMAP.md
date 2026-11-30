@@ -780,6 +780,9 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
      - Hide：Hero 隱藏後從預覽消失（編輯器顯示 Marked as hidden），再顯示回來。
      - Build Preview：`bp-d70ce682…showtrue.com.tw` 200、14,678 B 的建置產物（含 `/assets/…`）。
      - 未驗／觀察：Undo/Redo 對 Design 與 Content 寫入一直 disabled（對 section 顯示/隱藏可用）；Design 改色重新載入後回到原值。需要真人再確認一次。
+     - **發現：Design 改色的「假成功」**：畫布變色、請求 200，reload 後回原值。本機用 runner-owned store 走同一條路徑（選 hero → Text color → 等存檔 → reload）**通過**，所以不是一般路徑。修法原則：沒有真的寫入就不能留下樂觀變更，編輯器要顯示失敗。獨立 Codex 二審（`~/handoff/2026-11-30/codex-review-521.md`）指出回滾需要「被回絕寫入」的所有權契約（晚到的回絕、baseline、conflict 狀態、legacy migration、preview fence 排序），列為後續工作；#521 關閉未合併。
+     - **發現：Live Preview handshake 在 staging 卡住**：編輯器停在 `Preview syncing`；frame 的 main world 已 hydration、bridge 也在、import graph 全 200，但編輯器只收到 auth-begin 與 diagnostic，**沒有 ready/structure**；diagnostic `reached` 停在 `script,dom,load`（bridge started 未發生）。清 cookie、重新登入、關分頁等容器閒置、重開瀏覽器都沒恢復，且每次 start 都 `reuse=reusedProcess`。後續工作：frame 啟動階段可觀測性（`feat/preview-stage-diagnostics` 已備）、編輯器 ready 超時要**要求冷啟動**（換新的 preview session/id），不是只重啟同一個暖程序。
+     - **發現：上一頁競爭**（`selection-field-frame-navigated` 的 CI 失敗，本機也重現「切換後畫面停在舊頁」）：frame 回到 `/` 後編輯器把位址補成 route document（`Expected 7fff1f55…`／`Received 0fca6d8c…`），30 秒無活動。兩版修正（#522）都因二審指出覆蓋仍可能發生（載入中的 destination、三個 intent 站點沒配對 origin）而關閉未合併；契約記在 `~/handoff/2026-11-30/codex-review-522-r2.md`：destination 與 origin 必須是同一個狀態、`navigatingRoutePath` 是 superseding navigation 時要丟棄、同一 route path 的不同 history entry 無法區分。
 2. 原生專案匯入與相依套件快照：一個官方 Astro 範例與一個官方 Start 範例，各含一項 integration。
 3. Design 表單模式備援。
 4. 兩份渲染模式驗收表（Start、Astro），維護在本節。
