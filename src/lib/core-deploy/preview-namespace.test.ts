@@ -377,7 +377,14 @@ describe("platform:ensure at the zone apex", () => {
     expect(api.requests.some((r) => r.method === "DELETE")).toBe(false);
   });
 
-  it("refuses when an unproxied CNAME under the wildcard points to an unresolved external target (fail-closed)", async () => {
+  it("does not take an unproxied CNAME under the wildcard to an external target as captured", async () => {
+    // A DNS-only CNAME is answered by this zone's DNS as it is (the staging
+    // zone has one: `_domainconnect` -> GoDaddy). Cloudflare runs a Worker
+    // Route only for proxied traffic, and a record whose target lives outside
+    // this zone is never proxied by it, so the wildcard Route cannot capture
+    // it. Only a target inside this zone can make a DNS-only CNAME proxied
+    // through this zone (Cloudflare follows an in-zone CNAME to a proxied
+    // record).
     const state = clientZone({ route: false });
     state.dns![ZONE]!.push({
       id: "dns-ext-cname",
@@ -386,11 +393,30 @@ describe("platform:ensure at the zone apex", () => {
       content: "app.other-zone.example.net",
       proxied: false,
     });
+    const before = (await verdictFor(state)).verdict;
+    const capturedBefore = before.status === "drift" ? before.drift.filter((d) => d.kind === "wildcard-captures-proxied-record") : [];
+    expect(capturedBefore).toEqual([]);
+    const { api, run } = await setup(state);
+    const result = await run();
+    expect(result.status).toBe("complete");
+    expect(result.steps.find((s) => s.kind === "route")).toMatchObject({ outcome: "created" });
+    expect(api.writes().some((w) => w.path === `/zones/${ZONE}/workers/routes`)).toBe(true);
+  });
+
+  it("still refuses an unproxied CNAME whose target is in this zone but has no record (fail-closed)", async () => {
+    const state = clientZone({ route: false });
+    state.dns![ZONE]!.push({
+      id: "dns-dangling-cname",
+      type: "CNAME",
+      name: `dangling.${APEX}`,
+      content: `gone.${APEX}`,
+      proxied: false,
+    });
     const { api, run } = await setup(state);
     const result = await run();
     expect(result.status).toBe("refused");
     const detail = result.steps.find((s) => s.kind === "route")!.detail;
-    expect(detail).toMatch(/ext\.example\.com/);
+    expect(detail).toMatch(/dangling\.example\.com/);
     expect(detail).toMatch(/non-CNAME DNS-only/i);
     expect(api.writes()).toEqual([]);
   });

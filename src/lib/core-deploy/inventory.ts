@@ -110,22 +110,34 @@ export function dnsRecordsNamed(snapshot: InventorySnapshot, name: string): read
  * Whether a DNS record is proxied directly or through an in-zone CNAME target
  * chain (Cloudflare proxies a DNS-only CNAME when its in-zone target is
  * proxied). Bounded cycle guard prevents infinite loops on malformed chains.
+ *
+ * `zone` is the zone the records belong to. A target outside it is answered by
+ * that target's own zone: a Route in this zone only ever runs for traffic this
+ * zone proxies, so a DNS-only CNAME to an external target (the staging zone's
+ * `_domainconnect` -> GoDaddy, or any other service's CNAME) cannot be
+ * captured by this zone's wildcard Route. An in-zone target with no record is
+ * still fail-closed: Cloudflare's answer for it cannot be read from this DNS
+ * list, and the record may be mid-change.
  */
 export function isEffectivelyProxied(
   record: DnsRecord,
   allRecords: readonly DnsRecord[],
+  zone?: string,
 ): boolean {
   if (record.proxied) return true;
   if (record.type.toUpperCase() !== "CNAME") return false;
+  const zoneName = zone?.trim().toLowerCase().replace(/\.$/, "");
+  const inZone = (name: string) => !zoneName || name === zoneName || name.endsWith(`.${zoneName}`);
   const visited = new Set<string>([record.name.toLowerCase()]);
   let target = record.content.trim().toLowerCase().replace(/\.$/, "");
   for (let depth = 0; depth < 16 && target; depth += 1) {
     if (visited.has(target)) return true;
     visited.add(target);
     const next = allRecords.filter((r) => r.name.toLowerCase() === target);
-    // An unresolved target (e.g. another zone in the same Cloudflare account)
-    // cannot be proven unproxied from this zone's DNS list alone: fail closed.
-    if (next.length === 0) return true;
+    // No record for the target in this zone: outside it, the target's own zone
+    // answers and this zone's Route never sees the request; inside it, the
+    // answer cannot be read from this list, so fail closed.
+    if (next.length === 0) return inZone(target);
     if (next.some((r) => r.proxied)) return true;
     const cname = next.find((r) => r.type.toUpperCase() === "CNAME");
     if (!cname) return false;
@@ -156,7 +168,7 @@ export function ancestorProxiedWildcards(
   return all.filter(
     (record) =>
       ancestors.includes(record.name.toLowerCase()) &&
-      isEffectivelyProxied(record, all),
+      isEffectivelyProxied(record, all, zone),
   );
 }
 
@@ -170,7 +182,7 @@ export function capturedProxiedRecords(
   const all = snapshot.zoneDnsRecords ?? [];
   const direct = all.filter(
     (record) =>
-      isEffectivelyProxied(record, all) &&
+      isEffectivelyProxied(record, all, snapshot.zone.name) &&
       record.name !== wildcard &&
       record.name.endsWith(`.${base}`) &&
       routeMatchesHostname(pattern, record.name.replace(/^\*\./, "x.")) &&
