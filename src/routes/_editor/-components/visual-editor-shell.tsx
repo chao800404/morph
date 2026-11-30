@@ -595,6 +595,7 @@ import {
   templateForRoute,
   toEditorRouteSearch,
 } from "./editor-template";
+import { routeIntentDecision } from "./editor-route-intent";
 import { useCanonicalTemplateIdInAddress } from "./editor-route-search";
 import { contentTargetForRoutePath } from "@/lib/storefront/theme-template-routes";
 import {
@@ -1881,6 +1882,7 @@ export function VisualEditorShell({
   const currentSearchRoutePathRef = useRef(search.routePath);
   currentSearchRoutePathRef.current = search.routePath;
   // Read by the preview message handler, which is not rebuilt for either.
+  const pendingRoutePathAddressRef = useRef<string | null>(null);
   const pendingRoutePathRef = useRef(pendingRoutePath);
   pendingRoutePathRef.current = pendingRoutePath;
   const navigatingRoutePathRef = useRef(navigatingRoutePath);
@@ -1899,6 +1901,12 @@ export function VisualEditorShell({
   /** Sends the frame back to the page on screen; set beside the route sync. */
   const returnFrameToPageRef = useRef<() => void>(() => {});
   const handleRouteIntent = useCallback((routePath?: string) => {
+    // Remember the address the frame's report belongs to: a completion
+    // computed for an address that has since changed (a Back) must not
+    // overwrite the entry the author is looking at.
+    pendingRoutePathAddressRef.current = routePath
+      ? `${location.pathname}${location.search}`
+      : null;
     setPendingRoutePath(routePath ?? null);
   }, []);
 
@@ -1919,6 +1927,7 @@ export function VisualEditorShell({
       pendingRoutePath !== null &&
       editorRoutePathsMatch(pendingRoutePath, search.routePath)
     ) {
+      pendingRoutePathAddressRef.current = null;
       setPendingRoutePath(null);
     }
   }, [pendingRoutePath, search.routePath]);
@@ -7144,19 +7153,25 @@ export function VisualEditorShell({
   // so the preview never receives a pathname that its current files cannot
   // resolve.
   useEffect(() => {
-    if (
-      !pendingRoutePath ||
-      editorRoutePathsMatch(pendingRoutePath, search.routePath) ||
-      // Already on its way there. `search` changes only once the router has
-      // loaded the new location; asking again before then restarts that load.
-      editorRoutePathsMatch(
-        pendingRoutePath,
-        navigatingRoutePath ?? search.routePath,
-      ) ||
-      !pendingThemeRoute
-    ) {
+    const decision = routeIntentDecision({
+      pendingRoutePath,
+      intentAddress: pendingRoutePathAddressRef.current,
+      currentAddress: `${location.pathname}${location.search}`,
+      searchRoutePath: search.routePath,
+      navigatingRoutePath,
+      hasRoute: pendingThemeRoute !== null,
+      pathsMatch: editorRoutePathsMatch,
+    });
+    if (decision === "dropped") {
+      // The address moved after the frame reported this route (the author
+      // pressed Back). That address is what they are looking at; completing
+      // it with the page the editor left would put the frame and the address
+      // on different pages.
+      pendingRoutePathAddressRef.current = null;
+      setPendingRoutePath(null);
       return;
     }
+    if (decision !== "complete" || !pendingRoutePath) return;
     // The editor context is fetched per template, so the URL always needs a
     // valid id even for a route that has no template of its own. Borrow one
     // to keep the editor loading; `editorPageDocument` is what stops the
@@ -7165,6 +7180,7 @@ export function VisualEditorShell({
       templateForRoute(context.templates, pendingRoutePath) ??
       borrowableTemplate(context.templates, activeTemplate);
     if (!routeTemplate) return;
+    pendingRoutePathAddressRef.current = null;
     onSearchChange(toEditorRouteSearch(routeTemplate, pendingRoutePath));
   }, [
     activeTemplate,
