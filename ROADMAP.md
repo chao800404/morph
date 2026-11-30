@@ -762,7 +762,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 
 **優先順序（使用者 2026-11-28 核准）。** 1.5 的 R 線仍保留自己的步驟編號，這份清單是整體排序。
 
-1. 雲端發布閉環：Cloudflare staging。**現況（2026-11-29）：原始碼改動的閉環已通過，CMS 內容改動尚未驗證。**
+1. 雲端發布閉環：Cloudflare staging。**現況（2026-11-30 部分）：原始碼改動的閉環已通過；release 的啟用與回滾已驗；CMS 內容（兩版有可見差異的內容）在店面讀到正確版本仍未驗。**
    - 已通過的範圍：在 `be857e1` 上依序完成「發佈 A → 發佈 B → 回滾 A」，每一步都以店面網址讀到對應版本。Release B 是 Code 模式的原始碼修改（`Footer.tsx`）。
    - 修正前 stg.showtrue.com.tw 回 500，修正後回 200。B 與 A 的 release 紀錄都寫入了部署政策版本 1。
    - 另外量測了 A ↔ B 切換：每約 1.7 秒探測一次，切換期間 100% 回 200，沒有錯誤，也沒有新舊版本交錯出現。A→B 約 15 秒、B→A 約 8 秒生效。
@@ -776,9 +776,9 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
    - 🧪 CMS 驗收（部分；2026-11-30，staging `3aa5769e`／main `4f2f386`，Live Preview 的模組 404 由 #519 修好之後）：
      - 已驗：草稿持久化（Hero heading 經 Content 欄位寫入後，重新載入編輯器仍在）、Publish 產生並上線 release、Release history 切換與回滾（`280772e2` → `d6b263a0` → `280772e2`，`stg.` 全程 200）、Hide/Show、Build Preview。
      - **未驗（CMS 內容閉環仍未完成）**：目前兩個 release 的店面 HTML 只差 SSR 時間戳，還沒證明「兩版有可見差異的 CMS 內容」在啟用與回滾後讀到正確版本。要等兩個內容真的不同的 release 各發布一次並在店面比對，才可把這條標成完成。
-     - CMS 欄位修改：Hero heading 經 Content 欄位寫入，重新載入整個編輯器後仍在（草稿），店面未變；證據 `~/handoff/2026-11-30/stg-attack/cms-acceptance.md`。
+     - CMS 欄位修改（草稿）：Hero heading 經 Content 欄位寫入，重新載入整個編輯器後仍在（草稿），店面未變；發布前已把 heading 改回原句（`Objects for everyday rituals.`），所以發布出去的 `280772e2` 不含這次草稿編輯。證據 `~/handoff/2026-11-30/stg-attack/cms-acceptance.md`。
      - 發布：按 Publish 產生並上線 release `Untitled 280772e2`（2026-11-30 14:57），`stg.` 200。
-     - CMS 內容回滾：Release history 啟用上一版 `Release B: footer source edit`（`d6b263a0`）→ Live，`stg.` 200；再啟用 `280772e2` 回到最新。
+     - Release 啟用與回滾：Release history 啟用上一版 `Release B: footer source edit`（`d6b263a0`）→ Live，`stg.` 200；再啟用 `280772e2` 回到最新。這證明的是**啟用與回滾機制**，不是 CMS 內容的閉環（見下一條）。
      - Hide：Hero 隱藏後從預覽消失（編輯器顯示 Marked as hidden），再顯示回來。
      - Build Preview：`bp-d70ce682…showtrue.com.tw` 200、14,678 B 的建置產物（含 `/assets/…`）。
      - 未驗／觀察：Undo/Redo 對 Design 與 Content 寫入一直 disabled（對 section 顯示/隱藏可用）；Design 改色重新載入後回到原值。需要真人再確認一次。
@@ -835,12 +835,12 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
   - server function 經 TanStack Start CSRF 中介層（`Sec-Fetch-Site` 必須是 `same-origin`）；
   - `/api/admin`、上傳與 `/api/store` 寫入經 `same-origin-write.ts`；
   - 後台登入 cookie 為 `__Host-`。
+- 已完成（2026-11-30，staging `3aa5769e`／main `4f2f386`）：從 `pv-` 網址用真實瀏覽器測了下列案例——server function 與 `/api/admin`、theme-binary-file、`/api/store/carts` 的請求被擋；auth 端點的三個 POST 在送出前就被 `OPTIONS` 403 擋下（POST 未到 handler）；WebSocket 連線兩次都被拒；偽造 editor 訊息後 4 秒內沒有寫入流量；pv- 內嵌後台 403；CORS 讀取被封鎖；cookie 亂丟後 session 仍是本人；cookie bomb（601,417 B）之後請求 `Failed to fetch`（判為 Cloudflare 邊緣拒絕，這是推論），清站台資料後登出。證據 `~/handoff/2026-11-30/stg-attack/real-browser.md`。
+  - 這輪**只涵蓋上述案例**（同一個已登入的 CDP session；已開啟 WebSocket 在登出後是否失效未測，因為這個預覽用 HTTP relay）。
 - 待做（先寫設計，經 Codex 與 Gemini 審查後實作）：
   - 放寬 `SAME_SITE_PREVIEW_HOST`，允許同網站但不同來源的預覽；
   - 盤點後台所有寫入入口（含預覽 WebSocket 與有副作用的 GET），確認都經過上述防線；
   - 預覽主機分類只認 `pv-`、`bp-` 與埠號開頭；萬用路由不得蓋過 zone 內其他經代理的主機；萬用 DNS 只新增、不修改；
-  - ✅ 部署 staging 後，從 `pv-` 網址用真實瀏覽器**測了下列案例**（2026-11-30，staging `3aa5769e`／main `4f2f386`）：server function 與 `/api/admin`、theme-binary-file、`/api/store/carts` 的請求被擋；**auth 端點的三個 POST 在送出前就被 `OPTIONS` 403 擋下（POST 未到 handler）**；WebSocket 連線兩次都被拒；偽造 editor 訊息後 4 秒內沒有寫入流量；pv- 內嵌後台 403；CORS 讀取被封鎖；cookie 亂丟後 session 仍是本人；cookie bomb（601,417 B）讓請求在 Cloudflare 層失敗，清站台資料後登出。證據 `~/handoff/2026-11-30/stg-attack/real-browser.md`。
-    - 這個勾選**只涵蓋上述案例**（同一個已登入的 CDP session；部分 JSON POST 在送出前就被 `OPTIONS` 403 擋下；已開啟 WebSocket 在登出後是否失效未測，因為這個預覽用 HTTP relay）。後台所有寫入入口的盤點仍是待辦（見上一條與 2026-11-26 的紀錄）。
 - 之後評估：固定單一 `preview.客戶網域`，免掉萬用 DNS。需要重新設計預覽路由（目前靠網址中的 `pv-<id>` 選容器），客戶交付前再做。
 - 已放棄：後台改用 workers.dev；為預覽另買網域。`feat/workers-dev-admin-preview` 分支保留不合併，其中預覽主機分類與萬用路由檢查的部分會拿回來用。`morphcms.app` 不用於主線。
 - Public Suffix List：一對一不需要。PSL 的收錄門檻約 2,000 到 3,000 名使用者，一對一專案也達不到。下方 2026-11-25「跨商家預覽 cookie 隔離」改為只適用於未來的 SaaS。
