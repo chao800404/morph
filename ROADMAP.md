@@ -773,16 +773,23 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
      - 部署 Core 時洗掉已綁定網域（#512，部署時不帶 `routes`，部署前後比對網域綁定）；
      - Theme 向同一 zone 的 Core 取內容得到 522（#513，正式 Theme Worker 加上 `global_fetch_strictly_public`，並以部署政策版本觸發一次重新部署）。
      - #512 上線後，staging 連續兩次部署 Core，網域綁定前後都一致，後台全程回 200。
-   - ✅ CMS 驗收（2026-11-30，staging `3aa5769e`／main `4f2f386`，Live Preview 由 #519 修好之後）：
+   - 🧪 CMS 驗收（部分；2026-11-30，staging `3aa5769e`／main `4f2f386`，Live Preview 的模組 404 由 #519 修好之後）：
+     - 已驗：草稿持久化（Hero heading 經 Content 欄位寫入後，重新載入編輯器仍在）、Publish 產生並上線 release、Release history 切換與回滾（`280772e2` → `d6b263a0` → `280772e2`，`stg.` 全程 200）、Hide/Show、Build Preview。
+     - **未驗（CMS 內容閉環仍未完成）**：目前兩個 release 的店面 HTML 只差 SSR 時間戳，還沒證明「兩版有可見差異的 CMS 內容」在啟用與回滾後讀到正確版本。要等兩個內容真的不同的 release 各發布一次並在店面比對，才可把這條標成完成。
      - CMS 欄位修改：Hero heading 經 Content 欄位寫入，重新載入整個編輯器後仍在（草稿），店面未變；證據 `~/handoff/2026-11-30/stg-attack/cms-acceptance.md`。
      - 發布：按 Publish 產生並上線 release `Untitled 280772e2`（2026-11-30 14:57），`stg.` 200。
      - CMS 內容回滾：Release history 啟用上一版 `Release B: footer source edit`（`d6b263a0`）→ Live，`stg.` 200；再啟用 `280772e2` 回到最新。
      - Hide：Hero 隱藏後從預覽消失（編輯器顯示 Marked as hidden），再顯示回來。
      - Build Preview：`bp-d70ce682…showtrue.com.tw` 200、14,678 B 的建置產物（含 `/assets/…`）。
      - 未驗／觀察：Undo/Redo 對 Design 與 Content 寫入一直 disabled（對 section 顯示/隱藏可用）；Design 改色重新載入後回到原值。需要真人再確認一次。
-     - **發現：Design 改色的「假成功」**：畫布變色、請求 200，reload 後回原值。本機用 runner-owned store 走同一條路徑（選 hero → Text color → 等存檔 → reload）**通過**，所以不是一般路徑。修法原則：沒有真的寫入就不能留下樂觀變更，編輯器要顯示失敗。獨立 Codex 二審（`~/handoff/2026-11-30/codex-review-521.md`）指出回滾需要「被回絕寫入」的所有權契約（晚到的回絕、baseline、conflict 狀態、legacy migration、preview fence 排序），列為後續工作；#521 關閉未合併。
-     - **發現：Live Preview handshake 在 staging 卡住**：編輯器停在 `Preview syncing`；frame 的 main world 已 hydration、bridge 也在、import graph 全 200，但編輯器只收到 auth-begin 與 diagnostic，**沒有 ready/structure**；diagnostic `reached` 停在 `script,dom,load`（bridge started 未發生）。清 cookie、重新登入、關分頁等容器閒置、重開瀏覽器都沒恢復，且每次 start 都 `reuse=reusedProcess`。後續工作：frame 啟動階段可觀測性（`feat/preview-stage-diagnostics` 已備）、編輯器 ready 超時要**要求冷啟動**（換新的 preview session/id），不是只重啟同一個暖程序。
-     - **發現：上一頁競爭**（`selection-field-frame-navigated` 的 CI 失敗，本機也重現「切換後畫面停在舊頁」）：frame 回到 `/` 後編輯器把位址補成 route document（`Expected 7fff1f55…`／`Received 0fca6d8c…`），30 秒無活動。兩版修正（#522）都因二審指出覆蓋仍可能發生（載入中的 destination、三個 intent 站點沒配對 origin）而關閉未合併；契約記在 `~/handoff/2026-11-30/codex-review-522-r2.md`：destination 與 origin 必須是同一個狀態、`navigatingRoutePath` 是 superseding navigation 時要丟棄、同一 route path 的不同 history entry 無法區分。
+     - **發現：Design 改色的「假成功」**：在健康的 staging 預覽上，Hero 變紅、存檔請求回 200，reload 後回到原色；本機同一條路徑（runner-owned store、Full Start：選 hero → Text color → 等存檔 → reload）**通過**。但 staging 的回應 body 與實際落盤的來源都還沒讀過，所以「伺服器回絕」仍只是假設，不是已證實的原因。
+       - **下一步（先做這個，再決定修法）**：等 handshake 修好、staging 能重現後，(a) 抓存檔請求的回應 body，(b) 直接讀回 Theme 來源確認有沒有寫進去，兩者都記錄後才選修法。
+       - 任何「回絕就回滾」的實作都要滿足 `~/handoff/2026-11-30/codex-review-521.md` 的契約（晚到的回絕、baseline、conflict 狀態、legacy migration、preview fence 排序）；#521 已關閉未合併。
+     - **發現：Live Preview handshake 在 staging 卡住**：編輯器停在 `Preview syncing`。實測（同一個卡住狀態、未部署任何東西）：frame 有 hydration 標記與 router globals（`__TSR_ROUTER__`、`state.status: idle`）、第一層模組都回 200（含 `preview-bridge.ts`）、bridge 建立的 globals 也在；但編輯器 35 秒內只收到 `morph:preview-auth-begin` 與 diagnostic，**沒有 ready/structure**，diagnostic 最後階段是 `script,dom,load`（bridge started 未發生）。
+       - **已定位到下一步**：frame 有收到 `morph:preview-channel-offer`，但 `/__morph/preview-auth/channel` 沒有請求、導覽序列沒有帶 `morphBootstrap=<nonce>` 的重載、`sessionStorage` 沒有 bootstrap attempts/handoff → **bootstrap 的接受路徑從未執行**；bridge 的 `if (channel)` 因此沒進去。內容狀態（`.morph-preview-content.json` 與 `preview-content-snapshot.ts`）一致，不是草稿內容壞掉。
+       - **後續工作**：一頁設計 `~/handoff/2026-11-30/design-channel-offer-delivery.md`（offer 遞送不可依賴 listener 先於 offer；frame 要一次、editor 有界重送），審查通過後實作；另加 frame 啟動階段可觀測性（`feat/preview-stage-diagnostics` 已備，未部署）與「ready 超時要求冷啟動」。重開瀏覽器／關分頁等閒置／清 cookie 都沒恢復，且每次 start 都 `reuse=reusedProcess`，**真正的冷啟動仍未驗證**。
+     - **發現：上一頁競爭**（`selection-field-frame-navigated`）：兩次 CI 都看到 Back 後 frame 回到 `/`，而編輯器的 route 與 URL 的 document id 停在 `/selection-field-home` 30 秒（`Expected 7fff1f55…`／`Received 0fca6d8c…`）。**trace 沒有抓到造成它的那個 replace，所以「位址被過期 completion 覆蓋」目前是假設，不是觀察**；本機的重現失敗在更早一步（Switch 後 frame 停在舊頁，`held.release()` 後沒有再變），沒有走到 Back。
+       - **下一步**：先寫 shell 層 regression（Back 發生時位址完成仍在 pending），再談修法。兩輪 #522 二審指出不同缺口：第一輪漏了 frame-follow 的 origin 記錄與 intent 生命週期；第二輪仍允許 Back 的 destination 載入中被覆蓋，且三個 intent 站點沒有配對 origin。契約在 `~/handoff/2026-11-30/codex-review-522-r2.md`。
 2. 原生專案匯入與相依套件快照：一個官方 Astro 範例與一個官方 Start 範例，各含一項 integration。
 3. Design 表單模式備援。
 4. 兩份渲染模式驗收表（Start、Astro），維護在本節。
@@ -830,7 +837,8 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
   - 放寬 `SAME_SITE_PREVIEW_HOST`，允許同網站但不同來源的預覽；
   - 盤點後台所有寫入入口（含預覽 WebSocket 與有副作用的 GET），確認都經過上述防線；
   - 預覽主機分類只認 `pv-`、`bp-` 與埠號開頭；萬用路由不得蓋過 zone 內其他經代理的主機；萬用 DNS 只新增、不修改；
-  - ✅ 部署 staging 後，從 `pv-` 網址用真實瀏覽器攻擊後台每一種寫入，全部被拒絕才算通過（2026-11-30，staging `3aa5769e`／main `4f2f386`）：server function、`/api/admin`、theme-binary-file、`/api/store/carts`、auth 端點全部 403；WebSocket 拒絕；偽造 editor 訊息沒有寫入；pv- 內嵌後台 403；CORS 讀取被封鎖；cookie 亂丟後 session 仍是本人；cookie bomb（601,417 B）讓請求在 Cloudflare 層失敗，清站台資料後登出。證據 `~/handoff/2026-11-30/stg-attack/real-browser.md`。
+  - ✅ 部署 staging 後，從 `pv-` 網址用真實瀏覽器**測了下列案例**（2026-11-30，staging `3aa5769e`／main `4f2f386`）：server function、`/api/admin`、theme-binary-file、`/api/store/carts`、auth 端點回 403；WebSocket 連線兩次都被拒；偽造 editor 訊息後 4 秒內沒有寫入流量；pv- 內嵌後台 403；CORS 讀取被封鎖；cookie 亂丟後 session 仍是本人；cookie bomb（601,417 B）讓請求在 Cloudflare 層失敗，清站台資料後登出。證據 `~/handoff/2026-11-30/stg-attack/real-browser.md`。
+    - 這個勾選**只涵蓋上述案例**（同一個已登入的 CDP session；部分 JSON POST 在送出前就被 `OPTIONS` 403 擋下；已開啟 WebSocket 在登出後是否失效未測，因為這個預覽用 HTTP relay）。後台所有寫入入口的盤點仍是待辦（見上一條與 2026-11-26 的紀錄）。
 - 之後評估：固定單一 `preview.客戶網域`，免掉萬用 DNS。需要重新設計預覽路由（目前靠網址中的 `pv-<id>` 選容器），客戶交付前再做。
 - 已放棄：後台改用 workers.dev；為預覽另買網域。`feat/workers-dev-admin-preview` 分支保留不合併，其中預覽主機分類與萬用路由檢查的部分會拿回來用。`morphcms.app` 不用於主線。
 - Public Suffix List：一對一不需要。PSL 的收錄門檻約 2,000 到 3,000 名使用者，一對一專案也達不到。下方 2026-11-25「跨商家預覽 cookie 隔離」改為只適用於未來的 SaaS。
