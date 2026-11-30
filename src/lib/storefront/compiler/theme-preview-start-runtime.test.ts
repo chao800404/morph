@@ -582,6 +582,77 @@ describe("themePreviewStartClientSource early presentation tokens", () => {
   });
 });
 
+
+
+describe("themePreviewStartClientSource where the page cannot paint", () => {
+  const source = () =>
+    themePreviewStartClientSource()
+      .replace(/^import .*;\n/, "")
+      .replace('import("/src/morph/preview-content.ts")', "contentPromise")
+      .replace('import("/src/morph/preview-bridge.ts")', "loadBridge()");
+
+  it("loads the bridge in a background tab without waiting for an animation frame", async () => {
+    const loadBridge = vi.fn(async () => {});
+    const requestAnimationFrame = vi.fn(() => 1);
+    await runInNewContext(`(async () => { ${source()} })()`, {
+      window: {
+        __TSR_ROUTER__: { invalidate: async () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      document: { readyState: "complete", visibilityState: "hidden" },
+      performance: { now: () => 0 },
+      setTimeout: (callback: () => void) => {
+        callback();
+        return 1;
+      },
+      clearTimeout: () => {},
+      requestAnimationFrame,
+      documentPreviewRuntimeChannel: () => ({}),
+      parseEditorToPreviewWindowEvent: () => null,
+      contentPromise: Promise.resolve({ updatePreviewContent: () => {} }),
+      loadBridge,
+    });
+    // Chrome stops animation frames in a background tab: waiting for one there
+    // would never end, and the bridge would never load.
+    expect(requestAnimationFrame).not.toHaveBeenCalled();
+    expect(loadBridge).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the frame wait when the tab goes to the background while waiting", async () => {
+    const loadBridge = vi.fn(async () => {});
+    const requestAnimationFrame = vi.fn(() => 1);
+    const timers: Array<() => void> = [];
+    const documentStub = { readyState: "complete", visibilityState: "visible" };
+    const execution = runInNewContext(`(async () => { ${source()} })()`, {
+      window: {
+        __TSR_ROUTER__: { invalidate: async () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      document: documentStub,
+      performance: { now: () => 0 },
+      setTimeout: (callback: () => void) => {
+        timers.push(callback);
+        return timers.length;
+      },
+      clearTimeout: () => {},
+      requestAnimationFrame,
+      documentPreviewRuntimeChannel: () => ({}),
+      parseEditorToPreviewWindowEvent: () => null,
+      contentPromise: Promise.resolve({ updatePreviewContent: () => {} }),
+      loadBridge,
+    });
+    await Promise.resolve();
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
+    // The author switches away: the frame that would have arrived never does.
+    documentStub.visibilityState = "hidden";
+    timers.shift()!();
+    await execution;
+    expect(loadBridge).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("themePreviewStartClientSource [preview-frame] lines", () => {
   async function runClient(options: { router: boolean; clock: number[] }) {
     const lines: string[] = [];
