@@ -1966,9 +1966,6 @@ function reportReady() {
 }
 
 if (channel) {
-  // This document is connected from here on: the offer receiver must not
-  // reload it any more.
-  markPreviewChannelRunning();
   // For the page's first script, which reports load progress to the editor
   // and cannot import anything from this graph.
   window.dispatchEvent(new Event("${THEME_PREVIEW_BRIDGE_STARTED_EVENT}"));
@@ -2749,6 +2746,10 @@ if (channel) {
   } else {
     window.addEventListener("load", reportReady, { once: true });
   }
+  // Connected from here on: the message handler is installed and readiness is
+  // scheduled, so an offer must no longer reload this document. Confirming any
+  // earlier would close the offer path for a bridge that cannot answer yet.
+  markPreviewChannelRunning();
 }
 `;
 }
