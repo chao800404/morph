@@ -662,9 +662,17 @@ export class RenderModesTheme {
         }
       }
     } finally {
-      await visitor?.context().close().catch(() => {});
+      // Every close is attempted and the harness is always disposed; a
+      // failed context close still fails the spec, after the harness.
+      await visitor
+        ?.context()
+        .close()
+        .catch((error) => failures.push(`visitor context close: ${String(error)}`));
       await tab?.close().catch(() => {});
-      await this.shared?.context().close().catch(() => {});
+      await this.shared
+        ?.context()
+        .close()
+        .catch((error) => failures.push(`signed-in context close: ${String(error)}`));
       await this.harness?.dispose();
     }
     expect(failures, failures.join("\n")).toEqual([]);
