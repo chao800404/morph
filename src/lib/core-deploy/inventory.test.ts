@@ -660,3 +660,38 @@ describe("round 7: enabled state, and strict paging edges", () => {
     await expect(client.listWorkerDomains()).rejects.toThrow(/only part of the list|more data/);
   });
 });
+
+describe("the account's zone list", () => {
+  it("reads every page, filtered to the account, and refuses an entry of another account", async () => {
+    const state = healthyState();
+    state.zones.push(
+      { id: "a0000000000000000000000000000001", name: "Example.NET" },
+      { id: "a0000000000000000000000000000002", name: "example.org" },
+      { id: "a0000000000000000000000000000003", name: "elsewhere.example", accountId: "ffffffffffffffffffffffffffffffff" },
+    );
+    const api = await startMockCloudflareApi(state);
+    apis.push(api);
+    const client = createInventoryApi({ baseUrl: api.baseUrl, token: "t", accountId: ACCOUNT });
+    const zones = await client.listAccountZones();
+    expect(zones.map((z) => z.name).sort()).toEqual(["example.com", "example.net", "example.org"]);
+    const reads = api.requests.filter((r) => r.path === "/zones");
+    expect(reads.length).toBeGreaterThan(1);
+    expect(reads.every((r) => r.query.get("account.id") === ACCOUNT)).toBe(true);
+    expect(api.writes()).toEqual([]);
+
+    // A list that ignored the filter proves nothing about this account.
+    api.faults.push({
+      method: "GET",
+      path: /^\/zones$/,
+      times: 1,
+      status: 200,
+      body: {
+        success: true,
+        errors: [],
+        result: [{ id: "a0000000000000000000000000000003", name: "elsewhere.example", account: { id: "ffffffffffffffffffffffffffffffff" } }],
+        result_info: { page: 1, per_page: 20, count: 1, total_count: 1, total_pages: 1 },
+      },
+    });
+    await expect(client.listAccountZones()).rejects.toThrow(/of account ffffffffffffffffffffffffffffffff/);
+  });
+});

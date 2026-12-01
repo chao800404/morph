@@ -4,7 +4,8 @@
  * Two clients over one transport, so that each carries its own credential:
  *
  * - the inventory client only reads (Custom Domains, zone Routes, the zone,
- *   the zone's DNS records, and one `SELECT` against D1 — sent as an
+ *   the zone's DNS records, the account's zones and the DNS records of another
+ *   zone a CNAME chain enters, and one `SELECT` against D1 — sent as an
  *   HTTP POST, which is how D1's query endpoint takes read-only SQL);
  * - the bootstrap client only creates. It has no delete and no update: the
  *   one PUT it sends is the Custom Domain attach, which the API names an
@@ -277,6 +278,20 @@ function toZoneRoute(entry: unknown): ZoneRoute {
   return { id: raw.id, pattern: raw.pattern, script: str(raw.script) ? raw.script : null };
 }
 
+function toAccountZone(entry: unknown, accountId: string): Zone {
+  const raw = (entry ?? {}) as Record<string, unknown>;
+  const account = (raw.account ?? {}) as Record<string, unknown>;
+  if (!str(raw.id) || !str(raw.name) || !str(account.id)) {
+    throw new CloudflareReadError(`Zones: an entry lacks id, name or account.id (${JSON.stringify(entry)})`);
+  }
+  // The list is filtered by account server-side; an entry from another account
+  // means the filter was not applied, and the list proves nothing.
+  if (account.id !== accountId) {
+    throw new CloudflareReadError(`Zones: the list filtered to account ${accountId} carries zone ${raw.id} of account ${account.id}`);
+  }
+  return { id: raw.id, name: raw.name.toLowerCase() };
+}
+
 function toDnsRecord(entry: unknown): DnsRecord {
   const raw = (entry ?? {}) as Record<string, unknown>;
   if (!str(raw.id) || !str(raw.type) || !str(raw.name) || typeof raw.content !== "string" || typeof raw.proxied !== "boolean") {
@@ -297,6 +312,12 @@ export type InventoryApi = Readonly<{
    * differently from the caller's comparison would read as "nothing there".
    */
   listDnsRecords(zoneId: string): Promise<DnsRecord[]>;
+  /**
+   * Every zone of the account the token can read (`GET /zones?account.id=`),
+   * as the paginated list it is. A token granted zones one by one sees only
+   * those; the caller checks the list against zones it knows exist.
+   */
+  listAccountZones(): Promise<Zone[]>;
   queryD1(databaseId: string, sql: string): Promise<Record<string, unknown>[]>;
 }>;
 
@@ -328,6 +349,15 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
     async listDnsRecords(zoneId) {
       const items = await readCloudflareList(transport, `DNS records (zone ${zoneId})`, `/zones/${zoneId}/dns_records`, { paged: true });
       return items.map(toDnsRecord);
+    },
+    async listAccountZones() {
+      const items = await readCloudflareList(
+        transport,
+        `Zones (account ${transport.accountId})`,
+        `/zones?account.id=${encodeURIComponent(transport.accountId)}`,
+        { paged: true },
+      );
+      return items.map((entry) => toAccountZone(entry, transport.accountId));
     },
     async queryD1(databaseId, sql) {
       let answer: Awaited<ReturnType<typeof send>>;

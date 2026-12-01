@@ -460,9 +460,20 @@ a Custom Domain bound to this Worker, or when an ancestor proxied wildcard cover
 the namespace. Direct DNS-only A/AAAA/MX/TXT records (`www` pointing to a
 DNS-only in-zone apex, the apex itself, mail) are fine, whereas a DNS-only CNAME
 that resolves to an in-zone proxied record, or whose in-zone target has no
-record, is refused fail-closed. A DNS-only CNAME whose target is outside the
-zone is fine: that target's own zone answers the request, so this zone's Route
-never runs for it (the staging zone's `_domainconnect` -> GoDaddy is one).
+record, is refused fail-closed. Cloudflare proxies a request if any hostname
+on a CNAME chain is proxied, across zones of the same account
+([proxy status](https://developers.cloudflare.com/dns/proxy-status/#mix-proxied-and-unproxied)),
+so a chain that leaves the zone is followed: into another zone of the same
+account (the longest zone-name suffix match against the account's zones),
+through that zone's records, where a proxied hop, a missing target, a cycle or
+a chain longer than 16 hops is refused the same way. A target in no zone of
+the account is fine: DNS outside the account answers it (or Cloudflare refuses
+it with 1014, for another account), so this zone's Route never runs for it
+(the staging zone's `_domainconnect` -> GoDaddy is one). Following a chain out
+of the zone needs the inventory token's zone-wide scope below; a zone list that
+cannot be read, that does not show the platform zone or a zone holding one of
+the account's Custom Domains, or another zone whose DNS cannot be read makes
+the check unavailable, never clear.
 The inventory repeats the check on every `deploy:verify` and before and after
 every deploy: a new proxied or effectively proxied record under the wildcard
 is drift (`wildcard-captures-proxied-record`). Point it directly to a
@@ -550,7 +561,7 @@ Pass it as `--target <file>` or `MORPH_DEPLOY_TARGET=<file>`.
 | Variable | Used by | Needs |
 | -------- | ------- | ----- |
 | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | the build and `wrangler deploy` | Workers Scripts edit, Containers edit, Queues edit, account read. **No** Workers Routes or DNS edit, and no zone access: an ordinary deploy never writes a binding. |
-| `MORPH_INVENTORY_API_TOKEN` | the migration check, the inventory before and after a deploy, `deploy:verify` | Account → Workers Scripts → Read (Custom Domains list); Zone → Zone → Read and Zone → Workers Routes → Read for the platform zone (some token templates offer Workers Routes only as Edit: grant the narrowest the dashboard allows); Zone → DNS → **Read** for the platform zone (the wildcard record and the capture check); Account → D1 → **Edit**, because the D1 `/query` endpoint requires Edit even for the two `SELECT`s it sends. The token can therefore write D1; the runner only ever sends those two `SELECT`s. Never passed to Wrangler. |
+| `MORPH_INVENTORY_API_TOKEN` | the migration check, the inventory before and after a deploy, `deploy:verify` | Account → Workers Scripts → Read (Custom Domains list); Zone → Zone → Read and Zone → Workers Routes → Read for the platform zone (some token templates offer Workers Routes only as Edit: grant the narrowest the dashboard allows); Zone → DNS → **Read** for the platform zone (the wildcard record and the capture check); Zone → Zone → Read and Zone → DNS → Read on **All zones** of the account (Zone Resources: "Include → All zones from an account"), needed as soon as a DNS-only CNAME under the preview namespace points outside the platform zone (staging's `_domainconnect` does): the capture check lists the account's zones (`GET /zones?account.id=`) and reads the DNS records of any other zone the CNAME chain enters. A token scoped to single zones makes that check unavailable when the list visibly lacks the platform zone or a Custom Domain's zone, but a narrowed list cannot always be told from a complete one, so grant all zones; Account → D1 → **Edit**, because the D1 `/query` endpoint requires Edit even for the two `SELECT`s it sends. The token can therefore write D1; the runner only ever sends those two `SELECT`s. Never passed to Wrangler. |
 | `MORPH_BOOTSTRAP_API_TOKEN` | `platform:ensure` writes | Workers Scripts edit (Custom Domain attach), Zone → Workers Routes → **Edit** (the preview wildcard Route) and Zone → DNS → **Edit** (the create-only wildcard DNS record) for the platform zone. Used only for that command; never passed to Wrangler. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` **Worker secrets** | the runtime storefront domain provider (Settings) and the Theme Worker deployer | Workers Scripts edit, Workers Routes/DNS edit for the storefront zone. Set with `wrangler secret put`; not the deploy shell's token. |
 

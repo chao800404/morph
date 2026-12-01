@@ -36,7 +36,11 @@ import {
  *   (unfiltered, every page): the wildcard record `*.<namespace>` must exist
  *   and be Morph's own placeholder (proxied `AAAA 100::`), and no other
  *   proxied record under the namespace may be left for the wildcard Route to
- *   capture.
+ *   capture;
+ * - when a DNS-only CNAME chain under a preview Route leaves the zone, every
+ *   zone of the account and every DNS record of each other zone the chain
+ *   enters: Cloudflare proxies the request if any hop of the chain is
+ *   proxied, in any zone of the same account.
  *
  * There is no count rule. A count can hide a dropped binding behind a new
  * one; every expectation is a hostname or pattern with its identity.
@@ -68,6 +72,13 @@ export type InventorySnapshot = Readonly<{
   zoneRoutes: readonly ZoneRoute[];
   /** Every DNS record in the zone; read only when the manifest names a preview Route. */
   zoneDnsRecords?: readonly DnsRecord[];
+  /**
+   * Every zone of the account, read only when a DNS-only CNAME chain under a
+   * preview Route leaves the platform zone (see `isEffectivelyProxied`).
+   */
+  accountZones?: readonly Zone[];
+  /** Zone id to every DNS record of another zone of the account such a chain enters. */
+  otherZoneDnsRecords?: Readonly<Record<string, readonly DnsRecord[]>>;
 }>;
 
 /**
@@ -99,51 +110,119 @@ export function dnsRecordsNamed(snapshot: InventorySnapshot, name: string): read
   return (snapshot.zoneDnsRecords ?? []).filter((record) => record.name === wanted);
 }
 
-/**
- * Proxied records a wildcard Route would capture: strictly under the Route's
- * host (a Route `*.<ns>/*` never matches `<ns>` itself), other than the
- * wildcard record `*.<ns>`, and not a Custom Domain `isOurs` accepts (a
- * Custom Domain takes precedence over a Route). A DNS-only record is never
- * captured: Routes run only on proxied traffic.
- */
-/**
- * Whether a DNS record is proxied directly or through an in-zone CNAME target
- * chain (Cloudflare proxies a DNS-only CNAME when its in-zone target is
- * proxied). Bounded cycle guard prevents infinite loops on malformed chains.
- *
- * `zone` is the zone the records belong to. A target outside it is answered by
- * that target's own zone: a Route in this zone only ever runs for traffic this
- * zone proxies, so a DNS-only CNAME to an external target (the staging zone's
- * `_domainconnect` -> GoDaddy, or any other service's CNAME) cannot be
- * captured by this zone's wildcard Route. An in-zone target with no record is
- * still fail-closed: Cloudflare's answer for it cannot be read from this DNS
- * list, and the record may be mid-change.
- */
-export function isEffectivelyProxied(
-  record: DnsRecord,
-  allRecords: readonly DnsRecord[],
-  zone?: string,
-): boolean {
-  if (record.proxied) return true;
-  if (record.type.toUpperCase() !== "CNAME") return false;
-  const zoneName = zone?.trim().toLowerCase().replace(/\.$/, "");
-  const inZone = (name: string) => !zoneName || name === zoneName || name.endsWith(`.${zoneName}`);
-  const visited = new Set<string>([record.name.toLowerCase()]);
-  let target = record.content.trim().toLowerCase().replace(/\.$/, "");
-  for (let depth = 0; depth < 16 && target; depth += 1) {
-    if (visited.has(target)) return true;
-    visited.add(target);
-    const next = allRecords.filter((r) => r.name.toLowerCase() === target);
-    // No record for the target in this zone: outside it, the target's own zone
-    // answers and this zone's Route never sees the request; inside it, the
-    // answer cannot be read from this list, so fail closed.
-    if (next.length === 0) return inZone(target);
-    if (next.some((r) => r.proxied)) return true;
-    const cname = next.find((r) => r.type.toUpperCase() === "CNAME");
-    if (!cname) return false;
-    target = cname.content.trim().toLowerCase().replace(/\.$/, "");
+/** The DNS a CNAME chain is followed through: the platform zone's records and what was read of the account's other zones. */
+export type DnsChainView = Readonly<{
+  /** The platform zone's name. */
+  zone: string;
+  records: readonly DnsRecord[];
+  accountZones?: readonly Zone[];
+  otherZoneDnsRecords?: Readonly<Record<string, readonly DnsRecord[]>>;
+}>;
+
+/** A chain's answer, or the read it still needs before it can answer. */
+type ChainAnswer =
+  | Readonly<{ proxied: boolean }>
+  | Readonly<{ need: "account-zones" }>
+  | Readonly<{ need: "zone-dns"; zone: Zone }>;
+
+/** The longest CNAME chain followed; a longer one is taken as proxied. */
+const MAX_CNAME_HOPS = 16;
+
+const hostnameOf = (name: string) => name.trim().toLowerCase().replace(/\.$/, "");
+const isUnder = (name: string, zoneName: string) => name === zoneName || name.endsWith(`.${zoneName}`);
+
+/** The zone of the account a hostname belongs to: the longest suffix match. */
+function accountZoneOf(hostname: string, zones: readonly Zone[]): Zone | null {
+  let best: Zone | null = null;
+  for (const zone of zones) {
+    const name = hostnameOf(zone.name);
+    if (isUnder(hostname, name) && (!best || name.length > hostnameOf(best.name).length)) best = zone;
   }
-  return true;
+  return best;
+}
+
+function followCnameChain(record: DnsRecord, view: DnsChainView): ChainAnswer {
+  if (record.proxied) return { proxied: true };
+  if (record.type.toUpperCase() !== "CNAME") return { proxied: false };
+  const zoneName = hostnameOf(view.zone);
+  const visited = new Set<string>([hostnameOf(record.name)]);
+  let target = hostnameOf(record.content);
+  for (let depth = 0; depth < MAX_CNAME_HOPS && target; depth += 1) {
+    if (visited.has(target)) return { proxied: true };
+    visited.add(target);
+    let records: readonly DnsRecord[];
+    if (!zoneName || isUnder(target, zoneName)) {
+      records = view.records;
+    } else {
+      // Outside the platform zone: another zone of the same account keeps the
+      // chain going (Cloudflare proxies the request if any hop is proxied); a
+      // hostname in no zone of the account is answered elsewhere (another
+      // account refuses it with 1014), so this zone's Route never runs for it.
+      if (!view.accountZones) return { need: "account-zones" };
+      const owner = accountZoneOf(target, view.accountZones);
+      if (!owner) return { proxied: false };
+      const read = view.otherZoneDnsRecords?.[owner.id];
+      if (!read) return { need: "zone-dns", zone: owner };
+      records = read;
+    }
+    const next = records.filter((r) => hostnameOf(r.name) === target);
+    // A target in a zone of the account with no record: Cloudflare's answer
+    // for it cannot be read from the list (a wildcard may answer, the record
+    // may be mid-change), so fail closed.
+    if (next.length === 0) return { proxied: true };
+    if (next.some((r) => r.proxied)) return { proxied: true };
+    const cname = next.find((r) => r.type.toUpperCase() === "CNAME");
+    if (!cname) return { proxied: false };
+    target = hostnameOf(cname.content);
+  }
+  return { proxied: true };
+}
+
+/** The chain view of a snapshot. */
+export function dnsChainView(snapshot: InventorySnapshot): DnsChainView {
+  return {
+    zone: snapshot.zone.name,
+    records: snapshot.zoneDnsRecords ?? [],
+    ...(snapshot.accountZones ? { accountZones: snapshot.accountZones } : {}),
+    ...(snapshot.otherZoneDnsRecords ? { otherZoneDnsRecords: snapshot.otherZoneDnsRecords } : {}),
+  };
+}
+
+/**
+ * Whether a DNS record is proxied, directly or through its CNAME chain.
+ *
+ * Cloudflare proxies a request if any hostname on a CNAME chain is proxied,
+ * across zones of the same account
+ * (https://developers.cloudflare.com/dns/proxy-status/#mix-proxied-and-unproxied).
+ * So a DNS-only CNAME is followed:
+ * - to a target in the platform zone, through the zone's own records;
+ * - to a target in another zone of the account (the longest suffix match
+ *   against the account's zones), through that zone's records;
+ * - to a target in no zone of the account, nowhere: it is answered by DNS
+ *   outside the account (the staging zone's `_domainconnect` -> GoDaddy) or
+ *   refused (1014, another account), and this zone's Route never runs for it.
+ *
+ * Fail-closed: a target with no record in a zone of the account, a cycle, a
+ * chain longer than the hop limit, and a chain that needs a zone that was not
+ * read (`readInventory` reads every one it needs, or the read fails) all count
+ * as proxied.
+ */
+export function isEffectivelyProxied(record: DnsRecord, view: DnsChainView): boolean {
+  const answer = followCnameChain(record, view);
+  return "proxied" in answer ? answer.proxied : true;
+}
+
+/** The wildcard names strictly above `base` and within `zone`, nearest first. */
+function ancestorWildcardNames(base: string, zone: string): string[] {
+  if (!base || base === zone || !base.endsWith(`.${zone}`)) return [];
+  const ancestors: string[] = [];
+  let cursor = base;
+  while (cursor.includes(".") && cursor !== zone) {
+    cursor = cursor.slice(cursor.indexOf(".") + 1);
+    ancestors.push(`*.${cursor}`);
+    if (cursor === zone) break;
+  }
+  return ancestors;
 }
 
 /**
@@ -154,24 +233,30 @@ export function ancestorProxiedWildcards(
   pattern: string,
   snapshot: InventorySnapshot,
 ): DnsRecord[] {
-  const base = routePatternHostname(pattern).toLowerCase();
-  const zone = snapshot.zone.name.toLowerCase();
-  if (!base || base === zone || !base.endsWith(`.${zone}`)) return [];
-  const ancestors: string[] = [];
-  let cursor = base;
-  while (cursor.includes(".") && cursor !== zone) {
-    cursor = cursor.slice(cursor.indexOf(".") + 1);
-    ancestors.push(`*.${cursor}`);
-    if (cursor === zone) break;
-  }
-  const all = snapshot.zoneDnsRecords ?? [];
-  return all.filter(
-    (record) =>
-      ancestors.includes(record.name.toLowerCase()) &&
-      isEffectivelyProxied(record, all, zone),
+  const ancestors = ancestorWildcardNames(routePatternHostname(pattern).toLowerCase(), snapshot.zone.name.toLowerCase());
+  if (ancestors.length === 0) return [];
+  const view = dnsChainView(snapshot);
+  return (snapshot.zoneDnsRecords ?? []).filter(
+    (record) => ancestors.includes(record.name.toLowerCase()) && isEffectivelyProxied(record, view),
   );
 }
 
+/** Whether a record's name is one `capturedProxiedRecords` considers for `pattern`. */
+function isCaptureCandidate(pattern: string, zone: string, name: string): boolean {
+  const base = routePatternHostname(pattern).toLowerCase();
+  const lower = name.toLowerCase();
+  if (lower !== `*.${base}` && lower.endsWith(`.${base}`)) return true;
+  return ancestorWildcardNames(base, zone.toLowerCase()).includes(lower);
+}
+
+/**
+ * Proxied records a wildcard Route would capture: strictly under the Route's
+ * host (a Route `*.<ns>/*` never matches `<ns>` itself), other than the
+ * wildcard record `*.<ns>`, and not a Custom Domain `isOurs` accepts (a
+ * Custom Domain takes precedence over a Route). A DNS-only record is captured
+ * only when its CNAME chain is proxied (`isEffectivelyProxied`): Routes run
+ * only on proxied traffic.
+ */
 export function capturedProxiedRecords(
   pattern: string,
   snapshot: InventorySnapshot,
@@ -179,10 +264,10 @@ export function capturedProxiedRecords(
 ): DnsRecord[] {
   const base = routePatternHostname(pattern);
   const wildcard = `*.${base}`;
-  const all = snapshot.zoneDnsRecords ?? [];
-  const direct = all.filter(
+  const view = dnsChainView(snapshot);
+  const direct = (snapshot.zoneDnsRecords ?? []).filter(
     (record) =>
-      isEffectivelyProxied(record, all, snapshot.zone.name) &&
+      isEffectivelyProxied(record, view) &&
       record.name !== wildcard &&
       record.name.endsWith(`.${base}`) &&
       routeMatchesHostname(pattern, record.name.replace(/^\*\./, "x.")) &&
@@ -190,6 +275,90 @@ export function capturedProxiedRecords(
   );
   const ancestors = ancestorProxiedWildcards(pattern, snapshot);
   return [...direct, ...ancestors];
+}
+
+/** The token scope following a chain out of the platform zone needs (DEPLOY.md). */
+const OTHER_ZONES_SCOPE =
+  "following it needs Zone → Zone → Read and Zone → DNS → Read on all zones of the account for the inventory token (MORPH_INVENTORY_API_TOKEN)";
+
+/**
+ * The account's zones, checked against the zones known to exist: the platform
+ * zone and every zone that holds a Custom Domain of the account. A token
+ * granted zones one by one lists only those, and a chain into a zone it
+ * cannot see would read as "in no zone of the account", so a list that is
+ * shown short is unavailable, never "nothing there".
+ */
+async function readAccountZones(
+  api: InventoryApi,
+  platform: Zone,
+  customDomains: readonly WorkerDomain[],
+  via: DnsRecord,
+): Promise<Zone[]> {
+  let zones: Zone[];
+  try {
+    zones = await api.listAccountZones();
+  } catch (error) {
+    throw new CloudflareReadError(
+      `${error instanceof Error ? error.message : String(error)}. ${via.name} is a DNS-only CNAME under the preview Route whose chain leaves zone ${platform.name} (to ${hostnameOf(via.content)}); ${OTHER_ZONES_SCOPE}`,
+    );
+  }
+  const listed = new Set(zones.map((zone) => zone.id));
+  const missing = [...new Set([platform.id, ...customDomains.map((domain) => domain.zoneId)])].filter((id) => !listed.has(id));
+  if (missing.length > 0) {
+    throw new CloudflareReadError(
+      `Zones: the inventory token cannot see every zone of the account (the list lacks ${missing.join(", ")}, which hold the platform zone or a Custom Domain), so a CNAME chain leaving zone ${platform.name} (${via.name}) cannot be followed; ${OTHER_ZONES_SCOPE}`,
+    );
+  }
+  return zones;
+}
+
+/**
+ * Reads what the DNS-only CNAME chains under the preview Routes need beyond
+ * the platform zone: the account's zones, and the records of each other zone
+ * a chain enters. Nothing is read when no chain leaves the zone.
+ */
+async function readChainZones(
+  api: InventoryApi,
+  zone: Zone,
+  records: readonly DnsRecord[],
+  customDomains: readonly WorkerDomain[],
+  manifest: PlatformManifest,
+): Promise<Pick<InventorySnapshot, "accountZones" | "otherZoneDnsRecords">> {
+  const candidates = records.filter(
+    (record) =>
+      !record.proxied &&
+      record.type.toUpperCase() === "CNAME" &&
+      manifest.routes.some(({ pattern }) => isCaptureCandidate(pattern, zone.name, record.name)),
+  );
+  let accountZones: Zone[] | undefined;
+  const otherZoneDnsRecords: Record<string, readonly DnsRecord[]> = {};
+  // Each round reads one thing not read before (the zone list once, each zone
+  // once), so the rounds end; a chain still short of data counts as proxied.
+  for (;;) {
+    const view: DnsChainView = { zone: zone.name, records, ...(accountZones ? { accountZones } : {}), otherZoneDnsRecords };
+    let need: { answer: Exclude<ChainAnswer, { proxied: boolean }>; via: DnsRecord } | null = null;
+    for (const record of candidates) {
+      const answer = followCnameChain(record, view);
+      if (!("proxied" in answer)) {
+        need = { answer, via: record };
+        break;
+      }
+    }
+    if (!need) break;
+    if (need.answer.need === "account-zones") {
+      accountZones = await readAccountZones(api, zone, customDomains, need.via);
+    } else {
+      const other = need.answer.zone;
+      try {
+        otherZoneDnsRecords[other.id] = await api.listDnsRecords(other.id);
+      } catch (error) {
+        throw new CloudflareReadError(
+          `${error instanceof Error ? error.message : String(error)}. ${need.via.name} is a DNS-only CNAME under the preview Route whose chain enters zone ${other.name} (${other.id}); ${OTHER_ZONES_SCOPE}`,
+        );
+      }
+    }
+  }
+  return accountZones ? { accountZones, otherZoneDnsRecords } : {};
 }
 
 function toRow(raw: Record<string, unknown>): StorefrontDomainRow {
@@ -223,6 +392,7 @@ export async function readInventory(
   const customDomains = await api.listWorkerDomains();
   const zoneRoutes = await api.listZoneRoutes(manifest.zoneId);
   const zoneDnsRecords = previewDnsNames(manifest).length > 0 ? await api.listDnsRecords(manifest.zoneId) : undefined;
+  const chainZones = zoneDnsRecords ? await readChainZones(api, zone, zoneDnsRecords, customDomains, manifest) : {};
   return {
     readAt: now().toISOString(),
     accountId: target.accountId,
@@ -231,6 +401,7 @@ export async function readInventory(
     customDomains,
     zoneRoutes,
     ...(zoneDnsRecords ? { zoneDnsRecords } : {}),
+    ...chainZones,
   };
 }
 
