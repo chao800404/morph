@@ -445,13 +445,23 @@ async function deleteNote() {
   return result as { success: boolean; message?: string };
 }
 
-function reorderNoteAndFine() {
+/** The frame's drop, then Apply on the proposal it became (W1 change 1). */
+async function reorderNoteAndFine() {
   fromPreview({
     type: "morph:storefront-preview-commit-sibling-reorder",
     sectionId: ROUTE_FILE,
     sourceFilePath: ROUTE_FILE,
     draggedNodeId: AT.note,
     targetNodeId: AT.fine,
+  });
+  const bar = () => document.querySelector("[data-frame-reorder-proposal]");
+  await waitFor(() => expect(bar()).not.toBeNull());
+  const apply = Array.from(
+    bar()!.querySelectorAll<HTMLButtonElement>("button"),
+  ).find((button) => button.textContent?.trim() === "Apply");
+  expect(apply, "no Apply button").toBeDefined();
+  await act(async () => {
+    apply!.click();
   });
 }
 
@@ -713,7 +723,7 @@ describe("a Design element edit sent again keeps its origin (decision A)", () =>
       throw new TypeError("Failed to fetch");
     });
     await settled();
-    reorderNoteAndFine();
+    await reorderNoteAndFine();
     await waitFor(() =>
       expect(workspaceFile()?.unconfirmedContent).toBeDefined(),
     );

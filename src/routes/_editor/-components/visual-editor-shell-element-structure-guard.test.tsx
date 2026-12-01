@@ -479,6 +479,20 @@ function siblingReorderFromFrame(
 const warned = (message: string) =>
   vi.mocked(toast.warning).mock.calls.some((call) => call[0] === message);
 
+/** The move the frame proposed, shown in editor chrome (W1 change 1). */
+const proposalBar = () =>
+  document.querySelector("[data-frame-reorder-proposal]");
+async function pressProposal(name: "Apply" | "Cancel") {
+  await waitFor(() => expect(proposalBar()).not.toBeNull());
+  const button = Array.from(
+    proposalBar()!.querySelectorAll<HTMLButtonElement>("button"),
+  ).find((candidate) => candidate.textContent?.trim() === name);
+  expect(button, `no ${name} button`).toBeDefined();
+  await act(async () => {
+    button!.click();
+  });
+}
+
 beforeEach(() => {
   log = [];
   lastSectionsPanelProps = null;
@@ -646,10 +660,11 @@ describe("Design element operations and the route's section structure", () => {
       expect(sectionIds(fixture, saved!.content)).toEqual(sectionsBefore);
     });
 
-    it(`reordering two ordinary siblings is saved as a Design element edit, sections unchanged, ${label}`, async () => {
+    it(`reordering two ordinary siblings is saved as a Design element edit once applied, sections unchanged, ${label}`, async () => {
       await settled(fixture);
       const sectionsBefore = sectionIds(fixture, fixture.source);
       siblingReorderFromFrame(fixture, "note", "fine");
+      await pressProposal("Apply");
       await waitFor(() => expect(sentSaves()).toHaveLength(1));
 
       const [saved] = sentSaves();
@@ -742,6 +757,7 @@ describe("when a Design element edit does not land", () => {
     });
     await settled(OPEN);
     siblingReorderFromFrame(OPEN, "note", "fine");
+    await pressProposal("Apply");
     await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled());
 
     expect(sentSaves()).toHaveLength(1);
@@ -767,5 +783,102 @@ describe("when a Design element edit does not land", () => {
     });
     expect(sentSaves()).toEqual([]);
     expect(localContent(OPEN)).toBe(draft);
+  });
+});
+
+/**
+ * W1 change 1 (handoff/2026-12-01/w1-spec-frame-writes.md): a reorder dropped
+ * in the preview that rewrites Theme source is a proposal. The frame's message
+ * alone writes nothing; only Apply in editor chrome commits, and exactly the
+ * move shown.
+ */
+describe("a source-writing sibling reorder from the preview frame", () => {
+  const scope = { storefrontId: "storefront-1", themeId: "theme-1" };
+
+  it("writes nothing by itself: it is shown as a proposal in editor chrome", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    await tick(400);
+
+    expect(sentSaves()).toEqual([]);
+    expect(localContent(OPEN)).toBe(OPEN.source);
+    expect(proposalBar()?.textContent).toContain("Apply");
+  });
+
+  it("Apply writes exactly the move that was shown, once", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await pressProposal("Apply");
+    await waitFor(() => expect(sentSaves()).toHaveLength(1));
+    await tick(200);
+
+    expect(sentSaves()).toHaveLength(1);
+    expect(sentSaves()[0]?.designElement).toEqual({
+      kind: "swap-siblings",
+      firstKey: OPEN.at.note,
+      secondKey: OPEN.at.fine,
+    });
+    expect(proposalBar()).toBeNull();
+  });
+
+  it("a newer proposal replaces the older one; Apply writes only the newer move", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    siblingReorderFromFrame(OPEN, "fine", "note");
+    await pressProposal("Apply");
+    await waitFor(() => expect(sentSaves()).toHaveLength(1));
+
+    expect(sentSaves()[0]?.designElement).toEqual({
+      kind: "swap-siblings",
+      firstKey: OPEN.at.fine,
+      secondKey: OPEN.at.note,
+    });
+  });
+
+  it("Cancel writes nothing and removes the proposal", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await pressProposal("Cancel");
+    await tick(300);
+
+    expect(proposalBar()).toBeNull();
+    expect(sentSaves()).toEqual([]);
+    expect(localContent(OPEN)).toBe(OPEN.source);
+  });
+
+  it("is cancelled by any change to the file it would rewrite", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const edited = `${OPEN.source}// typed in Code\n`;
+    act(() =>
+      useThemeWorkspaceStore
+        .getState()
+        .updateLocalContent(OPEN.routeFile, edited, scope),
+    );
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    await tick(300);
+
+    expect(sentSaves().filter((save) => save.designElement)).toEqual([]);
+  });
+
+  it("an Enter pressed elsewhere does not apply it", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    act(() => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    await tick(300);
+
+    expect(sentSaves()).toEqual([]);
+    expect(proposalBar()).not.toBeNull();
   });
 });

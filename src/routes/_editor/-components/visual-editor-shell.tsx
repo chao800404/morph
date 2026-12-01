@@ -338,6 +338,15 @@ import type {
 
 import { reportAuthenticatedUserActivity } from "@/lib/auth/idle-activity";
 import {
+  createActivityRateLimiter,
+  FRAME_ACTIVITY_INTERVAL_MS,
+  FRAME_HISTORY_SHORTCUT_NOTICE,
+  frameFollowPromptText,
+  frameReorderProposalText,
+  isFrameReorderProposalStale,
+  type FrameReorderProposal,
+} from "@/lib/storefront/editor/frame-write-intent";
+import {
   codeComponentSourcePath,
   sourceDefaultRefusalReader,
 } from "@/lib/storefront/editor/source-default-control";
@@ -1909,6 +1918,48 @@ export function VisualEditorShell({
   } | null>(null);
   /** Sends the frame back to the page on screen; set beside the route sync. */
   const returnFrameToPageRef = useRef<() => void>(() => {});
+  /**
+   * W1 change 3: the page the frame moved to by itself while something was
+   * unsaved. The editor stayed, and says so; only Go there, the author's
+   * click, follows (and only then may the leave guard send anything).
+   */
+  const [frameFollowPrompt, setFrameFollowPrompt] = useState<{
+    routePath: string;
+    origin: typeof frameFollowOriginRef.current;
+  } | null>(null);
+  /**
+   * The page the editor asked the router for because the frame went there:
+   * the `frame-follow` cause the router guard reads. Null otherwise.
+   */
+  const frameFollowNavigationRef = useRef<string | null>(null);
+  /** The follow the author confirmed with Go there; an author navigation. */
+  const frameFollowConfirmedRef = useRef<string | null>(null);
+  /** Stays on the page on screen and offers the frame's page instead. */
+  const holdFrameFollow = useCallback((routePath: string) => {
+    setFrameFollowPrompt({ routePath, origin: frameFollowOriginRef.current });
+    frameFollowRef.current = null;
+    frameFollowNavigationRef.current = null;
+    setPendingRoutePath((pending) =>
+      pending !== null && editorRoutePathsMatch(pending, routePath)
+        ? null
+        : pending,
+    );
+  }, []);
+  /** Go there: the author follows the frame; the leave guard runs as usual. */
+  const goToFrameFollowPage = useCallback(() => {
+    const prompt = frameFollowPrompt;
+    if (!prompt) return;
+    setFrameFollowPrompt(null);
+    frameFollowRef.current = prompt.routePath;
+    frameFollowOriginRef.current = prompt.origin;
+    frameFollowConfirmedRef.current = prompt.routePath;
+    setPendingRoutePath(prompt.routePath);
+  }, [frameFollowPrompt]);
+  /** Stay: the frame is sent back to the page on screen. */
+  const stayOffFrameFollowPage = useCallback(() => {
+    setFrameFollowPrompt(null);
+    returnFrameToPageRef.current();
+  }, []);
   const handleRouteIntent = useCallback((routePath?: string) => {
     setPendingRoutePath(routePath ?? null);
   }, []);
@@ -1950,7 +2001,19 @@ export function VisualEditorShell({
     ) {
       frameFollowOriginRef.current = null;
     }
+    const following = frameFollowNavigationRef.current;
+    if (
+      following !== null &&
+      (pendingRoutePath === null ||
+        !editorRoutePathsMatch(following, pendingRoutePath))
+    ) {
+      frameFollowNavigationRef.current = null;
+    }
   }, [pendingRoutePath, search.routePath]);
+  // The author is somewhere else now: the frame's earlier move is not news.
+  useEffect(() => {
+    setFrameFollowPrompt(null);
+  }, [search.routePath, search.templateId]);
 
   const commentGroupsQuery = useQuery({
     ...storefrontCommentQueries.groups(
@@ -2310,6 +2373,24 @@ export function VisualEditorShell({
       onBlocked: (kind, why) => leavePortsRef.current.onBlocked(kind, why),
     }),
   );
+  /**
+   * An editor text field typed into since it took focus: its text is not in
+   * the save paths until it blurs. Kept by the listeners further down.
+   */
+  const typedEditorFieldRef = useRef<Element | null>(null);
+  /**
+   * Whether anything is not stored yet (W1 change 3): a write waiting or
+   * held, text open for typing on the canvas, or Inspector text typed and
+   * not committed. Reads state only; never blurs, commits or finishes.
+   */
+  const hasAnyUnsavedEdit = useCallback(() => {
+    const ports = leavePortsRef.current;
+    if (ports.hasOpenEdit() || ports.hasPendingWrites("switch-page")) {
+      return true;
+    }
+    const typed = typedEditorFieldRef.current;
+    return typed !== null && typed === document.activeElement;
+  }, []);
   /**
    * Set only around handing on the commit an author-requested finish
    * produced (see `isRequestedInlineFinishCommit`), so that one commit does
@@ -7377,10 +7458,27 @@ export function VisualEditorShell({
       templateForRoute(context.templates, pendingRoutePath) ??
       borrowableTemplate(context.templates, activeTemplate);
     if (!routeTemplate) return;
+    // W1 change 3: a switch the frame started is checked here, where the
+    // editor actually navigates, not only when the frame reported: an edit
+    // may have become unsaved since. Read only; nothing is sent from here.
+    const follow = frameFollowRef.current;
+    if (follow !== null && editorRoutePathsMatch(follow, pendingRoutePath)) {
+      const confirmed = frameFollowConfirmedRef.current;
+      frameFollowConfirmedRef.current = null;
+      if (confirmed === null || !editorRoutePathsMatch(confirmed, follow)) {
+        if (hasAnyUnsavedEdit()) {
+          holdFrameFollow(pendingRoutePath);
+          return;
+        }
+        frameFollowNavigationRef.current = pendingRoutePath;
+      }
+    }
     onSearchChange(toEditorRouteSearch(routeTemplate, pendingRoutePath));
   }, [
     activeTemplate,
     context.templates,
+    hasAnyUnsavedEdit,
+    holdFrameFollow,
     navigatingRoutePath,
     onSearchChange,
     pendingRoutePath,
@@ -8580,9 +8678,23 @@ export function VisualEditorShell({
   >(() => {});
   // Held in a ref for the same reason the array handler is: the message
   // listener is registered once, and reading the handler through a ref keeps it
-  // from capturing a stale section list.
-  const sectionSwapHandlerRef = useRef<
-    (draggedSectionId: string, targetSectionId: string) => void
+  // from capturing a stale section list. A source-writing reorder dropped in
+  // the frame is only proposed (W1 change 1); set beside `frameReorderProposal`.
+  const frameReorderProposeRef = useRef<
+    (
+      request:
+        | {
+            kind: "section";
+            draggedSectionId: string;
+            targetSectionId: string;
+          }
+        | {
+            kind: "sibling";
+            filePath: string;
+            draggedNodeId: string;
+            targetNodeId: string;
+          },
+    ) => void
   >(() => {});
   const inlineTextCommitHandlerRef = useRef<
     (message: {
@@ -10919,9 +11031,29 @@ export function VisualEditorShell({
     ],
   );
 
-  const handleSwapThemeFileSiblings = useCallback(
-    async (filePath: string, draggedNodeId: string, targetNodeId: string) => {
-      if (refuseSectionTemplateWrite(filePath)) return;
+  /** Puts the preview back on the source this tab holds. */
+  const resetPreviewToWorkspaceFiles = useCallback(() => {
+    postPreviewThemeFiles(
+      themeFiles.map((file) => ({
+        path: file.path,
+        content:
+          useThemeWorkspaceStore
+            .getState()
+            .getWorkspaceFiles(
+              workspaceScope.storefrontId,
+              workspaceScope.themeId,
+            )[file.path]?.localContent ?? file.content,
+      })),
+    );
+  }, [postPreviewThemeFiles, themeFiles, workspaceScope]);
+
+  /**
+   * The source a sibling swap would write, or null when it is refused (said,
+   * and the preview put back) or changes nothing. Writes nothing.
+   */
+  const planThemeFileSiblingSwap = useCallback(
+    (filePath: string, draggedNodeId: string, targetNodeId: string) => {
+      if (refuseSectionTemplateWrite(filePath)) return null;
       const workspaceFile = useThemeWorkspaceStore
         .getState()
         .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
@@ -10932,7 +11064,7 @@ export function VisualEditorShell({
         themeFiles.find((file) => file.path === filePath)?.content;
       if (!currentSource) {
         toast.error(`Cannot reorder: source file ${filePath} is unavailable.`);
-        return;
+        return null;
       }
 
       // The frame names the file and the two elements; that is not trusted
@@ -10966,25 +11098,31 @@ export function VisualEditorShell({
                     ? `Cannot reorder because ${filePath} contains a syntax error.`
                     : "This rendered element cannot be mapped to one unique source sibling.";
         if (message) toast.warning(message);
-        postPreviewThemeFiles(
-          themeFiles.map((file) => ({
-            path: file.path,
-            content:
-              useThemeWorkspaceStore
-                .getState()
-                .getWorkspaceFiles(
-                  workspaceScope.storefrontId,
-                  workspaceScope.themeId,
-                )[file.path]?.localContent ?? file.content,
-          })),
-        );
-        return;
+        resetPreviewToWorkspaceFiles();
+        return null;
       }
+      return { code: result.code, designElement };
+    },
+    [
+      refuseSectionTemplateWrite,
+      resetPreviewToWorkspaceFiles,
+      themeFiles,
+      workspaceScope,
+    ],
+  );
 
+  const handleSwapThemeFileSiblings = useCallback(
+    async (filePath: string, draggedNodeId: string, targetNodeId: string) => {
+      const plan = planThemeFileSiblingSwap(
+        filePath,
+        draggedNodeId,
+        targetNodeId,
+      );
+      if (!plan) return;
       try {
-        await handleUnifiedSaveFile(filePath, result.code, {
+        await handleUnifiedSaveFile(filePath, plan.code, {
           operation: "design-element",
-          designElement,
+          designElement: plan.designElement,
         });
       } catch (error) {
         // Refused: `handleUnifiedSaveFile` has taken the edit back if it was
@@ -11000,13 +11138,7 @@ export function VisualEditorShell({
         );
       }
     },
-    [
-      handleUnifiedSaveFile,
-      postPreviewThemeFiles,
-      refuseSectionTemplateWrite,
-      themeFiles,
-      workspaceScope,
-    ],
+    [handleUnifiedSaveFile, planThemeFileSiblingSwap],
   );
 
   const handleResolveConflict = useCallback(
@@ -12305,6 +12437,32 @@ export function VisualEditorShell({
     }
   }, []);
 
+  // Which editor text field has text not yet handed to the save paths, for
+  // `hasAnyUnsavedEdit`: typed into since it took focus, until it blurs.
+  useEffect(() => {
+    const typed = (event: Event) => {
+      const field = event.target;
+      if (
+        (field instanceof HTMLInputElement ||
+          field instanceof HTMLTextAreaElement) &&
+        field.closest("[data-morph-editor]")
+      ) {
+        typedEditorFieldRef.current = field;
+      }
+    };
+    const left = (event: FocusEvent) => {
+      if (event.target === typedEditorFieldRef.current) {
+        typedEditorFieldRef.current = null;
+      }
+    };
+    document.addEventListener("input", typed, true);
+    document.addEventListener("focusout", left, true);
+    return () => {
+      document.removeEventListener("input", typed, true);
+      document.removeEventListener("focusout", left, true);
+    };
+  }, []);
+
   // Read when a navigation is asked about, so the guard needs no re-register.
   const contextTemplatesRef = useRef(context.templates);
   contextTemplatesRef.current = context.templates;
@@ -12347,6 +12505,26 @@ export function VisualEditorShell({
       ) {
         return Promise.resolve(false);
       }
+      // W1 change 3: the switch the editor asked for because the frame went
+      // there (`frame-follow`) is refused while anything is unsaved, before
+      // any field is blurred or any edit finished: only the author's Go
+      // there may send what is held.
+      const followTo = frameFollowNavigationRef.current;
+      frameFollowNavigationRef.current = null;
+      const nextRoutePath = navigation?.next.search.routePath;
+      if (
+        kind === "switch-page" &&
+        followTo !== null &&
+        (!navigation ||
+          editorRoutePathsMatch(
+            followTo,
+            typeof nextRoutePath === "string" ? nextRoutePath : undefined,
+          )) &&
+        hasAnyUnsavedEdit()
+      ) {
+        holdFrameFollow(followTo);
+        return Promise.resolve(true);
+      }
       commitFocusedField();
       return leaveGuard.request(kind);
     };
@@ -12355,6 +12533,8 @@ export function VisualEditorShell({
     };
   }, [
     commitFocusedField,
+    hasAnyUnsavedEdit,
+    holdFrameFollow,
     leaveGuard,
     navigationGuardRef,
     routeDocumentAdoptionKnown,
@@ -13488,7 +13668,10 @@ export function VisualEditorShell({
     null,
   );
   const previewWidthRenderFrameRef = useRef(0);
-  const lastPreviewWheelActivityAtRef = useRef(0);
+  /** The preview's pointer and wheel reports, counted once a minute. */
+  const [allowFrameActivity] = useState(() =>
+    createActivityRateLimiter(FRAME_ACTIVITY_INTERVAL_MS),
+  );
   const panOriginRef = useRef<{
     pointerId: number;
     pointerX: number;
@@ -14226,7 +14409,6 @@ export function VisualEditorShell({
       if (
         message.type === "morph:storefront-preview-commit-array-item-reorder"
       ) {
-        reportAuthenticatedUserActivity();
         if (refuseOtherPageEdit()) return;
         arrayItemReorderHandlerRef.current(
           message.sectionId,
@@ -14237,7 +14419,6 @@ export function VisualEditorShell({
       }
 
       if (message.type === "morph:storefront-preview-open-file-history") {
-        reportAuthenticatedUserActivity();
         // The gap is in the canvas; the history is in the Code workspace. Both
         // moves belong to one click, or the author lands in Code with no idea
         // why they are there.
@@ -14247,7 +14428,6 @@ export function VisualEditorShell({
       }
 
       if (message.type === "morph:storefront-preview-commit-inline-text") {
-        reportAuthenticatedUserActivity();
         if (refuseOtherPageEdit()) return;
         inlineTextCommitHandlerRef.current(message);
         return;
@@ -14269,24 +14449,26 @@ export function VisualEditorShell({
         return;
       }
 
+      // W1 change 1: both reorders rewrite Theme source, so a drop in the
+      // frame only proposes the move; Apply in editor chrome commits it.
       if (message.type === "morph:storefront-preview-commit-section-reorder") {
-        reportAuthenticatedUserActivity();
         if (refuseOtherPageEdit()) return;
-        void sectionSwapHandlerRef.current(
-          message.draggedSectionId,
-          message.targetSectionId,
-        );
+        frameReorderProposeRef.current({
+          kind: "section",
+          draggedSectionId: message.draggedSectionId,
+          targetSectionId: message.targetSectionId,
+        });
         return;
       }
 
       if (message.type === "morph:storefront-preview-commit-sibling-reorder") {
-        reportAuthenticatedUserActivity();
         if (refuseOtherPageEdit()) return;
-        void handleSwapThemeFileSiblings(
-          message.sourceFilePath,
-          message.draggedNodeId,
-          message.targetNodeId,
-        );
+        frameReorderProposeRef.current({
+          kind: "sibling",
+          filePath: message.sourceFilePath,
+          draggedNodeId: message.draggedNodeId,
+          targetNodeId: message.targetNodeId,
+        });
         return;
       }
 
@@ -14735,7 +14917,6 @@ export function VisualEditorShell({
         return;
       }
       if (message.type !== "morph:storefront-preview-select-section") return;
-      reportAuthenticatedUserActivity();
       // Astro (L1.5a, docs/astro-theme-plan.md 3.6.2): a click only locates.
       // It opens the clicked element's source in Code, checked against the
       // file the editor holds; it is never a Design selection, and nothing is
@@ -15057,7 +15238,6 @@ export function VisualEditorShell({
     context.storefront.id,
     context.theme.id,
     currentContentSourceGeneration,
-    handleSwapThemeFileSiblings,
     handleUpdateThemeFileStyle,
     isSelectionMode,
     onSearchChange,
@@ -20588,13 +20768,17 @@ export function VisualEditorShell({
     ],
   );
 
-  const handleSwapPreviewSections = useCallback(
-    async (draggedSectionId: string, targetSectionId: string) => {
+  /**
+   * This page's section order after swapping two of its sections, or null
+   * when the swap is refused (said) or moves nothing. Writes nothing.
+   */
+  const planPreviewSectionSwap = useCallback(
+    (draggedSectionId: string, targetSectionId: string) => {
       if (
         isPageStandInId(draggedSectionId) ||
         isPageStandInId(targetSectionId)
       ) {
-        return;
+        return null;
       }
       // This page's own sections in the order it shows them, slots its source
       // proves included. A shell section is the layout's, never this page's
@@ -20606,7 +20790,7 @@ export function VisualEditorShell({
         .map((section) => section.id);
       const from = sectionIds.indexOf(draggedSectionId);
       const to = sectionIds.indexOf(targetSectionId);
-      if (from < 0 || to < 0 || from === to) return;
+      if (from < 0 || to < 0 || from === to) return null;
       // Stored content the source does not show has no position in that
       // order. The whole reorder is refused rather than leaving it somewhere
       // nobody chose; nothing is written.
@@ -20619,11 +20803,20 @@ export function VisualEditorShell({
         toast.error(
           "Failed to reorder sections: this page stores content its source does not show, so nothing was moved.",
         );
-        return;
+        return null;
       }
       const next = [...sectionIds];
       next[from] = targetSectionId;
       next[to] = draggedSectionId;
+      return next;
+    },
+    [activeTemplate, pageTemplateId, sectionModel],
+  );
+
+  const handleSwapPreviewSections = useCallback(
+    async (draggedSectionId: string, targetSectionId: string) => {
+      const next = planPreviewSectionSwap(draggedSectionId, targetSectionId);
+      if (!next) return;
       try {
         await handleReorderSections(next);
       } catch (error) {
@@ -20632,14 +20825,136 @@ export function VisualEditorShell({
         );
       }
     },
-    [activeTemplate, handleReorderSections, pageTemplateId, sectionModel],
+    [handleReorderSections, planPreviewSectionSwap],
   );
 
+  /**
+   * W1 change 1: a source-writing reorder dropped in the preview, shown in
+   * editor chrome and written only by Apply. The frame already shows the
+   * move; Cancel puts it back.
+   */
+  const [frameReorderProposal, setFrameReorderProposal] =
+    useState<FrameReorderProposal | null>(null);
+  const frameReorderPageKey = `${search.templateId ?? ""}|${search.routePath ?? "/"}`;
+  const frameReorderSourceOf = useCallback(
+    (filePath: string) =>
+      effectiveThemeFiles.find((file) => file.path === filePath)?.content,
+    [effectiveThemeFiles],
+  );
   useEffect(() => {
-    sectionSwapHandlerRef.current = (draggedSectionId, targetSectionId) => {
-      void handleSwapPreviewSections(draggedSectionId, targetSectionId);
+    frameReorderProposeRef.current = (request) => {
+      const nodes =
+        previewStructure?.key === previewKey ? previewStructure.nodes : [];
+      if (request.kind === "sibling") {
+        const plan = planThemeFileSiblingSwap(
+          request.filePath,
+          request.draggedNodeId,
+          request.targetNodeId,
+        );
+        const baseSource = frameReorderSourceOf(request.filePath);
+        if (!plan || baseSource === undefined) return;
+        const label = (key: string) =>
+          nodes.find(
+            (node) =>
+              node.target.sourceLocation === `${request.filePath}:${key}`,
+          )?.label || key;
+        setFrameReorderProposal({
+          ...request,
+          baseSource,
+          pageKey: frameReorderPageKey,
+          draggedLabel: label(request.draggedNodeId),
+          targetLabel: label(request.targetNodeId),
+        });
+        return;
+      }
+      const filePath = activeThemeRoute?.sourcePath;
+      const baseSource =
+        filePath === undefined ? undefined : frameReorderSourceOf(filePath);
+      if (filePath === undefined || baseSource === undefined) {
+        // Refused before anything is sent, and said, as before.
+        void handleSwapPreviewSections(
+          request.draggedSectionId,
+          request.targetSectionId,
+        );
+        return;
+      }
+      if (
+        !planPreviewSectionSwap(
+          request.draggedSectionId,
+          request.targetSectionId,
+        )
+      ) {
+        return;
+      }
+      const label = (sectionId: string) =>
+        nodes.find(
+          (node) => node.sectionId === sectionId && node.target.isSection,
+        )?.label || sectionId;
+      setFrameReorderProposal({
+        ...request,
+        filePath,
+        baseSource,
+        pageKey: frameReorderPageKey,
+        draggedLabel: label(request.draggedSectionId),
+        targetLabel: label(request.targetSectionId),
+      });
     };
-  }, [handleSwapPreviewSections]);
+  }, [
+    activeThemeRoute,
+    frameReorderPageKey,
+    frameReorderSourceOf,
+    handleSwapPreviewSections,
+    planPreviewSectionSwap,
+    planThemeFileSiblingSwap,
+    previewKey,
+    previewStructure,
+  ]);
+  /** Whether the proposal still describes what Apply would write. */
+  const frameReorderProposalStale = useCallback(
+    (proposal: FrameReorderProposal) =>
+      isFrameReorderProposalStale(proposal, {
+        pageKey: frameReorderPageKey,
+        mode: editorMode,
+        source: frameReorderSourceOf(proposal.filePath),
+      }),
+    [editorMode, frameReorderPageKey, frameReorderSourceOf],
+  );
+  // Cancelled by navigation, a mode switch, or any change to its file.
+  useEffect(() => {
+    if (
+      frameReorderProposal &&
+      frameReorderProposalStale(frameReorderProposal)
+    ) {
+      setFrameReorderProposal(null);
+    }
+  }, [frameReorderProposal, frameReorderProposalStale]);
+  /** Commits exactly the move shown; nothing if it no longer applies. */
+  const applyFrameReorderProposal = useCallback(() => {
+    const proposal = frameReorderProposal;
+    setFrameReorderProposal(null);
+    if (!proposal || frameReorderProposalStale(proposal)) return;
+    if (proposal.kind === "sibling") {
+      void handleSwapThemeFileSiblings(
+        proposal.filePath,
+        proposal.draggedNodeId,
+        proposal.targetNodeId,
+      );
+    } else {
+      void handleSwapPreviewSections(
+        proposal.draggedSectionId,
+        proposal.targetSectionId,
+      );
+    }
+  }, [
+    frameReorderProposal,
+    frameReorderProposalStale,
+    handleSwapPreviewSections,
+    handleSwapThemeFileSiblings,
+  ]);
+  const cancelFrameReorderProposal = useCallback(() => {
+    setFrameReorderProposal(null);
+    resetPreviewToWorkspaceFiles();
+  }, [resetPreviewToWorkspaceFiles]);
 
   const handleAddSection = useCallback(
     async (option: ThemeRouteSectionOption) => {
@@ -21130,15 +21445,9 @@ export function VisualEditorShell({
     const handlePreviewWheel = (event: MessageEvent<unknown>) => {
       const message = parseLivePreviewMessage(event);
       if (message?.type !== "morph:storefront-preview-wheel") return;
-      // Wheel messages can arrive once per display frame. Resetting the
-      // authenticated idle timer for every one also performs its timer and
-      // cross-tab bookkeeping at scroll frequency, even though one reset per
-      // second is enough to keep an active editor session alive.
-      const now = Date.now();
-      if (now - lastPreviewWheelActivityAtRef.current >= 1_000) {
-        lastPreviewWheelActivityAtRef.current = now;
-        reportAuthenticatedUserActivity();
-      }
+      // W1 change 4: a frame report is not input the editor observed. It
+      // still counts, at most once a minute (FRAME_ACTIVITY_INTERVAL_MS).
+      if (allowFrameActivity(Date.now())) reportAuthenticatedUserActivity();
 
       const viewport = canvasViewportRef.current;
       const frame = previewIframeRef.current;
@@ -21190,11 +21499,27 @@ export function VisualEditorShell({
     window.addEventListener("message", handlePreviewWheel);
     return () => window.removeEventListener("message", handlePreviewWheel);
   }, [
+    allowFrameActivity,
     parseLivePreviewMessage,
     previewKey,
     scheduleCanvasScroll,
     scheduleCanvasTransform,
   ]);
+
+  // W1 change 4: input the editor itself observes over the preview. The
+  // editor document gets no pointer movement from inside the frame, only the
+  // pointer entering the frame element and the frame taking focus.
+  useEffect(() => {
+    const frame = previewIframeRef.current;
+    if (!frame) return;
+    const observed = () => reportAuthenticatedUserActivity();
+    frame.addEventListener("pointerenter", observed);
+    frame.addEventListener("focus", observed);
+    return () => {
+      frame.removeEventListener("pointerenter", observed);
+      frame.removeEventListener("focus", observed);
+    };
+  }, [previewKey, previewUrl]);
 
   // Follows the pointer during a reorder drag. A native drag suppresses wheel
   // events, so without this only the sections already on screen could be
@@ -21254,11 +21579,12 @@ export function VisualEditorShell({
       }
 
       // The canvas is an iframe, so a shortcut pressed there never reaches the
-      // editor's own listener. Selecting an element puts focus in it, which is
-      // when someone is most likely to press undo.
+      // editor's own listener. W1 change 2: the frame's word replays no
+      // Undo/Redo write and moves no focus; it only says where Undo is.
       if (message.type === "morph:storefront-preview-history-shortcut") {
-        if (message.direction === "undo") history.undo();
-        else history.redo();
+        toast.info(FRAME_HISTORY_SHORTCUT_NOTICE[message.direction], {
+          id: "frame-history-shortcut",
+        });
         return;
       }
 
@@ -21281,7 +21607,8 @@ export function VisualEditorShell({
       ) {
         return;
       }
-      reportAuthenticatedUserActivity();
+      // W1 change 4: as the wheel above, at most once a minute.
+      if (allowFrameActivity(Date.now())) reportAuthenticatedUserActivity();
 
       if (message.phase === "down") {
         beginCanvasPan(
@@ -21306,13 +21633,13 @@ export function VisualEditorShell({
     return () =>
       window.removeEventListener("message", handlePreviewCanvasGesture);
   }, [
+    allowFrameActivity,
     beginCanvasPan,
     endCanvasPan,
     moveCanvasPan,
     parseLivePreviewMessage,
     previewKey,
     resetCanvas,
-    history,
   ]);
 
   const handleCanvasPointerDown = useCallback(
@@ -23160,6 +23487,65 @@ export function VisualEditorShell({
                 className="pointer-events-none absolute right-3 top-3 z-30 max-w-[min(22rem,calc(100%-1.5rem))] rounded-md border bg-background/90 px-3 py-1.5 text-xs text-muted-foreground shadow-sm"
               >
                 {LIVE_TYPING_UNAVAILABLE_MESSAGE}
+              </div>
+            ) : null}
+
+            {frameReorderProposal ? (
+              // W1 change 1: a move dropped in the preview that would rewrite
+              // Theme source. Only these controls, in editor chrome, commit
+              // it: a click, or Enter while Apply itself has focus. Nothing
+              // takes focus here, so an Enter elsewhere never applies it.
+              <div
+                role="group"
+                aria-label="Move proposed in the preview"
+                data-frame-reorder-proposal=""
+                className="absolute left-1/2 top-3 z-50 flex max-w-[min(36rem,calc(100%-1.5rem))] -translate-x-1/2 items-center gap-2 rounded-lg border bg-background/95 px-3 py-2 text-sm shadow-lg backdrop-blur-sm"
+              >
+                <span className="min-w-0 truncate text-foreground">
+                  {frameReorderProposalText(frameReorderProposal)}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={applyFrameReorderProposal}
+                >
+                  Apply
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={cancelFrameReorderProposal}
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : null}
+
+            {frameFollowPrompt ? (
+              // W1 change 3: the frame went to another page while something
+              // was unsaved. The editor stayed; Go there is the author's
+              // navigation, and only it lets the leave guard send anything.
+              <div
+                role="group"
+                aria-label="The preview moved to another page"
+                data-frame-follow-prompt=""
+                className="absolute left-1/2 top-16 z-50 flex max-w-[min(36rem,calc(100%-1.5rem))] -translate-x-1/2 items-center gap-2 rounded-lg border bg-background/95 px-3 py-2 text-sm shadow-lg backdrop-blur-sm"
+              >
+                <span className="min-w-0 truncate text-foreground">
+                  {frameFollowPromptText(frameFollowPrompt.routePath)}
+                </span>
+                <Button type="button" size="sm" onClick={goToFrameFollowPage}>
+                  Go there
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={stayOffFrameFollowPage}
+                >
+                  Stay
+                </Button>
               </div>
             ) : null}
 

@@ -380,6 +380,20 @@ const tick = (ms = 20) =>
     await new Promise((resolve) => setTimeout(resolve, ms));
   });
 
+/** The move the frame proposed, shown in editor chrome (W1 change 1). */
+const proposalBar = () =>
+  document.querySelector("[data-frame-reorder-proposal]");
+async function pressProposal(name: "Apply" | "Cancel") {
+  await waitFor(() => expect(proposalBar()).not.toBeNull());
+  const button = Array.from(
+    proposalBar()!.querySelectorAll<HTMLButtonElement>("button"),
+  ).find((candidate) => candidate.textContent?.trim() === name);
+  expect(button, `no ${name} button`).toBeDefined();
+  await act(async () => {
+    button!.click();
+  });
+}
+
 /** Renders the route page, brings the frame up on it. */
 async function settled() {
   const client = new QueryClient({
@@ -479,6 +493,8 @@ async function refusedReorderWithReadHeld(options?: {
     draggedSectionId: "hero",
     targetSectionId: "banner",
   });
+  // A source-writing reorder from the frame is a proposal (W1 change 1).
+  await pressProposal("Apply");
   await waitFor(() => expect(saveThemeFile).toHaveBeenCalledTimes(1));
   const [first] = sentSaves();
   expect(first?.path).toBe(ROUTE_FILE);
@@ -998,5 +1014,45 @@ describe("2B with the Code workspace mounted", () => {
     expect(outcome.sent.every((save) => save.content === rewrite)).toBe(true);
     await waitFor(() => expect(routeFileState()?.dirty).toBe(false));
     expect(routeFileState()?.sourceConflict).toBeFalsy();
+  });
+});
+
+/**
+ * W1 change 1 (handoff/2026-12-01/w1-spec-frame-writes.md): a section reorder
+ * from the preview rewrites the route source, so the frame's message alone
+ * writes nothing; Apply in editor chrome commits exactly the move shown.
+ */
+describe("a section reorder from the preview frame", () => {
+  it("writes nothing by itself, and Apply writes exactly the move shown", async () => {
+    await settled();
+    fromPreview({
+      type: "morph:storefront-preview-commit-section-reorder",
+      draggedSectionId: "hero",
+      targetSectionId: "banner",
+    });
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    await tick(400);
+    expect(saveThemeFile).not.toHaveBeenCalled();
+
+    await pressProposal("Apply");
+    await waitFor(() => expect(saveThemeFile).toHaveBeenCalledTimes(1));
+    const [saved] = sentSaves();
+    expect(saved?.path).toBe(ROUTE_FILE);
+    expect(saved!.content.indexOf('content("banner")')).toBeLessThan(
+      saved!.content.indexOf('content("hero")'),
+    );
+  });
+
+  it("Cancel writes nothing", async () => {
+    await settled();
+    fromPreview({
+      type: "morph:storefront-preview-commit-section-reorder",
+      draggedSectionId: "hero",
+      targetSectionId: "banner",
+    });
+    await pressProposal("Cancel");
+    await tick(400);
+    expect(proposalBar()).toBeNull();
+    expect(saveThemeFile).not.toHaveBeenCalled();
   });
 });

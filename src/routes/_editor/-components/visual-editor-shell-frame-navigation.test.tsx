@@ -275,6 +275,13 @@ type Harness = {
   holdLoads: () => void;
   /** Finishes the held load; later ones are not held. */
   finishLoad: () => void;
+  /**
+   * Holds the router's call to the guard for the next page switch, as a
+   * router still resolving the navigation does; `runGuard` makes it.
+   */
+  deferGuard: () => void;
+  /** Makes the held guard call; resolves with the guard's answer. */
+  runGuard: () => Promise<boolean>;
 };
 
 function renderRouted(initial: StorefrontThemeEditorSearch = homeSearch) {
@@ -296,6 +303,17 @@ function renderRouted(initial: StorefrontThemeEditorSearch = homeSearch) {
   );
   const guardRef: { current: EditorNavigationGuard | null } = { current: null };
   let holding = false;
+  let deferringGuard = false;
+  let heldGuard: (() => Promise<boolean>) | null = null;
+  harness.deferGuard = () => {
+    deferringGuard = true;
+  };
+  harness.runGuard = () => {
+    const ask = heldGuard;
+    heldGuard = null;
+    if (!ask) throw new Error("no guard call is held");
+    return ask();
+  };
 
   function Routed() {
     const [search, setSearch] = useState(initial);
@@ -324,10 +342,19 @@ function renderRouted(initial: StorefrontThemeEditorSearch = homeSearch) {
         go();
         return;
       }
+      const guard = guardRef.current;
+      const ask = () =>
+        guard("switch-page").then((blocked) => {
+          if (!blocked) go();
+          return blocked;
+        });
+      if (deferringGuard) {
+        deferringGuard = false;
+        heldGuard = ask;
+        return;
+      }
       // As `useBlocker` does: the location moves only once the guard says so.
-      void guardRef.current("switch-page").then((blocked) => {
-        if (!blocked) go();
-      });
+      void ask();
     };
     return (
       <VisualEditorShell
@@ -748,6 +775,14 @@ describe("following the author's navigation inside the preview frame", () => {
 
     report("/b");
     await tick(0);
+    // W1 change 3: the frame moving alone neither navigates nor sends the
+    // edit; the author is told, and only their click goes there.
+    expect(routesAsked(harness)).toEqual([]);
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    act(() => {
+      screen.getByRole("button", { name: "Go there" }).click();
+    });
+    await tick(0);
     // The switch was asked for, the save it waited on failed, and the author
     // chose to stay.
     expect(routesAsked(harness)).toEqual(["/b"]);
@@ -1139,8 +1174,16 @@ describe("the author picks the page the editor shows while the frame is elsewher
     });
     await tick(0);
     const before = routeRequests().length;
-    // The frame goes to /b; the switch there waits on the save of Home.
+    // The frame goes to /b. Since W1 change 3 that alone neither switches
+    // nor sends; the author's Go there does, and the switch there waits on
+    // the save of Home.
     frameOn("/b", 4);
+    await tick(0);
+    expect(routesAsked(harness)).toEqual([]);
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    act(() => {
+      screen.getByRole("button", { name: "Go there" }).click();
+    });
     await tick(0);
     expect(routesAsked(harness)).toEqual(["/b"]);
     expect(updateSectionProps).toHaveBeenCalledTimes(1);
@@ -1531,5 +1574,227 @@ describe("frame-follow navigationIntent and followEpoch", () => {
       navigationIntent: "frame-follow",
       followEpoch: 3,
     });
+  });
+});
+
+/**
+ * W1 change 3 (handoff/2026-12-01/w1-spec-frame-writes.md): following the
+ * frame never sends, blurs or finishes anything by itself. While anything is
+ * unsaved the editor stays and offers Go there; only that click runs the
+ * leave guard's flush.
+ */
+describe("the frame moving while something is unsaved", () => {
+  const promptShown = () =>
+    screen.queryByText("The preview moved to /b.") !== null;
+  const finishRequests = () =>
+    log.filter(
+      (message) =>
+        message.type === "morph:storefront-preview-finish-inline-text",
+    );
+
+  it("an edit waiting out its debounce: no flush, no navigation, the prompt is shown", async () => {
+    updateSectionProps.mockResolvedValue({
+      success: true,
+      data: { draftGeneration: 2, droppedProps: [] },
+    });
+    const harness = await settled();
+    report("/", [heroNode]);
+    const heading = await screen.findByText("h1");
+    act(() => {
+      heading.closest("button")?.click();
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fromPreview({
+      type: "morph:storefront-preview-commit-inline-text",
+      sectionId: "hero",
+      fieldKey: "heading",
+      fieldPath: "heading",
+      value: "Hello",
+      originalValue: "Welcome",
+    });
+    await tick(0);
+
+    report("/b");
+    await tick(0);
+    expect(routesAsked(harness)).toEqual([]);
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    expect(shownRoute(harness)).toBe("/");
+    expect(promptShown()).toBe(true);
+
+    // The author's click is what saves and goes.
+    act(() => {
+      screen.getByRole("button", { name: "Go there" }).click();
+    });
+    await tick(0);
+    await tick(0);
+    expect(updateSectionProps).toHaveBeenCalledTimes(1);
+    expect(routesAsked(harness)).toEqual(["/b"]);
+    expect(shownRoute(harness)).toBe("/b");
+  });
+
+  it("text open for typing on the canvas: not finished, no navigation, the prompt is shown", async () => {
+    const harness = await settled();
+    fromPreview({
+      type: "morph:storefront-preview-inline-text-editing",
+      editing: true,
+    });
+    await tick(0);
+
+    report("/b");
+    await tick(0);
+    expect(routesAsked(harness)).toEqual([]);
+    expect(finishRequests()).toEqual([]);
+    expect(promptShown()).toBe(true);
+  });
+
+  it("Inspector text typed and not yet committed: not blurred, no navigation, the prompt is shown", async () => {
+    const harness = await settled();
+    const field = document.createElement("input");
+    document.querySelector("[data-morph-editor]")!.appendChild(field);
+    act(() => {
+      field.focus();
+      field.value = "typed";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    report("/b");
+    await tick(0);
+    expect(routesAsked(harness)).toEqual([]);
+    expect(document.activeElement).toBe(field);
+    expect(promptShown()).toBe(true);
+    field.remove();
+  });
+
+  it("an edit that became unsaved before the router asks: the guard refuses the frame's switch before finishing anything", async () => {
+    const harness = await settled();
+    harness.deferGuard();
+    report("/b");
+    await tick(0);
+    // Nothing was unsaved when the editor followed.
+    expect(routesAsked(harness)).toEqual(["/b"]);
+
+    fromPreview({
+      type: "morph:storefront-preview-inline-text-editing",
+      editing: true,
+    });
+    await tick(0);
+    let blocked: boolean | undefined;
+    // Not awaited: a guard that asked about the open edit would wait for
+    // the author, and that wait is the failure.
+    void harness.runGuard().then((answer) => {
+      blocked = answer;
+    });
+    await tick(50);
+
+    expect(blocked).toBe(true);
+    expect(finishRequests()).toEqual([]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(shownRoute(harness)).toBe("/");
+    expect(promptShown()).toBe(true);
+  });
+
+  it("follows as before when nothing is unsaved", async () => {
+    const harness = await settled();
+    report("/b");
+    await tick(0);
+    expect(routesAsked(harness)).toEqual(["/b"]);
+    expect(shownRoute(harness)).toBe("/b");
+    expect(promptShown()).toBe(false);
+  });
+});
+
+/**
+ * W1 change 4: the idle sign-out counts input the editor itself observed.
+ * Frame messages alone do not keep the session alive, except the pointer and
+ * wheel reports, at most once a minute (the accepted fallback: the editor
+ * document sees no pointer movement inside the frame).
+ */
+describe("the idle timer and the preview frame", () => {
+  const ACTIVITY = "morph:authenticated-user-activity";
+  function countActivity() {
+    const counted = { n: 0 };
+    const listener = () => {
+      counted.n += 1;
+    };
+    window.addEventListener(ACTIVITY, listener);
+    return counted;
+  }
+  const pointer = (phase: "down" | "up") =>
+    fromPreview({
+      type: "morph:storefront-preview-pointer",
+      phase,
+      pointerId: 1,
+      screenX: 10,
+      screenY: 10,
+    });
+
+  it("a frame's selection, inline commit or reorder does not count", async () => {
+    await settled();
+    report("/", [heroNode]);
+    await tick(0);
+    const counted = countActivity();
+    fromPreview({
+      type: "morph:storefront-preview-select-section",
+      sectionId: "hero",
+      componentType: "hero",
+      kind: "heading",
+      nodeId: "hero:node:heading",
+      sourceFilePath: null,
+      sourceLocation: null,
+      elementKey: "heading",
+      fieldKey: "heading",
+      field: "heading",
+      fieldPath: "heading",
+      descendantFields: [],
+      tagName: "h1",
+      role: null,
+      inputType: null,
+      styleRevision: latestStyleRevision(),
+      className: "",
+      isSection: false,
+      inspectorOverride: null,
+      computedStyle: null,
+      parentComputedStyle: null,
+      sectionComputedStyle: null,
+      selectionRevision: 10_000,
+    });
+    fromPreview({
+      type: "morph:storefront-preview-commit-array-item-reorder",
+      sectionId: "hero",
+      draggedFieldPath: "items.0",
+      targetFieldPath: "items.1",
+    });
+    fromPreview({
+      type: "morph:storefront-preview-commit-section-reorder",
+      draggedSectionId: "hero",
+      targetSectionId: "hero",
+    });
+    await tick(0);
+    expect(counted.n).toBe(0);
+  });
+
+  it("a frame's pointer reports count at most once a minute", async () => {
+    await settled();
+    const counted = countActivity();
+    pointer("down");
+    pointer("up");
+    pointer("down");
+    pointer("up");
+    await tick(0);
+    expect(counted.n).toBe(1);
+  });
+
+  it("the pointer entering the preview, or the preview taking focus, counts", async () => {
+    await settled();
+    const counted = countActivity();
+    const frame = document.querySelector("iframe")!;
+    act(() => {
+      frame.dispatchEvent(new Event("pointerenter"));
+    });
+    expect(counted.n).toBe(1);
+    act(() => {
+      frame.dispatchEvent(new Event("focus"));
+    });
+    expect(counted.n).toBe(2);
   });
 });
