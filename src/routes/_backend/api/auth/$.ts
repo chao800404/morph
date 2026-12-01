@@ -1,6 +1,7 @@
 import { createAuth, resolveAuthBaseURL } from "@/auth";
 import {
   describeAuthEndpoint,
+  describeAuthError,
   originOf,
   refuseCrossOriginWrite,
 } from "@/server/same-origin-write";
@@ -43,8 +44,7 @@ export const Route = createFileRoute("/_backend/api/auth/$")({
           return res;
         } catch (error) {
           if (DIAGNOSTICS) {
-            const errCode = (error as { code?: string })?.code;
-            const errName = (error as Error)?.name ?? "Error";
+            const { name: errName, code: errCode } = describeAuthError(error);
             console.error(
               `[auth-route] GET ${endpoint} error in ${Date.now() - t0}ms: code=${errCode} name=${errName}`,
             );
@@ -79,8 +79,7 @@ export const Route = createFileRoute("/_backend/api/auth/$")({
           return res;
         } catch (error) {
           if (DIAGNOSTICS) {
-            const errCode = (error as { code?: string })?.code;
-            const errName = (error as Error)?.name ?? "Error";
+            const { name: errName, code: errCode } = describeAuthError(error);
             console.error(
               `[auth-route] POST ${endpoint} error in ${Date.now() - t0}ms: code=${errCode} name=${errName}`,
             );
