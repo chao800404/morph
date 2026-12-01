@@ -427,22 +427,31 @@ describe("round 5: completeness without totals, and the post-check by identity",
       return { status: 200, body: { success: true, errors: [], result, result_info: { page, per_page: 2, count: result.length } } };
     };
 
-  it("does not accept a full page without totals: it reads on until a short page", async () => {
+  it("does not accept a paged list without totals, even when its pages end on a short one", async () => {
+    // Earlier rounds read on until a short page; a list that never states its
+    // total cannot show what it left out, so it is unavailable at page 1.
     const state = healthyState();
     const handler = pagedWithoutTotals((s) => [s.domains.slice(0, 2), s.domains.slice(2, 4), s.domains.slice(4)]);
     const api = await startMockCloudflareApi(state, { handlers: [handler(state)] });
     apis.push(api);
-    const domains = await pagedList(api);
-    expect(domains.map((d) => d.hostname)).toEqual(state.domains.map((d) => d.hostname));
-    expect(api.requests.filter((r) => r.path.endsWith("/workers/domains")).length).toBe(3);
+    await expect(pagedList(api)).rejects.toThrow(/states no total_count/);
+    expect(api.requests.filter((r) => r.path.endsWith("/workers/domains")).length).toBe(1);
   });
 
-  it("is unavailable when an endpoint without totals repeats a page instead of advancing", async () => {
+  it("is unavailable when an endpoint repeats a page instead of advancing", async () => {
     const state = healthyState();
-    const handler = pagedWithoutTotals((s) => [s.domains.slice(0, 2), s.domains.slice(0, 2), s.domains.slice(0, 2)]);
-    const api = await startMockCloudflareApi(state, { handlers: [handler(state)] });
+    const api = await startMockCloudflareApi(state, {
+      handlers: [
+        (request) => {
+          if (request.path !== `/accounts/${ACCOUNT}/workers/domains`) return undefined;
+          const page = Number(request.query.get("page") ?? "1");
+          const result = state.domains.slice(0, 2);
+          return { status: 200, body: { success: true, errors: [], result, result_info: { page, per_page: 2, count: 2, total_count: 6 } } };
+        },
+      ],
+    });
     apis.push(api);
-    await expect(pagedList(api)).rejects.toThrow(/repeat/);
+    await expect(pagedList(api)).rejects.toThrow(/repeats id/);
   });
 
   it("catches a storefront binding that vanished during the deploy together with its D1 row", async () => {
@@ -512,7 +521,7 @@ describe("round 6: the Workers lists are unpaginated; paging rules elsewhere; ow
     await expect(client.listWorkerDomains()).rejects.toThrow(/unpaginated/);
   });
 
-  it("reads every stated page when total_pages is given without total_count; an early empty page is unavailable", async () => {
+  it("reads every stated page; an early empty page is unavailable", async () => {
     const state = healthyState();
     const api = await startMockCloudflareApi(state, {
       handlers: [
@@ -520,12 +529,49 @@ describe("round 6: the Workers lists are unpaginated; paging rules elsewhere; ow
           if (request.path !== `/accounts/${ACCOUNT}/workers/domains`) return undefined;
           const page = Number(request.query.get("page") ?? "1");
           const result = page === 1 ? state.domains.slice(0, 2) : [];
-          return { status: 200, body: { success: true, errors: [], result, result_info: { page, per_page: 2, total_pages: 3 } } };
+          return { status: 200, body: { success: true, errors: [], result, result_info: { page, per_page: 2, total_pages: 3, total_count: 6 } } };
         },
       ],
     });
     apis.push(api);
     await expect(pagedList(api)).rejects.toThrow(/empty before/);
+  });
+
+  it.each([
+    ["no total_count", { page: 1, per_page: 20, total_pages: 1 }, /states no total_count/],
+    ["a negative total_count", { page: 1, per_page: 20, total_pages: 1, total_count: -1 }, /states no total_count/],
+    ["a negative total_pages", { page: 1, per_page: 20, total_pages: -1, total_count: 4 }, /total_pages -1/],
+    ["a fractional total_pages", { page: 1, per_page: 20, total_pages: 0.5, total_count: 4 }, /total_pages 0\.5/],
+    ["total_pages 0 with entries", { page: 1, per_page: 20, total_pages: 0, total_count: 4 }, /total_pages 0/],
+  ])("paged: a list with %s is unavailable", async (_label, info, message) => {
+    const state = healthyState();
+    const api = await startMockCloudflareApi(state, {
+      handlers: [
+        (request) =>
+          request.path === `/accounts/${ACCOUNT}/workers/domains`
+            ? { status: 200, body: { success: true, errors: [], result: state.domains.slice(0, 4), result_info: info } }
+            : undefined,
+      ],
+    });
+    apis.push(api);
+    await expect(pagedList(api)).rejects.toThrow(message);
+  });
+
+  it("paged: an id repeated on a later page is unavailable, whatever else changed with it", async () => {
+    const state = healthyState();
+    const first = state.domains[0]!;
+    const api = await startMockCloudflareApi(state, {
+      handlers: [
+        (request) => {
+          if (request.path !== `/accounts/${ACCOUNT}/workers/domains`) return undefined;
+          const page = Number(request.query.get("page") ?? "1");
+          const result = page === 1 ? [first] : [{ ...first, modified_on: "later" }];
+          return { status: 200, body: { success: true, errors: [], result, result_info: { page, per_page: 1, total_pages: 2, total_count: 2 } } };
+        },
+      ],
+    });
+    apis.push(api);
+    await expect(pagedList(api)).rejects.toThrow(new RegExp(`repeats id ${first.id}`));
   });
 
   it("is unavailable when a later page repeats some entries of an earlier one", async () => {
@@ -616,9 +662,9 @@ describe("round 7: enabled state, and strict paging edges", () => {
     const api = await startMockCloudflareApi(state, {
       handlers: [
         pagedHandler((s) => [
-          { result: s.domains.slice(0, 2), info: { page: 1, per_page: 2, total_pages: 3 } },
-          { result: s.domains.slice(2, 4), info: { page: 2, per_page: 2, total_pages: 3 } },
-          { result: [], info: { page: 3, per_page: 2, total_pages: 3 } },
+          { result: s.domains.slice(0, 2), info: { page: 1, per_page: 2, total_pages: 3, total_count: 6 } },
+          { result: s.domains.slice(2, 4), info: { page: 2, per_page: 2, total_pages: 3, total_count: 6 } },
+          { result: [], info: { page: 3, per_page: 2, total_pages: 3, total_count: 6 } },
         ], state),
       ],
     });
@@ -631,8 +677,8 @@ describe("round 7: enabled state, and strict paging edges", () => {
     const api = await startMockCloudflareApi(state, {
       handlers: [
         pagedHandler((s) => [
-          { result: s.domains.slice(0, 1), info: { page: 1, per_page: 2, total_pages: 2 } },
-          { result: s.domains.slice(1, 3), info: { page: 2, per_page: 2, total_pages: 2 } },
+          { result: s.domains.slice(0, 1), info: { page: 1, per_page: 2, total_pages: 2, total_count: 3 } },
+          { result: s.domains.slice(1, 3), info: { page: 2, per_page: 2, total_pages: 2, total_count: 3 } },
         ], state),
       ],
     });

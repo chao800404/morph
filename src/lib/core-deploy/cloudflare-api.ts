@@ -132,25 +132,25 @@ async function getEnvelope(transport: CloudflareTransport, label: string, pathAn
  * - **Unpaginated:** one request. The answer is the whole list. A
  *   `result_info` that says otherwise (more pages, a larger total, a
  *   `count` that is not the payload) is unavailable.
- * - **Paginated:** a missing `result_info` is never complete, and
- *   - with `total_pages`: every stated page is read; a page that comes back
- *     empty before the last stated one is unavailable;
- *   - with only `total_count`: pages are read until it is reached, and an
- *     empty page before that is unavailable;
- *   - with neither: pages are read until one comes back short or empty;
+ * - **Paginated:** a page without `result_info` is never complete, and
+ *   - `total_count` must be stated, as a non-negative integer, and the
+ *     entries read must number exactly that many;
+ *   - `total_pages`, when stated, must be a non-negative integer; every
+ *     stated page is read, and a page that comes back empty (or short)
+ *     before the last stated one is unavailable; `total_pages: 0` with
+ *     entries is unavailable;
  *   - every page must agree with page 1 (totals, `per_page`), carry no more
- *     than its `per_page` and exactly its `count`, and repeat no entry
- *     already read (a list that shifted while it was read proves nothing);
- *   - `total_pages: 0` with entries is unavailable;
- *   - with `identity`, entries are deduplicated by its key: the same key with
- *     other content is unavailable, and so is a `total_count` the distinct
- *     entries do not reach (a repeat counted twice hides a missing entry).
+ *     than its `per_page` and exactly its `count`;
+ *   - no identity key (an entry's `id` unless `key` says otherwise) may come
+ *     back twice: a repeat, whatever else changed with it (a `modified_on`),
+ *     means the list shifted while it was read, and a shifted list proves
+ *     nothing about what it left out.
  */
 export async function readCloudflareList(
   transport: CloudflareTransport,
   label: string,
   path: string,
-  options: Readonly<{ paged: boolean; identity?: (entry: unknown) => Readonly<{ key: string; content: string }> }>,
+  options: Readonly<{ paged: boolean; key?: (entry: unknown) => string }>,
 ): Promise<unknown[]> {
   if (!options.paged) {
     const { result, info } = await getEnvelope(transport, label, path);
@@ -181,19 +181,24 @@ export async function readCloudflareList(
     return result;
   }
 
+  const keyOf = options.key ?? defaultListKey;
   const items: unknown[] = [];
-  const seen = new Set<string>();
-  const byIdentity = new Map<string, string>();
-  let rawCount = 0;
-  let totalCount: number | null = null;
+  const keys = new Set<string>();
+  let totalCount = 0;
   let totalPages: number | null = null;
   let perPage: number | null = null;
-  let pageSize = 0;
+  const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
   for (let page = 1; ; page += 1) {
     if (page > MAX_PAGES) throw new CloudflareReadError(`${label}: more than ${MAX_PAGES} pages`);
     const query = page === 1 ? "" : `${path.includes("?") ? "&" : "?"}page=${page}${perPage ? `&per_page=${perPage}` : ""}`;
     const { result, info } = await getEnvelope(transport, label, `${path}${query}`);
     if (!info) throw new CloudflareReadError(`${label}: page ${page} of a paginated list carries no result_info`);
+    if (!isCount(info.total_count)) {
+      throw new CloudflareReadError(`${label}: page ${page} states no total_count (${JSON.stringify(info.total_count ?? null)}); the list cannot be shown complete`);
+    }
+    if (info.total_pages !== undefined && !isCount(info.total_pages)) {
+      throw new CloudflareReadError(`${label}: page ${page} states total_pages ${JSON.stringify(info.total_pages)}; the list cannot be shown complete`);
+    }
     const declaredPerPage = typeof info.per_page === "number" ? info.per_page : perPage;
     if (declaredPerPage !== null && result.length > declaredPerPage) {
       throw new CloudflareReadError(`${label}: page ${page} carries ${result.length} entries, more than per_page ${declaredPerPage}`);
@@ -204,14 +209,13 @@ export async function readCloudflareList(
     if (typeof info.page === "number" && info.page !== page) {
       throw new CloudflareReadError(`${label}: asked for page ${page}, the API answered page ${info.page}`);
     }
-    const pageTotal = typeof info.total_count === "number" ? info.total_count : null;
+    const pageTotal = info.total_count;
     const pagePages = typeof info.total_pages === "number" ? info.total_pages : null;
     const pagePer = typeof info.per_page === "number" ? info.per_page : null;
     if (page === 1) {
       totalCount = pageTotal;
       totalPages = pagePages;
       perPage = pagePer;
-      pageSize = perPage ?? result.length;
     } else if (pageTotal !== totalCount || pagePages !== totalPages || pagePer !== perPage) {
       throw new CloudflareReadError(
         `${label}: page ${page} describes another list (total ${pageTotal}/${pagePages} pages per ${pagePer}, page 1 said ${totalCount}/${totalPages} per ${perPage})`,
@@ -221,31 +225,22 @@ export async function readCloudflareList(
       throw new CloudflareReadError(`${label}: page ${page} carries ${result.length} entries and says total_pages 0; the list cannot be shown complete`);
     }
     for (const entry of result) {
-      const key = JSON.stringify(entry);
-      if (seen.has(key)) {
-        throw new CloudflareReadError(`${label}: page ${page} repeats entries already read; the list cannot be shown complete`);
+      const key = keyOf(entry);
+      if (keys.has(key)) {
+        throw new CloudflareReadError(`${label}: page ${page} repeats ${key}, already read; the list shifted and cannot be shown complete`);
       }
-      seen.add(key);
-      rawCount += 1;
-      if (options.identity) {
-        const { key: id, content } = options.identity(entry);
-        const before = byIdentity.get(id);
-        if (before !== undefined) {
-          if (before !== content) {
-            throw new CloudflareReadError(`${label}: page ${page} carries ${id} again with other content; the list cannot be shown complete`);
-          }
-          continue;
-        }
-        byIdentity.set(id, content);
-      }
+      keys.add(key);
       items.push(entry);
+    }
+    if (items.length > totalCount) {
+      throw new CloudflareReadError(`${label}: ${items.length} entries read, more than total_count ${totalCount}`);
     }
 
     if (totalPages !== null) {
       // An empty page anywhere — the last stated one included — means the
       // list is not what page 1 described; only an empty list (one empty
-      // page, nothing stated) is complete when empty.
-      const emptyList = page === 1 && totalPages <= 1 && (totalCount ?? 0) === 0;
+      // page, a total of 0) is complete when empty.
+      const emptyList = page === 1 && totalPages <= 1 && totalCount === 0;
       if (result.length === 0 && !emptyList) {
         throw new CloudflareReadError(`${label}: page ${page} is empty before the stated ${totalPages} page(s) were read`);
       }
@@ -253,17 +248,21 @@ export async function readCloudflareList(
         throw new CloudflareReadError(`${label}: page ${page} is short (${result.length} of per_page ${perPage}) before the last stated page`);
       }
       if (page >= totalPages) break;
-    } else if (totalCount !== null) {
-      if (rawCount >= totalCount) break;
+    } else {
+      if (items.length >= totalCount) break;
       if (result.length === 0) throw new CloudflareReadError(`${label}: page ${page} is empty before total_count ${totalCount} was reached`);
-    } else if (result.length === 0 || result.length < pageSize) {
-      break;
     }
   }
-  if (totalCount !== null && totalCount !== items.length) {
+  if (totalCount !== items.length) {
     throw new CloudflareReadError(`${label}: incomplete list (${items.length} of ${totalCount})`);
   }
   return items;
+}
+
+/** An entry's identity in a paged list: its `id`, or (lacking one) the whole entry. */
+function defaultListKey(entry: unknown): string {
+  const id = (entry as { id?: unknown } | null)?.id;
+  return typeof id === "string" && id !== "" ? `id ${id}` : `entry ${JSON.stringify(entry)}`;
 }
 
 function str(value: unknown): value is string {
@@ -368,29 +367,22 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
       return items.map(toZoneRoute);
     },
     async listDnsRecords(zoneId) {
-      const items = await readCloudflareList(transport, `DNS records (zone ${zoneId})`, `/zones/${zoneId}/dns_records`, { paged: true });
+      // One entry per record id: a record repeated across pages (a changed
+      // `modified_on` included) means the list shifted, and an omitted record
+      // (an NS delegation, a proxied record) would go unseen.
+      const items = await readCloudflareList(transport, `DNS records (zone ${zoneId})`, `/zones/${zoneId}/dns_records`, {
+        paged: true,
+        key: (entry) => `record ${String((entry as { id?: unknown } | null)?.id)}`,
+      });
       return items.map(toDnsRecord);
     },
     async listAccountZones() {
+      // One entry per zone id, the same way: a repeated zone is refused.
       const items = await readCloudflareList(
         transport,
         `Zones (account ${transport.accountId})`,
         `/zones?account.id=${encodeURIComponent(transport.accountId)}`,
-        {
-          paged: true,
-          // One entry per zone id; a zone repeated across pages (a list that
-          // shifted, a changed `modified_on`) is deduplicated if it says the
-          // same thing and refused if not, and either way the total must be
-          // reached by distinct zones.
-          identity: (entry) => {
-            const raw = (entry ?? {}) as Record<string, unknown>;
-            const account = (raw.account ?? {}) as Record<string, unknown>;
-            return {
-              key: `zone ${String(raw.id)}`,
-              content: JSON.stringify([raw.id, typeof raw.name === "string" ? raw.name.toLowerCase() : raw.name, account.id, raw.status ?? null]),
-            };
-          },
-        },
+        { paged: true, key: (entry) => `zone ${String((entry as { id?: unknown } | null)?.id)}` },
       );
       return items.map((entry) => toAccountZone(entry, transport.accountId));
     },

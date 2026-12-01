@@ -602,6 +602,20 @@ describe("the wildcard capture check for CNAME chains (conservative rule)", () =
       // As a zone of the account, it counts.
       await expectStrict((route) => account(route, [cname("dns-shop", `shop.${APEX}`, `app.${NOTEX.name}`)], [{ zone: NOTEX }]), [["dns-shop", `shop.${APEX}`]]);
     });
+
+    it("counts a target equal to another account zone's apex", async () => {
+      const { after } = await expectStrict((route) => account(route, [cname("dns-shop", `shop.${APEX}`, `${NET.name}.`)], [{ zone: NET }]), [["dns-shop", `shop.${APEX}`]]);
+      expect(captureDetail(after, "dns-shop")).toMatch(/reaches example\.net, in zone example\.net/);
+    });
+
+    it("finds the matching zone on page 2 of the zone list", async () => {
+      // Zones listed: example.com, example.net | example.org (MOCK_ZONES_PER_PAGE = 2).
+      const { api } = await expectStrict(
+        (route) => account(route, [cname("dns-shop", `shop.${APEX}`, `origin.${ORG.name}`)], [{ zone: NET }, { zone: ORG }]),
+        [["dns-shop", `shop.${APEX}`]],
+      );
+      expect(api.requests.some((r) => r.path === "/zones" && r.query.get("page") === "2")).toBe(true);
+    });
   });
 
   describe("a hop in no zone of the account", () => {
@@ -765,23 +779,84 @@ describe("the wildcard capture check for CNAME chains (conservative rule)", () =
       expect(reason).toMatch(new RegExp(ORG.id));
     });
 
+    const shifted = [[zoneEntry(ZONE, APEX, { modified_on: "2026-12-01T00:00:00Z" })], [zoneEntry(ZONE, APEX, { modified_on: "2026-12-01T00:00:01Z" })]];
     it.each([
-      [
-        "a zone repeated on a later page (it counts once, so the total is not reached)",
-        [[zoneEntry(ZONE, APEX, { modified_on: "2026-12-01T00:00:00Z" })], [zoneEntry(ZONE, APEX, { modified_on: "2026-12-01T00:00:01Z" })]],
-        { per_page: 1, total_count: 2, total_pages: 2 },
-        /incomplete list \(1 of 2\)/,
-      ],
-      [
-        "a zone repeated with other content",
-        [[zoneEntry(ZONE, APEX)], [zoneEntry(ZONE, "other.example")]],
-        { per_page: 1, total_count: 2, total_pages: 2 },
-        /again with other content/,
-      ],
-      ["entries with total_pages 0", [[zoneEntry(ZONE, APEX), zoneEntry(NET.id, NET.name)]], { per_page: 20, total_pages: 0 }, /total_pages 0/],
+      ["a zone repeated on page 2 with a changed modified_on", shifted, { per_page: 1, total_count: 2, total_pages: 2 }, /repeats zone .*shifted/],
+      // Agy's shapes: the repeat would otherwise collapse onto the stated total.
+      ["a zone repeated on page 2 against a total of 1", shifted, { per_page: 1, total_count: 1, total_pages: 2 }, /repeats zone|more than total_count/],
+      ["a zone repeated on page 2 without total_count", shifted, { per_page: 1, total_pages: 2 }, /states no total_count/],
+      ["a zone repeated with other content", [[zoneEntry(ZONE, APEX)], [zoneEntry(ZONE, "other.example")]], { per_page: 1, total_count: 2, total_pages: 2 }, /repeats zone/],
+      ["a list without total_count", [[zoneEntry(ZONE, APEX), zoneEntry(NET.id, NET.name)]], { per_page: 20, total_pages: 1 }, /states no total_count/],
+      ["a negative total_pages", [[zoneEntry(ZONE, APEX), zoneEntry(NET.id, NET.name)]], { per_page: 20, total_count: 2, total_pages: -1 }, /total_pages -1/],
+      ["a fractional total_pages", [[zoneEntry(ZONE, APEX), zoneEntry(NET.id, NET.name)]], { per_page: 20, total_count: 2, total_pages: 1.5 }, /total_pages 1\.5/],
+      ["entries with total_pages 0", [[zoneEntry(ZONE, APEX), zoneEntry(NET.id, NET.name)]], { per_page: 20, total_count: 2, total_pages: 0 }, /total_pages 0/],
     ])("is unavailable on %s", async (_label, pages, info, message) => {
       const reason = await unavailable(shopToNet(true), () => {}, [zonePages(pages, info)]);
       expect(reason).toMatch(message);
+    });
+
+    it("is unavailable on a 403 for page 2 of the zone list", async () => {
+      const handler: CustomHandler = (request) => {
+        if (request.method !== "GET" || request.path !== "/zones") return undefined;
+        const page = Number(request.query.get("page") ?? 1);
+        if (page === 2) return { status: 403, body: { success: false, errors: [{ code: 9109, message: "Unauthorized to access requested resource" }], result: null } };
+        const result = [zoneEntry(ZONE, APEX)];
+        return { status: 200, body: { success: true, errors: [], result, result_info: { page, per_page: 1, count: 1, total_count: 2, total_pages: 2 } } };
+      };
+      const { api, inventory } = await start(shopToNet(true), [handler]);
+      const verdict = await reconcile({
+        read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
+        compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" }),
+        delayMs: 0,
+        sleep: async () => {},
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("unavailable");
+      if (verdict.status === "unavailable") expect(verdict.reason).toMatch(/9109/);
+      expect(api.requests.some((r) => r.path === "/zones" && r.query.get("page") === "2")).toBe(true);
+    });
+
+    it("is unavailable on a DNS record repeated across pages of the platform zone's list", async () => {
+      // A stale record copied onto page 2 with a new timestamp stands in for an
+      // NS delegation that shifted out of the list: never accepted.
+      // Without the NS record, shop -> a stale DNS-only A would read as clear.
+      const state = account(true, [
+        ns("dns-sub-ns", `sub.${APEX}`),
+        aRecord("dns-stale-sub", `origin.sub.${APEX}`, false),
+        cname("dns-shop", `shop.${APEX}`, `origin.sub.${APEX}`),
+      ]);
+      const records = state.dns![ZONE]!;
+      const stale = { id: "dns-apex", type: "A", name: APEX, content: "192.0.2.1", proxied: false };
+      const shiftedDns: CustomHandler = (request) => {
+        if (request.method !== "GET" || request.path !== `/zones/${ZONE}/dns_records`) return undefined;
+        const page = Number(request.query.get("page") ?? 1);
+        // The NS record is left out; the apex record appears twice.
+        const listed = [
+          { ...stale, modified_on: "2026-12-01T00:00:00Z" },
+          ...records.filter((r) => r.id !== "dns-apex" && r.id !== "dns-sub-ns"),
+          { ...stale, modified_on: "2026-12-01T00:00:01Z" },
+        ];
+        const perPage = 2;
+        const result = listed.slice((page - 1) * perPage, page * perPage);
+        return {
+          status: 200,
+          body: {
+            success: true,
+            errors: [],
+            result,
+            result_info: { page, per_page: perPage, count: result.length, total_count: listed.length, total_pages: Math.ceil(listed.length / perPage) },
+          },
+        };
+      };
+      const { api, inventory } = await start(state, [shiftedDns]);
+      const verdict = await reconcile({
+        read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
+        compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" }),
+        delayMs: 0,
+        sleep: async () => {},
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("unavailable");
+      if (verdict.status === "unavailable") expect(verdict.reason).toMatch(/DNS records .* repeats record dns-apex/);
+      expect(api.writes()).toEqual([]);
     });
   });
 
