@@ -2847,4 +2847,76 @@ describe("a built-in Inspector text field typed with the focus kept", () => {
     await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
     expect(document.activeElement).toBe(field);
   });
+
+  it("sends nothing for A -> B -> A in one section while another section's write is out", async () => {
+    const secondNode = {
+      ...heroNode,
+      id: "second:node:heading",
+      sectionId: "second",
+      target: {
+        ...heroNode.target,
+        sectionId: "second",
+        nodeId: "second:node:heading",
+      },
+    };
+    const twoSectionContext = {
+      ...context,
+      templates: [
+        {
+          ...context.templates[0]!,
+          document: {
+            version: 1,
+            sections: [
+              ...context.templates[0]!.document.sections,
+              {
+                id: "second",
+                type: "hero",
+                enabled: true,
+                props: { heading: "Second" },
+              },
+            ],
+          },
+        },
+      ],
+    } as StorefrontThemeEditorDTO;
+    // The hero's write goes out and is not answered while the second
+    // section is typed in.
+    let answerHero!: () => void;
+    updateSectionProps.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerHero = () => resolve(saved(2, "Mine"));
+        }) as never,
+    );
+    renderShell(readyQueryClient(), twoSectionContext);
+    await commitInlineText("Mine", "Welcome");
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(updateSectionProps.mock.calls[0]![0].data.sectionId).toBe("hero");
+
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [secondNode],
+    });
+    const row = await screen.findByText("h1");
+    act(() => row.closest("button")?.click());
+    fireEvent.click(screen.getByRole("button", { name: /^Content$/ }));
+    const field = (await screen.findByDisplayValue(
+      "Second",
+    )) as HTMLTextAreaElement;
+    await flushFrames();
+    act(() => field.focus());
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    fireEvent.input(field, { target: { value: "Second" } });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await act(async () => {
+      answerHero();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // The hero's write only: nothing was ever sent for the second section.
+    expect(
+      updateSectionProps.mock.calls.map(([request]) => request.data.sectionId),
+    ).toEqual(["hero"]);
+    expect(document.activeElement).toBe(field);
+  });
 });
