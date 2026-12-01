@@ -67,14 +67,24 @@ function keyOf(source: string, marker: string) {
 const FIRST_KEY = keyOf(ROUTE_SOURCE, 'className="intent-first"');
 const SECOND_KEY = keyOf(ROUTE_SOURCE, 'className="intent-second"');
 
+// \`title\` stages as it is typed; \`count\`, a number field, only when the
+// field is left: the Inspector's blur-committed case.
 const section = (name: string) => `export const contentFields = {
   title: { type: "text", label: "${name} title" },
+  count: { type: "number", label: "${name} count" },
 } as const;
 
-export default function ${name}({ title = "${name} default" }: { title?: string }) {
+export default function ${name}({
+  title = "${name} default",
+  count = 0,
+}: {
+  title?: string;
+  count?: number;
+}) {
   return (
     <section className="px-6 py-8">
       <h2 className="${name.toLowerCase()}-title">{title}</h2>
+      <span className="${name.toLowerCase()}-count">{count}</span>
     </section>
   );
 }
@@ -187,7 +197,15 @@ type Envelope = { previewSession: string; previewDocument: string };
  */
 async function frameEnvelope(page: Page): Promise<Envelope> {
   await page.evaluate(() => {
-    const captured = window as unknown as { __w1Envelope?: Envelope };
+    const captured = window as unknown as {
+      __w1Envelope?: Envelope;
+      __w1Listening?: boolean;
+    };
+    // A frame put back by Cancel is a new document with an envelope of its
+    // own: the last one read is dropped and read again.
+    captured.__w1Envelope = undefined;
+    if (captured.__w1Listening) return;
+    captured.__w1Listening = true;
     window.addEventListener("message", (event) => {
       const data = event.data as Record<string, unknown> | null;
       if (
@@ -238,13 +256,49 @@ async function postFromFrame(
   );
 }
 
-const heroTitleControl = (page: Page) =>
+const heroControl = (page: Page, label: string) =>
   page
     .locator('[data-slot="inspector-content-field"]')
-    .filter({
-      has: page.locator(":scope > label", { hasText: "IntentHero title" }),
-    })
+    .filter({ has: page.locator("label", { hasText: label }) })
     .locator("input, textarea");
+const heroTitleControl = (page: Page) => heroControl(page, "IntentHero title");
+const heroCountControl = (page: Page) => heroControl(page, "IntentHero count");
+
+/** Saves a title through the Inspector and waits for the canvas to show it. */
+async function saveTitle(page: Page, value: string) {
+  const title = heroTitleControl(page);
+  await expect(title).toBeVisible({ timeout: 15_000 });
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      isServerFunctionCall(
+        response.url(),
+        "updateStorefrontThemeSectionProps",
+      ) &&
+      (response.request().postData() ?? "").includes(value),
+    { timeout: 30_000 },
+  );
+  await title.fill(value);
+  await title.press("Tab");
+  expect((await saved).ok()).toBe(true);
+  await expect(canvas(page, "h2.intenthero-title")).toHaveText(value, {
+    timeout: 30_000,
+  });
+}
+
+/** Cancel on the proposal shown; the frame comes back on the source order. */
+async function cancelProposal(page: Page) {
+  await proposal(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(proposal(page)).toHaveCount(0);
+  await expect(canvas(page, "main > p").first()).toHaveText("First note", {
+    timeout: 90_000,
+  });
+}
+
+const historyNotice = (page: Page, direction: "Undo" | "Redo") =>
+  page
+    .locator("[data-sonner-toast]")
+    .filter({ hasText: `${direction} with the editor's ${direction} button` });
 
 const proposal = (page: Page) => page.locator("[data-frame-reorder-proposal]");
 
@@ -271,43 +325,49 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
     await page.context().close();
   });
 
-  test("forged source reorders and an undo shortcut from the real frame write nothing", async ({
+  test("forged source reorders and undo/redo shortcuts from the real frame write nothing", async ({
     page,
   }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     await openRoute(page);
-    const envelope = await frameEnvelope(page);
+    await frameEnvelope(page);
 
-    // An edit the editor saved, so an undo has something to write.
+    // Two saved edits and one Undo by the editor itself: both the Undo and
+    // the Redo stack hold an entry a replay would write.
     await openContentTab(page);
-    const title = heroTitleControl(page);
-    await expect(title).toBeVisible({ timeout: 15_000 });
-    const edited = `Saved before ${Date.now()}`;
-    const saved = page.waitForResponse(
+    const stamp = Date.now();
+    const first = `First saved ${stamp}`;
+    const second = `Second saved ${stamp}`;
+    await saveTitle(page, first);
+    await saveTitle(page, second);
+    const undone = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
         isServerFunctionCall(
           response.url(),
           "updateStorefrontThemeSectionProps",
         ) &&
-        (response.request().postData() ?? "").includes(edited),
+        (response.request().postData() ?? "").includes(first),
       { timeout: 30_000 },
     );
-    await title.fill(edited);
-    await title.press("Tab");
-    expect((await saved).ok()).toBe(true);
-    await expect(canvas(page, "h2.intenthero-title")).toHaveText(edited, {
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    expect((await undone).ok()).toBe(true);
+    await expect(canvas(page, "h2.intenthero-title")).toHaveText(first, {
       timeout: 30_000,
     });
-    // Precondition: the editor's own Undo has an entry.
     await expect(
       page.getByRole("button", { name: "Undo", exact: true }),
+    ).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: "Redo", exact: true }),
     ).toBeEnabled();
 
     const routeBefore = await storedSource(page, scope!, ROUTE_FILE);
     expect(routeBefore).toBe(ROUTE_SOURCE);
     const writes = recordAuthoringWrites(page);
 
+    // The sibling move: shown in editor chrome, not written.
+    let envelope = await frameEnvelope(page);
     await postFromFrame(page, envelope, [
       {
         type: "morph:storefront-preview-commit-sibling-reorder",
@@ -317,33 +377,53 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
         targetNodeId: SECOND_KEY,
       },
     ]);
-    // Shown in editor chrome instead of written.
     await expect(proposal(page)).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(1_500);
+    expect(writes).toEqual([]);
+    await cancelProposal(page);
+
+    // The section move, with no other proposal on screen: its own proposal,
+    // naming both sections.
+    envelope = await frameEnvelope(page);
     await postFromFrame(page, envelope, [
       {
         type: "morph:storefront-preview-commit-section-reorder",
         draggedSectionId: SECTIONS[0],
         targetSectionId: SECTIONS[1],
       },
+    ]);
+    await expect(proposal(page)).toBeVisible({ timeout: 15_000 });
+    await expect(proposal(page)).toContainText(/hero/i);
+    await expect(proposal(page)).toContainText(/banner/i);
+    await page.waitForTimeout(1_500);
+    expect(writes).toEqual([]);
+    await cancelProposal(page);
+
+    // Undo, then Redo, each on its own: a notice each, and no write.
+    envelope = await frameEnvelope(page);
+    await postFromFrame(page, envelope, [
       { type: "morph:storefront-preview-history-shortcut", direction: "undo" },
+    ]);
+    await expect(historyNotice(page, "Undo")).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(2_500);
+    expect(writes).toEqual([]);
+    await expect(canvas(page, "h2.intenthero-title")).toHaveText(first);
+
+    await postFromFrame(page, envelope, [
       { type: "morph:storefront-preview-history-shortcut", direction: "redo" },
     ]);
-    await expect(
-      page
-        .locator("[data-sonner-toast]")
-        // One notice, replaced by the later redo's wording.
-        .filter({ hasText: /with the editor's (Undo|Redo) button/ }),
-    ).toBeVisible({ timeout: 15_000 });
+    await expect(historyNotice(page, "Redo")).toBeVisible({ timeout: 15_000 });
     await page.waitForTimeout(2_500);
-
     expect(writes).toEqual([]);
+    await expect(canvas(page, "h2.intenthero-title")).toHaveText(first);
+    await expect(
+      page.getByRole("button", { name: "Undo", exact: true }),
+    ).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: "Redo", exact: true }),
+    ).toBeEnabled();
+
     expect(await storedSource(page, scope!, ROUTE_FILE)).toBe(routeBefore);
-    await expect(canvas(page, "h2.intenthero-title")).toHaveText(edited);
-
-    await proposal(page).getByRole("button", { name: "Cancel" }).click();
-    await expect(proposal(page)).toHaveCount(0);
-    await page.waitForTimeout(1_000);
-    expect(writes).toEqual([]);
   });
 
   test("Apply on a proposed sibling move writes exactly that move", async ({
@@ -399,18 +479,20 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
     expect(restored.success, JSON.stringify(restored)).toBe(true);
   });
 
-  test("the frame moving to another page while Inspector text is unsaved: no flush, no navigation, a prompt; Go there saves and goes", async ({
+  test("the frame moving to another page while blur-committed Inspector text is unsaved: no flush, no navigation, a prompt; Go there saves and goes", async ({
     page,
   }) => {
     test.setTimeout(240_000);
     await openRoute(page);
     const envelope = await frameEnvelope(page);
     await openContentTab(page);
-    const title = heroTitleControl(page);
-    await expect(title).toBeVisible({ timeout: 15_000 });
-    const typed = `Typed, not committed ${Date.now()}`;
-    await title.fill(typed);
-    await expect(title).toBeFocused();
+    // A number field stages only when it is left: typed, it is in no save
+    // path yet.
+    const count = heroCountControl(page);
+    await expect(count).toBeVisible({ timeout: 15_000 });
+    const typed = String(4_000 + (Date.now() % 1_000));
+    await count.fill(typed);
+    await expect(count).toBeFocused();
     const writes = recordAuthoringWrites(page);
 
     await postFromFrame(page, envelope, [
@@ -426,10 +508,10 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
 
     expect(writes).toEqual([]);
     expect(routePathInUrl(page)).toBe(ROUTE_PATH);
-    await expect(title).toBeFocused();
-    await expect(title).toHaveValue(typed);
+    await expect(count).toBeFocused();
+    await expect(count).toHaveValue(typed);
 
-    // The author's click: the typed text is saved, then the editor goes.
+    // The author's click: the typed number is saved, then the editor goes.
     const saved = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
