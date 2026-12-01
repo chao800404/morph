@@ -141,7 +141,25 @@ export function checkDeployEnvironment(
   if (!env.MORPH_INVENTORY_API_TOKEN) {
     problems.push("MORPH_INVENTORY_API_TOKEN (the read-only inventory credential) is not set.");
   }
+  const allZones = env[INVENTORY_TOKEN_ALL_ZONES_ENV];
+  if (allZones !== undefined && allZones !== "" && allZones !== "1") {
+    problems.push(`${INVENTORY_TOKEN_ALL_ZONES_ENV} is ${JSON.stringify(allZones)}; set it to 1 or leave it unset (DEPLOY.md).`);
+  }
   return problems;
+}
+
+/**
+ * The operator's statement that `MORPH_INVENTORY_API_TOKEN` has Zone → Zone →
+ * Read and Zone → DNS → Read on all zones of the account. The zone list
+ * cannot show that it is complete (a token granted single zones lists only
+ * those), so a CNAME chain under the preview Route that leaves the platform
+ * zone is followed only when this is `1`; otherwise the inventory is
+ * unavailable.
+ */
+export const INVENTORY_TOKEN_ALL_ZONES_ENV = "MORPH_INVENTORY_TOKEN_ALL_ZONES";
+
+export function inventoryTokenCoversAllZones(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env[INVENTORY_TOKEN_ALL_ZONES_ENV] === "1";
 }
 
 /** Credentials that belong to the inventory and bootstrap steps, never to Wrangler. */

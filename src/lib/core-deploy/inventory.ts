@@ -277,9 +277,19 @@ export function capturedProxiedRecords(
   return [...direct, ...ancestors];
 }
 
+export type InventoryReadOptions = Readonly<{
+  /**
+   * The operator has stated (`MORPH_INVENTORY_TOKEN_ALL_ZONES=1`) that the
+   * inventory token reads every zone of the account. Without it a CNAME chain
+   * that leaves the platform zone is not followed and the read is unavailable:
+   * the zone list cannot show that it is complete.
+   */
+  tokenCoversAllZones?: boolean;
+}>;
+
 /** The token scope following a chain out of the platform zone needs (DEPLOY.md). */
 const OTHER_ZONES_SCOPE =
-  "following it needs Zone → Zone → Read and Zone → DNS → Read on all zones of the account for the inventory token (MORPH_INVENTORY_API_TOKEN)";
+  "following it needs Zone → Zone → Read and Zone → DNS → Read on all zones of the account for the inventory token (MORPH_INVENTORY_API_TOKEN), and MORPH_INVENTORY_TOKEN_ALL_ZONES=1 to say so";
 
 /**
  * The account's zones, checked against the zones known to exist: the platform
@@ -323,6 +333,7 @@ async function readChainZones(
   records: readonly DnsRecord[],
   customDomains: readonly WorkerDomain[],
   manifest: PlatformManifest,
+  tokenCoversAllZones: boolean,
 ): Promise<Pick<InventorySnapshot, "accountZones" | "otherZoneDnsRecords">> {
   const candidates = records.filter(
     (record) =>
@@ -346,6 +357,13 @@ async function readChainZones(
     }
     if (!need) break;
     if (need.answer.need === "account-zones") {
+      // The zone list cannot show that it is complete; only the operator's
+      // statement about the token's scope lets a chain leave the zone.
+      if (!tokenCoversAllZones) {
+        throw new CloudflareReadError(
+          `${need.via.name} is a DNS-only CNAME under the preview Route whose chain leaves zone ${zone.name} (to ${hostnameOf(need.via.content)}), and MORPH_INVENTORY_TOKEN_ALL_ZONES is not 1, so whether the wildcard Route captures it cannot be shown. Grant the inventory token (MORPH_INVENTORY_API_TOKEN) Zone → Zone → Read and Zone → DNS → Read on all zones of the account, then set MORPH_INVENTORY_TOKEN_ALL_ZONES=1 (DEPLOY.md).`,
+        );
+      }
       accountZones = await readAccountZones(api, zone, customDomains, need.via);
     } else {
       const other = need.answer.zone;
@@ -385,6 +403,7 @@ export async function readInventory(
   target: DeployTarget,
   manifest: PlatformManifest,
   now: () => Date = () => new Date(),
+  options: InventoryReadOptions = {},
 ): Promise<InventorySnapshot> {
   const zone = await api.getZone(manifest.zoneId);
   const databaseId = target.d1Databases.DATABASE!;
@@ -392,7 +411,9 @@ export async function readInventory(
   const customDomains = await api.listWorkerDomains();
   const zoneRoutes = await api.listZoneRoutes(manifest.zoneId);
   const zoneDnsRecords = previewDnsNames(manifest).length > 0 ? await api.listDnsRecords(manifest.zoneId) : undefined;
-  const chainZones = zoneDnsRecords ? await readChainZones(api, zone, zoneDnsRecords, customDomains, manifest) : {};
+  const chainZones = zoneDnsRecords
+    ? await readChainZones(api, zone, zoneDnsRecords, customDomains, manifest, options.tokenCoversAllZones === true)
+    : {};
   return {
     readAt: now().toISOString(),
     accountId: target.accountId,

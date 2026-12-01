@@ -54,6 +54,8 @@ const VARS = {
 // One domain: the CMS is a Custom Domain in the client's own zone, under the
 // preview namespace, beside the storefront.
 const MANIFEST: PlatformManifest = manifestOf(VARS);
+/** MORPH_INVENTORY_TOKEN_ALL_ZONES=1; the cases without it are in their own describe below. */
+const ALL_ZONES = { tokenCoversAllZones: true } as const;
 
 const proxiedWildcard = (overrides: Partial<MockDnsRecord> = {}): MockDnsRecord => ({
   id: "dns-wildcard",
@@ -103,7 +105,7 @@ async function start(state: MockState) {
 async function verdictFor(state: MockState, mode: "strict" | "bootstrap" = "strict") {
   const { api, inventory } = await start(state);
   const verdict = await reconcile({
-    read: () => readInventory(inventory, TARGET, MANIFEST),
+    read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
     compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode }),
     delayMs: 0,
     sleep: async () => {},
@@ -221,9 +223,9 @@ describe("the inventory: wildcard capture and the wildcard DNS record", () => {
 
   it("reports the wildcard record changing during a deploy", async () => {
     const { inventory, api } = await start(clientZone());
-    const before = await readInventory(inventory, TARGET, MANIFEST);
+    const before = await readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES);
     api.state.dns![ZONE] = api.state.dns![ZONE]!.map((r) => (r.name === WILDCARD ? { ...r, id: "dns-replaced" } : r));
-    const after = await readInventory(inventory, TARGET, MANIFEST);
+    const after = await readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES);
     const found = compareInventory({ snapshot: after, target: TARGET, manifest: MANIFEST, mode: "strict", baseline: before });
     expect(found.discrepancies.map((d) => d.kind)).toEqual(["preview-dns-changed"]);
   });
@@ -232,7 +234,7 @@ describe("the inventory: wildcard capture and the wildcard DNS record", () => {
     const { api, inventory } = await start(clientZone());
     api.faults.push({ method: "GET", path: `/zones/${ZONE}/dns_records`, times: 99, status: 403 });
     const verdict = await reconcile({
-      read: () => readInventory(inventory, TARGET, MANIFEST),
+      read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
       compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "bootstrap" }),
       delayMs: 0,
       sleep: async () => {},
@@ -245,7 +247,7 @@ describe("platform:ensure at the zone apex", () => {
   async function setup(state: MockState) {
     const { api, inventory, bootstrap } = await start(state);
     const run = () =>
-      ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST), api: bootstrap });
+      ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES), api: bootstrap });
     return { api, run };
   }
 
@@ -443,7 +445,7 @@ describe("platform:ensure at the zone apex", () => {
     expect(detail).toMatch(/alias\.example\.com/);
     expect(detail).toMatch(/non-CNAME DNS-only/i);
     expect(api.writes()).toEqual([]);
-    const snapshot = await readInventory(createInventoryApi({ baseUrl: api.baseUrl, token: "t", accountId: ACCOUNT }), TARGET, MANIFEST);
+    const snapshot = await readInventory(createInventoryApi({ baseUrl: api.baseUrl, token: "t", accountId: ACCOUNT }), TARGET, MANIFEST, undefined, ALL_ZONES);
     const found = compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" });
     const cap = found.discrepancies.find((f) => f.kind === "wildcard-captures-proxied-record" && f.detail.includes("alias.example.com"));
     expect(cap?.detail).toMatch(/non-CNAME DNS-only/i);
@@ -469,7 +471,7 @@ describe("platform:ensure at the zone apex", () => {
     const result = await ensurePlatformBindings({
       target: TARGET,
       manifest: subManifest,
-      read: () => readInventory(inventory, TARGET, subManifest),
+      read: () => readInventory(inventory, TARGET, subManifest, undefined, ALL_ZONES),
       api: bootstrap,
     });
     expect(result.status).toBe("refused");
@@ -532,7 +534,7 @@ describe("the wildcard capture check across zones of the same account", () => {
 
   async function ensure(state: MockState) {
     const { api, inventory, bootstrap } = await start(state);
-    const result = await ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST), api: bootstrap });
+    const result = await ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES), api: bootstrap });
     return { api, result };
   }
 
@@ -689,7 +691,7 @@ describe("the wildcard capture check across zones of the same account", () => {
       const { api, inventory } = await start(state);
       fault(api);
       const verdict = await reconcile({
-        read: () => readInventory(inventory, TARGET, MANIFEST),
+        read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
         compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" }),
         delayMs: 0,
         sleep: async () => {},
@@ -716,7 +718,7 @@ describe("the wildcard capture check across zones of the same account", () => {
       const { api, inventory, bootstrap } = await start(shopToNet(false));
       api.faults.push({ method: "GET", path: /^\/zones$/, times: 99, status: 403 });
       await expect(
-        ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST), api: bootstrap }),
+        ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES), api: bootstrap }),
       ).rejects.toThrow(/all zones/);
       expect(api.writes()).toEqual([]);
     });
@@ -762,5 +764,62 @@ describe("the wildcard capture check across zones of the same account", () => {
     const { api, verdict } = await verdictFor(clientZone());
     expect(verdict.status).toBe("ok");
     expect(api.requests.some((r) => r.path === "/zones")).toBe(false);
+  });
+
+  /**
+   * Without MORPH_INVENTORY_TOKEN_ALL_ZONES=1 nothing says the zone list is
+   * complete, so a chain that leaves the zone is never followed: the read is
+   * unavailable, even for a target no zone of the account could hold.
+   */
+  describe("without the operator's all-zones statement", () => {
+    async function readWithoutFlag(state: MockState) {
+      const { api, inventory, bootstrap } = await start(state);
+      const verdict = await reconcile({
+        read: () => readInventory(inventory, TARGET, MANIFEST),
+        compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" }),
+        delayMs: 0,
+        sleep: async () => {},
+      });
+      return { api, inventory, bootstrap, verdict };
+    }
+
+    const domainConnect = (route: boolean) =>
+      account(route, [cname("dns-domainconnect", `_domainconnect.${APEX}`, "_domainconnect.gd.domaincontrol.com")]);
+    const crossZoneProxied = (route: boolean) =>
+      account(route, [cname("dns-shop", `shop.${APEX}`, `origin.${NET.name}`)], [{ zone: NET, records: [aRecord("net-origin", `origin.${NET.name}`, true)] }]);
+
+    it.each([
+      ["the staging _domainconnect shape", domainConnect],
+      ["a cross-zone proxied target", crossZoneProxied],
+    ])("is unavailable for %s, before and after the Route exists, and reads no zone list", async (_label, build) => {
+      for (const route of [false, true]) {
+        const { api, verdict } = await readWithoutFlag(build(route));
+        expect(verdict.status, JSON.stringify(verdict)).toBe("unavailable");
+        if (verdict.status === "unavailable") {
+          expect(verdict.reason).toMatch(/MORPH_INVENTORY_TOKEN_ALL_ZONES is not 1/);
+          expect(verdict.reason).toMatch(/Zone → Zone → Read and Zone → DNS → Read on all zones of the account, then set MORPH_INVENTORY_TOKEN_ALL_ZONES=1/);
+        }
+        expect(api.requests.some((r) => r.path === "/zones")).toBe(false);
+      }
+    });
+
+    it("lets platform:ensure write nothing", async () => {
+      const { api, inventory, bootstrap } = await start(domainConnect(false));
+      await expect(
+        ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST), api: bootstrap }),
+      ).rejects.toThrow(/MORPH_INVENTORY_TOKEN_ALL_ZONES/);
+      expect(api.writes()).toEqual([]);
+    });
+
+    it("changes nothing when no chain leaves the zone", async () => {
+      const { api, verdict } = await readWithoutFlag(clientZone());
+      expect(verdict.status).toBe("ok");
+      expect(api.requests.some((r) => r.path === "/zones")).toBe(false);
+    });
+
+    it("with the flag, the same shapes give the current results", async () => {
+      await expectStrict(domainConnect, []);
+      await expectStrict(crossZoneProxied, [["dns-shop", `shop.${APEX}`]]);
+    });
   });
 });

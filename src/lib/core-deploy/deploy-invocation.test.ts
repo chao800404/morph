@@ -9,6 +9,7 @@ import {
   checkDeployEnvironment,
   checkPinnedTools,
   deployChildEnv,
+  inventoryTokenCoversAllZones,
   parseRunnerArgs,
   wranglerDeployArgv,
 } from "./deploy-invocation";
@@ -128,6 +129,20 @@ describe("the deploy environment", () => {
       checkDeployEnvironment({ ...DEPLOY_ENV, CLOUDFLARE_ACCOUNT_ID: "ffffffffffffffffffffffffffffffff" }, TARGET, { deployToken: true }),
     ).toHaveLength(1);
     expect(checkDeployEnvironment({ ...DEPLOY_ENV, MORPH_INVENTORY_API_TOKEN: "" }, TARGET, { deployToken: true })).toHaveLength(1);
+  });
+
+  it("takes MORPH_INVENTORY_TOKEN_ALL_ZONES only as 1 or unset", () => {
+    for (const value of [undefined, "", "1"]) {
+      expect(checkDeployEnvironment({ ...DEPLOY_ENV, MORPH_INVENTORY_TOKEN_ALL_ZONES: value }, TARGET, { deployToken: true })).toEqual([]);
+    }
+    for (const value of ["true", "yes", "0", " 1"]) {
+      expect(checkDeployEnvironment({ ...DEPLOY_ENV, MORPH_INVENTORY_TOKEN_ALL_ZONES: value }, TARGET, { deployToken: false })).toEqual([
+        expect.stringContaining("MORPH_INVENTORY_TOKEN_ALL_ZONES"),
+      ]);
+    }
+    expect(inventoryTokenCoversAllZones({ MORPH_INVENTORY_TOKEN_ALL_ZONES: "1" })).toBe(true);
+    expect(inventoryTokenCoversAllZones({})).toBe(false);
+    expect(inventoryTokenCoversAllZones({ MORPH_INVENTORY_TOKEN_ALL_ZONES: "true" })).toBe(false);
   });
 });
 
