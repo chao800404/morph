@@ -48,6 +48,7 @@ export const KNOWN_WINDOWS = Object.freeze([
   "starter-v32-full-start",
   "native-compat-published",
   "start-render-modes-hidden",
+  "start-render-modes-release",
   "preview-socket",
   "start-container-content-sync",
   "starter-upgrade-case-e",

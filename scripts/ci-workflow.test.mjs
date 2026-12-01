@@ -111,6 +111,13 @@ const STAGE3_JOBS = {
       spec: "start-render-modes-hidden.spec.ts",
       target: "start-render-modes-hidden.mjs",
     },
+    {
+      label: "render modes release",
+      id: "render_modes_release",
+      window: "start-render-modes-release",
+      spec: "start-render-modes-release.spec.ts",
+      target: "start-render-modes-release.mjs",
+    },
   ],
   "editor-e2e-container-preview": [
     {
@@ -828,7 +835,7 @@ const E2E_JOBS = {
   "editor-e2e-container": 33,
   "editor-e2e-container-presentation-ack": 33,
   "editor-e2e-container-publish": 64,
-  "editor-e2e-container-starter-publish": 75,
+  "editor-e2e-container-starter-publish": 95,
   "editor-e2e-container-preview": 55,
 };
 test("each E2E job's limit is its setup, Chromium install limit, E2E step limits and reserve, and the upload runs always", () => {
@@ -861,8 +868,8 @@ test("each E2E job's limit is its setup, Chromium install limit, E2E step limits
     const upload = steps.find((step) => /uses: actions\/upload-artifact@v4/.test(step));
     assert.ok(upload && /^ {8}if: always\(\)$/m.test(upload), key + ": the upload runs always");
   }
-  // 2 shard/full Start steps + the Stage 3 jobs' 17 container runs.
-  assert.equal(limits.length, 2 + 17);
+  // 2 shard/full Start steps + the Stage 3 jobs' 18 container runs.
+  assert.equal(limits.length, 2 + 18);
 });
 
 test("every E2E run writes a progress line per test, beside the line and JSON reports", () => {

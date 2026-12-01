@@ -25,8 +25,9 @@ import type { B1SourceFile } from "./theme-content-provenance";
  * The classifier does not read a route's `ssr` option (it asks where the
  * page learns which sections are hidden, which is the root route's
  * `beforeLoad` in every mode). Whether hiding then holds in each mode is the
- * E2E evidence's question (e2e/start-render-modes-hidden.spec.ts); this file
- * records what the classifier says before any of it runs. Expectations are
+ * E2E evidence's question (e2e/start-render-modes-hidden.spec.ts and
+ * e2e/start-render-modes-release.spec.ts); this file records what the
+ * classifier says before any of it runs. Expectations are
  * written by hand, never derived from the analysis.
  */
 
