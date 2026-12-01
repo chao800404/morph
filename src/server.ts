@@ -1,6 +1,10 @@
 import type { Register } from "@tanstack/react-router";
 import type { RequestHandler } from "@tanstack/react-start/server";
 import { keepImport } from "@/server/keep-import";
+import {
+  describeHttpMethod,
+  describeRequestRoute,
+} from "@/auth/auth-log-labels";
 
 /**
  * Worker entry.
@@ -128,12 +132,7 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
       }
       return auth.handler(request);
     },
-    storefrontCustomerApiHandler: async (
-      method,
-      path,
-      request,
-      resolved,
-    ) => {
+    storefrontCustomerApiHandler: async (method, path, request, resolved) => {
       const [
         { storeContextDal },
         { handleStoreCustomerRequest, handleStoreOrderTransferRequest },
@@ -156,12 +155,7 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
         return handleStoreCustomerRequest(method, path, request, context);
       }
       if (/^orders\/[^/]+\/transfer\/(request|cancel)$/.test(path)) {
-        return handleStoreOrderTransferRequest(
-          method,
-          path,
-          request,
-          context,
-        );
+        return handleStoreOrderTransferRequest(method, path, request, context);
       }
       return null;
     },
@@ -253,7 +247,10 @@ const loadBuildPreviewRequest = keepImport(
 async function requestPlane(request: Request) {
   const { resolveRequestPlane } = await loadStorefrontRouting();
   const { env } = await loadWorkersRuntime();
-  return resolveRequestPlane(request, env as unknown as Record<string, unknown>);
+  return resolveRequestPlane(
+    request,
+    env as unknown as Record<string, unknown>,
+  );
 }
 
 function notFound(): Response {
@@ -307,10 +304,8 @@ async function forwardToPreviewSandbox(
     // nothing past this point, Theme code included, can receive them.
     const { proxyPreviewModuleRequest, finishPreviewResponse } =
       await loadPreviewResponse();
-    const response = await proxyPreviewModuleRequest(
-      request,
-      (moduleRequest) =>
-        proxyToSandbox(moduleRequest, previewProxyEnv(bindings) as never),
+    const response = await proxyPreviewModuleRequest(request, (moduleRequest) =>
+      proxyToSandbox(moduleRequest, previewProxyEnv(bindings) as never),
     );
     if (response) {
       const durationMs = Date.now() - startedAt;
@@ -350,8 +345,7 @@ export default {
     // Dev only: a preview-host request parked past Morph's own Vite; see
     // dev-preview-passthrough.ts. A deployed Worker never restores one.
     if (import.meta.env.DEV) {
-      const { restoreDevPreviewRequest } =
-        await loadDevPreviewPassthrough();
+      const { restoreDevPreviewRequest } = await loadDevPreviewPassthrough();
       const restored = restoreDevPreviewRequest(request);
       if (restored) {
         request = restored;
@@ -388,7 +382,10 @@ export default {
     // Morph-owned public catalog reads that bypass the container. Which of
     // them reach the app is `resolveRequestPlane`'s decision below (reads on
     // an exact `pv-` host); the rest of that prefix is a 404.
-    if (url.hostname.startsWith("pv-") && !url.pathname.startsWith("/api/store/")) {
+    if (
+      url.hostname.startsWith("pv-") &&
+      !url.pathname.startsWith("/api/store/")
+    ) {
       try {
         const { servePreviewAccessRequest } = await loadPreviewAccessRequest();
         const previewAccessResponse = await servePreviewAccessRequest(
@@ -462,7 +459,7 @@ export default {
           // generation. The recreated handler still resolves the current
           // router and server-function entries per request.
           console.error(
-            `Opaque SSR failure after HMR for ${request.method} ${url.pathname}; recreating the Start handler once.`,
+            `Opaque SSR failure after HMR for ${describeHttpMethod(request.method)} ${describeRequestRoute(url.pathname)}; recreating the Start handler once.`,
           );
           handler = undefined;
           if (hotData) hotData.handler = undefined;

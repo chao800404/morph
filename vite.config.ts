@@ -17,7 +17,12 @@ import {
 } from "./src/server/dev-vite-module-routing";
 import { e2eWorkerConfig } from "./src/server/e2e-container-isolation";
 import { browserOnlyServerGuard } from "./src/lib/build/browser-only-server-guard";
-import { describeAuthEndpoint } from "./src/auth/auth-log-labels";
+import {
+  describeAuthEndpoint,
+  describeAuthError,
+  describeHttpMethod,
+  describePeer,
+} from "./src/auth/auth-log-labels";
 import { e2eKeepIdleConnections } from "./src/lib/build/e2e-keep-idle-connections";
 
 /**
@@ -54,10 +59,13 @@ function tanstackServerFnValidateFix(): Plugin {
           const query = new URLSearchParams(id.slice(queryIndex + 1));
           const fnId = query.get("id");
           if (fnId) {
-            const decoded = JSON.parse(Buffer.from(fnId, "base64url").toString("utf8"));
+            const decoded = JSON.parse(
+              Buffer.from(fnId, "base64url").toString("utf8"),
+            );
             if (typeof decoded.file === "string") {
               let sourceFile = decoded.file;
-              if (sourceFile.startsWith("/@id/")) sourceFile = sourceFile.slice(5);
+              if (sourceFile.startsWith("/@id/"))
+                sourceFile = sourceFile.slice(5);
               else if (sourceFile.startsWith("/@fs/")) {
                 sourceFile = sourceFile.slice(4);
                 sourceFile = sourceFile.replace(/^\/([A-Za-z]:\/)/, "$1");
@@ -132,7 +140,7 @@ function morphAuthSocketDiagnostics(): Plugin {
       server.httpServer?.on("connection", (socket) => {
         const id = nextSocketId++;
         socketMap.set(socket, id);
-        const remote = `${socket.remoteAddress}:${socket.remotePort}`;
+        const remote = describePeer(socket.remoteAddress);
         const openedAt = Date.now();
         socket.on("close", (hadError: boolean) => {
           const lifetime = Date.now() - openedAt;
@@ -141,9 +149,9 @@ function morphAuthSocketDiagnostics(): Plugin {
           );
         });
         socket.on("error", (err: Error) => {
-          const code = (err as NodeJS.ErrnoException).code ?? "UNKNOWN";
+          const label = describeAuthError(err);
           console.log(
-            `[auth-socket] #${id} (${remote}) socket error: code=${code} name=${err.name}`,
+            `[auth-socket] #${id} (${remote}) socket error: code=${label.code} name=${label.name}`,
           );
         });
         socket.on("timeout", () => {
@@ -155,24 +163,27 @@ function morphAuthSocketDiagnostics(): Plugin {
         const rawUrl = req.url ?? "";
         const pathname = rawUrl.split("?")[0] ?? "";
         if (pathname.includes("/api/auth/")) {
-          const socketId = req.socket ? socketMap.get(req.socket) ?? "?" : "?";
+          const socketId = req.socket
+            ? (socketMap.get(req.socket) ?? "?")
+            : "?";
           const remote = req.socket
-            ? `${req.socket.remoteAddress}:${req.socket.remotePort}`
+            ? describePeer(req.socket.remoteAddress)
             : "unknown";
+          const method = describeHttpMethod(req.method);
           const endpoint = describeAuthEndpoint(pathname);
           const t0 = Date.now();
           console.log(
-            `[auth-http-entry] ${req.method} ${endpoint} socket=#${socketId} remote=${remote}`,
+            `[auth-http-entry] ${method} ${endpoint} socket=#${socketId} remote=${remote}`,
           );
           res.on("finish", () => {
             console.log(
-              `[auth-http-exit] ${req.method} ${endpoint} status=${res.statusCode} socket=#${socketId} in ${Date.now() - t0}ms`,
+              `[auth-http-exit] ${method} ${endpoint} status=${res.statusCode} socket=#${socketId} in ${Date.now() - t0}ms`,
             );
           });
           res.on("close", () => {
             if (!res.writableEnded) {
               console.log(
-                `[auth-http-abort] ${req.method} ${endpoint} connection closed before end socket=#${socketId} after ${Date.now() - t0}ms`,
+                `[auth-http-abort] ${method} ${endpoint} connection closed before end socket=#${socketId} after ${Date.now() - t0}ms`,
               );
             }
           });

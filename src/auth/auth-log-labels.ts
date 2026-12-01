@@ -79,3 +79,95 @@ export function describeAuthError(error: unknown): {
     code: (typeof code === "string" && KNOWN_ERROR_CODES.get(code)) || "none",
   };
 }
+
+const KNOWN_HTTP_METHODS: ReadonlySet<string> = new Set([
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+]);
+
+/**
+ * A constant method name for a log line: one of the standard methods, else
+ * `"other"`. A request can carry any method token, so the raw value is never
+ * logged.
+ */
+export function describeHttpMethod(method: unknown): string {
+  return typeof method === "string" && KNOWN_HTTP_METHODS.has(method)
+    ? method
+    : "other";
+}
+
+/**
+ * `"local"` for a loopback peer address, otherwise `"remote"`. The address
+ * itself is never logged.
+ */
+export function describePeer(address: unknown): "local" | "remote" {
+  if (typeof address !== "string") return "remote";
+  return address === "127.0.0.1" ||
+    address === "::1" ||
+    address === "::ffff:127.0.0.1"
+    ? "local"
+    : "remote";
+}
+
+/**
+ * A log label for any request path: `auth/<endpoint>` under `/api/auth/`,
+ * otherwise `"other"`. Never echoes the path.
+ */
+export function describeRequestRoute(pathname: string): string {
+  return pathname.startsWith("/api/auth/")
+    ? `auth/${describeAuthEndpoint(pathname)}`
+    : "other";
+}
+
+type BetterAuthLogLevel = "debug" | "info" | "warn" | "error";
+
+// Better Auth builds its log messages with the request's values inlined
+// (`Invalid callbackURL: <url>`, the trusted-origin list, the error object).
+// Each prefix below is a message it emits; the matching entry is the only text
+// written. Anything unrecognised is withheld rather than printed.
+const BETTER_AUTH_LOG_CATEGORIES: ReadonlyArray<readonly [string, string]> = [
+  ["Invalid callbackURL", "callback URL rejected (origin mismatch)"],
+  ["Invalid redirectURL", "redirect URL rejected (origin mismatch)"],
+  ["Invalid errorCallbackURL", "error callback URL rejected (origin mismatch)"],
+  [
+    "Invalid newUserCallbackURL",
+    "new-user callback URL rejected (origin mismatch)",
+  ],
+  ["Invalid origin", "request origin rejected (origin mismatch)"],
+  ["Invalid ", "URL rejected (origin mismatch)"],
+  ["If it's a valid URL", "trusted-origins hint withheld"],
+  [
+    "Blocked cross-site navigation login attempt",
+    "cross-site navigation login blocked",
+  ],
+  ["Endpoint path conflicts", "plugin endpoint path conflict"],
+  ["INTERNAL_SERVER_ERROR", "internal server error"],
+];
+
+/**
+ * Better Auth's `logger.log`: writes a fixed level and a constant category,
+ * never the message text, its arguments, a URL, a query or an error object.
+ * The default logger prints rejected callback URLs and error objects verbatim,
+ * in production too.
+ */
+export function logBetterAuthMessage(
+  level: BetterAuthLogLevel,
+  message: unknown,
+  ..._args: unknown[]
+): void {
+  const text = typeof message === "string" ? message : "";
+  const category =
+    BETTER_AUTH_LOG_CATEGORIES.find(([prefix]) =>
+      text.startsWith(prefix),
+    )?.[1] ?? "message withheld";
+  const line = `[better-auth] ${category}`;
+  if (level === "error") console.error(line);
+  else if (level === "warn") console.warn(line);
+  else if (level === "info") console.info(line);
+  else console.debug(line);
+}

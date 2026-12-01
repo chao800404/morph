@@ -5,6 +5,7 @@ import {
   resolvePublicOrigin,
   type PublicOriginEnv,
 } from "@/server/public-origin";
+import { describeAuthError, logBetterAuthMessage } from "./auth-log-labels";
 import { buildAuthTrustedOrigins } from "./auth-trusted-origins";
 import { DISABLED_AUTH_PATHS } from "./disabled-auth-paths";
 import { resolveStorefrontTrustedOrigin } from "./storefront-origin";
@@ -42,7 +43,7 @@ async function endPreviewAccess(
   } catch (error) {
     console.error("[preview-access] revocation hook did not run", {
       hook,
-      error: error instanceof Error ? error.name : typeof error,
+      error: describeAuthError(error).name,
     });
   }
 }
@@ -191,6 +192,9 @@ function createAuth(
     }),
     secret: env?.BETTER_AUTH_SECRET || process.env.BETTER_AUTH_SECRET,
     baseURL,
+    // The default logger prints rejected callback URLs (query values
+    // included) and error objects; this one writes a constant category only.
+    logger: { level: "warn", log: logBetterAuthMessage },
     trustedOrigins: buildAuthTrustedOrigins({
       baseURL,
       isProduction: isProductionRuntime((env ?? {}) as PublicOriginEnv),
@@ -413,7 +417,9 @@ export function createStorefrontAuth(
     isProductionRuntime((env ?? {}) as PublicOriginEnv),
   );
   if (!trustedOrigin) {
-    throw new Error("The request origin does not match the resolved storefront");
+    throw new Error(
+      "The request origin does not match the resolved storefront",
+    );
   }
   return createAuth(env, requestUrl, [trustedOrigin], {
     refuseStaffSessions: true,
