@@ -557,6 +557,60 @@ describe("round 6: the Workers lists are unpaginated; paging rules elsewhere; ow
     await expect(pagedList(api)).rejects.toThrow(message);
   });
 
+  it.each([
+    ["a cursor", { cursor: "eyJuZXh0Ijoy" }, /signals more data \(cursor/],
+    ["cursors", { cursors: { after: "abc" } }, /signals more data \(cursors/],
+    ["a next_cursor", { next_cursor: "abc" }, /signals more data \(next_cursor/],
+    ["a next link", { next: "/zones?page=2" }, /signals more data \(next /],
+    ["has_more", { has_more: true }, /signals more data \(has_more true/],
+    ["page 2 for a page-1 request", { page: 2 }, /answered page 2/],
+    ["a page given as a string", { page: "1" }, /answered page "1"/],
+    ["a count given as a string", { count: "4" }, /says "4" entries/],
+    ["per_page 0", { per_page: 0 }, /states per_page 0/],
+  ])("paged: a single, otherwise complete page with %s is unavailable", async (_label, extra, message) => {
+    const state = healthyState();
+    const api = await startMockCloudflareApi(state, {
+      handlers: [
+        (request) =>
+          request.path === `/accounts/${ACCOUNT}/workers/domains`
+            ? {
+                status: 200,
+                body: {
+                  success: true,
+                  errors: [],
+                  result: state.domains.slice(0, 4),
+                  result_info: { page: 1, per_page: 20, count: 4, total_count: 4, total_pages: 1, ...extra },
+                },
+              }
+            : undefined,
+      ],
+    });
+    apis.push(api);
+    await expect(pagedList(api)).rejects.toThrow(message);
+  });
+
+  it("paged: empty cursor fields beside complete offset totals are accepted", async () => {
+    const state = healthyState();
+    const api = await startMockCloudflareApi(state, {
+      handlers: [
+        (request) =>
+          request.path === `/accounts/${ACCOUNT}/workers/domains`
+            ? {
+                status: 200,
+                body: {
+                  success: true,
+                  errors: [],
+                  result: state.domains.slice(0, 4),
+                  result_info: { page: 1, per_page: 20, count: 4, total_count: 4, total_pages: 1, cursor: "", cursors: {}, has_more: false },
+                },
+              }
+            : undefined,
+      ],
+    });
+    apis.push(api);
+    expect(await pagedList(api)).toHaveLength(4);
+  });
+
   it("paged: an id repeated on a later page is unavailable, whatever else changed with it", async () => {
     const state = healthyState();
     const first = state.domains[0]!;

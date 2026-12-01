@@ -799,6 +799,35 @@ describe("the wildcard capture check for CNAME chains (conservative rule)", () =
       expect(reason).toMatch(message);
     });
 
+    it("is unavailable on a one-page DNS answer whose cursor signals another page", async () => {
+      // Counts match and total_pages is 1, but result_info.cursor says there
+      // is more: contradictory metadata is never believed.
+      const state = account(true, [cname("dns-shop", `shop.${APEX}`, `origin.${APEX}`), aRecord("dns-origin", `origin.${APEX}`, false)]);
+      const records = state.dns![ZONE]!;
+      const withCursor: CustomHandler = (request) => {
+        if (request.method !== "GET" || request.path !== `/zones/${ZONE}/dns_records`) return undefined;
+        return {
+          status: 200,
+          body: {
+            success: true,
+            errors: [],
+            result: records,
+            result_info: { page: 1, per_page: 5000000, count: records.length, total_count: records.length, total_pages: 1, cursor: "eyJwYWdlIjoyfQ" },
+          },
+        };
+      };
+      const { api, inventory } = await start(state, [withCursor]);
+      const verdict = await reconcile({
+        read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
+        compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" }),
+        delayMs: 0,
+        sleep: async () => {},
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("unavailable");
+      if (verdict.status === "unavailable") expect(verdict.reason).toMatch(/DNS records .* signals more data \(cursor/);
+      expect(api.writes()).toEqual([]);
+    });
+
     it("is unavailable on a DNS record repeated within the platform zone's page", async () => {
       // A stale record listed twice (a new timestamp on the copy) fills the
       // count while the NS delegation is left out; without the NS record,

@@ -191,6 +191,17 @@ export async function readCloudflareList(
 
 type PagedRead = { items: unknown[]; totalCount: number; pages: number };
 
+/** A cursor, a next link or `has_more` in a `result_info`: what it says, or null. */
+function continuationSignal(info: Record<string, unknown>): string | null {
+  for (const key of ["cursor", "cursors", "next_cursor", "next", "next_page", "next_page_url"]) {
+    const value = info[key];
+    const empty = value === undefined || value === null || value === "" || (typeof value === "object" && Object.keys(value as object).length === 0);
+    if (!empty) return `${key} ${JSON.stringify(value)}`;
+  }
+  if (info.has_more === true || info.more === true) return `${info.has_more === true ? "has_more" : "more"} true`;
+  return null;
+}
+
 /** One complete pass over a paged list (see `readCloudflareList`). */
 async function readPagesOnce(
   transport: CloudflareTransport,
@@ -223,15 +234,25 @@ async function readPagesOnce(
     if (info.total_pages !== undefined && !isCount(info.total_pages)) {
       throw new CloudflareReadError(`${label}: page ${page} states total_pages ${JSON.stringify(info.total_pages)}; the list cannot be shown complete`);
     }
+    // Offset paging is described by page/per_page/count/totals only. Any sign
+    // of another page beyond those (a cursor, a next link, `has_more`)
+    // contradicts them, and the answer is not believed.
+    const continuation = continuationSignal(info as Record<string, unknown>);
+    if (continuation) {
+      throw new CloudflareReadError(`${label}: page ${page} signals more data (${continuation}) beside its offset totals; the list cannot be shown complete`);
+    }
+    if (info.per_page !== undefined && !(isCount(info.per_page) && info.per_page > 0)) {
+      throw new CloudflareReadError(`${label}: page ${page} states per_page ${JSON.stringify(info.per_page)}; the list cannot be shown complete`);
+    }
     const declaredPerPage = typeof info.per_page === "number" ? info.per_page : perPage;
     if (declaredPerPage !== null && result.length > declaredPerPage) {
       throw new CloudflareReadError(`${label}: page ${page} carries ${result.length} entries, more than per_page ${declaredPerPage}`);
     }
-    if (typeof info.count === "number" && info.count !== result.length) {
-      throw new CloudflareReadError(`${label}: page ${page} says ${info.count} entries and carries ${result.length}`);
+    if (info.count !== undefined && info.count !== result.length) {
+      throw new CloudflareReadError(`${label}: page ${page} says ${JSON.stringify(info.count)} entries and carries ${result.length}`);
     }
-    if (typeof info.page === "number" && info.page !== page) {
-      throw new CloudflareReadError(`${label}: asked for page ${page}, the API answered page ${info.page}`);
+    if (info.page !== undefined && info.page !== page) {
+      throw new CloudflareReadError(`${label}: asked for page ${page}, the API answered page ${JSON.stringify(info.page)}`);
     }
     const pageTotal = info.total_count;
     const pagePages = typeof info.total_pages === "number" ? info.total_pages : null;

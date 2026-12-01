@@ -534,14 +534,23 @@ list and what was wrong with it.
   preview Route create, the wildcard DNS record create) is planned again from
   a fresh read immediately before it and checked by a read just after it, and
   the run ends with a strict verification. If any of these reads fails, the
-  run stops there, and a failed final verification is reported as
-  unavailable. Writes already made in the same run stay committed, including
-  the write a failed after-read was checking. Running `platform:ensure` again
-  resumes from what is present.
-- **After Wrangler in a deploy:** the post-deploy inventory runs once Wrangler
-  has started. If it is unavailable, the new Worker version is already
-  deployed. The run reports the verification as unavailable and does not roll
-  anything back. Re-run `deploy:verify` to settle it.
+  run stops there.
+  - Writes that an earlier after-read confirmed stay in place.
+  - The outcome of the write a failed after-read was checking is
+    **unverified**: the request was sent, and it may or may not have taken
+    effect.
+  - A failed final verification leaves the whole run unverified and is
+    reported as unavailable.
+  - Running `platform:ensure` again reads what is actually present and
+    resumes from there.
+- **In a deploy, once Wrangler has been started:** the post-deploy inventory
+  runs whatever Wrangler did. That includes a Wrangler run that exited
+  non-zero, even one that failed before uploading anything, because an upload
+  can commit before a later step fails. If this check is unavailable, the
+  deployment's outcome is **unverified**: the new Worker version may or may
+  not be live, and the bindings were not confirmed. The run reports the
+  verification as unavailable, together with any Wrangler failure, and rolls
+  nothing back. Run `deploy:verify` to settle what is deployed and bound.
 
 **`MORPH_INVENTORY_TOKEN_ALL_ZONES`** is set in the deploy shell, to `1` or
 left unset (empty counts as unset; any other value is refused). Setting it
