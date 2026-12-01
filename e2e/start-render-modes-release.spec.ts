@@ -116,6 +116,11 @@ test.describe("Start render modes keep hidden sections out", () => {
     `http://${HOST}:${new URL(test.info().project.use.baseURL!).port}`;
 
   test.beforeAll(async ({ browser }) => {
+    // The group's 30 min timeout covers the tests, not this hook, which
+    // otherwise gets the project's 60 s. Seeding, the Hide/Show replay and
+    // opening every route in the editor (each with its own 180 s bound)
+    // need more than that on a slow runner (PR #529 attempt 1).
+    test.setTimeout(15 * 60_000);
     await theme.seed(browser);
     shared = theme.shared;
     scope = theme.scope;
