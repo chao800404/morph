@@ -478,7 +478,10 @@ describe("EditorSectionsPanel editable node tree", () => {
     // The section keeps its own name; `section#hero-shell` goes beside it.
     fireEvent.click(screen.getByRole("button", { name: "hero" }));
     expect(screen.getByText("section#hero-shell")).toBeTruthy();
-    expect(onSelectEditableNode).toHaveBeenCalledWith(rootNode.target);
+    expect(onSelectEditableNode).toHaveBeenCalledWith(
+      rootNode.target,
+      "section-root",
+    );
     expect(onSearchChange).not.toHaveBeenCalled();
     // Once, and on the section row itself: hoisting the root means the section
     // row stands for it, so that row has to answer which node it is. Rendering
@@ -605,7 +608,10 @@ describe("EditorSectionsPanel editable node tree", () => {
     expect(
       screen.getByRole("button", { name: "hero" }).getAttribute("data-active"),
     ).toBe("true");
-    expect(onSelectEditableNode).toHaveBeenCalledWith(editableNodes[1].target);
+    expect(onSelectEditableNode).toHaveBeenCalledWith(
+      editableNodes[1].target,
+      "field-row",
+    );
     expect(onSearchChange).not.toHaveBeenCalled();
 
     // Selection is controlled by the shell. Re-rendering with a cleared
@@ -680,7 +686,10 @@ describe("EditorSectionsPanel editable node tree", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Heading" }));
-    expect(onSelectEditableNode).toHaveBeenCalledWith(editableNodes[1].target);
+    expect(onSelectEditableNode).toHaveBeenCalledWith(
+      editableNodes[1].target,
+      "field-row",
+    );
 
     rendered.rerender(
       <QueryClientProvider client={client}>
@@ -1251,7 +1260,10 @@ describe("EditorSectionsPanel page structure", () => {
     });
 
     fireEvent.click(headerRow);
-    expect(onSelectEditableNode).toHaveBeenCalledWith(layoutNodes[0].target);
+    expect(onSelectEditableNode).toHaveBeenCalledWith(
+      layoutNodes[0].target,
+      "section-root",
+    );
     expect(onSearchChange).not.toHaveBeenCalled();
     expect(headerToggle.getAttribute("aria-expanded")).toBe("false");
 

@@ -6,6 +6,7 @@ import {
   captureSelectionSourceBaseline,
   selectionSourceIsCurrent,
   fieldSelectionKey,
+  lookupSelectionBaseline,
   sourceGenerationForFreshSelection,
 } from "./selection-source-baseline";
 
@@ -172,5 +173,67 @@ describe("a proven field's source generation", () => {
     expect(resolve({ path: "imagePosition", itemId: null, stored: {} })).toBe(
       3,
     );
+  });
+});
+
+describe("lookupSelectionBaseline", () => {
+  const at = (generation: number) =>
+    captureSelectionSourceBaseline("selection", generation);
+  const baselines = (
+    entries: Array<[string, ReturnType<typeof at> | null]>,
+    routePath = "/",
+  ) =>
+    new Map(
+      entries.map(([path, baseline]) => [
+        fieldSelectionKey("hero", path, routePath),
+        baseline,
+      ]),
+    );
+
+  it("finds the field's own capture first, then an ancestor's, then the section's", () => {
+    const all = baselines([
+      ["", at(1)],
+      ["items", at(2)],
+      ["items.0.title", at(3)],
+    ]);
+    expect(lookupSelectionBaseline(all, "hero", "items.0.title")).toEqual({
+      kind: "exact",
+      baseline: at(3),
+    });
+    expect(lookupSelectionBaseline(all, "hero", "items.1.title")).toEqual({
+      kind: "ancestor",
+      baseline: at(2),
+    });
+    expect(lookupSelectionBaseline(all, "hero", "heading")).toEqual({
+      kind: "section",
+      baseline: at(1),
+    });
+    expect(lookupSelectionBaseline(all, "hero", "")).toEqual({
+      kind: "section",
+      baseline: at(1),
+    });
+  });
+
+  it("a failed capture is found as itself, not passed over for the section's", () => {
+    const tombstoned = baselines([
+      ["", at(1)],
+      ["heading", null],
+    ]);
+    expect(lookupSelectionBaseline(tombstoned, "hero", "heading")).toEqual({
+      kind: "exact",
+      baseline: null,
+    });
+  });
+
+  it("finds nothing on another section or route", () => {
+    const one = baselines([["heading", at(4)]]);
+    expect(lookupSelectionBaseline(one, "other", "heading")).toEqual({
+      kind: "none",
+      baseline: null,
+    });
+    expect(lookupSelectionBaseline(one, "hero", "heading", "/about")).toEqual({
+      kind: "none",
+      baseline: null,
+    });
   });
 });
