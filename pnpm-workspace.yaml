@@ -42,15 +42,28 @@ onlyBuiltDependencies:
 overrides:
   '@babel/core': 7.29.7
   '@rvf/set-get': 7.0.2
-  # Not a security pin. `router-generator-1-167-40` is a test-only alias: the
+  # Not security pins. `router-generator-1-167-40` is a test-only alias: the
   # second exact route-generator version the route manifest supports
-  # (theme-framework/route-manifest-start-contract.test.ts). Its own dependency
-  # is router-core 1.171.34, and a second router-core in the lockfile moves the
-  # app's `@tanstack/router-core` peers (react-router-devtools,
-  # react-router-ssr-query) onto it. The generator imports one constant from
-  # router-core (`rootRouteId`), so the alias uses the app's version and the
-  # app's dependency graph stays exactly as it was.
+  # (theme-framework/route-manifest-start-contract.test.ts). Installed as
+  # published, it brings versions of shared packages the app does not have,
+  # and they change the app's own install:
+  # - router-core 1.171.34 moves the app's `@tanstack/router-core` peers
+  #   (react-router-devtools, react-router-ssr-query) onto it;
+  # - @babel/types 7.29.15 (with parser 7.29.15 and generator 7.29.16, through
+  #   router-utils 1.162.3) can be the copy a machine hoists, and
+  #   `pnpm typecheck` then fails in src/lib/storefront/ast on two @babel/types
+  #   that do not agree.
+  # So the alias's chain uses the versions the app's own router-generator
+  # 1.167.21 chain already resolves to. The lockfile gains exactly two
+  # packages, `@tanstack/router-generator@1.167.40` and
+  # `@tanstack/router-utils@1.162.3`, and no new version of anything else.
+  # The two generators' dist directories are byte-identical.
   '@tanstack/router-generator@1.167.40>@tanstack/router-core': 1.171.15
+  '@tanstack/router-generator@1.167.40>@babel/types': 7.29.7
+  '@tanstack/router-generator@1.167.40>zod': 4.4.3
+  '@tanstack/router-utils@1.162.3>@babel/generator': 7.29.7
+  '@tanstack/router-utils@1.162.3>@babel/parser': 7.29.7
+  '@tanstack/router-utils@1.162.3>@babel/types': 7.29.7
   browserslist: 4.28.7
   defu: 6.1.5
   dompurify: 3.4.13
