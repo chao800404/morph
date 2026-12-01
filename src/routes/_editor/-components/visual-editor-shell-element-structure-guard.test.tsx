@@ -995,3 +995,59 @@ describe("putting the frame back after a drop", () => {
     expect(document.querySelector("iframe")).not.toBe(frameBefore);
   });
 });
+
+/** codex-review-w1-diff-r3.md: the remaining refusal, and drops while a reset is held. */
+describe("drops the frame cannot be shown back yet, and section library source", () => {
+  const inlineEditing = (editing: boolean) =>
+    fromPreview({
+      type: "morph:storefront-preview-inline-text-editing",
+      editing,
+    });
+  const said = (text: string) =>
+    [
+      ...vi.mocked(toast.info).mock.calls,
+      ...vi.mocked(toast.warning).mock.calls,
+    ].some((call) => String(call[0]).includes(text));
+
+  it("a drop in section library source is refused and puts the frame back", async () => {
+    await settled(OPEN);
+    const frameBefore = document.querySelector("iframe");
+    fromPreview({
+      type: "morph:storefront-preview-commit-sibling-reorder",
+      sectionId: "hero",
+      sourceFilePath: "src/components/sections/GuardHero.tsx",
+      draggedNodeId: "8:5",
+      targetNodeId: "9:7",
+    });
+    await waitFor(() => expect(said("is section library source")).toBe(true));
+    await tick(50);
+
+    expect(proposalBar()).toBeNull();
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+  });
+
+  it("while a reset waits for an open inline edit, a valid drop is refused, said, and the reset still happens after the edit", async () => {
+    await settled(OPEN);
+    inlineEditing(true);
+    const frameBefore = document.querySelector("iframe");
+    // Refused: the frame is to be put back, once the edit is over.
+    siblingReorderFromFrame(OPEN, "hero", "banner");
+    await waitFor(() =>
+      expect(warned(DESIGN_ELEMENT_SECTIONS_MESSAGE)).toBe(true),
+    );
+    // A valid move now: no proposal while the canvas shows the earlier drop.
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await tick(50);
+    expect(proposalBar()).toBeNull();
+    expect(said("Finish editing the text first")).toBe(true);
+    expect(document.querySelector("iframe")).toBe(frameBefore);
+
+    inlineEditing(false);
+    await tick(50);
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(proposalBar()).toBeNull();
+    expect(sentSaves()).toEqual([]);
+  });
+});

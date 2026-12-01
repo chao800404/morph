@@ -64,6 +64,9 @@ export function frameReorderProposalText(
   return `Swap “${proposal.draggedLabel}” and “${proposal.targetLabel}”`;
 }
 
+export const FRAME_REORDER_EDIT_OPEN_NOTICE =
+  "Finish editing the text first, then drag again.";
+
 export const FRAME_REORDER_ONE_AT_A_TIME_NOTICE =
   "One move at a time: the preview was put back. Drag again, then Apply or Cancel.";
 

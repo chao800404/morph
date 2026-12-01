@@ -341,6 +341,7 @@ import {
   createActivityRateLimiter,
   createFocusedFieldTracker,
   FRAME_ACTIVITY_INTERVAL_MS,
+  FRAME_REORDER_EDIT_OPEN_NOTICE,
   FRAME_REORDER_ONE_AT_A_TIME_NOTICE,
   FRAME_HISTORY_SHORTCUT_NOTICE,
   frameFollowPromptText,
@@ -11084,7 +11085,12 @@ export function VisualEditorShell({
    */
   const planThemeFileSiblingSwap = useCallback(
     (filePath: string, draggedNodeId: string, targetNodeId: string) => {
-      if (refuseSectionTemplateWrite(filePath)) return null;
+      // Every refusal puts the frame back: the bridge has already swapped
+      // the two elements on the canvas.
+      if (refuseSectionTemplateWrite(filePath)) {
+        requestFrameReset();
+        return null;
+      }
       const workspaceFile = useThemeWorkspaceStore
         .getState()
         .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
@@ -11095,6 +11101,7 @@ export function VisualEditorShell({
         themeFiles.find((file) => file.path === filePath)?.content;
       if (!currentSource) {
         toast.error(`Cannot reorder: source file ${filePath} is unavailable.`);
+        requestFrameReset();
         return null;
       }
 
@@ -20947,6 +20954,16 @@ export function VisualEditorShell({
   );
   useEffect(() => {
     frameReorderProposeRef.current = (request) => {
+      // The frame still shows an earlier drop, put back only once the
+      // inline edit open in it is over: a move proposed now would be planned
+      // on the source while the canvas shows something else. Refused, and
+      // the held reset is kept.
+      if (frameResetHeldRef.current) {
+        toast.info(FRAME_REORDER_EDIT_OPEN_NOTICE, {
+          id: "frame-reorder-edit-open",
+        });
+        return;
+      }
       // A second drop while a move is shown: the frame now shows both, which
       // is not one move Apply could commit. Both are withdrawn and the frame
       // goes back to the source order, so what is shown is what is stored.
