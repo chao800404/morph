@@ -144,13 +144,20 @@ async function getEnvelope(transport: CloudflareTransport, label: string, pathAn
  *   - no identity key (an entry's `id` unless `key` says otherwise) may come
  *     back twice: a repeat, whatever else changed with it (a `modified_on`),
  *     means the list shifted while it was read, and a shifted list proves
- *     nothing about what it left out.
+ *     nothing about what it left out;
+ *   - page 1 asks for `perPage` (the endpoint's documented maximum), so most
+ *     lists come back as one page, one atomic answer;
+ *   - a list that spans more than one page is read a second time, and both
+ *     reads must carry the same `total_count` and the same set of
+ *     (identity key, `modified_on`): anything else means the list changed
+ *     during the read, which is unavailable (a retry settles a transient
+ *     change).
  */
 export async function readCloudflareList(
   transport: CloudflareTransport,
   label: string,
   path: string,
-  options: Readonly<{ paged: boolean; key?: (entry: unknown) => string }>,
+  options: Readonly<{ paged: boolean; key?: (entry: unknown) => string; perPage?: number }>,
 ): Promise<unknown[]> {
   if (!options.paged) {
     const { result, info } = await getEnvelope(transport, label, path);
@@ -181,17 +188,60 @@ export async function readCloudflareList(
     return result;
   }
 
+  const first = await readPagesOnce(transport, label, path, options);
+  if (first.pages <= 1) return first.items;
+  // Offset pagination is not a snapshot: a record deleted on a page already
+  // read shifts a later one onto that page, and a record added afterwards
+  // keeps every id unique and the total right while the shifted one is
+  // never seen. One page is one atomic answer; more than one page is read a
+  // second time, and both reads must name the same entries in the same
+  // version.
+  const second = await readPagesOnce(transport, label, path, options);
+  const versions = (read: PagedRead) => read.items.map((entry) => `${read.keyOf(entry)}@${modifiedOn(entry)}`).sort();
+  const a = versions(first);
+  const b = versions(second);
+  if (first.totalCount !== second.totalCount || a.length !== b.length || a.some((value, index) => value !== b[index])) {
+    const onlyFirst = a.filter((value) => !b.includes(value));
+    const onlySecond = b.filter((value) => !a.includes(value));
+    throw new CloudflareReadError(
+      `${label}: the list changed during the read (total ${first.totalCount} then ${second.totalCount}; only in the first read: ${onlyFirst.join(", ") || "nothing"}; only in the second: ${onlySecond.join(", ") || "nothing"}); retry`,
+    );
+  }
+  return second.items;
+}
+
+type PagedRead = { items: unknown[]; totalCount: number; pages: number; keyOf: (entry: unknown) => string };
+
+function modifiedOn(entry: unknown): string {
+  const value = (entry as { modified_on?: unknown } | null)?.modified_on;
+  return typeof value === "string" ? value : "";
+}
+
+/** One complete pass over a paged list (see `readCloudflareList`). */
+async function readPagesOnce(
+  transport: CloudflareTransport,
+  label: string,
+  path: string,
+  options: Readonly<{ key?: (entry: unknown) => string; perPage?: number }>,
+): Promise<PagedRead> {
   const keyOf = options.key ?? defaultListKey;
   const items: unknown[] = [];
   const keys = new Set<string>();
   let totalCount = 0;
   let totalPages: number | null = null;
   let perPage: number | null = null;
+  let pages = 0;
   const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+  const join = path.includes("?") ? "&" : "?";
   for (let page = 1; ; page += 1) {
     if (page > MAX_PAGES) throw new CloudflareReadError(`${label}: more than ${MAX_PAGES} pages`);
-    const query = page === 1 ? "" : `${path.includes("?") ? "&" : "?"}page=${page}${perPage ? `&per_page=${perPage}` : ""}`;
+    // Page 1 asks for the largest page the endpoint documents; later pages
+    // repeat the page size the API answered with.
+    const askPerPage = page === 1 ? (options.perPage ?? null) : (perPage ?? options.perPage ?? null);
+    const params = [...(page === 1 ? [] : [`page=${page}`]), ...(askPerPage ? [`per_page=${askPerPage}`] : [])];
+    const query = params.length > 0 ? `${join}${params.join("&")}` : "";
     const { result, info } = await getEnvelope(transport, label, `${path}${query}`);
+    pages += 1;
     if (!info) throw new CloudflareReadError(`${label}: page ${page} of a paginated list carries no result_info`);
     if (!isCount(info.total_count)) {
       throw new CloudflareReadError(`${label}: page ${page} states no total_count (${JSON.stringify(info.total_count ?? null)}); the list cannot be shown complete`);
@@ -256,7 +306,7 @@ export async function readCloudflareList(
   if (totalCount !== items.length) {
     throw new CloudflareReadError(`${label}: incomplete list (${items.length} of ${totalCount})`);
   }
-  return items;
+  return { items, totalCount, pages, keyOf };
 }
 
 /** An entry's identity in a paged list: its `id`, or (lacking one) the whole entry. */
@@ -341,6 +391,20 @@ export type InventoryApi = Readonly<{
   queryD1(databaseId: string, sql: string): Promise<Record<string, unknown>[]>;
 }>;
 
+/**
+ * The largest `per_page` each paged endpoint documents (Cloudflare API
+ * reference, checked 2026-12-01):
+ * - List DNS Records, `GET /zones/{zone_id}/dns_records`: `per_page`
+ *   minimum 1, maximum 5000000
+ *   (https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/);
+ * - List Zones, `GET /zones`: `per_page` minimum 5, maximum 50
+ *   (https://developers.cloudflare.com/api/resources/zones/methods/list/).
+ * The answer's own `per_page` is what is believed; a list still split over
+ * pages is read twice (see `readCloudflareList`).
+ */
+export const DNS_RECORDS_MAX_PER_PAGE = 5_000_000;
+export const ZONES_MAX_PER_PAGE = 50;
+
 export function createInventoryApi(transport: CloudflareTransport): InventoryApi {
   const account = `/accounts/${transport.accountId}`;
   return {
@@ -372,6 +436,7 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
       // (an NS delegation, a proxied record) would go unseen.
       const items = await readCloudflareList(transport, `DNS records (zone ${zoneId})`, `/zones/${zoneId}/dns_records`, {
         paged: true,
+        perPage: DNS_RECORDS_MAX_PER_PAGE,
         key: (entry) => `record ${String((entry as { id?: unknown } | null)?.id)}`,
       });
       return items.map(toDnsRecord);
@@ -382,7 +447,7 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
         transport,
         `Zones (account ${transport.accountId})`,
         `/zones?account.id=${encodeURIComponent(transport.accountId)}`,
-        { paged: true, key: (entry) => `zone ${String((entry as { id?: unknown } | null)?.id)}` },
+        { paged: true, perPage: ZONES_MAX_PER_PAGE, key: (entry) => `zone ${String((entry as { id?: unknown } | null)?.id)}` },
       );
       return items.map((entry) => toAccountZone(entry, transport.accountId));
     },

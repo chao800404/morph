@@ -55,15 +55,19 @@ export type MockState = {
   dns?: Record<string, MockDnsRecord[]>;
 };
 
-/** Page size of the mock's DNS list (the real endpoint's default is 100). */
+/**
+ * Largest page size of the mock's DNS list. The client asks for the
+ * documented maximum; the mock answers with at most this many, so multi-page
+ * reads (and the second pass over them) stay exercised.
+ */
 export const MOCK_DNS_PER_PAGE = 2;
 
-/** Page size of the mock's zone list (the real endpoint's default is 20). */
+/** Largest page size of the mock's zone list, the same way. */
 export const MOCK_ZONES_PER_PAGE = 2;
 
-/** A paginated answer, as the real DNS and zone lists give one. */
-function okPage(all: unknown[], request: RecordedRequest, defaultPerPage: number): Reply {
-  const perPage = Number(request.query.get("per_page") ?? defaultPerPage);
+/** A paginated answer, as the real DNS and zone lists give one, its page size capped at `maxPerPage`. */
+function okPage(all: unknown[], request: RecordedRequest, maxPerPage: number): Reply {
+  const perPage = Math.min(Number(request.query.get("per_page") ?? maxPerPage), maxPerPage);
   const page = Number(request.query.get("page") ?? 1);
   const slice = all.slice((page - 1) * perPage, page * perPage);
   return ok(slice, {

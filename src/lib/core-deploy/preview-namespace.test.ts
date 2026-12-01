@@ -8,6 +8,7 @@ import { platformManifest, type PlatformManifest } from "./platform-manifest";
 import {
   ACCOUNT,
   D1_ID,
+  MOCK_DNS_PER_PAGE,
   WORKER,
   ZONE,
   baseState,
@@ -146,10 +147,11 @@ describe("the inventory: wildcard capture and the wildcard DNS record", () => {
     const { api, verdict } = await verdictFor(clientZone());
     expect(verdict.status).toBe("ok");
     expect(api.writes()).toEqual([]);
-    // Every page of the zone's DNS list, unfiltered.
+    // Every page of the zone's DNS list, unfiltered, asking for the documented
+    // maximum page size (the mock answers with smaller pages).
     const dns = api.requests.filter((r) => r.path === `/zones/${ZONE}/dns_records`);
     expect(dns.length).toBeGreaterThan(1);
-    expect(dns[0]!.query.toString()).toBe("");
+    expect(dns[0]!.query.toString()).toBe("per_page=5000000");
   });
 
   it("reports a new proxied record under the wildcard that is not a Custom Domain of this Worker as drift", async () => {
@@ -323,7 +325,9 @@ describe("platform:ensure at the zone apex", () => {
     const { api, run } = await setup(clientZone({ route: false, wildcard: [] }));
     let reads = 0;
     api.beforeAnswer.push((request, state) => {
-      if (request.method === "GET" && request.path.endsWith("/dns_records") && request.query.get("page") === null && ++reads === 2) {
+      // A multi-page DNS list is read in two passes (two page-1 requests per
+      // inventory read); the third page-1 request starts the second read.
+      if (request.method === "GET" && request.path.endsWith("/dns_records") && request.query.get("page") === null && ++reads === 3) {
         state.dns![ZONE]!.push(proxiedWildcard({ id: "dns-late", type: "A", content: "192.0.2.80" }));
       }
     });
@@ -363,7 +367,8 @@ describe("platform:ensure at the zone apex", () => {
     const { api, run } = await setup(clientZone({ wildcard: [] }));
     let reads = 0;
     api.beforeAnswer.push((request, state) => {
-      if (request.method === "GET" && request.path.endsWith("/dns_records") && request.query.get("page") === null && ++reads === 2) {
+      // Two page-1 requests per inventory read (two passes): the third starts the second read.
+      if (request.method === "GET" && request.path.endsWith("/dns_records") && request.query.get("page") === null && ++reads === 3) {
         state.dns![ZONE]!.push(proxiedWildcard({ id: "dns-late", proxied: false }));
       }
     });
@@ -921,5 +926,94 @@ describe("the wildcard capture check for CNAME chains (conservative rule)", () =
       await expectStrict(domainConnect, []);
       await expectStrict(sameAccount, [["dns-shop", `shop.${APEX}`]]);
     });
+  });
+});
+
+/**
+ * Offset pagination is not a snapshot. A record deleted on a page already
+ * read shifts the next one back onto that page, and a record added later
+ * keeps every id unique and the total unchanged: the shifted record is never
+ * seen. A list that spans pages is therefore read twice, and the two reads
+ * must match; one page is a single, atomic answer and is read once.
+ */
+describe("paged lists that span pages are read twice", () => {
+  const client = (api: MockApi) => createInventoryApi({ baseUrl: api.baseUrl, token: "t", accountId: ACCOUNT });
+  const pageOneRequests = (api: MockApi, path: string) => api.requests.filter((r) => r.path === path && r.query.get("page") === null);
+
+  it("is unavailable when a delete on a page already read and a later add hide an NS delegation", async () => {
+    // Pages of 2: [apex, www] [mx, stg] [admin-stg, stale] [ns, shop] [wildcard].
+    const state = clientZone({
+      route: true,
+      extraDns: [
+        { id: "dns-stale-sub", type: "A", name: `origin.sub.${APEX}`, content: "192.0.2.1", proxied: false },
+        { id: "dns-sub-ns", type: "NS", name: `sub.${APEX}`, content: "ns1.elsewhere.example", proxied: false },
+        { id: "dns-shop", type: "CNAME", name: `shop.${APEX}`, content: `origin.sub.${APEX}`, proxied: false },
+      ],
+    });
+    const { api, inventory } = await start(state);
+    let shifted = false;
+    api.beforeAnswer.push((request, s) => {
+      // Before page 4 of the first pass: www (page 1, already read) goes, and a
+      // record is added at the end. The NS record moves from page 4 to page
+      // 3, which was already read, so this pass never sees it.
+      if (!shifted && request.path === `/zones/${ZONE}/dns_records` && request.query.get("page") === "4") {
+        shifted = true;
+        const records = s.dns![ZONE]!;
+        records.splice(records.findIndex((r) => r.id === "dns-www"), 1);
+        records.push({ id: "dns-late-txt", type: "TXT", name: `late.${APEX}`, content: "v=late", proxied: false });
+      }
+    });
+    const verdict = await reconcile({
+      read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
+      compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" }),
+      delayMs: 0,
+      sleep: async () => {},
+    });
+    expect(shifted).toBe(true);
+    expect(verdict.status, JSON.stringify(verdict)).toBe("unavailable");
+    if (verdict.status === "unavailable") {
+      expect(verdict.reason).toMatch(/the list changed during the read .*retry/);
+      expect(verdict.reason).toMatch(/only in the first read: record dns-www@/);
+      expect(verdict.reason).toMatch(/only in the second: record dns-sub-ns@/);
+    }
+    expect(api.writes()).toEqual([]);
+  });
+
+  it("is unavailable when an entry's modified_on differs between the two passes", async () => {
+    const state = clientZone();
+    const { api } = await start(state);
+    let pageOnes = 0;
+    api.beforeAnswer.push((request, s) => {
+      if (request.path === `/zones/${ZONE}/dns_records` && request.query.get("page") === null && ++pageOnes === 2) {
+        s.dns![ZONE] = s.dns![ZONE]!.map((r) => (r.id === "dns-apex" ? { ...r, modified_on: "2026-12-01T00:00:01Z" } as MockDnsRecord : r));
+      }
+    });
+    await expect(client(api).listDnsRecords(ZONE)).rejects.toThrow(/changed during the read .*record dns-apex@2026-12-01T00:00:01Z/);
+  });
+
+  it("accepts a stable multi-page list, after actually reading it twice", async () => {
+    const state = clientZone();
+    const { api } = await start(state);
+    const records = await client(api).listDnsRecords(ZONE);
+    expect(records.map((r) => r.id).sort()).toEqual(state.dns![ZONE]!.map((r) => r.id).sort());
+    const path = `/zones/${ZONE}/dns_records`;
+    expect(pageOneRequests(api, path)).toHaveLength(2);
+    const pages = Math.ceil(state.dns![ZONE]!.length / MOCK_DNS_PER_PAGE);
+    expect(api.requests.filter((r) => r.path === path)).toHaveLength(2 * pages);
+    // Every request asks for the documented maximum page size.
+    expect(api.requests.filter((r) => r.path === path).every((r) => r.query.get("per_page") !== null)).toBe(true);
+    expect(pageOneRequests(api, path)[0]!.query.get("per_page")).toBe("5000000");
+  });
+
+  it("reads a single-page list once", async () => {
+    const state = clientZone();
+    state.zones.push({ id: "a0000000000000000000000000000001", name: "example.net" });
+    state.dns![ZONE] = state.dns![ZONE]!.slice(0, MOCK_DNS_PER_PAGE);
+    const { api } = await start(state);
+    expect(await client(api).listAccountZones()).toHaveLength(2);
+    expect(api.requests.filter((r) => r.path === "/zones")).toHaveLength(1);
+    expect(api.requests.find((r) => r.path === "/zones")!.query.get("per_page")).toBe("50");
+    expect(await client(api).listDnsRecords(ZONE)).toHaveLength(MOCK_DNS_PER_PAGE);
+    expect(api.requests.filter((r) => r.path === `/zones/${ZONE}/dns_records`)).toHaveLength(1);
   });
 });
