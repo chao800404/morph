@@ -530,11 +530,14 @@ list and what was wrong with it.
   This covers `deploy:verify` (read-only), the first inventory read of
   `platform:ensure`, and the pre-deploy inventory of a deploy, which stops the
   deploy before the build and before Wrangler runs.
-- **Later in `platform:ensure`:** each create is planned again from a fresh
-  read immediately before it. If that read fails, the run stops there. Writes
-  already made earlier in the same run stay committed: a Custom Domain
-  attached, the preview Route created, or the wildcard DNS record created.
-  Running `platform:ensure` again resumes from what is present.
+- **Later in `platform:ensure`:** each write (the Custom Domain attach, the
+  preview Route create, the wildcard DNS record create) is planned again from
+  a fresh read immediately before it and checked by a read just after it, and
+  the run ends with a strict verification. If any of these reads fails, the
+  run stops there, and a failed final verification is reported as
+  unavailable. Writes already made in the same run stay committed, including
+  the write a failed after-read was checking. Running `platform:ensure` again
+  resumes from what is present.
 - **After Wrangler in a deploy:** the post-deploy inventory runs once Wrangler
   has started. If it is unavailable, the new Worker version is already
   deployed. The run reports the verification as unavailable and does not roll
