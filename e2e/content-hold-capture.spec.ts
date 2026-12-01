@@ -26,13 +26,14 @@ import {
  * section-props, publish and editor-detail response, the toolbar's save
  * state and whether Publish is enabled, and attaches them to the test.
  *
- * It asserts only what holds today: A saves, B is staged once focus leaves
- * the Inspector field (the canvas click: selecting from the layers list has
- * already turned the pointer tool on), and B stays in the field. Whether
- * anything is staged or sent while the field keeps focus after the layers
- * selection is recorded, not asserted: these Inspector text inputs preview
- * each keystroke on the canvas and stage the value when they lose focus
- * (`handleTextFieldBlur`). Publishing builds in the Sandbox container, which
+ * It asserts: A saves; B, typed while the field keeps focus after the layers
+ * selection, is staged as it is typed, sent on the debounce and saved within
+ * the debounce plus 2 s (these Inspector text inputs stage on input, as
+ * declared content fields do, PR-1a); focus leaving the field afterwards (the
+ * canvas click: selecting from the layers list has already turned the
+ * pointer tool on) sends no second write; and B stays in the field.
+ * Publishing builds in the
+ * Sandbox container, which
  * this lane does
  * not run, so A is saved but not published; the Publish button's state is
  * recorded instead.
@@ -276,10 +277,59 @@ for (const section of SECTIONS) {
       await capture.enter("type-b");
       await field.click();
       await field.fill(b);
-      // Past the 300 ms debounce, with time for a write to be answered. The
-      // field keeps focus: whether anything is staged or sent while it does
-      // is recorded, not asserted.
-      await page.waitForTimeout(3_000);
+      // The field keeps focus. B is staged as it is typed, and within the
+      // 300 ms debounce plus 2 s it is sent on the debounce and saved.
+      const typeBLines = () =>
+        capture.state.lines
+          .filter((line) => line.phase === "type-b")
+          .map(
+            (line) =>
+              line.payload as {
+                event?: string;
+                outcome?: string;
+                trigger?: string;
+              } | null,
+          );
+      await expect
+        .poll(
+          async () => {
+            await capture.settle();
+            const lines = typeBLines();
+            return {
+              staged: lines.some(
+                (line) =>
+                  line?.event === "stage" && line.outcome === "debounce-armed",
+              ),
+              sentOnDebounce: lines.some(
+                (line) => line?.event === "send" && line.trigger === "debounce",
+              ),
+              saved: capture.state.requests.some(
+                (request) =>
+                  request.phase === "type-b" &&
+                  request.call === "section-props" &&
+                  request.event === "answered" &&
+                  request.status === 200 &&
+                  request.outcome === "saved",
+              ),
+              saveState: await page
+                .locator("[data-editor-save-status]")
+                .first()
+                .getAttribute("data-save-state"),
+            };
+          },
+          {
+            message:
+              "B typed with focus kept was staged, sent on the debounce and saved",
+            timeout: 2_300,
+          },
+        )
+        .toEqual({
+          staged: true,
+          sentOnDebounce: true,
+          saved: true,
+          saveState: "saved",
+        });
+      await expect(field).toBeFocused();
       await capture.snapshot(await field.inputValue(), b);
 
       // A tree row turns the pointer tool on, so the canvas click below is
@@ -302,31 +352,20 @@ for (const section of SECTIONS) {
         await clickExposedElement(page, onCanvas),
         "the field was clicked on the canvas",
       ).not.toBeNull();
+      await expect(field).not.toBeFocused();
       await page.waitForTimeout(3_000);
       await capture.snapshot(null, b);
-      // Focus has left the field by now, which stages B.
-      await expect
-        .poll(
-          async () => {
-            await capture.drain();
-            return capture.state.lines.some((line) => {
-              const payload = line.payload as {
-                event?: string;
-                outcome?: string;
-              } | null;
-              return (
-                line.phase === "canvas-click" &&
-                payload?.event === "stage" &&
-                payload.outcome === "debounce-armed"
-              );
-            });
-          },
-          {
-            message: "B was staged once focus left the field",
-            timeout: 10_000,
-          },
-        )
-        .toBe(true);
+      // Focus has left the field by now. B was already saved while it was
+      // typed, so leaving the field sends no second write.
+      await capture.settle();
+      expect(
+        capture.state.requests.filter(
+          (request) =>
+            request.phase === "canvas-click" &&
+            request.call === "section-props",
+        ),
+        "no second write once focus left the field",
+      ).toEqual([]);
 
       // The row again, to read the field: B is still the author's input.
       await capture.enter("verify");

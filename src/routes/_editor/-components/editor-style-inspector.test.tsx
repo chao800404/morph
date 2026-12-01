@@ -519,6 +519,180 @@ describe("code-authored text content", () => {
   });
 });
 
+// PR-1a: the built-in text inputs (eyebrow, label, heading, …) stage as they
+// are typed, as declared content fields do, and the shell's per-section
+// debounce batches the keystrokes. Before, they staged only on blur, so text
+// typed with the focus kept stayed "Unsaved" with nothing sent.
+describe("built-in text inputs save while typing", () => {
+  const sectionSelection = {
+    sectionId: "section-1",
+    kind: "section",
+    tagName: "section",
+    isSection: true,
+  } as never;
+  const heroSection = (props: Record<string, unknown>) =>
+    ({
+      id: "section-1",
+      type: "hero",
+      componentRef: "hero.default",
+      enabled: true,
+      props,
+    }) as never;
+  const view = (
+    props: Record<string, unknown>,
+    onPropsChange: ReturnType<typeof vi.fn>,
+    onPreviewSelectionField: ReturnType<typeof vi.fn> = vi.fn(),
+  ) => (
+    <EditorStyleInspector
+      view="content"
+      section={heroSection(props)}
+      selection={sectionSelection}
+      onPreviewSelectionField={onPreviewSelectionField}
+      onPropsChange={onPropsChange}
+    />
+  );
+  const eyebrow = () =>
+    screen.getByPlaceholderText("Eyebrow text...") as HTMLInputElement;
+  const type = (input: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    input.value = value;
+    fireEvent.input(input);
+  };
+
+  it("stages an input with its field and value, and still previews it on the canvas", () => {
+    const onPropsChange = vi.fn();
+    const onPreviewSelectionField = vi.fn();
+    render(
+      view(
+        { eyebrow: "A", heading: "Heading" },
+        onPropsChange,
+        onPreviewSelectionField,
+      ),
+    );
+    act(() => eyebrow().focus());
+    type(eyebrow(), "B");
+
+    expect(onPreviewSelectionField).toHaveBeenLastCalledWith(
+      "section-1",
+      "eyebrow",
+      null,
+      "B",
+    );
+    expect(onPropsChange).toHaveBeenCalledTimes(1);
+    expect(onPropsChange).toHaveBeenLastCalledWith(
+      { eyebrow: "B", heading: "Heading" },
+      { inputFieldPath: "eyebrow" },
+    );
+  });
+
+  it("does not stage an input equal to the copy shown at focus before this focus staged anything", () => {
+    const onPropsChange = vi.fn();
+    const { rerender } = render(view({ eyebrow: "A" }, onPropsChange));
+    act(() => eyebrow().focus());
+    // A newer stored value is read while the author is in the field: the
+    // input keeps showing A, and A is not a change to write back over it.
+    rerender(view({ eyebrow: "Newer" }, onPropsChange));
+    expect(eyebrow().value).toBe("A");
+    type(eyebrow(), "A");
+    expect(onPropsChange).not.toHaveBeenCalled();
+    act(() => eyebrow().blur());
+    expect(onPropsChange).not.toHaveBeenCalled();
+  });
+
+  it("stages a return to the focus-entry text after B was staged and saved: A -> B (saved) -> A ends at A", () => {
+    const onPropsChange = vi.fn();
+    const { rerender } = render(view({ eyebrow: "A" }, onPropsChange));
+    act(() => eyebrow().focus());
+    type(eyebrow(), "B");
+    expect(onPropsChange).toHaveBeenLastCalledWith(
+      { eyebrow: "B" },
+      { inputFieldPath: "eyebrow" },
+    );
+    // B is saved and the section now holds it; focus is kept.
+    rerender(view({ eyebrow: "B" }, onPropsChange));
+    type(eyebrow(), "A");
+    expect(onPropsChange).toHaveBeenCalledTimes(2);
+    expect(onPropsChange).toHaveBeenLastCalledWith(
+      { eyebrow: "A" },
+      { inputFieldPath: "eyebrow" },
+    );
+    // Leaving the field writes nothing more.
+    act(() => eyebrow().blur());
+    expect(onPropsChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("stages A -> B -> A typed within one debounce as B then A, never leaving B last", () => {
+    const onPropsChange = vi.fn();
+    render(view({ eyebrow: "A" }, onPropsChange));
+    act(() => eyebrow().focus());
+    type(eyebrow(), "B");
+    type(eyebrow(), "A");
+    expect(onPropsChange.mock.calls.map(([props]) => props)).toEqual([
+      { eyebrow: "B" },
+      { eyebrow: "A" },
+    ]);
+    act(() => eyebrow().blur());
+    expect(onPropsChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("makes no second distinct write when the field is left after input", () => {
+    const onPropsChange = vi.fn();
+    render(view({ eyebrow: "A", heading: "Heading" }, onPropsChange));
+    act(() => eyebrow().focus());
+    type(eyebrow(), "B");
+    act(() => eyebrow().blur());
+    expect(onPropsChange).toHaveBeenCalledTimes(1);
+    expect(onPropsChange).toHaveBeenLastCalledWith(
+      { eyebrow: "B", heading: "Heading" },
+      { inputFieldPath: "eyebrow" },
+    );
+  });
+
+  it("stages the selected field's own input by its exact path as it is typed", () => {
+    const onPropsChange = vi.fn();
+    render(
+      <EditorStyleInspector
+        view="content"
+        onPropsChange={onPropsChange}
+        onPreviewSelectionField={vi.fn()}
+        section={baseSection("principles", {
+          items: [
+            { id: "r0", title: "One", body: "First" },
+            { id: "r1", title: "Two", body: "Second" },
+          ],
+        })}
+        selection={selectionDescriptor({
+          kind: "text",
+          tagName: "span",
+          elementKey: "title",
+          fieldKey: "title",
+          fieldPath: "items.1.title",
+          itemId: "r1",
+        })}
+      />,
+    );
+    const title = screen.getByDisplayValue("Two") as HTMLTextAreaElement;
+    act(() => title.focus());
+    type(title, "Changed");
+    expect(onPropsChange).toHaveBeenCalledTimes(1);
+    expect(onPropsChange).toHaveBeenLastCalledWith(
+      {
+        items: [
+          { id: "r0", title: "One", body: "First" },
+          { id: "r1", title: "Changed", body: "Second" },
+        ],
+      },
+      { inputFieldPath: "items.1.title" },
+    );
+    // This input's blur re-emits what it holds (unchanged by PR-1a): the
+    // same props, which the shell stages as no change. No distinct write.
+    act(() => title.blur());
+    expect(
+      new Set(onPropsChange.mock.calls.map(([props]) => JSON.stringify(props)))
+        .size,
+    ).toBe(1);
+  });
+});
+
 describe("EditorStyleInspector selection content", () => {
   const common = {
     onPropsChange: vi.fn(),
@@ -1720,7 +1894,7 @@ describe("EditorStyleInspector selection content", () => {
       "items.1.title",
       "Changed",
     );
-    expect(onPropsChange).not.toHaveBeenCalled();
+    expect(onPropsChange).toHaveBeenCalledTimes(1);
     fireEvent.blur(input);
     expect(onPropsChange).toHaveBeenCalledWith(
       {

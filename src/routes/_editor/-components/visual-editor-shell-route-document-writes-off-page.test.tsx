@@ -91,10 +91,14 @@ describe("frame self-navigation to an unfollowed route while editing the editor'
 
     const field = (await screen.findAllByDisplayValue("First"))[0]!;
     await waitFor(() => expect(field.matches(":disabled")).toBe(false));
-    fireEvent.input(field, { target: { value: "Second" } });
     const postedBeforeRelease = posted.length;
     releaseFirst();
     await expectAdopted();
+    await flushFrames();
+    // Typed once the creation has adopted the document. The field stages as
+    // it is typed (PR-1a), so input typed while the creation is still in
+    // flight would be staged under the route placeholder, a different case.
+    fireEvent.input(field, { target: { value: "Second" } });
     await flushFrames();
 
     // While the frame remains on /unfollowed/elsewhere, no section props/tokens are posted there.
@@ -1122,7 +1126,10 @@ describe("off-page saves, step by step", () => {
       await pause();
     }
 
-    it("input never left: nothing is sent on the return; the draft stays in the field; leaving it then saves it once on generation 3", async () => {
+    // PR-1a: the heading stages as it is typed, so input that never left the
+    // field is held as input that left it is: the return's acknowledgement
+    // sends it once, and leaving the field afterwards sends nothing more.
+    it("input never left: held while away, the return's acknowledgement sends it once on generation 3; the draft stays in the field; leaving it then sends nothing more", async () => {
       await neverAcknowledgedThenAway();
       typeInHeading("Typed away");
       await pause();
@@ -1130,16 +1137,6 @@ describe("off-page saves, step by step", () => {
       expect(heading().value).toBe("Typed away");
 
       await returnAcknowledged();
-      expect(sent()).toHaveLength(0);
-      expect(heading().value).toBe("Typed away");
-      expect(server.route).toMatchObject({
-        generation: 3,
-        props: { heading: "Stored" },
-      });
-
-      await leaveHeading();
-      await waitFor(() => expect(sent()).toHaveLength(1));
-      await pause();
       expect(writes()).toEqual([
         {
           templateId: ROUTE_DOC_ID,
@@ -1148,6 +1145,15 @@ describe("off-page saves, step by step", () => {
           props: { heading: "Typed away" },
         },
       ]);
+      expect(heading().value).toBe("Typed away");
+      expect(server.route).toMatchObject({
+        generation: 4,
+        props: { heading: "Typed away" },
+      });
+
+      await leaveHeading();
+      await pause();
+      expect(sent()).toHaveLength(1);
     });
 
     it("input left while away: held, kept and said, nothing sent; the return's acknowledgement sends it once on generation 3; a repeated acknowledgement sends nothing more", async () => {
@@ -1290,27 +1296,27 @@ describe("off-page saves, step by step", () => {
       expect(sent()).toHaveLength(2);
     });
 
-    it("input never left: nothing is sent on the return; leaving it then saves it once on generation 2", async () => {
+    // PR-1a: the heading stages as it is typed (see above).
+    it("input never left: held while away, the return sends it once on generation 2; leaving it then sends nothing more", async () => {
       await adoptedWhileAway();
       typeInHeading("Second");
       await pause();
       expect(sent()).toHaveLength(1);
 
       await moveFrame(ROUTE_PATH, 2);
-      await waitForPresentationReady();
-      await pause();
-      expect(sent()).toHaveLength(1);
-      expect(heading().value).toBe("Second");
-
-      await leaveHeading();
       await waitFor(() => expect(sent()).toHaveLength(2));
       await pause();
+      expect(heading().value).toBe("Second");
       expect(writes()[1]).toEqual({
         templateId: ROUTE_DOC_ID,
         expectedDraftGeneration: 2,
         expectedSourceGeneration: 1,
         props: { heading: "Second" },
       });
+
+      await leaveHeading();
+      await pause();
+      expect(sent()).toHaveLength(2);
     });
 
     it("input left while away, the document changed elsewhere and read meanwhile: the return writes nothing over it; the draft is kept", async () => {

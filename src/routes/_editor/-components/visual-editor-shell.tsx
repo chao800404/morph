@@ -8833,9 +8833,11 @@ export function VisualEditorShell({
     [previewSelection],
   );
   /**
-   * A text field is being typed in. Its value reaches the save path only on
-   * blur, so until then nothing is pending — but the edit is not stored
-   * either, and the toolbar must not say otherwise.
+   * A field is being typed in whose value has not reached the save path (one
+   * that stages only on blur, a number say): nothing is pending — but the
+   * edit is not stored either, and the toolbar must not say otherwise. A
+   * field that stages as it is typed ends this at its staging
+   * (`handleSectionPropsChange`): from then on the pending input says it.
    */
   const [fieldDraft, setFieldDraft] = useState(false);
   useEffect(() => {
@@ -18626,6 +18628,10 @@ export function VisualEditorShell({
         logStage("no-document", undefined, false);
         return;
       }
+      // The input typed has reached the save path: what waits now is the
+      // pending input (or nothing, when it changed nothing), not a draft only
+      // the field holds (`fieldDraft`).
+      setFieldDraft(false);
       // One entry per section: an edit still held under the route
       // placeholder takes this one in, and is sent as the placeholder's.
       const key = contentKeyFor(templateId, sectionId);

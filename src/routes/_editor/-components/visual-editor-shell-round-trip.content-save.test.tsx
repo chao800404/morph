@@ -2739,3 +2739,81 @@ describe("a style patch the source cannot answer", () => {
     );
   });
 });
+
+// PR-1a: a built-in Inspector text field stages as it is typed, so text typed
+// with the focus kept is saved on the section's debounce, not only when the
+// field is left. The per-focus guard against writing back the text shown at
+// focus holds only until the field staged an edit in that focus: A -> B -> A
+// without leaving the field ends at A, never at B.
+describe("a built-in Inspector text field typed with the focus kept", () => {
+  /** The server's answer: the write stored, with the document it holds now. */
+  const saved = (draftGeneration: number, heading: string) =>
+    ({
+      success: true,
+      data: {
+        draftGeneration,
+        droppedProps: [],
+        document: {
+          version: 1,
+          sections: [
+            { id: "hero", type: "hero", enabled: true, props: { heading } },
+          ],
+        },
+      },
+    }) as never;
+  const focusHeading = async () => {
+    await selectHeading();
+    fireEvent.click(screen.getByRole("button", { name: /^Content$/ }));
+    const field = await screen.findByDisplayValue("Welcome");
+    await flushFrames();
+    act(() => (field as HTMLTextAreaElement).focus());
+    return field as HTMLTextAreaElement;
+  };
+
+  it("saves B on the debounce, then A typed back over it: A -> B (saved) -> A ends at A", async () => {
+    updateSectionProps
+      .mockResolvedValueOnce(saved(2, "Typed B"))
+      .mockResolvedValueOnce(saved(3, "Welcome"));
+    renderShell();
+    const field = await focusHeading();
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(updateSectionProps.mock.calls[0]![0].data.props).toEqual({
+      heading: "Typed B",
+    });
+    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(document.activeElement).toBe(field);
+
+    fireEvent.input(field, { target: { value: "Welcome" } });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
+    expect(updateSectionProps.mock.calls[1]![0].data.props).toEqual({
+      heading: "Welcome",
+    });
+    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("never sends B for A -> B -> A typed within one debounce, and leaves nothing pending", async () => {
+    updateSectionProps.mockResolvedValue(saved(2, "Welcome"));
+    renderShell();
+    const field = await focusHeading();
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    fireEvent.input(field, { target: { value: "Welcome" } });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    // The staged A is compared with what is held then (B, pending), so it is
+    // a change and the debounce sends it: one write, of A, never of B.
+    expect(updateSectionProps).toHaveBeenCalledTimes(1);
+    for (const [request] of updateSectionProps.mock.calls) {
+      expect(request.data.props).toEqual({ heading: "Welcome" });
+    }
+    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(document.activeElement).toBe(field);
+
+    act(() => field.blur());
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(updateSectionProps).toHaveBeenCalledTimes(1);
+    expect(["Saved", "Published"]).toContain(saveStatus());
+  });
+});

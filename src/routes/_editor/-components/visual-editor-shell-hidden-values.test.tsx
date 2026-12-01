@@ -652,10 +652,18 @@ describe("an edit to a section that is being hidden", () => {
     expect(
       posted.filter((message) => message.type === SELECTION_FIELD),
     ).toHaveLength(1);
+    // The field stages as it is typed (PR-1a): that text is saved on the
+    // debounce, before the section is hidden.
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(writes()[0]).toEqual({ heading: "Typed while shown" });
+    await releaseWrites();
+    holdWrites = true;
 
     fireEvent.click(hideButton());
-    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
+    expect(writes()[1]).toEqual({ enabled: false });
     const hideAt = lastHideAt();
+    expect(hideAt).toBeGreaterThanOrEqual(0);
     fireEvent.input(field, { target: { value: "Typed while hidden" } });
     expect(
       posted
@@ -664,8 +672,8 @@ describe("an edit to a section that is being hidden", () => {
     ).toEqual([]);
     fireEvent.blur(field);
     await releaseWrites();
-    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
-    expect(writes()[1]).toEqual({ heading: "Typed while hidden" });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(3));
+    expect(writes()[2]).toEqual({ heading: "Typed while hidden" });
   });
 });
 
