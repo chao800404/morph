@@ -4,7 +4,7 @@
  * Two clients over one transport, so that each carries its own credential:
  *
  * - the inventory client only reads (Custom Domains, zone Routes, the zone,
- *   the zone's DNS records, and one `SELECT` against D1 — sent as an
+ *   the zone's DNS records, the account's zones, and one `SELECT` against D1 — sent as an
  *   HTTP POST, which is how D1's query endpoint takes read-only SQL);
  * - the bootstrap client only creates. It has no delete and no update: the
  *   one PUT it sends is the Custom Domain attach, which the API names an
@@ -132,21 +132,30 @@ async function getEnvelope(transport: CloudflareTransport, label: string, pathAn
  * - **Unpaginated:** one request. The answer is the whole list. A
  *   `result_info` that says otherwise (more pages, a larger total, a
  *   `count` that is not the payload) is unavailable.
- * - **Paginated:** a missing `result_info` is never complete, and
- *   - with `total_pages`: every stated page is read; a page that comes back
- *     empty before the last stated one is unavailable;
- *   - with only `total_count`: pages are read until it is reached, and an
- *     empty page before that is unavailable;
- *   - with neither: pages are read until one comes back short or empty;
+ * - **Paginated:** a page without `result_info` is never complete, and
+ *   - `total_count` must be stated, as a non-negative integer, and the
+ *     entries read must number exactly that many;
+ *   - `total_pages`, when stated, must be a non-negative integer; every
+ *     stated page is read, and a page that comes back empty (or short)
+ *     before the last stated one is unavailable; `total_pages: 0` with
+ *     entries is unavailable;
  *   - every page must agree with page 1 (totals, `per_page`), carry no more
- *     than its `per_page` and exactly its `count`, and repeat no entry
- *     already read (a list that shifted while it was read proves nothing).
+ *     than its `per_page` and exactly its `count`;
+ *   - no identity key (an entry's `id` unless `key` says otherwise) may come
+ *     back twice: a repeat, whatever else changed with it (a `modified_on`),
+ *     means the list shifted while it was read, and a shifted list proves
+ *     nothing about what it left out;
+ *   - page 1 asks for `perPage` (the endpoint's documented maximum);
+ *   - with `singlePage` (the advice to give), the answer must be one page:
+ *     offset pagination is not a snapshot, so a list split over pages is
+ *     unavailable and page 2 is never requested. The inventory's lists (DNS
+ *     records, zones) are all read this way.
  */
 export async function readCloudflareList(
   transport: CloudflareTransport,
   label: string,
   path: string,
-  options: Readonly<{ paged: boolean }>,
+  options: Readonly<{ paged: boolean; key?: (entry: unknown) => string; perPage?: number; singlePage?: string }>,
 ): Promise<unknown[]> {
   if (!options.paged) {
     const { result, info } = await getEnvelope(transport, label, path);
@@ -177,54 +186,116 @@ export async function readCloudflareList(
     return result;
   }
 
+  return (await readPagesOnce(transport, label, path, options)).items;
+}
+
+type PagedRead = { items: unknown[]; totalCount: number; pages: number };
+
+/** A cursor, a next link or `has_more` in a `result_info`: what it says, or null. */
+function continuationSignal(info: Record<string, unknown>): string | null {
+  for (const key of ["cursor", "cursors", "next_cursor", "next", "next_page", "next_page_url"]) {
+    const value = info[key];
+    const empty = value === undefined || value === null || value === "" || (typeof value === "object" && Object.keys(value as object).length === 0);
+    if (!empty) return `${key} ${JSON.stringify(value)}`;
+  }
+  if (info.has_more === true || info.more === true) return `${info.has_more === true ? "has_more" : "more"} true`;
+  return null;
+}
+
+/** One complete pass over a paged list (see `readCloudflareList`). */
+async function readPagesOnce(
+  transport: CloudflareTransport,
+  label: string,
+  path: string,
+  options: Readonly<{ key?: (entry: unknown) => string; perPage?: number; singlePage?: string }>,
+): Promise<PagedRead> {
+  const keyOf = options.key ?? defaultListKey;
   const items: unknown[] = [];
-  const seen = new Set<string>();
-  let totalCount: number | null = null;
+  const keys = new Set<string>();
+  let totalCount = 0;
   let totalPages: number | null = null;
   let perPage: number | null = null;
-  let pageSize = 0;
+  let pages = 0;
+  const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+  const join = path.includes("?") ? "&" : "?";
   for (let page = 1; ; page += 1) {
     if (page > MAX_PAGES) throw new CloudflareReadError(`${label}: more than ${MAX_PAGES} pages`);
-    const query = page === 1 ? "" : `${path.includes("?") ? "&" : "?"}page=${page}${perPage ? `&per_page=${perPage}` : ""}`;
+    // Page 1 asks for the largest page the endpoint documents; later pages
+    // repeat the page size the API answered with.
+    const askPerPage = page === 1 ? (options.perPage ?? null) : (perPage ?? options.perPage ?? null);
+    const params = [...(page === 1 ? [] : [`page=${page}`]), ...(askPerPage ? [`per_page=${askPerPage}`] : [])];
+    const query = params.length > 0 ? `${join}${params.join("&")}` : "";
     const { result, info } = await getEnvelope(transport, label, `${path}${query}`);
+    pages += 1;
     if (!info) throw new CloudflareReadError(`${label}: page ${page} of a paginated list carries no result_info`);
+    if (!isCount(info.total_count)) {
+      throw new CloudflareReadError(`${label}: page ${page} states no total_count (${JSON.stringify(info.total_count ?? null)}); the list cannot be shown complete`);
+    }
+    if (info.total_pages !== undefined && !isCount(info.total_pages)) {
+      throw new CloudflareReadError(`${label}: page ${page} states total_pages ${JSON.stringify(info.total_pages)}; the list cannot be shown complete`);
+    }
+    // Offset paging is described by page/per_page/count/totals only. Any sign
+    // of another page beyond those (a cursor, a next link, `has_more`)
+    // contradicts them, and the answer is not believed.
+    const continuation = continuationSignal(info as Record<string, unknown>);
+    if (continuation) {
+      throw new CloudflareReadError(`${label}: page ${page} signals more data (${continuation}) beside its offset totals; the list cannot be shown complete`);
+    }
+    if (info.per_page !== undefined && !(isCount(info.per_page) && info.per_page > 0)) {
+      throw new CloudflareReadError(`${label}: page ${page} states per_page ${JSON.stringify(info.per_page)}; the list cannot be shown complete`);
+    }
     const declaredPerPage = typeof info.per_page === "number" ? info.per_page : perPage;
     if (declaredPerPage !== null && result.length > declaredPerPage) {
       throw new CloudflareReadError(`${label}: page ${page} carries ${result.length} entries, more than per_page ${declaredPerPage}`);
     }
-    if (typeof info.count === "number" && info.count !== result.length) {
-      throw new CloudflareReadError(`${label}: page ${page} says ${info.count} entries and carries ${result.length}`);
+    if (info.count !== undefined && info.count !== result.length) {
+      throw new CloudflareReadError(`${label}: page ${page} says ${JSON.stringify(info.count)} entries and carries ${result.length}`);
     }
-    if (typeof info.page === "number" && info.page !== page) {
-      throw new CloudflareReadError(`${label}: asked for page ${page}, the API answered page ${info.page}`);
+    if (info.page !== undefined && info.page !== page) {
+      throw new CloudflareReadError(`${label}: asked for page ${page}, the API answered page ${JSON.stringify(info.page)}`);
     }
-    const pageTotal = typeof info.total_count === "number" ? info.total_count : null;
+    const pageTotal = info.total_count;
     const pagePages = typeof info.total_pages === "number" ? info.total_pages : null;
     const pagePer = typeof info.per_page === "number" ? info.per_page : null;
     if (page === 1) {
       totalCount = pageTotal;
       totalPages = pagePages;
       perPage = pagePer;
-      pageSize = perPage ?? result.length;
     } else if (pageTotal !== totalCount || pagePages !== totalPages || pagePer !== perPage) {
       throw new CloudflareReadError(
         `${label}: page ${page} describes another list (total ${pageTotal}/${pagePages} pages per ${pagePer}, page 1 said ${totalCount}/${totalPages} per ${perPage})`,
       );
     }
-    for (const entry of result) {
-      const key = JSON.stringify(entry);
-      if (seen.has(key)) {
-        throw new CloudflareReadError(`${label}: page ${page} repeats entries already read; the list cannot be shown complete`);
-      }
-      seen.add(key);
+    if (pagePages === 0 && result.length > 0) {
+      throw new CloudflareReadError(`${label}: page ${page} carries ${result.length} entries and says total_pages 0; the list cannot be shown complete`);
     }
-    items.push(...result);
+    for (const entry of result) {
+      const key = keyOf(entry);
+      if (keys.has(key)) {
+        throw new CloudflareReadError(`${label}: page ${page} repeats ${key}, already read; the list shifted and cannot be shown complete`);
+      }
+      keys.add(key);
+      items.push(entry);
+    }
+    if (items.length > totalCount) {
+      throw new CloudflareReadError(`${label}: ${items.length} entries read, more than total_count ${totalCount}`);
+    }
+    // Offset pagination is not a snapshot: between two page requests a delete
+    // on a page already read and an add elsewhere can hide an entry while
+    // every id stays unique and the total still matches. A list that must be
+    // read atomically is refused as soon as its answer is split, without
+    // asking for page 2.
+    if (options.singlePage !== undefined && ((totalPages ?? 1) > 1 || (totalPages === null && items.length < totalCount))) {
+      throw new CloudflareReadError(
+        `${label}: ${totalCount} entries do not fit in one page (the API answered ${result.length} per page${totalPages !== null ? `, ${totalPages} pages` : ""}); a list split over pages cannot be read atomically. ${options.singlePage}`,
+      );
+    }
 
     if (totalPages !== null) {
       // An empty page anywhere — the last stated one included — means the
       // list is not what page 1 described; only an empty list (one empty
-      // page, nothing stated) is complete when empty.
-      const emptyList = page === 1 && totalPages <= 1 && (totalCount ?? 0) === 0;
+      // page, a total of 0) is complete when empty.
+      const emptyList = page === 1 && totalPages <= 1 && totalCount === 0;
       if (result.length === 0 && !emptyList) {
         throw new CloudflareReadError(`${label}: page ${page} is empty before the stated ${totalPages} page(s) were read`);
       }
@@ -232,17 +303,21 @@ export async function readCloudflareList(
         throw new CloudflareReadError(`${label}: page ${page} is short (${result.length} of per_page ${perPage}) before the last stated page`);
       }
       if (page >= totalPages) break;
-    } else if (totalCount !== null) {
+    } else {
       if (items.length >= totalCount) break;
       if (result.length === 0) throw new CloudflareReadError(`${label}: page ${page} is empty before total_count ${totalCount} was reached`);
-    } else if (result.length === 0 || result.length < pageSize) {
-      break;
     }
   }
-  if (totalCount !== null && totalCount !== items.length) {
+  if (totalCount !== items.length) {
     throw new CloudflareReadError(`${label}: incomplete list (${items.length} of ${totalCount})`);
   }
-  return items;
+  return { items, totalCount, pages };
+}
+
+/** An entry's identity in a paged list: its `id`, or (lacking one) the whole entry. */
+function defaultListKey(entry: unknown): string {
+  const id = (entry as { id?: unknown } | null)?.id;
+  return typeof id === "string" && id !== "" ? `id ${id}` : `entry ${JSON.stringify(entry)}`;
 }
 
 function str(value: unknown): value is string {
@@ -277,6 +352,20 @@ function toZoneRoute(entry: unknown): ZoneRoute {
   return { id: raw.id, pattern: raw.pattern, script: str(raw.script) ? raw.script : null };
 }
 
+function toAccountZone(entry: unknown, accountId: string): Zone {
+  const raw = (entry ?? {}) as Record<string, unknown>;
+  const account = (raw.account ?? {}) as Record<string, unknown>;
+  if (!str(raw.id) || !str(raw.name) || !str(account.id)) {
+    throw new CloudflareReadError(`Zones: an entry lacks id, name or account.id (${JSON.stringify(entry)})`);
+  }
+  // The list is filtered by account server-side; an entry from another account
+  // means the filter was not applied, and the list proves nothing.
+  if (account.id !== accountId) {
+    throw new CloudflareReadError(`Zones: the list filtered to account ${accountId} carries zone ${raw.id} of account ${account.id}`);
+  }
+  return { id: raw.id, name: raw.name.toLowerCase() };
+}
+
 function toDnsRecord(entry: unknown): DnsRecord {
   const raw = (entry ?? {}) as Record<string, unknown>;
   if (!str(raw.id) || !str(raw.type) || !str(raw.name) || typeof raw.content !== "string" || typeof raw.proxied !== "boolean") {
@@ -297,8 +386,30 @@ export type InventoryApi = Readonly<{
    * differently from the caller's comparison would read as "nothing there".
    */
   listDnsRecords(zoneId: string): Promise<DnsRecord[]>;
+  /**
+   * Every zone of the account the token can read (`GET /zones?account.id=`,
+   * every status: no status filter), as the paginated list it is. A token
+   * granted zones one by one sees only those; the caller checks the list
+   * against zones it knows exist.
+   */
+  listAccountZones(): Promise<Zone[]>;
   queryD1(databaseId: string, sql: string): Promise<Record<string, unknown>[]>;
 }>;
+
+/**
+ * The largest `per_page` each paged endpoint documents (Cloudflare API
+ * reference, checked 2026-12-01):
+ * - List DNS Records, `GET /zones/{zone_id}/dns_records`: `per_page`
+ *   minimum 1, maximum 5000000
+ *   (https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/);
+ * - List Zones, `GET /zones`: `per_page` minimum 5, maximum 50
+ *   (https://developers.cloudflare.com/api/resources/zones/methods/list/).
+ * Both inventory lists must come back as that one page (see
+ * `readCloudflareList`, `singlePage`): a zone with more DNS records, or an
+ * account with more zones, makes the inventory unavailable.
+ */
+export const DNS_RECORDS_MAX_PER_PAGE = 5_000_000;
+export const ZONES_MAX_PER_PAGE = 50;
 
 export function createInventoryApi(transport: CloudflareTransport): InventoryApi {
   const account = `/accounts/${transport.accountId}`;
@@ -326,8 +437,31 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
       return items.map(toZoneRoute);
     },
     async listDnsRecords(zoneId) {
-      const items = await readCloudflareList(transport, `DNS records (zone ${zoneId})`, `/zones/${zoneId}/dns_records`, { paged: true });
+      // One entry per record id: a record repeated across pages (a changed
+      // `modified_on` included) means the list shifted, and an omitted record
+      // (an NS delegation, a proxied record) would go unseen.
+      const items = await readCloudflareList(transport, `DNS records (zone ${zoneId})`, `/zones/${zoneId}/dns_records`, {
+        paged: true,
+        perPage: DNS_RECORDS_MAX_PER_PAGE,
+        singlePage: `The inventory reads a zone's DNS records only as one page (up to ${DNS_RECORDS_MAX_PER_PAGE} records): reduce the zone's records, or contact Morph.`,
+        key: (entry) => `record ${String((entry as { id?: unknown } | null)?.id)}`,
+      });
       return items.map(toDnsRecord);
+    },
+    async listAccountZones() {
+      // One entry per zone id, the same way: a repeated zone is refused.
+      const items = await readCloudflareList(
+        transport,
+        `Zones (account ${transport.accountId})`,
+        `/zones?account.id=${encodeURIComponent(transport.accountId)}`,
+        {
+          paged: true,
+          perPage: ZONES_MAX_PER_PAGE,
+          singlePage: `The inventory reads the account's zones only as one page (up to ${ZONES_MAX_PER_PAGE} zones): reduce the account's zones, or contact Morph.`,
+          key: (entry) => `zone ${String((entry as { id?: unknown } | null)?.id)}`,
+        },
+      );
+      return items.map((entry) => toAccountZone(entry, transport.accountId));
     },
     async queryD1(databaseId, sql) {
       let answer: Awaited<ReturnType<typeof send>>;

@@ -514,4 +514,30 @@ describe("pnpm run platform:ensure and deploy:verify", () => {
     expect(h.api.writes()).toEqual([]);
     expect(h.steps).toEqual([]);
   });
+
+  it.each([
+    ["unset", undefined, EXIT.unavailable],
+    ["empty", "", EXIT.unavailable],
+    ["1", "1", EXIT.ok],
+    ["any other value", "yes", EXIT.refused],
+  ])("follows a CNAME chain out of the zone only with MORPH_INVENTORY_TOKEN_ALL_ZONES=1 (%s)", async (_label, flag, exitCode) => {
+    // The preview namespace at the zone apex, with staging's _domainconnect
+    // CNAME to GoDaddy under it.
+    const h = await harness({
+      source: { ...SOURCE, vars: { ...SOURCE.vars, THEME_PREVIEW_HOSTNAME: "example.com" } },
+      env: { MORPH_INVENTORY_TOKEN_ALL_ZONES: flag },
+    });
+    h.api.state.routes[ZONE] = [{ id: "route-preview", pattern: "*.example.com/*", script: WORKER }];
+    h.api.state.dns = {
+      [ZONE]: [
+        { id: "dns-wildcard", type: "AAAA", name: "*.example.com", content: "100::", proxied: true },
+        { id: "dns-dc", type: "CNAME", name: "_domainconnect.example.com", content: "_domainconnect.gd.domaincontrol.com", proxied: false },
+      ],
+    };
+    const result = await runCoreDeploy("verify", { targetPath: null, bootstrap: false }, h.deps);
+    expect(result.exitCode).toBe(exitCode);
+    expect(h.api.requests.some((r) => r.path === "/zones")).toBe(flag === "1");
+    if (exitCode === EXIT.unavailable) expect(h.logs.join("\n")).toMatch(/MORPH_INVENTORY_TOKEN_ALL_ZONES is not 1/);
+    expect(h.api.writes()).toEqual([]);
+  });
 });

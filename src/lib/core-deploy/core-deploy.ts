@@ -12,6 +12,7 @@ import {
   checkDeployEnvironment,
   checkPinnedTools,
   deployChildEnv,
+  inventoryTokenCoversAllZones,
   wranglerDeployArgv,
   type CoreDeployCommand,
   type RunnerOptions,
@@ -173,7 +174,8 @@ async function inventory(
 ): Promise<Verdict> {
   const api = deps.inventoryApi(prepared.target.accountId);
   return reconcile({
-    read: () => readInventory(api, prepared.target, prepared.manifest, deps.now),
+    read: () =>
+      readInventory(api, prepared.target, prepared.manifest, deps.now, { tokenCoversAllZones: inventoryTokenCoversAllZones(deps.env) }),
     compare: (snapshot) =>
       compareInventory({ snapshot, target: prepared.target, manifest: prepared.manifest, mode, ...(baseline ? { baseline } : {}) }),
     delayMs: deps.reconcileDelayMs ?? 3000,
@@ -265,7 +267,7 @@ async function ensureLocked(deps: CoreDeployDeps, prepared: Prepared): Promise<R
     result = await ensurePlatformBindings({
       target,
       manifest: prepared.manifest,
-      read: () => readInventory(api, target, prepared.manifest, deps.now),
+      read: () => readInventory(api, target, prepared.manifest, deps.now, { tokenCoversAllZones: inventoryTokenCoversAllZones(deps.env) }),
       api: deps.bootstrapApi(target.accountId),
       checkBeforeWrite: (snapshot) =>
         compareInventory({ snapshot, target, manifest: prepared.manifest, mode: "bootstrap" }).discrepancies.map((d) => d.detail),

@@ -7,9 +7,11 @@ import {
 import type { DeployTarget } from "./deploy-target";
 import {
   PREVIEW_DNS_RECORD,
+  captureReason,
   capturedProxiedRecords,
   dnsRecordsNamed,
   isPreviewPlaceholderRecord,
+  withReason,
   type InventorySnapshot,
 } from "./inventory";
 import {
@@ -182,7 +184,7 @@ function plan(snapshot: InventorySnapshot, target: DeployTarget, manifest: Platf
         kind: "route",
         pattern,
         action: "refuse",
-        detail: `it would capture effectively proxied records that are not Custom Domains of this Worker: ${captured.map((r) => `${r.name} (${r.type} ${r.content}, ${r.id})`).join("; ")}. Point them to non-CNAME DNS-only targets (or remove any ancestor proxied wildcard), connect them as storefront domains, or remove them.`,
+        detail: `it would capture effectively proxied records that are not Custom Domains of this Worker: ${captured.map((r) => `${r.name} (${r.type} ${r.content}, ${r.id})${withReason(captureReason(r, snapshot))}`).join("; ")}. Point them to non-CNAME DNS-only targets (or remove any ancestor proxied wildcard), connect them as storefront domains, or remove them.`,
       });
     } else if (matches.length === 0 && foreignWildcardRecords(pattern, snapshot).length > 0) {
       // The Route is what takes the hosts over, so it is refused here rather
@@ -457,7 +459,7 @@ async function createRoute(
     const shadowed = [
       ...wildcardOverlaps(pattern, after, target, manifest).filter((entry) => entry.startsWith("Custom Domain")),
       ...capturedProxiedRecords(pattern, after, (domain) => domainIsOurs(domain, target, manifest)).map(
-        (record) => `proxied record ${record.name} (${record.type} ${record.content}, ${record.id})`,
+        (record) => `proxied record ${record.name} (${record.type} ${record.content}, ${record.id})${withReason(captureReason(record, after))}`,
       ),
     ];
     if (shadowed.length > 0) {
