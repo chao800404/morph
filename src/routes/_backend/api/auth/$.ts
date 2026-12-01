@@ -55,6 +55,9 @@ export const Route = createFileRoute("/_backend/api/auth/$")({
       POST: async ({ request }) => {
         const endpoint = describeAuthEndpoint(new URL(request.url).pathname);
         const t0 = Date.now();
+        if (DIAGNOSTICS) {
+          console.log(`[auth-route] POST ${endpoint} start`);
+        }
         const refused = await refuseCrossOriginWrite(
           request,
           originOf(resolveAuthBaseURL(env, request.url)),
@@ -64,9 +67,6 @@ export const Route = createFileRoute("/_backend/api/auth/$")({
             `[auth-route] refused POST (cross-origin-write) endpoint=${endpoint}`,
           );
           return refused;
-        }
-        if (DIAGNOSTICS) {
-          console.log(`[auth-route] POST ${endpoint} start`);
         }
         try {
           const auth = createAuth(env, request.url);

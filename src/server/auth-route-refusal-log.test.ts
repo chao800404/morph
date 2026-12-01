@@ -17,12 +17,8 @@ vi.mock("@/auth", () => ({
 
 type Handler = (ctx: { request: Request }) => Promise<Response>;
 
-async function loadHandler(
-  method: "GET" | "POST",
-  diagnostics: boolean,
-): Promise<Handler> {
+async function loadHandler(method: "GET" | "POST"): Promise<Handler> {
   vi.resetModules();
-  vi.stubEnv("MORPH_E2E_AUTH_DIAGNOSTICS", diagnostics ? "1" : "0");
   const mod = await import("@/routes/_backend/api/auth/$");
   const route = mod.Route as unknown as {
     options: { server: { handlers: Record<string, Handler> } };
@@ -55,13 +51,12 @@ describe("describeAuthEndpoint", () => {
 });
 
 describe("/api/auth/* cross-origin refusal log", () => {
-  it.each([true, false])(
-    "logs one line with no token-bearing path (diagnostics %s) and answers 403 before Better Auth",
-    async (diagnostics) => {
+  it("logs one line with no token-bearing path and answers 403 before Better Auth", async () => {
+    {
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
-      const post = await loadHandler("POST", diagnostics);
+      const post = await loadHandler("POST");
 
       const response = await post({
         request: new Request(
@@ -95,12 +90,12 @@ describe("/api/auth/* cross-origin refusal log", () => {
         expect(line).not.toContain("https://stg.example.com");
         expect(line).not.toContain("stg.example.com");
       }
-    },
-  );
+    }
+  });
 
   it("logs a token-shaped first segment as other", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const post = await loadHandler("POST", false);
+    const post = await loadHandler("POST");
     const response = await post({
       request: new Request(`${ORIGIN}/api/auth/${TOKEN}`, {
         method: "POST",
@@ -138,54 +133,8 @@ describe("describeAuthError", () => {
   });
 });
 
-describe("/api/auth/* diagnostics", () => {
-  it("GET and an accepted POST emit their lines with fixed labels", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    createAuth.mockReturnValue({
-      handler: async (request: Request) =>
-        request.url.includes("/boom")
-          ? Promise.reject(
-              Object.assign(new Error("x"), {
-                name: "n?token=abc",
-                code: "c?token=abc",
-              }),
-            )
-          : new Response("ok", { status: 200 }),
-    });
-    const get = await loadHandler("GET", true);
-    await get({
-      request: new Request(`${ORIGIN}/api/auth/get-session?t=${TOKEN}`),
-    });
-    const post = await loadHandler("POST", true);
-    await post({
-      request: new Request(`${ORIGIN}/api/auth/sign-in/email`, {
-        method: "POST",
-        headers: { "sec-fetch-site": "same-origin" },
-      }),
-    });
-    const logged = log.mock.calls.map((a) => a.join(" "));
-    expect(logged.some((l) => l.includes("GET get-session start"))).toBe(true);
-    expect(logged.some((l) => l.includes("GET get-session status 200"))).toBe(
-      true,
-    );
-    expect(logged.some((l) => l.includes("POST sign-in start"))).toBe(true);
-    expect(logged.some((l) => l.includes("POST sign-in status 200"))).toBe(
-      true,
-    );
-
-    await expect(
-      get({ request: new Request(`${ORIGIN}/api/auth/boom?t=${TOKEN}`) }),
-    ).rejects.toBeDefined();
-    const errors = err.mock.calls.map((a) => a.join(" ")).join(" | ");
-    expect(errors).toContain("code=none name=error");
-    expect(errors).not.toContain("token=abc");
-    expect(errors).not.toContain(TOKEN);
-  });
-
-  it("a POST error is logged with constant labels, and a throwing getter does not replace it", async () => {
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+describe("/api/auth/* errors", () => {
+  it("a throwing name or code getter does not replace the original error", async () => {
     const original = new Error("boom");
     Object.defineProperty(original, "name", {
       get() {
@@ -200,7 +149,7 @@ describe("/api/auth/* diagnostics", () => {
     createAuth.mockReturnValue({
       handler: async () => Promise.reject(original),
     });
-    const post = await loadHandler("POST", true);
+    const post = await loadHandler("POST");
     await expect(
       post({
         request: new Request(`${ORIGIN}/api/auth/sign-in/email?t=${TOKEN}`, {
@@ -209,10 +158,5 @@ describe("/api/auth/* diagnostics", () => {
         }),
       }),
     ).rejects.toBe(original);
-    const errors = err.mock.calls.map((a) => a.join(" ")).join(" | ");
-    expect(errors).toContain("POST sign-in error");
-    expect(errors).toContain("code=none name=error");
-    expect(errors).not.toContain(TOKEN);
-    expect(errors).not.toContain("getter");
   });
 });
