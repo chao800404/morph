@@ -84,6 +84,21 @@ export async function refuseCrossOriginWrite(
   );
 }
 
+/**
+ * A bounded, non-secret label for a `/api/auth/*` request, safe to log: the
+ * first path segment after `/api/auth/` when it has the shape of an endpoint
+ * name (lower-case letters and hyphens, at most 40 characters), otherwise
+ * `"other"`. The rest of the path can carry a reset or verification token, and
+ * a token-shaped first segment (it has a digit or a capital) is not an
+ * endpoint name; neither is ever logged, nor is a query string.
+ */
+export function describeAuthEndpoint(pathname: string): string {
+  const prefix = "/api/auth/";
+  if (!pathname.startsWith(prefix)) return "other";
+  const segment = pathname.slice(prefix.length).split("/")[0] ?? "";
+  return /^[a-z][a-z-]{0,39}$/.test(segment) ? segment : "other";
+}
+
 /** The canonical origin of a configured URL, or `null` if it does not parse. */
 export function originOf(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -111,7 +126,5 @@ export function hasRequestBody(request: Request): boolean {
 /** Whether a `Content-Type` is JSON (`application/json`, any parameters). */
 export function isJsonContentType(contentType: string | null): boolean {
   if (!contentType) return false;
-  return (
-    contentType.split(";")[0]!.trim().toLowerCase() === "application/json"
-  );
+  return contentType.split(";")[0]!.trim().toLowerCase() === "application/json";
 }
