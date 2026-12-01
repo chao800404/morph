@@ -92,7 +92,8 @@ describe("/api/auth/* cross-origin refusal log", () => {
         expect(line).not.toContain(TOKEN);
         expect(line).not.toContain("?");
         expect(line).not.toContain("cookie");
-        expect(line).not.toContain("stg-origin-marker");
+        expect(line).not.toContain("https://stg.example.com");
+        expect(line).not.toContain("stg.example.com");
       }
     },
   );
@@ -119,6 +120,15 @@ describe("describeAuthError", () => {
       code: "?token=abc",
     });
     expect(describeAuthError(hostile)).toEqual({ name: "error", code: "none" });
+    const throwing = {
+      get name(): string {
+        throw new Error("x");
+      },
+    };
+    expect(describeAuthError(throwing)).toEqual({
+      name: "error",
+      code: "none",
+    });
     expect(describeAuthError(null)).toEqual({ name: "error", code: "none" });
     expect(
       describeAuthError(
@@ -171,5 +181,38 @@ describe("/api/auth/* diagnostics", () => {
     expect(errors).toContain("code=none name=error");
     expect(errors).not.toContain("token=abc");
     expect(errors).not.toContain(TOKEN);
+  });
+
+  it("a POST error is logged with constant labels, and a throwing getter does not replace it", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const original = new Error("boom");
+    Object.defineProperty(original, "name", {
+      get() {
+        throw new Error("getter");
+      },
+    });
+    Object.defineProperty(original, "code", {
+      get() {
+        throw new Error("getter");
+      },
+    });
+    createAuth.mockReturnValue({
+      handler: async () => Promise.reject(original),
+    });
+    const post = await loadHandler("POST", true);
+    await expect(
+      post({
+        request: new Request(`${ORIGIN}/api/auth/sign-in/email?t=${TOKEN}`, {
+          method: "POST",
+          headers: { "sec-fetch-site": "same-origin" },
+        }),
+      }),
+    ).rejects.toBe(original);
+    const errors = err.mock.calls.map((a) => a.join(" ")).join(" | ");
+    expect(errors).toContain("POST sign-in error");
+    expect(errors).toContain("code=none name=error");
+    expect(errors).not.toContain(TOKEN);
+    expect(errors).not.toContain("getter");
   });
 });
