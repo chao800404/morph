@@ -112,6 +112,10 @@ async function verdictFor(state: MockState, mode: "strict" | "bootstrap" = "stri
 }
 
 const kinds = (verdict: Verdict) => (verdict.status === "drift" ? verdict.drift.map((d) => d.kind).sort() : []);
+/** Stable drift keys; callers assert the status first, so a non-drift verdict cannot pass as "nothing". */
+const driftKeys = (verdict: Verdict) => (verdict.status === "drift" ? verdict.drift.map((d) => d.key).sort() : []);
+const transientKeys = (verdict: Verdict) =>
+  verdict.status === "drift" || verdict.status === "transient" ? verdict.transient.map((d) => d.key).sort() : [];
 const dnsWrites = (api: MockApi) => api.writes().filter((r) => r.path.includes("/dns_records"));
 const noDnsUpdateOrDelete = (api: MockApi) =>
   expect(api.requests.filter((r) => r.path.includes("/dns_records") && ["PUT", "PATCH", "DELETE"].includes(r.method))).toEqual([]);
@@ -393,14 +397,19 @@ describe("platform:ensure at the zone apex", () => {
       content: "app.other-zone.example.net",
       proxied: false,
     });
+    // Strict, before the Route exists: the missing Route and nothing else (an
+    // unavailable or transient verdict fails here rather than passing empty).
     const before = (await verdictFor(state)).verdict;
-    const capturedBefore = before.status === "drift" ? before.drift.filter((d) => d.kind === "wildcard-captures-proxied-record") : [];
-    expect(capturedBefore).toEqual([]);
+    expect(before.status).toBe("drift");
+    expect(driftKeys(before)).toEqual([`platform-route-missing|${PATTERN}`]);
+    expect(transientKeys(before)).toEqual([]);
     const { api, run } = await setup(state);
     const result = await run();
     expect(result.status).toBe("complete");
     expect(result.steps.find((s) => s.kind === "route")).toMatchObject({ outcome: "created" });
     expect(api.writes().some((w) => w.path === `/zones/${ZONE}/workers/routes`)).toBe(true);
+    // Strict, after the Route exists: clean.
+    expect((await verdictFor(api.state)).verdict.status).toBe("ok");
   });
 
   it("still refuses an unproxied CNAME whose target is in this zone but has no record (fail-closed)", async () => {
@@ -466,5 +475,292 @@ describe("platform:ensure at the zone apex", () => {
     expect(result.status).toBe("refused");
     expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/\*\.example\.com/);
     expect(api.writes()).toEqual([]);
+  });
+});
+
+/**
+ * Cloudflare proxies a request when any hostname on a CNAME chain is proxied,
+ * across zones of the same account
+ * (https://developers.cloudflare.com/dns/proxy-status/#mix-proxied-and-unproxied):
+ * a DNS-only `shop.example.com` CNAME to a proxied `origin.example.net` in the
+ * same account is proxied, so the wildcard Route `*.example.com/*` captures
+ * it. A target in no zone of this account (another account answers 1014; a
+ * zone elsewhere is not on Cloudflare at all) is not proxied here.
+ *
+ * Every case asserts the strict verdict before the Route exists (the missing
+ * Route plus exactly the expected captures) and after it exists (exactly the
+ * captures, or clean), so an unavailable or transient verdict cannot pass.
+ */
+describe("the wildcard capture check across zones of the same account", () => {
+  const NET = { id: "a0000000000000000000000000000001", name: "example.net" };
+  const ORG = { id: "a0000000000000000000000000000002", name: "example.org" };
+  const NOTEX = { id: "a0000000000000000000000000000003", name: "notexample.com" };
+  const SUBNET = { id: "a0000000000000000000000000000004", name: "sub.example.net" };
+  const CAPTURE = "wildcard-captures-proxied-record";
+
+  const cname = (id: string, name: string, content: string, proxied = false): MockDnsRecord => ({ id, type: "CNAME", name, content, proxied });
+  const aRecord = (id: string, name: string, proxied: boolean): MockDnsRecord => ({ id, type: "A", name, content: "192.0.2.10", proxied });
+
+  type OtherZone = { zone: { id: string; name: string; accountId?: string }; records: MockDnsRecord[] };
+  function account(route: boolean, platformDns: MockDnsRecord[], others: OtherZone[] = []): MockState {
+    const state = clientZone({ route, extraDns: platformDns });
+    for (const { zone, records } of others) {
+      state.zones.push(zone);
+      state.dns![zone.id] = records;
+    }
+    return state;
+  }
+
+  const captureKey = (id: string, name: string) => `${CAPTURE}|${PATTERN}|${id}|${name}`;
+
+  /** Strict verdict before and after the Route exists, with nothing vacuous. */
+  async function expectStrict(build: (route: boolean) => MockState, captured: Array<[id: string, name: string]>) {
+    const keys = captured.map(([id, name]) => captureKey(id, name));
+    const before = (await verdictFor(build(false))).verdict;
+    expect(before.status, JSON.stringify(before)).toBe("drift");
+    expect(driftKeys(before)).toEqual([...keys, `platform-route-missing|${PATTERN}`].sort());
+    expect(transientKeys(before)).toEqual([]);
+    const after = (await verdictFor(build(true))).verdict;
+    if (keys.length === 0) {
+      expect(after.status, JSON.stringify(after)).toBe("ok");
+    } else {
+      expect(after.status, JSON.stringify(after)).toBe("drift");
+      expect(driftKeys(after)).toEqual([...keys].sort());
+      expect(transientKeys(after)).toEqual([]);
+    }
+  }
+
+  async function ensure(state: MockState) {
+    const { api, inventory, bootstrap } = await start(state);
+    const result = await ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST), api: bootstrap });
+    return { api, result };
+  }
+
+  it("takes a DNS-only CNAME to a proxied record in another zone of the account as captured", async () => {
+    const build = (route: boolean) =>
+      account(route, [cname("dns-shop", `shop.${APEX}`, `origin.${NET.name}`)], [{ zone: NET, records: [aRecord("net-origin", `origin.${NET.name}`, true)] }]);
+    await expectStrict(build, [["dns-shop", `shop.${APEX}`]]);
+    const { api, result } = await ensure(build(false));
+    expect(result.status).toBe("refused");
+    expect(result.steps.find((s) => s.kind === "route")!.detail).toMatch(/shop\.example\.com/);
+    expect(api.writes()).toEqual([]);
+    // The other zone was read as a whole list, by its own id, and only read.
+    expect(api.requests.some((r) => r.method === "GET" && r.path === `/zones/${NET.id}/dns_records`)).toBe(true);
+    const zoneList = api.requests.find((r) => r.path === "/zones");
+    expect(zoneList?.query.get("account.id")).toBe(ACCOUNT);
+  });
+
+  it("does not take a DNS-only CNAME to a DNS-only A record in another zone of the account as captured", async () => {
+    const build = (route: boolean) =>
+      account(route, [cname("dns-shop", `shop.${APEX}`, `origin.${NET.name}`)], [{ zone: NET, records: [aRecord("net-origin", `origin.${NET.name}`, false)] }]);
+    await expectStrict(build, []);
+    const { api, result } = await ensure(build(false));
+    expect(result.status).toBe("complete");
+    expect(result.steps.find((s) => s.kind === "route")).toMatchObject({ outcome: "created" });
+    expect((await verdictFor(api.state)).verdict.status).toBe("ok");
+  });
+
+  it("follows a two-hop chain from this zone into another zone of the account", async () => {
+    // shop -> hop (DNS-only, in zone) -> origin.example.net (proxied).
+    await expectStrict(
+      (route) =>
+        account(
+          route,
+          [cname("dns-shop", `shop.${APEX}`, `hop.${APEX}`), cname("dns-hop", `hop.${APEX}`, `origin.${NET.name}`)],
+          [{ zone: NET, records: [aRecord("net-origin", `origin.${NET.name}`, true)] }],
+        ),
+      [
+        ["dns-hop", `hop.${APEX}`],
+        ["dns-shop", `shop.${APEX}`],
+      ],
+    );
+  });
+
+  it("follows a chain through two other zones of the account and stops at a DNS-only end", async () => {
+    // shop -> edge.example.net (DNS-only CNAME) -> end.example.org (DNS-only A): not captured.
+    await expectStrict(
+      (route) =>
+        account(route, [cname("dns-shop", `shop.${APEX}`, `edge.${NET.name}`)], [
+          { zone: NET, records: [cname("net-edge", `edge.${NET.name}`, `end.${ORG.name}`)] },
+          { zone: ORG, records: [aRecord("org-end", `end.${ORG.name}`, false)] },
+        ]),
+      [],
+    );
+    // The same chain ending at a proxied record two zones away: captured.
+    await expectStrict(
+      (route) =>
+        account(route, [cname("dns-shop", `shop.${APEX}`, `edge.${NET.name}`)], [
+          { zone: NET, records: [cname("net-edge", `edge.${NET.name}`, `end.${ORG.name}`)] },
+          { zone: ORG, records: [aRecord("org-end", `end.${ORG.name}`, true)] },
+        ]),
+      [["dns-shop", `shop.${APEX}`]],
+    );
+  });
+
+  it("matches the longest zone suffix in the account", async () => {
+    // sub.example.net is its own zone; the record lives there, not in example.net.
+    await expectStrict(
+      (route) =>
+        account(route, [cname("dns-shop", `shop.${APEX}`, `x.${SUBNET.name}`)], [
+          { zone: NET, records: [] },
+          { zone: SUBNET, records: [aRecord("sub-x", `x.${SUBNET.name}`, true)] },
+        ]),
+      [["dns-shop", `shop.${APEX}`]],
+    );
+  });
+
+  it("fails closed on a cross-zone cycle and on a cross-zone target with no record", async () => {
+    await expectStrict(
+      (route) =>
+        account(route, [cname("dns-shop", `shop.${APEX}`, `loop.${NET.name}`)], [{ zone: NET, records: [cname("net-loop", `loop.${NET.name}`, `shop.${APEX}`)] }]),
+      [["dns-shop", `shop.${APEX}`]],
+    );
+    await expectStrict(
+      (route) => account(route, [cname("dns-shop", `shop.${APEX}`, `gone.${NET.name}`)], [{ zone: NET, records: [] }]),
+      [["dns-shop", `shop.${APEX}`]],
+    );
+  });
+
+  it("fails closed past the depth limit across zones", async () => {
+    // 20 hops alternating between the zones, ending at a DNS-only A: too deep to show.
+    const platform: MockDnsRecord[] = [cname("dns-shop", `shop.${APEX}`, `h1.${NET.name}`)];
+    const net: MockDnsRecord[] = [];
+    for (let i = 1; i <= 20; i += 1) {
+      const here = i % 2 === 1 ? NET.name : APEX;
+      const next = i === 20 ? `end.${NET.name}` : `h${i + 1}.${i % 2 === 1 ? APEX : NET.name}`;
+      (here === APEX ? platform : net).push(cname(`h${i}`, `h${i}.${here}`, next));
+    }
+    net.push(aRecord("net-end", `end.${NET.name}`, false));
+    const verdict = (await verdictFor(account(true, platform, [{ zone: NET, records: net }]))).verdict;
+    expect(verdict.status).toBe("drift");
+    expect(driftKeys(verdict)).toContain(captureKey("dns-shop", `shop.${APEX}`));
+  });
+
+  it("does not take the staging _domainconnect CNAME to GoDaddy as captured", async () => {
+    await expectStrict(
+      (route) =>
+        account(
+          route,
+          [cname("dns-domainconnect", `_domainconnect.${APEX}`, "_domainconnect.gd.domaincontrol.com")],
+          [{ zone: NET, records: [aRecord("net-origin", `origin.${NET.name}`, true)] }],
+        ),
+      [],
+    );
+  });
+
+  it("does not follow a target into a zone the token sees in another account", async () => {
+    await expectStrict(
+      (route) =>
+        account(route, [cname("dns-shop", `shop.${APEX}`, `origin.${NET.name}`)], [
+          { zone: { ...NET, accountId: "ffffffffffffffffffffffffffffffff" }, records: [aRecord("net-origin", `origin.${NET.name}`, true)] },
+        ]),
+      [],
+    );
+  });
+
+  describe("zone boundaries", () => {
+    it("treats a trailing dot as the same name, in this zone and in another", async () => {
+      // In zone, no record: fail closed, as before.
+      await expectStrict((route) => account(route, [cname("dns-d", `dangling.${APEX}`, `gone.${APEX}.`)]), [["dns-d", `dangling.${APEX}`]]);
+      // Another zone, proxied, written with a trailing dot and in capitals.
+      await expectStrict(
+        (route) => account(route, [cname("dns-shop", `shop.${APEX}`, "Origin.Example.NET.")], [{ zone: NET, records: [aRecord("net-origin", `origin.${NET.name}`, true)] }]),
+        [["dns-shop", `shop.${APEX}`]],
+      );
+    });
+
+    it("does not take a lookalike suffix for this zone", async () => {
+      // app.notexample.com is not in example.com: no zone of the account, not captured
+      // (and not a dangling in-zone target either).
+      await expectStrict((route) => account(route, [cname("dns-shop", `shop.${APEX}`, `app.${NOTEX.name}`)]), []);
+      // When notexample.com is a zone of the account, its records decide.
+      await expectStrict(
+        (route) => account(route, [cname("dns-shop", `shop.${APEX}`, `app.${NOTEX.name}`)], [{ zone: NOTEX, records: [aRecord("notex-app", `app.${NOTEX.name}`, true)] }]),
+        [["dns-shop", `shop.${APEX}`]],
+      );
+    });
+  });
+
+  describe("fails closed when the other zones cannot be read", () => {
+    const shopToNet = (route: boolean) =>
+      account(route, [cname("dns-shop", `shop.${APEX}`, `origin.${NET.name}`)], [{ zone: NET, records: [aRecord("net-origin", `origin.${NET.name}`, false)] }]);
+
+    async function unavailable(state: MockState, fault: (api: MockApi) => void) {
+      const { api, inventory } = await start(state);
+      fault(api);
+      const verdict = await reconcile({
+        read: () => readInventory(inventory, TARGET, MANIFEST),
+        compare: (snapshot) => compareInventory({ snapshot, target: TARGET, manifest: MANIFEST, mode: "strict" }),
+        delayMs: 0,
+        sleep: async () => {},
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("unavailable");
+      return verdict.status === "unavailable" ? verdict.reason : "";
+    }
+
+    it("is unavailable when the account's zone list cannot be read, before and after the Route exists", async () => {
+      for (const route of [false, true]) {
+        const reason = await unavailable(shopToNet(route), (api) =>
+          api.faults.push({
+            method: "GET",
+            path: /^\/zones$/,
+            times: 99,
+            status: 403,
+            body: { success: false, errors: [{ code: 9109, message: "Unauthorized to access requested resource" }], result: null },
+          }),
+        );
+        expect(reason).toMatch(/shop\.example\.com/);
+        expect(reason).toMatch(/Zone → Zone → Read and Zone → DNS → Read on all zones/);
+      }
+      // ensurePlatformBindings writes nothing on that read.
+      const { api, inventory, bootstrap } = await start(shopToNet(false));
+      api.faults.push({ method: "GET", path: /^\/zones$/, times: 99, status: 403 });
+      await expect(
+        ensurePlatformBindings({ target: TARGET, manifest: MANIFEST, read: () => readInventory(inventory, TARGET, MANIFEST), api: bootstrap }),
+      ).rejects.toThrow(/all zones/);
+      expect(api.writes()).toEqual([]);
+    });
+
+    it("is unavailable when the other zone's DNS records cannot be read", async () => {
+      const reason = await unavailable(shopToNet(true), (api) =>
+        api.faults.push({ method: "GET", path: new RegExp(`^/zones/${NET.id}/dns_records$`), times: 99, status: 403 }),
+      );
+      expect(reason).toMatch(new RegExp(NET.id));
+      expect(reason).toMatch(/Zone → DNS → Read on all zones/);
+    });
+
+    it("is unavailable when the zone list does not show this zone (a token narrowed to other zones)", async () => {
+      const reason = await unavailable(shopToNet(true), (api) =>
+        api.faults.push({
+          method: "GET",
+          path: /^\/zones$/,
+          times: 99,
+          status: 200,
+          body: {
+            success: true,
+            errors: [],
+            result: [{ id: NET.id, name: NET.name, account: { id: ACCOUNT } }],
+            result_info: { page: 1, per_page: 20, count: 1, total_count: 1, total_pages: 1 },
+          },
+        }),
+      );
+      expect(reason).toMatch(/cannot see every zone/);
+      expect(reason).toMatch(new RegExp(ZONE));
+    });
+
+    it("is unavailable when the zone list does not show a zone that holds one of the account's Custom Domains", async () => {
+      const state = shopToNet(true);
+      // A Custom Domain of another Worker in a zone the token cannot list.
+      state.domains.push(domain(`shop.${ORG.name}`, { service: "other-worker", zone_id: ORG.id, zone_name: ORG.name }));
+      const reason = await unavailable(state, () => {});
+      expect(reason).toMatch(/cannot see every zone/);
+      expect(reason).toMatch(new RegExp(ORG.id));
+    });
+  });
+
+  it("reads no other zone when no DNS-only CNAME under the Route leaves this zone", async () => {
+    const { api, verdict } = await verdictFor(clientZone());
+    expect(verdict.status).toBe("ok");
+    expect(api.requests.some((r) => r.path === "/zones")).toBe(false);
   });
 });

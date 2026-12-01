@@ -45,7 +45,8 @@ export type MockDnsRecord = {
 
 export type MockState = {
   accountId: string;
-  zones: Array<{ id: string; name: string }>;
+  /** Zones the token can see; `accountId` defaults to the state's account. */
+  zones: Array<{ id: string; name: string; accountId?: string }>;
   domains: MockDomain[];
   routes: Record<string, MockRoute[]>;
   /** database_id to `storefront_domains` rows as the D1 query returns them. */
@@ -56,6 +57,25 @@ export type MockState = {
 
 /** Page size of the mock's DNS list (the real endpoint's default is 100). */
 export const MOCK_DNS_PER_PAGE = 2;
+
+/** Page size of the mock's zone list (the real endpoint's default is 20). */
+export const MOCK_ZONES_PER_PAGE = 2;
+
+/** A paginated answer, as the real DNS and zone lists give one. */
+function okPage(all: unknown[], request: RecordedRequest, defaultPerPage: number): Reply {
+  const perPage = Number(request.query.get("per_page") ?? defaultPerPage);
+  const page = Number(request.query.get("page") ?? 1);
+  const slice = all.slice((page - 1) * perPage, page * perPage);
+  return ok(slice, {
+    result_info: {
+      page,
+      per_page: perPage,
+      count: slice.length,
+      total_count: all.length,
+      total_pages: Math.max(1, Math.ceil(all.length / perPage)),
+    },
+  });
+}
 
 export type Reply = Readonly<{ status: number; body: unknown; headers?: Record<string, string> }>;
 
@@ -111,9 +131,17 @@ function coreHandler(request: RecordedRequest, state: MockState): Reply | undefi
   const account = `/accounts/${state.accountId}`;
   let match: RegExpMatchArray | null;
 
+  if (method === "GET" && path === "/zones") {
+    // The zones the token can read, filtered by `account.id` when given.
+    const accountFilter = request.query.get("account.id");
+    const zones = state.zones
+      .map((z) => ({ id: z.id, name: z.name, account: { id: z.accountId ?? state.accountId } }))
+      .filter((z) => accountFilter === null || z.account.id === accountFilter);
+    return okPage(zones, request, MOCK_ZONES_PER_PAGE);
+  }
   if (method === "GET" && (match = path.match(/^\/zones\/([^/]+)$/))) {
     const zone = state.zones.find((z) => z.id === match![1]);
-    return zone ? ok(zone) : apiError(404, 1001, "Invalid zone identifier");
+    return zone ? ok({ id: zone.id, name: zone.name }) : apiError(404, 1001, "Invalid zone identifier");
   }
   if (method === "GET" && path === `${account}/workers/domains`) {
     return okList(state.domains);
@@ -157,21 +185,8 @@ function coreHandler(request: RecordedRequest, state: MockState): Reply | undefi
     const zoneId = match[1]!;
     if (!state.zones.some((z) => z.id === zoneId)) return apiError(404, 1001, "Invalid zone identifier");
     const records = ((state.dns ??= {})[zoneId] ??= []);
-    if (method === "GET") {
-      // Paginated, as the real endpoint is: page/per_page in, result_info out.
-      const perPage = Number(request.query.get("per_page") ?? MOCK_DNS_PER_PAGE);
-      const page = Number(request.query.get("page") ?? 1);
-      const slice = records.slice((page - 1) * perPage, page * perPage);
-      return ok(slice, {
-        result_info: {
-          page,
-          per_page: perPage,
-          count: slice.length,
-          total_count: records.length,
-          total_pages: Math.max(1, Math.ceil(records.length / perPage)),
-        },
-      });
-    }
+    // Paginated, as the real endpoint is: page/per_page in, result_info out.
+    if (method === "GET") return okPage(records, request, MOCK_DNS_PER_PAGE);
     if (method === "POST") {
       const input = JSON.parse(request.body) as Partial<MockDnsRecord> & { type: string; name: string; content: string };
       const record: MockDnsRecord = {
