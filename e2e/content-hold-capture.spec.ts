@@ -309,11 +309,17 @@ for (const section of SECTIONS) {
         .poll(
           async () => {
             await capture.drain();
-            return capture.state.lines.some(
-              (line) =>
+            return capture.state.lines.some((line) => {
+              const payload = line.payload as {
+                event?: string;
+                outcome?: string;
+              } | null;
+              return (
                 line.phase === "canvas-click" &&
-                (line.payload as { event?: string } | null)?.event === "stage",
-            );
+                payload?.event === "stage" &&
+                payload.outcome === "debounce-armed"
+              );
+            });
           },
           {
             message: "B was staged once focus left the field",
@@ -337,27 +343,49 @@ for (const section of SECTIONS) {
         // B may still be held: leaving warns (beforeunload), and is accepted.
         page.on("dialog", (dialog) => void dialog.accept());
         await openEditor(page);
-        // What leaving did with it, read until two reads a second apart agree.
         let stored: unknown = await storedSectionProp(
           page,
           section.sectionId,
           section.prop,
         );
-        await expect
-          .poll(
-            async () => {
-              const previous = stored;
-              await page.waitForTimeout(1_000);
-              stored = await storedSectionProp(
-                page,
-                section.sectionId,
-                section.prop,
-              );
-              return stored === previous;
-            },
-            { message: "the stored prop settled", timeout: 30_000 },
-          )
-          .toBe(true);
+        if (failure === null) {
+          // The case saw B staged and sent: wait for B itself to be stored,
+          // so the restore below never races B's write.
+          await expect
+            .poll(
+              async () => {
+                stored = await storedSectionProp(
+                  page,
+                  section.sectionId,
+                  section.prop,
+                );
+                return stored;
+              },
+              {
+                message: "B's write is stored before the restore",
+                timeout: 30_000,
+              },
+            )
+            .toBe(b);
+        } else {
+          // After a failure B may never land: read until two reads a second
+          // apart agree.
+          await expect
+            .poll(
+              async () => {
+                const previous = stored;
+                await page.waitForTimeout(1_000);
+                stored = await storedSectionProp(
+                  page,
+                  section.sectionId,
+                  section.prop,
+                );
+                return stored === previous;
+              },
+              { message: "the stored prop settled", timeout: 30_000 },
+            )
+            .toBe(true);
+        }
         console.log(
           `[content-hold-capture] ${section.row} stored after leaving: ${
             stored === b ? "B" : stored === a ? "A" : "other"
