@@ -339,7 +339,9 @@ import type {
 import { reportAuthenticatedUserActivity } from "@/lib/auth/idle-activity";
 import {
   createActivityRateLimiter,
+  createFocusedFieldTracker,
   FRAME_ACTIVITY_INTERVAL_MS,
+  FRAME_REORDER_ONE_AT_A_TIME_NOTICE,
   FRAME_HISTORY_SHORTCUT_NOTICE,
   frameFollowPromptText,
   frameReorderProposalText,
@@ -1529,6 +1531,17 @@ const viewportOptions = [
 ] as const;
 
 /** Whether a press on the canvas landed on an interactive control within it. */
+/** A text field of the editor's own chrome (not the preview's). */
+function isEditorTextField(
+  target: EventTarget | null,
+): target is HTMLInputElement | HTMLTextAreaElement {
+  return (
+    (target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement) &&
+    target.closest("[data-morph-editor]") !== null
+  );
+}
+
 function isCanvasControl(target: EventTarget, canvas: Element): boolean {
   if (!(target instanceof Element) || target === canvas) return false;
   const control = target.closest(
@@ -2374,10 +2387,14 @@ export function VisualEditorShell({
     }),
   );
   /**
-   * An editor text field typed into since it took focus: its text is not in
-   * the save paths until it blurs. Kept by the listeners further down.
+   * The focused editor text field and the value it holds in the save paths:
+   * what it had when it took focus, or what was last staged from it. Text
+   * that differs is not stored yet (a field that commits on blur). Kept by
+   * the listeners further down and by the content staging path.
    */
-  const typedEditorFieldRef = useRef<Element | null>(null);
+  const [focusedFieldTracker] = useState(() =>
+    createFocusedFieldTracker<Element>(),
+  );
   /**
    * Whether anything is not stored yet (W1 change 3): a write waiting or
    * held, text open for typing on the canvas, or Inspector text typed and
@@ -2388,9 +2405,12 @@ export function VisualEditorShell({
     if (ports.hasOpenEdit() || ports.hasPendingWrites("switch-page")) {
       return true;
     }
-    const typed = typedEditorFieldRef.current;
-    return typed !== null && typed === document.activeElement;
-  }, []);
+    const focused = document.activeElement;
+    return (
+      isEditorTextField(focused) &&
+      focusedFieldTracker.isDirty(focused, focused.value)
+    );
+  }, [focusedFieldTracker]);
   /**
    * Set only around handing on the commit an author-requested finish
    * produced (see `isRequestedInlineFinishCommit`), so that one commit does
@@ -12437,31 +12457,28 @@ export function VisualEditorShell({
     }
   }, []);
 
-  // Which editor text field has text not yet handed to the save paths, for
-  // `hasAnyUnsavedEdit`: typed into since it took focus, until it blurs.
+  // The value a focused editor text field holds in the save paths, for
+  // `hasAnyUnsavedEdit`: taken when it gains focus, moved on when content is
+  // staged from it (`focusedFieldTracker.staged`), dropped when it blurs.
   useEffect(() => {
-    const typed = (event: Event) => {
+    const entered = (event: FocusEvent) => {
       const field = event.target;
-      if (
-        (field instanceof HTMLInputElement ||
-          field instanceof HTMLTextAreaElement) &&
-        field.closest("[data-morph-editor]")
-      ) {
-        typedEditorFieldRef.current = field;
+      if (isEditorTextField(field)) {
+        focusedFieldTracker.focused(field, field.value);
       }
     };
     const left = (event: FocusEvent) => {
-      if (event.target === typedEditorFieldRef.current) {
-        typedEditorFieldRef.current = null;
+      if (event.target instanceof Element) {
+        focusedFieldTracker.left(event.target);
       }
     };
-    document.addEventListener("input", typed, true);
+    document.addEventListener("focusin", entered, true);
     document.addEventListener("focusout", left, true);
     return () => {
-      document.removeEventListener("input", typed, true);
+      document.removeEventListener("focusin", entered, true);
       document.removeEventListener("focusout", left, true);
     };
-  }, []);
+  }, [focusedFieldTracker]);
 
   // Read when a navigation is asked about, so the guard needs no re-register.
   const contextTemplatesRef = useRef(context.templates);
@@ -18684,6 +18701,14 @@ export function VisualEditorShell({
         logStage("unchanged", prior, false);
         return;
       }
+      // Staged from the field the author is typing in: what it holds is now
+      // in the save paths (W1 change 3, `hasAnyUnsavedEdit`).
+      {
+        const focused = document.activeElement;
+        if (isEditorTextField(focused)) {
+          focusedFieldTracker.staged(focused, focused.value);
+        }
+      }
       // New input after the author left a field, to it or to a sibling the
       // commit never held: that commit is over, and only leaving a field
       // again commits what is there now.
@@ -20719,7 +20744,17 @@ export function VisualEditorShell({
   );
 
   const handleReorderSections = useCallback(
-    async (sectionIds: string[]) => {
+    async (
+      sectionIds: string[],
+      options?: {
+        /**
+         * The route source the move was planned and shown on (a frame
+         * proposal, W1 change 1). Checked against the source held after the
+         * pending props are flushed; the move is refused if it changed.
+         */
+        expectedSource?: string;
+      },
+    ) => {
       if (!hasCurrentSectionPresentation()) {
         throw new Error(PREVIEW_PRESENTATION_SYNCING_MESSAGE);
       }
@@ -20736,8 +20771,30 @@ export function VisualEditorShell({
       );
       if (!routeFile)
         throw new Error("The active route source is unavailable.");
+      let routeSource = routeFile.content;
+      if (options?.expectedSource !== undefined) {
+        // Read now, after the flush: this render's copy may be older than
+        // what the workspace accepted meanwhile, and the save is checked
+        // against the workspace.
+        const held =
+          useThemeWorkspaceStore
+            .getState()
+            .getWorkspaceFiles(
+              workspaceScope.storefrontId,
+              workspaceScope.themeId,
+            )[activeThemeRoute.sourcePath]?.localContent ??
+          effectiveThemeFilesRef.current.find(
+            (file) => file.path === activeThemeRoute.sourcePath,
+          )?.content;
+        if (held !== options.expectedSource) {
+          throw new Error(
+            "Could not reorder sections because the source changed remotely.",
+          );
+        }
+        routeSource = held;
+      }
       const result = reorderThemeRouteSections(
-        routeFile.content,
+        routeSource,
         effectiveThemeFiles,
         activeThemeRoute.sourcePath,
         sectionIds,
@@ -20765,6 +20822,7 @@ export function VisualEditorShell({
       layoutTemplate,
       handleUnifiedSaveFile,
       hasCurrentSectionPresentation,
+      workspaceScope,
     ],
   );
 
@@ -20814,11 +20872,15 @@ export function VisualEditorShell({
   );
 
   const handleSwapPreviewSections = useCallback(
-    async (draggedSectionId: string, targetSectionId: string) => {
+    async (
+      draggedSectionId: string,
+      targetSectionId: string,
+      expectedSource?: string,
+    ) => {
       const next = planPreviewSectionSwap(draggedSectionId, targetSectionId);
       if (!next) return;
       try {
-        await handleReorderSections(next);
+        await handleReorderSections(next, { expectedSource });
       } catch (error) {
         toast.error(
           `Failed to reorder sections: ${error instanceof Error ? error.message : "Save failed"}`,
@@ -20835,6 +20897,18 @@ export function VisualEditorShell({
    */
   const [frameReorderProposal, setFrameReorderProposal] =
     useState<FrameReorderProposal | null>(null);
+  const frameReorderProposalRef = useRef(frameReorderProposal);
+  frameReorderProposalRef.current = frameReorderProposal;
+  /**
+   * Drops the proposal and puts the frame back on the source order. The
+   * bridge moved the elements itself and an unchanged source is not sent
+   * again, so only a new frame shows the source order for certain;
+   * replacing it touches nothing but the frame.
+   */
+  const withdrawFrameReorderProposal = useCallback(() => {
+    setFrameReorderProposal(null);
+    setPreviewRevision((revision) => revision + 1);
+  }, []);
   const frameReorderPageKey = `${search.templateId ?? ""}|${search.routePath ?? "/"}`;
   const frameReorderSourceOf = useCallback(
     (filePath: string) =>
@@ -20843,6 +20917,16 @@ export function VisualEditorShell({
   );
   useEffect(() => {
     frameReorderProposeRef.current = (request) => {
+      // A second drop while a move is shown: the frame now shows both, which
+      // is not one move Apply could commit. Both are withdrawn and the frame
+      // goes back to the source order, so what is shown is what is stored.
+      if (frameReorderProposalRef.current) {
+        withdrawFrameReorderProposal();
+        toast.info(FRAME_REORDER_ONE_AT_A_TIME_NOTICE, {
+          id: "frame-reorder-one-at-a-time",
+        });
+        return;
+      }
       const nodes =
         previewStructure?.key === previewKey ? previewStructure.nodes : [];
       if (request.kind === "sibling") {
@@ -20908,6 +20992,7 @@ export function VisualEditorShell({
     planThemeFileSiblingSwap,
     previewKey,
     previewStructure,
+    withdrawFrameReorderProposal,
   ]);
   /** Whether the proposal still describes what Apply would write. */
   const frameReorderProposalStale = useCallback(
@@ -20919,15 +21004,20 @@ export function VisualEditorShell({
       }),
     [editorMode, frameReorderPageKey, frameReorderSourceOf],
   );
-  // Cancelled by navigation, a mode switch, or any change to its file.
+  // Cancelled by navigation, a mode switch, or any change to its file; the
+  // frame is put back as on Cancel.
   useEffect(() => {
     if (
       frameReorderProposal &&
       frameReorderProposalStale(frameReorderProposal)
     ) {
-      setFrameReorderProposal(null);
+      withdrawFrameReorderProposal();
     }
-  }, [frameReorderProposal, frameReorderProposalStale]);
+  }, [
+    frameReorderProposal,
+    frameReorderProposalStale,
+    withdrawFrameReorderProposal,
+  ]);
   /** Commits exactly the move shown; nothing if it no longer applies. */
   const applyFrameReorderProposal = useCallback(() => {
     const proposal = frameReorderProposal;
@@ -20943,6 +21033,7 @@ export function VisualEditorShell({
       void handleSwapPreviewSections(
         proposal.draggedSectionId,
         proposal.targetSectionId,
+        proposal.baseSource,
       );
     }
   }, [
@@ -20951,10 +21042,7 @@ export function VisualEditorShell({
     handleSwapPreviewSections,
     handleSwapThemeFileSiblings,
   ]);
-  const cancelFrameReorderProposal = useCallback(() => {
-    setFrameReorderProposal(null);
-    resetPreviewToWorkspaceFiles();
-  }, [resetPreviewToWorkspaceFiles]);
+  const cancelFrameReorderProposal = withdrawFrameReorderProposal;
 
   const handleAddSection = useCallback(
     async (option: ThemeRouteSectionOption) => {

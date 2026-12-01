@@ -64,6 +64,37 @@ export function frameReorderProposalText(
   return `Swap “${proposal.draggedLabel}” and “${proposal.targetLabel}”`;
 }
 
+export const FRAME_REORDER_ONE_AT_A_TIME_NOTICE =
+  "One move at a time: the preview was put back. Drag again, then Apply or Cancel.";
+
+/**
+ * Whether the focused editor text field holds text that is not in the save
+ * paths yet (W1 change 3).
+ *
+ * Its stored value is what it held when it took focus; a field that stages
+ * as the author types moves that value on at each stage (`staged`). Text that
+ * differs is unsaved: typed into a field that commits only on blur. Text put
+ * back as it was is not, and neither is a staged edit already saved while
+ * the field kept focus (the write paths say whether that is still pending).
+ */
+export function createFocusedFieldTracker<F>() {
+  let held: { field: F; value: string } | null = null;
+  return {
+    focused(field: F, value: string) {
+      held = { field, value };
+    },
+    staged(field: F, value: string) {
+      if (held?.field === field) held = { field, value };
+    },
+    left(field: F) {
+      if (held?.field === field) held = null;
+    },
+    isDirty(field: F, value: string) {
+      return held !== null && held.field === field && held.value !== value;
+    },
+  };
+}
+
 export const FRAME_HISTORY_SHORTCUT_NOTICE = {
   undo: "Undo with the editor's Undo button or Ctrl+Z outside the preview.",
   redo: "Redo with the editor's Redo button or Ctrl+Shift+Z outside the preview.",

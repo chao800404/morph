@@ -1056,3 +1056,40 @@ describe("a section reorder from the preview frame", () => {
     expect(saveThemeFile).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * codex-review-w1-diff.md P2 2: Apply carries the route source the move was
+ * planned and shown on through the pending-props flush. A newer route file
+ * held by the time the flush is done is not written over with the move
+ * computed on the older one.
+ */
+describe("a section move applied while the route file changes during the flush", () => {
+  it("is refused with the conflict message, and nothing is written", async () => {
+    await settled();
+    fromPreview({
+      type: "morph:storefront-preview-commit-section-reorder",
+      draggedSectionId: "hero",
+      targetSectionId: "banner",
+    });
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const apply = Array.from(
+      proposalBar()!.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((button) => button.textContent?.trim() === "Apply")!;
+    const newer = `${store().getWorkspaceFiles("storefront-1", "theme-1")[ROUTE_FILE]?.localContent ?? ""}// a newer version\n`;
+    await act(async () => {
+      apply.click();
+      // Apply has checked its basis and is now waiting on the flush.
+      store().updateLocalContent(ROUTE_FILE, newer, scope);
+    });
+    await tick(400);
+
+    expect(sentSaves().filter((save) => save.content !== newer)).toEqual([]);
+    expect(
+      vi
+        .mocked(toast.error)
+        .mock.calls.some((call) =>
+          String(call[0]).includes("the source changed remotely"),
+        ),
+    ).toBe(true);
+  });
+});

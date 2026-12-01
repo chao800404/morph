@@ -1665,6 +1665,26 @@ describe("the frame moving while something is unsaved", () => {
     field.remove();
   });
 
+  it("Inspector text typed and then put back as it was: follows as before", async () => {
+    const harness = await settled();
+    const field = document.createElement("input");
+    field.value = "Stored";
+    document.querySelector("[data-morph-editor]")!.appendChild(field);
+    act(() => {
+      field.focus();
+      field.value = "Stored, typed";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.value = "Stored";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    report("/b");
+    await tick(0);
+    expect(routesAsked(harness)).toEqual(["/b"]);
+    expect(promptShown()).toBe(false);
+    field.remove();
+  });
+
   it("an edit that became unsaved before the router asks: the guard refuses the frame's switch before finishing anything", async () => {
     const harness = await settled();
     harness.deferGuard();

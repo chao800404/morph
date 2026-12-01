@@ -385,6 +385,14 @@ async function settled(fixture: Fixture) {
       />
     </QueryClientProvider>,
   );
+  await frameUp(fixture);
+  await waitFor(() =>
+    expect(lastSectionsPanelProps?.onDeleteEditableNode).toBeTypeOf("function"),
+  );
+}
+
+/** The frame on screen comes up on the fixture's page, as a live one does. */
+async function frameUp(fixture: Fixture) {
   await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
   fromPreview({
     type: "morph:storefront-preview-ready",
@@ -407,9 +415,6 @@ async function settled(fixture: Fixture) {
     nodes: [],
     routePath: fixture.routePath,
   });
-  await waitFor(() =>
-    expect(lastSectionsPanelProps?.onDeleteEditableNode).toBeTypeOf("function"),
-  );
 }
 
 const sentSaves = () =>
@@ -822,10 +827,39 @@ describe("a source-writing sibling reorder from the preview frame", () => {
     expect(proposalBar()).toBeNull();
   });
 
-  it("a newer proposal replaces the older one; Apply writes only the newer move", async () => {
+  // The bridge swaps the frame's elements on each drop, so the same two
+  // dropped twice show the source order again, which no single swap is
+  // (codex-review-w1-diff.md P2 1). Nothing is left to apply, and the frame
+  // is replaced so it shows the stored order whatever it held.
+  it("a second drop withdraws the move and puts the frame back: nothing to apply, nothing written", async () => {
     await settled(OPEN);
     siblingReorderFromFrame(OPEN, "note", "fine");
     await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    await tick(300);
+
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+    expect(localContent(OPEN)).toBe(OPEN.source);
+    expect(
+      vi
+        .mocked(toast.info)
+        .mock.calls.some((call) => String(call[0]).includes("One move at a time")),
+    ).toBe(true);
+  });
+
+  it("after a withdrawn pair, a new single drop is proposed and Apply writes exactly it", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    // The frame put back on the source order is a new one.
+    await frameUp(OPEN);
+    await tick(50);
     siblingReorderFromFrame(OPEN, "fine", "note");
     await pressProposal("Apply");
     await waitFor(() => expect(sentSaves()).toHaveLength(1));
@@ -837,13 +871,17 @@ describe("a source-writing sibling reorder from the preview frame", () => {
     });
   });
 
-  it("Cancel writes nothing and removes the proposal", async () => {
+  it("Cancel writes nothing, removes the proposal and puts the frame back on the source order", async () => {
     await settled(OPEN);
     siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
     await pressProposal("Cancel");
     await tick(300);
 
     expect(proposalBar()).toBeNull();
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
     expect(sentSaves()).toEqual([]);
     expect(localContent(OPEN)).toBe(OPEN.source);
   });
@@ -852,6 +890,7 @@ describe("a source-writing sibling reorder from the preview frame", () => {
     await settled(OPEN);
     siblingReorderFromFrame(OPEN, "note", "fine");
     await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
     const edited = `${OPEN.source}// typed in Code\n`;
     act(() =>
       useThemeWorkspaceStore
@@ -862,6 +901,8 @@ describe("a source-writing sibling reorder from the preview frame", () => {
     await tick(300);
 
     expect(sentSaves().filter((save) => save.designElement)).toEqual([]);
+    // The frame is put back as on Cancel.
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
   });
 
   it("an Enter pressed elsewhere does not apply it", async () => {
