@@ -396,8 +396,15 @@ describe("typing into an Inspector field", () => {
     // This bridge lacks selection-field support but still confirms section
     // presentation, so the Inspector's ordinary Document save remains valid.
     const field = await openHeading(["section-presentation-ack-v1"]);
+    // Typed with the focus in the field, as an author types: the field
+    // stages each input (PR-1a) and keeps its own value while focused.
+    act(() => field.focus());
     fireEvent.input(field, { target: { value: "Typed" } });
+    expect(field.isConnected).toBe(true);
+    expect(document.activeElement).toBe(field);
     fireEvent.input(field, { target: { value: "Typed more" } });
+    expect(field.isConnected).toBe(true);
+    expect(document.activeElement).toBe(field);
     expect(fieldPosts()).toEqual([]);
     expect(screen.getAllByText(UNAVAILABLE)).toHaveLength(1);
     expect(
@@ -405,12 +412,26 @@ describe("typing into an Inspector field", () => {
         String(line).includes("live typing unavailable"),
       ),
     ).toHaveLength(1);
-    // The field still saves as it always did.
+    // The field still saves. It stages each input (PR-1a), so a write may
+    // leave with the first input before the second is typed; the last one
+    // carries what the field holds, and nothing else is written.
     fireEvent.blur(field);
-    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
-    expect(updateSectionProps.mock.calls[0]![0].data.props).toEqual({
-      heading: "Typed more",
-    });
+    await waitFor(() =>
+      expect(updateSectionProps.mock.calls.at(-1)?.[0].data.props).toEqual({
+        heading: "Typed more",
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const written = updateSectionProps.mock.calls.map(
+      (call) => call[0].data.props,
+    );
+    expect(written.at(-1)).toEqual({ heading: "Typed more" });
+    for (const props of written) {
+      expect([{ heading: "Typed" }, { heading: "Typed more" }]).toContainEqual(
+        props,
+      );
+    }
+    expect(written.length).toBeLessThanOrEqual(2);
   });
 
   it("E3: a capability from the frame's previous ready does not count", async () => {

@@ -580,13 +580,18 @@ describe("unified action fields", () => {
       null,
       "Explore",
     );
-    expect(onPropsChange).not.toHaveBeenCalled();
-    fireEvent.blur(label);
+    // The label stages as it is typed (PR-1a), previewed on its element;
+    // the stale scalar destination is carried as stored, never shown.
+    expect(onPropsChange).toHaveBeenCalledTimes(1);
     expect(onPropsChange).toHaveBeenLastCalledWith({
       actionLabel: "Explore",
       actionHref: "/obsolete",
       action: { href: "/about" },
-    }, { inputFieldPath: "actionLabel" });
+    }, { skipPreviewSync: true, inputFieldPath: "actionLabel" });
+    // Leaving the field commits nothing more: the label already holds it.
+    fireEvent.blur(label);
+    expect(onPropsChange).toHaveBeenCalledTimes(1);
+    expect(screen.queryByDisplayValue("/obsolete")).toBeNull();
     fireEvent.click(screen.getByText("External URL"));
     fireEvent.blur(
       screen.getByRole("textbox", { name: "Action link path or URL" }),

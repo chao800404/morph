@@ -593,9 +593,18 @@ describe("an edit to a section that is being hidden", () => {
     fireEvent.blur(field);
     await flushFrames();
 
-    // T1: the Inspector edit was posted, and stripped to the hide.
+    // T1: the Inspector edit reaches the page in no form. It previews on its
+    // element (`skipPreviewSync`, PR-1a), which a hidden section is not
+    // given (T5), and any section post is stripped to the hide.
+    expect(JSON.stringify(posted.slice(hideAt + 1))).not.toContain(
+      "Typed while hidden",
+    );
+    expect(
+      posted
+        .slice(hideAt + 1)
+        .filter((message) => message.type === SELECTION_FIELD),
+    ).toEqual([]);
     const after = heroPosts(hideAt + 1);
-    expect(after.length).toBeGreaterThan(0);
     for (const message of after) {
       expect(message).toMatchObject({
         type: SECTION_PROPS,
@@ -652,10 +661,18 @@ describe("an edit to a section that is being hidden", () => {
     expect(
       posted.filter((message) => message.type === SELECTION_FIELD),
     ).toHaveLength(1);
+    // The field stages as it is typed (PR-1a): that text is saved on the
+    // debounce, before the section is hidden.
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(writes()[0]).toEqual({ heading: "Typed while shown" });
+    await releaseWrites();
+    holdWrites = true;
 
     fireEvent.click(hideButton());
-    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
+    expect(writes()[1]).toEqual({ enabled: false });
     const hideAt = lastHideAt();
+    expect(hideAt).toBeGreaterThanOrEqual(0);
     fireEvent.input(field, { target: { value: "Typed while hidden" } });
     expect(
       posted
@@ -664,8 +681,8 @@ describe("an edit to a section that is being hidden", () => {
     ).toEqual([]);
     fireEvent.blur(field);
     await releaseWrites();
-    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
-    expect(writes()[1]).toEqual({ heading: "Typed while hidden" });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(3));
+    expect(writes()[2]).toEqual({ heading: "Typed while hidden" });
   });
 });
 

@@ -1171,6 +1171,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
      * here was made on no copy anyone can name.
      */
     basisUnknown: boolean;
+    /**
+     * A built-in text input staged an edit in this focus
+     * (`stageTextFieldValue`). From then on a return to `value` is staged
+     * too: A -> B -> A ends at A, never at B.
+     */
+    stagedThisFocus: boolean;
   } | null>(null);
   /** The copy shown when the first update still held back was read. */
   const heldBackBasisRef = useRef<number | undefined>(undefined);
@@ -1223,6 +1229,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       basisUnknown:
         heldBackUnknownRef.current ||
         (contentBasis !== undefined && now === undefined),
+      stagedThisFocus: false,
     };
   };
   /**
@@ -3220,6 +3227,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
        * entry would then delete the rest.
        */
       seed?: { key: string; value: unknown },
+      options?: InspectorPropsChangeOptions,
     ) => {
       if (contentBlockedRef.current || documentWritesRefusedRef.current) return;
       const current = localPropsRef.current;
@@ -3235,32 +3243,77 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       noteInputOn(path);
       localPropsRef.current = next;
       setLocalProps(next);
-      onPropsChange(next, { inputFieldPath: path });
+      onPropsChange(next, { ...options, inputFieldPath: path });
     },
     [noteInputOn, onPropsChange, seedUnstoredList],
   );
 
-  const handleTextFieldBlur = useCallback(
-    (field: string, displayedValue: unknown, nextValue: string) => {
+  /**
+   * A built-in text input's value, staged as it is typed and once more, as
+   * a final commit, when the input is left. Equal to what the panel shows:
+   * nothing to stage. Equal to the text the input showed when the author
+   * entered it, before this focus staged anything: nothing was typed, and a
+   * newer stored value read meanwhile is not something to write back over.
+   * Once this focus has staged an edit, every value is staged, a return to
+   * the entry text included (A -> B -> A ends at A).
+   */
+  const stageTextFieldValue = useCallback(
+    (
+      displayedValue: unknown,
+      nextValue: string,
+      stage: (value: string) => void,
+    ) => {
       if (nextValue === String(displayedValue ?? "")) return;
-      // Left as it was entered: nothing was typed. A newer stored value read
-      // meanwhile is not something the author changed, and the older text
-      // still in the input is not a change to write back over it.
-      if (contentFocusRef.current?.value === nextValue) return;
-      handleFieldChange(field, nextValue);
+      const focus = contentFocusRef.current;
+      if (focus && !focus.stagedThisFocus && focus.value === nextValue) return;
+      if (focus) focus.stagedThisFocus = true;
+      stage(nextValue);
     },
-    [handleFieldChange],
+    [],
   );
+  const handleTextFieldBlur = useCallback(
+    (field: string, displayedValue: unknown, nextValue: string) =>
+      stageTextFieldValue(displayedValue, nextValue, (value) =>
+        handleFieldChange(field, value),
+      ),
+    [handleFieldChange, stageTextFieldValue],
+  );
+  /**
+   * Typing in a built-in text input: shown on the canvas as typed, and, for a
+   * Document-backed field, staged as declared content fields are (the
+   * shell's per-section debounce batches the keystrokes). The canvas shows
+   * the input from the preview call, so the staging posts no section props
+   * of its own (`skipPreviewSync`). Blur stays the final commit. A field
+   * whose value is the component's source default (`contentStore` `source`)
+   * is not staged as typed: that write rewrites a shared default, so half a
+   * word must never reach it; it is committed on blur only.
+   */
+  const handleTextFieldInput = (
+    field: string,
+    fieldPath: string | null,
+    displayedValue: unknown,
+    nextValue: string,
+    stage: (value: string, options: InspectorPropsChangeOptions) => void = (
+      value,
+      options,
+    ) => handleFieldChange(field, value, options),
+  ) => {
+    onPreviewSelectionField?.(section.id, field, fieldPath, nextValue);
+    if (contentStore !== "document") return;
+    stageTextFieldValue(displayedValue, nextValue, (value) =>
+      stage(value, { skipPreviewSync: true }),
+    );
+  };
 
   const actionLabelInput = (
     <Input
       key={contentFieldInputKey("actionLabel")}
       defaultValue={String(selectedFieldValue("actionLabel") ?? "")}
       onInput={(e) =>
-        onPreviewSelectionField?.(
-          section.id,
+        handleTextFieldInput(
           "actionLabel",
           nestedFieldPath("actionLabel"),
+          selectedFieldValue("actionLabel"),
           e.currentTarget.value,
         )
       }
@@ -4248,10 +4301,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                             )}
                             maxLength={declaredContentFieldMaxLength("eyebrow")}
                             onInput={(e) =>
-                              onPreviewSelectionField?.(
-                                section.id,
+                              handleTextFieldInput(
                                 "eyebrow",
                                 nestedFieldPath("eyebrow"),
+                                contentFieldDisplayValue("eyebrow"),
                                 e.currentTarget.value,
                               )
                             }
@@ -4289,10 +4342,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                             )}
                             maxLength={declaredContentFieldMaxLength("label")}
                             onInput={(e) =>
-                              onPreviewSelectionField?.(
-                                section.id,
+                              handleTextFieldInput(
                                 "label",
                                 nestedFieldPath("label"),
+                                contentFieldDisplayValue("label"),
                                 e.currentTarget.value,
                               )
                             }
@@ -4332,10 +4385,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                             )}
                             maxLength={declaredContentFieldMaxLength("heading")}
                             onInput={(e) =>
-                              onPreviewSelectionField?.(
-                                section.id,
+                              handleTextFieldInput(
                                 "heading",
                                 nestedFieldPath("heading"),
+                                contentFieldDisplayValue("heading"),
                                 e.currentTarget.value,
                               )
                             }
@@ -4377,10 +4430,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                               "description",
                             )}
                             onInput={(e) =>
-                              onPreviewSelectionField?.(
-                                section.id,
+                              handleTextFieldInput(
                                 "description",
                                 nestedFieldPath("description"),
+                                contentFieldDisplayValue("description"),
                                 e.currentTarget.value,
                               )
                             }
@@ -4420,10 +4473,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                             )}
                             maxLength={declaredContentFieldMaxLength("body")}
                             onInput={(e) =>
-                              onPreviewSelectionField?.(
-                                section.id,
+                              handleTextFieldInput(
                                 "body",
                                 nestedFieldPath("body"),
+                                contentFieldDisplayValue("body"),
                                 e.currentTarget.value,
                               )
                             }
@@ -4743,11 +4796,18 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                         <Input
                           defaultValue={String(value ?? "")}
                           onInput={(e) =>
-                            onPreviewSelectionField?.(
-                              section.id,
+                            handleTextFieldInput(
                               key,
                               activeFieldPath + "." + key,
+                              value,
                               e.currentTarget.value,
+                              (next, options) =>
+                                handleNestedFieldChange(
+                                  activeFieldPath + "." + key,
+                                  next,
+                                  undefined,
+                                  options,
+                                ),
                             )
                           }
                           onBlur={(e) =>
@@ -4767,10 +4827,10 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                       rows={3}
                       defaultValue={String(fieldValue(selectedField) ?? "")}
                       onInput={(e) =>
-                        onPreviewSelectionField?.(
-                          section.id,
+                        handleTextFieldInput(
                           selectedField,
                           activeFieldPath,
+                          fieldValue(selectedField),
                           e.currentTarget.value,
                         )
                       }
@@ -4818,11 +4878,24 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           rows={2}
                           defaultValue={String(value ?? "")}
                           onInput={(event) =>
-                            onPreviewSelectionField?.(
-                              section.id,
+                            handleTextFieldInput(
                               binding.fieldKey,
                               binding.fieldPath,
+                              value,
                               event.currentTarget.value,
+                              (next, options) =>
+                                binding.fieldPath
+                                  ? handleNestedFieldChange(
+                                      binding.fieldPath,
+                                      next,
+                                      undefined,
+                                      options,
+                                    )
+                                  : handleFieldChange(
+                                      binding.fieldKey,
+                                      next,
+                                      options,
+                                    ),
                             )
                           }
                           onBlur={(event) =>

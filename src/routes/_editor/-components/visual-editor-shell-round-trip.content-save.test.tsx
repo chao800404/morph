@@ -2739,3 +2739,184 @@ describe("a style patch the source cannot answer", () => {
     );
   });
 });
+
+// PR-1a: a built-in Inspector text field stages as it is typed, so text typed
+// with the focus kept is saved on the section's debounce, not only when the
+// field is left. The per-focus guard against writing back the text shown at
+// focus holds only until the field staged an edit in that focus: A -> B -> A
+// without leaving the field ends at A, never at B.
+describe("a built-in Inspector text field typed with the focus kept", () => {
+  /** The server's answer: the write stored, with the document it holds now. */
+  const saved = (draftGeneration: number, heading: string) =>
+    ({
+      success: true,
+      data: {
+        draftGeneration,
+        droppedProps: [],
+        document: {
+          version: 1,
+          sections: [
+            { id: "hero", type: "hero", enabled: true, props: { heading } },
+          ],
+        },
+      },
+    }) as never;
+  const focusHeading = async () => {
+    await selectHeading();
+    fireEvent.click(screen.getByRole("button", { name: /^Content$/ }));
+    const field = await screen.findByDisplayValue("Welcome");
+    await flushFrames();
+    act(() => (field as HTMLTextAreaElement).focus());
+    return field as HTMLTextAreaElement;
+  };
+
+  it("saves B on the debounce, then A typed back over it: A -> B (saved) -> A ends at A", async () => {
+    updateSectionProps
+      .mockResolvedValueOnce(saved(2, "Typed B"))
+      .mockResolvedValueOnce(saved(3, "Welcome"));
+    renderShell();
+    const field = await focusHeading();
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(updateSectionProps.mock.calls[0]![0].data.props).toEqual({
+      heading: "Typed B",
+    });
+    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(document.activeElement).toBe(field);
+
+    fireEvent.input(field, { target: { value: "Welcome" } });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
+    expect(updateSectionProps.mock.calls[1]![0].data.props).toEqual({
+      heading: "Welcome",
+    });
+    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("sends nothing for A -> B -> A typed within one debounce, and leaves nothing pending", async () => {
+    updateSectionProps.mockResolvedValue(saved(2, "Welcome"));
+    renderShell();
+    const field = await focusHeading();
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    expect(saveStatus()).toBe("Unsaved");
+    fireEvent.input(field, { target: { value: "Welcome" } });
+    // Back to the accepted copy with nothing sent: the field leaves the
+    // pending entry, and the entry, now empty, goes with its timer.
+    expect(["Saved", "Published"]).toContain(saveStatus());
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    expect(["Saved", "Published"]).toContain(saveStatus());
+    expect(document.activeElement).toBe(field);
+
+    act(() => field.blur());
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    expect(["Saved", "Published"]).toContain(saveStatus());
+  });
+
+  it("keeps A queued behind a B already out: A -> B (sent, unanswered) -> A ends at A", async () => {
+    let answerB!: () => void;
+    updateSectionProps
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerB = () => resolve(saved(2, "Typed B"));
+          }) as never,
+      )
+      .mockResolvedValueOnce(saved(3, "Welcome"));
+    renderShell();
+    const field = await focusHeading();
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(updateSectionProps.mock.calls[0]![0].data.props).toEqual({
+      heading: "Typed B",
+    });
+    // B is out and unanswered: A could be overwritten by it, so A stays.
+    fireEvent.input(field, { target: { value: "Welcome" } });
+    expect(saveStatus()).not.toBe("Saved");
+    await act(async () => {
+      answerB();
+    });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
+    expect(updateSectionProps.mock.calls[1]![0].data.props).toEqual({
+      heading: "Welcome",
+    });
+    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("sends nothing for A -> B -> A in one section while another section's write is out", async () => {
+    const secondNode = {
+      ...heroNode,
+      id: "second:node:heading",
+      sectionId: "second",
+      target: {
+        ...heroNode.target,
+        sectionId: "second",
+        nodeId: "second:node:heading",
+      },
+    };
+    const twoSectionContext = {
+      ...context,
+      templates: [
+        {
+          ...context.templates[0]!,
+          document: {
+            version: 1,
+            sections: [
+              ...context.templates[0]!.document.sections,
+              {
+                id: "second",
+                type: "hero",
+                enabled: true,
+                props: { heading: "Second" },
+              },
+            ],
+          },
+        },
+      ],
+    } as StorefrontThemeEditorDTO;
+    // The hero's write goes out and is not answered while the second
+    // section is typed in.
+    let answerHero!: () => void;
+    updateSectionProps.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerHero = () => resolve(saved(2, "Mine"));
+        }) as never,
+    );
+    renderShell(readyQueryClient(), twoSectionContext);
+    await commitInlineText("Mine", "Welcome");
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(updateSectionProps.mock.calls[0]![0].data.sectionId).toBe("hero");
+
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [secondNode],
+    });
+    const row = await screen.findByText("h1");
+    act(() => row.closest("button")?.click());
+    fireEvent.click(screen.getByRole("button", { name: /^Content$/ }));
+    const field = (await screen.findByDisplayValue(
+      "Second",
+    )) as HTMLTextAreaElement;
+    await flushFrames();
+    act(() => field.focus());
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    fireEvent.input(field, { target: { value: "Second" } });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await act(async () => {
+      answerHero();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // The hero's write only: nothing was ever sent for the second section.
+    expect(
+      updateSectionProps.mock.calls.map(([request]) => request.data.sectionId),
+    ).toEqual(["hero"]);
+    expect(document.activeElement).toBe(field);
+  });
+});
