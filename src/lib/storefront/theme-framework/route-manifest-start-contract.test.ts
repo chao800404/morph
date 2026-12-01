@@ -13,6 +13,7 @@
  * Codex rounds on #495 and 88332bc found.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -26,7 +27,6 @@ import {
 } from "./route-manifest";
 import {
   captureStartRouteManifest,
-  generatedTreeOracle,
   installedPinVersion,
   removeWorkspace,
   START_GENERATOR_PINS,
@@ -72,6 +72,7 @@ function expectationFor(
       config,
       files: source,
     }),
+    config,
     sourcePaths: new Set(source.map((file) => file.path)),
   };
 }
@@ -250,12 +251,15 @@ describe.each(START_GENERATOR_PINS)(
           const capture = await captureStartRouteManifest({
             pin,
             workspaceRoot: root,
+            loadTree: true,
           });
           // C1: the pre-pass writes nothing in the workspace. The generator
           // scaffolded every empty route file and wrote a route tree, all in
           // the copy.
           expect(workspaceBytes(root)).toEqual(before);
-          expect(capture.generatedTree).not.toBeNull();
+          // The route tree module the generator emitted, loaded and mounted.
+          const oracle = capture.oracle!;
+          expect(oracle).not.toBeNull();
 
           const read = readRouteManifest(
             capture.text,
@@ -263,14 +267,13 @@ describe.each(START_GENERATOR_PINS)(
           );
           if (!read.ok) throw new Error(`${read.code}: ${read.reason}`);
           const manifest = read.manifest;
-          const oracle = generatedTreeOracle(capture.generatedTree!, row.files);
 
           // Route ids, source files and parents are the generated tree's.
           const routes = manifest.nodes.filter(
             (node) => node.id !== START_ROOT_ROUTE_ID,
           );
           expect(routes.map((node) => node.id).sort()).toEqual(
-            [...oracle.declaredIds].sort(),
+            [...oracle.routes.keys()].sort(),
           );
           expect(
             Object.fromEntries(
@@ -282,9 +285,19 @@ describe.each(START_GENERATOR_PINS)(
           ).toEqual(Object.fromEntries(oracle.routes));
           expect(nodeById(manifest, START_ROOT_ROUTE_ID)).toMatchObject({
             kind: "root",
-            filePath: "src/routes/__root.tsx",
+            filePath: oracle.rootFile,
             parentId: null,
           });
+          expect(oracle.rootFile).toBe("src/routes/__root.tsx");
+          // The lazy file each route loads is the emitted tree's `.lazy()`.
+          expect(
+            Object.fromEntries(
+              routes.flatMap((node) => {
+                const lazy = "pieces" in node ? node.pieces?.lazy : undefined;
+                return lazy ? [[node.id, lazy]] : [];
+              }),
+            ),
+          ).toEqual(Object.fromEntries(oracle.lazyFiles));
 
           for (const [url, file] of Object.entries(row.pages)) {
             // The row states what the pinned router does.
@@ -321,9 +334,14 @@ describe.each(START_GENERATOR_PINS)(
         "posts.tsx",
         "posts.lazy.tsx",
       ]);
-      const { manifest } = await captureStartRouteManifest({
+      const { manifest, oracle } = await captureStartRouteManifest({
         pin,
         workspaceRoot: root,
+        loadTree: true,
+      });
+      expect(Object.fromEntries(oracle!.lazyFiles)).toEqual({
+        "/about": "src/routes/about.lazy.tsx",
+        "/posts": "src/routes/posts.lazy.tsx",
       });
       expect(manifest.nodes.find((node) => node.id === "/posts")).toMatchObject(
         {
@@ -347,13 +365,14 @@ describe.each(START_GENERATOR_PINS)(
       const capture = await captureStartRouteManifest({
         pin,
         workspaceRoot: root,
+        loadTree: true,
       });
       const read = readRouteManifest(
         capture.text,
         expectationFor(pin, root, capture.manifest.config),
       );
       if (!read.ok) throw new Error(`${read.code}: ${read.reason}`);
-      const oracle = generatedTreeOracle(capture.generatedTree!, files);
+      const oracle = capture.oracle!;
 
       expect(oracle.match("/products/red-shirt")?.routeId).toBe(
         "/products/$handle",
@@ -402,6 +421,104 @@ describe.each(START_GENERATOR_PINS)(
             ok: false,
             code: "ROUTE_MANIFEST_GENERATOR_ERROR",
           });
+        });
+      }
+    });
+
+    describe("a `generatedRouteTree` that points out of the workspace writes nothing there (C1)", () => {
+      const outside: string[] = [];
+      afterEach(() => {
+        outside
+          .splice(0)
+          .forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }));
+      });
+      const unique = () =>
+        `morph-route-escape-${process.pid}-${Math.random().toString(36).slice(2)}`;
+
+      it("an absolute path", async () => {
+        const target = path.join(os.tmpdir(), unique());
+        outside.push(target);
+        const root = routesWorkspace(["shop.tsx", "shop/index.tsx"], {
+          "tsr.config.json": JSON.stringify({
+            generatedRouteTree: path.join(target, "routeTree.gen.ts"),
+          }),
+        });
+        const before = workspaceBytes(root);
+        const capture = await captureStartRouteManifest({
+          pin,
+          workspaceRoot: root,
+          loadTree: true,
+        });
+        expect(fs.existsSync(target)).toBe(false);
+        expect(workspaceBytes(root)).toEqual(before);
+        // The run is the same run: only where its tree was written differs.
+        expect(capture.manifest.pages.map((page) => page.path)).toEqual([
+          "/shop",
+        ]);
+        expect(capture.oracle!.match("/shop")?.file).toBe(
+          "src/routes/shop/index.tsx",
+        );
+      });
+
+      it("a relative path that escapes the root, from the config file and inline", async () => {
+        for (const from of ["file", "inline"] as const) {
+          const name = unique();
+          // `../<name>` from the workspace and from the copy are siblings of
+          // each in the temp directory: the same place.
+          const target = path.join(os.tmpdir(), name);
+          outside.push(target);
+          const escaping = {
+            generatedRouteTree: `../${name}/routeTree.gen.ts`,
+          };
+          const root = routesWorkspace(
+            ["shop.tsx", "shop/index.tsx"],
+            from === "file"
+              ? { "tsr.config.json": JSON.stringify(escaping) }
+              : {},
+          );
+          expect(path.resolve(root, `../${name}`)).toBe(target);
+          const before = workspaceBytes(root);
+          const capture = await captureStartRouteManifest({
+            pin,
+            workspaceRoot: root,
+            ...(from === "inline" ? { inlineConfig: escaping } : {}),
+          });
+          expect(fs.existsSync(target), from).toBe(false);
+          expect(workspaceBytes(root)).toEqual(before);
+          expect(capture.manifest.status).toBe("ok");
+        }
+      });
+    });
+
+    describe("a `__virtual` route config inside the routes directory is refused before the generator runs", () => {
+      for (const file of ["__virtual.ts", "shop/__virtual.mjs"]) {
+        it(file, async () => {
+          const marker = path.join(
+            os.tmpdir(),
+            `morph-route-virtual-${process.pid}-${Math.random().toString(36).slice(2)}`,
+          );
+          const root = routesWorkspace(["shop.tsx"], {
+            // The generator imports this file while it crawls.
+            [`src/routes/${file}`]: [
+              'import fs from "node:fs";',
+              `fs.writeFileSync(${JSON.stringify(marker)}, "ran");`,
+              "export default [];",
+              "",
+            ].join("\n"),
+          });
+          const before = workspaceBytes(root);
+          try {
+            await expect(
+              captureStartRouteManifest({ pin, workspaceRoot: root }),
+            ).rejects.toMatchObject({
+              code: "ROUTE_MANIFEST_VIRTUAL_ROUTES",
+              files: [`src/routes/${file}`],
+            });
+            expect(fs.existsSync(marker), "the virtual config ran").toBe(false);
+            expect(workspaceBytes(root)).toEqual(before);
+          } finally {
+            fs.rmSync(marker, { force: true });
+          }
         });
       }
     });

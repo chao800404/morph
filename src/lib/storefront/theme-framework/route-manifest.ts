@@ -208,12 +208,75 @@ function isNormalizedRelativePath(path: string): boolean {
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
+ * The generator's own test for a directory-local virtual route config
+ * (`isVirtualConfigFile` in both supported versions), applied to a file's
+ * name: unanchored at the start, as theirs is.
+ */
+const START_VIRTUAL_ROUTE_CONFIG = /__virtual\.[mc]?[jt]s$/;
+
+/**
+ * The `__virtual.*` files under a Start routes directory. While it crawls,
+ * the generator imports and executes such a file and takes the directory's
+ * routes from what it returns. That is Theme code run by the crawl, and
+ * routes that depend on anything the file can read, so neither the evidence
+ * key nor a manifest can stand for them. A source that has one is refused
+ * before a generator runs on it, like `virtualRouteConfig`.
+ */
+export function startVirtualRouteConfigFiles(
+  paths: Iterable<string>,
+  routesDirectory: string,
+): string[] {
+  const found: string[] = [];
+  for (const path of paths) {
+    if (
+      path.startsWith(`${routesDirectory}/`) &&
+      START_VIRTUAL_ROUTE_CONFIG.test(path.slice(path.lastIndexOf("/") + 1))
+    ) {
+      found.push(path);
+    }
+  }
+  return found.sort(compareText);
+}
+
+const virtualRoutesReason = (files: readonly string[]) =>
+  `virtual route configs are not supported: the routes must come from the route files themselves (${files.join(", ")})`;
+
+/** Thrown where there is no result to refuse with: no evidence key, no generator run. */
+export class RouteManifestVirtualRoutesError extends Error {
+  readonly code = "ROUTE_MANIFEST_VIRTUAL_ROUTES";
+  constructor(readonly files: readonly string[]) {
+    super(`ROUTE_MANIFEST_VIRTUAL_ROUTES: ${virtualRoutesReason(files)}`);
+    this.name = "RouteManifestVirtualRoutesError";
+  }
+}
+
+/** Spelled out, so neither the key nor a comparison depends on key order. */
+function canonicalStartConfig(config: StartRouteManifestConfig) {
+  const token = (value: StartRouteManifestConfig["routeToken"]) =>
+    typeof value === "string"
+      ? value
+      : { regex: value.regex, flags: value.flags };
+  return {
+    routesDirectory: config.routesDirectory,
+    routeFilePrefix: config.routeFilePrefix,
+    routeFileIgnorePrefix: config.routeFileIgnorePrefix,
+    routeFileIgnorePattern: config.routeFileIgnorePattern,
+    routeToken: token(config.routeToken),
+    indexToken: token(config.indexToken),
+    target: config.target,
+    customScaffoldingDigest: config.customScaffoldingDigest,
+  };
+}
+
+/**
  * The evidence key a manifest is bound to (C2): the generator, its effective
  * config, and the path and content of every file under the routes directory.
  *
  * Content, not only paths: the generator drops a file that stops exporting a
  * `Route` with its path unchanged. A file outside the routes directory is not
- * an input, since `virtualRouteConfig` and generator plugins are refused.
+ * an input, since `virtualRouteConfig`, generator plugins and `__virtual.*`
+ * files are refused: a Start source with a `__virtual.*` file has no key, and
+ * this throws `RouteManifestVirtualRoutesError`.
  * Core computes this from the source it is judging and never takes it from a
  * manifest.
  */
@@ -232,11 +295,17 @@ export function routeManifestInputDigest(
         files: readonly Readonly<{ path: string; content: string }>[];
       }>,
 ): string {
-  const config = input.config;
   const directory =
     input.framework === "astro"
       ? ASTRO_PAGES_DIRECTORY
       : input.config.routesDirectory;
+  if (input.framework === "tanstack-start") {
+    const virtual = startVirtualRouteConfigFiles(
+      input.files.map((file) => file.path),
+      directory,
+    );
+    if (virtual.length > 0) throw new RouteManifestVirtualRoutesError(virtual);
+  }
   const files = input.files
     .filter((file) => file.path.startsWith(`${directory}/`))
     .map((file) => [file.path, sha256(file.content)] as const)
@@ -248,26 +317,10 @@ export function routeManifestInputDigest(
         name: SUPPORTED_ROUTE_GENERATORS[input.framework].name,
         version: input.generatorVersion,
       },
-      // Spelled out, so the key never depends on a caller's key order.
-      config: config && {
-        routesDirectory: config.routesDirectory,
-        routeFilePrefix: config.routeFilePrefix,
-        routeFileIgnorePrefix: config.routeFileIgnorePrefix,
-        routeFileIgnorePattern: config.routeFileIgnorePattern,
-        routeToken: canonicalToken(config.routeToken),
-        indexToken: canonicalToken(config.indexToken),
-        target: config.target,
-        customScaffoldingDigest: config.customScaffoldingDigest,
-      },
+      config: input.config && canonicalStartConfig(input.config),
       files,
     }),
   );
-}
-
-function canonicalToken(token: StartRouteManifestConfig["routeToken"]) {
-  return typeof token === "string"
-    ? token
-    : { regex: token.regex, flags: token.flags };
 }
 
 /** What Core knows without the manifest, and judges it against. */
@@ -277,6 +330,13 @@ export type RouteManifestExpectation = Readonly<{
   generatorVersion: string;
   /** `routeManifestInputDigest` of the source Core is judging. */
   inputDigest: string;
+  /**
+   * Start: the route config Core resolved itself for that source, the one
+   * its `inputDigest` was computed with. The manifest's own `config` is a
+   * claim, checked against this and never read for anything else. Astro has
+   * none: null.
+   */
+  config: StartRouteManifestConfig | null;
   /** Every file path of that source snapshot. */
   sourcePaths: ReadonlySet<string>;
 }>;
@@ -289,7 +349,9 @@ export type RouteManifestRefusalCode =
   /** Recorded for another source or config: "Updating page list…". */
   | "ROUTE_MANIFEST_STALE"
   /** The generator refused the routes; `reason` is its own error. */
-  | "ROUTE_MANIFEST_GENERATOR_ERROR";
+  | "ROUTE_MANIFEST_GENERATOR_ERROR"
+  /** The source has a `__virtual.*` route config: no manifest stands for it. */
+  | "ROUTE_MANIFEST_VIRTUAL_ROUTES";
 
 export type RouteManifestRead =
   | Readonly<{ ok: true; manifest: ValidatedRouteManifest }>
@@ -339,6 +401,21 @@ export function readRouteManifest(
       `the route manifest is ${manifest.framework}'s, and this Theme is ${expected.framework}'s`,
     );
   }
+  if (manifest.framework === "tanstack-start") {
+    if (!expected.config) {
+      return invalid("Core has no route config to judge this manifest against");
+    }
+    const virtual = startVirtualRouteConfigFiles(
+      expected.sourcePaths,
+      expected.config.routesDirectory,
+    );
+    if (virtual.length > 0) {
+      return refuse(
+        "ROUTE_MANIFEST_VIRTUAL_ROUTES",
+        virtualRoutesReason(virtual),
+      );
+    }
+  }
 
   const supported = SUPPORTED_ROUTE_GENERATORS[expected.framework];
   if (
@@ -361,6 +438,17 @@ export function readRouteManifest(
       "the route manifest was recorded for another version of the route files or the route config",
     );
   }
+  // The digest is Core's and already covers Core's config, so a manifest that
+  // carries it and declares another config did not come from that run.
+  if (
+    manifest.framework === "tanstack-start" &&
+    JSON.stringify(canonicalStartConfig(manifest.config)) !==
+      JSON.stringify(canonicalStartConfig(expected.config!))
+  ) {
+    return invalid(
+      "the route manifest declares another route config than this Theme's",
+    );
+  }
   if (manifest.status !== "ok") {
     if (manifest.pages.length > 0) {
       return invalid("a route manifest with an error lists pages");
@@ -371,17 +459,25 @@ export function readRouteManifest(
   const broken =
     manifest.framework === "astro"
       ? astroManifestProblem(manifest, expected.sourcePaths)
-      : startManifestProblem(manifest, expected.sourcePaths);
+      : startManifestProblem(
+          manifest,
+          expected.config!.routesDirectory,
+          expected.sourcePaths,
+        );
   if (broken) return invalid(broken);
   return { ok: true, manifest: manifest as ValidatedRouteManifest };
 }
 
-/** Section 5.2 and the root chain: the first thing wrong with a Start manifest, or null. */
+/**
+ * Section 5.2 and the root chain: the first thing wrong with a Start
+ * manifest, or null. `directory` is Core's routes directory, never the one
+ * the manifest declares: a manifest must not choose where its files may be.
+ */
 function startManifestProblem(
   manifest: StartRouteManifest,
+  directory: string,
   sourcePaths: ReadonlySet<string>,
 ): string | null {
-  const directory = manifest.config.routesDirectory;
   const segments = directory.split("/");
   if (
     !isNormalizedRelativePath(directory) ||

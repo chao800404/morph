@@ -10,6 +10,7 @@ import {
   nodeById,
   pageAt,
   readRouteManifest,
+  RouteManifestVirtualRoutesError,
   ROUTE_MANIFEST_MAX_BYTES,
   ROUTE_MANIFEST_MAX_NODES,
   ROUTE_MANIFEST_SCHEMA,
@@ -118,6 +119,7 @@ const startExpectation = (
   framework: "tanstack-start",
   generatorVersion: START_VERSION,
   inputDigest: startDigest(),
+  config: CONFIG,
   sourcePaths: new Set(START_SOURCE.map((file) => file.path)),
   ...overrides,
 });
@@ -380,6 +382,157 @@ describe("a manifest Core refuses as ROUTE_MANIFEST_INVALID", () => {
   });
 });
 
+describe("the routes directory and the route config are Core's own, never the manifest's claim", () => {
+  // A second tree of real snapshot files, outside the routes directory.
+  const OTHER = [
+    { path: "src/other/__root.tsx", content: "not the root" },
+    { path: "src/other/page.tsx", content: "not a route" },
+  ];
+  const source = [...START_SOURCE, ...OTHER];
+  const expected = startExpectation({
+    inputDigest: startDigest({ files: source }),
+    sourcePaths: new Set(source.map((file) => file.path)),
+  });
+  const node = (id: string, filePath: string, root = false) => ({
+    id,
+    fullPath: root ? "/" : id,
+    filePath,
+    parentId: root ? null : "__root__",
+    kind: root ? "root" : "route",
+    virtual: false,
+  });
+
+  it("refuses a manifest that carries the current digest and declares another routes directory, whose files exist", () => {
+    const forged = startManifest({
+      // The digest Core expects for this source: copied, not earned.
+      inputDigest: expected.inputDigest,
+      config: { ...CONFIG, routesDirectory: "src/other" },
+      nodes: [
+        node("__root__", "src/other/__root.tsx", true),
+        node("/shop", "src/other/page.tsx"),
+      ],
+      pages: [{ path: "/shop", routeId: "/shop", dynamic: false }],
+    });
+    expect(read(forged, expected)).toEqual(refusal("ROUTE_MANIFEST_INVALID"));
+  });
+
+  it("checks files against Core's routes directory, whatever the manifest declares", () => {
+    // The declared config is Core's, and one node is outside Core's directory.
+    expect(
+      read(
+        withNode(
+          node("/other", "src/other/page.tsx"),
+          startManifest({ inputDigest: expected.inputDigest }),
+        ),
+        expected,
+      ),
+    ).toEqual(refusal("ROUTE_MANIFEST_INVALID"));
+    expect(
+      read(startManifest({ inputDigest: expected.inputDigest }), expected),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("refuses any declared option that is not Core's, with the digest unchanged", () => {
+    const declared: StartRouteManifestConfig[] = [
+      { ...CONFIG, routeFileIgnorePattern: "\\.draft\\." },
+      { ...CONFIG, routeFilePrefix: "r-" },
+      { ...CONFIG, routeFileIgnorePrefix: "_x" },
+      { ...CONFIG, routeToken: "layout" },
+      { ...CONFIG, indexToken: { regex: "index", flags: "" } },
+      { ...CONFIG, target: "vue" },
+      { ...CONFIG, customScaffoldingDigest: "0".repeat(64) },
+    ];
+    for (const config of declared) {
+      expect(read(startManifest({ config })), JSON.stringify(config)).toEqual(
+        refusal("ROUTE_MANIFEST_INVALID"),
+      );
+    }
+  });
+
+  it("refuses when Core's own routes directory is not one under src/", () => {
+    for (const routesDirectory of [
+      "routes",
+      "src",
+      "src/node_modules/routes",
+      "src/.morph/routes",
+      "src/../routes",
+    ]) {
+      const config = { ...CONFIG, routesDirectory };
+      expect(
+        read(
+          startManifest({ config, inputDigest: startDigest({ config }) }),
+          startExpectation({ config, inputDigest: startDigest({ config }) }),
+        ),
+        routesDirectory,
+      ).toEqual(refusal("ROUTE_MANIFEST_INVALID"));
+    }
+  });
+
+  it("refuses a Start manifest when Core has no route config for it", () => {
+    expect(read(startManifest(), startExpectation({ config: null }))).toEqual(
+      refusal("ROUTE_MANIFEST_INVALID"),
+    );
+  });
+});
+
+describe("a `__virtual` route config in the routes directory (the generator would execute it)", () => {
+  const virtualFiles = [
+    "src/routes/__virtual.ts",
+    "src/routes/shop/__virtual.mjs",
+    "src/routes/deep/er/__virtual.cts",
+    "src/routes/__virtual.js",
+    // The generator's own test is unanchored: this name matches it too.
+    "src/routes/my__virtual.ts",
+  ];
+
+  for (const path of virtualFiles) {
+    it(`${path}: no evidence key, and no manifest is accepted`, () => {
+      const files = [...START_SOURCE, { path, content: "export default []" }];
+      const run = () => startDigest({ files });
+      expect(run).toThrow(RouteManifestVirtualRoutesError);
+      expect(run).toThrow(/^ROUTE_MANIFEST_VIRTUAL_ROUTES: /);
+      try {
+        run();
+      } catch (thrown) {
+        expect(thrown).toMatchObject({
+          code: "ROUTE_MANIFEST_VIRTUAL_ROUTES",
+          files: [path],
+        });
+      }
+      // Whatever digest the caller holds, the snapshot itself is refused.
+      const result = read(
+        startManifest(),
+        startExpectation({
+          sourcePaths: new Set(files.map((file) => file.path)),
+        }),
+      );
+      expect(result).toEqual(refusal("ROUTE_MANIFEST_VIRTUAL_ROUTES"));
+      expect(result).toMatchObject({ reason: expect.stringContaining(path) });
+    });
+  }
+
+  it("is only a file of that name inside the routes directory", () => {
+    const files = [
+      ...START_SOURCE,
+      { path: "src/__virtual.ts", content: "" },
+      { path: "src/components/__virtual.ts", content: "" },
+      { path: "src/routes/__virtual.tsx", content: "" },
+      { path: "src/routes/__virtual.ts.txt", content: "" },
+      { path: "src/routes/__virtual/index.tsx", content: "" },
+    ];
+    expect(startDigest({ files })).toMatch(/^[0-9a-f]{64}$/);
+    expect(
+      read(
+        startManifest({ inputDigest: startDigest({ files }) }),
+        startExpectation({
+          inputDigest: startDigest({ files }),
+          sourcePaths: new Set(files.map((file) => file.path)),
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+  });
+});
+
 describe("versions and digests are Core's own, never the manifest's claim", () => {
   it("refuses a generator version Morph does not support, naming it and the supported ones", () => {
     const manifest = startManifest({
@@ -602,6 +755,7 @@ describe("an Astro manifest (C4)", () => {
     framework: "astro",
     generatorVersion: ASTRO_VERSION,
     inputDigest: astroDigest(),
+    config: null,
     sourcePaths: new Set(ASTRO_SOURCE.map((file) => file.path)),
   };
   const PAGES = [

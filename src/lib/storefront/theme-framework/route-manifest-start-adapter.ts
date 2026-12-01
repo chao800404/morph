@@ -147,6 +147,12 @@ function tokenOf(value: unknown, option: string) {
  *
  * `virtualRouteConfig` and generator plugins make the route set depend on
  * code outside the routes directory; they stay refused in v1.
+ *
+ * This reads options only. A `__virtual.*` file inside the routes directory
+ * does the same from within it, and the generator executes it during the
+ * crawl, so it cannot be refused from a crawl result: whoever runs the
+ * generator refuses the source first (`startVirtualRouteConfigFiles`,
+ * route-manifest.ts; `routeManifestInputDigest` throws on one).
  */
 export function startRouteManifestConfig(
   effective: Readonly<Record<string, unknown>>,

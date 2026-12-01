@@ -1,7 +1,7 @@
 /**
  * Test support for the Start route manifest: the pinned generators, a capture
- * that runs one on a temporary copy of a workspace, and an oracle read from
- * the route tree the generator itself wrote.
+ * that runs one on a temporary copy of a workspace, and an oracle that loads
+ * the route tree module the generator itself emitted.
  *
  * Node only, and imported by tests only. The capture is the shape the
  * container pre-pass takes later (design-route-manifest.md C1): the pinned
@@ -22,6 +22,7 @@ import {
 import {
   routeManifestInputDigest,
   type StartRouteManifest,
+  type StartRouteManifestConfig,
 } from "./route-manifest";
 import {
   startRouteManifestConfig,
@@ -135,9 +136,15 @@ export type StartRouteCapture = Readonly<{
   manifest: StartRouteManifest;
   /** The manifest as the file a run writes. */
   text: string;
-  /** The route tree the generator wrote in the copy, or null when it threw first. */
-  generatedTree: string | null;
+  /**
+   * The route tree module the run emitted, loaded and mounted. Null unless
+   * `loadTree` was asked for, and when the generator threw before writing it.
+   */
+  oracle: GeneratedTreeOracle | null;
 }>;
+
+/** Where the run's route tree goes: in the copy, whatever the config says. */
+const COPY_ROUTE_TREE = "routeTree.gen.ts";
 
 /**
  * Runs a pinned generator on a temporary copy of the workspace's routes
@@ -145,13 +152,22 @@ export type StartRouteCapture = Readonly<{
  *
  * The config is resolved twice with the same inline options: against the
  * workspace, to name the effective config and the evidence key, and against
- * the copy, to run. Everything the generator writes (scaffolded and rewritten
- * route files, the route tree, its temp files) lands in the copy.
+ * the copy, to run. Every path the generator writes to is then forced into
+ * the copy: the routes directory, its temp directory, and the route tree,
+ * which a config may point anywhere (`generatedRouteTree`, absolute or
+ * `../`-relative). A run whose resolved paths are still outside the copy is
+ * refused before the generator is constructed, since the constructor already
+ * creates the tree's directory.
+ *
+ * A source with a `__virtual.*` route config is refused before any of this
+ * (`RouteManifestVirtualRoutesError`): the crawl would execute it.
  */
 export async function captureStartRouteManifest(input: {
   pin: StartGeneratorPin;
   workspaceRoot: string;
   inlineConfig?: Readonly<Record<string, unknown>>;
+  /** Load the emitted route tree module and mount it (`oracle`). */
+  loadTree?: boolean;
 }): Promise<StartRouteCapture> {
   const generator = await input.pin.load();
   const inline = { ...input.inlineConfig, disableLogging: true };
@@ -159,6 +175,7 @@ export async function captureStartRouteManifest(input: {
     generator.getConfig(inline, input.workspaceRoot),
     input.workspaceRoot,
   );
+  // Throws on a `__virtual.*` file, before anything is copied or run.
   const inputDigest = routeManifestInputDigest({
     framework: "tanstack-start",
     generatorVersion: input.pin.version,
@@ -178,9 +195,26 @@ export async function captureStartRouteManifest(input: {
       fs.copyFileSync(tsrConfig, path.join(copy, "tsr.config.json"));
     }
     const copyConfig = generator.getConfig(
-      { ...inline, tmpDir: path.join(copy, ".tanstack/tmp") },
+      {
+        ...inline,
+        // Inline options win over the copied tsr.config.json.
+        routesDirectory: path.join(copy, config.routesDirectory),
+        generatedRouteTree: path.join(copy, COPY_ROUTE_TREE),
+        tmpDir: path.join(copy, ".tanstack/tmp"),
+      },
       copy,
     );
+    for (const option of ["routesDirectory", "generatedRouteTree", "tmpDir"]) {
+      const resolved = copyConfig[option];
+      if (
+        typeof resolved !== "string" ||
+        !path.resolve(resolved).startsWith(`${copy}${path.sep}`)
+      ) {
+        throw new Error(
+          `The pre-pass would write outside its copy: ${option} resolved to ${String(resolved)}`,
+        );
+      }
+    }
     const instance = new generator.Generator({
       config: copyConfig as never,
       root: copy,
@@ -203,13 +237,13 @@ export async function captureStartRouteManifest(input: {
       error,
       runtime: START_ROUTER_RUNTIME,
     });
-    const treePath = path.join(copy, "src/routeTree.gen.ts");
     return {
       manifest,
       text: JSON.stringify(manifest),
-      generatedTree: fs.existsSync(treePath)
-        ? fs.readFileSync(treePath, "utf8")
-        : null,
+      oracle:
+        input.loadTree && fs.existsSync(path.join(copy, COPY_ROUTE_TREE))
+          ? await loadedTreeOracle(copy, config)
+          : null,
     };
   } finally {
     fs.rmSync(copy, { recursive: true, force: true });
@@ -217,98 +251,84 @@ export async function captureStartRouteManifest(input: {
 }
 
 export type GeneratedTreeOracle = Readonly<{
-  /** Route id -> its source file and its parent's id, as the generated tree mounts it. */
+  /** The file whose `Route` export the emitted tree's root is. */
+  rootFile: string;
+  /** Route id -> its source file and its parent's id, as the emitted tree mounts it. */
   routes: ReadonlyMap<string, Readonly<{ file: string; parentId: string }>>;
-  /** The ids the generated tree declares in `FileRoutesById`, root excluded. */
-  declaredIds: readonly string[];
+  /** Route id -> the file its `.lazy()` import resolves to. */
+  lazyFiles: ReadonlyMap<string, string>;
   /** The route a URL ends on, or null: only the root matched, or nothing did. */
   match: (url: string) => Readonly<{ routeId: string; file: string }> | null;
 }>;
 
-const ROOT_FILE = "src/routes/__root.tsx";
-
 /**
- * Mounts the route tree the generator wrote, statement by statement, in a
- * real router (the oracle of 88332bc's `theme-route-pages-tanstack.test.ts`).
- * It reads `routeTree.gen.ts` only: nothing here comes from the adapter.
+ * The route tree the generator emitted, as a module: imported, with the
+ * route files the same run left beside it, and its exported `routeTree`
+ * mounted in a real router. Nothing is parsed and nothing comes from the
+ * adapter: ids, parents and children are what the emitted code builds.
+ *
+ * A route's file is found by identity. The tree imports each route file's
+ * `Route` and mounts that very object, so the file whose module exports the
+ * mounted route is its file. A route with no file of its own (lazy-only) is
+ * created by the tree; its file is the one its `.lazy()` import resolves to.
+ *
+ * The copy gets a `node_modules` link to the repository's, so the emitted
+ * code resolves `@tanstack/react-router` to the instance this file uses.
+ * Everything is loaded before the copy is removed.
  */
-export function generatedTreeOracle(
-  tree: string,
-  routeFiles: readonly string[],
-): GeneratedTreeOracle {
-  const sourceOf = (imported: string) => {
-    const source = routeFiles.find(
-      (candidate) => candidate.replace(/\.tsx$/, "") === imported,
-    );
-    if (!source) throw new Error(`No route file for import ${imported}`);
-    return `src/routes/${source}`;
-  };
-  const fileOfImport = new Map<string, string>();
-  for (const [, name, file] of tree.matchAll(
-    /import \{ Route as (\w+) \} from '\.\/routes\/(.+)'/g,
-  )) {
-    if (name !== "rootRouteImport") fileOfImport.set(name!, sourceOf(file!));
+async function loadedTreeOracle(
+  copy: string,
+  config: StartRouteManifestConfig,
+): Promise<GeneratedTreeOracle> {
+  fs.symlinkSync(
+    path.join(process.cwd(), "node_modules"),
+    path.join(copy, "node_modules"),
+    "dir",
+  );
+  const load = (file: string) =>
+    import(/* @vite-ignore */ path.join(copy, file)) as Promise<{
+      Route?: unknown;
+      routeTree?: AnyRoute;
+    }>;
+
+  const routesRoot = path.join(copy, config.routesDirectory);
+  const fileOfExport = new Map<unknown, string>();
+  for (const file of Object.keys(workspaceBytes(routesRoot))) {
+    if (!/\.(tsx|ts|jsx|js)$/.test(file)) continue;
+    const sourceFile = `${config.routesDirectory}/${file}`;
+    const exported = (await load(sourceFile)).Route;
+    if (exported !== undefined) fileOfExport.set(exported, sourceFile);
   }
 
-  const root = createRootRoute({});
-  const routeOfVariable = new Map<string, AnyRoute>([
-    ["rootRouteImport", root],
-  ]);
-  const fileOfRoute = new Map<AnyRoute, string>([[root, ROOT_FILE]]);
-  const children = new Map<AnyRoute, AnyRoute[]>();
-  for (const [, variable, imported, body, lazyImport] of tree.matchAll(
-    /const (\w+) = (\w+)\.update\(\{\n((?: {2}.*\n)*?)\} as any\)(?:\.lazy\(\(\) =>\s*import\('\.\/routes\/([^']+)'\))?/g,
-  )) {
-    const id = /id: '([^']*)'/.exec(body!)?.[1];
-    const routePath = /path: '([^']*)'/.exec(body!)?.[1];
-    const parentVariable = /getParentRoute: \(\) => (\w+)/.exec(body!)![1]!;
-    const parent = routeOfVariable.get(parentVariable)!;
-    // A route with no file of its own is the lazy file's.
-    const file =
-      fileOfImport.get(imported!) ??
-      (lazyImport ? sourceOf(lazyImport) : undefined);
-    if (!file) throw new Error(`No source file for ${variable}`);
-    // Exactly what the generated tree does with each route file.
-    const route = (
-      createFileRoute(id as never)({}) as unknown as {
-        update: (options: Record<string, unknown>) => AnyRoute;
-      }
-    ).update({
-      ...(id === undefined ? {} : { id }),
-      ...(routePath === undefined ? {} : { path: routePath }),
-      getParentRoute: () => parent,
-    });
-    routeOfVariable.set(variable!, route);
-    fileOfRoute.set(route, file);
-    children.set(parent, [...(children.get(parent) ?? []), route]);
-  }
-  const attach = (route: AnyRoute) => {
-    const own = children.get(route);
-    if (!own) return;
-    own.forEach(attach);
-    route.addChildren(own);
-  };
-  attach(root);
-
+  const root = (await load(COPY_ROUTE_TREE)).routeTree;
+  if (!root) throw new Error("The emitted route tree exports no routeTree");
   const router = createRouter({
     routeTree: root,
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
+  const rootFile = fileOfExport.get(root);
+  if (!rootFile) throw new Error("The emitted root is no route file's Route");
+
   const routes = new Map<string, { file: string; parentId: string }>();
-  for (const [route, file] of fileOfRoute) {
+  const lazyFiles = new Map<string, string>();
+  const mounted = router.routesById as Record<string, AnyRoute>;
+  for (const [id, route] of Object.entries(mounted)) {
     if (route === root) continue;
-    routes.set(route.id, { file, parentId: route.parentRoute.id });
+    const lazyFn = (route as { lazyFn?: () => Promise<unknown> }).lazyFn;
+    const lazyFile = lazyFn ? fileOfExport.get(await lazyFn()) : undefined;
+    if (lazyFn && !lazyFile) {
+      throw new Error(`Route ${id} lazy-loads no route file's Route`);
+    }
+    if (lazyFile) lazyFiles.set(id, lazyFile);
+    const file = fileOfExport.get(route) ?? lazyFile;
+    if (!file) throw new Error(`Route ${id} is no route file's Route`);
+    routes.set(id, { file, parentId: route.parentRoute.id });
   }
-  const byId = /export interface FileRoutesById \{\n([\s\S]*?)\n\}/.exec(
-    tree,
-  )![1]!;
-  const declaredIds = [...byId.matchAll(/^ {2}'([^']+)': typeof /gm)].map(
-    (match) => match[1]!,
-  );
 
   return {
+    rootFile,
     routes,
-    declaredIds,
+    lazyFiles,
     match: (url) => {
       const matches = router.matchRoutes(url);
       const leaf = matches.at(-1)!;
@@ -318,10 +338,7 @@ export function generatedTreeOracle(
       ) {
         return null;
       }
-      const route = (router.routesById as Record<string, AnyRoute>)[
-        leaf.routeId
-      ]!;
-      return { routeId: leaf.routeId, file: fileOfRoute.get(route)! };
+      return { routeId: leaf.routeId, file: routes.get(leaf.routeId)!.file };
     },
   };
 }
