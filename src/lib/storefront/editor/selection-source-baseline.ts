@@ -13,6 +13,44 @@ export function fieldSelectionKey(
   return JSON.stringify([routePath, sectionId, path]);
 }
 
+/**
+ * The capture a field edit is staged at: its own path's capture, else the
+ * nearest ancestor's, else the section's (`""`), the most specific first. A
+ * key that is present with `null` (a failed capture) is found as itself: it
+ * is a tombstone, never passed over for a less specific capture. `kind` says
+ * which of those was found, `"none"` when no key is present.
+ */
+export function lookupSelectionBaseline(
+  baselines: ReadonlyMap<string, SelectionSourceBaseline | null>,
+  sectionId: string,
+  path: string,
+  routePath = "/",
+): {
+  kind: "exact" | "ancestor" | "section" | "none";
+  baseline: SelectionSourceBaseline | null;
+} {
+  const parts = path.split(".");
+  const candidates = [
+    "",
+    ...parts.map((_, index) => parts.slice(0, index + 1).join(".")),
+  ];
+  for (const candidate of candidates.reverse()) {
+    const key = fieldSelectionKey(sectionId, candidate, routePath);
+    if (baselines.has(key)) {
+      return {
+        kind:
+          candidate === ""
+            ? "section"
+            : candidate === path
+              ? "exact"
+              : "ancestor",
+        baseline: baselines.get(key) ?? null,
+      };
+    }
+  }
+  return { kind: "none", baseline: null };
+}
+
 /** A fresh content selection does not accept remote source for Code saves. */
 export function sourceGenerationForFreshSelection(args: {
   accepted: number;

@@ -41,6 +41,9 @@ export const EDITOR_SHARDS = [
     // Starter 31 Theme. Split from content-module-restore.spec.ts, whose
     // measured seconds included it; not measured on its own.
     "content-module-restore-client.spec.ts",
+    // Added after the duration measurement above; not in its projection.
+    // The held-edit capture (layers-list select, type, canvas click).
+    "content-hold-capture.spec.ts",
   ],
   [
     "preview-frame-load.spec.ts",

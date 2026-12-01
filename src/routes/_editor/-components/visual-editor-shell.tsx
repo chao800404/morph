@@ -4,10 +4,19 @@ import {
   advanceSelectionAfterTextPromotion,
   captureSelectionSourceBaseline,
   fieldSelectionKey,
+  lookupSelectionBaseline,
   provenFieldSourceGeneration,
   sourceGenerationForFreshSelection,
   type SelectionSourceBaseline,
 } from "@/lib/storefront/editor/selection-source-baseline";
+import {
+  logContentHold,
+  type ContentHoldEvent,
+  type ContentHoldOutcome,
+  type ContentHoldCommitTrigger,
+  type ContentHoldSelectionBranch,
+  type ContentHoldSourceFrom,
+} from "@/lib/storefront/editor/content-hold-diagnostics";
 import { isEditablePublicTextPath } from "@/lib/storefront/editor/public-text-file";
 import { POSSIBLE_SAVE_SOURCES } from "@/lib/storefront/editor/source-saved-elsewhere";
 import { sectionPropsWriteData } from "@/lib/storefront/editor/section-props-write-data";
@@ -51,6 +60,7 @@ import {
   heldContentProps,
   dropPendingContentField,
   type PendingContentEntry,
+  type PendingFieldEdit,
 } from "@/lib/storefront/editor/pending-content-write";
 import { resolveSectionContentDeclaration } from "@/lib/storefront/editor/section-content-declaration";
 import {
@@ -562,6 +572,7 @@ import { EditorPathNavigator } from "./editor-path-navigator";
 import { EditorReleaseHistoryDialog } from "./editor-release-history";
 import {
   EditorSectionsPanel,
+  type EditableNodeSelectRow,
   type EditorEditableNodeDeleteResult,
 } from "./editor-sections-panel";
 import type {
@@ -2332,14 +2343,15 @@ export function VisualEditorShell({
       state.getObservedSourceGeneration(scope),
     );
   }, [context.storefront.id, context.theme.id]);
-  const freshContentSelectionGeneration = useCallback(() => {
+  /** What a fresh selection's capture is decided on, read now. */
+  const contentSelectionSourceInput = useCallback(() => {
     const scope = {
       storefrontId: context.storefront.id,
       themeId: context.theme.id,
     };
     const state = useThemeWorkspaceStore.getState();
     const confirmed = confirmedPreviewSourceRef.current;
-    const input = {
+    return {
       accepted: state.getAcceptedSourceGeneration(scope),
       observed: state.getObservedSourceGeneration(scope),
       confirmedPreview:
@@ -2347,11 +2359,40 @@ export function VisualEditorShell({
       hasLocalSourceChanges:
         state.hasUnsavedEdits(scope) || state.hasActiveConflictsOrErrors(scope),
     };
-    const output = sourceGenerationForFreshSelection(input);
-    return output;
   }, [context.storefront.id, context.theme.id]);
+  const freshContentSelectionGeneration = useCallback(
+    () => sourceGenerationForFreshSelection(contentSelectionSourceInput()),
+    [contentSelectionSourceInput],
+  );
+  /**
+   * The last selection action that captured a source baseline, as a branch
+   * name only (`[morph:content-hold]`). Never an id or a target.
+   */
+  const lastSelectionBranchRef = useRef<ContentHoldSelectionBranch>("none");
+  /**
+   * The generations and source state a `[morph:content-hold]` line carries.
+   * The confirmed preview's key holds the preview URL and session: only
+   * whether it is the current one is read, never the key itself.
+   */
+  const contentHoldSourceFields = useCallback(() => {
+    const input = contentSelectionSourceInput();
+    const confirmed = confirmedPreviewSourceRef.current;
+    return {
+      selectionBranch: lastSelectionBranchRef.current,
+      acceptedGeneration: input.accepted,
+      observedGeneration: input.observed,
+      confirmedPreviewGeneration: confirmed?.generation ?? null,
+      previewConfirmedCurrent:
+        confirmed !== null && confirmed.key === previewKeyRef.current,
+      hasLocalSourceChanges: input.hasLocalSourceChanges,
+    };
+  }, [contentSelectionSourceInput]);
   const captureSourceForSelection = useCallback(
-    (target: PreviewSelectionRestoreTarget) => {
+    (
+      target: PreviewSelectionRestoreTarget,
+      branch: ContentHoldSelectionBranch,
+    ) => {
+      lastSelectionBranchRef.current = branch;
       const generation = freshContentSelectionGeneration();
       const key = JSON.stringify(target);
       const baseline =
@@ -2369,26 +2410,64 @@ export function VisualEditorShell({
     },
     [freshContentSelectionGeneration, search.routePath],
   );
-  const selectedFieldBaseline = useCallback(
-    (sectionId: string, path: string) => {
-      const parts = path.split(".");
-      const candidates = [
-        "",
-        ...parts.map((_, index) => parts.slice(0, index + 1).join(".")),
-      ];
-      for (const candidate of candidates.reverse()) {
-        const key = fieldSelectionKey(
-          sectionId,
-          candidate,
-          search.routePath ?? "/",
-        );
-        if (selectionSourceBaselinesRef.current.has(key)) {
-          return selectionSourceBaselinesRef.current.get(key) ?? null;
-        }
-      }
-      return null;
-    },
+  const selectedFieldBaselineLookup = useCallback(
+    (sectionId: string, path: string) =>
+      lookupSelectionBaseline(
+        selectionSourceBaselinesRef.current,
+        sectionId,
+        path,
+        search.routePath ?? "/",
+      ),
     [search.routePath],
+  );
+  const selectedFieldBaseline = useCallback(
+    (sectionId: string, path: string) =>
+      selectedFieldBaselineLookup(sectionId, path).baseline,
+    [selectedFieldBaselineLookup],
+  );
+  /**
+   * One `[morph:content-hold]` line for one field edit (or for the input as a
+   * whole when no field is named). The section and path only look up which
+   * capture the field has now; neither is written to the line.
+   */
+  const logContentHoldField = useCallback(
+    (args: {
+      event: ContentHoldEvent;
+      outcome: ContentHoldOutcome;
+      trigger?: ContentHoldCommitTrigger;
+      sectionId?: string;
+      lookupPath?: string;
+      sourceFrom?: ContentHoldSourceFrom;
+      field?: PendingFieldEdit;
+      t1?: boolean;
+      presentationReady: boolean;
+      debounceArmed: boolean;
+      heldFieldCount?: number;
+      sentFieldCount?: number;
+    }) => {
+      const lookup =
+        args.sectionId !== undefined && args.lookupPath !== undefined
+          ? selectedFieldBaselineLookup(args.sectionId, args.lookupPath)
+          : null;
+      logContentHold({
+        ...contentHoldSourceFields(),
+        event: args.event,
+        outcome: args.outcome,
+        trigger: args.trigger,
+        sourceFrom: args.sourceFrom,
+        captureKeyPresent: lookup !== null && lookup.kind !== "none",
+        captureLookup: lookup?.kind ?? "none",
+        selectionBaselineGeneration: lookup?.baseline?.sourceGeneration ?? null,
+        editSourceGeneration: args.field?.sourceGeneration ?? null,
+        rejected: args.field?.rejected === true,
+        t1: args.t1 ?? args.field?.rejected === true,
+        presentationReady: args.presentationReady,
+        debounceArmed: args.debounceArmed,
+        heldFieldCount: args.heldFieldCount,
+        sentFieldCount: args.sentFieldCount,
+      });
+    },
+    [contentHoldSourceFields, selectedFieldBaselineLookup],
   );
   // Re-renders when the source moves or local edits start, so a control that
   // reads its target out of the current source is re-asked.
@@ -3930,7 +4009,43 @@ export function VisualEditorShell({
        * landed or its resend is answered (`unconfirmedRecordersRef`).
        */
       recordAnswered?: (answeredDraftGeneration: unknown) => void,
+      /** What started this commit, for the `[morph:content-hold]` lines. */
+      trigger: ContentHoldCommitTrigger = "other",
     ) => {
+      /**
+       * One `[morph:content-hold]` line per field of `entry`, for the
+       * section's own pending input only (a history run or a resend writes
+       * an entry of its own and is not logged here).
+       */
+      const logEntryFields = (
+        event: ContentHoldEvent,
+        outcome: ContentHoldOutcome,
+        entry: PendingContentEntry | undefined,
+        extra: {
+          presentationReady: boolean;
+          t1?: boolean;
+          sentFieldCount?: number;
+          only?: readonly string[];
+        },
+      ) => {
+        if (replay || !entry?.fields) return;
+        const paths = extra.only ?? Object.keys(entry.fields);
+        for (const path of paths) {
+          logContentHoldField({
+            event,
+            outcome,
+            trigger,
+            sectionId: entry.sectionId,
+            lookupPath: path,
+            field: entry.fields[path],
+            t1: extra.t1,
+            presentationReady: extra.presentationReady,
+            debounceArmed: pendingPropsTimersRef.current.has(key),
+            heldFieldCount: Object.keys(entry.fields).length,
+            sentFieldCount: extra.sentFieldCount,
+          });
+        }
+      };
       // A resend of an unanswered write is not gated on the
       // presentation: it is the frozen write the server may already hold,
       // sent as first sent at its original draft and source generations,
@@ -3996,6 +4111,12 @@ export function VisualEditorShell({
           });
           syncContentWritesRef.current();
         }
+        logEntryFields(
+          "presentation-refused",
+          "held",
+          heldBeforePresentationCheck,
+          { presentationReady: false },
+        );
         toast.warning(presentationHoldMessage(), {
           id: "preview-presentation-syncing",
         });
@@ -4003,6 +4124,12 @@ export function VisualEditorShell({
       }
       if (heldBeforePresentationCheck?.presentationBlocked) {
         if (!confirmed) {
+          logEntryFields(
+            "presentation-refused",
+            "held",
+            heldBeforePresentationCheck,
+            { presentationReady: true },
+          );
           throw new Error(PREVIEW_PRESENTATION_SYNCING_MESSAGE);
         }
       }
@@ -4080,19 +4207,47 @@ export function VisualEditorShell({
           acknowledgeOwn: Boolean(replay?.resend && replay.link === null),
           failureCode: (result) => result.error,
           select: (entry) => {
-            return replay?.resend
-              ? resentReplay(entry)
-              : selectCurrentContentFields(
-                  entry,
-                  currentContentSourceGeneration(),
-                  writeSnapshot
-                    ? snapshotSectionProps(writeSnapshot, entry.sectionId)
-                    : storedSectionPropsRef.current(entry.sectionId, tid),
-                  writeSnapshot,
-                  onDocumentCreatedHere
-                    ? { missingBasis: ROUTE_DOCUMENT_CREATED_GENERATION }
-                    : undefined,
-                );
+            if (replay?.resend) return resentReplay(entry);
+            let selected: PendingContentEntry;
+            try {
+              selected = selectCurrentContentFields(
+                entry,
+                currentContentSourceGeneration(),
+                writeSnapshot
+                  ? snapshotSectionProps(writeSnapshot, entry.sectionId)
+                  : storedSectionPropsRef.current(entry.sectionId, tid),
+                writeSnapshot,
+                onDocumentCreatedHere
+                  ? { missingBasis: ROUTE_DOCUMENT_CREATED_GENERATION }
+                  : undefined,
+              );
+            } catch (error) {
+              logEntryFields(
+                "select-refused",
+                (error as { code?: string }).code === SELECTION_SOURCE_CONFLICT
+                  ? "all"
+                  : "other-refusal",
+                entry,
+                { presentationReady: true, sentFieldCount: 0 },
+              );
+              throw error;
+            }
+            // Fields this write leaves out stay held, unsent: each is
+            // logged, as the section's own refusal of it.
+            if (entry.fields) {
+              const sent = selected.fields ?? {};
+              const left = Object.keys(entry.fields).filter(
+                (path) => !(path in sent),
+              );
+              if (left.length > 0) {
+                logEntryFields("select-refused", "partial", entry, {
+                  presentationReady: true,
+                  sentFieldCount: Object.keys(sent).length,
+                  only: left,
+                });
+              }
+            }
+            return selected;
           },
           saveWhenSent: (prepare) =>
             enqueueTemplateMutation(
@@ -4230,6 +4385,10 @@ export function VisualEditorShell({
                 sentEntry = astroIdentity
                   ? { ...entry, astroIdentity }
                   : entry;
+                logEntryFields("send", "sent", entry, {
+                  presentationReady: true,
+                  sentFieldCount: Object.keys(entry.fields ?? {}).length,
+                });
                 return updatePropsMutation.mutateAsync({
                   templateId,
                   sectionId: entry.sectionId,
@@ -4477,6 +4636,16 @@ export function VisualEditorShell({
         const code = (error as { code?: string }).code;
         // A refused resend says why below, as what it means for the write.
         if (code === SELECTION_SOURCE_CONFLICT && !replay?.resend) {
+          // Refused by the server (T1) only once it was sent; a refusal in
+          // preparing it was logged there (`select-refused`).
+          const refusedEntry = sentEntry as PendingContentEntry | undefined;
+          if (refusedEntry) {
+            logEntryFields("server-refused", "first-send", refusedEntry, {
+              presentationReady: true,
+              t1: true,
+              sentFieldCount: Object.keys(refusedEntry.fields ?? {}).length,
+            });
+          }
           setDraftSaveState("error");
           toast.error(RESELECT_CONTENT_MESSAGE, {
             id: "selection-source-conflict",
@@ -4562,6 +4731,7 @@ export function VisualEditorShell({
     },
     [
       enqueueTemplateMutation,
+      logContentHoldField,
       updatePropsMutation,
       syncUnconfirmedContentCount,
       context.storefront.id,
@@ -5009,6 +5179,21 @@ export function VisualEditorShell({
       releaseBasis();
       if (code === SELECTION_SOURCE_CONFLICT) {
         if (!isRun) {
+          for (const [path, field] of Object.entries(sent.fields ?? {})) {
+            logContentHoldField({
+              event: "server-refused",
+              outcome: "resend",
+              trigger: "resend",
+              sectionId: sent.sectionId,
+              lookupPath: path,
+              field,
+              t1: true,
+              presentationReady: true,
+              debounceArmed: pendingPropsTimersRef.current.has(key),
+              heldFieldCount: Object.keys(sent.fields ?? {}).length,
+              sentFieldCount: Object.keys(sent.fields ?? {}).length,
+            });
+          }
           // The section's own input, as sent, needs reselection: its fields
           // are marked so, as a first send refused by the source marks them.
           setDraftSaveState("error");
@@ -5096,6 +5281,8 @@ export function VisualEditorShell({
             resend: true,
             ...(record ? { record } : {}),
           },
+          undefined,
+          "resend",
         ).catch((error: unknown) =>
           settleRefused(
             key,
@@ -5137,6 +5324,7 @@ export function VisualEditorShell({
     return refused;
   }, [
     commitSectionPending,
+    logContentHoldField,
     markResetMoved,
     reconcileAfterRemoval,
     rollBackUnhiddenSection,
@@ -5345,7 +5533,15 @@ export function VisualEditorShell({
     }
 
     for (const { key, templateId } of rebasedKeys) {
-      await commitSectionPending(templateId, key, true, true).catch(() => {
+      await commitSectionPending(
+        templateId,
+        key,
+        true,
+        true,
+        undefined,
+        undefined,
+        "keep-mine",
+      ).catch(() => {
         // Reported by the mutation, and recorded again if it conflicted.
       });
     }
@@ -5433,7 +5629,15 @@ export function VisualEditorShell({
         }
         const templateId = templateIdOfPendingContentKey(key, entry.sectionId);
         if (!templateId) continue;
-        await commitSectionPending(templateId, key, true, true).catch(() => {
+        await commitSectionPending(
+          templateId,
+          key,
+          true,
+          true,
+          undefined,
+          undefined,
+          "retry",
+        ).catch(() => {
           // Reported by the mutation, and still pending if it failed again.
         });
       }
@@ -5492,7 +5696,15 @@ export function VisualEditorShell({
         const timer = pendingPropsTimersRef.current.get(key);
         if (timer !== undefined) clearTimeout(timer);
         pendingPropsTimersRef.current.delete(key);
-        await commitSectionPending(keyTemplateId, key);
+        await commitSectionPending(
+          keyTemplateId,
+          key,
+          true,
+          false,
+          undefined,
+          undefined,
+          "flush",
+        );
       }
       const heldKeys = [...pendingPropsMapRef.current.keys()].filter(
         (key) => aliasOf(key) !== undefined,
@@ -11956,7 +12168,15 @@ export function VisualEditorShell({
           ? templateIdOfPendingContentKey(key, entry.sectionId)
           : null;
         if (!templateId || key in contentConflictsRef.current) continue;
-        await commitSectionPending(templateId, key).catch((error: unknown) => {
+        await commitSectionPending(
+          templateId,
+          key,
+          true,
+          false,
+          undefined,
+          undefined,
+          "leave",
+        ).catch((error: unknown) => {
           failures.push(
             error instanceof Error && error.message
               ? error.message
@@ -14703,7 +14923,10 @@ export function VisualEditorShell({
           ),
         )
       ) {
-        captureSourceForSelection(outcome.target);
+        captureSourceForSelection(
+          outcome.target,
+          outcome.newCanvasIntent ? "canvas" : "canvas-echo",
+        );
       }
 
       if (outcome.reveal && message.documentRect) {
@@ -15092,7 +15315,7 @@ export function VisualEditorShell({
             sectionId,
             isSection: true,
           } satisfies PreviewSelectionRestoreTarget;
-          captureSourceForSelection(target);
+          captureSourceForSelection(target, "layers-wrapper-section");
           const componentType =
             sectionId === (search.routePath ?? "/")
               ? "page"
@@ -15168,7 +15391,11 @@ export function VisualEditorShell({
   ]);
 
   const handleEditableNodeSelect = useCallback(
-    (target: PreviewSelectionRestoreTarget) => {
+    (
+      target: PreviewSelectionRestoreTarget,
+      /** Which tree row asked: a section row's single root, or a field row. */
+      row: EditableNodeSelectRow,
+    ) => {
       reportAuthenticatedUserActivity();
       const previewNodes =
         previewStructure?.key === previewKey ? previewStructure.nodes : [];
@@ -15190,7 +15417,10 @@ export function VisualEditorShell({
         componentType,
         collectEditableNodeDescendantFields(selectedNode, previewNodes),
       );
-      captureSourceForSelection(target);
+      captureSourceForSelection(
+        target,
+        row === "section-root" ? "layers-single-root" : "layers-field-row",
+      );
       setActiveSelection(nextSelection);
       setActiveComputedStyleRevision(0);
       if (target.sectionId !== search.section) {
@@ -17940,7 +18170,15 @@ export function VisualEditorShell({
         const timer = pendingPropsTimersRef.current.get(key);
         if (timer !== undefined) clearTimeout(timer);
         pendingPropsTimersRef.current.delete(key);
-        await commitSectionPending(keyTemplateId, key);
+        await commitSectionPending(
+          keyTemplateId,
+          key,
+          true,
+          false,
+          undefined,
+          undefined,
+          "history",
+        );
       }
       if (!history.isOnTop(attempt.entryId, attempt.direction)) {
         throw new Error(HISTORY_NEWER_EDIT_MESSAGE);
@@ -17971,10 +18209,18 @@ export function VisualEditorShell({
         throw new Error(PREVIEW_PRESENTATION_SYNCING_MESSAGE);
       }
       if (!requestedFinishCommitRef.current) leaveGuard.noteInput();
-      await commitSectionPending(keyTemplateId, key, false, false, {
-        entry: { ...staged, presentationProof },
-        link: { kind: "history", attempt },
-      });
+      await commitSectionPending(
+        keyTemplateId,
+        key,
+        false,
+        false,
+        {
+          entry: { ...staged, presentationProof },
+          link: { kind: "history", attempt },
+        },
+        undefined,
+        "history",
+      );
     },
     [
       commitSectionPending,
@@ -18100,11 +18346,54 @@ export function VisualEditorShell({
         });
       };
 
+      // The paths staging asked a source generation for, with where it came
+      // from: read back by `logStage` for the `[morph:content-hold]` lines.
+      const stagedSources: Array<{
+        path: string;
+        lookupPath: string;
+        sourceFrom: ContentHoldSourceFrom;
+      }> = [];
+      const logStage = (
+        outcome: ContentHoldOutcome,
+        entry: PendingContentEntry | undefined,
+        debounceArmed: boolean,
+      ) => {
+        const heldFieldCount = entry?.fields
+          ? Object.keys(entry.fields).length
+          : undefined;
+        if (stagedSources.length === 0) {
+          logContentHoldField({
+            event: "stage",
+            outcome,
+            sectionId,
+            lookupPath: options?.selectionFieldPath ?? options?.inputFieldPath,
+            presentationReady: presentationReadyAtInput,
+            debounceArmed,
+            heldFieldCount,
+          });
+          return;
+        }
+        for (const staged of stagedSources) {
+          logContentHoldField({
+            event: "stage",
+            outcome,
+            sectionId,
+            lookupPath: staged.lookupPath,
+            sourceFrom: staged.sourceFrom,
+            field: entry?.fields?.[staged.path],
+            presentationReady: presentationReadyAtInput,
+            debounceArmed,
+            heldFieldCount,
+          });
+        }
+      };
+
       const templateId = presentationTemplateId;
       // No document owns the section: nothing is accepted or pending for it,
       // and no post of it is stamped with a generation.
       if (!templateId) {
         showInput(nextProps);
+        logStage("no-document", undefined, false);
         return;
       }
       // One entry per section: an edit still held under the route
@@ -18139,6 +18428,7 @@ export function VisualEditorShell({
           id: "selection-source-conflict",
         });
         showInput(heldSectionView());
+        logStage("list-reselect-refused", prior, false);
         return;
       }
       const existingProps = prior?.props ?? {};
@@ -18185,24 +18475,33 @@ export function VisualEditorShell({
               options?.basisDraftGeneration,
               contentBasisFor(templateId),
             ),
-        sourceForPath: (path) =>
-          options?.historySourceGeneration !== undefined
-            ? options.historySourceGeneration
-            : options?.provenFieldBaseline && path === options.inputFieldPath
-              ? provenFieldGeneration(
-                  sectionId,
-                  path,
-                  options.provenFieldBaseline,
-                )
-              : (selectedFieldBaseline(
-                  sectionId,
-                  options?.selectionFieldPath && path === options.inputFieldPath
-                    ? options.selectionFieldPath
-                    : path,
-                )?.sourceGeneration ?? null),
+        sourceForPath: (path) => {
+          const lookupPath =
+            options?.selectionFieldPath && path === options.inputFieldPath
+              ? options.selectionFieldPath
+              : path;
+          if (options?.historySourceGeneration !== undefined) {
+            stagedSources.push({ path, lookupPath, sourceFrom: "history" });
+            return options.historySourceGeneration;
+          }
+          if (options?.provenFieldBaseline && path === options.inputFieldPath) {
+            stagedSources.push({ path, lookupPath, sourceFrom: "proven" });
+            return provenFieldGeneration(
+              sectionId,
+              path,
+              options.provenFieldBaseline,
+            );
+          }
+          stagedSources.push({ path, lookupPath, sourceFrom: "selection" });
+          return (
+            selectedFieldBaseline(sectionId, lookupPath)?.sourceGeneration ??
+            null
+          );
+        },
       });
       if (!staged) {
         showInput(heldSectionView());
+        logStage("unchanged", prior, false);
         return;
       }
       // New input after the author left a field, to it or to a sibling the
@@ -18250,21 +18549,36 @@ export function VisualEditorShell({
         toast.warning(presentationHoldMessage(), {
           id: "preview-presentation-syncing",
         });
+        logStage(
+          "presentation-held",
+          pendingPropsMapRef.current.get(key),
+          false,
+        );
         return;
       }
 
       const timer = setTimeout(() => {
         pendingPropsTimersRef.current.delete(key);
-        void commitSectionPending(keyTemplateId, key).catch(() => {
+        void commitSectionPending(
+          keyTemplateId,
+          key,
+          true,
+          false,
+          undefined,
+          undefined,
+          "debounce",
+        ).catch(() => {
           // Mutation UI reports the error; the shared queue keeps the input.
         });
       }, 300);
 
       pendingPropsTimersRef.current.set(key, timer);
+      logStage("debounce-armed", pendingPropsMapRef.current.get(key), true);
     },
     [
       acceptedSectionProps,
       commitSectionPending,
+      logContentHoldField,
       contentKeyFor,
       leaveGuard,
       enqueueTemplateMutation,
@@ -18297,6 +18611,8 @@ export function VisualEditorShell({
   const sendCommittedHeldDraft = useCallback(
     (
       sectionId: string,
+      /** For the `[morph:content-hold]` lines: a blur, or its continuation. */
+      trigger: ContentHoldCommitTrigger,
     ):
       | { sent: true; key: string }
       | {
@@ -18438,7 +18754,15 @@ export function VisualEditorShell({
         presentationProof: proof,
       });
       syncContentWritesRef.current();
-      void commitSectionPending(keyTemplateId, key).catch(() => {
+      void commitSectionPending(
+        keyTemplateId,
+        key,
+        true,
+        false,
+        undefined,
+        undefined,
+        trigger,
+      ).catch(() => {
         // Mutation UI reports the error; the shared queue keeps the input.
       });
       return { sent: true, key };
@@ -18484,7 +18808,7 @@ export function VisualEditorShell({
   );
   const handleSectionContentBlur = useCallback(
     (sectionId: string) => {
-      const result = sendCommittedHeldDraft(sectionId);
+      const result = sendCommittedHeldDraft(sectionId, "blur");
       if (result.sent) {
         contentCommitIntentRef.current.delete(result.key);
         return;
@@ -18598,7 +18922,7 @@ export function VisualEditorShell({
     for (const [key, intent] of Array.from(contentCommitIntentRef.current)) {
       contentCommitIntentRef.current.delete(key);
       if (!contentCommitIntentHolds(key, intent)) continue;
-      const result = sendCommittedHeldDraft(intent.sectionId);
+      const result = sendCommittedHeldDraft(intent.sectionId, "blur-after-ack");
       if (
         !result.sent &&
         result.commit?.key === key &&
@@ -18689,7 +19013,15 @@ export function VisualEditorShell({
       const existing = pendingPropsTimersRef.current.get(key);
       if (existing) clearTimeout(existing);
       pendingPropsTimersRef.current.delete(key);
-      void commitSectionPending(keyTemplateId, key).catch(() => {
+      void commitSectionPending(
+        keyTemplateId,
+        key,
+        true,
+        false,
+        undefined,
+        undefined,
+        "presentation-release",
+      ).catch(() => {
         // Mutation UI reports the error; the shared queue keeps the input.
       });
     }
@@ -19205,6 +19537,7 @@ export function VisualEditorShell({
           false,
           undefined,
           scopedRecorder(sectionId, recordReorder),
+          "structural",
         );
       } catch (error) {
         if (
@@ -19469,6 +19802,7 @@ export function VisualEditorShell({
           false,
           undefined,
           scopedRecorder(sectionId, recordToggle),
+          "structural",
         );
       } catch {
         return;

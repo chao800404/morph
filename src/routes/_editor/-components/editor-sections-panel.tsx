@@ -147,6 +147,13 @@ export type SectionReorderResult = {
   message?: string;
 };
 
+/**
+ * Which tree row selected an editable node: a section row standing for its
+ * single preview root, or a field row below it. Recorded by the editor as a
+ * selection branch only (`[morph:content-hold]`).
+ */
+export type EditableNodeSelectRow = "section-root" | "field-row";
+
 export type EditorSectionsPanelProps = {
   context: StorefrontThemeEditorDTO;
   search: StorefrontThemeEditorSearch;
@@ -164,7 +171,10 @@ export type EditorSectionsPanelProps = {
   documentPresentationPausedReason?: string | null;
   editableNodes?: readonly PreviewEditableNode[];
   activeSelection?: EditorSelectionDescriptor | null;
-  onSelectEditableNode?: (target: PreviewSelectionRestoreTarget) => void;
+  onSelectEditableNode?: (
+    target: PreviewSelectionRestoreTarget,
+    row: EditableNodeSelectRow,
+  ) => void;
   /** Source route currently rendered by the Design preview. */
   activeRoute?: ThemeRouteRecord | null;
   /**
@@ -1026,7 +1036,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
     root: PreviewEditableNode | null,
   ) => {
     if (root && onSelectEditableNode) {
-      onSelectEditableNode(root.target);
+      onSelectEditableNode(root.target, "section-root");
       return;
     }
     onSearchChange({ section: sectionId });
@@ -1288,7 +1298,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
               selected={selectedEditableNode?.id === node.id}
               expanded={expanded}
               hasChildren={hasChildren}
-              onSelect={() => onSelectEditableNode?.(node.target)}
+              onSelect={() => onSelectEditableNode?.(node.target, "field-row")}
               onToggleExpanded={() =>
                 setExpandedNodeIds((current) => {
                   const next = new Set(current);
