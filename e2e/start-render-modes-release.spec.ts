@@ -151,28 +151,18 @@ test.describe("Start render modes keep hidden sections out", () => {
     ).toBeVisible({ timeout: 180_000 });
 
     // The Live Preview and editor cases had also served and hydrated every
-    // other route before these cases ran. Load each one once as a document
-    // in a preview tab of its own (its own preview grant, opened the way
-    // those cases opened theirs; /rm-defer's held value is released while
-    // it loads), so the first editor open of a route here does not pay its
-    // cold compile inside enableSelection's bound.
-    const previewOrigin = new URL(frame.url()).origin;
-    const [warm] = await Promise.all([
-      page.context().waitForEvent("page"),
-      page.getByRole("button", { name: "Open preview in new tab" }).click(),
-    ]);
-    try {
-      await warm.waitForURL(
-        (url) =>
-          url.origin === previewOrigin && !url.pathname.startsWith("/__morph/preview-auth/"),
-        { timeout: 90_000 },
-      );
-      for (const visit of VISITS) {
-        await loadDocument(warm, previewOrigin, visit);
-        await waitForRouter(warm);
-      }
-    } finally {
-      await warm.close().catch(() => {});
+    // other route before these cases ran. Open each one once in the editor
+    // the same way, with the same wait for its Document, so the first editor
+    // open of a route here does not pay its cold compile inside
+    // enableSelection's bound. (/rm-defer's held value ends on its own
+    // timeout if nothing releases it.)
+    for (const mode of RENDER_MODES) {
+      if (mode === "ssr") continue;
+      await openEditor(page, editorPathFor(mode));
+      await expect(
+        (await previewDocument(page)).getByText(stored(mode, "shown")).first(),
+        `${mode}: the editor's preview shows the route's Document`,
+      ).toBeVisible({ timeout: 180_000 });
     }
   });
 
