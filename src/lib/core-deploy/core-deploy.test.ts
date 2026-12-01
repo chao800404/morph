@@ -517,6 +517,7 @@ describe("pnpm run platform:ensure and deploy:verify", () => {
 
   it.each([
     ["unset", undefined, EXIT.unavailable],
+    ["empty", "", EXIT.unavailable],
     ["1", "1", EXIT.ok],
     ["any other value", "yes", EXIT.refused],
   ])("follows a CNAME chain out of the zone only with MORPH_INVENTORY_TOKEN_ALL_ZONES=1 (%s)", async (_label, flag, exitCode) => {
@@ -536,7 +537,7 @@ describe("pnpm run platform:ensure and deploy:verify", () => {
     const result = await runCoreDeploy("verify", { targetPath: null, bootstrap: false }, h.deps);
     expect(result.exitCode).toBe(exitCode);
     expect(h.api.requests.some((r) => r.path === "/zones")).toBe(flag === "1");
-    if (flag === undefined) expect(h.logs.join("\n")).toMatch(/MORPH_INVENTORY_TOKEN_ALL_ZONES is not 1/);
+    if (exitCode === EXIT.unavailable) expect(h.logs.join("\n")).toMatch(/MORPH_INVENTORY_TOKEN_ALL_ZONES is not 1/);
     expect(h.api.writes()).toEqual([]);
   });
 });

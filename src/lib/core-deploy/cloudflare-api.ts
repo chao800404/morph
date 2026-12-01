@@ -4,8 +4,7 @@
  * Two clients over one transport, so that each carries its own credential:
  *
  * - the inventory client only reads (Custom Domains, zone Routes, the zone,
- *   the zone's DNS records, the account's zones and the DNS records of another
- *   zone a CNAME chain enters, and one `SELECT` against D1 — sent as an
+ *   the zone's DNS records, the account's zones, and one `SELECT` against D1 — sent as an
  *   HTTP POST, which is how D1's query endpoint takes read-only SQL);
  * - the bootstrap client only creates. It has no delete and no update: the
  *   one PUT it sends is the Custom Domain attach, which the API names an
@@ -141,13 +140,17 @@ async function getEnvelope(transport: CloudflareTransport, label: string, pathAn
  *   - with neither: pages are read until one comes back short or empty;
  *   - every page must agree with page 1 (totals, `per_page`), carry no more
  *     than its `per_page` and exactly its `count`, and repeat no entry
- *     already read (a list that shifted while it was read proves nothing).
+ *     already read (a list that shifted while it was read proves nothing);
+ *   - `total_pages: 0` with entries is unavailable;
+ *   - with `identity`, entries are deduplicated by its key: the same key with
+ *     other content is unavailable, and so is a `total_count` the distinct
+ *     entries do not reach (a repeat counted twice hides a missing entry).
  */
 export async function readCloudflareList(
   transport: CloudflareTransport,
   label: string,
   path: string,
-  options: Readonly<{ paged: boolean }>,
+  options: Readonly<{ paged: boolean; identity?: (entry: unknown) => Readonly<{ key: string; content: string }> }>,
 ): Promise<unknown[]> {
   if (!options.paged) {
     const { result, info } = await getEnvelope(transport, label, path);
@@ -180,6 +183,8 @@ export async function readCloudflareList(
 
   const items: unknown[] = [];
   const seen = new Set<string>();
+  const byIdentity = new Map<string, string>();
+  let rawCount = 0;
   let totalCount: number | null = null;
   let totalPages: number | null = null;
   let perPage: number | null = null;
@@ -212,14 +217,29 @@ export async function readCloudflareList(
         `${label}: page ${page} describes another list (total ${pageTotal}/${pagePages} pages per ${pagePer}, page 1 said ${totalCount}/${totalPages} per ${perPage})`,
       );
     }
+    if (pagePages === 0 && result.length > 0) {
+      throw new CloudflareReadError(`${label}: page ${page} carries ${result.length} entries and says total_pages 0; the list cannot be shown complete`);
+    }
     for (const entry of result) {
       const key = JSON.stringify(entry);
       if (seen.has(key)) {
         throw new CloudflareReadError(`${label}: page ${page} repeats entries already read; the list cannot be shown complete`);
       }
       seen.add(key);
+      rawCount += 1;
+      if (options.identity) {
+        const { key: id, content } = options.identity(entry);
+        const before = byIdentity.get(id);
+        if (before !== undefined) {
+          if (before !== content) {
+            throw new CloudflareReadError(`${label}: page ${page} carries ${id} again with other content; the list cannot be shown complete`);
+          }
+          continue;
+        }
+        byIdentity.set(id, content);
+      }
+      items.push(entry);
     }
-    items.push(...result);
 
     if (totalPages !== null) {
       // An empty page anywhere — the last stated one included — means the
@@ -234,7 +254,7 @@ export async function readCloudflareList(
       }
       if (page >= totalPages) break;
     } else if (totalCount !== null) {
-      if (items.length >= totalCount) break;
+      if (rawCount >= totalCount) break;
       if (result.length === 0) throw new CloudflareReadError(`${label}: page ${page} is empty before total_count ${totalCount} was reached`);
     } else if (result.length === 0 || result.length < pageSize) {
       break;
@@ -313,9 +333,10 @@ export type InventoryApi = Readonly<{
    */
   listDnsRecords(zoneId: string): Promise<DnsRecord[]>;
   /**
-   * Every zone of the account the token can read (`GET /zones?account.id=`),
-   * as the paginated list it is. A token granted zones one by one sees only
-   * those; the caller checks the list against zones it knows exist.
+   * Every zone of the account the token can read (`GET /zones?account.id=`,
+   * every status: no status filter), as the paginated list it is. A token
+   * granted zones one by one sees only those; the caller checks the list
+   * against zones it knows exist.
    */
   listAccountZones(): Promise<Zone[]>;
   queryD1(databaseId: string, sql: string): Promise<Record<string, unknown>[]>;
@@ -355,7 +376,21 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
         transport,
         `Zones (account ${transport.accountId})`,
         `/zones?account.id=${encodeURIComponent(transport.accountId)}`,
-        { paged: true },
+        {
+          paged: true,
+          // One entry per zone id; a zone repeated across pages (a list that
+          // shifted, a changed `modified_on`) is deduplicated if it says the
+          // same thing and refused if not, and either way the total must be
+          // reached by distinct zones.
+          identity: (entry) => {
+            const raw = (entry ?? {}) as Record<string, unknown>;
+            const account = (raw.account ?? {}) as Record<string, unknown>;
+            return {
+              key: `zone ${String(raw.id)}`,
+              content: JSON.stringify([raw.id, typeof raw.name === "string" ? raw.name.toLowerCase() : raw.name, account.id, raw.status ?? null]),
+            };
+          },
+        },
       );
       return items.map((entry) => toAccountZone(entry, transport.accountId));
     },

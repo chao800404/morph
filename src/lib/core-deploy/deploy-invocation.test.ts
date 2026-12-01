@@ -142,6 +142,8 @@ describe("the deploy environment", () => {
     }
     expect(inventoryTokenCoversAllZones({ MORPH_INVENTORY_TOKEN_ALL_ZONES: "1" })).toBe(true);
     expect(inventoryTokenCoversAllZones({})).toBe(false);
+    // Empty is accepted by the environment check and means "not stated": off.
+    expect(inventoryTokenCoversAllZones({ MORPH_INVENTORY_TOKEN_ALL_ZONES: "" })).toBe(false);
     expect(inventoryTokenCoversAllZones({ MORPH_INVENTORY_TOKEN_ALL_ZONES: "true" })).toBe(false);
   });
 });

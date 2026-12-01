@@ -460,34 +460,62 @@ a Custom Domain bound to this Worker, or when an ancestor proxied wildcard cover
 the namespace. Direct DNS-only A/AAAA/MX/TXT records (`www` pointing to a
 DNS-only in-zone apex, the apex itself, mail) are fine, whereas a DNS-only CNAME
 that resolves to an in-zone proxied record, or whose in-zone target has no
-record, is refused fail-closed. Cloudflare proxies a request if any hostname
-on a CNAME chain is proxied, across zones of the same account
-([proxy status](https://developers.cloudflare.com/dns/proxy-status/#mix-proxied-and-unproxied)),
-so a chain that leaves the zone is followed: into another zone of the same
-account (the longest zone-name suffix match against the account's zones),
-through that zone's records, where a proxied hop, a missing target, a cycle or
-a chain longer than 16 hops is refused the same way. A target in no zone of
-the account is fine: DNS outside the account answers it (or Cloudflare refuses
-it with 1014, for another account), so this zone's Route never runs for it
-(the staging zone's `_domainconnect` -> GoDaddy is one). Following a chain out
-of the zone needs the inventory token's zone-wide scope below **and**
-`MORPH_INVENTORY_TOKEN_ALL_ZONES=1`. Without the flag, a chain that leaves the
-zone is not followed at all and the check is unavailable, even for a target no
-zone of the account could hold, such as `_domainconnect`. With the flag, a zone list that
-cannot be read, that does not show the platform zone or a zone holding one of
-the account's Custom Domains, or another zone whose DNS cannot be read still
-makes the check unavailable, never clear.
+record, is refused fail-closed.
 
-**`MORPH_INVENTORY_TOKEN_ALL_ZONES`** (deploy shell, `1` or unset; any other
-value is refused). Setting it asserts that `MORPH_INVENTORY_API_TOKEN` has
-Zone → Zone → Read and Zone → DNS → Read on **all zones of the account**. The
-zone list cannot prove that itself: a token granted single zones lists only
-those, and a CNAME into a zone it cannot see would look like one in no zone of
-the account. Grant the scope first, then set the flag. **Staging needs it:**
-its `_domainconnect` CNAME leaves the zone, so the staging deploy configuration
-must grant that scope and set `MORPH_INVENTORY_TOKEN_ALL_ZONES=1` before the
-next `platform:ensure` or `deploy:verify` (and every deploy, whose inventory
-runs the same check); until then they stop as unavailable.
+**DNS-only CNAME chains: the conservative rule.** Cloudflare proxies a request
+if any hostname on a CNAME chain is proxied, across zones of the same account
+([proxy status](https://developers.cloudflare.com/dns/proxy-status/#mix-proxied-and-unproxied)),
+and which zone answers a name (a delegated subdomain, a pending child zone)
+is not something this check resolves. So a DNS-only CNAME chain under the
+namespace is judged hop by hop, for a deployment that holds one merchant's
+zones in one account:
+
+- **A hop in the platform zone** is followed through the zone's records, as
+  above, unless an NS record exists at or above the hop's name and below the
+  zone apex (a zone cut, such as a delegated child zone set up with Subdomain
+  Setup). Such a hop counts as captured: the delegated zone answers it, and a
+  parent record at that name is shadowed.
+- **A hop in any other zone of the account** (the name equal to or under the
+  zone's name, whatever the zone's status, active or pending) counts as
+  captured. That zone's records are not read. Either proxy the record
+  deliberately (connect it as a storefront domain), or point it at something
+  outside the account's zones.
+- **A hop in no zone of the account** is safe external, and the chain ends
+  there. DNS outside the account answers it, or Cloudflare refuses it with
+  1014 for another account, so this zone's Route never runs for it. The
+  staging zone's `_domainconnect` → GoDaddy is one.
+- A missing in-zone target, a cycle, and a chain longer than 16 hops count as
+  captured. A chain of exactly 16 hops is read to its end.
+
+Deciding a hop outside the platform zone needs the account's zone list
+(`GET /zones?account.id=`, every status), and therefore the inventory token's
+all-zones scope below **and** `MORPH_INVENTORY_TOKEN_ALL_ZONES=1`.
+
+- Without the flag, a chain that leaves the zone is not decided at all: the
+  check is unavailable, even for `_domainconnect`.
+- With the flag, the check is still unavailable, never clear, when the zone
+  list:
+  - cannot be read;
+  - does not show the platform zone, or a zone that holds one of the
+    account's Custom Domains;
+  - carries an entry of another account, or a zone twice with different
+    content;
+  - does not reach its `total_count` with distinct zones;
+  - says `total_pages: 0` while carrying entries.
+
+**`MORPH_INVENTORY_TOKEN_ALL_ZONES`** is set in the deploy shell, to `1` or
+left unset (empty counts as unset; any other value is refused). Setting it
+asserts that `MORPH_INVENTORY_API_TOKEN` has Zone → Zone → Read on **all zones
+of the account**. The zone list cannot prove this itself: a token granted
+single zones lists only those, and a CNAME into a zone it cannot see would look
+like one in no zone of the account. Grant the scope first, then set the flag.
+
+**Staging needs it.** Its `_domainconnect` CNAME leaves the zone. Before the
+next `platform:ensure` or `deploy:verify` (and before every deploy, whose
+inventory runs the same check), the staging deploy configuration must grant
+that scope and set `MORPH_INVENTORY_TOKEN_ALL_ZONES=1`. Until then those
+commands stop as unavailable.
+
 The inventory repeats the check on every `deploy:verify` and before and after
 every deploy: a new proxied or effectively proxied record under the wildcard
 is drift (`wildcard-captures-proxied-record`). Point it directly to a
@@ -575,8 +603,8 @@ Pass it as `--target <file>` or `MORPH_DEPLOY_TARGET=<file>`.
 | Variable | Used by | Needs |
 | -------- | ------- | ----- |
 | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | the build and `wrangler deploy` | Workers Scripts edit, Containers edit, Queues edit, account read. **No** Workers Routes or DNS edit, and no zone access: an ordinary deploy never writes a binding. |
-| `MORPH_INVENTORY_API_TOKEN` | the migration check, the inventory before and after a deploy, `deploy:verify` | Account → Workers Scripts → Read (Custom Domains list); Zone → Zone → Read and Zone → Workers Routes → Read for the platform zone (some token templates offer Workers Routes only as Edit: grant the narrowest the dashboard allows); Zone → DNS → **Read** for the platform zone (the wildcard record and the capture check); Zone → Zone → Read and Zone → DNS → Read on **All zones** of the account (Zone Resources: "Include → All zones from an account"), needed as soon as a DNS-only CNAME under the preview namespace points outside the platform zone (staging's `_domainconnect` does): the capture check lists the account's zones (`GET /zones?account.id=`) and reads the DNS records of any other zone the CNAME chain enters. A narrowed list cannot always be told from a complete one, so that check also needs `MORPH_INVENTORY_TOKEN_ALL_ZONES=1` (below), set only once the token has all zones; Account → D1 → **Edit**, because the D1 `/query` endpoint requires Edit even for the two `SELECT`s it sends. The token can therefore write D1; the runner only ever sends those two `SELECT`s. Never passed to Wrangler. |
-| `MORPH_INVENTORY_TOKEN_ALL_ZONES` | the inventory's wildcard capture check (`deploy:verify`, `platform:ensure`, every deploy) | Not a credential: `1` asserts that `MORPH_INVENTORY_API_TOKEN` has Zone → Zone → Read and Zone → DNS → Read on all zones of the account. Without it, a DNS-only CNAME chain under the preview namespace that leaves the platform zone makes the inventory unavailable. Any value other than `1` or empty is refused. |
+| `MORPH_INVENTORY_API_TOKEN` | the migration check, the inventory before and after a deploy, `deploy:verify` | Account → Workers Scripts → Read (Custom Domains list); Zone → Zone → Read and Zone → Workers Routes → Read for the platform zone (some token templates offer Workers Routes only as Edit: grant the narrowest the dashboard allows); Zone → DNS → **Read** for the platform zone (the wildcard record and the capture check); Zone → Zone → Read on **All zones** of the account (Zone Resources: "Include → All zones from an account"), needed as soon as a DNS-only CNAME under the preview namespace points outside the platform zone (staging's `_domainconnect` does): the capture check lists the account's zones (`GET /zones?account.id=`, every status) and reads no other zone's records. A narrowed list cannot always be told from a complete one, so that check also needs `MORPH_INVENTORY_TOKEN_ALL_ZONES=1` (below), set only once the token has all zones; Account → D1 → **Edit**, because the D1 `/query` endpoint requires Edit even for the two `SELECT`s it sends. The token can therefore write D1; the runner only ever sends those two `SELECT`s. Never passed to Wrangler. |
+| `MORPH_INVENTORY_TOKEN_ALL_ZONES` | the inventory's wildcard capture check (`deploy:verify`, `platform:ensure`, every deploy) | Not a credential: `1` asserts that `MORPH_INVENTORY_API_TOKEN` has Zone → Zone → Read on all zones of the account. Without it, a DNS-only CNAME chain under the preview namespace that leaves the platform zone makes the inventory unavailable. Any value other than `1` or empty is refused. |
 | `MORPH_BOOTSTRAP_API_TOKEN` | `platform:ensure` writes | Workers Scripts edit (Custom Domain attach), Zone → Workers Routes → **Edit** (the preview wildcard Route) and Zone → DNS → **Edit** (the create-only wildcard DNS record) for the platform zone. Used only for that command; never passed to Wrangler. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` **Worker secrets** | the runtime storefront domain provider (Settings) and the Theme Worker deployer | Workers Scripts edit, Workers Routes/DNS edit for the storefront zone. Set with `wrangler secret put`; not the deploy shell's token. |
 

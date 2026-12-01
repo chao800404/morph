@@ -150,11 +150,10 @@ export function checkDeployEnvironment(
 
 /**
  * The operator's statement that `MORPH_INVENTORY_API_TOKEN` has Zone → Zone →
- * Read and Zone → DNS → Read on all zones of the account. The zone list
- * cannot show that it is complete (a token granted single zones lists only
- * those), so a CNAME chain under the preview Route that leaves the platform
- * zone is followed only when this is `1`; otherwise the inventory is
- * unavailable.
+ * Read on all zones of the account. The zone list cannot show that it is
+ * complete (a token granted single zones lists only those), so a CNAME chain
+ * under the preview Route that leaves the platform zone is decided only when
+ * this is `1`; otherwise (unset or empty) the inventory is unavailable.
  */
 export const INVENTORY_TOKEN_ALL_ZONES_ENV = "MORPH_INVENTORY_TOKEN_ALL_ZONES";
 

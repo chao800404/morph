@@ -45,8 +45,8 @@ export type MockDnsRecord = {
 
 export type MockState = {
   accountId: string;
-  /** Zones the token can see; `accountId` defaults to the state's account. */
-  zones: Array<{ id: string; name: string; accountId?: string }>;
+  /** Zones the token can see; `accountId` defaults to the state's account, `status` to active. */
+  zones: Array<{ id: string; name: string; accountId?: string; status?: string }>;
   domains: MockDomain[];
   routes: Record<string, MockRoute[]>;
   /** database_id to `storefront_domains` rows as the D1 query returns them. */
@@ -132,10 +132,10 @@ function coreHandler(request: RecordedRequest, state: MockState): Reply | undefi
   let match: RegExpMatchArray | null;
 
   if (method === "GET" && path === "/zones") {
-    // The zones the token can read, filtered by `account.id` when given.
+    // The zones the token can read, every status, filtered by `account.id` when given.
     const accountFilter = request.query.get("account.id");
     const zones = state.zones
-      .map((z) => ({ id: z.id, name: z.name, account: { id: z.accountId ?? state.accountId } }))
+      .map((z) => ({ id: z.id, name: z.name, status: z.status ?? "active", account: { id: z.accountId ?? state.accountId } }))
       .filter((z) => accountFilter === null || z.account.id === accountFilter);
     return okPage(zones, request, MOCK_ZONES_PER_PAGE);
   }
