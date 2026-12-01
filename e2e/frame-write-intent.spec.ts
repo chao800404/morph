@@ -295,6 +295,24 @@ async function cancelProposal(page: Page) {
   });
 }
 
+/** The editor's own history: entries below the top, and what it offers. */
+async function expectHistory(
+  page: Page,
+  want: { depth: number; undo: boolean; redo: boolean },
+) {
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  const redo = page.getByRole("button", { name: "Redo", exact: true });
+  await expect(undo).toHaveAttribute(
+    "data-editor-undo-depth",
+    String(want.depth),
+    { timeout: 30_000 },
+  );
+  if (want.undo) await expect(undo).toBeEnabled();
+  else await expect(undo).toBeDisabled();
+  if (want.redo) await expect(redo).toBeEnabled();
+  else await expect(redo).toBeDisabled();
+}
+
 const historyNotice = (page: Page, direction: "Undo" | "Redo") =>
   page
     .locator("[data-sonner-toast]")
@@ -328,18 +346,28 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
   test("forged source reorders and undo/redo shortcuts from the real frame write nothing", async ({
     page,
   }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(360_000);
+    const stamp = Date.now();
+    // The route's first content write creates its route document, which the
+    // editor then takes up. History recorded across that switch is not what
+    // this case is about, so the document is created first and the editor
+    // opened again on it, with an empty history.
+    await openRoute(page);
+    await frameEnvelope(page);
+    await openContentTab(page);
+    await saveTitle(page, `Route document ${stamp}`);
     await openRoute(page);
     await frameEnvelope(page);
 
     // Two saved edits and one Undo by the editor itself: both the Undo and
     // the Redo stack hold an entry a replay would write.
     await openContentTab(page);
-    const stamp = Date.now();
     const first = `First saved ${stamp}`;
     const second = `Second saved ${stamp}`;
     await saveTitle(page, first);
+    await expectHistory(page, { depth: 1, undo: true, redo: false });
     await saveTitle(page, second);
+    await expectHistory(page, { depth: 2, undo: true, redo: false });
     const undone = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -355,12 +383,7 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
     await expect(canvas(page, "h2.intenthero-title")).toHaveText(first, {
       timeout: 30_000,
     });
-    await expect(
-      page.getByRole("button", { name: "Undo", exact: true }),
-    ).toBeEnabled();
-    await expect(
-      page.getByRole("button", { name: "Redo", exact: true }),
-    ).toBeEnabled();
+    await expectHistory(page, { depth: 1, undo: true, redo: true });
 
     const routeBefore = await storedSource(page, scope!, ROUTE_FILE);
     expect(routeBefore).toBe(ROUTE_SOURCE);
@@ -416,12 +439,8 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
     await page.waitForTimeout(2_500);
     expect(writes).toEqual([]);
     await expect(canvas(page, "h2.intenthero-title")).toHaveText(first);
-    await expect(
-      page.getByRole("button", { name: "Undo", exact: true }),
-    ).toBeEnabled();
-    await expect(
-      page.getByRole("button", { name: "Redo", exact: true }),
-    ).toBeEnabled();
+    // Neither shortcut moved the history.
+    await expectHistory(page, { depth: 1, undo: true, redo: true });
 
     expect(await storedSource(page, scope!, ROUTE_FILE)).toBe(routeBefore);
   });
@@ -485,6 +504,13 @@ test.describe("preview-frame messages and persistent writes (W1)", () => {
     test.setTimeout(240_000);
     await openRoute(page);
     const envelope = await frameEnvelope(page);
+    // The Inspector offers the field of the element selected: the count's,
+    // picked from the layers panel (the number is too small a canvas target).
+    const countRow = page.locator(
+      '[data-editor-tree-node-id^="intent-hero:"] button[title="Span"]',
+    );
+    await expect(countRow).toHaveCount(1, { timeout: 15_000 });
+    await countRow.click();
     await openContentTab(page);
     // A number field stages only when it is left: typed, it is in no save
     // path yet.
