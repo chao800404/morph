@@ -163,6 +163,13 @@ export type PreviewChannelWindow = {
 
 export type PreviewChannelBootstrapEnvironment = Readonly<{
   window: PreviewChannelWindow;
+  /**
+   * Whether this document really has a channel. Asked at each offer, because
+   * an address naming a channel is not the same thing as having one. Owned by
+   * the module that knows the channel, never a window global: Theme code runs
+   * in this window and must not be able to change the answer.
+   */
+  isConnected?: () => boolean;
   fetch: (
     input: string,
     init: {
@@ -238,18 +245,6 @@ function isExactHttpOrigin(value: unknown): value is string {
   }
 }
 
-function hasUrlChannel(href: string): boolean {
-  try {
-    const url = new URL(href);
-    return (
-      isExactHttpOrigin(url.searchParams.get("editorOrigin")) &&
-      SESSION.test(url.searchParams.get("previewSession") ?? "")
-    );
-  } catch {
-    return false;
-  }
-}
-
 function readOffer(data: unknown): PreviewChannelOfferFields | null {
   if (typeof data !== "object" || data === null) return null;
   const record = data as Record<string, unknown>;
@@ -284,10 +279,16 @@ export function installPreviewChannelBootstrap(
   const { window: win } = environment;
   if (installed.has(win)) return;
   installed.add(win);
-  if (hasUrlChannel(win.location.href)) return;
+  // A document whose URL names a channel used to install nothing. On staging
+  // that document's runtime channel was never established, so it had no
+  // listener either: the editor's offer was dropped and the page stayed on
+  // "Preview syncing" with no way back. The receiver is installed in every
+  // document now, and an offer is ignored only once the document is really
+  // connected (the runtime channel path says so).
   let attempted = false;
   win.addEventListener("message", (event: MessageEvent) => {
     if (attempted) return;
+    if (environment.isConnected?.() === true) return;
     if (win.parent === win || !win.parent) return;
     if (event.source !== win.parent) return;
     if (!isExactHttpOrigin(event.origin)) return;
@@ -319,6 +320,9 @@ export function installPreviewChannelBootstrap(
         if (!response.ok) return;
         const answer = (await response.json()) as { ok?: unknown } | null;
         if (!answer || answer.ok !== true) return;
+        // The document may have connected while the question was in flight: a
+        // successful answer must not replace a page that no longer needs it.
+        if (environment.isConnected?.() === true) return;
         const next = new URL(win.location.href);
         // A key the Theme's own address does not use: its parameter reaches
         // the replacement request untouched, and only ours is removed.

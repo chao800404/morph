@@ -2317,6 +2317,10 @@ export function documentPreviewRuntimeChannel(): PreviewMessageChannel | null {
     installPreviewChannelBootstrap({
       window,
       fetch: window.fetch.bind(window) as never,
+      // This module owns the channel, so it owns the answer. Theme code runs
+      // in this window; a global it could set would let it decide whether its
+      // own preview reloads.
+      isConnected: () => documentChannel !== null,
     });
   }
   return documentChannel;

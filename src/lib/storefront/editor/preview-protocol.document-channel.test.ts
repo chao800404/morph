@@ -44,7 +44,7 @@ describe("documentPreviewRuntimeChannel", () => {
     add.mockRestore();
   });
 
-  it("listens for no offer when the page was loaded with its channel", async () => {
+  it("still installs the receiver when the page was loaded with a channel", async () => {
     window.history.replaceState(
       null,
       "",
@@ -54,9 +54,12 @@ describe("documentPreviewRuntimeChannel", () => {
     const { documentPreviewRuntimeChannel } =
       await import("./preview-protocol");
     expect(documentPreviewRuntimeChannel()).not.toBeNull();
+    // The address naming a channel is not proof the bridge is running with it
+    // (the staging case): the receiver is installed in every document, and a
+    // document that really has its channel ignores offers.
     expect(
       add.mock.calls.filter((call) => String(call[0]) === "message"),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
     add.mockRestore();
   });
 
