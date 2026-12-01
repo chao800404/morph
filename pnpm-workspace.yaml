@@ -42,6 +42,15 @@ onlyBuiltDependencies:
 overrides:
   '@babel/core': 7.29.7
   '@rvf/set-get': 7.0.2
+  # Not a security pin. `router-generator-1-167-40` is a test-only alias: the
+  # second exact route-generator version the route manifest supports
+  # (theme-framework/route-manifest-start-contract.test.ts). Its own dependency
+  # is router-core 1.171.34, and a second router-core in the lockfile moves the
+  # app's `@tanstack/router-core` peers (react-router-devtools,
+  # react-router-ssr-query) onto it. The generator imports one constant from
+  # router-core (`rootRouteId`), so the alias uses the app's version and the
+  # app's dependency graph stays exactly as it was.
+  '@tanstack/router-generator@1.167.40>@tanstack/router-core': 1.171.15
   browserslist: 4.28.7
   defu: 6.1.5
   dompurify: 3.4.13
