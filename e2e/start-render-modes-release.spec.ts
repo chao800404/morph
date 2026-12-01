@@ -149,6 +149,23 @@ test.describe("Start render modes keep hidden sections out", () => {
       frame.getByText(stored("ssr", "shown")).first(),
       "the editor's preview shows the route's Document",
     ).toBeVisible({ timeout: 180_000 });
+
+    // The Live Preview and editor cases had also served and hydrated every
+    // other route before these cases ran. Load each one once in the preview
+    // frame (releasing /rm-defer's held value at once), so the first editor
+    // open of a route here does not pay its cold compile inside
+    // enableSelection's bound.
+    const previewOrigin = new URL(frame.url()).origin;
+    for (const mode of RENDER_MODES.filter((m) => m !== "ssr")) {
+      const going = frame.goto(`${previewOrigin}${renderModePath(mode)}`, {
+        waitUntil: "commit",
+      });
+      const releasing =
+        mode === "defer" ? releaseFromSecondTab(page, previewOrigin) : Promise.resolve();
+      await going;
+      await releasing;
+      await waitForRouter(frame);
+    }
   });
 
   test.afterAll(async () => {

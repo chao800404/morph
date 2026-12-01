@@ -662,9 +662,9 @@ export class RenderModesTheme {
         }
       }
     } finally {
-      await visitor?.context().close();
+      await visitor?.context().close().catch(() => {});
       await tab?.close().catch(() => {});
-      await this.shared?.context().close();
+      await this.shared?.context().close().catch(() => {});
       await this.harness?.dispose();
     }
     expect(failures, failures.join("\n")).toEqual([]);
