@@ -237,7 +237,7 @@ describe("code-authored text content", () => {
         items: [],
         label: "Designed with purpose",
       },
-      { inputFieldPath: "label" },
+      { skipPreviewSync: true, inputFieldPath: "label" },
     );
   });
 
@@ -317,7 +317,7 @@ describe("code-authored text content", () => {
       {
         heading: "Designed for everyday use",
       },
-      { inputFieldPath: "heading" },
+      { skipPreviewSync: true, inputFieldPath: "heading" },
     );
   });
 
@@ -386,7 +386,7 @@ describe("code-authored text content", () => {
     fireEvent.blur(heading);
     expect(onPropsChange).toHaveBeenCalledWith(
       { heading: "" },
-      { inputFieldPath: "heading" },
+      { skipPreviewSync: true, inputFieldPath: "heading" },
     );
   });
 
@@ -580,7 +580,7 @@ describe("built-in text inputs save while typing", () => {
     expect(onPropsChange).toHaveBeenCalledTimes(1);
     expect(onPropsChange).toHaveBeenLastCalledWith(
       { eyebrow: "B", heading: "Heading" },
-      { inputFieldPath: "eyebrow" },
+      { skipPreviewSync: true, inputFieldPath: "eyebrow" },
     );
   });
 
@@ -605,7 +605,7 @@ describe("built-in text inputs save while typing", () => {
     type(eyebrow(), "B");
     expect(onPropsChange).toHaveBeenLastCalledWith(
       { eyebrow: "B" },
-      { inputFieldPath: "eyebrow" },
+      { skipPreviewSync: true, inputFieldPath: "eyebrow" },
     );
     // B is saved and the section now holds it; focus is kept.
     rerender(view({ eyebrow: "B" }, onPropsChange));
@@ -613,7 +613,7 @@ describe("built-in text inputs save while typing", () => {
     expect(onPropsChange).toHaveBeenCalledTimes(2);
     expect(onPropsChange).toHaveBeenLastCalledWith(
       { eyebrow: "A" },
-      { inputFieldPath: "eyebrow" },
+      { skipPreviewSync: true, inputFieldPath: "eyebrow" },
     );
     // Leaving the field writes nothing more.
     act(() => eyebrow().blur());
@@ -643,7 +643,7 @@ describe("built-in text inputs save while typing", () => {
     expect(onPropsChange).toHaveBeenCalledTimes(1);
     expect(onPropsChange).toHaveBeenLastCalledWith(
       { eyebrow: "B", heading: "Heading" },
-      { inputFieldPath: "eyebrow" },
+      { skipPreviewSync: true, inputFieldPath: "eyebrow" },
     );
   });
 
@@ -681,7 +681,7 @@ describe("built-in text inputs save while typing", () => {
           { id: "r1", title: "Changed", body: "Second" },
         ],
       },
-      { inputFieldPath: "items.1.title" },
+      { skipPreviewSync: true, inputFieldPath: "items.1.title" },
     );
     // This input's blur re-emits what it holds (unchanged by PR-1a): the
     // same props, which the shell stages as no change. No distinct write.
@@ -690,6 +690,38 @@ describe("built-in text inputs save while typing", () => {
       new Set(onPropsChange.mock.calls.map(([props]) => JSON.stringify(props)))
         .size,
     ).toBe(1);
+  });
+
+  it("does not stage a source-backed field as it is typed: previewed, then committed on blur only", () => {
+    const onPropsChange = vi.fn();
+    const onPreviewSelectionField = vi.fn();
+    render(
+      <EditorStyleInspector
+        view="content"
+        contentStore="source"
+        section={heroSection({ eyebrow: "A" })}
+        selection={sectionSelection}
+        onPreviewSelectionField={onPreviewSelectionField}
+        onPropsChange={onPropsChange}
+      />,
+    );
+    act(() => eyebrow().focus());
+    type(eyebrow(), "Bo");
+    type(eyebrow(), "Bold");
+    // Half a word never reaches the component's shared default.
+    expect(onPreviewSelectionField).toHaveBeenLastCalledWith(
+      "section-1",
+      "eyebrow",
+      null,
+      "Bold",
+    );
+    expect(onPropsChange).not.toHaveBeenCalled();
+    act(() => eyebrow().blur());
+    expect(onPropsChange).toHaveBeenCalledTimes(1);
+    expect(onPropsChange).toHaveBeenLastCalledWith(
+      { eyebrow: "Bold" },
+      { inputFieldPath: "eyebrow" },
+    );
   });
 });
 
@@ -1464,7 +1496,7 @@ describe("EditorStyleInspector selection content", () => {
         description: "Description",
         imageSrc: "/image.png",
       }),
-      { inputFieldPath: "heading" },
+      { skipPreviewSync: true, inputFieldPath: "heading" },
     );
   });
 
@@ -2955,7 +2987,7 @@ describe("EditorStyleInspector selection content", () => {
           { id: "r1", title: "Two", body: "Changed body" },
         ],
       },
-      { inputFieldPath: "items.1.body" },
+      { skipPreviewSync: true, inputFieldPath: "items.1.body" },
     );
   });
 
@@ -2991,7 +3023,7 @@ describe("EditorStyleInspector selection content", () => {
       {
         body: "Updated section body",
       },
-      { inputFieldPath: "body" },
+      { skipPreviewSync: true, inputFieldPath: "body" },
     );
   });
 

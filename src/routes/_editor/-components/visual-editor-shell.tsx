@@ -8840,10 +8840,19 @@ export function VisualEditorShell({
    * (`handleSectionPropsChange`): from then on the pending input says it.
    */
   const [fieldDraft, setFieldDraft] = useState(false);
+  /** The field the draft was last typed in, as the preview call named it. */
+  const fieldDraftTargetRef = useRef<{
+    sectionId: string;
+    fieldKey: string;
+    fieldPath: string | null;
+  } | null>(null);
   useEffect(() => {
     if (!fieldDraft) return;
     // After the field's own blur handler has committed it, if it changed.
-    const settle = () => setFieldDraft(false);
+    const settle = () => {
+      fieldDraftTargetRef.current = null;
+      setFieldDraft(false);
+    };
     document.addEventListener("focusout", settle);
     return () => document.removeEventListener("focusout", settle);
   }, [fieldDraft]);
@@ -8869,6 +8878,7 @@ export function VisualEditorShell({
       released = false,
     ) => {
       if (!released) {
+        fieldDraftTargetRef.current = { sectionId, fieldKey, fieldPath };
         setFieldDraft(true);
         leaveGuard.noteInput();
       }
@@ -18628,10 +18638,28 @@ export function VisualEditorShell({
         logStage("no-document", undefined, false);
         return;
       }
-      // The input typed has reached the save path: what waits now is the
-      // pending input (or nothing, when it changed nothing), not a draft only
-      // the field holds (`fieldDraft`).
-      setFieldDraft(false);
+      /**
+       * The typed field's own draft (`fieldDraft`) ends once its input is
+       * held by the queue or matches the accepted copy: from then on the
+       * pending input says what waits. A draft of another field (one that
+       * stages only on blur) is left alone, and so is this one when its
+       * input is refused.
+       */
+      const settleTypedFieldDraft = () => {
+        const draft = fieldDraftTargetRef.current;
+        const path = options?.inputFieldPath;
+        if (
+          !draft ||
+          !path ||
+          draft.sectionId !== sectionId ||
+          (path !== (draft.fieldPath ?? draft.fieldKey) &&
+            path.split(".").at(-1) !== draft.fieldKey)
+        ) {
+          return;
+        }
+        fieldDraftTargetRef.current = null;
+        setFieldDraft(false);
+      };
       // One entry per section: an edit still held under the route
       // placeholder takes this one in, and is sent as the placeholder's.
       const key = contentKeyFor(templateId, sectionId);
@@ -18692,7 +18720,7 @@ export function VisualEditorShell({
       if (!pendingPropsMapRef.current.has(key)) {
         pendingPropsBaselineRef.current.set(key, { ...storedProps });
       }
-      const staged = stageContentFields({
+      let staged = stageContentFields({
         pending: prior,
         sectionId,
         next: nextProps,
@@ -18737,6 +18765,7 @@ export function VisualEditorShell({
       });
       if (!staged) {
         showInput(heldSectionView());
+        settleTypedFieldDraft();
         logStage("unchanged", prior, false);
         return;
       }
@@ -18751,6 +18780,41 @@ export function VisualEditorShell({
         ) {
           focusedFieldTracker.staged(focused, focused.value);
         }
+      }
+      // A field typed back to the accepted copy (A -> B -> A within one
+      // debounce) is no longer an edit: it leaves the pending entry, the
+      // section's other fields kept, when no earlier write of this section
+      // can still land a different value (none sending, none unanswered).
+      // Otherwise it stays queued, to follow the write that is out.
+      const revertedPath = options?.inputFieldPath;
+      if (
+        // Typed text only: an input previewed on its element as it is
+        // typed (`skipPreviewSync`), not a chosen control's write.
+        options?.skipPreviewSync &&
+        revertedPath &&
+        !options?.listActionPath &&
+        staged.fields?.[revertedPath] &&
+        sameContent(
+          staged.fields[revertedPath].value,
+          getFieldPathValue(storedProps, revertedPath),
+        ) &&
+        contentSendingRef.current === 0 &&
+        !unconfirmedContentRef.current.has(key)
+      ) {
+        const remaining = { ...staged.fields };
+        delete remaining[revertedPath];
+        if (Object.keys(remaining).length === 0) {
+          pendingPropsTimersRef.current.delete(key);
+          pendingPropsMapRef.current.delete(key);
+          pendingPropsBaselineRef.current.delete(key);
+          contentCommitIntentRef.current.delete(key);
+          syncContentWritesRef.current();
+          showInput(heldSectionView());
+          settleTypedFieldDraft();
+          logStage("unchanged", undefined, false);
+          return;
+        }
+        staged = { ...staged, fields: remaining };
       }
       // New input after the author left a field, to it or to a sibling the
       // commit never held: that commit is over, and only leaving a field
@@ -18794,6 +18858,7 @@ export function VisualEditorShell({
           previewVisibilityRef.current.reconcile(sectionId);
         }
         syncContentWritesRef.current();
+        settleTypedFieldDraft();
         toast.warning(presentationHoldMessage(), {
           id: "preview-presentation-syncing",
         });
@@ -18821,6 +18886,7 @@ export function VisualEditorShell({
       }, 300);
 
       pendingPropsTimersRef.current.set(key, timer);
+      settleTypedFieldDraft();
       logStage("debounce-armed", pendingPropsMapRef.current.get(key), true);
     },
     [

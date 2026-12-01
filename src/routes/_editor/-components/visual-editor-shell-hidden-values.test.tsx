@@ -593,9 +593,18 @@ describe("an edit to a section that is being hidden", () => {
     fireEvent.blur(field);
     await flushFrames();
 
-    // T1: the Inspector edit was posted, and stripped to the hide.
+    // T1: the Inspector edit reaches the page in no form. It previews on its
+    // element (`skipPreviewSync`, PR-1a), which a hidden section is not
+    // given (T5), and any section post is stripped to the hide.
+    expect(JSON.stringify(posted.slice(hideAt + 1))).not.toContain(
+      "Typed while hidden",
+    );
+    expect(
+      posted
+        .slice(hideAt + 1)
+        .filter((message) => message.type === SELECTION_FIELD),
+    ).toEqual([]);
     const after = heroPosts(hideAt + 1);
-    expect(after.length).toBeGreaterThan(0);
     for (const message of after) {
       expect(message).toMatchObject({
         type: SECTION_PROPS,

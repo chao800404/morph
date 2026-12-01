@@ -3227,6 +3227,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
        * entry would then delete the rest.
        */
       seed?: { key: string; value: unknown },
+      options?: InspectorPropsChangeOptions,
     ) => {
       if (contentBlockedRef.current || documentWritesRefusedRef.current) return;
       const current = localPropsRef.current;
@@ -3242,7 +3243,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       noteInputOn(path);
       localPropsRef.current = next;
       setLocalProps(next);
-      onPropsChange(next, { inputFieldPath: path });
+      onPropsChange(next, { ...options, inputFieldPath: path });
     },
     [noteInputOn, onPropsChange, seedUnstoredList],
   );
@@ -3278,20 +3279,30 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
     [handleFieldChange, stageTextFieldValue],
   );
   /**
-   * Typing in a built-in text input: shown on the canvas as typed, and
-   * staged as declared content fields are (the shell's per-section debounce
-   * batches the keystrokes). Blur stays the final commit.
+   * Typing in a built-in text input: shown on the canvas as typed, and, for a
+   * Document-backed field, staged as declared content fields are (the
+   * shell's per-section debounce batches the keystrokes). The canvas shows
+   * the input from the preview call, so the staging posts no section props
+   * of its own (`skipPreviewSync`). Blur stays the final commit. A field
+   * whose value is the component's source default (`contentStore` `source`)
+   * is not staged as typed: that write rewrites a shared default, so half a
+   * word must never reach it; it is committed on blur only.
    */
   const handleTextFieldInput = (
     field: string,
     fieldPath: string | null,
     displayedValue: unknown,
     nextValue: string,
-    stage: (value: string) => void = (value) =>
-      handleFieldChange(field, value),
+    stage: (value: string, options: InspectorPropsChangeOptions) => void = (
+      value,
+      options,
+    ) => handleFieldChange(field, value, options),
   ) => {
     onPreviewSelectionField?.(section.id, field, fieldPath, nextValue);
-    stageTextFieldValue(displayedValue, nextValue, stage);
+    if (contentStore !== "document") return;
+    stageTextFieldValue(displayedValue, nextValue, (value) =>
+      stage(value, { skipPreviewSync: true }),
+    );
   };
 
   const actionLabelInput = (
@@ -4790,10 +4801,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                               activeFieldPath + "." + key,
                               value,
                               e.currentTarget.value,
-                              (next) =>
+                              (next, options) =>
                                 handleNestedFieldChange(
                                   activeFieldPath + "." + key,
                                   next,
+                                  undefined,
+                                  options,
                                 ),
                             )
                           }
@@ -4870,13 +4883,19 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                               binding.fieldPath,
                               value,
                               event.currentTarget.value,
-                              (next) =>
+                              (next, options) =>
                                 binding.fieldPath
                                   ? handleNestedFieldChange(
                                       binding.fieldPath,
                                       next,
+                                      undefined,
+                                      options,
                                     )
-                                  : handleFieldChange(binding.fieldKey, next),
+                                  : handleFieldChange(
+                                      binding.fieldKey,
+                                      next,
+                                      options,
+                                    ),
                             )
                           }
                           onBlur={(event) =>

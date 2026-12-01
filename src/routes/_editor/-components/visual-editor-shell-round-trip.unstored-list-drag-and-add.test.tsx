@@ -1382,7 +1382,13 @@ function Home() {
             fireEvent.input(heading, { target: { value: "New" } });
             fireEvent.blur(heading);
             await flushFrames();
-            expect(withheld.length, "the heading's preview is posted").toBe(1);
+            // The heading stages as it is typed and previews on its element
+            // (`skipPreviewSync`, PR-1a): it posts no section props of its
+            // own, and its write waits on the debounce.
+            expect(
+              withheld.length,
+              "the heading's input posts no section props",
+            ).toBe(0);
             expect(debounce.count()).toBe(1);
             // The debounce runs out first: the heading's write leaves alone.
             await act(async () => {

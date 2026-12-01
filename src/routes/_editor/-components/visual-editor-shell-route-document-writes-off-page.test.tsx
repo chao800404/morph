@@ -684,8 +684,20 @@ describe("frame self-navigation to an unfollowed route while editing the editor'
         ).toBeNull();
       });
 
+      // The typed heading previews on its element (`skipPreviewSync`,
+      // PR-1a) and posts no section of its own: the presentations the frame
+      // was given before it navigates are the page's own, from the open, and
+      // none of them proves more than the new document.
+      expect(
+        posted
+          .slice(postedBeforeFirstSave)
+          .filter(
+            (msg) =>
+              msg.type === "morph:storefront-preview-update-section-props" &&
+              Boolean(msg.presentationToken),
+          ),
+      ).toEqual([]);
       const preNavTokens = posted
-        .slice(postedBeforeFirstSave)
         .filter(
           (
             msg,

@@ -2794,26 +2794,57 @@ describe("a built-in Inspector text field typed with the focus kept", () => {
     expect(document.activeElement).toBe(field);
   });
 
-  it("never sends B for A -> B -> A typed within one debounce, and leaves nothing pending", async () => {
+  it("sends nothing for A -> B -> A typed within one debounce, and leaves nothing pending", async () => {
     updateSectionProps.mockResolvedValue(saved(2, "Welcome"));
     renderShell();
     const field = await focusHeading();
 
     fireEvent.input(field, { target: { value: "Typed B" } });
+    expect(saveStatus()).toBe("Unsaved");
     fireEvent.input(field, { target: { value: "Welcome" } });
+    // Back to the accepted copy with nothing sent: the field leaves the
+    // pending entry, and the entry, now empty, goes with its timer.
+    expect(["Saved", "Published"]).toContain(saveStatus());
     await new Promise((resolve) => setTimeout(resolve, 900));
-    // The staged A is compared with what is held then (B, pending), so it is
-    // a change and the debounce sends it: one write, of A, never of B.
-    expect(updateSectionProps).toHaveBeenCalledTimes(1);
-    for (const [request] of updateSectionProps.mock.calls) {
-      expect(request.data.props).toEqual({ heading: "Welcome" });
-    }
-    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    expect(["Saved", "Published"]).toContain(saveStatus());
     expect(document.activeElement).toBe(field);
 
     act(() => field.blur());
     await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(updateSectionProps).toHaveBeenCalledTimes(1);
+    expect(updateSectionProps).not.toHaveBeenCalled();
     expect(["Saved", "Published"]).toContain(saveStatus());
+  });
+
+  it("keeps A queued behind a B already out: A -> B (sent, unanswered) -> A ends at A", async () => {
+    let answerB!: () => void;
+    updateSectionProps
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerB = () => resolve(saved(2, "Typed B"));
+          }) as never,
+      )
+      .mockResolvedValueOnce(saved(3, "Welcome"));
+    renderShell();
+    const field = await focusHeading();
+
+    fireEvent.input(field, { target: { value: "Typed B" } });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+    expect(updateSectionProps.mock.calls[0]![0].data.props).toEqual({
+      heading: "Typed B",
+    });
+    // B is out and unanswered: A could be overwritten by it, so A stays.
+    fireEvent.input(field, { target: { value: "Welcome" } });
+    expect(saveStatus()).not.toBe("Saved");
+    await act(async () => {
+      answerB();
+    });
+    await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(2));
+    expect(updateSectionProps.mock.calls[1]![0].data.props).toEqual({
+      heading: "Welcome",
+    });
+    await waitFor(() => expect(["Saved", "Published"]).toContain(saveStatus()));
+    expect(document.activeElement).toBe(field);
   });
 });
