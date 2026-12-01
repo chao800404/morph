@@ -1355,6 +1355,14 @@ function StaticRoute() {
     await expect
       .poll(() => storedHomeTitle(page), { timeout: 30_000 })
       .toBe(value);
+    // The store can hold the value before the editor has its answer. A frame
+    // switch while the write is still unanswered is held for the author (W1
+    // change 3), so the editor must have the answer first.
+    await expect(page.locator("[data-editor-save-status]")).toHaveAttribute(
+      "data-save-state",
+      "saved",
+      { timeout: 30_000 },
+    );
     await expect(page.getByText(/Preview syncing/)).toHaveCount(0, {
       timeout: 30_000,
     });
