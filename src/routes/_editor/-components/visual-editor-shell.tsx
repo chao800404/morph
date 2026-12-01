@@ -2396,6 +2396,13 @@ export function VisualEditorShell({
     createFocusedFieldTracker<Element>(),
   );
   /**
+   * The editor text field whose `input` event is being dispatched, while it
+   * is: a content stage made then was made from that field's own input. A
+   * stage from anywhere else (a canvas commit, another control, a list
+   * action) says nothing about what the focused field holds.
+   */
+  const inputDispatchFieldRef = useRef<Element | null>(null);
+  /**
    * Whether anything is not stored yet (W1 change 3): a write waiting or
    * held, text open for typing on the canvas, or Inspector text typed and
    * not committed. Reads state only; never blurs, commits or finishes.
@@ -6102,6 +6109,22 @@ export function VisualEditorShell({
     },
     [stepCanvasDeferral],
   );
+  /**
+   * A frame put back on the source order (a withdrawn or refused frame
+   * reorder, W1 change 1) waiting for an inline edit to close: replacing the
+   * frame under an open edit would lose its text. Released below, once the
+   * edit is over and its commit, which the page sends first, is pending.
+   */
+  const frameResetHeldRef = useRef(false);
+  /** Replaces the frame now, or once the inline edit open in it is over. */
+  const requestFrameReset = useCallback(() => {
+    if (inlineEditOpenRef.current) {
+      frameResetHeldRef.current = true;
+      return;
+    }
+    frameResetHeldRef.current = false;
+    setPreviewRevision((revision) => revision + 1);
+  }, []);
   const reportInlineEdit = useCallback(
     (editing: boolean, finished = true) => {
       inlineEditOpenRef.current = editing;
@@ -6124,6 +6147,10 @@ export function VisualEditorShell({
       // So can a frame reload held for the same reason. Any commit of the edit
       // arrived before this (the page sends it first) and is already pending.
       previewInstanceWatchRef.current?.editEnded();
+      if (frameResetHeldRef.current) {
+        frameResetHeldRef.current = false;
+        setPreviewRevision((revision) => revision + 1);
+      }
     },
     [stepCanvasDeferral],
   );
@@ -11051,22 +11078,6 @@ export function VisualEditorShell({
     ],
   );
 
-  /** Puts the preview back on the source this tab holds. */
-  const resetPreviewToWorkspaceFiles = useCallback(() => {
-    postPreviewThemeFiles(
-      themeFiles.map((file) => ({
-        path: file.path,
-        content:
-          useThemeWorkspaceStore
-            .getState()
-            .getWorkspaceFiles(
-              workspaceScope.storefrontId,
-              workspaceScope.themeId,
-            )[file.path]?.localContent ?? file.content,
-      })),
-    );
-  }, [postPreviewThemeFiles, themeFiles, workspaceScope]);
-
   /**
    * The source a sibling swap would write, or null when it is refused (said,
    * and the preview put back) or changes nothing. Writes nothing.
@@ -11117,18 +11128,19 @@ export function VisualEditorShell({
                   : result.reason === "parse-error"
                     ? `Cannot reorder because ${filePath} contains a syntax error.`
                     : "This rendered element cannot be mapped to one unique source sibling.";
-        if (message) toast.warning(message);
-        resetPreviewToWorkspaceFiles();
+        if (message) {
+          toast.warning(message);
+          // The bridge has already swapped the two elements on the canvas.
+          // Sending the unchanged source would not move them back (it is not
+          // sent again), so the frame is replaced, as a withdrawn proposal's
+          // is; never under an open inline edit (`requestFrameReset`).
+          requestFrameReset();
+        }
         return null;
       }
       return { code: result.code, designElement };
     },
-    [
-      refuseSectionTemplateWrite,
-      resetPreviewToWorkspaceFiles,
-      themeFiles,
-      workspaceScope,
-    ],
+    [requestFrameReset, refuseSectionTemplateWrite, themeFiles, workspaceScope],
   );
 
   const handleSwapThemeFileSiblings = useCallback(
@@ -12472,11 +12484,25 @@ export function VisualEditorShell({
         focusedFieldTracker.left(event.target);
       }
     };
+    // Around React's own handlers, which run between the two: captured on the
+    // way down, cleared on the way back up.
+    const inputStarted = (event: Event) => {
+      inputDispatchFieldRef.current = isEditorTextField(event.target)
+        ? event.target
+        : null;
+    };
+    const inputEnded = () => {
+      inputDispatchFieldRef.current = null;
+    };
     document.addEventListener("focusin", entered, true);
     document.addEventListener("focusout", left, true);
+    document.addEventListener("input", inputStarted, true);
+    document.addEventListener("input", inputEnded);
     return () => {
       document.removeEventListener("focusin", entered, true);
       document.removeEventListener("focusout", left, true);
+      document.removeEventListener("input", inputStarted, true);
+      document.removeEventListener("input", inputEnded);
     };
   }, [focusedFieldTracker]);
 
@@ -18701,11 +18727,15 @@ export function VisualEditorShell({
         logStage("unchanged", prior, false);
         return;
       }
-      // Staged from the field the author is typing in: what it holds is now
-      // in the save paths (W1 change 3, `hasAnyUnsavedEdit`).
+      // Staged from the field the author is typing in, by its own input:
+      // what it holds is now in the save paths (W1 change 3,
+      // `hasAnyUnsavedEdit`). Any other stage leaves that field as it was.
       {
         const focused = document.activeElement;
-        if (isEditorTextField(focused)) {
+        if (
+          isEditorTextField(focused) &&
+          inputDispatchFieldRef.current === focused
+        ) {
           focusedFieldTracker.staged(focused, focused.value);
         }
       }
@@ -20907,8 +20937,8 @@ export function VisualEditorShell({
    */
   const withdrawFrameReorderProposal = useCallback(() => {
     setFrameReorderProposal(null);
-    setPreviewRevision((revision) => revision + 1);
-  }, []);
+    requestFrameReset();
+  }, [requestFrameReset]);
   const frameReorderPageKey = `${search.templateId ?? ""}|${search.routePath ?? "/"}`;
   const frameReorderSourceOf = useCallback(
     (filePath: string) =>
@@ -20936,7 +20966,12 @@ export function VisualEditorShell({
           request.targetNodeId,
         );
         const baseSource = frameReorderSourceOf(request.filePath);
-        if (!plan || baseSource === undefined) return;
+        // Refused: said, and the frame put back, by the planner.
+        if (!plan) return;
+        if (baseSource === undefined) {
+          requestFrameReset();
+          return;
+        }
         const label = (key: string) =>
           nodes.find(
             (node) =>
@@ -20955,11 +20990,13 @@ export function VisualEditorShell({
       const baseSource =
         filePath === undefined ? undefined : frameReorderSourceOf(filePath);
       if (filePath === undefined || baseSource === undefined) {
-        // Refused before anything is sent, and said, as before.
+        // Refused before anything is sent, and said, as before; the frame,
+        // which already shows the swap, is put back.
         void handleSwapPreviewSections(
           request.draggedSectionId,
           request.targetSectionId,
         );
+        requestFrameReset();
         return;
       }
       if (
@@ -20968,6 +21005,7 @@ export function VisualEditorShell({
           request.targetSectionId,
         )
       ) {
+        requestFrameReset();
         return;
       }
       const label = (sectionId: string) =>
@@ -20992,6 +21030,7 @@ export function VisualEditorShell({
     planThemeFileSiblingSwap,
     previewKey,
     previewStructure,
+    requestFrameReset,
     withdrawFrameReorderProposal,
   ]);
   /** Whether the proposal still describes what Apply would write. */

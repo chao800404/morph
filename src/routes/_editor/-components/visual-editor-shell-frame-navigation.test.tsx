@@ -1665,6 +1665,50 @@ describe("the frame moving while something is unsaved", () => {
     field.remove();
   });
 
+  // codex-review-w1-diff-r2.md: a content stage made by something else (here
+  // a canvas commit, saved) while a blur-only field holds typed text does
+  // not count as that field's text being stored.
+  it("Inspector text typed and not committed stays unsaved when other content is staged and saved meanwhile", async () => {
+    updateSectionProps.mockResolvedValue({
+      success: true,
+      data: { draftGeneration: 2, droppedProps: [] },
+    });
+    const harness = await settled();
+    report("/", [heroNode]);
+    const heading = await screen.findByText("h1");
+    act(() => {
+      heading.closest("button")?.click();
+    });
+    const field = document.createElement("input");
+    field.value = "Stored";
+    document.querySelector("[data-morph-editor]")!.appendChild(field);
+    act(() => {
+      field.focus();
+      field.value = "Stored, typed";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fromPreview({
+      type: "morph:storefront-preview-commit-inline-text",
+      sectionId: "hero",
+      fieldKey: "heading",
+      fieldPath: "heading",
+      value: "Hello",
+      originalValue: "Welcome",
+    });
+    await tick(400);
+    await tick(0);
+    // Precondition: the canvas commit was staged and written.
+    expect(updateSectionProps).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(field);
+
+    report("/b");
+    await tick(0);
+    expect(routesAsked(harness)).toEqual([]);
+    expect(promptShown()).toBe(true);
+    field.remove();
+  });
+
   it("Inspector text typed and then put back as it was: follows as before", async () => {
     const harness = await settled();
     const field = document.createElement("input");

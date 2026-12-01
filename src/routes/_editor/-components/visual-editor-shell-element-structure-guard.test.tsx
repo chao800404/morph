@@ -923,3 +923,75 @@ describe("a source-writing sibling reorder from the preview frame", () => {
     expect(proposalBar()).not.toBeNull();
   });
 });
+
+/**
+ * codex-review-w1-diff-r2.md: the frame shows every drop at once, refused or
+ * not. A refused drop puts the frame back on the source order as a withdrawn
+ * proposal does, and no frame is replaced under an open inline edit: its
+ * text would be lost. The frame is put back once the edit is over.
+ */
+describe("putting the frame back after a drop", () => {
+  const inlineEditing = (editing: boolean) =>
+    fromPreview({
+      type: "morph:storefront-preview-inline-text-editing",
+      editing,
+    });
+
+  it("a refused sibling drop puts the frame back on the source order", async () => {
+    await settled(OPEN);
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "hero", "banner");
+    await waitFor(() =>
+      expect(warned(DESIGN_ELEMENT_SECTIONS_MESSAGE)).toBe(true),
+    );
+    await tick(50);
+
+    expect(proposalBar()).toBeNull();
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+  });
+
+  it("a second drop while text is open on the canvas withdraws the move and says so, but replaces the frame only once the edit is over", async () => {
+    await settled(OPEN);
+    inlineEditing(true);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "fine", "note");
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    await tick(50);
+
+    expect(
+      vi
+        .mocked(toast.info)
+        .mock.calls.some((call) =>
+          String(call[0]).includes("One move at a time"),
+        ),
+    ).toBe(true);
+    // The open edit's frame stays.
+    expect(document.querySelector("iframe")).toBe(frameBefore);
+
+    inlineEditing(false);
+    await tick(50);
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+  });
+
+  it("a refused drop while text is open on the canvas keeps the frame until the edit is over", async () => {
+    await settled(OPEN);
+    inlineEditing(true);
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "hero", "banner");
+    await waitFor(() =>
+      expect(warned(DESIGN_ELEMENT_SECTIONS_MESSAGE)).toBe(true),
+    );
+    await tick(50);
+    expect(document.querySelector("iframe")).toBe(frameBefore);
+
+    inlineEditing(false);
+    await tick(50);
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+  });
+});
