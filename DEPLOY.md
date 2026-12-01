@@ -498,32 +498,47 @@ all-zones scope below **and** `MORPH_INVENTORY_TOKEN_ALL_ZONES=1`.
   zone that holds one of the account's Custom Domains, carries an entry of
   another account, or fails the paged-list rules below.
 
-**Paged lists.** The zone's DNS records and the account's zones are read as
-paginated lists. The page size requested is the largest each endpoint
-documents: 5,000,000 for DNS records and 50 for zones. Most lists therefore
-come back as a single page, which is one atomic answer. The inventory
-(`deploy:verify`, `platform:ensure`, and the checks before and after a deploy)
-is **unavailable** when any of these holds:
+**Paged lists: one page only.** The zone's DNS records and the account's
+zones are paginated lists. The inventory asks for the largest page each
+endpoint documents: 5,000,000 for DNS records and 50 for zones. It accepts
+only an answer that fits in that one page, which is a single, atomic answer.
+Offset pagination is not a snapshot: between two page requests, a record
+deleted on a page already read and another added later can hide a record
+(such as an NS delegation) while every id stays unique and the total still
+matches. So the inventory supports **up to 5,000,000 DNS records in the
+platform zone and up to 50 zones in the account**. A list that comes back
+split over pages is unavailable, and page 2 is never requested. Reduce the
+records or zones, or contact Morph.
 
-- a page has no `result_info`, or its `result_info.total_count` is missing or
-  is not a non-negative integer;
-- the entries read do not number exactly `total_count`;
-- `total_pages` is negative or not an integer, or is `0` while entries are
-  present;
-- the pages disagree about the totals or the page size, or a page is empty or
-  short before the last stated page;
-- an id (a DNS record id or a zone id) appears more than once in the list,
-  whatever else changed with it;
-- a list that spans more than one page differs between two complete reads: a
-  different `total_count`, or a different set of ids and `modified_on` values.
-  Offset pagination is not a snapshot: a record deleted on a page already read
-  and another one added later can hide a record (such as an NS delegation)
-  while every id stays unique and the total still matches.
+The inventory (`deploy:verify`, `platform:ensure`, and the checks before and
+after a deploy) is also **unavailable** when a list:
 
-Each of these means the list changed or could not be shown complete while it
-was read. Nothing is written. A transient change is settled by running the
-command again; if it keeps failing, the reason names the list and the entries
-that moved.
+- has no `result_info`, or its `result_info.total_count` is missing or is not
+  a non-negative integer;
+- carries a number of entries other than exactly `total_count`;
+- states a `total_pages` that is negative or not an integer, or that is `0`
+  while entries are present;
+- repeats an id (a DNS record id or a zone id), whatever else changed with it.
+
+Each of these means the list could not be shown complete. Running the command
+again settles a transient answer. If it keeps failing, the reason names the
+list and what was wrong with it.
+
+**What an unavailable read leaves behind** depends on when it happens:
+
+- **Preflight:** nothing is written when the read fails before any write.
+  This covers `deploy:verify` (read-only), the first inventory read of
+  `platform:ensure`, and the pre-deploy inventory of a deploy, which stops the
+  deploy before the build and before Wrangler runs.
+- **Later in `platform:ensure`:** each create is planned again from a fresh
+  read immediately before it. If that read fails, the run stops there. Writes
+  already made earlier in the same run stay committed: a Custom Domain
+  attached, the preview Route created, or the wildcard DNS record created.
+  Running `platform:ensure` again resumes from what is present.
+- **After Wrangler in a deploy:** the post-deploy inventory runs once Wrangler
+  has started. If it is unavailable, the new Worker version is already
+  deployed. The run reports the verification as unavailable and does not roll
+  anything back. Re-run `deploy:verify` to settle it.
 
 **`MORPH_INVENTORY_TOKEN_ALL_ZONES`** is set in the deploy shell, to `1` or
 left unset (empty counts as unset; any other value is refused). Setting it

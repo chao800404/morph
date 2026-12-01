@@ -708,7 +708,7 @@ describe("round 7: enabled state, and strict paging edges", () => {
 });
 
 describe("the account's zone list", () => {
-  it("reads every page, filtered to the account, and refuses an entry of another account", async () => {
+  it("reads one page of up to 50, filtered to the account, and refuses an entry of another account", async () => {
     const state = healthyState();
     state.zones.push(
       { id: "a0000000000000000000000000000001", name: "Example.NET" },
@@ -721,9 +721,16 @@ describe("the account's zone list", () => {
     const zones = await client.listAccountZones();
     expect(zones.map((z) => z.name).sort()).toEqual(["example.com", "example.net", "example.org"]);
     const reads = api.requests.filter((r) => r.path === "/zones");
-    expect(reads.length).toBeGreaterThan(1);
-    expect(reads.every((r) => r.query.get("account.id") === ACCOUNT)).toBe(true);
+    expect(reads).toHaveLength(1);
+    expect(reads[0]!.query.get("account.id")).toBe(ACCOUNT);
+    expect(reads[0]!.query.get("per_page")).toBe("50");
     expect(api.writes()).toEqual([]);
+
+    // Split over pages, the list is refused at page 1.
+    state.forcePerPage = { zones: 2 };
+    await expect(client.listAccountZones()).rejects.toThrow(/3 entries do not fit in one page/);
+    expect(api.requests.filter((r) => r.path === "/zones" && r.query.get("page") !== null)).toEqual([]);
+    state.forcePerPage = undefined;
 
     // A list that ignored the filter proves nothing about this account.
     api.faults.push({

@@ -53,21 +53,23 @@ export type MockState = {
   d1: Record<string, Array<Record<string, unknown>>>;
   /** zone id to its DNS records; a zone without an entry has none. */
   dns?: Record<string, MockDnsRecord[]>;
+  /**
+   * Forces the DNS or zone list to answer with at most this many entries per
+   * page, whatever `per_page` asks for: a list too long for one page.
+   */
+  forcePerPage?: { dns?: number; zones?: number };
 };
 
-/**
- * Largest page size of the mock's DNS list. The client asks for the
- * documented maximum; the mock answers with at most this many, so multi-page
- * reads (and the second pass over them) stay exercised.
- */
+/** Page size of the mock's DNS list when the request names none (the client always asks for the maximum). */
 export const MOCK_DNS_PER_PAGE = 2;
 
-/** Largest page size of the mock's zone list, the same way. */
+/** Page size of the mock's zone list when the request names none. */
 export const MOCK_ZONES_PER_PAGE = 2;
 
-/** A paginated answer, as the real DNS and zone lists give one, its page size capped at `maxPerPage`. */
-function okPage(all: unknown[], request: RecordedRequest, maxPerPage: number): Reply {
-  const perPage = Math.min(Number(request.query.get("per_page") ?? maxPerPage), maxPerPage);
+/** A paginated answer, as the real DNS and zone lists give one: `per_page` as asked, capped by `forced`. */
+function okPage(all: unknown[], request: RecordedRequest, defaultPerPage: number, forced?: number): Reply {
+  const asked = Number(request.query.get("per_page") ?? defaultPerPage);
+  const perPage = forced !== undefined ? Math.min(asked, forced) : asked;
   const page = Number(request.query.get("page") ?? 1);
   const slice = all.slice((page - 1) * perPage, page * perPage);
   return ok(slice, {
@@ -141,7 +143,7 @@ function coreHandler(request: RecordedRequest, state: MockState): Reply | undefi
     const zones = state.zones
       .map((z) => ({ id: z.id, name: z.name, status: z.status ?? "active", account: { id: z.accountId ?? state.accountId } }))
       .filter((z) => accountFilter === null || z.account.id === accountFilter);
-    return okPage(zones, request, MOCK_ZONES_PER_PAGE);
+    return okPage(zones, request, MOCK_ZONES_PER_PAGE, state.forcePerPage?.zones);
   }
   if (method === "GET" && (match = path.match(/^\/zones\/([^/]+)$/))) {
     const zone = state.zones.find((z) => z.id === match![1]);
@@ -190,7 +192,7 @@ function coreHandler(request: RecordedRequest, state: MockState): Reply | undefi
     if (!state.zones.some((z) => z.id === zoneId)) return apiError(404, 1001, "Invalid zone identifier");
     const records = ((state.dns ??= {})[zoneId] ??= []);
     // Paginated, as the real endpoint is: page/per_page in, result_info out.
-    if (method === "GET") return okPage(records, request, MOCK_DNS_PER_PAGE);
+    if (method === "GET") return okPage(records, request, MOCK_DNS_PER_PAGE, state.forcePerPage?.dns);
     if (method === "POST") {
       const input = JSON.parse(request.body) as Partial<MockDnsRecord> & { type: string; name: string; content: string };
       const record: MockDnsRecord = {
