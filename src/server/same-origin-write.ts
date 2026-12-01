@@ -1,3 +1,7 @@
+import {
+  describeAuthEndpoint,
+  describeAuthError,
+} from "@/auth/auth-log-labels";
 import { isCsrfRequestAllowed } from "@tanstack/react-start";
 
 /**
@@ -84,6 +88,10 @@ export async function refuseCrossOriginWrite(
   );
 }
 
+// The log labels live in src/auth/auth-log-labels.ts (no path-alias imports,
+// so vite.config.ts can use them too).
+export { describeAuthEndpoint, describeAuthError };
+
 /** The canonical origin of a configured URL, or `null` if it does not parse. */
 export function originOf(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -111,7 +119,5 @@ export function hasRequestBody(request: Request): boolean {
 /** Whether a `Content-Type` is JSON (`application/json`, any parameters). */
 export function isJsonContentType(contentType: string | null): boolean {
   if (!contentType) return false;
-  return (
-    contentType.split(";")[0]!.trim().toLowerCase() === "application/json"
-  );
+  return contentType.split(";")[0]!.trim().toLowerCase() === "application/json";
 }

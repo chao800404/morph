@@ -17,6 +17,7 @@ import {
 } from "./src/server/dev-vite-module-routing";
 import { e2eWorkerConfig } from "./src/server/e2e-container-isolation";
 import { browserOnlyServerGuard } from "./src/lib/build/browser-only-server-guard";
+import { describeAuthEndpoint } from "./src/auth/auth-log-labels";
 import { e2eKeepIdleConnections } from "./src/lib/build/e2e-keep-idle-connections";
 
 /**
@@ -158,20 +159,20 @@ function morphAuthSocketDiagnostics(): Plugin {
           const remote = req.socket
             ? `${req.socket.remoteAddress}:${req.socket.remotePort}`
             : "unknown";
-          const connHeader = req.headers.connection ?? "default";
+          const endpoint = describeAuthEndpoint(pathname);
           const t0 = Date.now();
           console.log(
-            `[auth-http-entry] ${req.method} ${pathname} socket=#${socketId} remote=${remote} conn=${connHeader}`,
+            `[auth-http-entry] ${req.method} ${endpoint} socket=#${socketId} remote=${remote}`,
           );
           res.on("finish", () => {
             console.log(
-              `[auth-http-exit] ${req.method} ${pathname} status=${res.statusCode} socket=#${socketId} in ${Date.now() - t0}ms`,
+              `[auth-http-exit] ${req.method} ${endpoint} status=${res.statusCode} socket=#${socketId} in ${Date.now() - t0}ms`,
             );
           });
           res.on("close", () => {
             if (!res.writableEnded) {
               console.log(
-                `[auth-http-abort] ${req.method} ${pathname} connection closed before end socket=#${socketId} after ${Date.now() - t0}ms`,
+                `[auth-http-abort] ${req.method} ${endpoint} connection closed before end socket=#${socketId} after ${Date.now() - t0}ms`,
               );
             }
           });
