@@ -385,6 +385,14 @@ async function settled(fixture: Fixture) {
       />
     </QueryClientProvider>,
   );
+  await frameUp(fixture);
+  await waitFor(() =>
+    expect(lastSectionsPanelProps?.onDeleteEditableNode).toBeTypeOf("function"),
+  );
+}
+
+/** The frame on screen comes up on the fixture's page, as a live one does. */
+async function frameUp(fixture: Fixture) {
   await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
   fromPreview({
     type: "morph:storefront-preview-ready",
@@ -407,9 +415,6 @@ async function settled(fixture: Fixture) {
     nodes: [],
     routePath: fixture.routePath,
   });
-  await waitFor(() =>
-    expect(lastSectionsPanelProps?.onDeleteEditableNode).toBeTypeOf("function"),
-  );
 }
 
 const sentSaves = () =>
@@ -478,6 +483,20 @@ function siblingReorderFromFrame(
 
 const warned = (message: string) =>
   vi.mocked(toast.warning).mock.calls.some((call) => call[0] === message);
+
+/** The move the frame proposed, shown in editor chrome (W1 change 1). */
+const proposalBar = () =>
+  document.querySelector("[data-frame-reorder-proposal]");
+async function pressProposal(name: "Apply" | "Cancel") {
+  await waitFor(() => expect(proposalBar()).not.toBeNull());
+  const button = Array.from(
+    proposalBar()!.querySelectorAll<HTMLButtonElement>("button"),
+  ).find((candidate) => candidate.textContent?.trim() === name);
+  expect(button, `no ${name} button`).toBeDefined();
+  await act(async () => {
+    button!.click();
+  });
+}
 
 beforeEach(() => {
   log = [];
@@ -646,10 +665,11 @@ describe("Design element operations and the route's section structure", () => {
       expect(sectionIds(fixture, saved!.content)).toEqual(sectionsBefore);
     });
 
-    it(`reordering two ordinary siblings is saved as a Design element edit, sections unchanged, ${label}`, async () => {
+    it(`reordering two ordinary siblings is saved as a Design element edit once applied, sections unchanged, ${label}`, async () => {
       await settled(fixture);
       const sectionsBefore = sectionIds(fixture, fixture.source);
       siblingReorderFromFrame(fixture, "note", "fine");
+      await pressProposal("Apply");
       await waitFor(() => expect(sentSaves()).toHaveLength(1));
 
       const [saved] = sentSaves();
@@ -742,6 +762,7 @@ describe("when a Design element edit does not land", () => {
     });
     await settled(OPEN);
     siblingReorderFromFrame(OPEN, "note", "fine");
+    await pressProposal("Apply");
     await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled());
 
     expect(sentSaves()).toHaveLength(1);
@@ -767,5 +788,266 @@ describe("when a Design element edit does not land", () => {
     });
     expect(sentSaves()).toEqual([]);
     expect(localContent(OPEN)).toBe(draft);
+  });
+});
+
+/**
+ * W1 change 1 (handoff/2026-12-01/w1-spec-frame-writes.md): a reorder dropped
+ * in the preview that rewrites Theme source is a proposal. The frame's message
+ * alone writes nothing; only Apply in editor chrome commits, and exactly the
+ * move shown.
+ */
+describe("a source-writing sibling reorder from the preview frame", () => {
+  const scope = { storefrontId: "storefront-1", themeId: "theme-1" };
+
+  it("writes nothing by itself: it is shown as a proposal in editor chrome", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    await tick(400);
+
+    expect(sentSaves()).toEqual([]);
+    expect(localContent(OPEN)).toBe(OPEN.source);
+    expect(proposalBar()?.textContent).toContain("Apply");
+  });
+
+  it("Apply writes exactly the move that was shown, once", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await pressProposal("Apply");
+    await waitFor(() => expect(sentSaves()).toHaveLength(1));
+    await tick(200);
+
+    expect(sentSaves()).toHaveLength(1);
+    expect(sentSaves()[0]?.designElement).toEqual({
+      kind: "swap-siblings",
+      firstKey: OPEN.at.note,
+      secondKey: OPEN.at.fine,
+    });
+    expect(proposalBar()).toBeNull();
+  });
+
+  // The bridge swaps the frame's elements on each drop, so the same two
+  // dropped twice show the source order again, which no single swap is
+  // (codex-review-w1-diff.md P2 1). Nothing is left to apply, and the frame
+  // is replaced so it shows the stored order whatever it held.
+  it("a second drop withdraws the move and puts the frame back: nothing to apply, nothing written", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    await tick(300);
+
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+    expect(localContent(OPEN)).toBe(OPEN.source);
+    expect(
+      vi
+        .mocked(toast.info)
+        .mock.calls.some((call) => String(call[0]).includes("One move at a time")),
+    ).toBe(true);
+  });
+
+  it("after a withdrawn pair, a new single drop is proposed and Apply writes exactly it", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    // The frame put back on the source order is a new one.
+    await frameUp(OPEN);
+    await tick(50);
+    siblingReorderFromFrame(OPEN, "fine", "note");
+    await pressProposal("Apply");
+    await waitFor(() => expect(sentSaves()).toHaveLength(1));
+
+    expect(sentSaves()[0]?.designElement).toEqual({
+      kind: "swap-siblings",
+      firstKey: OPEN.at.fine,
+      secondKey: OPEN.at.note,
+    });
+  });
+
+  it("Cancel writes nothing, removes the proposal and puts the frame back on the source order", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
+    await pressProposal("Cancel");
+    await tick(300);
+
+    expect(proposalBar()).toBeNull();
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+    expect(localContent(OPEN)).toBe(OPEN.source);
+  });
+
+  it("is cancelled by any change to the file it would rewrite", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
+    const edited = `${OPEN.source}// typed in Code\n`;
+    act(() =>
+      useThemeWorkspaceStore
+        .getState()
+        .updateLocalContent(OPEN.routeFile, edited, scope),
+    );
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    await tick(300);
+
+    expect(sentSaves().filter((save) => save.designElement)).toEqual([]);
+    // The frame is put back as on Cancel.
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+  });
+
+  it("an Enter pressed elsewhere does not apply it", async () => {
+    await settled(OPEN);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    act(() => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    await tick(300);
+
+    expect(sentSaves()).toEqual([]);
+    expect(proposalBar()).not.toBeNull();
+  });
+});
+
+/**
+ * codex-review-w1-diff-r2.md: the frame shows every drop at once, refused or
+ * not. A refused drop puts the frame back on the source order as a withdrawn
+ * proposal does, and no frame is replaced under an open inline edit: its
+ * text would be lost. The frame is put back once the edit is over.
+ */
+describe("putting the frame back after a drop", () => {
+  const inlineEditing = (editing: boolean) =>
+    fromPreview({
+      type: "morph:storefront-preview-inline-text-editing",
+      editing,
+    });
+
+  it("a refused sibling drop puts the frame back on the source order", async () => {
+    await settled(OPEN);
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "hero", "banner");
+    await waitFor(() =>
+      expect(warned(DESIGN_ELEMENT_SECTIONS_MESSAGE)).toBe(true),
+    );
+    await tick(50);
+
+    expect(proposalBar()).toBeNull();
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+  });
+
+  it("a second drop while text is open on the canvas withdraws the move and says so, but replaces the frame only once the edit is over", async () => {
+    await settled(OPEN);
+    inlineEditing(true);
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await waitFor(() => expect(proposalBar()).not.toBeNull());
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "fine", "note");
+    await waitFor(() => expect(proposalBar()).toBeNull());
+    await tick(50);
+
+    expect(
+      vi
+        .mocked(toast.info)
+        .mock.calls.some((call) =>
+          String(call[0]).includes("One move at a time"),
+        ),
+    ).toBe(true);
+    // The open edit's frame stays.
+    expect(document.querySelector("iframe")).toBe(frameBefore);
+
+    inlineEditing(false);
+    await tick(50);
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+  });
+
+  it("a refused drop while text is open on the canvas keeps the frame until the edit is over", async () => {
+    await settled(OPEN);
+    inlineEditing(true);
+    const frameBefore = document.querySelector("iframe");
+    siblingReorderFromFrame(OPEN, "hero", "banner");
+    await waitFor(() =>
+      expect(warned(DESIGN_ELEMENT_SECTIONS_MESSAGE)).toBe(true),
+    );
+    await tick(50);
+    expect(document.querySelector("iframe")).toBe(frameBefore);
+
+    inlineEditing(false);
+    await tick(50);
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+  });
+});
+
+/** codex-review-w1-diff-r3.md: the remaining refusal, and drops while a reset is held. */
+describe("drops the frame cannot be shown back yet, and section library source", () => {
+  const inlineEditing = (editing: boolean) =>
+    fromPreview({
+      type: "morph:storefront-preview-inline-text-editing",
+      editing,
+    });
+  const said = (text: string) =>
+    [
+      ...vi.mocked(toast.info).mock.calls,
+      ...vi.mocked(toast.warning).mock.calls,
+    ].some((call) => String(call[0]).includes(text));
+
+  it("a drop in section library source is refused and puts the frame back", async () => {
+    await settled(OPEN);
+    const frameBefore = document.querySelector("iframe");
+    fromPreview({
+      type: "morph:storefront-preview-commit-sibling-reorder",
+      sectionId: "hero",
+      sourceFilePath: "src/components/sections/GuardHero.tsx",
+      draggedNodeId: "8:5",
+      targetNodeId: "9:7",
+    });
+    await waitFor(() => expect(said("is section library source")).toBe(true));
+    await tick(50);
+
+    expect(proposalBar()).toBeNull();
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(sentSaves()).toEqual([]);
+  });
+
+  it("while a reset waits for an open inline edit, a valid drop is refused, said, and the reset still happens after the edit", async () => {
+    await settled(OPEN);
+    inlineEditing(true);
+    const frameBefore = document.querySelector("iframe");
+    // Refused: the frame is to be put back, once the edit is over.
+    siblingReorderFromFrame(OPEN, "hero", "banner");
+    await waitFor(() =>
+      expect(warned(DESIGN_ELEMENT_SECTIONS_MESSAGE)).toBe(true),
+    );
+    // A valid move now: no proposal while the canvas shows the earlier drop.
+    siblingReorderFromFrame(OPEN, "note", "fine");
+    await tick(50);
+    expect(proposalBar()).toBeNull();
+    expect(said("Finish editing the text first")).toBe(true);
+    expect(document.querySelector("iframe")).toBe(frameBefore);
+
+    inlineEditing(false);
+    await tick(50);
+    expect(document.querySelector("iframe")).not.toBe(frameBefore);
+    expect(proposalBar()).toBeNull();
+    expect(sentSaves()).toEqual([]);
   });
 });

@@ -757,6 +757,19 @@ type Entry = {
   /** Commits say why they were not saved; a selection is dropped quietly. */
   notice: boolean;
 };
+/**
+ * Apply on the proposal a source-writing reorder from the frame became (W1
+ * change 1), as the author's click. A message the shell refused proposes
+ * nothing, so nothing is applied and the entry writes nothing.
+ */
+function applyFrameProposal() {
+  const apply = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(
+      "[data-frame-reorder-proposal] button",
+    ),
+  ).find((button) => button.textContent?.trim() === "Apply");
+  if (apply) act(() => apply.click());
+}
 /** Every frame message that writes or moves the Inspector's target. */
 const ENTRIES: Record<string, Entry> = {
   "select-section": {
@@ -770,24 +783,28 @@ const ENTRIES: Record<string, Entry> = {
     notice: true,
   },
   "commit-section-reorder": {
-    send: () =>
+    send: () => {
       fromPreview({
         type: "morph:storefront-preview-commit-section-reorder",
         draggedSectionId: "promo",
         targetSectionId: "hero",
-      }),
+      });
+      applyFrameProposal();
+    },
     wrote: () => saveThemeFile.mock.calls.length > 0,
     notice: true,
   },
   "commit-sibling-reorder": {
-    send: () =>
+    send: () => {
       fromPreview({
         type: "morph:storefront-preview-commit-sibling-reorder",
         sectionId: "hero",
         sourceFilePath: "src/hero/Hero.tsx",
         draggedNodeId: "hero:node:heading",
         targetNodeId: "hero:node:section",
-      }),
+      });
+      applyFrameProposal();
+    },
     wrote: () => saveThemeFile.mock.calls.length > 0,
     notice: true,
   },
@@ -1487,11 +1504,48 @@ describe("undo and redo after a page switch", () => {
       type: "morph:storefront-preview-history-shortcut",
       direction,
     });
+  // A frame's history shortcut is advisory since W1 change 2 and undoes
+  // nothing (tested below); the editor's own keyboard shortcut took its
+  // place here.
   const ENTRY_POINTS = {
     toolbar: (direction: "undo" | "redo") =>
       act(() => (direction === "undo" ? undoButton() : redoButton()).click()),
-    "frame history-shortcut": shortcut,
+    "editor keyboard shortcut": (direction: "undo" | "redo") =>
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "z",
+            ctrlKey: true,
+            shiftKey: direction === "redo",
+          }),
+        );
+      }),
   };
+
+  /**
+   * W1 change 2 (handoff/2026-12-01/w1-spec-frame-writes.md): the frame's
+   * shortcut writes nothing, moves no focus, and says where Undo is.
+   */
+  it("a history shortcut from the frame undoes and redoes nothing, and says where Undo is", async () => {
+    const { server } = await editedOnB();
+    const focusedBefore = document.activeElement;
+    shortcut("undo");
+    await tick(400);
+    shortcut("redo");
+    await tick(400);
+
+    expect(writtenTemplates()).toEqual(["template-b"]);
+    expect(server.heading("template-b")).toBe("Typed on B");
+    expect(document.activeElement).toBe(focusedBefore);
+    expect(enabled(undoButton())).toBe(true);
+    expect(
+      vi
+        .mocked(toast.info)
+        .mock.calls.some((call) =>
+          String(call[0]).includes("Undo with the editor's Undo button"),
+        ),
+    ).toBe(true);
+  });
 
   /** Edits /b's slot and lets the write land: one entry on the stack. */
   async function editedOnB() {

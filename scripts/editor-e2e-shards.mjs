@@ -81,6 +81,8 @@ export const EDITOR_SHARDS = [
     "binding-acceptance-c.spec.ts",
     "binding-acceptance-c-rest.spec.ts",
     "public-svg.spec.ts",
+    // Added after the duration measurement above; not in its projection.
+    "frame-write-intent.spec.ts",
   ],
   [
     "preview-error-recovery.spec.ts",

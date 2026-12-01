@@ -887,9 +887,12 @@ describe("text still open for typing on the canvas", () => {
     });
     await tick(0);
 
-    fromPreview({
-      type: "morph:storefront-preview-history-shortcut",
-      direction: "undo",
+    // The editor's own Ctrl+Z. A frame's history shortcut is advisory only
+    // (W1 change 2) and undoes nothing; see the describe below.
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", ctrlKey: true }),
+      );
     });
     await tick(0);
 
