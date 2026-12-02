@@ -583,6 +583,10 @@ export class ThemeBuildService {
           ...(runnerResult.contentDependency
             ? { contentDependency: runnerResult.contentDependency }
             : {}),
+          // The manifest of this same run, or none: never one read later.
+          ...(runnerResult.routeManifest
+            ? { routeManifest: runnerResult.routeManifest }
+            : {}),
         },
       );
     } catch (finalizeError) {

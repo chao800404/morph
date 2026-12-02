@@ -1,6 +1,28 @@
 import { z } from "zod";
-import { sha256 } from "../compiler/theme-compiler-hasher";
 import type { ThemeFrameworkId } from "./theme-framework.types";
+import {
+  ASTRO_PAGES_DIRECTORY,
+  canonicalStartConfig,
+  isSupportedRouteGenerator,
+  ROUTE_MANIFEST_SCHEMA,
+  START_ROOT_ROUTE_ID,
+  startVirtualRouteConfigFiles,
+  SUPPORTED_ROUTE_GENERATORS,
+  virtualRoutesReason,
+} from "./route-manifest-key";
+
+// The evidence key and the constants the container's capture runtime shares
+// live in route-manifest-key.ts, which imports no schema library.
+export {
+  ASTRO_PAGES_DIRECTORY,
+  isSupportedRouteGenerator,
+  ROUTE_MANIFEST_SCHEMA,
+  routeManifestInputDigest,
+  RouteManifestVirtualRoutesError,
+  START_ROOT_ROUTE_ID,
+  startVirtualRouteConfigFiles,
+  SUPPORTED_ROUTE_GENERATORS,
+} from "./route-manifest-key";
 
 /**
  * The route manifest: which file renders which URL, as the framework's own
@@ -22,43 +44,9 @@ import type { ThemeFrameworkId } from "./theme-framework.types";
  * Pure and client-safe.
  */
 
-export const ROUTE_MANIFEST_SCHEMA = "morph.route-manifest/1";
 /** Section 5.1: at most 256 KB of UTF-8 and 2,000 nodes. */
 export const ROUTE_MANIFEST_MAX_BYTES = 256 * 1024;
 export const ROUTE_MANIFEST_MAX_NODES = 2000;
-/** TanStack's id for the root route, as `FileRoutesById` spells it. */
-export const START_ROOT_ROUTE_ID = "__root__";
-/** Astro's pages directory: fixed, not an option Morph reads. */
-export const ASTRO_PAGES_DIRECTORY = "src/pages";
-
-/**
- * The exact route generator versions Morph has a contract test for
- * (route-manifest-start-contract.test.ts): 1.167.21 is the managed
- * toolchain's (`sandbox/toolchains/tanstack-start-1.168`), 1.167.40 the
- * `fixtures/tanstack/start-basic-cloudflare` project's. Anything else fails
- * closed. Adding a version is its contract test passing plus one entry here;
- * route-manifest-toolchain-gate.test.ts holds the toolchain lockfiles to this
- * list.
- */
-export const SUPPORTED_ROUTE_GENERATORS = {
-  "tanstack-start": {
-    name: "@tanstack/router-generator",
-    versions: ["1.167.21", "1.167.40"],
-  },
-  astro: { name: "astro", versions: ["7.3.5"] },
-} as const satisfies Record<
-  ThemeFrameworkId,
-  Readonly<{ name: string; versions: readonly string[] }>
->;
-
-export function isSupportedRouteGenerator(
-  framework: ThemeFrameworkId,
-  version: string,
-): boolean {
-  return (
-    SUPPORTED_ROUTE_GENERATORS[framework].versions as readonly string[]
-  ).includes(version);
-}
 
 const text = (max: number) => z.string().min(1).max(max);
 const filePathSchema = text(1024);
@@ -203,124 +191,6 @@ function isNormalizedRelativePath(path: string): boolean {
   return path
     .split("/")
     .every((segment) => segment !== "" && segment !== "." && segment !== "..");
-}
-
-const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-
-/**
- * The generator's own test for a directory-local virtual route config
- * (`isVirtualConfigFile` in both supported versions), applied to a file's
- * name: unanchored at the start, as theirs is.
- */
-const START_VIRTUAL_ROUTE_CONFIG = /__virtual\.[mc]?[jt]s$/;
-
-/**
- * The `__virtual.*` files under a Start routes directory. While it crawls,
- * the generator imports and executes such a file and takes the directory's
- * routes from what it returns. That is Theme code run by the crawl, and
- * routes that depend on anything the file can read, so neither the evidence
- * key nor a manifest can stand for them. A source that has one is refused
- * before a generator runs on it, like `virtualRouteConfig`.
- */
-export function startVirtualRouteConfigFiles(
-  paths: Iterable<string>,
-  routesDirectory: string,
-): string[] {
-  const found: string[] = [];
-  for (const path of paths) {
-    if (
-      path.startsWith(`${routesDirectory}/`) &&
-      START_VIRTUAL_ROUTE_CONFIG.test(path.slice(path.lastIndexOf("/") + 1))
-    ) {
-      found.push(path);
-    }
-  }
-  return found.sort(compareText);
-}
-
-const virtualRoutesReason = (files: readonly string[]) =>
-  `virtual route configs are not supported: the routes must come from the route files themselves (${files.join(", ")})`;
-
-/** Thrown where there is no result to refuse with: no evidence key, no generator run. */
-export class RouteManifestVirtualRoutesError extends Error {
-  readonly code = "ROUTE_MANIFEST_VIRTUAL_ROUTES";
-  constructor(readonly files: readonly string[]) {
-    super(`ROUTE_MANIFEST_VIRTUAL_ROUTES: ${virtualRoutesReason(files)}`);
-    this.name = "RouteManifestVirtualRoutesError";
-  }
-}
-
-/** Spelled out, so neither the key nor a comparison depends on key order. */
-function canonicalStartConfig(config: StartRouteManifestConfig) {
-  const token = (value: StartRouteManifestConfig["routeToken"]) =>
-    typeof value === "string"
-      ? value
-      : { regex: value.regex, flags: value.flags };
-  return {
-    routesDirectory: config.routesDirectory,
-    routeFilePrefix: config.routeFilePrefix,
-    routeFileIgnorePrefix: config.routeFileIgnorePrefix,
-    routeFileIgnorePattern: config.routeFileIgnorePattern,
-    routeToken: token(config.routeToken),
-    indexToken: token(config.indexToken),
-    target: config.target,
-    customScaffoldingDigest: config.customScaffoldingDigest,
-  };
-}
-
-/**
- * The evidence key a manifest is bound to (C2): the generator, its effective
- * config, and the path and content of every file under the routes directory.
- *
- * Content, not only paths: the generator drops a file that stops exporting a
- * `Route` with its path unchanged. A file outside the routes directory is not
- * an input, since `virtualRouteConfig`, generator plugins and `__virtual.*`
- * files are refused: a Start source with a `__virtual.*` file has no key, and
- * this throws `RouteManifestVirtualRoutesError`.
- * Core computes this from the source it is judging and never takes it from a
- * manifest.
- */
-export function routeManifestInputDigest(
-  input:
-    | Readonly<{
-        framework: "tanstack-start";
-        generatorVersion: string;
-        config: StartRouteManifestConfig;
-        files: readonly Readonly<{ path: string; content: string }>[];
-      }>
-    | Readonly<{
-        framework: "astro";
-        generatorVersion: string;
-        config: null;
-        files: readonly Readonly<{ path: string; content: string }>[];
-      }>,
-): string {
-  const directory =
-    input.framework === "astro"
-      ? ASTRO_PAGES_DIRECTORY
-      : input.config.routesDirectory;
-  if (input.framework === "tanstack-start") {
-    const virtual = startVirtualRouteConfigFiles(
-      input.files.map((file) => file.path),
-      directory,
-    );
-    if (virtual.length > 0) throw new RouteManifestVirtualRoutesError(virtual);
-  }
-  const files = input.files
-    .filter((file) => file.path.startsWith(`${directory}/`))
-    .map((file) => [file.path, sha256(file.content)] as const)
-    .sort((a, b) => compareText(a[0], b[0]));
-  return sha256(
-    JSON.stringify({
-      format: 1,
-      generator: {
-        name: SUPPORTED_ROUTE_GENERATORS[input.framework].name,
-        version: input.generatorVersion,
-      },
-      config: input.config && canonicalStartConfig(input.config),
-      files,
-    }),
-  );
 }
 
 /** What Core knows without the manifest, and judges it against. */

@@ -44,6 +44,12 @@ export type StorefrontThemeBuildDTO = {
    * is unknown and counts as dependent (StorefrontThemeBuildContentDependency).
    */
   contentDependency?: StorefrontThemeBuildContentDependency | null;
+  /**
+   * Core's digest of the route files this build's route manifest was
+   * recorded for; null when the build stored none. The manifest itself is
+   * not part of this DTO: nothing reads it yet (route-manifest.ts).
+   */
+  routeManifestDigest?: string | null;
   artifactPrefix: string | null;
   manifestJson: any | null;
   diagnosticsJson: any | null;

@@ -239,6 +239,8 @@ beforeEach(() => {
       manifest_json text,
       content_publication_id text,
       content_dependency text,
+      route_manifest_json text,
+      route_manifest_digest text,
       created_by text,
       created_at text NOT NULL,
       updated_at text NOT NULL,

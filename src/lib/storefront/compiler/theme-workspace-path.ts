@@ -35,6 +35,24 @@ export const THEME_PRERENDER_CONTENT_DATA_RELATIVE_PATH =
  * just before it commits, that another writer has marked the workspace since —
  * and leave the commit to whoever reads the disk after that writer is done.
  */
+/**
+ * `.morph/records`: where the code Morph runs in a workspace leaves records
+ * for the Host (the route manifest). It is Morph's in every workspace: a
+ * Theme's own file at or under it is left out of the workspace when it is
+ * planned and skipped by a sync, so what the Host reads there was never laid
+ * out from the Theme's source. Left out rather than refused, so a Theme that
+ * already holds such a file still previews and builds.
+ */
+export const THEME_WORKSPACE_RECORDS_RELATIVE_DIRECTORY = ".morph/records";
+
+export function isRouteManifestRecordsPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return (
+    normalized === THEME_WORKSPACE_RECORDS_RELATIVE_DIRECTORY ||
+    normalized.startsWith(`${THEME_WORKSPACE_RECORDS_RELATIVE_DIRECTORY}/`)
+  );
+}
+
 export function newDirtyWorkspaceMarker(): string {
   return `dirty:${crypto.randomUUID().slice(0, 8)}`;
 }

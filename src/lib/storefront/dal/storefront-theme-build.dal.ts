@@ -37,6 +37,7 @@ function mapBuildRowToDTO(
     dependencies: row.dependenciesJson ?? null,
     contentPublicationId: row.contentPublicationId ?? null,
     contentDependency: row.contentDependency ?? null,
+    routeManifestDigest: row.routeManifestDigest ?? null,
     artifactPrefix: row.artifactPrefix,
     manifestJson: row.manifestJson,
     diagnosticsJson: row.diagnosticsJson,
@@ -509,6 +510,11 @@ export const storefrontThemeBuildDal = {
       completedAt?: string;
       /** What the runner proved; omitted leaves the build unknown (NULL). */
       contentDependency?: StorefrontThemeBuildContentDependency;
+      /**
+       * The build's own route manifest, as the runner read and Core judged
+       * it; stored as given, with its digest. Omitted or null stores none.
+       */
+      routeManifest?: Readonly<{ json: string; digest: string }> | null;
     },
   ): Promise<StorefrontThemeBuildDTO> {
     const existing = await this.getBuild(storefrontId, themeId, buildId);
@@ -564,6 +570,8 @@ export const storefrontThemeBuildDal = {
         manifestJson: options.manifestJson,
         diagnosticsJson: options.diagnosticsJson ?? existing.diagnosticsJson,
         contentDependency: options.contentDependency ?? null,
+        routeManifestJson: options.routeManifest?.json ?? null,
+        routeManifestDigest: options.routeManifest?.digest ?? null,
         completedAt,
         updatedAt: now,
       })

@@ -1,4 +1,18 @@
 // @vitest-environment node
+import {
+  routeRecordAnswerFor,
+  routeRecordKindAnswer,
+  routeRecordTextAnswer,
+} from "../theme-framework/route-manifest-record.test-support";
+import {
+  MANAGED_START_ROUTE_CONFIG,
+  MANAGED_START_ROUTE_GENERATOR_VERSION,
+  ROUTE_MANIFEST_HOOKS_PATH,
+  ROUTE_MANIFEST_READ_TIMEOUT_MS,
+  ROUTE_MANIFEST_RECORD_PATH,
+  routeRecordReadCommand,
+} from "../theme-framework/route-manifest-container";
+import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { isDirtyWorkspaceMarker } from "./theme-workspace-path";
@@ -4686,5 +4700,290 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(s.harness.commands).toHaveLength(1);
       expect(s.harness.killed).toEqual([]);
     });
+  });
+});
+
+describe("the route manifest of a Start preview (design-route-manifest.md C1)", () => {
+  const RECORD = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
+  const START_THEME = [
+    {
+      path: "morph.theme.json",
+      content: JSON.stringify({
+        entry: "src/routes/index.tsx",
+        router: { framework: "tanstack-start" },
+      }),
+    },
+    {
+      path: "src/router.tsx",
+      content: `import { createRouter } from "@tanstack/react-router";\nimport { routeTree } from "./routeTree.gen";\nexport function getRouter() { return createRouter({ routeTree }); }\n`,
+    },
+    {
+      path: "src/routes/__root.tsx",
+      content: `import { createRootRoute, Outlet } from "@tanstack/react-router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
+    },
+    {
+      path: "src/routes/index.tsx",
+      content: `import { createFileRoute } from "@tanstack/react-router";\nexport const Route = createFileRoute("/")({ component: () => <h1>Home</h1> });\n`,
+    },
+  ];
+  /** A manifest for the route files as this start laid them out. */
+  const manifestOf = (
+    written: Map<string, string>,
+    overrides: Record<string, unknown> = {},
+  ) =>
+    JSON.stringify({
+      schema: "morph.route-manifest/1",
+      framework: "tanstack-start",
+      generator: {
+        name: "@tanstack/router-generator",
+        version: MANAGED_START_ROUTE_GENERATOR_VERSION,
+      },
+      config: MANAGED_START_ROUTE_CONFIG,
+      inputDigest: routeManifestInputDigest({
+        framework: "tanstack-start",
+        generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+        config: MANAGED_START_ROUTE_CONFIG,
+        files: [...written]
+          .filter(([file]) => file.startsWith("/workspace/src/routes/"))
+          .map(([file, content]) => ({
+            path: file.slice("/workspace/".length),
+            content,
+          })),
+      }),
+      status: "ok",
+      nodes: [
+        {
+          id: "__root__",
+          fullPath: "/",
+          filePath: "src/routes/__root.tsx",
+          parentId: null,
+          kind: "root",
+          virtual: false,
+        },
+        {
+          id: "/",
+          fullPath: "/",
+          filePath: "src/routes/index.tsx",
+          parentId: "__root__",
+          kind: "index",
+          virtual: false,
+        },
+      ],
+      pages: [{ path: "/", routeId: "/", dynamic: false }],
+      ...overrides,
+    });
+  /** The container's disk answers for the record; everything else as before. */
+  const recording = (
+    harness: Harness,
+    record: (written: Map<string, string>) => string | null,
+    reading: {
+      /** What the bounded read finds at the path instead of the record. */
+      as?: "symlink" | "not-regular";
+      /** Reads of the record through readFile, counted: there must be none. */
+      reads?: { count: number };
+      /** The read never answers. */
+      stalled?: boolean;
+      /** An answer made from the record's text: a broken or cut-off one. */
+      answer?: (text: string) => { stdout: string; exitCode: number };
+    } = {},
+  ) => {
+    const ownExec = harness.session.exec.bind(harness.session);
+    (harness.session as { exec: unknown }).exec = async (command: string) => {
+      if (command === routeRecordReadCommand(RECORD)) {
+        if (reading.stalled) return new Promise(() => {});
+        const answered = reading.as
+          ? routeRecordKindAnswer(reading.as)
+          : reading.answer
+            ? reading.answer(record(harness.written) ?? "")
+            : routeRecordAnswerFor(record(harness.written));
+        return {
+          success: answered.exitCode === 0,
+          exitCode: answered.exitCode,
+          stdout: answered.stdout,
+          stderr: "",
+        };
+      }
+      return ownExec(command);
+    };
+    const own = harness.session.readFile?.bind(harness.session);
+    (harness.session as { readFile?: unknown }).readFile = (async (
+      file: string,
+      options: never,
+    ) => {
+      if (file === RECORD) {
+        if (reading.reads) reading.reads.count += 1;
+        throw new Error("the record is never read through readFile");
+      }
+      if (!own) throw new Error(`ENOENT: ${file}`);
+      return own(file, options);
+    }) as never;
+    return harness;
+  };
+  const startPreview = (harness: Harness) =>
+    startWith(harness, {
+      files: START_THEME,
+      entry: "src/routes/index.tsx",
+      previewRuntime: "start",
+      previewContent: { templates: {}, pages: {} } as never,
+    });
+
+  it("launches the Start dev server with the capture hook, and answers with the record judged against the files it laid out", async () => {
+    const harness = recording(createSession("ready"), manifestOf);
+    const result = await startPreview(harness);
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(harness.commands.at(-1)).toContain(
+      "/vite --config /workspace/vite.config.ts",
+    );
+    expect(harness.envs.at(-1)).toEqual({
+      NODE_ENV: "development",
+      NODE_OPTIONS: `--import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
+    });
+    expect(harness.written.has(`/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`)).toBe(
+      true,
+    );
+    if (!result.ok) return;
+    expect(result.routeManifest).toEqual({
+      status: "ok",
+      inputDigest: JSON.parse(manifestOf(harness.written)).inputDigest,
+      generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+      manifestJson: manifestOf(harness.written),
+      pages: ["/"],
+    });
+  });
+
+  it("starts all the same when the record is missing or refused, and says which", async () => {
+    const missing = await startPreview(
+      recording(createSession("ready"), () => null),
+    );
+    expect(missing.ok).toBe(true);
+    if (missing.ok) {
+      expect(missing.routeManifest).toMatchObject({
+        status: "refused",
+        code: "ROUTE_MANIFEST_MISSING",
+      });
+    }
+    const tampered = await startPreview(
+      recording(createSession("ready"), (written) =>
+        manifestOf(written, {
+          nodes: [
+            {
+              id: "__root__",
+              fullPath: "/",
+              filePath: "src/router.tsx",
+              parentId: null,
+              kind: "root",
+              virtual: false,
+            },
+          ],
+          pages: [],
+        }),
+      ),
+    );
+    expect(tampered.ok).toBe(true);
+    if (tampered.ok) {
+      expect(tampered.routeManifest).toMatchObject({
+        status: "refused",
+        code: "ROUTE_MANIFEST_INVALID",
+      });
+    }
+  });
+
+  it("refuses a record over 256 KiB from a read that never takes more than one byte past it", async () => {
+    const reads = { count: 0 };
+    const result = await startPreview(
+      // What `head -c` hands back of a larger file: the cap and one byte.
+      recording(createSession("ready"), () => "x".repeat(256 * 1024 + 1), {
+        reads,
+      }),
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.routeManifest).toMatchObject({
+        status: "refused",
+        code: "ROUTE_MANIFEST_INVALID",
+      });
+    }
+    expect(reads.count).toBe(0);
+  });
+
+  it("takes no cut-off, unmarked or failed answer for a record", async () => {
+    for (const answer of [
+      (text: string) => ({
+        stdout: routeRecordTextAnswer(text).stdout.slice(0, -30),
+        exitCode: 0,
+      }),
+      (text: string) => ({
+        stdout: routeRecordTextAnswer(text).stdout,
+        exitCode: 4,
+      }),
+      () => ({ stdout: "file\n\n", exitCode: 0 }),
+      () => ({ stdout: "", exitCode: 0 }),
+    ]) {
+      const result = await startPreview(
+        recording(createSession("ready"), manifestOf, { answer }),
+      );
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.routeManifest).toEqual({
+          status: "unavailable",
+          reason: "record-read-failed",
+        });
+      }
+    }
+  });
+
+  it("refuses a symlink or a special file at the record's path by its own code, never as a missing record", async () => {
+    for (const [as, code] of [
+      ["symlink", "ROUTE_MANIFEST_RECORD_SYMLINK"],
+      ["not-regular", "ROUTE_MANIFEST_RECORD_NOT_REGULAR"],
+    ] as const) {
+      const reads = { count: 0 };
+      const result = await startPreview(
+        recording(createSession("ready"), manifestOf, { as, reads }),
+      );
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.routeManifest).toMatchObject({ status: "refused", code });
+      }
+      expect(reads.count).toBe(0);
+    }
+  });
+
+  it("does not wait on a read that stalls: the start answers, and the record is skipped by code", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = startPreview(
+        recording(createSession("ready"), manifestOf, { stalled: true }),
+      );
+      await vi.advanceTimersByTimeAsync(ROUTE_MANIFEST_READ_TIMEOUT_MS + 1);
+      const result = await pending;
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.routeManifest).toEqual({
+          status: "unavailable",
+          reason: "record-read-timeout",
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("launches a client-only preview exactly as before: no hook, no record read", async () => {
+    const harness = recording(createSession("ready"), () => {
+      throw new Error("the record must not be read");
+    });
+    const result = await startWith(harness, {
+      files: START_THEME,
+      entry: "src/routes/index.tsx",
+    });
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(harness.envs.at(-1)).toEqual({ NODE_ENV: "development" });
+    if (result.ok) {
+      expect(result.routeManifest).toEqual({
+        status: "unavailable",
+        reason: "client-preview",
+      });
+    }
   });
 });

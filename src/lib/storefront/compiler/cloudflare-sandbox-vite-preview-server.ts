@@ -1,4 +1,16 @@
 import {
+  boundRouteRecordRead,
+  judgeRouteRecordRead,
+  parseRouteRecordRead,
+  plansRouteManifestCapture,
+  ROUTE_MANIFEST_RECORD_PATH,
+  routeManifestNodeOption,
+  routeRecordReadCommand,
+  workspaceRouteSource,
+  type RouteManifestCapture,
+  type RouteRecordRead,
+} from "../theme-framework/route-manifest-container";
+import {
   resolveThemeFramework,
   type ThemeFrameworkAdapter,
 } from "../theme-framework";
@@ -361,6 +373,13 @@ export type StartPreviewServerResult =
       warnings: ReadonlyArray<{ path: string; message: string }>;
       logs: readonly string[];
       /**
+       * The route manifest this preview's own generator run recorded, as
+       * the transport read it and judged it against the files this start
+       * laid out (route-manifest-container.ts). Absent from an older
+       * transport. Shadow mode: nothing decides anything from it.
+       */
+      routeManifest?: RouteManifestCapture;
+      /**
        * The bridge this start's plan laid out and the instance serving it.
        * Null (or absent, from an older transport) is unknown. It names what
        * was written and started, nothing more: a write still waits for the
@@ -384,6 +403,69 @@ export type StartPreviewServerResult =
       /** The attempt this one retried, when the failure is the retry's. */
       retryOf?: string;
     }>;
+
+/** The preview's route manifest record, by its path in the container. */
+export const THEME_PREVIEW_ROUTE_MANIFEST_PATH = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
+
+/**
+ * A workspace's route manifest record, read within bounds. The record is
+ * the Theme's to write, so nothing about it is trusted: one command in the
+ * container decides what is at the path and hands back at most one byte
+ * past the cap (`routeRecordReadCommand`), and the whole operation has a
+ * time limit (`boundRouteRecordRead`). The record never travels through
+ * `readFile`, which would load whatever is there.
+ */
+export function readSandboxRouteRecord(
+  session: Pick<PreviewServerSession, "exec">,
+  filePath: string,
+  timeoutMs?: number,
+): Promise<RouteRecordRead> {
+  const read = async (): Promise<RouteRecordRead> => {
+    // The script's exit is part of its answer: only a record read whole
+        // exits 0 (`parseRouteRecordRead`).
+    const answered = await session.exec(routeRecordReadCommand(filePath));
+    return parseRouteRecordRead({
+      stdout: typeof answered.stdout === "string" ? answered.stdout : "",
+      exitCode:
+        typeof answered.exitCode === "number"
+          ? answered.exitCode
+          : answered.success
+            ? 0
+            : -1,
+    });
+  };
+  return boundRouteRecordRead(read(), timeoutMs);
+}
+
+/**
+ * The record of a start's own workspace, judged against the files the start
+ * laid out. A plan without the capture has none to read: a client-only
+ * preview runs no generator, and another framework's is not Start's.
+ */
+async function readPreviewRouteManifest(
+  session: Pick<PreviewServerSession, "exec">,
+  prepared: Readonly<{
+    workspaceRoot: string;
+    routeRegistry: unknown;
+    workspaceFiles: Parameters<typeof workspaceRouteSource>[0];
+  }>,
+): Promise<RouteManifestCapture> {
+  if (
+    !plansRouteManifestCapture(prepared.workspaceFiles, prepared.workspaceRoot)
+  ) {
+    return {
+      status: "unavailable",
+      reason: prepared.routeRegistry ? "client-preview" : "not-start",
+    };
+  }
+  return judgeRouteRecordRead(
+    await readSandboxRouteRecord(
+      session,
+      `${prepared.workspaceRoot}/${ROUTE_MANIFEST_RECORD_PATH}`,
+    ),
+    workspaceRouteSource(prepared.workspaceFiles, prepared.workspaceRoot),
+  );
+}
 
 /** The interrupted first attempt a retried start recovered from. */
 export type PreviewStartRecoveredFrom = Readonly<{
@@ -2184,6 +2266,7 @@ export class CloudflareSandboxVitePreviewServer {
           warnings: prepared.previewWarnings,
           logs,
           serving,
+          routeManifest: await readPreviewRouteManifest(session, prepared),
         };
       }
 
@@ -2334,6 +2417,19 @@ export class CloudflareSandboxVitePreviewServer {
           env: {
             NODE_ENV: "development",
             ...(this.requestTrace ? { [PREVIEW_REQUEST_TRACE_ENV]: "1" } : {}),
+            // The route manifest's capture hook, for the one launch whose
+            // Vite runs Start's route generator and whose plan laid the
+            // hook out (route-manifest-container.ts). By absolute path, so
+            // the launch's working directory stays what it was. A flag for
+            // Node, never a credential.
+            ...(plansRouteManifestCapture(
+              prepared.workspaceFiles,
+              prepared.workspaceRoot,
+            )
+              ? {
+                  NODE_OPTIONS: routeManifestNodeOption(prepared.workspaceRoot),
+                }
+              : {}),
             ...devServer?.env,
           },
           ...(devServer ? { cwd: prepared.workspaceRoot } : {}),
@@ -2403,6 +2499,7 @@ export class CloudflareSandboxVitePreviewServer {
         warnings: prepared.previewWarnings,
         logs,
         serving,
+        routeManifest: await readPreviewRouteManifest(session, prepared),
       };
     } catch (error) {
       // No longer the current start: answered as such. Not a thrown step

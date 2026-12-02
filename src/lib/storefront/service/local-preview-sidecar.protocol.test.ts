@@ -41,6 +41,9 @@ describe("the local preview sidecar protocol", () => {
       "writeContent",
       // ...and its confirmation alone, for a sync whose answer was lost.
       "confirmContent",
+      // The route manifest record of the workspace, read as text: the
+      // container's is read through its binding (route-manifest-container.ts).
+      "routeManifest",
     ].sort());
     // And the member names are the paths, so neither side can quietly address a
     // different endpoint for the same operation.

@@ -1,13 +1,18 @@
 import { sha256 } from "../compiler/theme-compiler-hasher";
+import type {
+  RouteManifestPage,
+  StartRouteManifest,
+  StartRouteManifestConfig,
+  StartRouteManifestNode,
+} from "./route-manifest";
+// From the key module, not route-manifest.ts: this file is bundled for the
+// container, which must not carry the validator's schema library.
 import {
   ROUTE_MANIFEST_SCHEMA,
+  START_OWN_GENERATOR_PLUGINS,
   START_ROOT_ROUTE_ID,
   SUPPORTED_ROUTE_GENERATORS,
-  type RouteManifestPage,
-  type StartRouteManifest,
-  type StartRouteManifestConfig,
-  type StartRouteManifestNode,
-} from "./route-manifest";
+} from "./route-manifest-key";
 
 /**
  * The Start adapter: `@tanstack/router-generator`'s crawl result, as a route
@@ -146,7 +151,10 @@ function tokenOf(value: unknown, option: string) {
  * generator's own `getConfig` resolved for `root`.
  *
  * `virtualRouteConfig` and generator plugins make the route set depend on
- * code outside the routes directory; they stay refused in v1.
+ * code outside the routes directory; they stay refused in v1. The plugins
+ * Start adds to its own generator (`START_OWN_GENERATOR_PLUGINS`) only
+ * observe a run and are accepted: without them no manifest could be recorded
+ * through Start at all.
  *
  * This reads options only. A `__virtual.*` file inside the routes directory
  * does the same from within it, and the generator executes it during the
@@ -163,8 +171,16 @@ export function startRouteManifestConfig(
       "virtualRouteConfig is not supported: the routes must come from the routes directory",
     );
   }
-  if (Array.isArray(effective.plugins) && effective.plugins.length > 0) {
-    throw new RouteManifestShapeError("generator plugins are not supported");
+  if (effective.plugins !== undefined && !Array.isArray(effective.plugins)) {
+    throw new RouteManifestShapeError("config.plugins is no list");
+  }
+  for (const plugin of (effective.plugins as unknown[] | undefined) ?? []) {
+    const name = (plugin as { name?: unknown } | null)?.name;
+    if (typeof name !== "string" || !START_OWN_GENERATOR_PLUGINS.includes(name)) {
+      throw new RouteManifestShapeError(
+        "generator plugins are not supported, other than the ones Start adds itself",
+      );
+    }
   }
   const base = posix(root).replace(/\/+$/, "");
   const absolute = posix(stringField(effective, "routesDirectory", "config"));

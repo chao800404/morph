@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fork } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { createLogger, createServer, type ViteDevServer } from "vite";
 import { LocalThemeWorkspaceWriter } from "./local-theme-workspace-writer";
 import { boundedPreviewLogAppender } from "./bounded-preview-log";
@@ -42,6 +42,17 @@ import {
   withPreviewInstance,
 } from "./theme-preview-content";
 import { classifyWorkspacePath } from "./preview-server-observation";
+import {
+  boundRouteRecordRead,
+  judgeRouteRecordRead,
+  plansRouteManifestCapture,
+  ROUTE_MANIFEST_HOOKS_PATH,
+  ROUTE_MANIFEST_RECORD_PATH,
+  workspaceRouteSource,
+  type RouteManifestCapture,
+  type RouteRecordRead,
+} from "../theme-framework/route-manifest-container";
+import { ROUTE_MANIFEST_MAX_BYTES } from "../theme-framework/route-manifest";
 import type { PreviewContentWriteResult } from "./preview-content-write";
 import {
   PREVIEW_CONTENT_TICKET_HEADER,
@@ -54,6 +65,7 @@ import type {
   ThemePreviewServer,
 } from "./theme-preview-server.types";
 import {
+  isRouteManifestRecordsPath,
   isWorkspaceGeneratedThemePath,
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
@@ -423,6 +435,84 @@ export { LOCAL_PREVIEW_HOST, isLoopbackPreviewHostname };
  */
 export const LOCAL_PREVIEW_POLLING_WATCHER = "LOCAL_PREVIEW_POLLING_WATCHER";
 
+/**
+ * The record of a workspace this transport just laid out, judged against
+ * those files. A plan without the capture has none to read.
+ */
+async function routeManifestOf(
+  root: string,
+  prepared: Readonly<{
+    routeRegistry: unknown;
+    workspaceFiles: Parameters<typeof workspaceRouteSource>[0];
+  }>,
+): Promise<RouteManifestCapture> {
+  if (!plansRouteManifestCapture(prepared.workspaceFiles)) {
+    return {
+      status: "unavailable",
+      reason: prepared.routeRegistry ? "client-preview" : "not-start",
+    };
+  }
+  return judgeRouteRecordRead(
+    await boundRouteRecordRead(
+      readLocalRouteRecord(path.join(root, ROUTE_MANIFEST_RECORD_PATH)),
+    ),
+    workspaceRouteSource(prepared.workspaceFiles),
+  );
+}
+
+/**
+ * A workspace's route manifest record off disk, within bounds. The record
+ * is the Theme's to write, so the path is opened once and everything is
+ * decided on that descriptor:
+ * - `O_NOFOLLOW`: a symbolic link is named, not followed;
+ * - `O_NONBLOCK`: opening a FIFO or a device returns at once, and `fstat`
+ *   on the descriptor then names anything that is no regular file;
+ * - at most the cap and one byte are read from it, so a file that grows or
+ *   is replaced after the open still cannot load more.
+ * A path with nothing at it is `absent`; anything else that cannot be read
+ * is `failed`.
+ */
+export async function readLocalRouteRecord(
+  file: string,
+): Promise<RouteRecordRead> {
+  let handle: Awaited<ReturnType<typeof fs.open>>;
+  try {
+    handle = await fs.open(
+      file,
+      fsSync.constants.O_RDONLY |
+        fsSync.constants.O_NOFOLLOW |
+        fsSync.constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "absent" };
+    // What `O_NOFOLLOW` answers for a symbolic link (EMLINK on some BSDs).
+    if (code === "ELOOP" || code === "EMLINK") return { kind: "symlink" };
+    return { kind: "failed" };
+  }
+  try {
+    if (!(await handle.stat()).isFile()) return { kind: "not-regular" };
+    const buffer = Buffer.alloc(ROUTE_MANIFEST_MAX_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        length,
+        buffer.length - length,
+        length,
+      );
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
+    return { kind: "text", text: buffer.subarray(0, length).toString("utf8") };
+  } catch {
+    return { kind: "failed" };
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
 export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly workspacesRoot: string;
   private readonly toolchainRoot: string;
@@ -740,6 +830,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             logs,
             // The same files, so the same bridge, on the same server.
             serving: existing.serving,
+            routeManifest: await routeManifestOf(root, prepared),
           };
         }
         if (existing) {
@@ -870,6 +961,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               addLog,
               devServer,
               servedTiming,
+              // The Start child's Vite runs the route generator: it is
+              // started with the capture hook this plan laid out.
+              !devServer &&
+                plansRouteManifestCapture(prepared.workspaceFiles),
             );
             // Registered only when the child confirmed exactly what it was
             // handed; anything else leaves it unknown, and the preview serves.
@@ -924,6 +1019,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               warnings: prepared.previewWarnings,
               logs,
               serving: childServing,
+              routeManifest: await routeManifestOf(root, prepared),
             };
           } catch (error) {
             return {
@@ -1078,6 +1174,8 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             warnings: prepared.previewWarnings,
             logs,
             serving,
+            // The client-only preview: its Vite runs no route generator.
+            routeManifest: await routeManifestOf(root, prepared),
           };
         } catch (error) {
           if (server) await this.closeServer(server).catch(() => {});
@@ -1492,6 +1590,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     addLog: (line: string) => void,
     devServer?: ThemePreviewDevServer,
     servedTiming: string | null = null,
+    captureRoutes = false,
   ): Promise<{
     port: number;
     handle: PreviewServerHandle;
@@ -1513,6 +1612,14 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           env: {
             PATH: process.env.PATH ?? "",
             NODE_ENV: "development",
+            // Stated for this launch, never inherited: the route manifest's
+            // capture hook (route-manifest-container.ts), as a file URL so
+            // a workspace path with a space in it is still one option.
+            ...(captureRoutes
+              ? {
+                  NODE_OPTIONS: `--import=${pathToFileURL(path.join(root, ROUTE_MANIFEST_HOOKS_PATH)).href}`,
+                }
+              : {}),
             ...devServer?.env,
           },
         },
@@ -1632,6 +1739,24 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    * write Theme source, and the generated config, the platform's own marker and
    * the generated `package.json` are not that.
    */
+  /**
+   * The route manifest record of a running preview's workspace, as it is on
+   * disk now, or null: no such preview, no record, or one the bounded read
+   * would not load (too large, or not read in time). Unjudged text; the
+   * caller judges it against the files it knows the workspace holds.
+   */
+  async readRouteManifest(previewId: string): Promise<string | null> {
+    const running = this.running.get(previewId);
+    // The instance that is serving, by the runtime it was started with:
+    // only the Start preview's Vite runs the generator. What the Theme has
+    // saved since is not asked, and neither is what is at the record's path.
+    if (!running || running.previewRuntime !== "start") return null;
+    const read = await boundRouteRecordRead(
+      readLocalRouteRecord(path.join(running.root, ROUTE_MANIFEST_RECORD_PATH)),
+    );
+    return read.kind === "text" ? read.text : null;
+  }
+
   async writeFiles(
     previewId: string,
     files: readonly { path: string; content: string; fence?: number; derived?: boolean }[],
@@ -1688,6 +1813,12 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       if (isWorkspaceGeneratedThemePath(file.path)) {
         throw new Error(
           `RESERVED_THEME_GENERATED_PATH: Theme source cannot replace the generated workspace file "${file.path}"`,
+        );
+      }
+      // Morph's in every workspace; a sync skips it before it gets here.
+      if (isRouteManifestRecordsPath(file.path)) {
+        throw new Error(
+          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records: "${file.path}"`,
         );
       }
     }

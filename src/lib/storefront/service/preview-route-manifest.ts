@@ -1,0 +1,333 @@
+import {
+  buildThemeRouteRegistry,
+  isStaticThemePageRoute,
+} from "../compiler/theme-route-registry";
+import { storefrontThemeRouteManifestDal } from "../dal/storefront-theme-route-manifest.dal";
+import { UNRECORDED_THEME_FRAMEWORK } from "../theme-framework/theme-framework.types";
+import { resolveThemePreviewRuntime } from "../theme-preview-runtime";
+import {
+  judgeStartRouteManifest,
+  routeManifestHooksSource,
+  type RouteManifestCapture,
+  type RouteRecordRead,
+  type RouteSourceFile,
+} from "../theme-framework/route-manifest-container";
+
+/**
+ * The Host side of a Live Preview's route manifest, in shadow mode
+ * (design-route-manifest.md sections 1, 5 and 6, PR2).
+ *
+ * After a start and after each source sync, the preview Host reads the
+ * record its workspace's generator run wrote and judges it against the files
+ * it laid out there, with Core's own config and generator version
+ * (`judgeStartRouteManifest`). This module does the rest: it stores an
+ * accepted manifest under its Theme and input digest, and logs how the
+ * manifest's pages compare with the route registry's.
+ *
+ * Nothing reads the stored rows, and nothing here decides anything: the
+ * route registry (`THEME_FRAMEWORK_ROUTES`) is still the authority for every
+ * consumer. So no failure here reaches the caller: a preview starts and a
+ * sync lands exactly as they did, and the log line says what happened.
+ *
+ * The log carries fixed labels, counts, refusal codes and route paths only.
+ * A refusal's reason text quotes file paths from the record, which is
+ * author-controlled data, so it is never logged.
+ */
+
+export const PREVIEW_ROUTE_MANIFEST_LOG_PREFIX = "[morph:route-manifest]";
+
+/** How many differing paths one log line names per side; the rest are counted. */
+const SHADOW_DIFF_CAP = 20;
+/** After a sync: the first read, then this many more while the record is old. */
+const SYNC_REREADS = 3;
+const SYNC_REREAD_DELAY_MS = 750;
+
+type RouteManifestStore = Pick<
+  typeof storefrontThemeRouteManifestDal,
+  "upsert"
+>;
+
+const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The pages one side has and the other does not, by exact path, sorted. */
+export function routeManifestShadowDiff(
+  manifestPages: readonly string[],
+  registryPages: readonly string[],
+): { onlyInManifest: string[]; onlyInRegistry: string[] } {
+  const manifest = new Set(manifestPages);
+  const registry = new Set(registryPages);
+  return {
+    onlyInManifest: [...manifest]
+      .filter((page) => !registry.has(page))
+      .sort(compareText),
+    onlyInRegistry: [...registry]
+      .filter((page) => !manifest.has(page))
+      .sort(compareText),
+  };
+}
+
+/**
+ * The static pages the current route registry finds in a Start source: what
+ * the manifest's static pages are compared with. A trailing slash is not
+ * part of a page's path on either side.
+ */
+export function registryStaticPagePaths(
+  files: readonly Readonly<{ path: string; content: string }>[],
+): string[] {
+  const { routes } = buildThemeRouteRegistry(
+    files.map((file) => ({ path: file.path, content: file.content })),
+  );
+  return [
+    ...new Set(
+      routes
+        .filter((route) => isStaticThemePageRoute(route, routes))
+        .map((route) => route.path.replace(/\/+$/, "") || "/"),
+    ),
+  ].sort(compareText);
+}
+
+/**
+ * The files a workspace holds after a sync, as the Host judges its record
+ * against them: the snapshot's text files as the preview passes leave them,
+ * and its binary files by path. The binary ones matter although the sync
+ * never writes them: one under the routes directory is a file the generator
+ * reads and Core has no digest for, so such a source has no key, at a sync
+ * exactly as at a start (`judgeStartRouteManifest`).
+ */
+export function routeSourceAfterSync(input: {
+  prepared: readonly Readonly<{ path: string; content: string }>[];
+  binaryPaths: readonly string[];
+}): RouteSourceFile[] {
+  return [
+    ...input.prepared.map((file) => ({
+      path: file.path,
+      content: file.content,
+    })),
+    ...input.binaryPaths.map((path) => ({ path, binary: true })),
+  ];
+}
+
+/**
+ * Whether a Theme's Live Preview records a route manifest: the condition a
+ * start's plan lays the capture out under (`planThemeSandboxWorkspace`), from
+ * the Theme's own record. A TanStack Start Theme, previewed with the full
+ * Start runtime. A client-only Start preview runs no route generator, and
+ * another framework's Theme is never recorded as Start's.
+ */
+export function previewRecordsRouteManifest(input: {
+  /** `storefront_themes.framework`; NULL is TanStack Start. */
+  framework: string | null | undefined;
+  /** `storefront_themes.preview_runtime`. */
+  recordedPreviewRuntime: string | null | undefined;
+  /** `MORPH_THEME_PREVIEW_RUNTIME`. */
+  deploymentPreviewRuntime?: unknown;
+}): boolean {
+  return (
+    (input.framework ?? UNRECORDED_THEME_FRAMEWORK) === "tanstack-start" &&
+    resolveThemePreviewRuntime({
+      recorded: input.recordedPreviewRuntime,
+      deploymentEnvValue: input.deploymentPreviewRuntime,
+    }).runtime === "start"
+  );
+}
+
+/**
+ * Whether the workspace a preview instance is serving from was launched with
+ * the capture: it holds the capture hook, exactly as Morph lays it out, which
+ * a start's plan writes only for the Start preview and removes when the same
+ * preview is started any other way. `read` is the hook file, read like a
+ * record. Anything but that exact text (no file, a failed read, other
+ * content) is no.
+ */
+export function launchedWithRouteManifestCapture(
+  read: RouteRecordRead,
+): boolean {
+  return read.kind === "text" && read.text === routeManifestHooksSource();
+}
+
+/**
+ * Whether a sync records: the Theme's own record says a Start Theme in the
+ * Start preview (`previewRecordsRouteManifest`), and the preview instance
+ * that is serving right now was launched with the capture. Both, because the
+ * saved runtime can change before the serving preview restarts: saved as
+ * `start` while a client-only instance still serves, nothing is recorded.
+ * Unknown on either side is no.
+ */
+export async function syncRecordsRouteManifest(input: {
+  /** The Theme's row; null when there is none. */
+  theme: () => Promise<{
+    framework: string | null | undefined;
+    recordedPreviewRuntime: string | null | undefined;
+  } | null>;
+  deploymentPreviewRuntime?: unknown;
+  /** Of the serving instance, from what it was launched with. */
+  serving: () => Promise<boolean>;
+}): Promise<boolean> {
+  try {
+    const theme = await input.theme();
+    if (
+      !theme ||
+      !previewRecordsRouteManifest({
+        framework: theme.framework,
+        recordedPreviewRuntime: theme.recordedPreviewRuntime,
+        deploymentPreviewRuntime: input.deploymentPreviewRuntime,
+      })
+    ) {
+      return false;
+    }
+    return (await input.serving()) === true;
+  } catch {
+    return false;
+  }
+}
+
+type RegistryPages =
+  readonly string[] | null | (() => readonly string[] | null);
+
+type RecordScope = Readonly<{
+  storefrontId: string;
+  themeId: string;
+  previewId: string;
+}>;
+
+/**
+ * Stores an accepted capture and logs the shadow comparison. Never throws
+ * and never rejects.
+ */
+export async function recordPreviewRouteManifest(
+  input: RecordScope &
+    Readonly<{
+      when: "start" | "sync";
+      capture: RouteManifestCapture;
+      /**
+       * The registry's static pages of the same source, or how to compute
+       * them (called only for an accepted capture); null when not compared.
+       */
+      registryPages: RegistryPages;
+      dal?: RouteManifestStore;
+      log?: (line: string) => void;
+    }>,
+): Promise<void> {
+  const { capture } = input;
+  const line: Record<string, unknown> = {
+    when: input.when,
+    themeId: input.themeId,
+    previewId: input.previewId,
+    status: capture.status,
+  };
+  try {
+    if (capture.status !== "ok") {
+      // A refusal's code, or an unavailable capture's fixed label.
+      line.code = capture.status === "refused" ? capture.code : capture.reason;
+      line.stored = false;
+    } else {
+      let stored = true;
+      try {
+        await (input.dal ?? storefrontThemeRouteManifestDal).upsert({
+          themeId: input.themeId,
+          framework: "tanstack-start",
+          inputDigest: capture.inputDigest,
+          generatorVersion: capture.generatorVersion,
+          manifestJson: capture.manifestJson,
+        });
+      } catch {
+        stored = false;
+      }
+      line.stored = stored;
+      line.manifestPages = capture.pages.length;
+      // The comparison is the optional half: a registry that cannot be read
+      // leaves the capture stored and logged without it.
+      let registryPages: readonly string[] | null = null;
+      try {
+        registryPages =
+          typeof input.registryPages === "function"
+            ? input.registryPages()
+            : input.registryPages;
+      } catch {
+        registryPages = null;
+      }
+      if (registryPages) {
+        const diff = routeManifestShadowDiff(capture.pages, registryPages);
+        line.registryPages = registryPages.length;
+        for (const side of ["onlyInManifest", "onlyInRegistry"] as const) {
+          line[side] = diff[side].slice(0, SHADOW_DIFF_CAP);
+          if (diff[side].length > SHADOW_DIFF_CAP) {
+            line[`${side}More`] = diff[side].length - SHADOW_DIFF_CAP;
+          }
+        }
+      }
+    }
+    (input.log ?? console.log)(
+      `${PREVIEW_ROUTE_MANIFEST_LOG_PREFIX} ${JSON.stringify(line)}`,
+    );
+  } catch {
+    /* Shadow mode: a line that cannot be written changes nothing. */
+  }
+}
+
+/**
+ * After a source sync: reads the workspace's record and judges it against
+ * the files the workspace now holds. The preview's dev server runs its
+ * generator again when a route file changes, some time after the write, so
+ * while the record is still the one from before (stale) it is read again,
+ * a bounded number of times, then recorded as it is.
+ *
+ * Meant to run after the sync has answered. Never throws and never rejects.
+ */
+export async function recordPreviewRouteManifestAfterSync(
+  input: RecordScope &
+    Readonly<{
+      /**
+       * Whether this preview records at all (`previewRecordsRouteManifest`,
+       * from the Theme's record). Asked first: where it is false, or cannot
+       * be answered, the workspace's record is not read and nothing is
+       * stored, whatever a Theme put at the record's path.
+       */
+      captures: () => Promise<boolean>;
+      /** The record's text as it is now; null or a throw for none. */
+      read: () => Promise<string | null>;
+      /** The workspace's files as this sync left them. */
+      files: readonly RouteSourceFile[];
+      registryPages: RegistryPages;
+      dal?: RouteManifestStore;
+      log?: (line: string) => void;
+      wait?: (ms: number) => Promise<void>;
+    }>,
+): Promise<void> {
+  try {
+    if (!(await input.captures())) return;
+    const wait =
+      input.wait ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    let capture: RouteManifestCapture = {
+      status: "unavailable",
+      reason: "not-read",
+    };
+    for (let attempt = 0; attempt <= SYNC_REREADS; attempt += 1) {
+      if (attempt > 0) await wait(SYNC_REREAD_DELAY_MS);
+      const text = await input.read().catch(() => null);
+      // No record at all: a preview whose Vite runs no route generator (the
+      // client-only preview, another framework's). Nothing to shadow, and a
+      // sync says so by saying nothing; its start already logged why.
+      if (text === null && attempt === 0) return;
+      capture = judgeStartRouteManifest({ text, files: input.files });
+      if (!(
+        capture.status === "refused" && capture.code === "ROUTE_MANIFEST_STALE"
+      )) {
+        break;
+      }
+    }
+    await recordPreviewRouteManifest({
+      storefrontId: input.storefrontId,
+      themeId: input.themeId,
+      previewId: input.previewId,
+      when: "sync",
+      capture,
+      registryPages: input.registryPages,
+      dal: input.dal,
+      log: input.log,
+    });
+  } catch {
+    /* Shadow mode: nothing here reaches the sync. */
+  }
+}
