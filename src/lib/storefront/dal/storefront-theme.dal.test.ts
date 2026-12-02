@@ -8,6 +8,7 @@ import { getDb } from "@/db";
 import * as storefrontSchema from "@/db/storefront.schema";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import {
   PUBLISH_SCOPE_CHANGED,
   storefrontThemeDal,
@@ -235,6 +236,9 @@ beforeEach(() => {
       status text NOT NULL,
       compiler_id text,
       compiler_version text,
+      framework text,
+      input_hash_format integer,
+      toolchain_id text,
       artifact_prefix text,
       manifest_json text,
       content_publication_id text,
@@ -310,6 +314,13 @@ beforeEach(() => {
     INSERT INTO storefront_theme_builds (id, storefront_id, theme_id, source_revision_id, status, artifact_prefix, manifest_json, compiler_id, compiler_version, created_at, updated_at)
     VALUES ('33333333-3333-4333-8333-333333333333', 'storefront-a', 'theme-a', '22222222-2222-4222-8222-222222222222', 'succeeded', 'themes/theme-a/builds/build-a', '{}', 'tailwind-v4-build', '${withThemeManagedStartBuildIdentity("4.1.17")}', 'now', 'now');
   `);
+  // As every build is recorded since hash format 2: its framework and the
+  // toolchain it was built with. The seeded build is on the current one.
+  sqlite
+    .prepare(
+      "UPDATE storefront_theme_builds SET framework = 'tanstack-start', input_hash_format = 2, toolchain_id = ?",
+    )
+    .run(themeToolchainForFramework("tanstack-start").id);
 });
 
 afterEach(() => {
@@ -4895,6 +4906,63 @@ describe("publish build resolution", () => {
     });
   });
 
+  // Security cutover (2026-12-02): the Start toolchain moved to
+  // react-start 1.168.61 for GHSA-qx66-fv34-fjm8. A build made on an earlier
+  // toolchain still carries the affected Start, so no publish seals it
+  // again, whether the publish names it or republishes the active release's
+  // own. Activating a release that already exists (rollback) is not a
+  // publish and stays possible (storefront-release.dal.test.ts).
+  for (const [label, toolchainId, problem] of [
+    ["a retired Start toolchain", "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922", /was built with Start toolchain 333ad450c681, not the current [0-9a-f]{12}/],
+    ["no toolchain", null, /records no toolchain/],
+  ] as const) {
+    it(`refuses to republish the active release's own build when it records ${label}`, async () => {
+      seedTemplateAndRevision(`
+        INSERT INTO storefront_releases
+          (id, storefront_id, theme_id, source_revision_id, theme_build_id, status,
+           metadata, created_at, updated_at)
+        VALUES
+          ('55555555-5555-4555-8555-555555555555', 'storefront-a', 'theme-a',
+           '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333',
+           'available', '{"deployedThemeBuildId":"33333333-3333-4333-8333-333333333333"}',
+           'now', 'now');
+        UPDATE storefronts SET active_release_id = '55555555-5555-4555-8555-555555555555'
+          WHERE id = 'storefront-a';
+      `);
+      sqlite
+        .prepare(
+          "UPDATE storefront_theme_builds SET toolchain_id = ? WHERE id = '33333333-3333-4333-8333-333333333333'",
+        )
+        .run(toolchainId);
+
+      const refusal = await publish().then(
+        () => null,
+        (error: Error) => error.message,
+      );
+      expect(refusal).toMatch(
+        /^PUBLISH_BUILD_TOOLCHAIN_STALE: Theme build "33333333-3333-4333-8333-333333333333" cannot be published because .*\. Build Preview is required before publishing\.$/,
+      );
+      expect(refusal).toMatch(problem);
+      // Nothing was sealed, the live release is the one it was, and the
+      // build's record is left as it was frozen.
+      expect(
+        sqlite.prepare("SELECT id FROM storefront_releases").all(),
+      ).toEqual([{ id: "55555555-5555-4555-8555-555555555555" }]);
+      expect(
+        sqlite
+          .prepare("SELECT active_release_id FROM storefronts WHERE id = 'storefront-a'")
+          .get(),
+      ).toEqual({ active_release_id: "55555555-5555-4555-8555-555555555555" });
+      expect(
+        sqlite
+          .prepare(
+            "SELECT toolchain_id FROM storefront_theme_builds WHERE id = '33333333-3333-4333-8333-333333333333'",
+          )
+          .get(),
+      ).toEqual({ toolchain_id: toolchainId });
+    });
+  }
+
   it("never selects a build bound to a different source generation", async () => {
     // A build from an older revision would publish stale bytes under a newer
     // source, which is exactly what the guard exists to prevent.
@@ -8214,6 +8282,37 @@ function Home() {
       }
     });
   }
+  // The same refusal for a publish that names its build (explicit publish).
+  it("refuses a named Start build made on a retired toolchain, and asks for a new Build Preview", async () => {
+    seed({
+      document: {
+        version: 1,
+        sections: [section("hero", true), section("other", false)],
+      },
+      compilerVersion: withThemeManagedStartBuildIdentity("4.1.17"),
+    });
+    sqlite
+      .prepare(
+        "UPDATE storefront_theme_builds SET compiler_id = 'tailwind-v4-build', compiler_version = ?, toolchain_id = ? WHERE id = ?",
+      )
+      .run(
+        withThemeManagedStartBuildIdentity("4.1.17"),
+        "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922",
+        BUILD,
+      );
+    await expect(publish(wrappedRevision)).rejects.toThrow(
+      /^PUBLISH_BUILD_TOOLCHAIN_STALE: .*Start toolchain 333ad450c681, not the current [0-9a-f]{12}\. Build Preview is required/,
+    );
+    expect(releases()).toEqual([]);
+
+    // Control: the same build on the current toolchain publishes.
+    sqlite
+      .prepare("UPDATE storefront_theme_builds SET toolchain_id = ? WHERE id = ?")
+      .run(themeToolchainForFramework("tanstack-start").id, BUILD);
+    await expect(publish(wrappedRevision)).resolves.toMatchObject({
+      releaseId: expect.any(String),
+    });
+  });
 });
 
 /**
