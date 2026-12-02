@@ -780,7 +780,7 @@ describe("changing which page the editor is showing", () => {
   it("navigates the Theme's own router rather than reloading the page", () => {
     expect(BRIDGE).toContain("window.__morphPreviewRouter");
     expect(BRIDGE).toContain(
-      'router.navigate({ to: message.routePath ?? "/" })',
+      'router.navigate({ to: message.routePath ?? "/", replace: true })',
     );
   });
 
@@ -1035,6 +1035,7 @@ describe("answering the editor's request for a route", () => {
     page.apply({ routePath: "/inline-reload-defer", routeRequestId: 3 });
     expect(navigate).toHaveBeenCalledExactlyOnceWith({
       to: "/inline-reload-defer",
+      replace: true,
     });
     expect(page.attributes["data-morph-route-path"]).toBe(
       "/inline-reload-defer",
@@ -1317,7 +1318,9 @@ describe("Start and container bridge presentation ack", () => {
   });
 
   it("defers section-presentation-ack until router.invalidate and DOM commit complete, and supersedes older tokens", () => {
-    expect(BRIDGE).toContain("morph:storefront-preview-section-presentation-ack");
+    expect(BRIDGE).toContain(
+      "morph:storefront-preview-section-presentation-ack",
+    );
     expect(BRIDGE).toContain("pendingPresentationTokens");
     expect(BRIDGE).toContain('reason: "superseded"');
     expect(BRIDGE).toContain('reason: "section-missing"');
@@ -1421,8 +1424,12 @@ describe("Start and container bridge presentation ack", () => {
 
   it("skips router invalidation and hidden-attribute mutation when updatePreviewContent reports no change", () => {
     const updateHandler = BRIDGE.slice(
-      BRIDGE.indexOf('if (message?.type === "morph:storefront-preview-update-section-props")'),
-      BRIDGE.indexOf('if (message?.type === "morph:storefront-preview-set-section-order")'),
+      BRIDGE.indexOf(
+        'if (message?.type === "morph:storefront-preview-update-section-props")',
+      ),
+      BRIDGE.indexOf(
+        'if (message?.type === "morph:storefront-preview-set-section-order")',
+      ),
     );
     expect(updateHandler).toContain("const changed = updatePreviewContent(");
     expect(updateHandler).toContain("if (changed)");
@@ -1554,7 +1561,11 @@ describe("Start and container bridge presentation ack", () => {
     );
 
     const flushed: string[] = [];
-    const acks: Array<{ operationId: string; status: string; reason?: string }> = [];
+    const acks: Array<{
+      operationId: string;
+      status: string;
+      reason?: string;
+    }> = [];
     const pendingPresentationTokens = new Map<
       string,
       { sectionId: string; enabled: boolean; token: { operationId: string } }
@@ -1668,7 +1679,11 @@ describe("Start and container bridge presentation ack", () => {
     );
 
     const flushed: string[] = [];
-    const acks: Array<{ operationId: string; status: string; reason?: string }> = [];
+    const acks: Array<{
+      operationId: string;
+      status: string;
+      reason?: string;
+    }> = [];
     const pendingPresentationTokens = new Map<
       string,
       { sectionId: string; enabled: boolean; token: { operationId: string } }

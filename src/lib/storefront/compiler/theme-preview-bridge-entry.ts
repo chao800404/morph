@@ -1388,8 +1388,13 @@ function applyEditorRoute(message) {
     // then names the route it left, which the editor now sets aside, and
     // a destination whose DOM happens to match the old one would give the
     // observer no mutation to report on.
+    //
+    // replace: the editor's move is already in the editor's own address. In
+    // Full Start the editor and the frame share one browser history, so a
+    // pushed frame entry would make the author's next Back pop only the
+    // frame, leaving the editor's address where it was.
     const navigation = Promise.resolve(
-      router.navigate({ to: message.routePath ?? "/" }),
+      router.navigate({ to: message.routePath ?? "/", replace: true }),
     );
     loadUnloadedCommittedLocation(router);
     void navigation

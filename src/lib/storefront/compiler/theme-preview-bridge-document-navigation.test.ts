@@ -153,7 +153,10 @@ describe("a Start page (no document navigation declared)", () => {
 
     page.applyEditorRoute(setRoute("/about"));
 
-    expect(navigate).toHaveBeenCalledExactlyOnceWith({ to: "/about" });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/about",
+      replace: true,
+    });
     expect(page.assigned).toEqual([]);
   });
 
