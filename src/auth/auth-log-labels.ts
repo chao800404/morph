@@ -41,6 +41,7 @@ export function describeAuthEndpoint(pathname: string): string {
 
 const KNOWN_ERROR_NAMES: ReadonlyMap<string, string> = new Map(
   [
+    "Error",
     "APIError",
     "TypeError",
     "RangeError",
@@ -147,6 +148,7 @@ const BETTER_AUTH_LOG_CATEGORIES: ReadonlyArray<readonly [string, string]> = [
   ],
   ["Endpoint path conflicts", "plugin endpoint path conflict"],
   ["INTERNAL_SERVER_ERROR", "internal server error"],
+  ["Failed to run background task", "background task failed"],
 ];
 
 /**

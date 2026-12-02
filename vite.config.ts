@@ -59,13 +59,10 @@ function tanstackServerFnValidateFix(): Plugin {
           const query = new URLSearchParams(id.slice(queryIndex + 1));
           const fnId = query.get("id");
           if (fnId) {
-            const decoded = JSON.parse(
-              Buffer.from(fnId, "base64url").toString("utf8"),
-            );
+            const decoded = JSON.parse(Buffer.from(fnId, "base64url").toString("utf8"));
             if (typeof decoded.file === "string") {
               let sourceFile = decoded.file;
-              if (sourceFile.startsWith("/@id/"))
-                sourceFile = sourceFile.slice(5);
+              if (sourceFile.startsWith("/@id/")) sourceFile = sourceFile.slice(5);
               else if (sourceFile.startsWith("/@fs/")) {
                 sourceFile = sourceFile.slice(4);
                 sourceFile = sourceFile.replace(/^\/([A-Za-z]:\/)/, "$1");
@@ -163,9 +160,7 @@ function morphAuthSocketDiagnostics(): Plugin {
         const rawUrl = req.url ?? "";
         const pathname = rawUrl.split("?")[0] ?? "";
         if (pathname.includes("/api/auth/")) {
-          const socketId = req.socket
-            ? (socketMap.get(req.socket) ?? "?")
-            : "?";
+          const socketId = req.socket ? socketMap.get(req.socket) ?? "?" : "?";
           const remote = req.socket
             ? describePeer(req.socket.remoteAddress)
             : "unknown";

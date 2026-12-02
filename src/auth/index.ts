@@ -5,6 +5,7 @@ import {
   resolvePublicOrigin,
   type PublicOriginEnv,
 } from "@/server/public-origin";
+import { onBetterAuthApiError } from "./auth-api-error-log";
 import { describeAuthError, logBetterAuthMessage } from "./auth-log-labels";
 import { buildAuthTrustedOrigins } from "./auth-trusted-origins";
 import { DISABLED_AUTH_PATHS } from "./disabled-auth-paths";
@@ -194,7 +195,11 @@ function createAuth(
     baseURL,
     // The default logger prints rejected callback URLs (query values
     // included) and error objects; this one writes a constant category only.
-    logger: { level: "warn", log: logBetterAuthMessage },
+    // No `level`: setting one turns on a second, global logger for
+    // `APIError.message` that bypasses `log` (see auth-api-error-log.ts). The
+    // default level is "warn".
+    logger: { log: logBetterAuthMessage },
+    onAPIError: { onError: onBetterAuthApiError },
     trustedOrigins: buildAuthTrustedOrigins({
       baseURL,
       isProduction: isProductionRuntime((env ?? {}) as PublicOriginEnv),
@@ -417,9 +422,7 @@ export function createStorefrontAuth(
     isProductionRuntime((env ?? {}) as PublicOriginEnv),
   );
   if (!trustedOrigin) {
-    throw new Error(
-      "The request origin does not match the resolved storefront",
-    );
+    throw new Error("The request origin does not match the resolved storefront");
   }
   return createAuth(env, requestUrl, [trustedOrigin], {
     refuseStaffSessions: true,

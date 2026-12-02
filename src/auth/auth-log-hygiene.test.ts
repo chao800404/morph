@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   describeHttpMethod,
@@ -11,7 +12,11 @@ const URL_TEXT = `https://evil.example/cb?token=${SECRET}&next=/x`;
 
 function capture() {
   const lines: string[] = [];
-  const sink = (...a: unknown[]) => void lines.push(JSON.stringify(a));
+  // util.inspect, not JSON: JSON drops an Error's message and stack.
+  const sink = (...a: unknown[]) =>
+    void lines.push(
+      a.map((x) => (typeof x === "string" ? x : inspect(x))).join(" "),
+    );
   vi.spyOn(console, "error").mockImplementation(sink);
   vi.spyOn(console, "warn").mockImplementation(sink);
   vi.spyOn(console, "info").mockImplementation(sink);
@@ -31,7 +36,9 @@ describe("Better Auth logger", () => {
       `If it's a valid URL, please add ${URL_TEXT} to trustedOrigins in your auth config\n`,
       `Current list of trustedOrigins: ${URL_TEXT}`,
     );
+    expect(lines).toHaveLength(2);
     expect(lines[0]).toContain("callback URL rejected (origin mismatch)");
+    expect(lines[1]).toContain("trusted-origins hint withheld");
     for (const line of lines) {
       expect(line).not.toContain(SECRET);
       expect(line).not.toContain("evil.example");
