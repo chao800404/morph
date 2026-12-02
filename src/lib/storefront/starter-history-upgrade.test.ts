@@ -223,23 +223,24 @@ describe("Starter history fixtures", () => {
     );
   });
 
-  it("v28 is the current Starter apart from the files versions 29 and 30 changed, and the pins 33 moved", () => {
+  it("v28 is the current Starter apart from the files versions 29 and 30 changed, and the pins and root 33 changed", () => {
     const { differs, extra, missing } = diffAgainstCurrent(workspace(28));
     expect({ differs, extra, missing }).toEqual({
       differs: [
         "package.json",
         "src/layouts/StorefrontLayout.tsx",
         "src/morph/content.ts",
+        "src/routes/__root.tsx",
       ],
       extra: [],
       missing: [],
     });
   });
 
-  it("v29 is the current Starter apart from the one file version 30 changed, and the pins 33 moved", () => {
+  it("v29 is the current Starter apart from the one file version 30 changed, and the pins and root 33 changed", () => {
     const { differs, extra, missing } = diffAgainstCurrent(workspace(29));
     expect({ differs, extra, missing }).toEqual({
-      differs: ["package.json", "src/morph/content.ts"],
+      differs: ["package.json", "src/morph/content.ts", "src/routes/__root.tsx"],
       extra: [],
       missing: [],
     });

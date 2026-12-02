@@ -1750,7 +1750,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
 }
 `;
 
-export const STARTER_THEME_ROOT_ROUTE_SOURCE = `import type { ReactNode } from "react";
+export const LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE = `import type { ReactNode } from "react";
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { MorphContentProvider, loadContentSlots } from "../morph/content";
 import StorefrontLayout from "../layouts/StorefrontLayout";
@@ -1798,6 +1798,62 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   );
 }
 `;
+
+/**
+ * The root route, Starter 33 (2026-12-02).
+ *
+ * Starter 32's root (`LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE`, kept byte
+ * for byte above) with one question asked before the content read: whether
+ * the router has already found the location unmatched. Since router-core
+ * 1.171.35 the root's `beforeLoad` runs for such an address too, so the read
+ * ran for a page that does not exist, and where it failed the answer was the
+ * read's error (500) instead of not found (404). The router marks the match
+ * that will show its not-found page (`_notFound`) before any `beforeLoad`
+ * runs; where one is marked, the root reads nothing, and its component
+ * shows only the router's not-found page: the layout is not rendered with
+ * no content behind it, so no section appears with its defaults.
+ *
+ * Every matched page reads exactly as before, and a failed read is still the
+ * root's error with no boundary of its own
+ * (starter-v32-content-read-failure.test.ts): nothing here handles a failure.
+ *
+ * Derived, not copied, so the two cannot drift apart by accident.
+ * starter-v33-content-module.test.ts holds the 32 bytes and the behaviour.
+ */
+export const STARTER_THEME_ROOT_ROUTE_SOURCE = (() => {
+  const edits: ReadonlyArray<readonly [string, string]> = [
+    [
+      `  beforeLoad: async ({ location }) => ({
+    morphContent: await loadContentSlots(location.pathname),
+  }),`,
+      `  // An address no route matches has no page, so nothing is read for it:
+  // the router marks that before this runs, and shows its not-found page.
+  beforeLoad: async ({ location, matches }) => {
+    if (matches.some((match) => match._notFound)) return { morphContent: null };
+    return {
+      morphContent: await loadContentSlots(location.pathname),
+    };
+  },`,
+    ],
+    [
+      `  const { morphContent } = Route.useRouteContext();
+  return (`,
+      `  const { morphContent } = Route.useRouteContext();
+  // Nothing was read: the address matched no route. Only the router's
+  // not-found page is shown, never the layout with no content behind it.
+  if (!morphContent) return <Outlet />;
+  return (`,
+    ],
+  ];
+  let source = LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE;
+  for (const [from, to] of edits) {
+    if (source.split(from).length !== 2) {
+      throw new Error(`Starter 32's root route must contain exactly once: ${from}`);
+    }
+    source = source.replace(from, to);
+  }
+  return source;
+})();
 
 export const STARTER_THEME_ROUTER_SOURCE = `import { createRouter } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";

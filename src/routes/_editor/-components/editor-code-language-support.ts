@@ -305,6 +305,19 @@ declare module "@tanstack/react-router" {
     preload?: boolean;
     cause?: "preload" | "enter" | "stay";
     abortController?: AbortController;
+    /** The matches of the location being loaded, root first. */
+    matches: readonly RouteMatchSummary[];
+  };
+
+  /** What a route match shows of itself while its location loads. */
+  export type RouteMatchSummary = {
+    id: string;
+    routeId: string;
+    pathname: string;
+    params: Record<string, string>;
+    status: "pending" | "success" | "error" | "redirected" | "notFound";
+    /** Set by the router on the match that shows its not-found page. */
+    _notFound?: boolean;
   };
 
   export type RouteHeadResult = {

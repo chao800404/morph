@@ -35,6 +35,7 @@ import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_V29_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
+  LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE,
   STARTER_THEME_CONTENT_MODULE_SOURCE,
   STARTER_THEME_ROOT_ROUTE_SOURCE,
 } from "../starter-theme-v3-files";
@@ -220,11 +221,14 @@ const STARTER_PAGE_MODULE_SOURCES: readonly string[] = [
 
 /**
  * Every Starter root route that loads the raw content into the route context
- * (`loadContentSlots` → `MorphContentProvider`). The root has not changed
- * since the content module was introduced.
+ * (`loadContentSlots` → `MorphContentProvider`). Starter 33's answers an
+ * unmatched address as not found before it reads; Starter 32's is the root
+ * as it was since the content module was introduced. Both hand the content
+ * down the same way.
  */
 const STARTER_ROOT_ROUTE_SOURCES: readonly string[] = [
   STARTER_THEME_ROOT_ROUTE_SOURCE,
+  LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE,
 ];
 
 /**

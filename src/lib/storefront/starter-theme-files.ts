@@ -36,6 +36,7 @@ import {
   LEGACY_STARTER_THEME_HOME_ROUTE_SLOTLESS_SOURCE,
   LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE,
   LEGACY_STARTER_THEME_ROOT_ROUTE_SOURCE,
+  LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE,
   LEGACY_STARTER_THEME_STOREFRONT_PAGE_ROUTE_SOURCE,
   STARTER_THEME_FOOTER_SOURCE,
   STARTER_THEME_V4_NEW_FILES,
@@ -1451,7 +1452,10 @@ function planStarterThemeWorkspaceWrites(
         // Renders the shell but never loads slot values, so an edited heading
         // stayed in the Document and the site kept showing component defaults.
         existingRootRoute.content ===
-          LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE)
+          LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE ||
+        // Read a page's content even for an address no route matches, so an
+        // unknown address could answer the read's error (Starter 33).
+        existingRootRoute.content === LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE)
     ) {
       upgrades.push({
         path: existingRootRoute.path,

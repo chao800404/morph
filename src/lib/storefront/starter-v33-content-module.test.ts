@@ -124,8 +124,8 @@ describe("the Starter content module, 32 to 33", () => {
  * router-core 1.171.35 that read also runs for an address no route matches,
  * so an unknown address with no readable content answered 500, not 404.
  * Starter 33's root asks the router first: where it has already found the
- * location unmatched, the root answers not found and reads nothing. Every
- * matched page still reads, and still fails closed.
+ * location unmatched, the root reads nothing and shows only the router's
+ * not-found page. Every matched page still reads, and still fails closed.
  */
 describe("the Starter root route, 32 to 33", () => {
   it("keeps Starter 32's root byte for byte, for the Themes that still have it", () => {
@@ -145,7 +145,9 @@ describe("the Starter root route, 32 to 33", () => {
     const read = source.indexOf("await loadContentSlots(location.pathname)");
     expect(asked).toBeGreaterThan(-1);
     expect(read).toBeGreaterThan(asked);
-    expect(source.slice(asked, read)).toContain("throw notFound()");
+    expect(source.slice(asked, read)).toContain("return { morphContent: null };");
+    // With nothing read, the layout is not rendered at all.
+    expect(source).toContain("if (!morphContent) return <Outlet />;");
     expect(source).not.toMatch(/errorComponent|onError|catch/);
   });
 
@@ -238,6 +240,6 @@ describe("the Starter root route, 32 to 33", () => {
     expect(reads).toEqual(["/about"]);
     const rootMatch = matched.find((match) => match.routeId === "__root__")!;
     expect(rootMatch.status).toBe("error");
-    expect(String(rootMatch.error)).toContain("No content source.");
+    expect(String(rootMatch.error)).toContain("MorphContentError");
   });
 });

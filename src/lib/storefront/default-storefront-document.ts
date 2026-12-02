@@ -88,8 +88,13 @@ import {
  *     chose stays and the build reports it. An untouched
  *     `src/morph/content.ts` declares its server function's input check
  *     through `.validator()` instead of `.inputValidator()`, which later
- *     Start versions removed. No route, layout or component changes, and the
- *     preview runtime rule is 32's.
+ *     Start versions removed. An untouched `src/routes/__root.tsx` reads no
+ *     content for an address no route matches and shows only the not-found
+ *     page:
+ *     the new router runs the root's read for such an address too, and a
+ *     failed read answered 500 where the page simply does not exist. No
+ *     page route, layout or component changes, and the preview runtime rule
+ *     is 32's.
  */
 export const STOREFRONT_STARTER_TEMPLATE_VERSION = 33;
 
