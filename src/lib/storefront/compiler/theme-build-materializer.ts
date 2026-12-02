@@ -1,3 +1,4 @@
+import { STOREFRONT_STARTER_TEMPLATE_VERSION } from "../default-storefront-document";
 import type {
   StorefrontThemeBuildDTO,
   StorefrontThemeBuildInput,
@@ -16,6 +17,7 @@ import {
   isThemeSourceOnlyPath,
   isThemeStartConfigPath,
   validateThemeStartPackageContract,
+  hasEarlierStarterPins,
 } from "./theme-start-toolchain";
 import { themeFramework, type ThemeFrameworkId } from "../theme-framework";
 import { themeToolchainById } from "../theme-framework/theme-toolchains";
@@ -307,8 +309,13 @@ export function normalizeRevisionSnapshot(
     }
     const packageDiagnostics = validateThemeStartPackageContract(sortedFiles);
     if (packageDiagnostics.length > 0) {
+      // Pins an earlier Starter wrote are moved by the Starter upgrade, not
+      // by hand: say so after the mismatches themselves.
+      const upgrade = hasEarlierStarterPins(sortedFiles)
+        ? ` Apply the Starter upgrade (Starter ${STOREFRONT_STARTER_TEMPLATE_VERSION}) in the editor before building again: package.json still has toolchain versions an earlier Starter wrote.`
+        : "";
       throw new Error(
-        `INVALID_START_PACKAGE: ${packageDiagnostics.join("; ")}`,
+        `INVALID_START_PACKAGE: ${packageDiagnostics.join("; ")}${upgrade}`,
       );
     }
   }

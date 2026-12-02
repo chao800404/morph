@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import {
   createStarterThemeWorkspaceUpgradePlan,
+  starterRootNeedsNotFoundRead,
   starterThemeWorkspaceFiles,
   starterUpgradeAppliesTo,
   type StarterThemeWorkspaceUpgradePlan,
@@ -40,6 +41,10 @@ export type StarterUpgradeChange = {
  * - `needs-route`: its upgrade would add a link to one of those pages while
  *   the Theme does not have it, so it is left as it is rather than written to
  *   link to nothing.
+ * - `root-not-found-manual`: `src/routes/__root.tsx`, kept (it is the
+ *   author's, or it is untouched beside an author's content module) while
+ *   it still reads a page's content for an address no route matches. Starter
+ *   33's change has to be made in it by hand; the editor says which.
  * - `page-not-in-theme`: one of those pages, absent while the Theme has the
  *   other. It is not added and not offered, and nothing says why it is
  *   absent: the files cannot tell a removal from a page that was never there.
@@ -52,7 +57,8 @@ export type StarterUpgradeKeptReason =
   | "origin-unknown"
   | "new-in-starter"
   | "needs-route"
-  | "page-not-in-theme";
+  | "page-not-in-theme"
+  | "root-not-found-manual";
 
 export type StarterUpgradeKept = {
   path: string;
@@ -463,7 +469,14 @@ function reviewPlan(
         target.path,
         optional.has(target.path) ? "page-not-in-theme" : "missing",
       );
-    else if (file.content !== target.content) kept.set(target.path, "changed");
+    else if (file.content !== target.content)
+      kept.set(
+        target.path,
+        target.path === "src/routes/__root.tsx" &&
+          starterRootNeedsNotFoundRead(file.content)
+          ? "root-not-found-manual"
+          : "changed",
+      );
   }
 
   return {

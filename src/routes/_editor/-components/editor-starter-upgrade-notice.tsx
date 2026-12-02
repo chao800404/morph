@@ -223,6 +223,8 @@ const STARTER_KEPT: Record<StarterUpgradeKeptReason, string> = {
     'Not added unless you select it: the Starter now has this page and this Theme does not. Select "Add the Starter\'s new pages" above to add it.',
   "needs-route":
     "Not upgraded: its new version links to a page this Theme does not have, so it is kept as it is.",
+  "root-not-found-manual":
+    "Kept as it is, because this file or src/morph/content.ts is yours, so Starter 33's change was not made. Make it by hand in src/routes/__root.tsx: in beforeLoad, when matches.some((match) => match._notFound) is true, load loadLayoutSlots(location.pathname) instead of loadContentSlots(location.pathname), and give the root route a notFoundComponent. loadLayoutSlots comes from the Starter's src/morph/content.ts. Until then an address with no page reads a page's content that does not exist, and answers an error where that read fails.",
   "page-not-in-theme":
     "Not in this Theme, and not added. Morph cannot tell whether it was removed or never added; add it yourself if you want it.",
 };

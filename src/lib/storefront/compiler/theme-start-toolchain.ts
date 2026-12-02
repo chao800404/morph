@@ -150,6 +150,45 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * still owns the executable toolchain; package.json is the portable Theme
  * declaration shown to customers and AI authoring.
  */
+/**
+ * Whether a `package.json` still carries a toolchain version an earlier
+ * Starter wrote (`PREVIOUS_THEME_START_DEPENDENCY_VERSIONS`): the Theme has
+ * not taken the Starter upgrade that moves those pins, which is what brings
+ * it back to a buildable state. An author's own version is not one of those.
+ */
+export function hasEarlierStarterPins(
+  files: readonly ThemeStartContractFile[],
+): boolean {
+  const packageFile = files.find(
+    (file) => file.path.replace(/\\/g, "/") === "package.json",
+  );
+  if (!packageFile) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(packageFile.content);
+  } catch {
+    return false;
+  }
+  if (!isRecord(parsed)) return false;
+  const stale = (
+    declared: unknown,
+    expected: Readonly<Record<string, string>>,
+  ) =>
+    isRecord(declared) &&
+    Object.entries(expected).some(([name, version]) => {
+      const current = declared[name];
+      return (
+        current !== version &&
+        typeof current === "string" &&
+        (PREVIOUS_THEME_START_DEPENDENCY_VERSIONS[name] ?? []).includes(current)
+      );
+    });
+  return (
+    stale(parsed.dependencies, THEME_START_RUNTIME_DEPENDENCIES) ||
+    stale(parsed.devDependencies, THEME_START_BUILD_DEPENDENCIES)
+  );
+}
+
 export function validateThemeStartPackageContract(
   files: readonly ThemeStartContractFile[],
 ): string[] {
