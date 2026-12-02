@@ -75,7 +75,7 @@ describe("platform native prerender options", () => {
         autoStaticPathsDiscovery: false,
         crawlLinks: false,
         failOnError: true,
-        maxRedirects: 0,
+        maxRedirects: 1,
       },
       pages: [{ path: "/landing", prerender: { enabled: true } }],
     });
