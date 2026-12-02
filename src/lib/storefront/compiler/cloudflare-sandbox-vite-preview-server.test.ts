@@ -5,13 +5,16 @@ import {
   routeRecordTextAnswer,
 } from "../theme-framework/route-manifest-record.test-support";
 import {
+  managedAstroRouteGeneratorVersion,
   MANAGED_START_ROUTE_CONFIG,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
+  ROUTE_MANIFEST_ASTRO_RUNTIME_PATH,
   ROUTE_MANIFEST_HOOKS_PATH,
   ROUTE_MANIFEST_READ_TIMEOUT_MS,
   ROUTE_MANIFEST_RECORD_PATH,
   routeRecordReadCommand,
 } from "../theme-framework/route-manifest-container";
+import { astroRouteManifest } from "../theme-framework/route-manifest-astro-capture";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -4844,6 +4847,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     if (!result.ok) return;
     expect(result.routeManifest).toEqual({
       status: "ok",
+      framework: "tanstack-start",
       inputDigest: JSON.parse(manifestOf(harness.written)).inputDigest,
       generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
       manifestJson: manifestOf(harness.written),
@@ -4983,6 +4987,99 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(result.routeManifest).toEqual({
         status: "unavailable",
         reason: "client-preview",
+      });
+    }
+  });
+});
+
+describe("the route manifest of an Astro preview (design-route-manifest.md, Astro)", () => {
+  const RECORD = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
+  /** What the dev server's astro:routes:resolved hook writes for the pages laid out. */
+  const astroManifestOf = (written: Map<string, string>) => {
+    const pages = [...written]
+      .filter(([file]) => file.startsWith("/workspace/src/pages/"))
+      .map(([file, content]) => ({
+        path: file.slice("/workspace/".length),
+        content,
+      }));
+    return JSON.stringify(
+      astroRouteManifest({
+        routes: pages.map((page) => {
+          const name = page.path.slice("src/pages/".length).replace(/\.astro$/, "");
+          const pattern = name === "index" ? "/" : `/${name}`;
+          return {
+            pattern,
+            entrypoint: page.path,
+            type: "page",
+            origin: "project",
+            isPrerendered: true,
+            pathname: pattern,
+          };
+        }),
+        generatorVersion: managedAstroRouteGeneratorVersion(),
+        inputDigest: routeManifestInputDigest({
+          framework: "astro",
+          generatorVersion: managedAstroRouteGeneratorVersion(),
+          config: null,
+          files: pages,
+        }),
+      }),
+    );
+  };
+  const recording = (harness: Harness, record: (written: Map<string, string>) => string | null) => {
+    const ownExec = harness.session.exec.bind(harness.session);
+    (harness.session as { exec: unknown }).exec = async (command: string) => {
+      if (command === routeRecordReadCommand(RECORD)) {
+        const answered = routeRecordAnswerFor(record(harness.written));
+        return {
+          success: answered.exitCode === 0,
+          exitCode: answered.exitCode,
+          stdout: answered.stdout,
+          stderr: "",
+        };
+      }
+      return ownExec(command);
+    };
+    return harness;
+  };
+  const startAstro = (harness: Harness) =>
+    startWith(harness, {
+      framework: "astro",
+      astroThemes: true,
+      files: astroThemeFiles(),
+      entry: "",
+      previewContent: { templates: {}, pages: {}, contentTicket: 3 },
+    });
+
+  it("lays out the Astro capture, starts astro dev without the Start hook, and answers with the record judged as Astro's", async () => {
+    const harness = recording(createSession("ready"), astroManifestOf);
+    const result = await startAstro(harness);
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(
+      harness.written.has(`/workspace/${ROUTE_MANIFEST_ASTRO_RUNTIME_PATH}`),
+    ).toBe(true);
+    expect(harness.written.has(`/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`)).toBe(
+      false,
+    );
+    expect(harness.envs.at(-1)).not.toHaveProperty("NODE_OPTIONS");
+    if (!result.ok) return;
+    expect(result.routeManifest).toEqual({
+      status: "ok",
+      framework: "astro",
+      inputDigest: JSON.parse(astroManifestOf(harness.written)).inputDigest,
+      generatorVersion: managedAstroRouteGeneratorVersion(),
+      manifestJson: astroManifestOf(harness.written),
+      pages: ["/", "/about", "/ssr"],
+    });
+  });
+
+  it("starts all the same with no record, and says so", async () => {
+    const result = await startAstro(recording(createSession("ready"), () => null));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.routeManifest).toMatchObject({
+        status: "refused",
+        code: "ROUTE_MANIFEST_MISSING",
       });
     }
   });

@@ -10,6 +10,10 @@ import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner
 import { THEME_PREVIEW_START_CLIENT_PATH } from "./theme-preview-start-runtime";
 import { previewContentDigest } from "./theme-preview-content";
 import { previewContentAsCoreWrites } from "./theme-preview-content.test-support";
+import {
+  judgeAstroRouteManifest,
+  type RouteManifestCapture,
+} from "../theme-framework/route-manifest-container";
 
 /**
  * docs/astro-theme-plan.md A6: an Astro Live Preview on the local transport,
@@ -74,6 +78,8 @@ const previewContent = previewContentAsCoreWrites({
 
 let server: LocalVitePreviewServer;
 let origin = "";
+/** The route manifest the start answered with, as the transport judged it. */
+let startedRouteManifest: RouteManifestCapture | undefined;
 
 /** A content snapshot as Core writes one: content, ticket and its hash. */
 async function snapshot(headline: string, contentTicket: number) {
@@ -143,6 +149,7 @@ beforeAll(async () => {
   }
   origin = new URL(started.url).origin;
   expect(started.url).toBe(`${origin}/`);
+  startedRouteManifest = started.routeManifest;
 }, 180_000);
 
 afterAll(async () => {
@@ -193,6 +200,59 @@ describe.skipIf(!available)(
       const html = await (await fetch(`${origin}/`)).text();
       expect(html).toContain(DRAFT);
       expect(html).toContain(`/${THEME_PREVIEW_START_CLIENT_PATH}`);
+    });
+
+    // design-route-manifest.md, Astro: morphAstroPreview()'s
+    // astro:routes:resolved hook records the manifest under astro dev, and
+    // records it again when a page changes.
+    it("records the route manifest Core accepts for the files it laid out, and again after a page's contents change", async () => {
+      expect(startedRouteManifest).toMatchObject({
+        status: "ok",
+        framework: "astro",
+      });
+      if (startedRouteManifest?.status !== "ok") return;
+      expect(startedRouteManifest.pages).toEqual(
+        expect.arrayContaining(["/", "/live", "/sdk"]),
+      );
+      const manifest = JSON.parse(startedRouteManifest.manifestJson) as {
+        nodes: Array<{ id: string; filePath: string; editable: boolean }>;
+      };
+      expect(manifest.nodes).toContainEqual(
+        expect.objectContaining({
+          id: "/live",
+          filePath: "src/pages/live.astro",
+          editable: true,
+        }),
+      );
+
+      const edited = PAGE("route-manifest-v2");
+      await server.writeFiles(PREVIEW_ID, [
+        { path: "src/pages/about.astro", content: edited },
+      ]);
+      const now = files.map((file) =>
+        file.path === "src/pages/about.astro" ? { ...file, content: edited } : file,
+      );
+      // The record of whatever page the other cases left live.astro with.
+      const live = await fs.readFile(
+        path.join(server.workspaceRootFor(PREVIEW_ID), "src/pages/live.astro"),
+        "utf8",
+      );
+      const current = now.map((file) =>
+        file.path === "src/pages/live.astro" ? { ...file, content: live } : file,
+      );
+      let judged: RouteManifestCapture | null = null;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        judged = judgeAstroRouteManifest({
+          text: await server.readRouteManifest(PREVIEW_ID),
+          files: current,
+        });
+        if (judged.status === "ok") break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      expect(judged).toMatchObject({ status: "ok", framework: "astro" });
+      if (judged?.status !== "ok") return;
+      expect(judged.inputDigest).not.toBe(startedRouteManifest.inputDigest);
+      expect(judged.pages).toEqual(startedRouteManifest.pages);
     });
 
     it("keeps Miniflare state out of the workspace", () => {

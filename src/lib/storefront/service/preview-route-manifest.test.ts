@@ -8,19 +8,23 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import {
+  judgeAstroRouteManifest,
   judgeStartRouteManifest,
+  managedAstroRouteGeneratorVersion,
   MANAGED_START_ROUTE_CONFIG,
   ROUTE_MANIFEST_HOOKS_PATH,
   routeManifestWorkspaceFiles,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
   type RouteManifestCapture,
 } from "../theme-framework/route-manifest-container";
+import { ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE } from "../theme-framework/route-manifest-runtime.generated";
+import { astroRouteManifest } from "../theme-framework/route-manifest-astro-capture";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import {
   launchedWithRouteManifestCapture,
   PREVIEW_ROUTE_MANIFEST_LOG_PREFIX,
-  syncRecordsRouteManifest,
-  previewRecordsRouteManifest,
+  syncRouteManifestFramework,
+  previewRouteManifestFramework,
   recordPreviewRouteManifest,
   recordPreviewRouteManifestAfterSync,
   registryStaticPagePaths,
@@ -293,7 +297,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     const waits: number[] = [];
     await recordPreviewRouteManifestAfterSync({
       ...scope,
-      captures: async () => true,
+      captures: async () => "tanstack-start" as const,
       read,
       files: next,
       registryPages: ["/", "/about", "/shop"],
@@ -316,7 +320,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     const read = vi.fn(async () => manifestFor(FILES));
     await recordPreviewRouteManifestAfterSync({
       ...scope,
-      captures: async () => true,
+      captures: async () => "tanstack-start" as const,
       read,
       files: [
         ...FILES,
@@ -350,7 +354,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
       const reader = vi.fn(read);
       await recordPreviewRouteManifestAfterSync({
         ...scope,
-        captures: async () => true,
+        captures: async () => "tanstack-start" as const,
         read: reader,
         files: FILES,
         registryPages: null,
@@ -369,7 +373,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     const registryPages = vi.fn(() => ["/"]);
     await recordPreviewRouteManifestAfterSync({
       ...scope,
-      captures: async () => true,
+      captures: async () => "tanstack-start" as const,
       read: async () => "not a manifest",
       files: FILES,
       registryPages,
@@ -384,35 +388,38 @@ describe("recordPreviewRouteManifestAfterSync", () => {
   });
 });
 
-describe("a sync records only where a start would: a Start Theme in the Start preview", () => {
-  it("is the start's own condition", () => {
+describe("a sync records only where a start would: a Start Theme in the Start preview, an Astro Theme in its Astro preview", () => {
+  it("is the start's own condition, by framework", () => {
     const captures = (
       framework: string | null,
       recorded: string | null,
       deployment?: string,
     ) =>
-      previewRecordsRouteManifest({
+      previewRouteManifestFramework({
         framework,
         recordedPreviewRuntime: recorded,
         deploymentPreviewRuntime: deployment,
       });
-    expect(captures("tanstack-start", "start")).toBe(true);
-    expect(captures(null, "start")).toBe(true);
-    expect(captures("tanstack-start", null, "start")).toBe(true);
+    expect(captures("tanstack-start", "start")).toBe("tanstack-start");
+    expect(captures(null, "start")).toBe("tanstack-start");
+    expect(captures("tanstack-start", null, "start")).toBe("tanstack-start");
     // Client-only Start previews run no generator.
-    expect(captures("tanstack-start", "client")).toBe(false);
-    expect(captures("tanstack-start", null)).toBe(false);
-    expect(captures("tanstack-start", "client", "start")).toBe(false);
-    // Another framework's Theme is never recorded as Start's.
-    expect(captures("astro", "start")).toBe(false);
-    expect(captures("astro", null, "start")).toBe(false);
-    expect(captures("unknown-framework", "start")).toBe(false);
+    expect(captures("tanstack-start", "client")).toBeNull();
+    expect(captures("tanstack-start", null)).toBeNull();
+    expect(captures("tanstack-start", "client", "start")).toBeNull();
+    // An Astro Theme is previewed by its own dev server, whatever runtime a
+    // Start preview would have used, and is recorded as Astro's.
+    expect(captures("astro", "start")).toBe("astro");
+    expect(captures("astro", null)).toBe("astro");
+    expect(captures("astro", "client", "start")).toBe("astro");
+    // A framework Morph does not know is never recorded.
+    expect(captures("unknown-framework", "start")).toBeNull();
   });
 
-  it("an Astro Theme syncing src/routes/x stores nothing, and its record is not even read", async () => {
+  it("a client-only Start preview syncing src/routes/x stores nothing, and its record is not even read", async () => {
     for (const [framework, runtime] of [
-      ["astro", "start"],
       ["tanstack-start", "client"],
+      ["unknown-framework", "start"],
     ] as const) {
       const h = harness();
       // A record the Theme put there itself, valid for these files.
@@ -420,7 +427,7 @@ describe("a sync records only where a start would: a Start Theme in the Start pr
       await recordPreviewRouteManifestAfterSync({
         ...scope,
         captures: async () =>
-          previewRecordsRouteManifest({
+          previewRouteManifestFramework({
             framework,
             recordedPreviewRuntime: runtime,
           }),
@@ -480,36 +487,66 @@ describe("a sync records for the preview that is serving, not for the runtime th
     }
   });
 
+  it("knows an Astro workspace launched with the capture by the Astro runtime Morph laid out, and only that", () => {
+    const astro = { kind: "text", text: ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE } as const;
+    expect(launchedWithRouteManifestCapture(astro, "astro")).toBe(true);
+    // Each framework's marker is its own.
+    expect(launchedWithRouteManifestCapture(astro)).toBe(false);
+    expect(
+      launchedWithRouteManifestCapture({ kind: "text", text: hook }, "astro"),
+    ).toBe(false);
+    for (const read of [
+      { kind: "absent" },
+      { kind: "failed" },
+      { kind: "text", text: `${ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE}// more` },
+    ] as const) {
+      expect(launchedWithRouteManifestCapture(read, "astro"), read.kind).toBe(
+        false,
+      );
+    }
+  });
+
   const saved =
     (runtime: string | null, framework: string | null = null) =>
     async () => ({ framework, recordedPreviewRuntime: runtime });
 
-  it("needs both: the Theme's record says Start, and the serving instance was launched with the capture", async () => {
+  it("needs both: the Theme's record says which framework records, and the serving instance was launched with that capture", async () => {
     const decide = (
       theme: () => Promise<{
         framework: string | null;
         recordedPreviewRuntime: string | null;
       } | null>,
-      serving: () => Promise<boolean>,
-    ) => syncRecordsRouteManifest({ theme, serving });
-    expect(await decide(saved("start"), async () => true)).toBe(true);
+      serving: (framework: string) => Promise<boolean>,
+    ) => syncRouteManifestFramework({ theme, serving });
+    expect(await decide(saved("start"), async () => true)).toBe(
+      "tanstack-start",
+    );
     // Saved as start a moment ago; the client-only preview is still serving.
-    expect(await decide(saved("start"), async () => false)).toBe(false);
+    expect(await decide(saved("start"), async () => false)).toBeNull();
     // Saved back to client; the Start preview is still serving.
-    expect(await decide(saved("client"), async () => true)).toBe(false);
-    expect(await decide(saved("start", "astro"), async () => true)).toBe(false);
+    expect(await decide(saved("client"), async () => true)).toBeNull();
+    // An Astro Theme, asked about its own capture.
+    const asked: string[] = [];
+    expect(
+      await decide(saved("start", "astro"), async (framework) => {
+        asked.push(framework);
+        return true;
+      }),
+    ).toBe("astro");
+    expect(asked).toEqual(["astro"]);
+    expect(await decide(saved(null, "astro"), async () => false)).toBeNull();
     expect(
       await decide(
         async () => null,
         async () => true,
       ),
-    ).toBe(false);
+    ).toBeNull();
     // Unknown is no.
     expect(
       await decide(saved("start"), async () => {
         throw new Error("container gone");
       }),
-    ).toBe(false);
+    ).toBeNull();
     expect(
       await decide(
         async () => {
@@ -517,13 +554,37 @@ describe("a sync records for the preview that is serving, not for the runtime th
         },
         async () => true,
       ),
-    ).toBe(false);
+    ).toBeNull();
   });
 
-  it("does not ask the instance when the Theme's record already says no", async () => {
+  it("does not ask the instance when the Theme's record already says no, or when no file of its framework's routes changed", async () => {
     const serving = vi.fn(async () => true);
-    await syncRecordsRouteManifest({ theme: saved("client"), serving });
+    await syncRouteManifestFramework({ theme: saved("client"), serving });
     expect(serving).not.toHaveBeenCalled();
+    // An Astro Theme whose sync changed src/routes/x only: not its routes.
+    expect(
+      await syncRouteManifestFramework({
+        theme: saved(null, "astro"),
+        changed: ["src/routes/x.tsx", "src/components/Hero.astro"],
+        serving,
+      }),
+    ).toBeNull();
+    // A Start Theme whose sync changed src/pages/x only: not its routes.
+    expect(
+      await syncRouteManifestFramework({
+        theme: saved("start"),
+        changed: ["src/pages/x.astro"],
+        serving,
+      }),
+    ).toBeNull();
+    expect(serving).not.toHaveBeenCalled();
+    expect(
+      await syncRouteManifestFramework({
+        theme: saved(null, "astro"),
+        changed: ["src/pages/about.astro"],
+        serving,
+      }),
+    ).toBe("astro");
   });
 
   it("saved as start while a client-only instance serves: its record is not read and nothing is stored", async () => {
@@ -532,7 +593,7 @@ describe("a sync records for the preview that is serving, not for the runtime th
     await recordPreviewRouteManifestAfterSync({
       ...scope,
       captures: () =>
-        syncRecordsRouteManifest({
+        syncRouteManifestFramework({
           theme: saved("start"),
           // The workspace of a client-only preview holds no capture hook.
           serving: async () =>
@@ -565,7 +626,7 @@ describe("the files a sync left, as the Host judges them", () => {
     const h = harness();
     await recordPreviewRouteManifestAfterSync({
       ...scope,
-      captures: async () => true,
+      captures: async () => "tanstack-start" as const,
       // A record keyed to the text files alone, which would otherwise pass.
       read: async () => manifestFor(FILES),
       files,
@@ -588,7 +649,7 @@ describe("the files a sync left, as the Host judges them", () => {
     const h = harness();
     await recordPreviewRouteManifestAfterSync({
       ...scope,
-      captures: async () => true,
+      captures: async () => "tanstack-start" as const,
       read: async () => manifestFor(FILES),
       files: routeSourceAfterSync({
         prepared: FILES,
@@ -624,5 +685,121 @@ describe("the shadow comparison", () => {
         { path: "src/components/card.tsx", content: "export {};\n" },
       ]),
     ).toEqual(["/", "/shop"]);
+  });
+});
+
+describe("an Astro preview's record", () => {
+  const ASTRO_FILES = [
+    { path: "src/pages/index.astro", content: "<h1>home</h1>" },
+    { path: "src/pages/about.astro", content: "<h1>about</h1>" },
+    { path: "src/pages/[slug].astro", content: "<h1>slug</h1>" },
+    { path: "src/pages/feed.xml.ts", content: "export const GET = () => new Response('');" },
+  ];
+  const astroManifestFor = (files: typeof ASTRO_FILES) =>
+    JSON.stringify(
+      astroRouteManifest({
+        routes: [
+          { pattern: "/about", entrypoint: "src/pages/about.astro", type: "page", origin: "project", isPrerendered: true, pathname: "/about" },
+          { pattern: "/feed.xml", entrypoint: "src/pages/feed.xml.ts", type: "endpoint", origin: "project", isPrerendered: true, pathname: "/feed.xml" },
+          { pattern: "/", entrypoint: "src/pages/index.astro", type: "page", origin: "project", isPrerendered: true, pathname: "/" },
+          { pattern: "/[slug]", entrypoint: "src/pages/[slug].astro", type: "page", origin: "project", isPrerendered: false },
+        ],
+        generatorVersion: managedAstroRouteGeneratorVersion(),
+        inputDigest: routeManifestInputDigest({
+          framework: "astro",
+          generatorVersion: managedAstroRouteGeneratorVersion(),
+          config: null,
+          files,
+        }),
+      }),
+    );
+
+  it("is stored as Astro's, and compared with the Astro route registry", async () => {
+    const h = harness();
+    const capture = judgeAstroRouteManifest({
+      text: astroManifestFor(ASTRO_FILES),
+      files: ASTRO_FILES,
+    });
+    const registryPages = vi.fn((framework: string) =>
+      registryStaticPagePaths(ASTRO_FILES, framework as "astro"),
+    );
+    await recordPreviewRouteManifest({
+      ...scope,
+      when: "start",
+      capture,
+      registryPages,
+      dal: h.dal,
+      log: h.log,
+    });
+    expect(h.upsert).toHaveBeenCalledExactlyOnceWith({
+      themeId: "theme",
+      framework: "astro",
+      inputDigest: (capture as Extract<RouteManifestCapture, { status: "ok" }>)
+        .inputDigest,
+      generatorVersion: managedAstroRouteGeneratorVersion(),
+      manifestJson: astroManifestFor(ASTRO_FILES),
+    });
+    expect(registryPages).toHaveBeenCalledWith("astro");
+    expect(h.lines).toEqual([
+      expect.objectContaining({
+        status: "ok",
+        stored: true,
+        manifestPages: 2,
+        registryPages: 2,
+        onlyInManifest: [],
+        onlyInRegistry: [],
+      }),
+    ]);
+  });
+
+  it("after a sync, is judged as Astro's against the files the sync left", async () => {
+    const h = harness();
+    const next = [
+      ...ASTRO_FILES,
+      { path: "src/pages/contact.astro", content: "<h1>contact</h1>" },
+    ];
+    const reads = [astroManifestFor(ASTRO_FILES), astroManifestFor(next)];
+    await recordPreviewRouteManifestAfterSync({
+      ...scope,
+      captures: async () => "astro" as const,
+      read: async () => reads.shift() ?? null,
+      files: next,
+      registryPages: null,
+      dal: h.dal,
+      log: h.log,
+      wait: async () => {},
+    });
+    expect(h.upsert).toHaveBeenCalledTimes(1);
+    expect(h.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ framework: "astro" }),
+    );
+    expect(h.lines).toEqual([
+      expect.objectContaining({ when: "sync", status: "ok", stored: true }),
+    ]);
+  });
+
+  it("a Start record in an Astro workspace is refused and never stored", async () => {
+    const h = harness();
+    await recordPreviewRouteManifestAfterSync({
+      ...scope,
+      captures: async () => "astro" as const,
+      read: async () => manifestFor(FILES),
+      files: FILES,
+      registryPages: null,
+      dal: h.dal,
+      log: h.log,
+      wait: async () => {},
+    });
+    expect(h.upsert).not.toHaveBeenCalled();
+    expect(h.lines).toEqual([
+      expect.objectContaining({ status: "refused", stored: false }),
+    ]);
+  });
+
+  it("lists the Astro registry's static pages: no endpoint, no dynamic route", () => {
+    expect(registryStaticPagePaths(ASTRO_FILES, "astro")).toEqual([
+      "/",
+      "/about",
+    ]);
   });
 });
