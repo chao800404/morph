@@ -128,11 +128,14 @@ export const safeEmailSchema = z
 
 /**
  * Standardized password validation schema for registration and password changes
- * Requires: minimum 8 characters, at least one uppercase, one lowercase, and one number
+ * Requires: 8 to 128 characters, at least one uppercase, one lowercase, and one number
  */
 export const safePasswordSchema = z
   .string()
   .min(8, "Password must be at least 8 characters")
+  // Better Auth's own limit (maxPasswordLength, default 128), enforced from
+  // 1.7 on by admin user creation and email sign-in too.
+  .max(128, "Password must be at most 128 characters")
   .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
   .regex(/[a-z]/, "Password must contain at least one lowercase letter")
   .regex(/\d/, "Password must contain at least one number");
