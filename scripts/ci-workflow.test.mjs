@@ -32,6 +32,10 @@ import {
   jobKeys,
   withoutComments,
 } from "./ci-workflow.mjs";
+import {
+  STEP_DEADLINE_ALLOWANCE_MS,
+  STEP_DEADLINE_VAR,
+} from "./e2e-step-deadline.mjs";
 
 const workflow = readFileSync(
   new URL("../.github/workflows/ci.yml", import.meta.url),
@@ -888,6 +892,47 @@ test("each E2E job's limit is its setup, Chromium install limit (or image setup 
   }
   // 2 shard/full Start steps + the Stage 3 jobs' 18 container runs.
   assert.equal(limits.length, 2 + 18);
+});
+
+/**
+ * In a job with `container:` a step's timeout-minutes signals the host's
+ * `docker exec`, not the runner inside, so the step ran on to the job's limit
+ * and its upload never ran (CI run 46852513861). Every suite step in such a job
+ * sets the runner's own deadline, and the deadline plus everything the runner
+ * may still do after it ends below the step's limit, with this much to spare
+ * for the process to exit and `docker exec` to return.
+ */
+const STEP_DEADLINE_SPARE_MS = 30_000;
+test("every containerized E2E step ends itself, reports kept, before its own limit", () => {
+  const runsSuite = /(?:run-editor-e2e\.mjs|run-start-preview-shard\.mjs|pnpm test:e2e:local-preview)/;
+  const containerJobs = jobKeys(workflow).filter((key) =>
+    /^ {4}container:/m.test(withoutComments(jobBlock(workflow, key))),
+  );
+  let checked = 0;
+  for (const key of containerJobs) {
+    const steps = withoutComments(jobBlock(workflow, key)).split("\n      - name: ").slice(1);
+    for (const step of steps) {
+      if (!runsSuite.test(/^ {8}run: (.+)$/m.exec(step)?.[1] ?? "")) continue;
+      const name = key + ": " + step.split("\n")[0];
+      const limitMs = Number(/^ {8}timeout-minutes: (\d+)$/m.exec(step)?.[1]) * 60_000;
+      assert.ok(limitMs > 0, name + " needs its own timeout-minutes");
+      const deadline = new RegExp(`^ {10}${STEP_DEADLINE_VAR}: "?([0-9.]+)"?$`, "m").exec(step);
+      assert.ok(deadline, name + " sets " + STEP_DEADLINE_VAR);
+      const deadlineMs = Number(deadline[1]) * 60_000;
+      assert.ok(deadlineMs > 0, name);
+      assert.ok(
+        deadlineMs + STEP_DEADLINE_ALLOWANCE_MS + STEP_DEADLINE_SPARE_MS <= limitMs,
+        `${name}: a ${deadline[1]} min deadline, ${STEP_DEADLINE_ALLOWANCE_MS / 60_000} min after it and the spare must fit the step's ${limitMs / 60_000} min`,
+      );
+      // The deadline fails the step; the evidence still goes up.
+      const upload = steps.find((other) => /uses: actions\/upload-artifact@v4/.test(other));
+      assert.ok(upload && /^ {8}if: always\(\)$/m.test(upload), name + ": the upload runs always");
+      checked += 1;
+    }
+  }
+  // The client shards' step and the full Start shards' step.
+  assert.deepEqual(containerJobs, IMAGE_JOBS);
+  assert.equal(checked, IMAGE_JOBS.length);
 });
 
 test("every E2E run writes a progress line per test, beside the line and JSON reports", () => {

@@ -414,6 +414,7 @@ jobs:
           MORPH_E2E_AUTH_DIAGNOSTICS: "1"
           MORPH_E2E_REQUIRE_CLIENT_LANE: "1"
           MORPH_E2E_REPORT_PATH: test-results/shard-${{ matrix.shard }}.json
+          MORPH_E2E_STEP_DEADLINE_MINUTES: "22"
         run: exec node scripts/run-editor-e2e.mjs --shard=${{ matrix.shard }}/6
         # A time limit on this step, not only on the job (slowest seen: 19 min):
         # the step fails at the limit and the `if: always()` upload after it
@@ -423,6 +424,13 @@ jobs:
         # E2E step limits and a reserve
         # (scripts/ci-workflow.test.mjs). The command is `exec`ed so the
         # platform's cancel signals reach node, not a shell in between.
+        #
+        # In this container job that limit signals the host's `docker exec`,
+        # not the runner inside, so the runner enforces it itself: at
+        # MORPH_E2E_STEP_DEADLINE_MINUTES it interrupts the suite (Playwright
+        # still writes its reports), tears down and fails, all within 1.5 min
+        # (scripts/e2e-step-deadline.mjs) and below this limit
+        # (scripts/ci-workflow.test.mjs).
         timeout-minutes: 24
 
       # One name per attempt: re-running a failed shard keeps the run's earlier
@@ -548,6 +556,7 @@ jobs:
           MORPH_E2E_AUTH_DIAGNOSTICS: "1"
           MORPH_E2E_PREVIEW_RUNTIME: start
           MORPH_E2E_REPORT_PATH: test-results/full-start-${{ matrix.shard }}.json
+          MORPH_E2E_STEP_DEADLINE_MINUTES: "22"
         run: exec node scripts/run-start-preview-shard.mjs ${{ matrix.shard }}
         # A time limit on this step, not only on the job (slowest seen: 20 min):
         # the step fails at the limit and the `if: always()` upload after it
@@ -557,6 +566,13 @@ jobs:
         # E2E step limits and a reserve
         # (scripts/ci-workflow.test.mjs). The command is `exec`ed so the
         # platform's cancel signals reach node, not a shell in between.
+        #
+        # In this container job that limit signals the host's `docker exec`,
+        # not the runner inside, so the runner enforces it itself: at
+        # MORPH_E2E_STEP_DEADLINE_MINUTES it interrupts the suite (Playwright
+        # still writes its reports), tears down and fails, all within 1.5 min
+        # (scripts/e2e-step-deadline.mjs) and below this limit
+        # (scripts/ci-workflow.test.mjs).
         timeout-minutes: 24
 
       # Playwright passes a run whose tests skipped themselves, and every

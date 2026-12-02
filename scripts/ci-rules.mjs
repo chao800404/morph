@@ -57,6 +57,9 @@ export const CI_RULE_PATHS = Object.freeze([
   // throws fails the run, and one could override its result.
   "scripts/e2e-progress-reporter.mjs",
   "scripts/e2e-progress-reporter.test.mjs",
+  // Ends a containerized E2E step whose platform limit cannot reach the runner.
+  "scripts/e2e-step-deadline.mjs",
+  "scripts/e2e-step-deadline.test.mjs",
   "scripts/editor-e2e-shards.mjs",
   "scripts/editor-e2e-start.mjs",
   // Maps the runner's exit and signals to the container step's exit code.
