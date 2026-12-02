@@ -219,12 +219,32 @@ function ReleaseHistorySurface({
       if (!result.success) throw new Error(result.message);
       return result.data;
     },
-    onSuccess: async () => {
+    onSuccess: async (_release, releaseId) => {
       toast.success("Release activated. Production now serves this version.");
+      // The server has just confirmed this release holds the pointer, so the
+      // Live marker moves now. The editor read that carries the pointer is slow
+      // (it also checks the preview), and the marker used to wait for it,
+      // showing the old release as Live until the dialog was reopened.
+      const detailKey = storefrontThemeQueries.detail(
+        storefrontId,
+        themeId,
+      ).queryKey;
+      queryClient.setQueryData(detailKey, (current) =>
+        current?.success
+          ? {
+              ...current,
+              data: {
+                ...current.data,
+                storefront: {
+                  ...current.data.storefront,
+                  activeReleaseId: releaseId,
+                },
+              },
+            }
+          : current,
+      );
       invalidate();
-      await queryClient.invalidateQueries({
-        queryKey: storefrontThemeQueries.detail(storefrontId, themeId).queryKey,
-      });
+      await queryClient.invalidateQueries({ queryKey: detailKey });
     },
     onError: (error: Error) => {
       toast.error(error.message);
