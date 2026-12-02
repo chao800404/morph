@@ -25,6 +25,7 @@ import { withThemeStartBuildIdentity } from "../compiler/theme-morph-sdk";
 import { STARTER_THEME_CONTENT_MODULE_SOURCE } from "../starter-theme-v3-files";
 import { storefrontPageDal } from "./storefront-page.dal";
 import { storefrontThemeDal } from "./storefront-theme.dal";
+import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import { showTemplateSectionAgain } from "./storefront-template-show-again.dal";
 
 let harness: Awaited<ReturnType<typeof openMigratedD1>>;
@@ -138,8 +139,8 @@ async function seedTheme(options: { templateNewsletterShown: boolean }): Promise
     NOW,
   );
   await run(
-    `INSERT INTO storefront_theme_builds (id, storefront_id, theme_id, source_revision_id, status, artifact_prefix, manifest_json, compiler_id, compiler_version, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, 'succeeded', ?5, '{}', 'tailwind-v4-build', ?6, ?7, ?7)`,
+    `INSERT INTO storefront_theme_builds (id, storefront_id, theme_id, source_revision_id, status, artifact_prefix, manifest_json, compiler_id, compiler_version, framework, input_hash_format, toolchain_id, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, 'succeeded', ?5, '{}', 'tailwind-v4-build', ?6, 'tanstack-start', 2, ?8, ?7, ?7)`,
     buildId,
     storefrontId,
     themeId,
@@ -147,6 +148,8 @@ async function seedTheme(options: { templateNewsletterShown: boolean }): Promise
     `themes/${themeId}/builds/${buildId}`,
     withThemeWorkerGuardIdentity(withThemeStartBuildIdentity("1.168.32")),
     NOW,
+    // A publish seals only a Start build made on the current toolchain.
+    themeToolchainForFramework("tanstack-start").id,
   );
   const document = JSON.stringify(documentWith(options.templateNewsletterShown));
   await run(

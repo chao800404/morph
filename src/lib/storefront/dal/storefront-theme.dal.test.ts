@@ -5068,6 +5068,10 @@ describe("publish build resolution", () => {
            '22222222-2222-4222-8222-222222222222', 'succeeded',
            'themes/theme-a/builds/native', '${JSON.stringify(manifestJson).replaceAll("'", "''")}',
            'tanstack-start-native', 'now', 'now');
+        UPDATE storefront_theme_builds
+          SET framework = 'tanstack-start', input_hash_format = 2,
+              toolchain_id = '${themeToolchainForFramework("tanstack-start").id}'
+          WHERE id = '${NATIVE_BUILD}';
         CREATE TABLE IF NOT EXISTS active_pointer_writes (release_id TEXT);
         DELETE FROM active_pointer_writes;
         CREATE TRIGGER IF NOT EXISTS log_active_pointer_writes
