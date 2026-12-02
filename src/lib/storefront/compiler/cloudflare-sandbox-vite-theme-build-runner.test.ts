@@ -725,7 +725,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         [
           "no end marker",
           (text) => ({
-            stdout: whole(text).stdout.replace("morph-route-record-end\n", ""),
+            stdout: whole(text).stdout.replace("\nmorph-route-record-end", ""),
             exitCode: 0,
           }),
         ],

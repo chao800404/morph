@@ -46,6 +46,8 @@ import {
 } from "./route-manifest-container";
 import { routeManifestInputDigest } from "./route-manifest";
 import {
+  asSandboxExecReturns,
+  routeRecordFramePrinted,
   routeRecordKindAnswer,
   routeRecordTextAnswer,
 } from "./route-manifest-record.test-support";
@@ -442,7 +444,21 @@ describe("the bounded record read, run by a real shell", () => {
     const whole = await readAt(file);
     expect(whole.read).toEqual({ kind: "text", text });
     expect(whole.exitCode).toBe(0);
-    expect(whole.stdout).toBe(routeRecordTextAnswer(text).stdout);
+    expect(whole.stdout).toBe(
+      routeRecordFramePrinted("text", new TextEncoder().encode(text)),
+    );
+    // What the Sandbox SDK's exec returns of that same output is the answer
+    // the Host actually parses: the final newline is not there.
+    expect(asSandboxExecReturns(whole.stdout)).toBe(
+      routeRecordTextAnswer(text).stdout,
+    );
+    expect(routeRecordTextAnswer(text).stdout.endsWith("\n")).toBe(false);
+    expect(
+      parseRouteRecordRead({
+        stdout: asSandboxExecReturns(whole.stdout),
+        exitCode: 0,
+      }),
+    ).toEqual({ kind: "text", text });
     fs.writeFileSync(file, "");
     expect((await readAt(file)).read).toEqual({ kind: "text", text: "" });
   });
@@ -518,6 +534,49 @@ describe("the bounded record read, run by a real shell", () => {
     expect(command).not.toMatch(/\bhead\b|\bbase64 \||\[ -[Lfe] /);
   });
 
+  it("reads the answer as the sandbox's exec returns it, with or without the last line's newline, for every kind", () => {
+    const bytes = new TextEncoder().encode('{"schema":"x"}');
+    const printed = routeRecordFramePrinted("text", bytes);
+    for (const stdout of [printed, asSandboxExecReturns(printed)]) {
+      expect(parseRouteRecordRead({ stdout, exitCode: 0 })).toEqual({
+        kind: "text",
+        text: '{"schema":"x"}',
+      });
+    }
+    // An empty record: its empty base64 line is a line like any other.
+    expect(
+      parseRouteRecordRead({
+        stdout: asSandboxExecReturns(
+          routeRecordFramePrinted("text", new Uint8Array()),
+        ),
+        exitCode: 0,
+      }),
+    ).toEqual({ kind: "text", text: "" });
+    for (const kind of [
+      "absent",
+      "symlink",
+      "not-regular",
+      "too-large",
+    ] as const) {
+      const printedKind = routeRecordFramePrinted(kind, new Uint8Array());
+      for (const stdout of [printedKind, asSandboxExecReturns(printedKind)]) {
+        expect(parseRouteRecordRead({ stdout, exitCode: 3 }), kind).toEqual({
+          kind,
+        });
+      }
+    }
+    // Only that one newline is optional: the marker itself is not.
+    expect(
+      parseRouteRecordRead({
+        stdout: asSandboxExecReturns(printed).slice(0, -1),
+        exitCode: 0,
+      }),
+    ).toEqual({ kind: "failed" });
+    expect(
+      parseRouteRecordRead({ stdout: `${printed}\n`, exitCode: 0 }),
+    ).toEqual({ kind: "failed" });
+  });
+
   it("accepts text only from a complete answer: the marker, the stated length and exit 0", () => {
     const whole = routeRecordTextAnswer('{"schema":"x"}');
     expect(parseRouteRecordRead(whole)).toEqual({
@@ -534,7 +593,7 @@ describe("the bounded record read, run by a real shell", () => {
       [
         "no end marker",
         {
-          stdout: whole.stdout.replace("morph-route-record-end\n", ""),
+          stdout: whole.stdout.replace("\nmorph-route-record-end", ""),
           exitCode: 0,
         },
       ],

@@ -6,8 +6,26 @@
  */
 export type RouteRecordAnswer = Readonly<{ stdout: string; exitCode: number }>;
 
-const frame = (kind: string, bytes: Uint8Array) =>
+/**
+ * A command's stdout as the Sandbox SDK's `exec` hands it back. The
+ * container (`@cloudflare/sandbox` 0.12.14, sandbox-container/src/session.ts,
+ * `parseLogFile`) records the output line by line and joins the lines with
+ * a newline again, so the last line's own newline is gone: what the script
+ * printed as `...end\n` arrives as `...end`. Every answer a fake container
+ * gives below has been through this, because every real one has.
+ */
+export function asSandboxExecReturns(printed: string): string {
+  const lines = printed.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.join("\n");
+}
+
+/** What the script prints, byte for byte. */
+export const routeRecordFramePrinted = (kind: string, bytes: Uint8Array) =>
   `morph-route-record ${kind} ${bytes.length}\n${Buffer.from(bytes).toString("base64")}\nmorph-route-record-end\n`;
+
+const frame = (kind: string, bytes: Uint8Array) =>
+  asSandboxExecReturns(routeRecordFramePrinted(kind, bytes));
 
 /** A record read whole: exit 0 and the complete frame. */
 export function routeRecordTextAnswer(text: string): RouteRecordAnswer {
