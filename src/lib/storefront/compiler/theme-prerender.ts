@@ -124,12 +124,14 @@ export function themePrerenderOptions(
       crawlLinks: false,
       concurrency: 1,
       retryCount: 0,
-      // One, for the page's own address only. Start's prerenderer asks for
-      // every page with a trailing slash (/landing/), and a Theme router on
-      // its default (trailingSlash "never") answers that with a redirect to
-      // /landing. Until start-plugin-core 1.171.50 fetch followed it unseen,
-      // so 0 here never counted it; since then the prerenderer follows
-      // redirects itself and counts each one, and 0 fails every page.
+      // One redirect is followed, wherever on this origin it leads: it is
+      // not held to the page's own path. Start's prerenderer asks for every
+      // page with a trailing slash (/landing/), and a Theme router on its
+      // default (trailingSlash "never") answers that with a redirect to
+      // /landing. Until start-plugin-core 1.171.50 fetch followed redirects
+      // unseen, so 0 here never counted any; since then the prerenderer
+      // follows same-origin redirects itself and counts each one, and 0
+      // fails every page.
       maxRedirects: 1,
       failOnError: true,
     },
