@@ -1,14 +1,15 @@
 import {
   boundRouteRecordRead,
   judgeRouteRecordRead,
+  parseRouteRecordRead,
   plansRouteManifestCapture,
   ROUTE_MANIFEST_RECORD_PATH,
   routeManifestNodeOption,
+  routeRecordReadCommand,
   workspaceRouteSource,
   type RouteManifestCapture,
   type RouteRecordRead,
 } from "../theme-framework/route-manifest-container";
-import { ROUTE_MANIFEST_MAX_BYTES } from "../theme-framework/route-manifest";
 import {
   resolveThemeFramework,
   type ThemeFrameworkAdapter,
@@ -407,31 +408,23 @@ export type StartPreviewServerResult =
 export const THEME_PREVIEW_ROUTE_MANIFEST_PATH = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
 
 /**
- * A workspace's route manifest record, read within bounds: its size is
- * asked first, and a record larger than a manifest may be is not loaded;
- * the whole read has a time limit (`boundRouteRecordRead`). The record is
- * the Theme's to write, so neither its size nor its arrival is trusted.
+ * A workspace's route manifest record, read within bounds. The record is
+ * the Theme's to write, so nothing about it is trusted: one command in the
+ * container decides what is at the path and hands back at most one byte
+ * past the cap (`routeRecordReadCommand`), and the whole operation has a
+ * time limit (`boundRouteRecordRead`). The record never travels through
+ * `readFile`, which would load whatever is there.
  */
 export function readSandboxRouteRecord(
-  session: Pick<PreviewServerSession, "readFile" | "exec">,
+  session: Pick<PreviewServerSession, "exec">,
   filePath: string,
   timeoutMs?: number,
 ): Promise<RouteRecordRead> {
   const read = async (): Promise<RouteRecordRead> => {
-    if (!session.readFile) return { kind: "failed" };
-    const sized = await session.exec(`stat -c %s ${filePath}`);
-    if (!sized.success) return { kind: "absent" };
-    const size = Number.parseInt(sized.stdout.trim(), 10);
-    if (!Number.isInteger(size)) return { kind: "failed" };
-    if (size > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
-    const value = await session.readFile(filePath, { encoding: "utf-8" });
-    const text =
-      typeof value === "string"
-        ? value
-        : typeof value.content === "string"
-          ? value.content
-          : null;
-    return text === null ? { kind: "failed" } : { kind: "text", text };
+    const answered = await session.exec(routeRecordReadCommand(filePath));
+    return answered.success
+      ? parseRouteRecordRead(answered.stdout)
+      : { kind: "failed" };
   };
   return boundRouteRecordRead(read(), timeoutMs);
 }
@@ -442,7 +435,7 @@ export function readSandboxRouteRecord(
  * preview runs no generator, and another framework's is not Start's.
  */
 async function readPreviewRouteManifest(
-  session: Pick<PreviewServerSession, "readFile" | "exec">,
+  session: Pick<PreviewServerSession, "exec">,
   prepared: Readonly<{
     workspaceRoot: string;
     routeRegistry: unknown;

@@ -215,7 +215,9 @@ describe("the local Start preview records the route manifest", () => {
         )!,
       );
       const record = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
-      expect(await fs.readFile(record, "utf8")).toContain("morph.route-manifest");
+      expect(await fs.readFile(record, "utf8")).toContain(
+        "morph.route-manifest",
+      );
       const started = await server.start({
         previewId: PREVIEW_ID,
         files: THEME as never,

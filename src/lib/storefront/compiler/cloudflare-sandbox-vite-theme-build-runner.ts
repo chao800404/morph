@@ -1,13 +1,17 @@
 import {
+  boundRouteRecordRead,
   judgeStartRouteManifest,
+  parseRouteRecordRead,
   plansRouteManifestCapture,
+  ROUTE_MANIFEST_BUILD_READ_TIMEOUT_MS,
+  routeRecordReadCommand,
+  type RouteRecordRead,
   ROUTE_MANIFEST_RECORD_PATH,
   ROUTE_MANIFEST_UNSTABLE,
   routeManifestNodeOption,
   routeManifestPrepassCommand,
   workspaceRouteSource,
 } from "../theme-framework/route-manifest-container";
-import { ROUTE_MANIFEST_MAX_BYTES } from "../theme-framework/route-manifest";
 import type { ThemeBuildRouteManifest } from "./theme-build-runner.types";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
@@ -704,7 +708,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         // read after the build can fail the build. A step the sandbox could
         // not do is named by a fixed code and the build goes on without a
         // manifest.
-        let prepassRead: RouteEvidenceRead = { kind: "absent" };
+        let prepassRead: RouteRecordRead = { kind: "absent" };
         let prepassCode: string | null = null;
         let clearFailed = false;
         if (captureRoutes) {
@@ -810,7 +814,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           };
         }
         if (captureRoutes) {
-          const recordedRead: RouteEvidenceRead = clearFailed
+          const recordedRead: RouteRecordRead = clearFailed
             ? { kind: "absent" }
             : await readRouteManifestRecord(sandboxSession, routeRecord);
           // The same generator on the same files gives the same routes. Only
@@ -1503,22 +1507,10 @@ async function readBuildRecord(
   return fileContentToUint8Array(raw);
 }
 
-/**
- * What reading one of a build's two route manifest records gave. `absent` is
- * no file at the path (a pre-pass or a capture that recorded nothing);
- * `unreadable` is a file, or a sandbox, that would not be read. Neither is a
- * manifest, and neither is a disagreement.
- */
-type RouteEvidenceRead =
-  | Readonly<{ kind: "text"; text: string }>
-  | Readonly<{ kind: "absent" }>
-  | Readonly<{ kind: "too-large" }>
-  | Readonly<{ kind: "unreadable" }>;
-
 /** The log's fixed code for a record that was not read; null for one that was. */
 function routeEvidenceCode(
   side: "PREPASS" | "RECORD",
-  read: RouteEvidenceRead,
+  read: RouteRecordRead,
 ): string | null {
   switch (read.kind) {
     case "text":
@@ -1527,45 +1519,40 @@ function routeEvidenceCode(
       return `ROUTE_MANIFEST_${side}_ABSENT`;
     case "too-large":
       return `ROUTE_MANIFEST_${side}_TOO_LARGE`;
-    case "unreadable":
+    case "symlink":
+      return `ROUTE_MANIFEST_${side}_SYMLINK`;
+    case "not-regular":
+      return `ROUTE_MANIFEST_${side}_NOT_REGULAR`;
+    case "timeout":
+      return `ROUTE_MANIFEST_${side}_TIMEOUT`;
+    case "failed":
       return `ROUTE_MANIFEST_${side}_UNREADABLE`;
   }
 }
 
 /**
- * Reads a route manifest record, and never throws. Its size is asked before
- * its body, so a record larger than a manifest may be is not loaded. When
- * the size cannot be had, whether anything is at the path decides between
- * `absent` and `unreadable`.
+ * Reads one of a build's two route manifest records, and never throws. One
+ * command in the container decides what is at the path and hands back at
+ * most one byte past the cap (`routeRecordReadCommand`): the record is the
+ * Theme's to write, so it never travels through `readFile`, and a symbolic
+ * link or a special file there is named, not read. The whole read has a time
+ * limit; one that runs out is `timeout`, which, like every other answer that
+ * is not a record, is no manifest and no disagreement.
  */
-async function readRouteManifestRecord(
+function readRouteManifestRecord(
   sandbox: CloudflareSandboxSession,
   fullPath: string,
-): Promise<RouteEvidenceRead> {
-  const quick = { timeout: 10_000, timeoutMs: 10_000 };
-  try {
-    const sized = await sandbox.exec(`stat -c %s ${fullPath}`, quick);
-    if (!(sized.success ?? sized.exitCode === 0)) {
-      const exists = await sandbox.exec(`test -e ${fullPath}`, quick);
-      return (exists.success ?? exists.exitCode === 0)
-        ? { kind: "unreadable" }
-        : { kind: "absent" };
-    }
-    const size = Number.parseInt((sized.stdout ?? "").trim(), 10);
-    if (!Number.isInteger(size)) return { kind: "unreadable" };
-    if (size > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
-    const read = await sandbox.readFile(fullPath, { encoding: "none" });
-    const raw =
-      read && typeof read === "object" && "content" in read
-        ? read.content
-        : read;
-    return {
-      kind: "text",
-      text: new TextDecoder().decode(await fileContentToUint8Array(raw)),
-    };
-  } catch {
-    return { kind: "unreadable" };
-  }
+): Promise<RouteRecordRead> {
+  const read = async (): Promise<RouteRecordRead> => {
+    const answered = await sandbox.exec(routeRecordReadCommand(fullPath), {
+      timeout: 10_000,
+      timeoutMs: 10_000,
+    });
+    return (answered.success ?? answered.exitCode === 0)
+      ? parseRouteRecordRead(answered.stdout ?? "")
+      : { kind: "failed" };
+  };
+  return boundRouteRecordRead(read(), ROUTE_MANIFEST_BUILD_READ_TIMEOUT_MS);
 }
 
 /** A native build's record, or `undefined` for none or one too large. */

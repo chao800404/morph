@@ -382,7 +382,11 @@ describe("recordPreviewRouteManifestAfterSync", () => {
 
 describe("a sync records only where a start would: a Start Theme in the Start preview", () => {
   it("is the start's own condition", () => {
-    const captures = (framework: string | null, recorded: string | null, deployment?: string) =>
+    const captures = (
+      framework: string | null,
+      recorded: string | null,
+      deployment?: string,
+    ) =>
       previewRecordsRouteManifest({
         framework,
         recordedPreviewRuntime: recorded,

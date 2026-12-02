@@ -36,6 +36,7 @@ import {
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
 } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
 import {
+  previewRecordsRouteManifest,
   recordPreviewRouteManifest,
   recordPreviewRouteManifestAfterSync,
   registryStaticPagePaths,
@@ -1386,6 +1387,22 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
           storefrontId,
           themeId,
           previewId,
+          // Only where a start would have laid the capture out: a Start
+          // Theme in the Start preview, by the Theme's own record.
+          captures: async () => {
+            const editor = await storefrontThemeDal.findEditorContext(
+              storefrontId,
+              themeId,
+            );
+            return editor
+              ? previewRecordsRouteManifest({
+                  framework: editor.theme.framework,
+                  recordedPreviewRuntime: editor.theme.previewRuntime,
+                  deploymentPreviewRuntime: (env as unknown as PreviewEnv)
+                    .MORPH_THEME_PREVIEW_RUNTIME,
+                })
+              : false;
+          },
           read: readRecord,
           files: routeSourceAfterSync({
             prepared: snapshot.prepared,

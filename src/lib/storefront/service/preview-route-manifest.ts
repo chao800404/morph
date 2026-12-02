@@ -3,6 +3,8 @@ import {
   isStaticThemePageRoute,
 } from "../compiler/theme-route-registry";
 import { storefrontThemeRouteManifestDal } from "../dal/storefront-theme-route-manifest.dal";
+import { UNRECORDED_THEME_FRAMEWORK } from "../theme-framework/theme-framework.types";
+import { resolveThemePreviewRuntime } from "../theme-preview-runtime";
 import {
   judgeStartRouteManifest,
   type RouteManifestCapture,
@@ -103,6 +105,30 @@ export function routeSourceAfterSync(input: {
   ];
 }
 
+/**
+ * Whether a Theme's Live Preview records a route manifest: the condition a
+ * start's plan lays the capture out under (`planThemeSandboxWorkspace`), from
+ * the Theme's own record. A TanStack Start Theme, previewed with the full
+ * Start runtime. A client-only Start preview runs no route generator, and
+ * another framework's Theme is never recorded as Start's.
+ */
+export function previewRecordsRouteManifest(input: {
+  /** `storefront_themes.framework`; NULL is TanStack Start. */
+  framework: string | null | undefined;
+  /** `storefront_themes.preview_runtime`. */
+  recordedPreviewRuntime: string | null | undefined;
+  /** `MORPH_THEME_PREVIEW_RUNTIME`. */
+  deploymentPreviewRuntime?: unknown;
+}): boolean {
+  return (
+    (input.framework ?? UNRECORDED_THEME_FRAMEWORK) === "tanstack-start" &&
+    resolveThemePreviewRuntime({
+      recorded: input.recordedPreviewRuntime,
+      deploymentEnvValue: input.deploymentPreviewRuntime,
+    }).runtime === "start"
+  );
+}
+
 type RegistryPages =
   readonly string[] | null | (() => readonly string[] | null);
 
@@ -199,6 +225,13 @@ export async function recordPreviewRouteManifest(
 export async function recordPreviewRouteManifestAfterSync(
   input: RecordScope &
     Readonly<{
+      /**
+       * Whether this preview records at all (`previewRecordsRouteManifest`,
+       * from the Theme's record). Asked first: where it is false, or cannot
+       * be answered, the workspace's record is not read and nothing is
+       * stored, whatever a Theme put at the record's path.
+       */
+      captures: () => Promise<boolean>;
       /** The record's text as it is now; null or a throw for none. */
       read: () => Promise<string | null>;
       /** The workspace's files as this sync left them. */
@@ -210,6 +243,7 @@ export async function recordPreviewRouteManifestAfterSync(
     }>,
 ): Promise<void> {
   try {
+    if (!(await input.captures())) return;
     const wait =
       input.wait ??
       ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));

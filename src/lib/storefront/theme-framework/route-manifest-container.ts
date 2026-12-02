@@ -225,7 +225,12 @@ export type RouteManifestCapture =
     }>
   | Readonly<{
       status: "refused";
-      code: RouteManifestRefusalCode | "ROUTE_MANIFEST_MISSING";
+      code:
+        | RouteManifestRefusalCode
+        | "ROUTE_MANIFEST_MISSING"
+        /** What is at the record's path is not a file the Host reads. */
+        | "ROUTE_MANIFEST_RECORD_SYMLINK"
+        | "ROUTE_MANIFEST_RECORD_NOT_REGULAR";
       reason: string;
     }>
   /** There is nothing to judge: no generator ran, or the source has no key. */
@@ -242,13 +247,74 @@ export type RouteRecordRead =
   | Readonly<{ kind: "absent" }>
   /** Larger than `ROUTE_MANIFEST_MAX_BYTES` by its size; the body was not read. */
   | Readonly<{ kind: "too-large" }>
+  /** A symbolic link is at the path. It is not followed. */
+  | Readonly<{ kind: "symlink" }>
+  /** Something that is no regular file: a directory, a FIFO, a device. */
+  | Readonly<{ kind: "not-regular" }>
   /** The read did not finish within its time limit. */
   | Readonly<{ kind: "timeout" }>
   /** The size or the body could not be read. */
   | Readonly<{ kind: "failed" }>;
 
+/**
+ * The one command a sandbox reads a record with. Check and read are one
+ * step in the container, so nothing the Host is told can go stale between
+ * them, and the Host is handed at most one byte past the cap whatever is at
+ * the path:
+ * - a symbolic link is named and not followed; anything else that is not a
+ *   regular file (a directory, a FIFO, a device) is named and not opened, so
+ *   a FIFO with no writer cannot hold the read;
+ * - a regular file is read with `head -c`, at most the cap and one byte,
+ *   under `timeout` where the image has it, in case the file is swapped for
+ *   something that blocks after the check;
+ * - the bytes travel as base64 on stdout, after one line saying what was
+ *   found (`parseRouteRecordRead`).
+ *
+ * The path is Morph's own (the record's, or the pre-pass's temp file) and
+ * is refused unless it needs no quoting.
+ */
+export function routeRecordReadCommand(file: string): string {
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(file)) {
+    throw new Error(
+      "ROUTE_MANIFEST_RECORD_PATH_UNSAFE: a record is read at an absolute path of plain characters only.",
+    );
+  }
+  const path = `'${file}'`;
+  return [
+    `if [ -L ${path} ]; then echo symlink;`,
+    `elif [ ! -e ${path} ]; then echo absent;`,
+    `elif [ ! -f ${path} ]; then echo not-regular;`,
+    `else echo file; t=''; command -v timeout >/dev/null 2>&1 && t='timeout 5';`,
+    `$t head -c ${ROUTE_MANIFEST_MAX_BYTES + 1} ${path} | base64 | tr -d '\\n'; echo; fi`,
+  ].join(" ");
+}
+
+/** What `routeRecordReadCommand` printed, as a read. Anything else is `failed`. */
+export function parseRouteRecordRead(stdout: string): RouteRecordRead {
+  const newline = stdout.indexOf("\n");
+  if (newline < 0) return { kind: "failed" };
+  const found = stdout.slice(0, newline);
+  const rest = stdout.slice(newline + 1).trim();
+  if (found === "absent" || found === "symlink" || found === "not-regular") {
+    return rest === "" ? { kind: found } : { kind: "failed" };
+  }
+  if (found !== "file" || !/^[A-Za-z0-9+/]*={0,2}$/.test(rest)) {
+    return { kind: "failed" };
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(rest), (character) => character.charCodeAt(0));
+  } catch {
+    return { kind: "failed" };
+  }
+  if (bytes.length > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
+  return { kind: "text", text: new TextDecoder().decode(bytes) };
+}
+
 /** How long a preview start waits for its workspace's record. */
 export const ROUTE_MANIFEST_READ_TIMEOUT_MS = 3_000;
+/** How long a build waits for one of its two records. */
+export const ROUTE_MANIFEST_BUILD_READ_TIMEOUT_MS = 15_000;
 
 /**
  * A record read held to a time limit, and never rejecting: a read that
@@ -293,6 +359,18 @@ export function judgeRouteRecordRead(
         status: "refused",
         code: "ROUTE_MANIFEST_INVALID",
         reason: `the route manifest is larger than ${ROUTE_MANIFEST_MAX_BYTES} bytes`,
+      };
+    case "symlink":
+      return {
+        status: "refused",
+        code: "ROUTE_MANIFEST_RECORD_SYMLINK",
+        reason: "a symbolic link is where the route manifest record should be",
+      };
+    case "not-regular":
+      return {
+        status: "refused",
+        code: "ROUTE_MANIFEST_RECORD_NOT_REGULAR",
+        reason: "the route manifest record is not a regular file",
       };
     case "timeout":
       return { status: "unavailable", reason: "record-read-timeout" };

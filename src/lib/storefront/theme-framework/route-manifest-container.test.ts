@@ -17,12 +17,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   planThemeSandboxWorkspace,
   unplannedWorkspaceFiles,
 } from "../compiler/theme-sandbox-workspace";
-import { refuseThemeWorkspacePath } from "../compiler/theme-workspace-path";
+import { isRouteManifestRecordsPath } from "../compiler/theme-workspace-path";
+import {
+  isPreviewSyncSkippedPath,
+  syncPreviewFiles,
+} from "../service/preview-file-sync";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "../compiler/sandbox-vite-theme-build-runner.types";
 import {
   judgeRouteRecordRead,
@@ -327,24 +331,51 @@ describe(".morph/records is Morph's: a Theme's file is never placed there", () =
       ).toEqual([]);
     }
     expect(
-      plan([{ path: ".morph/records", content: "a file" }], "build")
-        .workspaceFiles.map((file) => file.path),
+      plan(
+        [{ path: ".morph/records", content: "a file" }],
+        "build",
+      ).workspaceFiles.map((file) => file.path),
     ).not.toContain("/workspace/.morph/records");
   });
 
-  it("refuses the path to a sync and to authoring", () => {
+  it("never writes the path in a sync: a saved file there is skipped, not written", async () => {
     for (const file of [
       ROUTE_MANIFEST_RECORD_PATH,
       ".morph/records",
       ".morph/records/other.json",
       ".morph\\records\\route-manifest.json",
     ]) {
-      expect(refuseThemeWorkspacePath(file), file).toMatch(
-        /^RESERVED_THEME_PREVIEW_PATH: /,
-      );
+      expect(isRouteManifestRecordsPath(file), file).toBe(true);
+      expect(isPreviewSyncSkippedPath(file), file).toBe(true);
     }
-    expect(refuseThemeWorkspacePath(".morph/recordsx/a.json")).toBeNull();
-    expect(refuseThemeWorkspacePath("src/.morph/records/a.json")).toBeNull();
+    for (const file of [
+      ".morph/recordsx/a.json",
+      "src/.morph/records/a.json",
+    ]) {
+      expect(isRouteManifestRecordsPath(file), file).toBe(false);
+      expect(isPreviewSyncSkippedPath(file), file).toBe(false);
+    }
+    const write = vi.fn(async () => ({ changed: [], unchanged: [] }));
+    const result = await syncPreviewFiles({
+      files: [
+        { path: ROUTE_MANIFEST_RECORD_PATH, content: "{}", baseVersion: 1 },
+      ] as never,
+      readSaved: async () => ({
+        files: new Map([
+          [ROUTE_MANIFEST_RECORD_PATH, { content: "{}", version: 1 }],
+        ]) as never,
+        generation: 1,
+        sourceFiles: [{ path: ROUTE_MANIFEST_RECORD_PATH, content: "{}" }],
+      }),
+      prepare: (files) => files,
+      isGenerated: isPreviewSyncSkippedPath,
+      write,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      skipped: [ROUTE_MANIFEST_RECORD_PATH],
+    });
+    expect(write).toHaveBeenCalledWith([], 1);
   });
 
   it("keeps the record of a workspace that captures, and counts it unplanned (to be removed) in one that does not", () => {
@@ -363,7 +394,10 @@ describe(".morph/records is Morph's: a Theme's file is never placed there", () =
     // Switched to the client-only preview: no generator runs, and the record
     // an earlier start left is stale.
     expect(
-      unplannedWorkspaceFiles(listed, plan([], "preview-server").workspaceFiles),
+      unplannedWorkspaceFiles(
+        listed,
+        plan([], "preview-server").workspaceFiles,
+      ),
     ).toEqual([`/workspace/${ROUTE_MANIFEST_RECORD_PATH}`]);
   });
 });

@@ -65,6 +65,7 @@ import type {
   ThemePreviewServer,
 } from "./theme-preview-server.types";
 import {
+  isRouteManifestRecordsPath,
   isWorkspaceGeneratedThemePath,
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
@@ -460,23 +461,55 @@ async function routeManifestOf(
 }
 
 /**
- * A workspace's route manifest record off disk, its size checked before its
- * body is read: the record is the Theme's to write, and one larger than a
- * manifest may be is never loaded. A path with nothing at it is `absent`;
- * anything else that cannot be read is `failed`.
+ * A workspace's route manifest record off disk, within bounds. The record
+ * is the Theme's to write, so the path is opened once and everything is
+ * decided on that descriptor:
+ * - `O_NOFOLLOW`: a symbolic link is named, not followed;
+ * - `O_NONBLOCK`: opening a FIFO or a device returns at once, and `fstat`
+ *   on the descriptor then names anything that is no regular file;
+ * - at most the cap and one byte are read from it, so a file that grows or
+ *   is replaced after the open still cannot load more.
+ * A path with nothing at it is `absent`; anything else that cannot be read
+ * is `failed`.
  */
 export async function readLocalRouteRecord(
   file: string,
 ): Promise<RouteRecordRead> {
+  let handle: Awaited<ReturnType<typeof fs.open>>;
   try {
-    const { size } = await fs.stat(file);
-    if (size > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
-    return { kind: "text", text: await fs.readFile(file, "utf8") };
+    handle = await fs.open(
+      file,
+      fsSync.constants.O_RDONLY |
+        fsSync.constants.O_NOFOLLOW |
+        fsSync.constants.O_NONBLOCK,
+    );
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR"
-      ? { kind: "absent" }
-      : { kind: "failed" };
+    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "absent" };
+    // What `O_NOFOLLOW` answers for a symbolic link (EMLINK on some BSDs).
+    if (code === "ELOOP" || code === "EMLINK") return { kind: "symlink" };
+    return { kind: "failed" };
+  }
+  try {
+    if (!(await handle.stat()).isFile()) return { kind: "not-regular" };
+    const buffer = Buffer.alloc(ROUTE_MANIFEST_MAX_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        length,
+        buffer.length - length,
+        length,
+      );
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
+    return { kind: "text", text: buffer.subarray(0, length).toString("utf8") };
+  } catch {
+    return { kind: "failed" };
+  } finally {
+    await handle.close().catch(() => {});
   }
 }
 
@@ -1777,6 +1810,12 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       if (isWorkspaceGeneratedThemePath(file.path)) {
         throw new Error(
           `RESERVED_THEME_GENERATED_PATH: Theme source cannot replace the generated workspace file "${file.path}"`,
+        );
+      }
+      // Morph's in every workspace; a sync skips it before it gets here.
+      if (isRouteManifestRecordsPath(file.path)) {
+        throw new Error(
+          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records: "${file.path}"`,
         );
       }
     }

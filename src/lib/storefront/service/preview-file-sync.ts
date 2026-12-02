@@ -5,16 +5,25 @@ import {
 } from "../preview-sync-guard";
 import { fenceFor } from "../compiler/preview-write-fence";
 import { isThemeSourceOnlyPath } from "../compiler/theme-start-toolchain";
-import { isWorkspaceGeneratedThemePath } from "../compiler/theme-workspace-path";
+import {
+  isRouteManifestRecordsPath,
+  isWorkspaceGeneratedThemePath,
+} from "../compiler/theme-workspace-path";
 
 /**
  * Saved files a preview sync reports as skipped rather than writes: ones the
  * transport generates itself, and ones that stay in the Theme's source only
  * (its own build configuration, its committed route tree). Saving one is not
- * an error; it never reaches the preview's workspace.
+ * an error; it never reaches the preview's workspace. A Theme's own file
+ * under `.morph/records` is one of them: that directory is where Morph's
+ * code in the workspace leaves records for the Host.
  */
 export function isPreviewSyncSkippedPath(path: string): boolean {
-  return isWorkspaceGeneratedThemePath(path) || isThemeSourceOnlyPath(path);
+  return (
+    isWorkspaceGeneratedThemePath(path) ||
+    isThemeSourceOnlyPath(path) ||
+    isRouteManifestRecordsPath(path)
+  );
 }
 
 /**
@@ -92,9 +101,11 @@ export async function syncPreviewFiles(args: {
   // All or nothing. A sync written in part would leave the preview showing
   // neither this tab's edit nor the newer save, and the tab would be told its
   // edit had arrived.
-  const { files: saved, generation, sourceFiles } = await args.readSaved(
-    args.files.map((file) => file.path),
-  );
+  const {
+    files: saved,
+    generation,
+    sourceFiles,
+  } = await args.readSaved(args.files.map((file) => file.path));
   const stalePaths = stalePreviewSyncPaths(args.files, saved);
   if (stalePaths.length > 0) return { ok: false, stalePaths };
 
@@ -109,7 +120,9 @@ export async function syncPreviewFiles(args: {
   // snapshot read.
   const snapshotVersions = new Map(
     sourceFiles.flatMap((file) =>
-      typeof file.version === "number" ? [[file.path, file.version] as const] : [],
+      typeof file.version === "number"
+        ? [[file.path, file.version] as const]
+        : [],
     ),
   );
 

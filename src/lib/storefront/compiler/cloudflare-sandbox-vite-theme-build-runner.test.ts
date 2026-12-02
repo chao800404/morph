@@ -466,7 +466,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
                 file === RECORD
                   ? answers.recordedAs
                   : answers.prepassAs;
-              if (answer === "stalled") return new Promise(() => {});
+              if (answer === "stalled") return new Promise<never>(() => {});
               if (answer) return { ...ok, stdout: `${answer}\n` };
               const text = textAt(file, mock.writtenFiles);
               return {
