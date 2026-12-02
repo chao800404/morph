@@ -370,6 +370,32 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
     },
   );
 
+  it("records the route manifest the runner read from the same run, and none when it gave none", async () => {
+    seedStorefront("storefront-1");
+    seedTheme("storefront-1", "theme-1");
+    seedRevision("storefront-1", "theme-1", "rev-routes", 1, [
+      { path: "src/index.tsx", content: "export default () => <h1>Home</h1>;" },
+    ]);
+    const fake = new FakeThemeBuildRunner({ shouldSucceed: true });
+    const routeManifest = { json: '{"pages":[]}', digest: "e".repeat(64) };
+    const build = await service.requestPreviewBuild({
+      storefrontId: "storefront-1",
+      themeId: "theme-1",
+      sourceRevisionId: "rev-routes",
+      createdBy: "user-test",
+      runner: {
+        id: fake.id,
+        isolation: fake.isolation,
+        run: async (input: Parameters<typeof fake.run>[0]) => {
+          const result = await fake.run(input);
+          return result.success ? { ...result, routeManifest } : result;
+        },
+      } as never,
+    });
+    expect(build.status).toBe("succeeded");
+    expect(build.routeManifestDigest).toBe("e".repeat(64));
+  });
+
   it("tells the runner whether its build is still running, and stops saying so once it is cancelled", async () => {
     seedStorefront("storefront-1");
     seedTheme("storefront-1", "theme-1");

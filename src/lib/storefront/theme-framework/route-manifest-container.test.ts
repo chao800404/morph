@@ -1,0 +1,396 @@
+// @vitest-environment node
+/**
+ * The route manifest through the real launch paths (design-route-manifest.md
+ * correction C1): the workspace Morph plans, the module hook its Node process
+ * is started with, the real Start plugin resolving its own config, and the
+ * real generator the router plugin constructs.
+ *
+ * Each case starts a Node process the way its entry point does (`--import`
+ * of the planned hook file, the workspace as the working directory) and has
+ * Vite resolve the planned config, which is where the router plugin runs the
+ * generator. What is asserted is that the record that process wrote is the
+ * one Core accepts against its own config: the effective config Vite used is
+ * the one Core judges with.
+ */
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterAll, describe, expect, it } from "vitest";
+import { planThemeSandboxWorkspace } from "../compiler/theme-sandbox-workspace";
+import { DEFAULT_APPROVED_DEPENDENCIES } from "../compiler/sandbox-vite-theme-build-runner.types";
+import {
+  judgeStartRouteManifest,
+  MANAGED_START_ROUTE_CONFIG,
+  MANAGED_START_ROUTE_GENERATOR_VERSION,
+  ROUTE_MANIFEST_HOOKS_PATH,
+  ROUTE_MANIFEST_LOADER_PATH,
+  ROUTE_MANIFEST_PREPASS_PATH,
+  ROUTE_MANIFEST_RECORD_PATH,
+  ROUTE_MANIFEST_RUNTIME_PATH,
+  routeManifestNodeOption,
+  routeManifestPrepassCommand,
+  workspaceRouteSource,
+} from "./route-manifest-container";
+import { routeManifestInputDigest } from "./route-manifest";
+
+const run = promisify(execFile);
+
+const route = (id: string, body = "null") =>
+  `import { createFileRoute } from "@tanstack/react-router";\nexport const Route = createFileRoute("${id}")({ component: () => ${body} });\n`;
+const THEME = [
+  {
+    path: "morph.theme.json",
+    content: JSON.stringify({
+      entry: "src/routes/index.tsx",
+      router: { framework: "tanstack-start" },
+    }),
+  },
+  {
+    path: "src/router.tsx",
+    content: `import { createRouter } from "@tanstack/react-router";\nimport { routeTree } from "./routeTree.gen";\nexport function getRouter() { return createRouter({ routeTree }); }\n`,
+  },
+  {
+    path: "src/routes/__root.tsx",
+    content: `import { createRootRoute, Outlet } from "@tanstack/react-router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
+  },
+  { path: "src/routes/index.tsx", content: route("/", "<h1>Home</h1>") },
+  { path: "src/routes/shop.tsx", content: route("/shop", "<h1>Shop</h1>") },
+  {
+    path: "src/routes/products/$handle.tsx",
+    content: route("/products/$handle"),
+  },
+];
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+});
+
+type Planned = Extract<
+  ReturnType<typeof planThemeSandboxWorkspace>,
+  { ok: true }
+>;
+
+/** The plan laid out on disk, with the toolchain linked as a transport links it. */
+function layOut(
+  mode: "build" | "preview-server",
+  options: { previewRuntime?: "start" } = {},
+): { root: string; plan: Planned } {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "morph-route-launch-")),
+  );
+  roots.push(root);
+  const plan = planThemeSandboxWorkspace({
+    files: THEME,
+    entry: "src/routes/index.tsx",
+    buildId: "route-manifest-launch",
+    dependencies: {},
+    approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+    mode,
+    hostWorkspaceRoot: root,
+    toolchainRoot: process.cwd(),
+    ...(mode === "preview-server"
+      ? { previewContent: { templates: {}, pages: {} } as never }
+      : {}),
+    ...options,
+  });
+  if (!plan.ok) throw new Error(plan.errorMessage);
+  for (const file of plan.workspaceFiles) {
+    if (!("content" in file)) continue;
+    const target = path.join(root, file.path.slice("/workspace/".length));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, file.content);
+  }
+  fs.symlinkSync(
+    path.join(process.cwd(), "node_modules"),
+    path.join(root, "node_modules"),
+    "dir",
+  );
+  return { root, plan };
+}
+
+/**
+ * Vite resolving the planned config in a process started as the entry point
+ * starts it. The router plugin runs the generator in `configResolved`, so
+ * this is the generator run of a `vite build` or a `vite` dev server without
+ * the bundling or the listening after it.
+ */
+async function resolveConfigAsLaunched(
+  root: string,
+  command: "build" | "serve",
+  env: Record<string, string>,
+  withHook = true,
+): Promise<void> {
+  const driver = path.join(root, ".route-manifest-launch.mjs");
+  fs.writeFileSync(
+    driver,
+    `import { resolveConfig } from "vite";\nawait resolveConfig({ configFile: ${JSON.stringify(path.join(root, "vite.config.ts"))}, root: ${JSON.stringify(root)}, logLevel: "silent" }, ${JSON.stringify(command)});\nprocess.exit(0);\n`,
+  );
+  try {
+    await run(process.execPath, [driver], {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        ...env,
+        NODE_OPTIONS: [
+          "--unhandled-rejections=strict",
+          ...(withHook ? [routeManifestNodeOption(root)] : []),
+        ].join(" "),
+      },
+      timeout: 120_000,
+    });
+  } finally {
+    fs.rmSync(driver);
+  }
+}
+
+const readRecord = (root: string) => {
+  const file = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+};
+
+describe("the managed build's Vite process (cloudflare-sandbox-vite-theme-build-runner.ts)", () => {
+  it("plans the hook, the loader, the runtime and the pre-pass into .morph/", () => {
+    const { plan } = layOut("build");
+    const paths = plan.workspaceFiles.map((file) => file.path);
+    for (const file of [
+      ROUTE_MANIFEST_HOOKS_PATH,
+      ROUTE_MANIFEST_LOADER_PATH,
+      ROUTE_MANIFEST_RUNTIME_PATH,
+      ROUTE_MANIFEST_PREPASS_PATH,
+    ]) {
+      expect(paths, file).toContain(`/workspace/${file}`);
+    }
+  });
+
+  it("records, through the real Start plugin, the manifest Core accepts with its own config; the pre-pass gives the same bytes and writes nothing", async () => {
+    const { root, plan } = layOut("build");
+
+    // The pre-pass first, as the runner runs it.
+    const before = fs.readdirSync(root, { recursive: true }).sort();
+    const out = path.join(os.tmpdir(), `${path.basename(root)}-prepass.json`);
+    roots.push(out);
+    const [node, ...args] = routeManifestPrepassCommand(root, out).split(" ");
+    expect(node).toBe("node");
+    await run(process.execPath, args, {
+      cwd: root,
+      env: { PATH: process.env.PATH ?? "", NODE_ENV: "production" },
+      timeout: 120_000,
+    });
+    expect(fs.readdirSync(root, { recursive: true }).sort()).toEqual(before);
+    const prepass = fs.readFileSync(out, "utf8");
+
+    await resolveConfigAsLaunched(root, "build", {
+      NODE_ENV: "production",
+      MORPH_THEME_BUILD_TARGET: "runtime",
+    });
+    const recorded = readRecord(root);
+    expect(recorded).toBe(prepass);
+
+    const judged = judgeStartRouteManifest({
+      text: recorded,
+      files: workspaceRouteSource(plan.workspaceFiles),
+    });
+    expect(judged).toMatchObject({
+      status: "ok",
+      generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+    });
+    if (judged.status !== "ok") return;
+    // The effective config the plugin handed its generator is Core's own.
+    const manifest = JSON.parse(judged.manifestJson) as {
+      config: unknown;
+      generator: { version: string };
+      pages: Array<{ path: string; routeId: string; dynamic: boolean }>;
+    };
+    expect(manifest.config).toEqual(MANAGED_START_ROUTE_CONFIG);
+    expect(manifest.generator.version).toBe(
+      MANAGED_START_ROUTE_GENERATOR_VERSION,
+    );
+    expect(manifest.pages).toEqual([
+      { path: "/", routeId: "/", dynamic: false },
+      {
+        path: "/products/$handle",
+        routeId: "/products/$handle",
+        dynamic: true,
+      },
+      { path: "/shop", routeId: "/shop", dynamic: false },
+    ]);
+  }, 240_000);
+
+  it("without the hook the same process records nothing", async () => {
+    const { root } = layOut("build");
+    await resolveConfigAsLaunched(
+      root,
+      "build",
+      { NODE_ENV: "production", MORPH_THEME_BUILD_TARGET: "runtime" },
+      false,
+    );
+    expect(readRecord(root)).toBeNull();
+  }, 240_000);
+});
+
+describe("the container preview's dev server (cloudflare-sandbox-vite-preview-server.ts)", () => {
+  it("records, through the real Start plugin, the manifest Core accepts for the files it laid out", async () => {
+    const { root, plan } = layOut("preview-server", {
+      previewRuntime: "start",
+    });
+    await resolveConfigAsLaunched(root, "serve", { NODE_ENV: "development" });
+    const judged = judgeStartRouteManifest({
+      text: readRecord(root),
+      files: workspaceRouteSource(plan.workspaceFiles),
+    });
+    expect(judged).toMatchObject({ status: "ok" });
+    if (judged.status !== "ok") return;
+    expect(JSON.parse(judged.manifestJson).config).toEqual(
+      MANAGED_START_ROUTE_CONFIG,
+    );
+    expect(judged.pages).toEqual(["/", "/shop"]);
+  }, 240_000);
+
+  it("plans no capture for the client-only preview, whose Vite runs no generator", () => {
+    const { plan } = layOut("preview-server");
+    expect(
+      plan.workspaceFiles.some((file) =>
+        file.path.includes("route-manifest"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("judgeStartRouteManifest: Core's own config, version and files", () => {
+  const files = THEME.filter((file) => file.path.startsWith("src/"));
+  const digest = routeManifestInputDigest({
+    framework: "tanstack-start",
+    generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+    config: MANAGED_START_ROUTE_CONFIG,
+    files,
+  });
+  const manifest = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      schema: "morph.route-manifest/1",
+      framework: "tanstack-start",
+      generator: {
+        name: "@tanstack/router-generator",
+        version: MANAGED_START_ROUTE_GENERATOR_VERSION,
+      },
+      config: MANAGED_START_ROUTE_CONFIG,
+      inputDigest: digest,
+      status: "ok",
+      nodes: [
+        {
+          id: "__root__",
+          fullPath: "/",
+          filePath: "src/routes/__root.tsx",
+          parentId: null,
+          kind: "root",
+          virtual: false,
+        },
+        {
+          id: "/",
+          fullPath: "/",
+          filePath: "src/routes/index.tsx",
+          parentId: "__root__",
+          kind: "index",
+          virtual: false,
+        },
+      ],
+      pages: [{ path: "/", routeId: "/", dynamic: false }],
+      ...overrides,
+    });
+
+  it("accepts a manifest for exactly these files", () => {
+    expect(judgeStartRouteManifest({ text: manifest(), files })).toEqual({
+      status: "ok",
+      inputDigest: digest,
+      generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+      manifestJson: manifest(),
+      pages: ["/"],
+    });
+  });
+
+  it("has no record to judge", () => {
+    expect(judgeStartRouteManifest({ text: null, files })).toEqual({
+      status: "refused",
+      code: "ROUTE_MANIFEST_MISSING",
+      reason: expect.any(String),
+    });
+  });
+
+  it("refuses a manifest that carries Core's digest and declares its own routes directory", () => {
+    const moved = files.map((file) => ({
+      ...file,
+      path: file.path.replace("src/routes/", "src/elsewhere/"),
+    }));
+    expect(
+      judgeStartRouteManifest({
+        text: manifest({
+          config: {
+            ...MANAGED_START_ROUTE_CONFIG,
+            routesDirectory: "src/elsewhere",
+          },
+        }),
+        files: [...files, ...moved],
+      }),
+    ).toMatchObject({ status: "refused", code: "ROUTE_MANIFEST_INVALID" });
+  });
+
+  it("refuses a manifest recorded for other route file contents", () => {
+    expect(
+      judgeStartRouteManifest({
+        text: manifest(),
+        files: files.map((file) =>
+          file.path === "src/routes/shop.tsx"
+            ? { ...file, content: "export const nothing = 1;\n" }
+            : file,
+        ),
+      }),
+    ).toMatchObject({ status: "refused", code: "ROUTE_MANIFEST_STALE" });
+  });
+
+  it("refuses a generator version other than the toolchain's own record", () => {
+    expect(
+      judgeStartRouteManifest({
+        text: manifest({
+          generator: { name: "@tanstack/router-generator", version: "1.167.40" },
+        }),
+        files,
+      }),
+    ).toMatchObject({
+      status: "refused",
+      code: "ROUTE_MANIFEST_UNSUPPORTED_GENERATOR",
+    });
+  });
+
+  it("has no key for a source with a `__virtual` route config or a binary route file", () => {
+    expect(
+      judgeStartRouteManifest({
+        text: manifest(),
+        files: [...files, { path: "src/routes/__virtual.ts", content: "" }],
+      }),
+    ).toMatchObject({
+      status: "refused",
+      code: "ROUTE_MANIFEST_VIRTUAL_ROUTES",
+    });
+    expect(
+      judgeStartRouteManifest({
+        text: manifest(),
+        files: [...files, { path: "src/routes/hero.png", binary: {} }],
+      }),
+    ).toMatchObject({ status: "unavailable" });
+  });
+
+  it("reads the planned workspace's files by their workspace-relative paths", () => {
+    expect(
+      workspaceRouteSource([
+        { path: "/workspace/src/routes/index.tsx", content: "a" },
+        { path: "/workspace/src/logo.png", binary: { digest: "d", sizeBytes: 1 } },
+      ]),
+    ).toEqual([
+      { path: "src/routes/index.tsx", content: "a" },
+      { path: "src/logo.png", binary: true },
+    ]);
+  });
+});

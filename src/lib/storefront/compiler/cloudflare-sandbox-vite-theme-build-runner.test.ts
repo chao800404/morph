@@ -17,6 +17,14 @@ import {
 } from "./sandbox-toolchain.test-support";
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import {
+  MANAGED_START_ROUTE_CONFIG,
+  MANAGED_START_ROUTE_GENERATOR_VERSION,
+  ROUTE_MANIFEST_HOOKS_PATH,
+  ROUTE_MANIFEST_PREPASS_PATH,
+  ROUTE_MANIFEST_RECORD_PATH,
+} from "../theme-framework/route-manifest-container";
+import { routeManifestInputDigest } from "../theme-framework/route-manifest";
+import {
   PLATFORM_PRERENDER_CONTENT_UNAVAILABLE,
   PLATFORM_PRERENDER_PATH_NOT_SEALED,
 } from "./theme-prerender-content";
@@ -328,7 +336,8 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         env: {
           NODE_ENV: "production",
           MORPH_THEME_BUILD_TARGET: "runtime",
-          NODE_OPTIONS: "--unhandled-rejections=strict",
+          // With the route manifest's capture hook (design-route-manifest.md C1).
+          NODE_OPTIONS: `--unhandled-rejections=strict --import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
         },
       }),
     );
@@ -346,6 +355,243 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         ),
       ).toBe(true);
     }
+  });
+
+  describe("the route manifest of a Start build (design-route-manifest.md C1)", () => {
+    const START_FILES = [
+      {
+        path: "morph.theme.json",
+        content: JSON.stringify({
+          entry: "src/routes/index.tsx",
+          router: { framework: "tanstack-start" },
+        }),
+      },
+      {
+        path: "src/router.tsx",
+        content:
+          "export function getRouter() { return createRouter({ routeTree }); }",
+      },
+      {
+        path: "src/routes/__root.tsx",
+        content: "export const Route = createRootRoute({});",
+      },
+      {
+        path: "src/routes/index.tsx",
+        content: 'export const Route = createFileRoute("/")({});',
+      },
+    ];
+    const RECORD = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
+    const ok = { exitCode: 0, success: true, stdout: "", stderr: "" };
+    type Written = Map<string, string | Uint8Array>;
+
+    /** A manifest for the route files as the build laid them out. */
+    const manifestOf = (
+      written: Written,
+      overrides: Record<string, unknown> = {},
+    ) =>
+      JSON.stringify({
+        schema: "morph.route-manifest/1",
+        framework: "tanstack-start",
+        generator: {
+          name: "@tanstack/router-generator",
+          version: MANAGED_START_ROUTE_GENERATOR_VERSION,
+        },
+        config: MANAGED_START_ROUTE_CONFIG,
+        inputDigest: routeManifestInputDigest({
+          framework: "tanstack-start",
+          generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+          config: MANAGED_START_ROUTE_CONFIG,
+          files: [...written]
+            .filter(([file]) => file.startsWith("/workspace/src/routes/"))
+            .map(([file, content]) => ({
+              path: file.slice("/workspace/".length),
+              content: String(content),
+            })),
+        }),
+        status: "ok",
+        nodes: [
+          {
+            id: "__root__",
+            fullPath: "/",
+            filePath: "src/routes/__root.tsx",
+            parentId: null,
+            kind: "root",
+            virtual: false,
+          },
+          {
+            id: "/",
+            fullPath: "/",
+            filePath: "src/routes/index.tsx",
+            parentId: "__root__",
+            kind: "index",
+            virtual: false,
+          },
+        ],
+        pages: [{ path: "/", routeId: "/", dynamic: false }],
+        ...overrides,
+      });
+
+    const startBuild = async (answers: {
+      /** What the pre-pass wrote; null when it refused the source. */
+      prepass: ((written: Written) => string) | null;
+      /** What the Vite build's wrapped generator recorded; null for nothing. */
+      recorded: ((written: Written) => string) | null;
+    }) => {
+      const calls: Array<{ command: string; options: any }> = [];
+      let prepassOut = "";
+      const textAt = (file: string, written: Written) =>
+        file === RECORD
+          ? (answers.recorded?.(written) ?? null)
+          : file === prepassOut
+            ? (answers.prepass?.(written) ?? null)
+            : undefined;
+      const mock = createMockSandbox({
+        exec: vi.fn(async (command: string, options?: any) => {
+          calls.push({ command, options });
+          if (command.includes("find /workspace/dist")) {
+            return {
+              ...ok,
+              stdout:
+                "200 /workspace/dist/runtime/server/index.js\n" +
+                "80 /workspace/dist/preview/index.html\n",
+            };
+          }
+          const prepass = /route-manifest\.mjs --out (\S+)$/.exec(command);
+          if (prepass) {
+            prepassOut = prepass[1]!;
+            return answers.prepass
+              ? ok
+              : {
+                  exitCode: 3,
+                  success: false,
+                  stdout: "",
+                  stderr: "ROUTE_MANIFEST_VIRTUAL_ROUTES",
+                };
+          }
+          const sized = /^stat -c %s (\S+)$/.exec(command);
+          if (sized) {
+            const text = textAt(sized[1]!, mock.writtenFiles);
+            return text === undefined || text === null
+              ? { exitCode: 1, success: false, stdout: "", stderr: "" }
+              : { ...ok, stdout: `${new TextEncoder().encode(text).length}\n` };
+          }
+          return { ...ok, stdout: "vite build complete" };
+        }),
+        readFile: vi.fn(async (file: string) => ({
+          content:
+            textAt(file, mock.writtenFiles) ??
+            (file.endsWith(".html") ? "<html></html>" : "compiled"),
+        })) as any,
+      });
+      const runner = new CloudflareSandboxViteThemeBuildRunner({
+        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+      });
+      const result = await runner.run(
+        createInput(START_FILES, { entry: "src/routes/index.tsx" }),
+      );
+      return { result, calls, mock };
+    };
+    const builds = (calls: Array<{ command: string; options: any }>) =>
+      calls.filter((call) => call.command.includes("/vite build "));
+
+    it("runs the pre-pass in the workspace, then the runtime build with the capture hook, and returns the manifest both gave", async () => {
+      const { result, calls, mock } = await startBuild({
+        prepass: manifestOf,
+        recorded: manifestOf,
+      });
+      expect(result.success, !result.success ? result.errorMessage : "").toBe(
+        true,
+      );
+      const prepassAt = calls.findIndex((call) =>
+        call.command.startsWith(
+          `node /workspace/${ROUTE_MANIFEST_PREPASS_PATH} --out /tmp/`,
+        ),
+      );
+      const runtimeAt = calls.findIndex((call) =>
+        call.command.includes("/vite build "),
+      );
+      expect(prepassAt).toBeGreaterThan(-1);
+      expect(runtimeAt).toBeGreaterThan(prepassAt);
+      expect(calls[prepassAt]!.options).toMatchObject({ cwd: "/workspace" });
+      // The pre-pass is given no path in the workspace to write to.
+      expect(calls[prepassAt]!.command).not.toContain(".morph/records");
+
+      const [runtime, preview] = builds(calls);
+      expect(runtime!.options).toMatchObject({
+        cwd: "/workspace",
+        env: {
+          NODE_ENV: "production",
+          MORPH_THEME_BUILD_TARGET: "runtime",
+          NODE_OPTIONS: `--unhandled-rejections=strict --import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
+        },
+      });
+      // Only the runtime build runs the wrapped generator.
+      expect(preview!.options.env).toEqual({
+        NODE_ENV: "production",
+        MORPH_THEME_BUILD_TARGET: "preview",
+      });
+      // No record of an earlier run can be read as this build's.
+      const cleared = calls.findIndex(
+        (call) =>
+          call.command.startsWith("rm -f ") && call.command.includes(RECORD),
+      );
+      expect(cleared).toBeGreaterThan(-1);
+      expect(cleared).toBeLessThan(runtimeAt);
+
+      if (!result.success) return;
+      const text = manifestOf(mock.writtenFiles);
+      expect(result.routeManifest).toEqual({
+        json: text,
+        digest: JSON.parse(text).inputDigest,
+      });
+    });
+
+    it("fails the build with ROUTE_MANIFEST_UNSTABLE when the Vite build recorded other bytes than the pre-pass", async () => {
+      const { result } = await startBuild({
+        prepass: manifestOf,
+        recorded: (written) => manifestOf(written, { pages: [] }),
+      });
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.errorMessage).toMatch(/^ROUTE_MANIFEST_UNSTABLE: /);
+      expect(result.diagnosticsJson).toMatchObject({
+        stage: "sandbox-route-manifest",
+        errors: [{ code: "ROUTE_MANIFEST_UNSTABLE" }],
+      });
+    });
+
+    it("fails the same way when only one of the two produced a manifest", async () => {
+      for (const answers of [
+        { prepass: manifestOf, recorded: null },
+        { prepass: null, recorded: manifestOf },
+      ]) {
+        const { result } = await startBuild(answers);
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.errorMessage).toMatch(/^ROUTE_MANIFEST_UNSTABLE: /);
+        }
+      }
+    });
+
+    it("builds without a manifest when the source has none to record (both refuse it)", async () => {
+      const { result } = await startBuild({ prepass: null, recorded: null });
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.routeManifest).toBeNull();
+    });
+
+    it("stores no manifest Core does not accept, and still builds (shadow mode)", async () => {
+      const stale = (written: Written) =>
+        manifestOf(written, { inputDigest: "0".repeat(64) });
+      const { result } = await startBuild({ prepass: stale, recorded: stale });
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.routeManifest).toBeNull();
+      expect(
+        result.logs.some((line) =>
+          line.message.includes("ROUTE_MANIFEST_STALE"),
+        ),
+      ).toBe(true);
+    });
   });
 
   it("blocks path traversal escape before files are sent to sandbox", async () => {

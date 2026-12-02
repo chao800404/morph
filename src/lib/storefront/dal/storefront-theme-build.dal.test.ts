@@ -89,6 +89,8 @@ beforeEach(() => {
       dependencies_json text,
       content_publication_id text,
       content_dependency text,
+      route_manifest_json text,
+      route_manifest_digest text,
       artifact_prefix text,
       manifest_json text,
       diagnostics_json text,
@@ -872,6 +874,64 @@ describe("Build cancellation (CAS ownership of the terminal state)", () => {
       },
       ),
     ).rejects.toThrow(/INVALID_STATE_TRANSITION/);
+  });
+
+  it("stores the build's own route manifest with success, byte for byte, and NULL when there is none", async () => {
+    const columns = (id: string) =>
+      sqlite
+        .prepare(
+          "SELECT route_manifest_json, route_manifest_digest FROM storefront_theme_builds WHERE id = ?",
+        )
+        .get(id);
+    const identity = {
+      inputHash: "a".repeat(64),
+      compilerId: "tailwind-v4",
+      compilerVersion: "4.1.17",
+    };
+    const success = {
+      artifactPrefix: "r2://artifacts/build-1",
+      manifestJson: { entry: "src/index.tsx", filesCount: 1 },
+    };
+    // Key order and spacing are the container's; they are the stored bytes.
+    const json = '{"schema":"morph.route-manifest/1",  "pages":[]}';
+
+    const withManifest = await newBuild();
+    await storefrontThemeBuildDal.markBuildBuilding(
+      "storefront-a",
+      "theme-a",
+      withManifest.id,
+      identity,
+    );
+    const succeeded = await storefrontThemeBuildDal.markBuildSucceeded(
+      "storefront-a",
+      "theme-a",
+      withManifest.id,
+      { ...success, routeManifest: { json, digest: "d".repeat(64) } },
+    );
+    expect(columns(withManifest.id)).toEqual({
+      route_manifest_json: json,
+      route_manifest_digest: "d".repeat(64),
+    });
+    expect(succeeded.routeManifestDigest).toBe("d".repeat(64));
+
+    const without = await newBuild();
+    await storefrontThemeBuildDal.markBuildBuilding(
+      "storefront-a",
+      "theme-a",
+      without.id,
+      identity,
+    );
+    const plain = await storefrontThemeBuildDal.markBuildSucceeded(
+      "storefront-a",
+      "theme-a",
+      without.id,
+      success,
+    );
+    expect(columns(without.id)).toEqual({
+      route_manifest_json: null,
+      route_manifest_digest: null,
+    });
+    expect(plain.routeManifestDigest).toBeNull();
   });
 
   it("does not cancel a build belonging to another storefront", async () => {

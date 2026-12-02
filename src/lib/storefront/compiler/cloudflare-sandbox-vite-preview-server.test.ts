@@ -1,4 +1,11 @@
 // @vitest-environment node
+import {
+  MANAGED_START_ROUTE_CONFIG,
+  MANAGED_START_ROUTE_GENERATOR_VERSION,
+  ROUTE_MANIFEST_HOOKS_PATH,
+  ROUTE_MANIFEST_RECORD_PATH,
+} from "../theme-framework/route-manifest-container";
+import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { isDirtyWorkspaceMarker } from "./theme-workspace-path";
@@ -4686,5 +4693,179 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(s.harness.commands).toHaveLength(1);
       expect(s.harness.killed).toEqual([]);
     });
+  });
+});
+
+describe("the route manifest of a Start preview (design-route-manifest.md C1)", () => {
+  const RECORD = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
+  const START_THEME = [
+    {
+      path: "morph.theme.json",
+      content: JSON.stringify({
+        entry: "src/routes/index.tsx",
+        router: { framework: "tanstack-start" },
+      }),
+    },
+    {
+      path: "src/router.tsx",
+      content: `import { createRouter } from "@tanstack/react-router";\nimport { routeTree } from "./routeTree.gen";\nexport function getRouter() { return createRouter({ routeTree }); }\n`,
+    },
+    {
+      path: "src/routes/__root.tsx",
+      content: `import { createRootRoute, Outlet } from "@tanstack/react-router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
+    },
+    {
+      path: "src/routes/index.tsx",
+      content: `import { createFileRoute } from "@tanstack/react-router";\nexport const Route = createFileRoute("/")({ component: () => <h1>Home</h1> });\n`,
+    },
+  ];
+  /** A manifest for the route files as this start laid them out. */
+  const manifestOf = (
+    written: Map<string, string>,
+    overrides: Record<string, unknown> = {},
+  ) =>
+    JSON.stringify({
+      schema: "morph.route-manifest/1",
+      framework: "tanstack-start",
+      generator: {
+        name: "@tanstack/router-generator",
+        version: MANAGED_START_ROUTE_GENERATOR_VERSION,
+      },
+      config: MANAGED_START_ROUTE_CONFIG,
+      inputDigest: routeManifestInputDigest({
+        framework: "tanstack-start",
+        generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+        config: MANAGED_START_ROUTE_CONFIG,
+        files: [...written]
+          .filter(([file]) => file.startsWith("/workspace/src/routes/"))
+          .map(([file, content]) => ({
+            path: file.slice("/workspace/".length),
+            content,
+          })),
+      }),
+      status: "ok",
+      nodes: [
+        {
+          id: "__root__",
+          fullPath: "/",
+          filePath: "src/routes/__root.tsx",
+          parentId: null,
+          kind: "root",
+          virtual: false,
+        },
+        {
+          id: "/",
+          fullPath: "/",
+          filePath: "src/routes/index.tsx",
+          parentId: "__root__",
+          kind: "index",
+          virtual: false,
+        },
+      ],
+      pages: [{ path: "/", routeId: "/", dynamic: false }],
+      ...overrides,
+    });
+  /** The container's disk answers for the record; everything else as before. */
+  const recording = (
+    harness: Harness,
+    record: (written: Map<string, string>) => string | null,
+  ) => {
+    const own = harness.session.readFile?.bind(harness.session);
+    harness.session.readFile = (async (file: string, options: never) => {
+      if (file === RECORD) {
+        const text = record(harness.written);
+        if (text === null) throw new Error(`ENOENT: ${file}`);
+        return { content: text };
+      }
+      if (!own) throw new Error(`ENOENT: ${file}`);
+      return own(file, options);
+    }) as never;
+    return harness;
+  };
+  const startPreview = (harness: Harness) =>
+    startWith(harness, {
+      files: START_THEME,
+      entry: "src/routes/index.tsx",
+      previewRuntime: "start",
+      previewContent: { templates: {}, pages: {} } as never,
+    });
+
+  it("launches the Start dev server with the capture hook, and answers with the record judged against the files it laid out", async () => {
+    const harness = recording(createSession("ready"), manifestOf);
+    const result = await startPreview(harness);
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(harness.commands.at(-1)).toContain(
+      "/vite --config /workspace/vite.config.ts",
+    );
+    expect(harness.envs.at(-1)).toEqual({
+      NODE_ENV: "development",
+      NODE_OPTIONS: `--import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
+    });
+    expect(harness.written.has(`/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`)).toBe(
+      true,
+    );
+    if (!result.ok) return;
+    expect(result.routeManifest).toEqual({
+      status: "ok",
+      inputDigest: JSON.parse(manifestOf(harness.written)).inputDigest,
+      generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+      manifestJson: manifestOf(harness.written),
+      pages: ["/"],
+    });
+  });
+
+  it("starts all the same when the record is missing or refused, and says which", async () => {
+    const missing = await startPreview(
+      recording(createSession("ready"), () => null),
+    );
+    expect(missing.ok).toBe(true);
+    if (missing.ok) {
+      expect(missing.routeManifest).toMatchObject({
+        status: "refused",
+        code: "ROUTE_MANIFEST_MISSING",
+      });
+    }
+    const tampered = await startPreview(
+      recording(createSession("ready"), (written) =>
+        manifestOf(written, {
+          nodes: [
+            {
+              id: "__root__",
+              fullPath: "/",
+              filePath: "src/router.tsx",
+              parentId: null,
+              kind: "root",
+              virtual: false,
+            },
+          ],
+          pages: [],
+        }),
+      ),
+    );
+    expect(tampered.ok).toBe(true);
+    if (tampered.ok) {
+      expect(tampered.routeManifest).toMatchObject({
+        status: "refused",
+        code: "ROUTE_MANIFEST_INVALID",
+      });
+    }
+  });
+
+  it("launches a client-only preview exactly as before: no hook, no record read", async () => {
+    const harness = recording(createSession("ready"), () => {
+      throw new Error("the record must not be read");
+    });
+    const result = await startWith(harness, {
+      files: START_THEME,
+      entry: "src/routes/index.tsx",
+    });
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(harness.envs.at(-1)).toEqual({ NODE_ENV: "development" });
+    if (result.ok) {
+      expect(result.routeManifest).toEqual({
+        status: "unavailable",
+        reason: "client-preview",
+      });
+    }
   });
 });

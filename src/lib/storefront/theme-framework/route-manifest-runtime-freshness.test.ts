@@ -1,0 +1,93 @@
+// @vitest-environment node
+/**
+ * The capture runtime a container runs is the tested TypeScript, bundled
+ * (scripts/generate-route-manifest-runtime.mjs), never a second version
+ * restated for the container. This holds the committed bundle to its source,
+ * and Core's record of the managed generator version to what is installed.
+ */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  MANAGED_START_ROUTE_GENERATOR_VERSION,
+  routeManifestWorkspaceFiles,
+  ROUTE_MANIFEST_RUNTIME_PATH,
+} from "./route-manifest-container";
+import { ROUTE_MANIFEST_RUNTIME_SOURCE } from "./route-manifest-runtime.generated";
+import { isSupportedRouteGenerator } from "./route-manifest";
+
+describe("the route manifest's container runtime", () => {
+  it("is what the generator script produces from the source", () => {
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        ["scripts/generate-route-manifest-runtime.mjs", "--check"],
+        { cwd: process.cwd(), stdio: "pipe" },
+      ),
+    ).not.toThrow();
+  });
+
+  it("imports nothing a Theme workspace does not have", () => {
+    const imports = [
+      ...ROUTE_MANIFEST_RUNTIME_SOURCE.matchAll(
+        /^import\s[^;]*?from\s+"([^"]+)";/gm,
+      ),
+    ].map((match) => match[1]);
+    expect(imports.length).toBeGreaterThan(0);
+    expect(imports.filter((name) => !name!.startsWith("node:"))).toEqual([]);
+    // The validator and its schema library stay in Core.
+    expect(ROUTE_MANIFEST_RUNTIME_SOURCE).not.toContain("strictObject");
+  });
+
+  it("is the runtime file every capture mode lays out", () => {
+    for (const mode of ["build", "dev"] as const) {
+      const runtime = routeManifestWorkspaceFiles(mode).find(
+        (file) => file.path === ROUTE_MANIFEST_RUNTIME_PATH,
+      );
+      expect(runtime?.content).toBe(ROUTE_MANIFEST_RUNTIME_SOURCE);
+    }
+  });
+});
+
+describe("Core's record of the managed toolchain's route generator", () => {
+  const lockedVersions = () => {
+    const lock = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          process.cwd(),
+          "sandbox/toolchains/tanstack-start-1.168/package-lock.json",
+        ),
+        "utf8",
+      ),
+    ) as { packages: Record<string, { version?: string }> };
+    return Object.entries(lock.packages)
+      .filter(([position]) =>
+        position.endsWith("node_modules/@tanstack/router-generator"),
+      )
+      .map(([, entry]) => entry.version);
+  };
+
+  it("is the version the Sandbox toolchain's lockfile installs", () => {
+    expect(lockedVersions()).toEqual([MANAGED_START_ROUTE_GENERATOR_VERSION]);
+    expect(
+      isSupportedRouteGenerator(
+        "tanstack-start",
+        MANAGED_START_ROUTE_GENERATOR_VERSION,
+      ),
+    ).toBe(true);
+  });
+
+  it("is the version the local preview's toolchain (this repository's router plugin) resolves", () => {
+    const fromRoot = createRequire(path.join(process.cwd(), "package.json"));
+    const plugin = fromRoot.resolve("@tanstack/router-plugin");
+    const generator = createRequire(plugin).resolve(
+      "@tanstack/router-generator/package.json",
+    );
+    expect(
+      (JSON.parse(fs.readFileSync(generator, "utf8")) as { version: string })
+        .version,
+    ).toBe(MANAGED_START_ROUTE_GENERATOR_VERSION);
+  });
+});
