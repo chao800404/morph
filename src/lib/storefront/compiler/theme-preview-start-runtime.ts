@@ -651,9 +651,9 @@ ${pin ? pinnedPageBlock(options.stampServedContent !== false) : START_PAGE_BLOCK
  * The bridge reads DOM the Theme renders and marks the page root. Run before
  * React hydrates the server's HTML, those marks would be differences between
  * the HTML and the first client render. So it waits for the router Start
- * created (the bridge navigates with it) and for the document to finish
- * loading, then two frames, and only then loads the content module and the
- * bridge.
+ * created (the bridge navigates with it), for the document to finish
+ * loading and for React to have hydrated <body>, then two frames, and only
+ * then loads the content module and the bridge.
  */
 export function themePreviewStartClientSource(): string {
   return `import { documentPreviewIdentity, documentPreviewRuntimeChannel, parseEditorToPreviewWindowEvent } from "/src/morph/preview/preview-protocol.ts";
@@ -746,10 +746,28 @@ function nextFrame() {
   });
 }
 
+// React has hydrated the document once <body> carries its fiber. The router
+// alone does not say so: Start creates it, as __TSR_ROUTER__, before its own
+// hydrate() has finished, and React renders the document only after that. In
+// development React compares the server's <html> and <body> attributes with
+// its own when it reaches each, so a bridge that marks <body> first is a
+// hydration mismatch (loader-data-binding.spec.ts, the hidden plain section,
+// CI run 46878180466). React puts the fiber on <body> when it completes it,
+// after both comparisons, so from then on writing to either is no difference.
+function documentHydrated() {
+  const body = document.body;
+  if (!body) return false;
+  return Object.keys(body).some((key) => key.startsWith("__reactFiber$"));
+}
+
 async function whenHydrated() {
   const started = performance.now();
   let timedOut = false;
-  while (!window.__TSR_ROUTER__ || document.readyState !== "complete") {
+  while (
+    !window.__TSR_ROUTER__ ||
+    document.readyState !== "complete" ||
+    !documentHydrated()
+  ) {
     if (performance.now() - started > HYDRATION_WAIT_LIMIT_MS) {
       timedOut = true;
       break;
@@ -765,6 +783,7 @@ async function whenHydrated() {
   return {
     timedOut,
     router: Boolean(window.__TSR_ROUTER__),
+    hydrated: documentHydrated(),
     readyState: document.readyState,
     waitedMs: Math.round(performance.now() - started),
   };
@@ -809,6 +828,7 @@ traceFrameStart(
   "hydration " +
     (hydration.timedOut ? "timed-out" : "waited") +
     " router=" + (hydration.router ? "yes" : "no") +
+    " react=" + (hydration.hydrated ? "yes" : "no") +
     " readyState=" + hydration.readyState +
     " waitedMs=" + hydration.waitedMs +
     " earlyTokens=" + earlyPresentationQueue.length,
