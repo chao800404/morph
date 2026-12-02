@@ -4,6 +4,7 @@ import * as storefrontSchema from "@/db/storefront.schema";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { storefrontReleaseDal } from "./storefront-release.dal";
+import { themeToolchainById } from "../theme-framework/theme-toolchains";
 
 let sqlite: Database.Database;
 
@@ -238,6 +239,51 @@ describe("storefront release DAL", () => {
           .get() as { active_release_id: string }
       ).active_release_id,
     ).toBe(targetReleaseId);
+  });
+
+  // Cutover (2026-12-02): a release sealed before the Start toolchain moved
+  // names a build whose toolchain id is no longer in the registry. Rolling
+  // back to it switches the pointer to the artifact that build already
+  // stored; nothing is built, so the retired toolchain is never asked for.
+  it("activates a release whose build records a toolchain this Morph no longer has", async () => {
+    sqlite.exec(`
+      ALTER TABLE storefront_theme_builds ADD COLUMN framework text;
+      ALTER TABLE storefront_theme_builds ADD COLUMN input_hash_format integer;
+      ALTER TABLE storefront_theme_builds ADD COLUMN toolchain_id text;
+      UPDATE storefront_theme_builds
+        SET framework = 'tanstack-start', input_hash_format = 2,
+            toolchain_id = '333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922'
+        WHERE id = 'build-b';
+    `);
+    expect(
+      themeToolchainById(
+        "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922",
+      ),
+    ).toBeNull();
+    insertValidPublicationItems();
+    const activated = await activateTarget();
+    expect(activated.id).toBe(targetReleaseId);
+    expect(activated.themeBuildId).toBe("build-b");
+    expect(
+      sqlite
+        .prepare(
+          "SELECT active_release_id FROM storefronts WHERE id = 'storefront-a'",
+        )
+        .get(),
+    ).toEqual({ active_release_id: targetReleaseId });
+    // The build's record is not rewritten to the current toolchain either.
+    expect(
+      sqlite
+        .prepare(
+          "SELECT status, artifact_prefix, toolchain_id FROM storefront_theme_builds WHERE id = 'build-b'",
+        )
+        .get(),
+    ).toEqual({
+      status: "succeeded",
+      artifact_prefix: "themes/b",
+      toolchain_id:
+        "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922",
+    });
   });
 
   it("rejects a legacy release without ContentPublication", async () => {

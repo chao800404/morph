@@ -178,4 +178,31 @@ describe("a build's inputHash format", () => {
       }),
     ).toThrow(/THEME_TOOLCHAIN_FRAMEWORK_MISMATCH/);
   });
+
+  // The 2026-12-02 move to react-start 1.168.61 replaced the Start toolchain:
+  // 333ad450... left the registry (one toolchain per framework). A build
+  // record naming it stays what it is, a record of a finished build; it is
+  // never built again as recorded, and never quietly on the current one.
+  it("refuses to materialize a build recorded under the retired Start toolchain", () => {
+    const RETIRED_START_TOOLCHAIN =
+      "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
+    expect(START.id).not.toBe(RETIRED_START_TOOLCHAIN);
+    expect(() =>
+      materializeThemeBuildInput({
+        build: format2({ toolchainId: RETIRED_START_TOOLCHAIN }),
+        revision,
+      }),
+    ).toThrow(
+      new RegExp(`THEME_TOOLCHAIN_UNKNOWN: .*${RETIRED_START_TOOLCHAIN}`),
+    );
+    // A build under the current toolchain never verifies against the hash a
+    // retired one recorded: the two are different builds.
+    const current = materializeThemeBuildInput({ build: format2(), revision });
+    expect(
+      computeThemeInputHash(
+        { ...current, toolchainId: RETIRED_START_TOOLCHAIN },
+        { id: current.compilerId, version: current.compilerVersion },
+      ),
+    ).not.toBe(current.inputHash);
+  });
 });

@@ -1053,6 +1053,66 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
     expect(runnerRunCount).toBe(2);
   });
 
+  // Cutover (2026-12-02): the Start toolchain moved and its old id left the
+  // registry. What a Theme built before the move stays a finished record; a
+  // new Build Preview of the same source is a new build on the current
+  // toolchain, never a reuse of the old one and never a run of its id.
+  it("rebuilds on the current toolchain when the only succeeded build of that source records a retired one", async () => {
+    const RETIRED_START_TOOLCHAIN =
+      "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
+    seedStorefront("storefront-1");
+    seedTheme("storefront-1", "theme-1");
+    seedRevision("storefront-1", "theme-1", "rev-cutover", 1, [
+      { path: "src/index.tsx", content: "export default () => <h1>Cutover</h1>;" },
+    ]);
+    const ran: Array<string | undefined> = [];
+    const runner = new FakeThemeBuildRunner({
+      onRun: (input) => {
+        ran.push(input.toolchainId);
+      },
+    });
+    const request = () =>
+      service.requestPreviewBuild({
+        storefrontId: "storefront-1",
+        themeId: "theme-1",
+        sourceRevisionId: "rev-cutover",
+        compilerIdentity: { compilerId: "tailwind-v4", compilerVersion: "4.1.17" },
+        runner,
+        reuseExisting: true,
+      });
+
+    const before = await request();
+    expect(before.status).toBe("succeeded");
+    // As that build was recorded before the move: the retired toolchain, and
+    // the hash that toolchain gave it (a hash always carries its toolchain,
+    // theme-build-toolchain-identity.test.ts).
+    sqlite
+      .prepare(
+        "UPDATE storefront_theme_builds SET toolchain_id = ?, input_hash = ? WHERE id = ?",
+      )
+      .run(RETIRED_START_TOOLCHAIN, "a".repeat(64), before.id);
+
+    const current = themeToolchainForFramework("tanstack-start").id;
+    expect(current).not.toBe(RETIRED_START_TOOLCHAIN);
+    const after = await request();
+    expect(after.id).not.toBe(before.id);
+    expect(after.status).toBe("succeeded");
+    expect(after.toolchainId).toBe(current);
+    expect(ran).toEqual([current, current]);
+    // The earlier record is left exactly as it was.
+    expect(
+      sqlite
+        .prepare(
+          "SELECT status, toolchain_id, input_hash FROM storefront_theme_builds WHERE id = ?",
+        )
+        .get(before.id),
+    ).toEqual({
+      status: "succeeded",
+      toolchain_id: RETIRED_START_TOOLCHAIN,
+      input_hash: "a".repeat(64),
+    });
+  });
+
   it("competing concurrent orchestrations: Start CAS loser with conflicting compiler version does NOT fail active winner build", async () => {
     seedStorefront("storefront-1");
     seedTheme("storefront-1", "theme-1");
