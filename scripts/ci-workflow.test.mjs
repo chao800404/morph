@@ -1437,10 +1437,11 @@ test("Docker-free E2E jobs run in the Playwright image whose tag matches the loc
     assert.equal(image[2], locked, `${key}: the image tag must equal the lockfile's Playwright version`);
   }
   // Every Playwright image tag anywhere in the workflow is the locked one.
-  const tags = [...withoutComments(workflow).matchAll(/mcr\.microsoft\.com\/playwright:v([^\s"']+)/g)];
+  // Any reference, whatever its tag form (`v1.2.3-noble`, `latest`, a digest).
+  const tags = [...withoutComments(workflow).matchAll(/mcr\.microsoft\.com\/playwright([:@][^\s"']*)?/g)];
   assert.ok(tags.length >= PLAYWRIGHT_IMAGE_JOBS.length);
   for (const [, tag] of tags) {
-    assert.equal(tag, `${locked}-noble`, "a Playwright image tag that differs from the lockfile");
+    assert.equal(tag, `:v${locked}-noble`, "a Playwright image tag that differs from the lockfile");
   }
   // Only the two shard jobs move: the acceptance and Docker jobs do not.
   const inImage = jobKeys(workflow).filter((key) =>
