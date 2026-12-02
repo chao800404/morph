@@ -345,7 +345,14 @@ jobs:
   editor-e2e-local-preview:
     name: Editor E2E shard ${{ matrix.shard }}/6
     runs-on: ubuntu-latest
-    timeout-minutes: 47
+    # The pinned official Playwright image carries Chromium and its operating-
+    # system packages, so this job installs nothing through apt and needs no
+    # browser cache. Its tag must equal the Playwright version in pnpm-lock.yaml
+    # (scripts/ci-workflow.test.mjs). The job runs as root in the container.
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.1-noble
+      options: --init --ipc=host
+    timeout-minutes: 34
     strategy:
       fail-fast: false
       matrix:
@@ -370,155 +377,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # The runner reads its Ubuntu sources through /etc/apt/apt-mirrors.txt,
-      # azure.archive.ubuntu.com first. From 10-22, about one Chromium install
-      # in eight sat on that mirror for four to fifteen minutes, and on 10-27
-      # one stalled shard failed each of #300 and #302. Probing runners
-      # (branch diag/apt-source-probe) put every stalled download on two Azure
-      # mirror addresses, while https://archive.ubuntu.com fetched the same
-      # package files, checksum for checksum, every time. So only the order of
-      # mirrors changes: suites, components and the Signed-By keyring stay the
-      # runner's own, and the install below keeps its timeouts and retries.
-      # Only Chromium's download is cached, not its operating-system packages:
-      # `playwright install --with-deps` below still runs unchanged on a hit,
-      # installing the apt packages and skipping a browser it finds complete.
-      # The key is the exact Playwright version the lockfile installed (the
-      # browser build follows from it) with the runner OS, architecture and
-      # image, and there is no restore-keys fallback, so a different version
-      # always misses and downloads as before. A cache is saved only by a
-      # successful job, and a pull request's cache is not readable by main.
-      - name: Resolve the Playwright browser cache key
-        id: playwright
-        run: |
-          version=$(pnpm exec playwright --version | awk '{print $2}')
-          case "$version" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *)
-              echo "::error::Could not read the installed Playwright version (got '$version')."
-              exit 1
-              ;;
-          esac
-          echo "key=playwright-browsers-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-unknown}-${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the Playwright browser download
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ steps.playwright.outputs.key }}
-
-      - name: Use the primary Ubuntu archive for apt
-        run: |
-          grep -qx 'URIs: mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list.d/ubuntu.sources || {
-            echo "::error::The runner's Ubuntu sources no longer read /etc/apt/apt-mirrors.txt; this step would change nothing."
-            exit 1
-          }
-          printf '%s\tpriority:%s\n' https://archive.ubuntu.com/ubuntu/ 1 https://security.ubuntu.com/ubuntu/ 2 \
-            | sudo tee /etc/apt/apt-mirrors.txt
-
-      # Twice in one night (PR #144) this step sat on an Ubuntu mirror until
-      # the job's 30 minutes ran out, before a single test had run. apt then
-      # times out each connection instead of waiting forever, and an attempt
-      # that times out, or fails to reach a package source, is tried again,
-      # up to three times. Any other failure, and a third failed attempt,
-      # still fails the job. Only installation is retried here; nothing that
-      # tests anything is.
-      - name: Install Chromium for Playwright
-        timeout-minutes: 15
-        run: |
-          set -o pipefail
-          # This install reads only the runner's own Ubuntu sources: every
-          # suite in ubuntu.sources (-security included), each stanza signed by
-          # the Ubuntu archive keyring. An unrelated feed on the image
-          # (packages.microsoft.com, HTTP 403 on 11-27) failed `apt-get update`
-          # with exit 100 three times before any test ran. Playwright runs apt
-          # through sudo, which drops APT_CONFIG, so the scope is a conf file
-          # that this step removes again on its way out.
-          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
-          stanzas=$(grep -c '^Types:' "$ubuntu_sources" || true)
-          signed=$(grep -cx 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' "$ubuntu_sources" || true)
-          if [ "${stanzas:-0}" -lt 1 ] || [ "$stanzas" != "$signed" ] || ! grep -Eq '^Suites:.* [a-z]+-security( |$)' "$ubuntu_sources"; then
-            echo "::error::$ubuntu_sources is not the signed Ubuntu archive with its security suite; not narrowing apt to it."
-            exit 1
-          fi
-          sudo install -d -m 0755 /etc/apt/ci-ubuntu-sources.d
-          sudo install -m 0644 "$ubuntu_sources" /etc/apt/ci-ubuntu-sources.d/ubuntu.sources
-          trap 'sudo rm -f /etc/apt/apt.conf.d/81-ci-ubuntu-sources-only' EXIT
-          printf '%s\n' 'Dir::Etc::SourceList "/dev/null";' 'Dir::Etc::SourceParts "/etc/apt/ci-ubuntu-sources.d";' \
-            | sudo tee /etc/apt/apt.conf.d/81-ci-ubuntu-sources-only > /dev/null
-          printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' \
-            | sudo tee /etc/apt/apt.conf.d/80-ci-network-timeouts > /dev/null
-          transient='Temporary failure resolving|Could not connect|Connection timed out|Failed to fetch|Unable to connect|Could not resolve|ETIMEDOUT|ECONNRESET|socket hang up|Could not get lock|Unable to acquire the dpkg frontend lock'
-          for attempt in 1 2 3; do
-            install_log=$(mktemp "/tmp/playwright-install-${attempt}-XXXXXX.log")
-            log_dev_ino=$(stat -L -c "%d:%i" "$install_log" 2>/dev/null || true)
-            status=0
-            # Install Chromium and its OS dependencies with an attempt-scoped process group, unique log redirection, and bounded kill-after.
-            # Avoid direct pipe to tee which holds stdout open if child apt processes linger.
-            setsid timeout --kill-after=15s 240 pnpm exec playwright install --with-deps chromium > "$install_log" 2>&1 &
-            install_pid=$!
-            wait "$install_pid" || status=$?
-            cat "$install_log"
-            if [ "$status" -eq 0 ]; then
-              rm -f "$install_log"
-              exit 0
-            fi
-            if [ "$status" -ne 124 ] && [ "$status" -ne 137 ] && ! grep -Eq "$transient" "$install_log"; then
-              echo "::error::Chromium install failed with a non-network error (exit $status); not retrying."
-              rm -f "$install_log"
-              exit "$status"
-            fi
-            echo "::warning::Chromium install attempt $attempt failed with a network error or timed out (exit $status)."
-            # Terminate this installation attempt's process group, lock-holding descendants, and lingering log writers.
-            sudo -n kill -9 -- -"$install_pid" 2>/dev/null || kill -9 -- -"$install_pid" 2>/dev/null || true
-            is_attempt_descendant() {
-              local p=$1
-              [ -d "/proc/$p" ] || return 1
-              local pgid
-              pgid=$(awk '{print $5}' "/proc/$p/stat" 2>/dev/null || true)
-              if [ -n "$pgid" ] && [ "$pgid" = "$install_pid" ]; then
-                return 0
-              fi
-              [ -n "$log_dev_ino" ] || return 1
-              for fd_name in $(sudo -n ls "/proc/$p/fd" 2>/dev/null || ls "/proc/$p/fd" 2>/dev/null || true); do
-                local fd_dev_ino
-                fd_dev_ino=$(sudo -n stat -L -c "%d:%i" "/proc/$p/fd/$fd_name" 2>/dev/null || stat -L -c "%d:%i" "/proc/$p/fd/$fd_name" 2>/dev/null || true)
-                if [ -n "$fd_dev_ino" ] && [ "$fd_dev_ino" = "$log_dev_ino" ]; then
-                  local flags
-                  flags=$(sudo -n awk '/flags:/ {print $2}' "/proc/$p/fdinfo/$fd_name" 2>/dev/null || awk '/flags:/ {print $2}' "/proc/$p/fdinfo/$fd_name" 2>/dev/null || true)
-                  if [ -n "$flags" ] && [ $(( flags & 3 )) -ne 0 ]; then
-                    return 0
-                  fi
-                fi
-              done
-              return 1
-            }
-            for lock_file in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock; do
-              [ -f "$lock_file" ] || continue
-              for lock_pid in $(sudo -n fuser "$lock_file" 2>/dev/null || fuser "$lock_file" 2>/dev/null || true); do
-                if is_attempt_descendant "$lock_pid"; then
-                  echo "::warning::Terminating lock-holding attempt descendant $lock_pid holding $lock_file"
-                  sudo -n kill -9 "$lock_pid" 2>/dev/null || kill -9 "$lock_pid" 2>/dev/null || true
-                else
-                  echo "::warning::Unconfirmed lock holder $lock_pid on $lock_file (not verified attempt writer); skipping termination."
-                fi
-              done
-            done
-            for log_pid in $(sudo -n fuser "$install_log" 2>/dev/null || fuser "$install_log" 2>/dev/null || true); do
-              if is_attempt_descendant "$log_pid"; then
-                sudo -n kill -9 "$log_pid" 2>/dev/null || kill -9 "$log_pid" 2>/dev/null || true
-              else
-                echo "::warning::Unconfirmed or read-only process $log_pid holding log; skipping termination."
-              fi
-            done
-            rm -f "$install_log"
-            if ! dpkg_output=$(sudo -n timeout --kill-after=5s 30 dpkg --configure -a 2>&1); then
-              echo "::warning::dpkg --configure -a recovery failed: $dpkg_output"
-            fi
-            sleep $((attempt * 15))
-          done
-          echo "::error::Chromium install failed after 3 attempts (last exit $status)."
-          exit "$status"
-
       # Nothing here is a secret. The database is created empty for this run
       # and deleted after it, the account exists only inside it, and the ids
       # are the ones provisioning always writes: `DEFAULT_STOREFRONT_ID` and
@@ -531,15 +389,15 @@ jobs:
         run: |
           cat > .env.e2e <<EOF
           E2E_EMAIL=editor-e2e@morph.invalid
-          E2E_PASSWORD=$(openssl rand -hex 24)
+          E2E_PASSWORD=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))')
           E2E_EDITOR_PATH=/store/00000000-0000-4000-8000-000000000002/themes/00000000-0000-4000-8000-000000000003/editor?templateId=00000000-0000-4000-8000-000000000004
           EOF
           cat > .dev.vars.local_preview_e2e <<EOF
           MORPH_LOCAL_THEME_PREVIEW_ORIGIN=http://127.0.0.1:5199
-          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(openssl rand -hex 32)
+          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
           EOF
 
-      # No Docker and no container image: the `local_preview_e2e` Wrangler
+      # No Docker: the `local_preview_e2e` Wrangler
       # environment deliberately omits `containers` and `durable_objects`, so
       # the preview is served by the loopback sidecar. The run asserts that as
       # a precondition rather than trusting it.
@@ -561,7 +419,8 @@ jobs:
         # the step fails at the limit and the `if: always()` upload after it
         # still runs. The job's own limit would cancel the whole job, leaving a
         # cut-off log and no artifact; it is the sum of this job's setup, the
-        # Chromium install limit, its E2E step limits and a reserve
+        # image-setup allowance (2 min, measured; scripts/ci-workflow.test.mjs), its
+        # E2E step limits and a reserve
         # (scripts/ci-workflow.test.mjs). The command is `exec`ed so the
         # platform's cancel signals reach node, not a shell in between.
         timeout-minutes: 24
@@ -637,7 +496,14 @@ jobs:
   editor-e2e-full-start:
     name: Editor E2E full Start shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
-    timeout-minutes: 47
+    # The pinned official Playwright image carries Chromium and its operating-
+    # system packages, so this job installs nothing through apt and needs no
+    # browser cache. Its tag must equal the Playwright version in pnpm-lock.yaml
+    # (scripts/ci-workflow.test.mjs). The job runs as root in the container.
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.1-noble
+      options: --init --ipc=host
+    timeout-minutes: 34
     strategy:
       fail-fast: false
       matrix:
@@ -662,153 +528,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # The same apt source as the shards'.
-      # Only Chromium's download is cached, not its operating-system packages:
-      # `playwright install --with-deps` below still runs unchanged on a hit,
-      # installing the apt packages and skipping a browser it finds complete.
-      # The key is the exact Playwright version the lockfile installed (the
-      # browser build follows from it) with the runner OS, architecture and
-      # image, and there is no restore-keys fallback, so a different version
-      # always misses and downloads as before. A cache is saved only by a
-      # successful job, and a pull request's cache is not readable by main.
-      - name: Resolve the Playwright browser cache key
-        id: playwright
-        run: |
-          version=$(pnpm exec playwright --version | awk '{print $2}')
-          case "$version" in
-            [0-9]*.[0-9]*.[0-9]*) ;;
-            *)
-              echo "::error::Could not read the installed Playwright version (got '$version')."
-              exit 1
-              ;;
-          esac
-          echo "key=playwright-browsers-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-unknown}-${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the Playwright browser download
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ steps.playwright.outputs.key }}
-
-      - name: Use the primary Ubuntu archive for apt
-        run: |
-          grep -qx 'URIs: mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list.d/ubuntu.sources || {
-            echo "::error::The runner's Ubuntu sources no longer read /etc/apt/apt-mirrors.txt; this step would change nothing."
-            exit 1
-          }
-          printf '%s\tpriority:%s\n' https://archive.ubuntu.com/ubuntu/ 1 https://security.ubuntu.com/ubuntu/ 2 \
-            | sudo tee /etc/apt/apt-mirrors.txt
-
-      # The same installation, with the same retry rule, as the shards'.
-      - name: Install Chromium for Playwright
-        timeout-minutes: 15
-        run: |
-          set -o pipefail
-          # This install reads only the runner's own Ubuntu sources: every
-          # suite in ubuntu.sources (-security included), each stanza signed by
-          # the Ubuntu archive keyring. An unrelated feed on the image
-          # (packages.microsoft.com, HTTP 403 on 11-27) failed `apt-get update`
-          # with exit 100 three times before any test ran. Playwright runs apt
-          # through sudo, which drops APT_CONFIG, so the scope is a conf file
-          # that this step removes again on its way out.
-          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
-          stanzas=$(grep -c '^Types:' "$ubuntu_sources" || true)
-          signed=$(grep -cx 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' "$ubuntu_sources" || true)
-          if [ "${stanzas:-0}" -lt 1 ] || [ "$stanzas" != "$signed" ] || ! grep -Eq '^Suites:.* [a-z]+-security( |$)' "$ubuntu_sources"; then
-            echo "::error::$ubuntu_sources is not the signed Ubuntu archive with its security suite; not narrowing apt to it."
-            exit 1
-          fi
-          sudo install -d -m 0755 /etc/apt/ci-ubuntu-sources.d
-          sudo install -m 0644 "$ubuntu_sources" /etc/apt/ci-ubuntu-sources.d/ubuntu.sources
-          trap 'sudo rm -f /etc/apt/apt.conf.d/81-ci-ubuntu-sources-only' EXIT
-          printf '%s\n' 'Dir::Etc::SourceList "/dev/null";' 'Dir::Etc::SourceParts "/etc/apt/ci-ubuntu-sources.d";' \
-            | sudo tee /etc/apt/apt.conf.d/81-ci-ubuntu-sources-only > /dev/null
-          printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' \
-            | sudo tee /etc/apt/apt.conf.d/80-ci-network-timeouts > /dev/null
-          transient='Temporary failure resolving|Could not connect|Connection timed out|Failed to fetch|Unable to connect|Could not resolve|ETIMEDOUT|ECONNRESET|socket hang up|Could not get lock|Unable to acquire the dpkg frontend lock'
-          for attempt in 1 2 3; do
-            install_log=$(mktemp "/tmp/playwright-install-${attempt}-XXXXXX.log")
-            log_dev_ino=$(stat -L -c "%d:%i" "$install_log" 2>/dev/null || true)
-            status=0
-            # Install Chromium and its OS dependencies with an attempt-scoped process group, unique log redirection, and bounded kill-after.
-            # Avoid direct pipe to tee which holds stdout open if child apt processes linger.
-            setsid timeout --kill-after=15s 240 pnpm exec playwright install --with-deps chromium > "$install_log" 2>&1 &
-            install_pid=$!
-            wait "$install_pid" || status=$?
-            cat "$install_log"
-            if [ "$status" -eq 0 ]; then
-              rm -f "$install_log"
-              exit 0
-            fi
-            if [ "$status" -ne 124 ] && [ "$status" -ne 137 ] && ! grep -Eq "$transient" "$install_log"; then
-              echo "::error::Chromium install failed with a non-network error (exit $status); not retrying."
-              rm -f "$install_log"
-              exit "$status"
-            fi
-            echo "::warning::Chromium install attempt $attempt failed with a network error or timed out (exit $status)."
-            # Terminate this installation attempt's process group, lock-holding descendants, and lingering log writers.
-            sudo -n kill -9 -- -"$install_pid" 2>/dev/null || kill -9 -- -"$install_pid" 2>/dev/null || true
-            is_attempt_descendant() {
-              local p=$1
-              [ -d "/proc/$p" ] || return 1
-              local pgid
-              pgid=$(awk '{print $5}' "/proc/$p/stat" 2>/dev/null || true)
-              if [ -n "$pgid" ] && [ "$pgid" = "$install_pid" ]; then
-                return 0
-              fi
-              [ -n "$log_dev_ino" ] || return 1
-              for fd_name in $(sudo -n ls "/proc/$p/fd" 2>/dev/null || ls "/proc/$p/fd" 2>/dev/null || true); do
-                local fd_dev_ino
-                fd_dev_ino=$(sudo -n stat -L -c "%d:%i" "/proc/$p/fd/$fd_name" 2>/dev/null || stat -L -c "%d:%i" "/proc/$p/fd/$fd_name" 2>/dev/null || true)
-                if [ -n "$fd_dev_ino" ] && [ "$fd_dev_ino" = "$log_dev_ino" ]; then
-                  local flags
-                  flags=$(sudo -n awk '/flags:/ {print $2}' "/proc/$p/fdinfo/$fd_name" 2>/dev/null || awk '/flags:/ {print $2}' "/proc/$p/fdinfo/$fd_name" 2>/dev/null || true)
-                  if [ -n "$flags" ] && [ $(( flags & 3 )) -ne 0 ]; then
-                    return 0
-                  fi
-                fi
-              done
-              return 1
-            }
-            for lock_file in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock; do
-              [ -f "$lock_file" ] || continue
-              for lock_pid in $(sudo -n fuser "$lock_file" 2>/dev/null || fuser "$lock_file" 2>/dev/null || true); do
-                if is_attempt_descendant "$lock_pid"; then
-                  echo "::warning::Terminating lock-holding attempt descendant $lock_pid holding $lock_file"
-                  sudo -n kill -9 "$lock_pid" 2>/dev/null || kill -9 "$lock_pid" 2>/dev/null || true
-                else
-                  echo "::warning::Unconfirmed lock holder $lock_pid on $lock_file (not verified attempt writer); skipping termination."
-                fi
-              done
-            done
-            for log_pid in $(sudo -n fuser "$install_log" 2>/dev/null || fuser "$install_log" 2>/dev/null || true); do
-              if is_attempt_descendant "$log_pid"; then
-                sudo -n kill -9 "$log_pid" 2>/dev/null || kill -9 "$log_pid" 2>/dev/null || true
-              else
-                echo "::warning::Unconfirmed or read-only process $log_pid holding log; skipping termination."
-              fi
-            done
-            rm -f "$install_log"
-            if ! dpkg_output=$(sudo -n timeout --kill-after=5s 30 dpkg --configure -a 2>&1); then
-              echo "::warning::dpkg --configure -a recovery failed: $dpkg_output"
-            fi
-            sleep $((attempt * 15))
-          done
-          echo "::error::Chromium install failed after 3 attempts (last exit $status)."
-          exit "$status"
-
       # The shards' environment (see "Write the run's environment" above),
       # plus the Worker variable that selects the full Start preview.
       - name: Write the run's environment
         run: |
           cat > .env.e2e <<EOF
           E2E_EMAIL=editor-e2e@morph.invalid
-          E2E_PASSWORD=$(openssl rand -hex 24)
+          E2E_PASSWORD=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))')
           E2E_EDITOR_PATH=/store/00000000-0000-4000-8000-000000000002/themes/00000000-0000-4000-8000-000000000003/editor?templateId=00000000-0000-4000-8000-000000000004
           EOF
           cat > .dev.vars.local_preview_e2e <<EOF
           MORPH_LOCAL_THEME_PREVIEW_ORIGIN=http://127.0.0.1:5199
-          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(openssl rand -hex 32)
+          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
           MORPH_THEME_PREVIEW_RUNTIME=start
           EOF
 
@@ -822,7 +553,8 @@ jobs:
         # the step fails at the limit and the `if: always()` upload after it
         # still runs. The job's own limit would cancel the whole job, leaving a
         # cut-off log and no artifact; it is the sum of this job's setup, the
-        # Chromium install limit, its E2E step limits and a reserve
+        # image-setup allowance (2 min, measured; scripts/ci-workflow.test.mjs), its
+        # E2E step limits and a reserve
         # (scripts/ci-workflow.test.mjs). The command is `exec`ed so the
         # platform's cancel signals reach node, not a shell in between.
         timeout-minutes: 24
