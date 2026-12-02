@@ -27,7 +27,7 @@ const CONFIG: StartRouteManifestConfig = {
   customScaffoldingDigest: null,
 };
 
-type Match = { routeId: string; globalNotFound?: boolean };
+type Match = { routeId: string; _notFound?: boolean; globalNotFound?: boolean };
 
 /**
  * A router that mounts each route under the id it was created with and
@@ -122,12 +122,15 @@ describe("the page at a route's own path is what the router answers", () => {
     ]);
   });
 
-  it("records nothing where a match is the router's global not-found, whatever the leaf", () => {
+  it.each([
+    ["_notFound (router-core 1.171.35 and later)", { _notFound: true }],
+    ["globalNotFound (earlier routers)", { globalNotFound: true }],
+  ])("records nothing where a match is the router's global not-found, whatever the leaf: %s", (_name, mark) => {
     const manifest = adapt(
       crawl,
       fakeRuntime({
         "/shop": [
-          { routeId: "__root__", globalNotFound: true },
+          { routeId: "__root__", ...mark },
           { routeId: "/shop" },
         ],
         "/about": [{ routeId: "__root__" }, { routeId: "/about" }],

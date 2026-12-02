@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { defaultSerovalPlugins } from "@tanstack/router-core";
+import { defaultSerovalPlugins } from "@tanstack/router-core/ssr/client";
 import { toCrossJSONAsync, toCrossJSONStream, toJSONAsync } from "seroval";
 import { describe, expect, it } from "vitest";
 import {

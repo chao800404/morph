@@ -255,7 +255,7 @@ async function loadedTreeOracle(
       const leaf = matches.at(-1)!;
       if (
         leaf.routeId === root.id ||
-        matches.some((match) => match.globalNotFound)
+        matches.some((match) => match._notFound)
       ) {
         return null;
       }

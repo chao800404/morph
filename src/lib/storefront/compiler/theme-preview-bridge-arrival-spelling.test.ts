@@ -45,7 +45,7 @@ type Leaf = {
   routeId: string;
   pathname: string;
   status: string;
-  globalNotFound?: boolean;
+  _notFound?: boolean;
   params: Record<string, string>;
 };
 type MatchedRoutes = {
@@ -65,8 +65,21 @@ type RealRouter = {
   };
   navigate: (options: { to: string }) => Promise<void>;
   subscribe: (event: string, listener: () => void) => () => void;
-  getMatchedRoutes: (pathname: string) => MatchedRoutes;
+  /** router-core 1.171.35: `[matchedRoutes, rawParams, foundRoute]`. */
+  getMatchedRoutes: (
+    pathname: string,
+  ) => [
+    unknown[],
+    Record<string, string>,
+    { id: string; fullPath: string } | undefined,
+  ];
 };
+
+/** The router's own route-tree answer for a path, by name. */
+function treeMatch(router: RealRouter, pathname: string): MatchedRoutes {
+  const [, routeParams, foundRoute] = router.getMatchedRoutes(pathname);
+  return { foundRoute, routeParams };
+}
 
 /** Loaders a test holds back until it lets them finish. */
 function gates() {
@@ -410,12 +423,12 @@ describe.each(RUNTIMES)("$name", (runtime) => {
         expect(leaf.routeId).toBe(PRODUCT);
         expect(leaf.pathname).toBe(matched);
         expect(router.history.location.pathname).toBe(committed);
-        const committedTree = router.getMatchedRoutes(committed);
+        const committedTree = treeMatch(router, committed);
         expect(committedTree.foundRoute?.fullPath).toBe(PRODUCT);
 
         await arrive(router, matched, go);
         expect(leafOf(router).id, "one match for both spellings").toBe(leaf.id);
-        expect(router.getMatchedRoutes(matched).routeParams).toEqual(
+        expect(treeMatch(router, matched).routeParams).toEqual(
           committedTree.routeParams,
         );
       },
@@ -452,7 +465,7 @@ describe.each(RUNTIMES)("$name", (runtime) => {
 
       await arrive(router, "/products/a/b");
       expect(leafOf(router).id).not.toBe(encoded.id);
-      expect(router.getMatchedRoutes("/products/a/b").routeParams).toEqual({
+      expect(treeMatch(router, "/products/a/b").routeParams).toEqual({
         slug: "a",
         "**": "b",
       });
@@ -615,7 +628,7 @@ describe.each(RUNTIMES)("$name", (runtime) => {
 
       await arrive(router, missing, go);
       await nextFrame();
-      expect(leafOf(router).globalNotFound).toBe(true);
+      expect(leafOf(router)._notFound).toBe(true);
 
       expect(page.standing()).toEqual([]);
       expect(page.withdrawn()).toEqual(["op-home", "op-shirt"]);
