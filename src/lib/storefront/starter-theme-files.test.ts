@@ -35,6 +35,7 @@ import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V12_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE,
+  LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
   STARTER_THEME_CONTENT_MODULE_SOURCE,
   LEGACY_STARTER_THEME_HOME_ROUTE_ALWAYS_VISIBLE_SOURCE,
   LEGACY_STARTER_THEME_INDEX_SOURCE,
@@ -252,7 +253,7 @@ describe("starter Principles theme source", () => {
     };
     expect(mergedPackage.dependencies["customer-package"]).toBe("^1.0.0");
     expect(mergedPackage.dependencies["@tanstack/react-start"]).toBe(
-      "1.168.32",
+      "1.168.61",
     );
     expect(mergedPackage.scripts.lint).toBe("eslint .");
     expect(mergedPackage.scripts.build).toBe("vite build");
@@ -389,11 +390,11 @@ describe("starter Principles theme source", () => {
       devDependencies: Record<string, string>;
     };
     expect(packageJson.dependencies).toMatchObject({
-      "@tanstack/react-router": "1.170.18",
-      "@tanstack/react-start": "1.168.32",
+      "@tanstack/react-router": "1.170.42",
+      "@tanstack/react-start": "1.168.61",
     });
     expect(packageJson.devDependencies).toMatchObject({
-      "@tanstack/router-plugin": "1.168.23",
+      "@tanstack/router-plugin": "1.168.43",
       "@cloudflare/vite-plugin": "1.62.4",
       vite: "7.3.5",
     });
@@ -531,10 +532,10 @@ describe("starter Principles theme source", () => {
     });
     expect(upgradedPackage.dependencies.clsx).toBe("customer-version");
     expect(upgradedPackage.dependencies["@tanstack/react-start"]).toBe(
-      "1.168.32",
+      "1.168.61",
     );
     expect(upgradedPackage.devDependencies["@tanstack/router-plugin"]).toBe(
-      "1.168.23",
+      "1.168.43",
     );
   });
 
@@ -1199,8 +1200,8 @@ describe("platform toolchain version correction", () => {
             react: "^19.0.0",
             "react-dom": "^19.0.0",
             clsx: "customer-version",
-            "@tanstack/react-router": "1.170.18",
-            "@tanstack/react-start": "1.168.32",
+            "@tanstack/react-router": "1.170.42",
+            "@tanstack/react-start": "1.168.61",
           },
           devDependencies: {
             vite: "7.2.7",
@@ -1228,6 +1229,72 @@ describe("platform toolchain version correction", () => {
     expect(upgraded.dependencies.clsx).toBe("customer-version");
   });
 
+  it("moves a Starter 32 package.json from the Start 1.168.32 pins to the current ones, keeping and reporting an author's pin", () => {
+    const upgrades = createStarterThemeWorkspaceUpgrade([
+      {
+        id: "manifest",
+        path: "morph.theme.json",
+        content: JSON.stringify({
+          name: "Dawn Starter",
+          entry: "src/routes/index.tsx",
+          router: { framework: "tanstack-start" },
+          components: {},
+        }),
+        version: 1,
+      },
+      {
+        id: "package",
+        path: "package.json",
+        content: JSON.stringify({
+          dependencies: {
+            react: "19.2.1",
+            "react-dom": "19.2.1",
+            // What Starter 32 wrote until the 2026-12-02 toolchain move.
+            "@tanstack/react-router": "1.170.18",
+            "@tanstack/react-start": "1.168.32",
+          },
+          devDependencies: {
+            "@tanstack/router-plugin": "1.168.23",
+            "@cloudflare/vite-plugin": "1.62.4",
+            "@vitejs/plugin-react": "5.2.0",
+            "@tailwindcss/vite": "4.1.17",
+            // Never a Starter value: the author's.
+            tailwindcss: "4.2.0",
+            vite: "7.3.5",
+          },
+        }),
+        version: 1,
+      },
+    ] as never);
+
+    const packageUpgrade = upgrades.find(
+      (upgrade) => upgrade.path === "package.json",
+    );
+    expect(packageUpgrade).toBeDefined();
+    const upgraded = JSON.parse(packageUpgrade!.content) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    expect(upgraded.dependencies).toMatchObject({
+      "@tanstack/react-router": "1.170.42",
+      "@tanstack/react-start": "1.168.61",
+    });
+    expect(upgraded.devDependencies).toMatchObject({
+      "@tanstack/router-plugin": "1.168.43",
+      "@tailwindcss/vite": "4.1.17",
+      vite: "7.3.5",
+    });
+    // The author's own version stays, and the build names it.
+    expect(upgraded.devDependencies.tailwindcss).toBe("4.2.0");
+    expect(
+      validateThemeStartPackageContract([
+        { path: "package.json", content: packageUpgrade!.content },
+      ]),
+    ).toEqual([
+      "package.json devDependencies.tailwindcss must equal the supported version 4.1.17.",
+    ]);
+  });
+
   it("leaves a version Morph never wrote, which the author chose", () => {
     const upgrades = createStarterThemeWorkspaceUpgrade([
       {
@@ -1248,11 +1315,11 @@ describe("platform toolchain version correction", () => {
           dependencies: {
             react: "19.2.1",
             "react-dom": "19.2.1",
-            "@tanstack/react-router": "1.170.18",
-            "@tanstack/react-start": "1.168.32",
+            "@tanstack/react-router": "1.170.42",
+            "@tanstack/react-start": "1.168.61",
           },
           devDependencies: {
-            "@tanstack/router-plugin": "1.168.23",
+            "@tanstack/router-plugin": "1.168.43",
             "@cloudflare/vite-plugin": "1.62.4",
             "@vitejs/plugin-react": "5.2.0",
             "@tailwindcss/vite": "4.1.17",
@@ -1522,6 +1589,35 @@ describe("content module upgrade", () => {
       expectedFileId: "content",
       expectedVersion: 3,
     });
+  });
+
+  it("replaces an untouched Starter 32 module with the one whose server function declares its input check through validator()", () => {
+    expect(LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE).not.toBe(
+      STARTER_THEME_CONTENT_MODULE_SOURCE,
+    );
+    const upgrades = createStarterThemeWorkspaceUpgrade(
+      withContentModule(LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE) as never,
+    );
+    const upgrade = upgrades.find(
+      (candidate) => candidate.path === "src/morph/content.ts",
+    );
+
+    expect(upgrade).toMatchObject({
+      content: STARTER_THEME_CONTENT_MODULE_SOURCE,
+      expectedFileId: "content",
+      expectedVersion: 3,
+    });
+  });
+
+  it("never overwrites an edited Starter 32 module", () => {
+    const authored = `${LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE}\n// the author's\n`;
+    const upgrades = createStarterThemeWorkspaceUpgrade(
+      withContentModule(authored) as never,
+    );
+
+    expect(
+      upgrades.some((candidate) => candidate.path === "src/morph/content.ts"),
+    ).toBe(false);
   });
 
   it("never overwrites an edited Starter 31 module", () => {

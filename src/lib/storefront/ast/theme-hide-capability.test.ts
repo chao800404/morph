@@ -3,6 +3,7 @@ import { livePreviewPlatformFiles } from "@/lib/test-utils/live-preview-render";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE,
+  LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
   STARTER_THEME_CONTENT_MODULE_SOURCE,
 } from "@/lib/storefront/starter-theme-v3-files";
 import {
@@ -489,6 +490,33 @@ describe("classifyHideCapability: reverse checks (one variable each)", () => {
   // section could come back with its defaults. Only Starter 32's fail-closed
   // module is admitted; an older one asks for the upgrade, for both kinds of
   // call site.
+  // Starter 33 (2026-12-02) changes only how the module's server function
+  // declares its input check (`.validator()` for `.inputValidator()`).
+  // Starter 32's module fails closed just the same, so a Theme still on it
+  // keeps Hide and is not asked to upgrade for it.
+  it("an untouched Starter 32 module is admitted exactly as Starter 33's, for a loader and a content() hide", () => {
+    const v32 = (route: string) =>
+      theme(route).map((file) =>
+        file.path === "src/morph/content.ts"
+          ? { ...file, content: LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE }
+          : file,
+      );
+    expect(LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE).not.toBe(
+      STARTER_THEME_CONTENT_MODULE_SOURCE,
+    );
+    for (const [route, slot] of [
+      [H2, "h2"],
+      [H1, "h1"],
+    ] as const) {
+      expect(classify(v32(route), slot), slot).toMatchObject({
+        kind: "supported",
+      });
+      expect(classify(v32(route), slot), slot).toEqual(
+        classify(theme(route), slot),
+      );
+    }
+  });
+
   it("A6: an untouched Starter 31 module asks for the upgrade, for a loader and a content() hide", () => {
     const v31 = (route: string) =>
       theme(route).map((file) =>
