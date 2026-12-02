@@ -36,13 +36,17 @@ import {
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
 } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
 import {
-  previewRecordsRouteManifest,
+  launchedWithRouteManifestCapture,
   recordPreviewRouteManifest,
   recordPreviewRouteManifestAfterSync,
   registryStaticPagePaths,
   routeSourceAfterSync,
+  syncRecordsRouteManifest,
 } from "@/lib/storefront/service/preview-route-manifest";
-import { MANAGED_START_ROUTE_CONFIG } from "@/lib/storefront/theme-framework/route-manifest-container";
+import {
+  MANAGED_START_ROUTE_CONFIG,
+  ROUTE_MANIFEST_HOOKS_PATH,
+} from "@/lib/storefront/theme-framework/route-manifest-container";
 import {
   newDirtyWorkspaceMarker,
   refuseThemeWorkspacePath,
@@ -1366,20 +1370,23 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       selection.enabled &&
       result.changed.some((path) => path.startsWith(routesDirectory))
     ) {
+      const sandboxRecord = async (file: string) => {
+        const { getSandbox } = await import("@cloudflare/sandbox");
+        // Bounded like a start's read: one step in the container, and timed.
+        return readSandboxRouteRecord(
+          getSandbox(
+            previewSandboxBinding(
+              env as unknown as Record<string, unknown>,
+            ) as never,
+            previewId,
+          ) as never,
+          file,
+        );
+      };
       const readRecord = selection.readRouteManifest
         ? () => selection.readRouteManifest!(previewId)
         : async () => {
-            const { getSandbox } = await import("@cloudflare/sandbox");
-            // Bounded like a start's read: sized first, and timed.
-            const read = await readSandboxRouteRecord(
-              getSandbox(
-                previewSandboxBinding(
-                  env as unknown as Record<string, unknown>,
-                ) as never,
-                previewId,
-              ) as never,
-              THEME_PREVIEW_ROUTE_MANIFEST_PATH,
-            );
+            const read = await sandboxRecord(THEME_PREVIEW_ROUTE_MANIFEST_PATH);
             return read.kind === "text" ? read.text : null;
           };
       afterResponse(
@@ -1387,22 +1394,39 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
           storefrontId,
           themeId,
           previewId,
-          // Only where a start would have laid the capture out: a Start
-          // Theme in the Start preview, by the Theme's own record.
-          captures: async () => {
-            const editor = await storefrontThemeDal.findEditorContext(
-              storefrontId,
-              themeId,
-            );
-            return editor
-              ? previewRecordsRouteManifest({
-                  framework: editor.theme.framework,
-                  recordedPreviewRuntime: editor.theme.previewRuntime,
-                  deploymentPreviewRuntime: (env as unknown as PreviewEnv)
-                    .MORPH_THEME_PREVIEW_RUNTIME,
-                })
-              : false;
-          },
+          // Only where a start laid the capture out: a Start Theme in the
+          // Start preview by the Theme's own record, and a serving instance
+          // that was launched that way. The saved runtime alone is not
+          // enough: it can change before the serving preview restarts.
+          captures: () =>
+            syncRecordsRouteManifest({
+              theme: async () => {
+                const editor = await storefrontThemeDal.findEditorContext(
+                  storefrontId,
+                  themeId,
+                );
+                return editor
+                  ? {
+                      framework: editor.theme.framework,
+                      recordedPreviewRuntime: editor.theme.previewRuntime,
+                    }
+                  : null;
+              },
+              deploymentPreviewRuntime: (env as unknown as PreviewEnv)
+                .MORPH_THEME_PREVIEW_RUNTIME,
+              serving: selection.readRouteManifest
+                ? // The sidecar answers a record only for an instance it
+                  // started with the Start runtime (readRouteManifest).
+                  async () => true
+                : // The container's workspace holds the capture hook only
+                  // when its start laid the capture out.
+                  async () =>
+                    launchedWithRouteManifestCapture(
+                      await sandboxRecord(
+                        `/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
+                      ),
+                    ),
+            }),
           read: readRecord,
           files: routeSourceAfterSync({
             prepared: snapshot.prepared,

@@ -85,7 +85,7 @@ const MANAGED_START_PREPASS_INLINE_CONFIG = {
 
 const fileName = (workspacePath: string) => workspacePath.split("/").pop()!;
 
-function hooksSource(): string {
+export function routeManifestHooksSource(): string {
   return `// Written by Morph (route-manifest-container.ts).
 import { register } from "node:module";
 
@@ -149,7 +149,7 @@ export function routeManifestWorkspaceFiles(
   mode: RouteManifestCaptureMode,
 ): Array<{ path: string; content: string }> {
   return [
-    { path: ROUTE_MANIFEST_HOOKS_PATH, content: hooksSource() },
+    { path: ROUTE_MANIFEST_HOOKS_PATH, content: routeManifestHooksSource() },
     { path: ROUTE_MANIFEST_LOADER_PATH, content: loaderSource(mode) },
     {
       path: ROUTE_MANIFEST_RUNTIME_PATH,
@@ -256,22 +256,48 @@ export type RouteRecordRead =
   /** The size or the body could not be read. */
   | Readonly<{ kind: "failed" }>;
 
+const ROUTE_RECORD_FRAME = "morph-route-record";
+const ROUTE_RECORD_FRAME_END = "morph-route-record-end";
+/** The script's exit for an answer that names something other than a record. */
+const ROUTE_RECORD_EXIT_NOT_A_RECORD = 3;
+
 /**
- * The one command a sandbox reads a record with. Check and read are one
- * step in the container, so nothing the Host is told can go stale between
- * them, and the Host is handed at most one byte past the cap whatever is at
- * the path:
- * - a symbolic link is named and not followed; anything else that is not a
- *   regular file (a directory, a FIFO, a device) is named and not opened, so
- *   a FIFO with no writer cannot hold the read;
- * - a regular file is read with `head -c`, at most the cap and one byte,
- *   under `timeout` where the image has it, in case the file is swapped for
- *   something that blocks after the check;
- * - the bytes travel as base64 on stdout, after one line saying what was
- *   found (`parseRouteRecordRead`).
+ * The script a sandbox reads a record with, for `node -e`. One open of the
+ * path decides everything, so there is no second lookup for a swap to land
+ * in:
+ * - `O_NOFOLLOW`: a symbolic link is named, not followed;
+ * - `O_NONBLOCK`: a FIFO or a device opens at once, and `fstat` on the
+ *   descriptor then names anything that is no regular file;
+ * - at most the cap and one byte are read from that descriptor.
  *
- * The path is Morph's own (the record's, or the pre-pass's temp file) and
- * is refused unless it needs no quoting.
+ * It prints one framed answer and nothing else: a first line with the kind
+ * and the byte length, the bytes as base64, and an end marker. Only a record
+ * read whole exits 0. An answer that names something else (absent, symlink,
+ * not-regular, too-large) exits 3, and a read that failed (EACCES, an I/O
+ * error) exits 4 as `failed`. No shell pipeline is involved, so no failure
+ * is masked by a later command's success.
+ *
+ * Written without a single quote, so it can be passed inside one pair.
+ */
+const ROUTE_RECORD_READ_SCRIPT = [
+  `const fs=require("fs"),c=fs.constants,M=${ROUTE_MANIFEST_MAX_BYTES};`,
+  `const say=(k,b,x)=>{process.stdout.write("${ROUTE_RECORD_FRAME} "+k+" "+(b?b.length:0)+"\\n"+(b?b.toString("base64"):"")+"\\n${ROUTE_RECORD_FRAME_END}\\n");process.exitCode=x};`,
+  `let fd;`,
+  `try{fd=fs.openSync(process.argv[1],c.O_RDONLY|c.O_NOFOLLOW|c.O_NONBLOCK)}`,
+  `catch(e){const k=e.code==="ENOENT"||e.code==="ENOTDIR"?"absent":e.code==="ELOOP"||e.code==="EMLINK"?"symlink":"failed";say(k,null,k==="failed"?4:${ROUTE_RECORD_EXIT_NOT_A_RECORD})}`,
+  `if(fd!==undefined){try{`,
+  `if(!fs.fstatSync(fd).isFile()){say("not-regular",null,${ROUTE_RECORD_EXIT_NOT_A_RECORD})}`,
+  `else{const b=Buffer.alloc(M+1);let n=0;while(n<b.length){const r=fs.readSync(fd,b,n,b.length-n,n);if(r===0)break;n+=r}`,
+  `if(n>M){say("too-large",null,${ROUTE_RECORD_EXIT_NOT_A_RECORD})}else{say("text",b.subarray(0,n),0)}}`,
+  `}catch(e){say("failed",null,4)}}`,
+].join("");
+
+/**
+ * The one command a sandbox reads a record with: `ROUTE_RECORD_READ_SCRIPT`
+ * run by the image's own Node, with the path as its argument.
+ *
+ * The path is Morph's own (the record's, the capture hook's, or the
+ * pre-pass's temp file) and is refused unless it needs no quoting.
  */
 export function routeRecordReadCommand(file: string): string {
   if (!/^\/[A-Za-z0-9._/-]+$/.test(file)) {
@@ -279,34 +305,55 @@ export function routeRecordReadCommand(file: string): string {
       "ROUTE_MANIFEST_RECORD_PATH_UNSAFE: a record is read at an absolute path of plain characters only.",
     );
   }
-  const path = `'${file}'`;
-  return [
-    `if [ -L ${path} ]; then echo symlink;`,
-    `elif [ ! -e ${path} ]; then echo absent;`,
-    `elif [ ! -f ${path} ]; then echo not-regular;`,
-    `else echo file; t=''; command -v timeout >/dev/null 2>&1 && t='timeout 5';`,
-    `$t head -c ${ROUTE_MANIFEST_MAX_BYTES + 1} ${path} | base64 | tr -d '\\n'; echo; fi`,
-  ].join(" ");
+  return `node -e '${ROUTE_RECORD_READ_SCRIPT}' '${file}'`;
 }
 
-/** What `routeRecordReadCommand` printed, as a read. Anything else is `failed`. */
-export function parseRouteRecordRead(stdout: string): RouteRecordRead {
-  const newline = stdout.indexOf("\n");
-  if (newline < 0) return { kind: "failed" };
-  const found = stdout.slice(0, newline);
-  const rest = stdout.slice(newline + 1).trim();
-  if (found === "absent" || found === "symlink" || found === "not-regular") {
-    return rest === "" ? { kind: found } : { kind: "failed" };
+const ROUTE_RECORD_ANSWER = new RegExp(
+  `^${ROUTE_RECORD_FRAME} ([a-z-]+) (\\d+)\\n([A-Za-z0-9+/]*={0,2})\\n${ROUTE_RECORD_FRAME_END}\\n$`,
+);
+
+/**
+ * What `routeRecordReadCommand` answered, as a read.
+ *
+ * `text` only from a complete answer: the whole frame with its end marker,
+ * as many bytes as it says, and exit 0. An answer that is cut off, carries
+ * anything else, or comes with another exit is `failed`, so a read that
+ * broke part-way is never taken for a record, empty or otherwise. The kinds
+ * that name something other than a record are accepted only with the
+ * script's own exit for them.
+ */
+export function parseRouteRecordRead(answer: {
+  stdout: string;
+  exitCode: number;
+}): RouteRecordRead {
+  const match = ROUTE_RECORD_ANSWER.exec(answer.stdout);
+  if (!match) return { kind: "failed" };
+  const [, kind, stated, body] = match as unknown as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  if (
+    kind === "absent" ||
+    kind === "symlink" ||
+    kind === "not-regular" ||
+    kind === "too-large"
+  ) {
+    return answer.exitCode === ROUTE_RECORD_EXIT_NOT_A_RECORD &&
+      stated === "0" &&
+      body === ""
+      ? { kind }
+      : { kind: "failed" };
   }
-  if (found !== "file" || !/^[A-Za-z0-9+/]*={0,2}$/.test(rest)) {
-    return { kind: "failed" };
-  }
+  if (kind !== "text" || answer.exitCode !== 0) return { kind: "failed" };
   let bytes: Uint8Array;
   try {
-    bytes = Uint8Array.from(atob(rest), (character) => character.charCodeAt(0));
+    bytes = Uint8Array.from(atob(body), (character) => character.charCodeAt(0));
   } catch {
     return { kind: "failed" };
   }
+  if (String(bytes.length) !== stated) return { kind: "failed" };
   if (bytes.length > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
   return { kind: "text", text: new TextDecoder().decode(bytes) };
 }

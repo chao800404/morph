@@ -1548,9 +1548,17 @@ function readRouteManifestRecord(
       timeout: 10_000,
       timeoutMs: 10_000,
     });
-    return (answered.success ?? answered.exitCode === 0)
-      ? parseRouteRecordRead(answered.stdout ?? "")
-      : { kind: "failed" };
+    // The script's exit is part of its answer: only a record read whole
+    // exits 0, so a read that broke part-way is never a record.
+    return parseRouteRecordRead({
+      stdout: answered.stdout ?? "",
+      exitCode:
+        typeof answered.exitCode === "number"
+          ? answered.exitCode
+          : answered.success
+            ? 0
+            : -1,
+    });
   };
   return boundRouteRecordRead(read(), ROUTE_MANIFEST_BUILD_READ_TIMEOUT_MS);
 }

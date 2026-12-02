@@ -421,10 +421,18 @@ export function readSandboxRouteRecord(
   timeoutMs?: number,
 ): Promise<RouteRecordRead> {
   const read = async (): Promise<RouteRecordRead> => {
+    // The script's exit is part of its answer: only a record read whole
+        // exits 0 (`parseRouteRecordRead`).
     const answered = await session.exec(routeRecordReadCommand(filePath));
-    return answered.success
-      ? parseRouteRecordRead(answered.stdout)
-      : { kind: "failed" };
+    return parseRouteRecordRead({
+      stdout: typeof answered.stdout === "string" ? answered.stdout : "",
+      exitCode:
+        typeof answered.exitCode === "number"
+          ? answered.exitCode
+          : answered.success
+            ? 0
+            : -1,
+    });
   };
   return boundRouteRecordRead(read(), timeoutMs);
 }

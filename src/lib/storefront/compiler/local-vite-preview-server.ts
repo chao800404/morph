@@ -1747,7 +1747,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    */
   async readRouteManifest(previewId: string): Promise<string | null> {
     const running = this.running.get(previewId);
-    if (!running) return null;
+    // The instance that is serving, by the runtime it was started with:
+    // only the Start preview's Vite runs the generator. What the Theme has
+    // saved since is not asked, and neither is what is at the record's path.
+    if (!running || running.previewRuntime !== "start") return null;
     const read = await boundRouteRecordRead(
       readLocalRouteRecord(path.join(running.root, ROUTE_MANIFEST_RECORD_PATH)),
     );

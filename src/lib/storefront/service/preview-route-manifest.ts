@@ -7,7 +7,9 @@ import { UNRECORDED_THEME_FRAMEWORK } from "../theme-framework/theme-framework.t
 import { resolveThemePreviewRuntime } from "../theme-preview-runtime";
 import {
   judgeStartRouteManifest,
+  routeManifestHooksSource,
   type RouteManifestCapture,
+  type RouteRecordRead,
   type RouteSourceFile,
 } from "../theme-framework/route-manifest-container";
 
@@ -127,6 +129,56 @@ export function previewRecordsRouteManifest(input: {
       deploymentEnvValue: input.deploymentPreviewRuntime,
     }).runtime === "start"
   );
+}
+
+/**
+ * Whether the workspace a preview instance is serving from was launched with
+ * the capture: it holds the capture hook, exactly as Morph lays it out, which
+ * a start's plan writes only for the Start preview and removes when the same
+ * preview is started any other way. `read` is the hook file, read like a
+ * record. Anything but that exact text (no file, a failed read, other
+ * content) is no.
+ */
+export function launchedWithRouteManifestCapture(
+  read: RouteRecordRead,
+): boolean {
+  return read.kind === "text" && read.text === routeManifestHooksSource();
+}
+
+/**
+ * Whether a sync records: the Theme's own record says a Start Theme in the
+ * Start preview (`previewRecordsRouteManifest`), and the preview instance
+ * that is serving right now was launched with the capture. Both, because the
+ * saved runtime can change before the serving preview restarts: saved as
+ * `start` while a client-only instance still serves, nothing is recorded.
+ * Unknown on either side is no.
+ */
+export async function syncRecordsRouteManifest(input: {
+  /** The Theme's row; null when there is none. */
+  theme: () => Promise<{
+    framework: string | null | undefined;
+    recordedPreviewRuntime: string | null | undefined;
+  } | null>;
+  deploymentPreviewRuntime?: unknown;
+  /** Of the serving instance, from what it was launched with. */
+  serving: () => Promise<boolean>;
+}): Promise<boolean> {
+  try {
+    const theme = await input.theme();
+    if (
+      !theme ||
+      !previewRecordsRouteManifest({
+        framework: theme.framework,
+        recordedPreviewRuntime: theme.recordedPreviewRuntime,
+        deploymentPreviewRuntime: input.deploymentPreviewRuntime,
+      })
+    ) {
+      return false;
+    }
+    return (await input.serving()) === true;
+  } catch {
+    return false;
+  }
 }
 
 type RegistryPages =
