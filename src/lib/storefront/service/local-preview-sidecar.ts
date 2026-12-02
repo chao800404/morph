@@ -358,6 +358,16 @@ export async function startLocalPreviewSidecar(
         );
         return;
       }
+      case "routeManifest": {
+        const { previewId } = input as { previewId?: unknown };
+        respond(response, 200, {
+          text:
+            typeof previewId === "string"
+              ? await previews.readRouteManifest(previewId)
+              : null,
+        });
+        return;
+      }
       case "applyFiles": {
         const applyInput = input as {
           previewId: string;

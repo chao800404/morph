@@ -8,7 +8,7 @@ import {
   type PreviewServedInstance,
 } from "@/lib/storefront/editor/preview-protocol";
 import { astroThemesEnabled } from "@/lib/storefront/service/theme-build-service.factory";
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
@@ -30,9 +30,17 @@ import {
 } from "@/lib/storefront/theme-preview-runtime";
 import { readAtSourceGeneration } from "@/lib/storefront/service/source-generation-snapshot";
 import {
+  readSandboxTextFile,
+  THEME_PREVIEW_ROUTE_MANIFEST_PATH,
   THEME_PREVIEW_SERVER_PORT,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
 } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
+import {
+  recordPreviewRouteManifest,
+  recordPreviewRouteManifestAfterSync,
+  registryStaticPagePaths,
+} from "@/lib/storefront/service/preview-route-manifest";
+import { MANAGED_START_ROUTE_CONFIG } from "@/lib/storefront/theme-framework/route-manifest-container";
 import {
   newDirtyWorkspaceMarker,
   refuseThemeWorkspacePath,
@@ -295,6 +303,31 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
           previewId,
         })
       : null;
+
+    // The route manifest this start's own generator run recorded, as the
+    // transport judged it against the files it laid out: stored and compared
+    // with the route registry in shadow mode, after this answer
+    // (preview-route-manifest.ts). Nothing below reads it.
+    if (started.routeManifest) {
+      const capture = started.routeManifest;
+      afterResponse(
+        recordPreviewRouteManifest({
+          storefrontId,
+          themeId,
+          previewId,
+          when: "start",
+          capture,
+          registryPages: () =>
+            registryStaticPagePaths(
+              workspace.files.flatMap((file) =>
+                "content" in file
+                  ? [{ path: file.path, content: file.content }]
+                  : [],
+              ),
+            ),
+        }),
+      );
+    }
 
     // Checked again on this side of the boundary. The URL comes back from the
     // container runtime or the sidecar, and the editor is about to frame it.
@@ -1222,6 +1255,10 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       return { changed, unchanged, refused };
     };
 
+    let syncedSnapshot: {
+      prepared: Array<{ path: string; content: string }>;
+      saved: Array<{ path: string; content: string }>;
+    } | null = null;
     let result: Awaited<ReturnType<typeof syncPreviewFiles>>;
     try {
       result = await syncPreviewFiles({
@@ -1259,8 +1296,34 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
         // The same passes the workspace was laid out with. A file written
         // without them would lose its editor identity the moment it was saved,
         // and the preview would quietly stop being selectable.
-        prepare: (changedFiles, sourceFiles) =>
-          prepareChangedSourcesForLivePreview(changedFiles, sourceFiles).files,
+        prepare: (changedFiles, sourceFiles) => {
+          const prepared = prepareChangedSourcesForLivePreview(
+            changedFiles,
+            sourceFiles,
+          );
+          // Every file of this snapshot as the passes leave it, and as it
+          // was saved: what the workspace holds after this sync, and what
+          // the route registry reads (the route manifest's shadow record).
+          const changed = new Map(
+            changedFiles.map((file) => [file.path, file.content]),
+          );
+          syncedSnapshot = {
+            prepared: prepared.hoist.files.map((file) => ({
+              path: file.path,
+              content: file.content,
+            })),
+            saved: [
+              ...sourceFiles
+                .filter((file) => !changed.has(file.path))
+                .map((file) => ({ path: file.path, content: file.content })),
+              ...changedFiles.map((file) => ({
+                path: file.path,
+                content: file.content,
+              })),
+            ],
+          };
+          return prepared.files;
+        },
         isGenerated: isPreviewSyncSkippedPath,
         write,
       });
@@ -1280,6 +1343,46 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       };
     }
 
+    // A sync that changed a file under the routes directory: the preview's
+    // generator runs again, and its new record is read, judged against the
+    // files this sync left and stored in shadow mode, after this answer
+    // (preview-route-manifest.ts). Nothing here waits for it or reads it.
+    const routesDirectory = `${MANAGED_START_ROUTE_CONFIG.routesDirectory}/`;
+    const snapshot = syncedSnapshot as {
+      prepared: Array<{ path: string; content: string }>;
+      saved: Array<{ path: string; content: string }>;
+    } | null;
+    if (
+      snapshot &&
+      selection.enabled &&
+      result.changed.some((path) => path.startsWith(routesDirectory))
+    ) {
+      const readRecord = selection.readRouteManifest
+        ? () => selection.readRouteManifest!(previewId)
+        : async () => {
+            const { getSandbox } = await import("@cloudflare/sandbox");
+            return readSandboxTextFile(
+              getSandbox(
+                previewSandboxBinding(
+                  env as unknown as Record<string, unknown>,
+                ) as never,
+                previewId,
+              ) as never,
+              THEME_PREVIEW_ROUTE_MANIFEST_PATH,
+            );
+          };
+      afterResponse(
+        recordPreviewRouteManifestAfterSync({
+          storefrontId,
+          themeId,
+          previewId,
+          read: readRecord,
+          files: snapshot.prepared,
+          registryPages: () => registryStaticPagePaths(snapshot.saved),
+        }),
+      );
+    }
+
     return ok("Live Preview files written", {
       previewId,
       changed: result.changed,
@@ -1288,6 +1391,18 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       ...(servedInstance ? { servedInstance } : {}),
     });
   });
+
+/**
+ * Runs shadow-mode work after the request has answered, where the runtime
+ * can keep it alive; otherwise it simply runs. `work` never rejects.
+ */
+function afterResponse(work: Promise<void>): void {
+  try {
+    waitUntil(work);
+  } catch {
+    void work;
+  }
+}
 
 /** The `pv-` address the editor frames for an SDK address: same path and port. */
 function framedPreviewAddress(

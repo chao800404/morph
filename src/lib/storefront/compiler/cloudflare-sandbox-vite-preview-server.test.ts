@@ -4771,7 +4771,10 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     record: (written: Map<string, string>) => string | null,
   ) => {
     const own = harness.session.readFile?.bind(harness.session);
-    harness.session.readFile = (async (file: string, options: never) => {
+    (harness.session as { readFile?: unknown }).readFile = (async (
+      file: string,
+      options: never,
+    ) => {
       if (file === RECORD) {
         const text = record(harness.written);
         if (text === null) throw new Error(`ENOENT: ${file}`);

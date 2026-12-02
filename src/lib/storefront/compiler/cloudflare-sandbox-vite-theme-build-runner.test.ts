@@ -453,7 +453,9 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
               ...ok,
               stdout:
                 "200 /workspace/dist/runtime/server/index.js\n" +
-                "80 /workspace/dist/preview/index.html\n",
+                "120 /workspace/dist/runtime/client/assets/app.js\n" +
+                "80 /workspace/dist/preview/index.html\n" +
+                "90 /workspace/dist/preview/assets/preview.js\n",
             };
           }
           const prepass = /route-manifest\.mjs --out (\S+)$/.exec(command);
@@ -587,7 +589,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       if (!result.success) return;
       expect(result.routeManifest).toBeNull();
       expect(
-        result.logs.some((line) =>
+        (result.logs ?? []).some((line) =>
           line.message.includes("ROUTE_MANIFEST_STALE"),
         ),
       ).toBe(true);

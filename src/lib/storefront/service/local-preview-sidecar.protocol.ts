@@ -51,6 +51,13 @@ export const LOCAL_PREVIEW_SIDECAR_PATHS = {
   /** The confirmation alone, for a sync whose answer was lost (6.6). */
   confirmContent: "/confirmContent",
   /**
+   * The route manifest record of a preview's workspace, as text and
+   * unjudged (route-manifest-container.ts). The container's is read by the
+   * server function through its binding; this workspace is on the other
+   * side of a process boundary.
+   */
+  routeManifest: "/routeManifest",
+  /**
    * A transport preparation step of `start`, not an operation of its own:
    * one binary file's bytes, raw, sent before the start that names them. The
    * sidecar keeps only bytes it has verified, outside every workspace, by
@@ -145,6 +152,11 @@ export type LocalPreviewSidecarOperations = Readonly<{
     };
     /** `servedInstance`: the instance serving there, when it names one. */
     response: { serving: boolean; servedInstance?: PreviewServedInstance | null };
+  }>;
+  routeManifest: Readonly<{
+    request: { previewId: string };
+    /** Null: no such preview, or it has recorded none. */
+    response: { text: string | null };
   }>;
   stop: Readonly<{
     request: { previewId: string; processId?: string };

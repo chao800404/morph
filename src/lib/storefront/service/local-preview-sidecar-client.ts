@@ -497,6 +497,16 @@ export class LocalPreviewSidecarClient implements ThemePreviewServer {
     return call.result;
   }
 
+  /**
+   * The route manifest record of the preview's workspace, unjudged, or null
+   * when there is none or the sidecar could not be asked.
+   */
+  async readRouteManifest(previewId: string): Promise<string | null> {
+    const call = await this.call("routeManifest", { previewId });
+    if (!call.ok) return null;
+    return typeof call.result.text === "string" ? call.result.text : null;
+  }
+
   /** Waits for the Worker to read `ticket` or later, writing nothing. */
   async confirmContent(request: {
     previewId: string;

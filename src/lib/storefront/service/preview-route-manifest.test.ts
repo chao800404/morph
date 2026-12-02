@@ -136,7 +136,8 @@ describe("recordPreviewRouteManifest", () => {
       capture: {
         status: "refused",
         code: "ROUTE_MANIFEST_INVALID",
-        reason: 'route "/x": "src/secret/path.tsx" is outside the routes directory',
+        reason:
+          'route "/x": "src/secret/path.tsx" is outside the routes directory',
       },
       registryPages: ["/"],
       dal: h.dal,
@@ -281,7 +282,10 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     await recordPreviewRouteManifestAfterSync({
       ...scope,
       read,
-      files: [...FILES, { path: "src/routes/about.tsx", content: route("/about") }],
+      files: [
+        ...FILES,
+        { path: "src/routes/about.tsx", content: route("/about") },
+      ],
       registryPages: null,
       dal: h.dal,
       log: h.log,
@@ -299,21 +303,45 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     ]);
   });
 
-  it("a read that throws is a missing record, not an error", async () => {
-    const h = harness();
-    await recordPreviewRouteManifestAfterSync({
-      ...scope,
-      read: async () => {
+  it("says nothing for a preview that has no record: its Vite runs no generator", async () => {
+    for (const read of [
+      async () => null,
+      async () => {
         throw new Error("container gone");
       },
+    ]) {
+      const h = harness();
+      const reader = vi.fn(read);
+      await recordPreviewRouteManifestAfterSync({
+        ...scope,
+        read: reader,
+        files: FILES,
+        registryPages: null,
+        dal: h.dal,
+        log: h.log,
+        wait: async () => {},
+      });
+      expect(reader).toHaveBeenCalledTimes(1);
+      expect(h.lines).toEqual([]);
+      expect(h.upsert).not.toHaveBeenCalled();
+    }
+  });
+
+  it("computes the registry's pages only for a capture it accepted", async () => {
+    const h = harness();
+    const registryPages = vi.fn(() => ["/"]);
+    await recordPreviewRouteManifestAfterSync({
+      ...scope,
+      read: async () => "not a manifest",
       files: FILES,
-      registryPages: null,
+      registryPages,
       dal: h.dal,
       log: h.log,
       wait: async () => {},
     });
+    expect(registryPages).not.toHaveBeenCalled();
     expect(h.lines).toEqual([
-      expect.objectContaining({ code: "ROUTE_MANIFEST_MISSING" }),
+      expect.objectContaining({ code: "ROUTE_MANIFEST_INVALID" }),
     ]);
   });
 });
@@ -321,7 +349,10 @@ describe("recordPreviewRouteManifestAfterSync", () => {
 describe("the shadow comparison", () => {
   it("compares static pages only, by exact path", () => {
     expect(
-      routeManifestShadowDiff(["/", "/shop", "/Shop"], ["/", "/shop", "/about"]),
+      routeManifestShadowDiff(
+        ["/", "/shop", "/Shop"],
+        ["/", "/shop", "/about"],
+      ),
     ).toEqual({ onlyInManifest: ["/Shop"], onlyInRegistry: ["/about"] });
   });
 

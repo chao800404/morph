@@ -1,3 +1,14 @@
+import {
+  judgeStartRouteManifest,
+  plansRouteManifestCapture,
+  ROUTE_MANIFEST_RECORD_PATH,
+  ROUTE_MANIFEST_UNSTABLE,
+  routeManifestNodeOption,
+  routeManifestPrepassCommand,
+  workspaceRouteSource,
+} from "../theme-framework/route-manifest-container";
+import { ROUTE_MANIFEST_MAX_BYTES } from "../theme-framework/route-manifest";
+import type { ThemeBuildRouteManifest } from "./theme-build-runner.types";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
 import type { Sandbox } from "@cloudflare/sandbox";
@@ -657,6 +668,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         { loadBinary },
       );
       const { workspaceRoot, routeRegistry } = prepared;
+      /** The same-run route manifest Core accepted, for the build's record. */
+      let routeManifest: ThemeBuildRouteManifest | null = null;
 
       if (routeRegistry) {
         addLog(
@@ -672,15 +685,62 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             timeoutMs: 10_000,
           });
         }
+        // The route manifest (design-route-manifest.md C1). First the
+        // pre-pass: the workspace's own generator on a temporary copy,
+        // writing outside the workspace. Then the runtime build below runs
+        // that generator for real, started with the hook that records it.
+        const captureRoutes = plansRouteManifestCapture(
+          prepared.workspaceFiles,
+          workspaceRoot,
+        );
+        const routeRecord = `${workspaceRoot}/${ROUTE_MANIFEST_RECORD_PATH}`;
+        const prepassRecord = `/tmp/morph-route-manifest-${passNonce()}.json`;
+        let prepassManifest: string | null = null;
+        if (captureRoutes) {
+          // No record of an earlier run can be read as this build's.
+          await sandbox.exec(`rm -f ${routeRecord} ${prepassRecord}`, {
+            timeout: 10_000,
+            timeoutMs: 10_000,
+          });
+          const prepass = await sandbox.exec(
+            routeManifestPrepassCommand(workspaceRoot, prepassRecord),
+            {
+              cwd: workspaceRoot,
+              timeout: this.maxDurationMs,
+              timeoutMs: this.maxDurationMs,
+              env: { NODE_ENV: "production" },
+            },
+          );
+          if (prepass.success ?? prepass.exitCode === 0) {
+            prepassManifest = await readRouteManifestRecord(
+              sandboxSession,
+              prepassRecord,
+            );
+          } else {
+            addLog(
+              "warn",
+              `Route manifest pre-pass recorded nothing: ${(prepass.stderr || "no reason given").trim().slice(0, 300)}`,
+            );
+          }
+        }
         const startExecResult = await sandbox.exec(
           `${toolchain.root}/node_modules/.bin/vite build --config ${workspaceRoot}/vite.config.ts`,
           {
             timeout: this.maxDurationMs,
             timeoutMs: this.maxDurationMs,
+            // The working directory is stated, not inherited: the hook is
+            // named by absolute path, and the generator resolves its own
+            // temp directory against it.
+            ...(captureRoutes ? { cwd: workspaceRoot } : {}),
             env: {
               NODE_ENV: "production",
               MORPH_THEME_BUILD_TARGET: "runtime",
-              NODE_OPTIONS: "--unhandled-rejections=strict",
+              NODE_OPTIONS: [
+                "--unhandled-rejections=strict",
+                ...(captureRoutes
+                  ? [routeManifestNodeOption(workspaceRoot)]
+                  : []),
+              ].join(" "),
             },
           },
         );
@@ -728,6 +788,67 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             logs,
             durationMs: Date.now() - startTime,
           };
+        }
+        if (captureRoutes) {
+          const recorded = await readRouteManifestRecord(
+            sandboxSession,
+            routeRecord,
+          );
+          // The same generator on the same files gives the same routes. If
+          // the build's own run recorded other bytes than the pre-pass, or
+          // only one of the two recorded any, the routes this artifact was
+          // built from are not the ones the manifest would name.
+          if (recorded !== prepassManifest) {
+            const message = `${ROUTE_MANIFEST_UNSTABLE}: The route generator gave different routes in the build than in the pass before it (${describeRouteRecord(prepassManifest)} before, ${describeRouteRecord(recorded)} in the build). Build again; if it repeats, a route file or the route config changes while the build runs.`;
+            addLog("error", message);
+            return {
+              success: false,
+              errorMessage: message,
+              diagnosticsJson: {
+                stage: "sandbox-route-manifest",
+                errors: [
+                  {
+                    severity: "error",
+                    message,
+                    code: ROUTE_MANIFEST_UNSTABLE,
+                  },
+                ],
+              },
+              logs,
+              durationMs: Date.now() - startTime,
+            };
+          }
+          // Judged against the files this build laid out, with Core's own
+          // config and version. Shadow mode: a manifest Core does not accept
+          // is not stored, and the build is what it was without one.
+          const judged =
+            recorded === null
+              ? null
+              : judgeStartRouteManifest({
+                  text: recorded,
+                  files: workspaceRouteSource(
+                    prepared.workspaceFiles,
+                    workspaceRoot,
+                  ),
+                });
+          if (judged?.status === "ok") {
+            routeManifest = {
+              json: judged.manifestJson,
+              digest: judged.inputDigest,
+            };
+            addLog("info", "Route manifest recorded for this build.");
+          } else {
+            addLog(
+              "warn",
+              `Route manifest not stored for this build: ${
+                judged === null
+                  ? "the source has none to record"
+                  : judged.status === "refused"
+                    ? judged.code
+                    : judged.reason
+              }`,
+            );
+          }
         }
       }
 
@@ -1007,6 +1128,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         diagnosticsJson: { warnings: [] },
         logs,
         durationMs: Date.now() - startTime,
+        routeManifest,
         // Content reaches a platform build only as the frozen prerender
         // content; without it the build never held any.
         contentDependency: prerenderContent ? "dependent" : "independent",
@@ -1343,6 +1465,44 @@ async function readBuildRecord(
   const raw =
     read && typeof read === "object" && "content" in read ? read.content : read;
   return fileContentToUint8Array(raw);
+}
+
+/**
+ * A route manifest record's text, or null: no file, one larger than a
+ * manifest may be (its size is checked before its body is read), or one
+ * that could not be read. Null is "no manifest" to every caller.
+ */
+async function readRouteManifestRecord(
+  sandbox: CloudflareSandboxSession,
+  fullPath: string,
+): Promise<string | null> {
+  try {
+    const sized = await sandbox.exec(`stat -c %s ${fullPath}`, {
+      timeout: 10_000,
+      timeoutMs: 10_000,
+    });
+    const size = Number.parseInt((sized.stdout ?? "").trim(), 10);
+    if (
+      !(sized.success ?? sized.exitCode === 0) ||
+      !Number.isInteger(size) ||
+      size > ROUTE_MANIFEST_MAX_BYTES
+    ) {
+      return null;
+    }
+    const read = await sandbox.readFile(fullPath, { encoding: "none" });
+    const raw =
+      read && typeof read === "object" && "content" in read
+        ? read.content
+        : read;
+    return new TextDecoder().decode(await fileContentToUint8Array(raw));
+  } catch {
+    return null;
+  }
+}
+
+/** A record named in a message without its content: its size, or its absence. */
+function describeRouteRecord(text: string | null): string {
+  return text === null ? "no manifest" : `a manifest of ${text.length} characters`;
 }
 
 /** A native build's record, or `undefined` for none or one too large. */

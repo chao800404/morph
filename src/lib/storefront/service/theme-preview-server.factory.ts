@@ -73,6 +73,12 @@ export type ThemePreviewServerSelection =
         input: LocalPreviewSidecarApplyFilesRequest,
       ) => Promise<LocalPreviewSidecarApplyFilesResult>;
       /**
+       * The route manifest record of the preview's workspace, unjudged, for
+       * a transport whose filesystem this process cannot reach. The
+       * container's is read through its binding.
+       */
+      readRouteManifest?: (previewId: string) => Promise<string | null>;
+      /**
        * Writes a newer draft content snapshot and confirms it through the
        * preview's Worker, for a transport whose filesystem this process
        * cannot reach. The container's is written from the server function,
@@ -181,6 +187,7 @@ export function createServerThemePreviewServer(
       previewHostname: origin.hostname,
       admitAddress: ({ url }) => validateLoopbackPreviewUrl({ url }),
       applyFiles: (input) => client.applyFiles(input),
+      readRouteManifest: (previewId) => client.readRouteManifest(previewId),
       writeContent: (input) => client.writeContent(input),
       confirmContent: (input) => client.confirmContent(input),
       describeServing: (input) => client.describeServing(input),
