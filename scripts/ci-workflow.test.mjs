@@ -830,8 +830,8 @@ test("case E's step selects exactly case E of its spec", async () => {
 const SETUP_MINUTES = 3; // measured: checkout to install, 1-2 min at most
 const RESERVE_MINUTES = 5; // always() steps, the upload, cancellation grace
 const E2E_JOBS = {
-  "editor-e2e-local-preview": 47,
-  "editor-e2e-full-start": 47,
+  "editor-e2e-local-preview": 34,
+  "editor-e2e-full-start": 34,
   "editor-e2e-container": 33,
   "editor-e2e-container-presentation-ack": 33,
   "editor-e2e-container-publish": 64,
@@ -844,14 +844,12 @@ const E2E_JOBS = {
  * image-setup allowance (container creation and image pull happen before the
  * first step and count against the job's limit).
  *
- * PROVISIONAL: 10 minutes is a conservative guess. Only the first CI run can
- * measure the pull; it is then set to "measured pull + 50%". Until then the
- * jobs keep their old overall limit (47), so the difference between the old
- * install allowance (15) and this one is held as explicit slack, not removed.
+ * Measured on the first run in the image (CI run 46831443383, #537): container
+ * initialisation, the image pull included, took 21-45 s across the nine
+ * shards. The allowance is that maximum plus 50%, rounded up to whole minutes.
  */
 const IMAGE_JOBS = ["editor-e2e-local-preview", "editor-e2e-full-start"];
-const IMAGE_SETUP_MINUTES = 10; // provisional, see above
-const IMAGE_PROVISIONAL_SLACK_MINUTES = 5; // 15 - 10; goes when the pull is measured
+const IMAGE_SETUP_MINUTES = 2; // measured max 45 s, plus 50%, rounded up
 test("each E2E job's limit is its setup, Chromium install limit (or image setup allowance), E2E step limits and reserve, and the upload runs always", () => {
   const runsSuite = /(?:run-editor-e2e\.mjs|run-start-preview-shard\.mjs|pnpm test:e2e:local-preview)/;
   const limits = [];
@@ -866,7 +864,7 @@ test("each E2E job's limit is its setup, Chromium install limit (or image setup 
     let installLimit;
     if (IMAGE_JOBS.includes(key)) {
       assert.equal(install, undefined, key + " runs in the Playwright image and installs nothing");
-      installLimit = IMAGE_SETUP_MINUTES + IMAGE_PROVISIONAL_SLACK_MINUTES;
+      installLimit = IMAGE_SETUP_MINUTES;
     } else {
       assert.ok(install, key + " installs Chromium");
       installLimit = Number(/^ {8}timeout-minutes: (\d+)$/m.exec(install)?.[1]);
