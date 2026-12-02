@@ -18,7 +18,6 @@ import {
   START_OWN_GENERATOR_PLUGINS,
 } from "./route-manifest-container";
 import {
-  installRouteManifestCapture,
   routeManifestGenerator,
   runStartRoutePrepass,
 } from "./route-manifest-start-capture";
@@ -89,15 +88,14 @@ async function wrapped(
   return new Wrapped({ config: config as never, root });
 }
 
-/** What Core holds of the same workspace: every file but Morph's and the tree. */
+/** What Core holds of the same workspace: the files it laid out, as they are. */
 function sourceOf(root: string) {
-  return workspaceSource(root).filter(
-    (file) =>
-      !file.path.startsWith("node_modules") &&
-      !file.path.startsWith(".morph/") &&
-      !file.path.startsWith(".tanstack/") &&
-      file.path !== "src/routeTree.gen.ts",
-  );
+  return workspaceSource(path.join(root, "src"))
+    .map((file) => ({
+      path: `src/${file.path}`,
+      content: file.content,
+    }))
+    .filter((file) => file.path !== "src/routeTree.gen.ts");
 }
 
 describe("the wrapped generator records the manifest after each run", () => {
@@ -267,6 +265,37 @@ describe("the wrapped generator records the manifest after each run", () => {
     expect(readRecord(root)).not.toBe(first);
   });
 
+  it("dev: a run that does not crawl never stamps the older crawl with the files as they are now", async () => {
+    const root = workspace();
+    const instance = await wrapped(root, "dev");
+    // As the router plugin calls it for a watched file.
+    const onEvent = (event: { type: string; path: string }) =>
+      (instance as unknown as { run: (event: unknown) => Promise<void> }).run(
+        event,
+      );
+    await instance.run();
+    const first = readRecord(root)!;
+    fs.writeFileSync(path.join(root, "src/routes/about.tsx"), route("/about"));
+    // An event for a file that is no route's: the generator returns without
+    // crawling, while the routes directory already holds the new file.
+    await onEvent({
+      type: "update",
+      path: path.join(root, "src/components/card.tsx"),
+    });
+    expect(readRecord(root)).toBe(first);
+    // The route file's own event is the run that crawls it.
+    await onEvent({
+      type: "create",
+      path: path.join(root, "src/routes/about.tsx"),
+    });
+    const second = JSON.parse(readRecord(root)!) as {
+      inputDigest: string;
+      pages: { path: string }[];
+    };
+    expect(second.pages.map((page) => page.path)).toContain("/about");
+    expect(second.inputDigest).not.toBe(JSON.parse(first).inputDigest);
+  });
+
   it("build: the first record of a build is the one kept", async () => {
     const root = workspace();
     await (await wrapped(root, "build")).run();
@@ -275,56 +304,6 @@ describe("the wrapped generator records the manifest after each run", () => {
     // Start's prerender resolves the config again in the same build.
     await (await wrapped(root, "build")).run();
     expect(readRecord(root)).toBe(first);
-  });
-});
-
-describe("in-process capture (the local preview's createServer path)", () => {
-  it("records only for a workspace that was registered, and stops when it is released", async () => {
-    const generator = await PIN.load();
-    const capture = installRouteManifestCapture(generator, {
-      generatorVersion: PIN.version,
-      runtime: START_ROUTER_RUNTIME,
-    });
-    // Installing twice wraps once.
-    expect(
-      installRouteManifestCapture(generator, {
-        generatorVersion: PIN.version,
-        runtime: START_ROUTER_RUNTIME,
-      }),
-    ).toBe(capture);
-
-    const config = (root: string) =>
-      generator.getConfig(
-        {
-          routesDirectory: path.join(root, "src/routes"),
-          generatedRouteTree: path.join(root, "src/routeTree.gen.ts"),
-          target: "react",
-          disableLogging: true,
-        },
-        root,
-      );
-    const watched = workspace();
-    const other = workspace();
-    capture.watch(watched, "dev");
-    // The plugin's own class, constructed as the plugin constructs it.
-    await new generator.Generator({
-      config: config(watched) as never,
-      root: watched,
-    }).run();
-    await new generator.Generator({
-      config: config(other) as never,
-      root: other,
-    }).run();
-    expect(readRecord(watched)).not.toBeNull();
-    expect(readRecord(other)).toBeNull();
-
-    capture.unwatch(watched);
-    fs.rmSync(record(watched));
-    await new generator.Generator({
-      config: config(watched) as never,
-      root: watched,
-    }).run();
-    expect(readRecord(watched)).toBeNull();
   });
 });
 

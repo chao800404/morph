@@ -1,3 +1,7 @@
+import {
+  ROUTE_MANIFEST_RECORD_PATH,
+  routeManifestWorkspaceFiles,
+} from "../theme-framework/route-manifest-container";
 import { svgIsolationVitePluginSource } from "../theme-svg-isolation";
 import {
   PREVIEW_ADDRESS_PROBE_BODY,
@@ -99,6 +103,13 @@ import {
  * Narrower than the full session on purpose: laying out a workspace is
  * writing files, and nothing here should be able to execute anything.
  */
+
+/** `.morph/records`: where a workspace's own runs leave records for Morph. */
+const ROUTE_MANIFEST_RECORDS_DIRECTORY = ROUTE_MANIFEST_RECORD_PATH.slice(
+  0,
+  ROUTE_MANIFEST_RECORD_PATH.lastIndexOf("/"),
+);
+
 export type ThemeWorkspaceWriter = {
   writeFile(filePath: string, content: string | Uint8Array): Promise<void>;
   mkdir(dirPath: string, options?: { recursive?: boolean }): Promise<void>;
@@ -664,6 +675,18 @@ export function planThemeSandboxWorkspace({
   if (routeRegistry) {
     for (const module of themeMorphSdkFiles()) {
       queueWorkspaceFile(`${workspaceRoot}/${module.path}`, module.content);
+    }
+  }
+
+  // The route manifest's capture (route-manifest-container.ts), only
+  // where this workspace's Vite runs Start's route generator and is started
+  // with the hook: the runtime build and the Start Live Preview. The
+  // client-only preview mounts a synthesized tree and runs no generator.
+  if (routeRegistry && (mode === "build" || startPreview)) {
+    for (const file of routeManifestWorkspaceFiles(
+      mode === "build" ? "build" : "dev",
+    )) {
+      queueWorkspaceFile(`${workspaceRoot}/${file.path}`, file.content);
     }
   }
 
@@ -1304,6 +1327,10 @@ export function unplannedWorkspaceFiles(
         // The Cloudflare plugin's scratch space, in a Start preview.
         !filePath.startsWith(`${workspaceRoot}/.wrangler/`) &&
         !filePath.startsWith(`${workspaceRoot}/dist/`) &&
+        // What a run records for Morph (the route manifest), written by
+        // Morph's own code in the workspace, never planned and never a
+        // Theme's file.
+        !filePath.startsWith(`${workspaceRoot}/${ROUTE_MANIFEST_RECORDS_DIRECTORY}/`) &&
         !isPlatformOwnedThemeBuildPath(
           filePath.slice(workspaceRoot.length + 1),
         ) &&

@@ -79,6 +79,62 @@ describe("Core's record of the managed toolchain's route generator", () => {
     ).toBe(true);
   });
 
+  /**
+   * The PR1 review's carry-over, for the evidence PR2 accepts. The probe
+   * that decides a manifest's pages mounts the workspace's own router, and
+   * the contract test (route-manifest-start-contract.test.ts) proves the
+   * adapter against this repository's installed router pair. A managed
+   * workspace's router is the toolchain's, so the two must be the same pair,
+   * or the contract says nothing about a manifest recorded there.
+   *
+   * Native evidence is not accepted yet: `judgeStartRouteManifest` judges
+   * with the managed toolchain's generator version only, and the native
+   * fixture's own pair (react-router 1.170.41, router-core 1.171.34) and its
+   * own Babel stack are still to be put under the contract before a native
+   * manifest is accepted.
+   */
+  it("mounts the probe in the router pair the contract test ran against", () => {
+    const lock = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          process.cwd(),
+          "sandbox/toolchains/tanstack-start-1.168/package-lock.json",
+        ),
+        "utf8",
+      ),
+    ) as { packages: Record<string, { version?: string }> };
+    const locked = (name: string) =>
+      Object.entries(lock.packages)
+        .filter(([position]) => position.endsWith(`node_modules/${name}`))
+        .map(([, entry]) => entry.version);
+    const fromRoot = createRequire(path.join(process.cwd(), "package.json"));
+    const routerEntry = fromRoot.resolve("@tanstack/react-router");
+    const installed = (name: string, from: NodeJS.Require) => {
+      let directory = path.dirname(from.resolve(name));
+      while (!fs.existsSync(path.join(directory, "package.json"))) {
+        directory = path.dirname(directory);
+      }
+      // The nearest package.json may be a build directory's; the package's
+      // own names it.
+      for (;;) {
+        const manifest = JSON.parse(
+          fs.readFileSync(path.join(directory, "package.json"), "utf8"),
+        ) as { name?: string; version?: string };
+        if (manifest.name === name) return manifest.version;
+        directory = path.dirname(directory);
+        while (!fs.existsSync(path.join(directory, "package.json"))) {
+          directory = path.dirname(directory);
+        }
+      }
+    };
+    expect(locked("@tanstack/react-router")).toEqual([
+      installed("@tanstack/react-router", fromRoot),
+    ]);
+    expect(locked("@tanstack/router-core")).toEqual([
+      installed("@tanstack/router-core", createRequire(routerEntry)),
+    ]);
+  });
+
   it("is the version the local preview's toolchain (this repository's router plugin) resolves", () => {
     const fromRoot = createRequire(path.join(process.cwd(), "package.json"));
     const plugin = fromRoot.resolve("@tanstack/router-plugin");

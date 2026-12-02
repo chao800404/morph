@@ -19,17 +19,18 @@ import {
   createRouter,
   type AnyRoute,
 } from "@tanstack/react-router";
-import {
-  routeManifestInputDigest,
-  type StartRouteManifest,
-  type StartRouteManifestConfig,
+import type {
+  StartRouteManifest,
+  StartRouteManifestConfig,
 } from "./route-manifest";
-import {
-  startRouteManifestConfig,
-  startRouteManifestFromCrawl,
-  type StartCrawlResult,
-  type StartRouterRuntime,
+import type {
+  StartCrawlResult,
+  StartRouterRuntime,
 } from "./route-manifest-start-adapter";
+import {
+  PREPASS_ROUTE_TREE as COPY_ROUTE_TREE,
+  runStartRoutePrepass,
+} from "./route-manifest-start-capture";
 
 type GeneratorModule = {
   getConfig: (
@@ -143,24 +144,11 @@ export type StartRouteCapture = Readonly<{
   oracle: GeneratedTreeOracle | null;
 }>;
 
-/** Where the run's route tree goes: in the copy, whatever the config says. */
-const COPY_ROUTE_TREE = "routeTree.gen.ts";
-
 /**
  * Runs a pinned generator on a temporary copy of the workspace's routes
- * directory and `tsr.config.json`, and adapts its crawl result.
- *
- * The config is resolved twice with the same inline options: against the
- * workspace, to name the effective config and the evidence key, and against
- * the copy, to run. Every path the generator writes to is then forced into
- * the copy: the routes directory, its temp directory, and the route tree,
- * which a config may point anywhere (`generatedRouteTree`, absolute or
- * `../`-relative). A run whose resolved paths are still outside the copy is
- * refused before the generator is constructed, since the constructor already
- * creates the tree's directory.
- *
- * A source with a `__virtual.*` route config is refused before any of this
- * (`RouteManifestVirtualRoutesError`): the crawl would execute it.
+ * directory and `tsr.config.json`, and adapts its crawl result: the build's
+ * pre-pass itself (`runStartRoutePrepass`, route-manifest-start-capture.ts),
+ * with the copy it leaves loaded as the oracle when asked.
  */
 export async function captureStartRouteManifest(input: {
   pin: StartGeneratorPin;
@@ -169,85 +157,18 @@ export async function captureStartRouteManifest(input: {
   /** Load the emitted route tree module and mount it (`oracle`). */
   loadTree?: boolean;
 }): Promise<StartRouteCapture> {
-  const generator = await input.pin.load();
-  const inline = { ...input.inlineConfig, disableLogging: true };
-  const config = startRouteManifestConfig(
-    generator.getConfig(inline, input.workspaceRoot),
-    input.workspaceRoot,
-  );
-  // Throws on a `__virtual.*` file, before anything is copied or run.
-  const inputDigest = routeManifestInputDigest({
-    framework: "tanstack-start",
+  const run = await runStartRoutePrepass({
+    workspaceRoot: input.workspaceRoot,
+    generator: await input.pin.load(),
     generatorVersion: input.pin.version,
-    config,
-    files: workspaceSource(input.workspaceRoot),
+    inlineConfig: input.inlineConfig,
+    runtime: START_ROUTER_RUNTIME,
+    inspectCopy: async (copy, config) =>
+      input.loadTree && fs.existsSync(path.join(copy, COPY_ROUTE_TREE))
+        ? loadedTreeOracle(copy, config)
+        : null,
   });
-
-  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "morph-route-prepass-"));
-  try {
-    fs.cpSync(
-      path.join(input.workspaceRoot, config.routesDirectory),
-      path.join(copy, config.routesDirectory),
-      { recursive: true },
-    );
-    const tsrConfig = path.join(input.workspaceRoot, "tsr.config.json");
-    if (fs.existsSync(tsrConfig)) {
-      fs.copyFileSync(tsrConfig, path.join(copy, "tsr.config.json"));
-    }
-    const copyConfig = generator.getConfig(
-      {
-        ...inline,
-        // Inline options win over the copied tsr.config.json.
-        routesDirectory: path.join(copy, config.routesDirectory),
-        generatedRouteTree: path.join(copy, COPY_ROUTE_TREE),
-        tmpDir: path.join(copy, ".tanstack/tmp"),
-      },
-      copy,
-    );
-    for (const option of ["routesDirectory", "generatedRouteTree", "tmpDir"]) {
-      const resolved = copyConfig[option];
-      if (
-        typeof resolved !== "string" ||
-        !path.resolve(resolved).startsWith(`${copy}${path.sep}`)
-      ) {
-        throw new Error(
-          `The pre-pass would write outside its copy: ${option} resolved to ${String(resolved)}`,
-        );
-      }
-    }
-    const instance = new generator.Generator({
-      config: copyConfig as never,
-      root: copy,
-    });
-    let error: string | null = null;
-    try {
-      await instance.run();
-    } catch (thrown) {
-      // The generator names files by absolute path; the copy's is no fact
-      // about the workspace and differs every run.
-      error = (thrown instanceof Error ? thrown.message : String(thrown))
-        .split(`${copy}${path.sep}`)
-        .join("");
-    }
-    const manifest = startRouteManifestFromCrawl({
-      generatorVersion: input.pin.version,
-      config,
-      inputDigest,
-      crawl: await instance.getCrawlingResult(),
-      error,
-      runtime: START_ROUTER_RUNTIME,
-    });
-    return {
-      manifest,
-      text: JSON.stringify(manifest),
-      oracle:
-        input.loadTree && fs.existsSync(path.join(copy, COPY_ROUTE_TREE))
-          ? await loadedTreeOracle(copy, config)
-          : null,
-    };
-  } finally {
-    fs.rmSync(copy, { recursive: true, force: true });
-  }
+  return { manifest: run.manifest, text: run.text, oracle: run.inspected };
 }
 
 export type GeneratedTreeOracle = Readonly<{

@@ -1,0 +1,303 @@
+import {
+  readRouteManifest,
+  routeManifestInputDigest,
+  RouteManifestVirtualRoutesError,
+  type RouteManifestRefusalCode,
+  type StartRouteManifestConfig,
+} from "./route-manifest";
+import {
+  ROUTE_MANIFEST_RECORD_PATH,
+  START_OWN_GENERATOR_PLUGINS,
+} from "./route-manifest-key";
+import { ROUTE_MANIFEST_RUNTIME_SOURCE } from "./route-manifest-runtime.generated";
+
+/**
+ * The route manifest between Core and a workspace (design-route-manifest.md
+ * sections 1, 4 and 5, corrections C1 and C2): the files Morph lays out in
+ * `.morph/` so a Start workspace's own generator run records its manifest,
+ * how each launch names them, and how Core judges the record it reads back.
+ *
+ * Pure and Worker-safe: sources as strings, no filesystem. The code that
+ * runs in the workspace is route-manifest-start-capture.ts, bundled.
+ *
+ * Capture is wired into each launch explicitly, never assumed from a global
+ * `NODE_OPTIONS` (C1):
+ * - the managed build's runtime `vite build` and the container preview's
+ *   `vite` are started with `routeManifestNodeOption`;
+ * - the local preview creates its Vite server in its own process and
+ *   installs the capture there (local-vite-preview-server.ts).
+ */
+
+export { ROUTE_MANIFEST_RECORD_PATH, START_OWN_GENERATOR_PLUGINS };
+
+/** The module the Node process imports first; it registers the loader. */
+export const ROUTE_MANIFEST_HOOKS_PATH = ".morph/route-manifest-hooks.mjs";
+export const ROUTE_MANIFEST_LOADER_PATH = ".morph/route-manifest-loader.mjs";
+/** route-manifest-start-capture.ts, bundled. */
+export const ROUTE_MANIFEST_RUNTIME_PATH = ".morph/route-manifest-runtime.mjs";
+/** The build pre-pass: `node .morph/route-manifest.mjs --out <file>`. */
+export const ROUTE_MANIFEST_PREPASS_PATH = ".morph/route-manifest.mjs";
+
+/** A build whose two generator runs disagree about its routes. */
+export const ROUTE_MANIFEST_UNSTABLE = "ROUTE_MANIFEST_UNSTABLE";
+
+export type RouteManifestCaptureMode = "build" | "dev";
+
+/**
+ * The effective generator config of a managed Start workspace, as Core
+ * states it: Morph writes the workspace's Vite config itself, passes the
+ * Start plugin no router option that reaches the generator, and leaves the
+ * Theme's `tsr.config.json` out of the workspace (`isThemeSourceOnlyPath`).
+ * So these are the generator's defaults under Start's `src/` directory. A
+ * manifest is judged against this and never against the config it declares.
+ */
+export const MANAGED_START_ROUTE_CONFIG: StartRouteManifestConfig = {
+  routesDirectory: "src/routes",
+  routeFilePrefix: null,
+  routeFileIgnorePrefix: "-",
+  routeFileIgnorePattern: null,
+  routeToken: "route",
+  indexToken: "index",
+  target: "react",
+  customScaffoldingDigest: null,
+};
+
+/**
+ * The route generator of the managed Start toolchain, from Core's own record
+ * of it: `sandbox/toolchains/tanstack-start-1.168/package-lock.json`, which
+ * the Sandbox image installs with `npm ci`, and this repository's lockfile
+ * for the local preview. route-manifest-runtime-freshness.test.ts holds this
+ * constant to both. A manifest's own report of its generator is a claim,
+ * checked against this.
+ */
+export const MANAGED_START_ROUTE_GENERATOR_VERSION = "1.167.21";
+
+/**
+ * What the pre-pass passes the generator inline, which is what Start's
+ * plugin passes for a managed workspace: the routes directory under `src/`
+ * and the framework. Relative to the workspace root.
+ */
+const MANAGED_START_PREPASS_INLINE_CONFIG = {
+  routesDirectory: MANAGED_START_ROUTE_CONFIG.routesDirectory,
+  target: MANAGED_START_ROUTE_CONFIG.target,
+} as const;
+
+const fileName = (workspacePath: string) => workspacePath.split("/").pop()!;
+
+function hooksSource(): string {
+  return `// Written by Morph (route-manifest-container.ts).
+import { register } from "node:module";
+
+register(${JSON.stringify(`./${fileName(ROUTE_MANIFEST_LOADER_PATH)}`)}, import.meta.url);
+`;
+}
+
+/**
+ * The module hook. The router plugin's import of `@tanstack/router-generator`
+ * gets the generator's own module with one export replaced: `Generator`, by a
+ * subclass that records the route manifest after each run. Every other
+ * importer, and every other export, gets the generator as it is.
+ */
+function loaderSource(mode: RouteManifestCaptureMode): string {
+  return `// Written by Morph (route-manifest-container.ts).
+const GENERATOR = "/node_modules/@tanstack/router-generator/";
+const PLUGIN = "/node_modules/@tanstack/router-plugin/";
+const RUNTIME = new URL(${JSON.stringify(`./${fileName(ROUTE_MANIFEST_RUNTIME_PATH)}`)}, import.meta.url).href;
+const MODE = ${JSON.stringify(mode)};
+const isFileIn = (url, directory) =>
+  typeof url === "string" && url.startsWith("file:") && url.includes(directory);
+
+export async function resolve(specifier, context, nextResolve) {
+  const resolved = await nextResolve(specifier, context);
+  if (
+    specifier !== "@tanstack/router-generator" ||
+    !isFileIn(context.parentURL, PLUGIN) ||
+    !isFileIn(resolved.url, GENERATOR)
+  ) {
+    return resolved;
+  }
+  const generator = JSON.stringify(resolved.url);
+  const shim = [
+    "import { Generator as MorphBaseGenerator } from " + generator + ";",
+    "import { containerRouteManifestGenerator } from " + JSON.stringify(RUNTIME) + ";",
+    "export * from " + generator + ";",
+    "export const Generator = containerRouteManifestGenerator(MorphBaseGenerator, { generatorUrl: " + generator + ", mode: " + JSON.stringify(MODE) + " });",
+  ].join("\\n");
+  return {
+    shortCircuit: true,
+    url: "data:text/javascript," + encodeURIComponent(shim),
+  };
+}
+`;
+}
+
+function prepassSource(): string {
+  return `// Written by Morph (route-manifest-container.ts). The build's pre-pass:
+// the workspace's own route generator, run on a temporary copy.
+import { prepassMain } from ${JSON.stringify(`./${fileName(ROUTE_MANIFEST_RUNTIME_PATH)}`)};
+
+process.exitCode = await prepassMain(process.argv.slice(2), ${JSON.stringify(MANAGED_START_PREPASS_INLINE_CONFIG)});
+`;
+}
+
+/**
+ * The files a Start workspace is laid out with so its generator run is
+ * recorded, by workspace-relative path. The pre-pass is a build's only.
+ */
+export function routeManifestWorkspaceFiles(
+  mode: RouteManifestCaptureMode,
+): Array<{ path: string; content: string }> {
+  return [
+    { path: ROUTE_MANIFEST_HOOKS_PATH, content: hooksSource() },
+    { path: ROUTE_MANIFEST_LOADER_PATH, content: loaderSource(mode) },
+    {
+      path: ROUTE_MANIFEST_RUNTIME_PATH,
+      content: ROUTE_MANIFEST_RUNTIME_SOURCE,
+    },
+    ...(mode === "build"
+      ? [{ path: ROUTE_MANIFEST_PREPASS_PATH, content: prepassSource() }]
+      : []),
+  ];
+}
+
+/** Whether a plan laid the capture out: its hook file is among the files. */
+export function plansRouteManifestCapture(
+  workspaceFiles: readonly Readonly<{ path: string }>[],
+  workspaceRoot = "/workspace",
+): boolean {
+  const hooks = `${workspaceRoot}/${ROUTE_MANIFEST_HOOKS_PATH}`;
+  return workspaceFiles.some((file) => file.path === hooks);
+}
+
+/**
+ * The `NODE_OPTIONS` entry that loads the hook, by absolute path so it does
+ * not depend on the process's working directory.
+ */
+export function routeManifestNodeOption(workspaceRoot: string): string {
+  return `--import=${workspaceRoot}/${ROUTE_MANIFEST_HOOKS_PATH}`;
+}
+
+/** The pre-pass command, to run with the workspace as working directory. */
+export function routeManifestPrepassCommand(
+  workspaceRoot: string,
+  outPath: string,
+): string {
+  return `node ${workspaceRoot}/${ROUTE_MANIFEST_PREPASS_PATH} --out ${outPath}`;
+}
+
+/** A workspace file as Core laid it out: text, or a binary file named only. */
+export type RouteSourceFile =
+  | Readonly<{ path: string; content: string }>
+  | Readonly<{ path: string; binary: unknown }>;
+
+/** A plan's files by workspace-relative path, for `judgeStartRouteManifest`. */
+export function workspaceRouteSource(
+  workspaceFiles: readonly (
+    | Readonly<{ path: string; content: string }>
+    | Readonly<{ path: string; binary: unknown }>
+  )[],
+  workspaceRoot = "/workspace",
+): RouteSourceFile[] {
+  return workspaceFiles.flatMap((file): RouteSourceFile[] => {
+    if (!file.path.startsWith(`${workspaceRoot}/`)) return [];
+    const path = file.path.slice(workspaceRoot.length + 1);
+    return "content" in file
+      ? [{ path, content: file.content }]
+      : [{ path, binary: true }];
+  });
+}
+
+/**
+ * What Core makes of the record it read from a workspace. Only `ok` carries
+ * a manifest, and only that one is ever stored.
+ */
+export type RouteManifestCapture =
+  | Readonly<{
+      status: "ok";
+      /** Core's own digest of the route files it laid out. */
+      inputDigest: string;
+      generatorVersion: string;
+      /** The record's text, exactly as read. */
+      manifestJson: string;
+      /** Its static pages' paths, sorted: what shadow mode compares. */
+      pages: readonly string[];
+    }>
+  | Readonly<{
+      status: "refused";
+      code: RouteManifestRefusalCode | "ROUTE_MANIFEST_MISSING";
+      reason: string;
+    }>
+  /** There is nothing to judge: no generator ran, or the source has no key. */
+  | Readonly<{ status: "unavailable"; reason: string }>;
+
+const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Judges the record a managed Start workspace wrote against the files Core
+ * laid out in it. The config, the generator version and the digest are
+ * Core's; the manifest's own are claims (`readRouteManifest`).
+ *
+ * `files` are the workspace's files as the generator read them, which is
+ * what the record's digest covers: the workspace Core planned, after the
+ * passes it was laid out with, not the Theme's stored source.
+ */
+export function judgeStartRouteManifest(input: {
+  text: string | null;
+  files: readonly RouteSourceFile[];
+}): RouteManifestCapture {
+  const config = MANAGED_START_ROUTE_CONFIG;
+  const generatorVersion = MANAGED_START_ROUTE_GENERATOR_VERSION;
+  const inRoutes = (file: RouteSourceFile) =>
+    file.path.startsWith(`${config.routesDirectory}/`);
+  // The digest is of text; a binary file under the routes directory has
+  // none Core can compute, so such a source has no key.
+  if (input.files.some((file) => !("content" in file) && inRoutes(file))) {
+    return { status: "unavailable", reason: "binary-route-file" };
+  }
+  let inputDigest: string;
+  try {
+    inputDigest = routeManifestInputDigest({
+      framework: "tanstack-start",
+      generatorVersion,
+      config,
+      files: input.files.flatMap((file) =>
+        "content" in file ? [{ path: file.path, content: file.content }] : [],
+      ),
+    });
+  } catch (error) {
+    if (error instanceof RouteManifestVirtualRoutesError) {
+      return { status: "refused", code: error.code, reason: error.message };
+    }
+    throw error;
+  }
+  if (input.text === null) {
+    return {
+      status: "refused",
+      code: "ROUTE_MANIFEST_MISSING",
+      reason: "the workspace has recorded no route manifest",
+    };
+  }
+  const read = readRouteManifest(input.text, {
+    framework: "tanstack-start",
+    generatorVersion,
+    inputDigest,
+    config,
+    sourcePaths: new Set(input.files.map((file) => file.path)),
+  });
+  if (!read.ok) {
+    return { status: "refused", code: read.code, reason: read.reason };
+  }
+  return {
+    status: "ok",
+    inputDigest,
+    generatorVersion,
+    manifestJson: input.text,
+    pages: [
+      ...new Set(
+        read.manifest.pages
+          .filter((page) => !page.dynamic)
+          .map((page) => page.path),
+      ),
+    ].sort(compareText),
+  };
+}

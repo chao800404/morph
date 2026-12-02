@@ -147,6 +147,25 @@ async function resolveConfigAsLaunched(
   }
 }
 
+/** Every file of the workspace with its bytes; the linked toolchain is not its. */
+function workspaceListing(root: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const walk = (directory: string) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) walk(absolute);
+      else
+        files[path.relative(root, absolute)] = fs.readFileSync(
+          absolute,
+          "base64",
+        );
+    }
+  };
+  walk(root);
+  return files;
+}
+
 const readRecord = (root: string) => {
   const file = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
@@ -170,7 +189,7 @@ describe("the managed build's Vite process (cloudflare-sandbox-vite-theme-build-
     const { root, plan } = layOut("build");
 
     // The pre-pass first, as the runner runs it.
-    const before = fs.readdirSync(root, { recursive: true }).sort();
+    const before = workspaceListing(root);
     const out = path.join(os.tmpdir(), `${path.basename(root)}-prepass.json`);
     roots.push(out);
     const [node, ...args] = routeManifestPrepassCommand(root, out).split(" ");
@@ -180,7 +199,7 @@ describe("the managed build's Vite process (cloudflare-sandbox-vite-theme-build-
       env: { PATH: process.env.PATH ?? "", NODE_ENV: "production" },
       timeout: 120_000,
     });
-    expect(fs.readdirSync(root, { recursive: true }).sort()).toEqual(before);
+    expect(workspaceListing(root)).toEqual(before);
     const prepass = fs.readFileSync(out, "utf8");
 
     await resolveConfigAsLaunched(root, "build", {
@@ -253,9 +272,7 @@ describe("the container preview's dev server (cloudflare-sandbox-vite-preview-se
   it("plans no capture for the client-only preview, whose Vite runs no generator", () => {
     const { plan } = layOut("preview-server");
     expect(
-      plan.workspaceFiles.some((file) =>
-        file.path.includes("route-manifest"),
-      ),
+      plan.workspaceFiles.some((file) => file.path.includes("route-manifest")),
     ).toBe(false);
   });
 });
@@ -354,7 +371,10 @@ describe("judgeStartRouteManifest: Core's own config, version and files", () => 
     expect(
       judgeStartRouteManifest({
         text: manifest({
-          generator: { name: "@tanstack/router-generator", version: "1.167.40" },
+          generator: {
+            name: "@tanstack/router-generator",
+            version: "1.167.40",
+          },
         }),
         files,
       }),
@@ -386,7 +406,10 @@ describe("judgeStartRouteManifest: Core's own config, version and files", () => 
     expect(
       workspaceRouteSource([
         { path: "/workspace/src/routes/index.tsx", content: "a" },
-        { path: "/workspace/src/logo.png", binary: { digest: "d", sizeBytes: 1 } },
+        {
+          path: "/workspace/src/logo.png",
+          binary: { digest: "d", sizeBytes: 1 },
+        },
       ]),
     ).toEqual([
       { path: "src/routes/index.tsx", content: "a" },
