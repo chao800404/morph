@@ -98,6 +98,8 @@ beforeEach(() => {
       dependencies_json text,
       content_publication_id text,
       content_dependency text,
+      route_manifest_json text,
+      route_manifest_digest text,
       artifact_prefix text,
       manifest_json text,
       diagnostics_json text,

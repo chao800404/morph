@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   index,
   integer,
+  primaryKey,
   real,
   sqliteTable,
   text,
@@ -662,6 +663,16 @@ export const storefrontThemeBuilds = sqliteTable(
       text("content_dependency").$type<StorefrontThemeBuildContentDependency>(),
     artifactPrefix: text("artifact_prefix"),
     manifestJson: text("manifest_json", { mode: "json" }),
+    /**
+     * The route manifest the build's own generator run recorded
+     * (route-manifest.ts): the record's text, byte for byte, written with
+     * success and sealed with the build. NULL: the build stored none (every
+     * build before this column, a build that is not Start's, or a record
+     * Core did not accept). Nothing reads it yet.
+     */
+    routeManifestJson: text("route_manifest_json"),
+    /** Core's digest of the route files that manifest was recorded for. */
+    routeManifestDigest: text("route_manifest_digest"),
     diagnosticsJson: text("diagnostics_json", { mode: "json" }),
     errorMessage: text("error_message"),
     startedAt: text("started_at"),
@@ -683,6 +694,36 @@ export const storefrontThemeBuilds = sqliteTable(
       table.deletedAt,
     ),
   ],
+);
+
+/**
+ * Route manifests recorded by a Theme's Live Preview (route-manifest.ts,
+ * design-route-manifest.md section 1 and correction C2).
+ *
+ * One row per Theme and input digest: Core's own digest of the route files
+ * the preview's generator ran on, together with the generator and its
+ * effective config. The preview Host writes a row only for a record it
+ * accepted against that digest, so a row is evidence for exactly the files
+ * it is keyed by, and a later capture of the same files replaces it.
+ *
+ * Preview evidence only: no build id, and never used for publishing (a
+ * build's own manifest is on `storefront_theme_builds`). Nothing reads this
+ * table yet; it is written in shadow mode.
+ */
+export const storefrontThemeRouteManifests = sqliteTable(
+  "storefront_theme_route_manifests",
+  {
+    themeId: text("theme_id")
+      .notNull()
+      .references(() => storefrontThemes.id, { onDelete: "cascade" }),
+    inputDigest: text("input_digest").notNull(),
+    framework: text("framework").notNull(),
+    generatorVersion: text("generator_version").notNull(),
+    /** The record's text, byte for byte. */
+    manifestJson: text("manifest_json").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.themeId, table.inputDigest] })],
 );
 
 /**

@@ -47,6 +47,17 @@ export type ThemeBuildArtifactManifest = {
   [key: string]: unknown;
 };
 
+/**
+ * The route manifest of a build: the record the build's own generator run
+ * wrote (design-route-manifest.md section 1), as Core read and accepted it.
+ * `json` is the record's text, byte for byte; `digest` is Core's digest of
+ * the route files the build laid out.
+ */
+export type ThemeBuildRouteManifest = Readonly<{
+  json: string;
+  digest: string;
+}>;
+
 export type ThemeBuildRunnerSuccessResult = {
   success: true;
   artifacts: ThemeBuildArtifactFile[];
@@ -67,6 +78,12 @@ export type ThemeBuildRunnerSuccessResult = {
    * is recorded as unknown.
    */
   contentDependency?: StorefrontThemeBuildContentDependency;
+  /**
+   * The same-run route manifest, when the build recorded one Core accepts.
+   * Null or omitted: the build has none (not a Start build, a source no
+   * manifest stands for, or a record Core refused).
+   */
+  routeManifest?: ThemeBuildRouteManifest | null;
 };
 
 export type ThemeBuildRunnerFailureResult = {

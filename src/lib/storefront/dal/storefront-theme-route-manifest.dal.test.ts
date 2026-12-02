@@ -22,10 +22,10 @@ beforeEach(() => {
   `);
   // The migration itself, as D1 applies it.
   sqlite.exec(
-    readFileSync(resolve("drizzle/0085_route_manifests.sql"), "utf8").replaceAll(
-      "--> statement-breakpoint",
-      "",
-    ),
+    readFileSync(
+      resolve("drizzle/0085_route_manifests.sql"),
+      "utf8",
+    ).replaceAll("--> statement-breakpoint", ""),
   );
   vi.mocked(getDb).mockResolvedValue(
     drizzle(sqlite, { schema: storefrontSchema }) as never,
