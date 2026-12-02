@@ -45,6 +45,7 @@ import { classifyWorkspacePath } from "./preview-server-observation";
 import {
   boundRouteRecordRead,
   judgeRouteRecordRead,
+  plannedRouteManifestCapture,
   plansRouteManifestCapture,
   ROUTE_MANIFEST_HOOKS_PATH,
   ROUTE_MANIFEST_RECORD_PATH,
@@ -181,6 +182,13 @@ type RunningPreview = Readonly<{
    * now records another runtime the server of the old one.
    */
   previewRuntime: ThemePreviewRuntime;
+  /**
+   * Whether this server records a route manifest: a Start child launched
+   * with the capture hook, or a framework's own dev server whose plan laid
+   * out its capture (an Astro preview). The client-only preview's Vite runs
+   * no generator.
+   */
+  capturesRoutes: boolean;
   url: string;
   origin: string;
   server: PreviewServerHandle;
@@ -446,7 +454,8 @@ async function routeManifestOf(
     workspaceFiles: Parameters<typeof workspaceRouteSource>[0];
   }>,
 ): Promise<RouteManifestCapture> {
-  if (!plansRouteManifestCapture(prepared.workspaceFiles)) {
+  const framework = plannedRouteManifestCapture(prepared.workspaceFiles);
+  if (!framework) {
     return {
       status: "unavailable",
       reason: prepared.routeRegistry ? "client-preview" : "not-start",
@@ -457,6 +466,7 @@ async function routeManifestOf(
       readLocalRouteRecord(path.join(root, ROUTE_MANIFEST_RECORD_PATH)),
     ),
     workspaceRouteSource(prepared.workspaceFiles),
+    framework,
   );
 }
 
@@ -984,10 +994,16 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             const childServing: PreviewServing | null = prepared.previewBridge
               ? { bridge: prepared.previewBridge, instance: servedInstance }
               : null;
+            const planned = plannedRouteManifestCapture(prepared.workspaceFiles);
             this.running.set(input.previewId, {
               root,
               reuseKey,
               previewRuntime,
+              // Launched with the Start hook above, or an Astro dev server
+              // whose integration records from astro:routes:resolved.
+              capturesRoutes: devServer
+                ? planned === "astro"
+                : planned === "tanstack-start",
               url,
               origin,
               server: child.handle,
@@ -1135,6 +1151,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             root,
             reuseKey,
             previewRuntime,
+            capturesRoutes: false,
             url,
             origin,
             server: {
@@ -1747,10 +1764,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    */
   async readRouteManifest(previewId: string): Promise<string | null> {
     const running = this.running.get(previewId);
-    // The instance that is serving, by the runtime it was started with:
-    // only the Start preview's Vite runs the generator. What the Theme has
-    // saved since is not asked, and neither is what is at the record's path.
-    if (!running || running.previewRuntime !== "start") return null;
+    // The instance that is serving, by what it was started with: the Start
+    // preview's Vite runs the generator, and an Astro preview's integration
+    // records from Astro's hook. What the Theme has saved since is not
+    // asked, and neither is what is at the record's path.
+    if (!running || !running.capturesRoutes) return null;
     const read = await boundRouteRecordRead(
       readLocalRouteRecord(path.join(running.root, ROUTE_MANIFEST_RECORD_PATH)),
     );

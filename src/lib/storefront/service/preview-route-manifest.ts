@@ -1,13 +1,18 @@
+import { astroRouteRegistry } from "../compiler/astro-route-registry";
 import {
   buildThemeRouteRegistry,
   isStaticThemePageRoute,
 } from "../compiler/theme-route-registry";
 import { storefrontThemeRouteManifestDal } from "../dal/storefront-theme-route-manifest.dal";
-import { UNRECORDED_THEME_FRAMEWORK } from "../theme-framework/theme-framework.types";
+import {
+  UNRECORDED_THEME_FRAMEWORK,
+  type ThemeFrameworkId,
+} from "../theme-framework/theme-framework.types";
 import { resolveThemePreviewRuntime } from "../theme-preview-runtime";
 import {
-  judgeStartRouteManifest,
-  routeManifestHooksSource,
+  judgeRouteManifest,
+  routeManifestCaptureMarker,
+  routeManifestSourceDirectory,
   type RouteManifestCapture,
   type RouteRecordRead,
   type RouteSourceFile,
@@ -18,9 +23,10 @@ import {
  * (design-route-manifest.md sections 1, 5 and 6, PR2).
  *
  * After a start and after each source sync, the preview Host reads the
- * record its workspace's generator run wrote and judges it against the files
- * it laid out there, with Core's own config and generator version
- * (`judgeStartRouteManifest`). This module does the rest: it stores an
+ * record its workspace's generator run wrote (or, for an Astro Theme, its
+ * `astro:routes:resolved` hook) and judges it against the files it laid out
+ * there, with Core's own config and generator version
+ * (`judgeRouteManifest`). This module does the rest: it stores an
  * accepted manifest under its Theme and input digest, and logs how the
  * manifest's pages compare with the route registry's.
  *
@@ -67,13 +73,25 @@ export function routeManifestShadowDiff(
 }
 
 /**
- * The static pages the current route registry finds in a Start source: what
- * the manifest's static pages are compared with. A trailing slash is not
- * part of a page's path on either side.
+ * The static pages the current route registry finds in a source: what the
+ * manifest's static pages are compared with. Start's registry for a Start
+ * source; `astroRouteRegistry` for an Astro one, whose static routes that
+ * are no endpoint are its pages. A trailing slash is not part of a page's
+ * path on either side.
  */
 export function registryStaticPagePaths(
   files: readonly Readonly<{ path: string; content: string }>[],
+  framework: ThemeFrameworkId = "tanstack-start",
 ): string[] {
+  if (framework === "astro") {
+    return [
+      ...new Set(
+        astroRouteRegistry(files)
+          .routes.filter((route) => !route.dynamic && !route.isEndpoint)
+          .map((route) => route.path),
+      ),
+    ].sort(compareText);
+  }
   const { routes } = buildThemeRouteRegistry(
     files.map((file) => ({ path: file.path, content: file.content })),
   );
@@ -108,81 +126,102 @@ export function routeSourceAfterSync(input: {
 }
 
 /**
- * Whether a Theme's Live Preview records a route manifest: the condition a
- * start's plan lays the capture out under (`planThemeSandboxWorkspace`), from
- * the Theme's own record. A TanStack Start Theme, previewed with the full
- * Start runtime. A client-only Start preview runs no route generator, and
- * another framework's Theme is never recorded as Start's.
+ * Which framework's route manifest a Theme's Live Preview records, if any:
+ * the condition a start's plan lays the capture out under, from the Theme's
+ * own record.
+ * - A TanStack Start Theme, previewed with the full Start runtime
+ *   (`planThemeSandboxWorkspace`). A client-only Start preview runs no route
+ *   generator.
+ * - An Astro Theme, always previewed by its own `astro dev`
+ *   (`planAstroPreviewWorkspace`), whatever runtime a Start preview would use.
+ * Any other framework is never recorded, and never as another's.
  */
-export function previewRecordsRouteManifest(input: {
+export function previewRouteManifestFramework(input: {
   /** `storefront_themes.framework`; NULL is TanStack Start. */
   framework: string | null | undefined;
   /** `storefront_themes.preview_runtime`. */
   recordedPreviewRuntime: string | null | undefined;
   /** `MORPH_THEME_PREVIEW_RUNTIME`. */
   deploymentPreviewRuntime?: unknown;
-}): boolean {
-  return (
-    (input.framework ?? UNRECORDED_THEME_FRAMEWORK) === "tanstack-start" &&
+}): ThemeFrameworkId | null {
+  const framework = input.framework ?? UNRECORDED_THEME_FRAMEWORK;
+  if (framework === "astro") return "astro";
+  return framework === "tanstack-start" &&
     resolveThemePreviewRuntime({
       recorded: input.recordedPreviewRuntime,
       deploymentEnvValue: input.deploymentPreviewRuntime,
     }).runtime === "start"
-  );
+    ? "tanstack-start"
+    : null;
 }
 
 /**
  * Whether the workspace a preview instance is serving from was launched with
- * the capture: it holds the capture hook, exactly as Morph lays it out, which
- * a start's plan writes only for the Start preview and removes when the same
- * preview is started any other way. `read` is the hook file, read like a
- * record. Anything but that exact text (no file, a failed read, other
- * content) is no.
+ * the framework's capture: it holds that capture's marker, exactly as Morph
+ * lays it out (`routeManifestCaptureMarker`): Start's hook, which a start's
+ * plan writes only for the Start preview, or the Astro runtime, which only an
+ * Astro preview's plan writes. A plan without it removes it. `read` is the
+ * marker file, read like a record. Anything but that exact text (no file, a
+ * failed read, other content) is no.
  */
 export function launchedWithRouteManifestCapture(
   read: RouteRecordRead,
+  framework: ThemeFrameworkId = "tanstack-start",
 ): boolean {
-  return read.kind === "text" && read.text === routeManifestHooksSource();
+  return (
+    read.kind === "text" &&
+    read.text === routeManifestCaptureMarker(framework).content
+  );
 }
 
 /**
- * Whether a sync records: the Theme's own record says a Start Theme in the
- * Start preview (`previewRecordsRouteManifest`), and the preview instance
- * that is serving right now was launched with the capture. Both, because the
- * saved runtime can change before the serving preview restarts: saved as
+ * Which framework a sync records for, or null: the Theme's own record says
+ * which (`previewRouteManifestFramework`), a file of that framework's routes
+ * changed (when `changed` is given), and the preview instance that is serving
+ * right now was launched with that framework's capture. All of them, because
+ * the saved runtime can change before the serving preview restarts: saved as
  * `start` while a client-only instance still serves, nothing is recorded.
- * Unknown on either side is no.
+ * Unknown on any side is no.
  */
-export async function syncRecordsRouteManifest(input: {
+export async function syncRouteManifestFramework(input: {
   /** The Theme's row; null when there is none. */
   theme: () => Promise<{
     framework: string | null | undefined;
     recordedPreviewRuntime: string | null | undefined;
   } | null>;
   deploymentPreviewRuntime?: unknown;
+  /** The paths the sync changed. */
+  changed?: readonly string[];
   /** Of the serving instance, from what it was launched with. */
-  serving: () => Promise<boolean>;
-}): Promise<boolean> {
+  serving: (framework: ThemeFrameworkId) => Promise<boolean>;
+}): Promise<ThemeFrameworkId | null> {
   try {
     const theme = await input.theme();
+    const framework = theme
+      ? previewRouteManifestFramework({
+          framework: theme.framework,
+          recordedPreviewRuntime: theme.recordedPreviewRuntime,
+          deploymentPreviewRuntime: input.deploymentPreviewRuntime,
+        })
+      : null;
+    if (!framework) return null;
+    const directory = `${routeManifestSourceDirectory(framework)}/`;
     if (
-      !theme ||
-      !previewRecordsRouteManifest({
-        framework: theme.framework,
-        recordedPreviewRuntime: theme.recordedPreviewRuntime,
-        deploymentPreviewRuntime: input.deploymentPreviewRuntime,
-      })
+      input.changed &&
+      !input.changed.some((path) => path.startsWith(directory))
     ) {
-      return false;
+      return null;
     }
-    return (await input.serving()) === true;
+    return (await input.serving(framework)) === true ? framework : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 type RegistryPages =
-  readonly string[] | null | (() => readonly string[] | null);
+  | readonly string[]
+  | null
+  | ((framework: ThemeFrameworkId) => readonly string[] | null);
 
 type RecordScope = Readonly<{
   storefrontId: string;
@@ -225,7 +264,7 @@ export async function recordPreviewRouteManifest(
       try {
         await (input.dal ?? storefrontThemeRouteManifestDal).upsert({
           themeId: input.themeId,
-          framework: "tanstack-start",
+          framework: capture.framework,
           inputDigest: capture.inputDigest,
           generatorVersion: capture.generatorVersion,
           manifestJson: capture.manifestJson,
@@ -241,7 +280,7 @@ export async function recordPreviewRouteManifest(
       try {
         registryPages =
           typeof input.registryPages === "function"
-            ? input.registryPages()
+            ? input.registryPages(capture.framework)
             : input.registryPages;
       } catch {
         registryPages = null;
@@ -278,12 +317,14 @@ export async function recordPreviewRouteManifestAfterSync(
   input: RecordScope &
     Readonly<{
       /**
-       * Whether this preview records at all (`previewRecordsRouteManifest`,
-       * from the Theme's record). Asked first: where it is false, or cannot
-       * be answered, the workspace's record is not read and nothing is
-       * stored, whatever a Theme put at the record's path.
+       * Which framework this preview records for, if at all
+       * (`syncRouteManifestFramework`, from the Theme's record and the
+       * serving instance). Asked first: where it is null, or cannot be
+       * answered, the workspace's record is not read and nothing is stored,
+       * whatever a Theme put at the record's path. The record is judged as
+       * that framework's.
        */
-      captures: () => Promise<boolean>;
+      captures: () => Promise<ThemeFrameworkId | null>;
       /** The record's text as it is now; null or a throw for none. */
       read: () => Promise<string | null>;
       /** The workspace's files as this sync left them. */
@@ -295,7 +336,8 @@ export async function recordPreviewRouteManifestAfterSync(
     }>,
 ): Promise<void> {
   try {
-    if (!(await input.captures())) return;
+    const framework = await input.captures();
+    if (!framework) return;
     const wait =
       input.wait ??
       ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -310,7 +352,7 @@ export async function recordPreviewRouteManifestAfterSync(
       // client-only preview, another framework's). Nothing to shadow, and a
       // sync says so by saying nothing; its start already logged why.
       if (text === null && attempt === 0) return;
-      capture = judgeStartRouteManifest({ text, files: input.files });
+      capture = judgeRouteManifest({ framework, text, files: input.files });
       if (!(
         capture.status === "refused" && capture.code === "ROUTE_MANIFEST_STALE"
       )) {

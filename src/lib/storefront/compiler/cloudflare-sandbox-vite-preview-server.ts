@@ -2,6 +2,7 @@ import {
   boundRouteRecordRead,
   judgeRouteRecordRead,
   parseRouteRecordRead,
+  plannedRouteManifestCapture,
   plansRouteManifestCapture,
   ROUTE_MANIFEST_RECORD_PATH,
   routeManifestNodeOption,
@@ -439,8 +440,10 @@ export function readSandboxRouteRecord(
 
 /**
  * The record of a start's own workspace, judged against the files the start
- * laid out. A plan without the capture has none to read: a client-only
- * preview runs no generator, and another framework's is not Start's.
+ * laid out, as the framework whose capture the plan laid out: a Start
+ * preview's generator run, or an Astro preview's `astro:routes:resolved`
+ * hook. A plan without a capture has none to read: a client-only preview
+ * runs no generator.
  */
 async function readPreviewRouteManifest(
   session: Pick<PreviewServerSession, "exec">,
@@ -450,9 +453,11 @@ async function readPreviewRouteManifest(
     workspaceFiles: Parameters<typeof workspaceRouteSource>[0];
   }>,
 ): Promise<RouteManifestCapture> {
-  if (
-    !plansRouteManifestCapture(prepared.workspaceFiles, prepared.workspaceRoot)
-  ) {
+  const framework = plannedRouteManifestCapture(
+    prepared.workspaceFiles,
+    prepared.workspaceRoot,
+  );
+  if (!framework) {
     return {
       status: "unavailable",
       reason: prepared.routeRegistry ? "client-preview" : "not-start",
@@ -464,6 +469,7 @@ async function readPreviewRouteManifest(
       `${prepared.workspaceRoot}/${ROUTE_MANIFEST_RECORD_PATH}`,
     ),
     workspaceRouteSource(prepared.workspaceFiles, prepared.workspaceRoot),
+    framework,
   );
 }
 

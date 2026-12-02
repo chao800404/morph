@@ -7,10 +7,16 @@ import {
   type StartRouteManifestConfig,
 } from "./route-manifest";
 import {
+  ASTRO_PAGES_DIRECTORY,
   ROUTE_MANIFEST_RECORD_PATH,
   START_OWN_GENERATOR_PLUGINS,
 } from "./route-manifest-key";
-import { ROUTE_MANIFEST_RUNTIME_SOURCE } from "./route-manifest-runtime.generated";
+import {
+  ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE,
+  ROUTE_MANIFEST_RUNTIME_SOURCE,
+} from "./route-manifest-runtime.generated";
+import type { ThemeFrameworkId } from "./theme-framework.types";
+import { themeToolchainForFramework } from "./theme-toolchains";
 
 /**
  * The route manifest between Core and a workspace (design-route-manifest.md
@@ -27,6 +33,12 @@ import { ROUTE_MANIFEST_RUNTIME_SOURCE } from "./route-manifest-runtime.generate
  *   `vite` are started with `routeManifestNodeOption`;
  * - the local preview creates its Vite server in its own process and
  *   installs the capture there (local-vite-preview-server.ts).
+ *
+ * An Astro workspace records from Astro's own `astro:routes:resolved` hook,
+ * which Morph's two integrations implement (`astroRouteManifestHookSource`):
+ * no module hook and no pre-pass. Its plan lays out the Astro runtime
+ * (`ROUTE_MANIFEST_ASTRO_RUNTIME_PATH`), and the record is judged the same
+ * way, with Core's own Astro version (`judgeAstroRouteManifest`).
  */
 
 export { ROUTE_MANIFEST_RECORD_PATH, START_OWN_GENERATOR_PLUGINS };
@@ -161,13 +173,111 @@ export function routeManifestWorkspaceFiles(
   ];
 }
 
-/** Whether a plan laid the capture out: its hook file is among the files. */
+/**
+ * Whether a plan laid the Start capture out: its hook file is among the
+ * files. Only such a launch is started with `routeManifestNodeOption`.
+ */
 export function plansRouteManifestCapture(
   workspaceFiles: readonly Readonly<{ path: string }>[],
   workspaceRoot = "/workspace",
 ): boolean {
   const hooks = `${workspaceRoot}/${ROUTE_MANIFEST_HOOKS_PATH}`;
   return workspaceFiles.some((file) => file.path === hooks);
+}
+
+/** route-manifest-astro-capture.ts, bundled; both Astro integrations import it. */
+export const ROUTE_MANIFEST_ASTRO_RUNTIME_PATH =
+  ".morph/route-manifest-astro.mjs";
+
+/** The files an Astro workspace is laid out with so its routes are recorded. */
+export function astroRouteManifestWorkspaceFiles(): Array<{
+  path: string;
+  content: string;
+}> {
+  return [
+    {
+      path: ROUTE_MANIFEST_ASTRO_RUNTIME_PATH,
+      content: ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE,
+    },
+  ];
+}
+
+/**
+ * The `astro:routes:resolved` hook of a Morph integration, as source: it
+ * hands Astro's routes to the Astro runtime laid out beside the integration
+ * in `.morph/`, with `rootExpression` (an expression of the integration's
+ * source) as the workspace root. Imported when the hook runs, inside the
+ * same `try` as the capture: a runtime that is missing or fails is reported
+ * and never fails the dev server or the build.
+ */
+export function astroRouteManifestHookSource(rootExpression: string): string {
+  return `"astro:routes:resolved": async ({ routes }) => {
+        // The route manifest (design-route-manifest.md, Astro): shadow
+        // evidence for the Host, written to .morph/records/.
+        try {
+          const { recordAstroRouteManifest } = await import(new URL(${JSON.stringify(`./${fileName(ROUTE_MANIFEST_ASTRO_RUNTIME_PATH)}`)}, import.meta.url).href);
+          recordAstroRouteManifest(routes, { root: ${rootExpression} });
+        } catch (error) {
+          try {
+            process.stderr.write("[morph:route-manifest] not recorded (ROUTE_MANIFEST_CAPTURE_FAILED): " + String((error && error.message) || error).split("\\n")[0].slice(0, 300) + "\\n");
+          } catch {}
+        }
+      }`;
+}
+
+/**
+ * Which framework's capture a plan laid out, or null for none: the Start
+ * hook (`plansRouteManifestCapture`) or the Astro runtime. What the record
+ * a workspace holds is judged as, and whether its records are kept.
+ */
+export function plannedRouteManifestCapture(
+  workspaceFiles: readonly Readonly<{ path: string }>[],
+  workspaceRoot = "/workspace",
+): ThemeFrameworkId | null {
+  if (plansRouteManifestCapture(workspaceFiles, workspaceRoot)) {
+    return "tanstack-start";
+  }
+  const astro = `${workspaceRoot}/${ROUTE_MANIFEST_ASTRO_RUNTIME_PATH}`;
+  return workspaceFiles.some((file) => file.path === astro) ? "astro" : null;
+}
+
+/** The directory whose files are a framework's route inputs (C2). */
+export function routeManifestSourceDirectory(
+  framework: ThemeFrameworkId,
+): string {
+  return framework === "astro"
+    ? ASTRO_PAGES_DIRECTORY
+    : MANAGED_START_ROUTE_CONFIG.routesDirectory;
+}
+
+/**
+ * The file a workspace launched with a framework's capture holds, exactly
+ * as Morph lays it out: Start's hook, or the Astro runtime. A sync reads it
+ * back to know the serving instance was launched that way.
+ */
+export function routeManifestCaptureMarker(
+  framework: ThemeFrameworkId,
+): Readonly<{ path: string; content: string }> {
+  return framework === "astro"
+    ? {
+        path: ROUTE_MANIFEST_ASTRO_RUNTIME_PATH,
+        content: ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE,
+      }
+    : { path: ROUTE_MANIFEST_HOOKS_PATH, content: routeManifestHooksSource() };
+}
+
+/**
+ * The Astro of the managed Astro toolchain, from Core's own record of it:
+ * the toolchain registry (`sandbox/toolchains/astro-7.3`), whose lockfile the
+ * Sandbox image installs and the local preview links. A manifest's own
+ * report of its Astro is a claim, checked against this.
+ */
+export function managedAstroRouteGeneratorVersion(): string {
+  const version = themeToolchainForFramework("astro").directDependencies.astro;
+  if (!version) {
+    throw new Error("ASTRO_TOOLCHAIN_INCOMPLETE: the Astro toolchain has no astro.");
+  }
+  return version;
 }
 
 /**
@@ -215,6 +325,8 @@ export function workspaceRouteSource(
 export type RouteManifestCapture =
   | Readonly<{
       status: "ok";
+      /** The framework Core judged the record as, and stores it under. */
+      framework: ThemeFrameworkId;
       /** Core's own digest of the route files it laid out. */
       inputDigest: string;
       generatorVersion: string;
@@ -394,19 +506,20 @@ export function boundRouteRecordRead(
 }
 
 /**
- * `judgeStartRouteManifest` for a bounded read. An oversized record is
+ * `judgeRouteManifest` for a bounded read. An oversized record is
  * refused as the validator refuses one, without its body; a read that
  * failed or timed out is nothing to judge, named by a fixed label.
  */
 export function judgeRouteRecordRead(
   read: RouteRecordRead,
   files: readonly RouteSourceFile[],
+  framework: ThemeFrameworkId = "tanstack-start",
 ): RouteManifestCapture {
   switch (read.kind) {
     case "text":
-      return judgeStartRouteManifest({ text: read.text, files });
+      return judgeRouteManifest({ framework, text: read.text, files });
     case "absent":
-      return judgeStartRouteManifest({ text: null, files });
+      return judgeRouteManifest({ framework, text: null, files });
     case "too-large":
       return {
         status: "refused",
@@ -435,37 +548,53 @@ export function judgeRouteRecordRead(
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * Judges the record a managed Start workspace wrote against the files Core
- * laid out in it. The config, the generator version and the digest are
- * Core's; the manifest's own are claims (`readRouteManifest`).
+ * Judges the record a workspace wrote against the files Core laid out in
+ * it, as the framework whose capture the plan laid out. The config, the
+ * generator version and the digest are Core's; the manifest's own are
+ * claims (`readRouteManifest`).
  *
  * `files` are the workspace's files as the generator read them, which is
  * what the record's digest covers: the workspace Core planned, after the
  * passes it was laid out with, not the Theme's stored source.
  */
-export function judgeStartRouteManifest(input: {
+export function judgeRouteManifest(input: {
+  framework: ThemeFrameworkId;
   text: string | null;
   files: readonly RouteSourceFile[];
 }): RouteManifestCapture {
-  const config = MANAGED_START_ROUTE_CONFIG;
-  const generatorVersion = MANAGED_START_ROUTE_GENERATOR_VERSION;
+  const { framework } = input;
+  const config = framework === "astro" ? null : MANAGED_START_ROUTE_CONFIG;
+  const generatorVersion =
+    framework === "astro"
+      ? managedAstroRouteGeneratorVersion()
+      : MANAGED_START_ROUTE_GENERATOR_VERSION;
+  const directory = routeManifestSourceDirectory(framework);
   const inRoutes = (file: RouteSourceFile) =>
-    file.path.startsWith(`${config.routesDirectory}/`);
+    file.path.startsWith(`${directory}/`);
   // The digest is of text; a binary file under the routes directory has
   // none Core can compute, so such a source has no key.
   if (input.files.some((file) => !("content" in file) && inRoutes(file))) {
     return { status: "unavailable", reason: "binary-route-file" };
   }
+  const textFiles = input.files.flatMap((file) =>
+    "content" in file ? [{ path: file.path, content: file.content }] : [],
+  );
   let inputDigest: string;
   try {
-    inputDigest = routeManifestInputDigest({
-      framework: "tanstack-start",
-      generatorVersion,
-      config,
-      files: input.files.flatMap((file) =>
-        "content" in file ? [{ path: file.path, content: file.content }] : [],
-      ),
-    });
+    inputDigest =
+      config === null
+        ? routeManifestInputDigest({
+            framework: "astro",
+            generatorVersion,
+            config: null,
+            files: textFiles,
+          })
+        : routeManifestInputDigest({
+            framework: "tanstack-start",
+            generatorVersion,
+            config,
+            files: textFiles,
+          });
   } catch (error) {
     if (error instanceof RouteManifestVirtualRoutesError) {
       return { status: "refused", code: error.code, reason: error.message };
@@ -480,7 +609,7 @@ export function judgeStartRouteManifest(input: {
     };
   }
   const read = readRouteManifest(input.text, {
-    framework: "tanstack-start",
+    framework,
     generatorVersion,
     inputDigest,
     config,
@@ -491,6 +620,7 @@ export function judgeStartRouteManifest(input: {
   }
   return {
     status: "ok",
+    framework,
     inputDigest,
     generatorVersion,
     manifestJson: input.text,
@@ -502,4 +632,23 @@ export function judgeStartRouteManifest(input: {
       ),
     ].sort(compareText),
   };
+}
+
+/** `judgeRouteManifest` of a managed Start workspace's record. */
+export function judgeStartRouteManifest(input: {
+  text: string | null;
+  files: readonly RouteSourceFile[];
+}): RouteManifestCapture {
+  return judgeRouteManifest({ framework: "tanstack-start", ...input });
+}
+
+/**
+ * `judgeRouteManifest` of an Astro workspace's record: the files under
+ * `src/pages/` are its inputs, and Core's Astro is the managed toolchain's.
+ */
+export function judgeAstroRouteManifest(input: {
+  text: string | null;
+  files: readonly RouteSourceFile[];
+}): RouteManifestCapture {
+  return judgeRouteManifest({ framework: "astro", ...input });
 }
