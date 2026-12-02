@@ -32,6 +32,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileIfChanged } from "./write-if-changed.mjs";
+import { foreignRuntimeImports } from "./route-manifest-runtime-imports.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 /** Each capture's source, and the constant its bundle is exported as. */
@@ -71,9 +72,7 @@ async function bundle(entry) {
     packages: "external",
   });
   const source = built.outputFiles[0].text;
-  const foreign = [...source.matchAll(/^imports[^;]*?froms+"([^"]+)";/gm)]
-    .map((match) => match[1])
-    .filter((name) => !name.startsWith("node:"));
+  const foreign = foreignRuntimeImports(source);
   if (foreign.length > 0) {
     throw new Error(
       `generate-route-manifest-runtime: these would not resolve inside a Theme workspace: ${foreign.join(", ")}`,
