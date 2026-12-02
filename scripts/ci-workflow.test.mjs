@@ -1417,8 +1417,9 @@ const PLAYWRIGHT_IMAGE = /^ {4}container:\n {6}image: (mcr\.microsoft\.com\/play
 function lockedPlaywrightVersions() {
   const lock = readFileSync(new URL("../pnpm-lock.yaml", import.meta.url), "utf8");
   const versions = {
-    core: [...lock.matchAll(/^ {2}playwright-core@(\d+\.\d+\.\d+):$/gm)].map((m) => m[1]),
-    test: [...lock.matchAll(/^ {2}'@playwright\/test@(\d+\.\d+\.\d+)':$/gm)].map((m) => m[1]),
+    // The lockfile lists a package in both `packages:` and `snapshots:`.
+    core: [...new Set([...lock.matchAll(/^ {2}playwright-core@(\d+\.\d+\.\d+):$/gm)].map((m) => m[1]))],
+    test: [...new Set([...lock.matchAll(/^ {2}'@playwright\/test@(\d+\.\d+\.\d+)':$/gm)].map((m) => m[1]))],
   };
   return versions;
 }
