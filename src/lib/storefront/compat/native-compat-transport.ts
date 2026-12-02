@@ -50,7 +50,7 @@ export const rawResponse = createServerFn({ method: 'GET' }).handler(async () =>
   }),
 );
 export const multipart = createServerFn({ method: 'POST' })
-  .inputValidator((data: FormData) => data)
+  .validator((data: FormData) => data)
   .handler(async ({ data }) => {
     const file = data.get('file') as File;
     return Response.json({ title: data.get('title'), tags: data.getAll('tag'),

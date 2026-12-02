@@ -46,7 +46,7 @@ const compatFunctionMiddleware = createMiddleware({ type: "function" }).server(
 
 export const getGreeting = createServerFn({ method: "GET" })
   .middleware([compatFunctionMiddleware])
-  .inputValidator((data: { name: string }) => data)
+  .validator((data: { name: string }) => data)
   .handler(async ({ data, context }) => ({
     greeting: "hello " + data.name,
     middleware: context.fromMiddleware,
@@ -55,7 +55,7 @@ export const getGreeting = createServerFn({ method: "GET" })
   }));
 
 export const incrementCounter = createServerFn({ method: "POST" })
-  .inputValidator((data: { by: number }) => data)
+  .validator((data: { by: number }) => data)
   .handler(async ({ data }) => {
     const cookie = getRequest().headers.get("cookie") ?? "";
     const previous = /(?:^|; )compat_count=(\d+)/.exec(cookie)?.[1] ?? "0";
