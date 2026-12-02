@@ -1575,6 +1575,43 @@ describe("root route upgrade, Starter 32 to 33", () => {
     ).toBe(false);
   });
 
+  it("leaves an untouched Starter 32 root alone when the content module is the author's: 33's root needs 33's module", () => {
+    const authoredModule = `${LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE}\n// the author's\n`;
+    const upgrades = createStarterThemeWorkspaceUpgrade([
+      ...withRoot(LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE),
+      { id: "content", path: "src/morph/content.ts", content: authoredModule, version: 2 },
+    ] as never);
+    // Starter 33's root imports loadLayoutSlots, which only 33's content
+    // module exports: writing it beside a kept module would break the build.
+    expect(
+      upgrades.some(
+        (candidate) =>
+          candidate.path === "src/routes/__root.tsx" ||
+          candidate.path === "src/morph/content.ts",
+      ),
+    ).toBe(false);
+  });
+
+  it("upgrades root and content module together when both are untouched Starter 32", () => {
+    const upgrades = createStarterThemeWorkspaceUpgrade([
+      ...withRoot(LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE),
+      {
+        id: "content",
+        path: "src/morph/content.ts",
+        content: LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
+        version: 2,
+      },
+    ] as never);
+    expect(
+      upgrades.find((candidate) => candidate.path === "src/routes/__root.tsx")
+        ?.content,
+    ).toBe(STARTER_THEME_ROOT_ROUTE_SOURCE);
+    expect(
+      upgrades.find((candidate) => candidate.path === "src/morph/content.ts")
+        ?.content,
+    ).toBe(STARTER_THEME_CONTENT_MODULE_SOURCE);
+  });
+
   it("plans nothing for a root already on Starter 33", () => {
     expect(
       createStarterThemeWorkspaceUpgrade(

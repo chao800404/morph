@@ -157,10 +157,14 @@ async function contentStore(name: string, delayMs: number) {
       res.end();
       return;
     }
+    // As Core answers (storefront-content-read.ts): a layout-scoped read
+    // names its scope and layout; the merged read names neither.
+    const layoutScoped = url.searchParams.get("scope") === "layout";
     setTimeout(() => {
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
+          ...(layoutScoped ? { scope: "layout", layout: "default" } : {}),
           slots: { "sdk-probe": { title: name, image: SDK_IMAGE } },
           hiddenSlots: [],
         }),
@@ -415,21 +419,33 @@ describe("a TanStack Start project built with its own configuration", () => {
     }
   });
 
-  it("answers an unknown page with 404", async () => {
-    expect((await request("/no-such-page")).status).toBe(404);
-  });
-
-  it("answers an unknown page with 404 when asked as Core asks, with a content source", async () => {
+  it("answers an unknown page with 404 inside the store's layout, reading only the layout's content", async () => {
     const store = await contentStore("unknown-page-store", 0);
     try {
       const response = await worker!.fetch("http://localhost/no-such-page", {
         redirect: "manual",
         headers: { "x-morph-content-origin": store.origin },
       });
+      const html = await response.text();
       expect(response.status).toBe(404);
+      // The root's notFoundComponent, between the store's header and footer.
+      expect(html).toContain("Page not found");
+      expect(html).toContain("<header");
+      expect(html).toContain("<footer");
     } finally {
       store.close();
     }
+  });
+
+  it("refuses an unknown page too when the layout's content cannot be read, rendering no defaults", async () => {
+    // No x-morph-content-origin: the layout read fails, and the not-found
+    // page is not shown bare or with the layout's defaults.
+    const response = await request("/no-such-page");
+    const html = await response.text();
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(html).not.toContain("<footer");
+    expect(html).not.toContain("Page not found");
+    expect(html).toContain("No content source.");
   });
 
   it("reads each request's own content origin through the SDK's Start thin entry", async () => {

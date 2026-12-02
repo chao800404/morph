@@ -388,7 +388,14 @@ describe("upgrading whole Starter workspaces from history", () => {
       const old = () =>
         normalizeRevisionSnapshot(snapshot(workspace(v)), "rev");
       if (v >= FIRST_VERSION_WITH_CURRENT_PINS) expect(old).not.toThrow();
-      else expect(old).toThrow(/INVALID_START_PACKAGE/);
+      else {
+        expect(old).toThrow(/INVALID_START_PACKAGE/);
+        // The pins are ones an earlier Starter wrote, so the refusal says
+        // what brings them forward, after naming each mismatch as before.
+        expect(old).toThrow(
+          /must equal the supported version [0-9.]+\. Apply the Starter upgrade \(Starter 33\) in the editor before building again: package\.json still has toolchain versions an earlier Starter wrote\.$/,
+        );
+      }
     });
 
     it("only rewrites package.json for the pins, keeping its JSON equal to the current Starter's", () => {
@@ -490,6 +497,60 @@ describe("upgrading whole Starter workspaces from history", () => {
         expect(upgradeOnce(second.files, CURRENT).review.changes).toEqual([]);
       },
     );
+  });
+
+  describe("a root route the upgrade keeps, Starter 32 to 33", () => {
+    const ROOT = "src/routes/__root.tsx";
+    const CONTENT = "src/morph/content.ts";
+    const edit = (files: File[], path: string) =>
+      files.map((file) =>
+        file.path === path
+          ? { ...file, content: `${file.content}\n// the author's\n` }
+          : file,
+      );
+
+    it("names the change to make by hand when the root is the author's", () => {
+      const before = edit(workspace(29), ROOT);
+      const review = reviewStarterThemeUpgrade(before, { storedVersion: 29 });
+      expect(review.kept).toContainEqual({
+        path: ROOT,
+        reason: "root-not-found-manual",
+      });
+      expect(review.plan.files.some((file) => file.path === ROOT)).toBe(false);
+    });
+
+    it("names it too when the root is untouched but the content module is the author's", () => {
+      const before = edit(workspace(29), CONTENT);
+      const review = reviewStarterThemeUpgrade(before, { storedVersion: 29 });
+      expect(review.kept).toContainEqual({ path: CONTENT, reason: "changed" });
+      expect(review.kept).toContainEqual({
+        path: ROOT,
+        reason: "root-not-found-manual",
+      });
+    });
+
+    it("says nothing of the root once it reads the layout for an unmatched address itself", () => {
+      const before = workspace(29).map((file) =>
+        file.path === ROOT
+          ? {
+              ...file,
+              content: `${currentStarter.get(ROOT)!}\n// the author's\n`,
+            }
+          : file,
+      );
+      const review = reviewStarterThemeUpgrade(before, { storedVersion: 29 });
+      expect(review.kept).toContainEqual({ path: ROOT, reason: "changed" });
+    });
+
+    it("upgrades an untouched root with the rest, and keeps nothing of it", () => {
+      const review = reviewStarterThemeUpgrade(workspace(29), {
+        storedVersion: 29,
+      });
+      expect(review.kept.some((item) => item.path === ROOT)).toBe(false);
+      expect(
+        review.plan.files.find((file) => file.path === ROOT)?.content,
+      ).toBe(currentStarter.get(ROOT));
+    });
   });
 
   describe("author edits survive the upgrade", () => {

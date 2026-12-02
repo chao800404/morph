@@ -53,18 +53,30 @@ describe("the Starter content module, 32 to 33", () => {
     ).toBe("f796ed2ccc585d1af5b321b4681e5b49aeba50d9ab789e40476b6a7d156e5c83");
   });
 
-  it("changes only how the server function declares its input check", () => {
+  it("renames the input check and adds the layout read, removing nothing of Starter 32's module", () => {
     expect(
       LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE.split(".inputValidator(")
         .length - 1,
     ).toBe(1);
-    expect(STARTER_THEME_CONTENT_MODULE_SOURCE).toBe(
-      LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE.replace(
-        ".inputValidator(",
-        ".validator(",
-      ),
+    const current = STARTER_THEME_CONTENT_MODULE_SOURCE;
+    expect(current).not.toContain("inputValidator");
+    expect(current.split(".validator(").length - 1).toBe(2);
+    expect(current).toContain("export const loadLayoutSlots = createIsomorphicFn()");
+    expect(current).toContain(
+      'hostedMorph.layouts.get("default", { path: data })',
     );
-    expect(STARTER_THEME_CONTENT_MODULE_SOURCE).not.toContain("inputValidator");
+    // Every line of Starter 32's module is still there, in order.
+    const kept = LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE.replace(
+      ".inputValidator(",
+      ".validator(",
+    ).split("\n");
+    const lines = current.split("\n");
+    let at = 0;
+    for (const line of kept) {
+      const found = lines.indexOf(line, at);
+      expect(found, line).toBeGreaterThanOrEqual(at);
+      at = found + 1;
+    }
   });
 
   it("loads against the installed @tanstack/react-start, with no stand-in for createServerFn", () => {
@@ -121,11 +133,12 @@ describe("the Starter content module, 32 to 33", () => {
  *
  * The root reads the page's content before anything renders, and a failed
  * read is the root's error (starter-v32-content-read-failure.test.ts). Since
- * router-core 1.171.35 that read also runs for an address no route matches,
- * so an unknown address with no readable content answered 500, not 404.
+ * router-core 1.171.35 that read also runs for an address no route matches.
  * Starter 33's root asks the router first: where it has already found the
- * location unmatched, the root reads nothing and shows only the router's
- * not-found page. Every matched page still reads, and still fails closed.
+ * location unmatched, there is no page to read, so the root reads only the
+ * shared layout's content and the router shows the root's notFoundComponent
+ * inside the store's layout, header and footer included. Both reads fail
+ * closed: a failed one is the root's error, never a page with defaults.
  */
 describe("the Starter root route, 32 to 33", () => {
   it("keeps Starter 32's root byte for byte, for the Themes that still have it", () => {
@@ -139,38 +152,51 @@ describe("the Starter root route, 32 to 33", () => {
     );
   });
 
-  it("asks the router's own not-found mark before the read, and still has no error boundary", () => {
+  it("asks the router's own not-found mark, declares a notFoundComponent, and has no bypass or error boundary", () => {
     const source = STARTER_THEME_ROOT_ROUTE_SOURCE;
     const asked = source.indexOf("matches.some((match) => match._notFound)");
-    const read = source.indexOf("await loadContentSlots(location.pathname)");
+    const layoutRead = source.indexOf("await loadLayoutSlots(location.pathname)");
+    const pageRead = source.indexOf("await loadContentSlots(location.pathname)");
     expect(asked).toBeGreaterThan(-1);
-    expect(read).toBeGreaterThan(asked);
-    expect(source.slice(asked, read)).toContain("return { morphContent: null };");
-    // With nothing read, the layout is not rendered at all.
-    expect(source).toContain("if (!morphContent) return <Outlet />;");
+    expect(layoutRead).toBeGreaterThan(asked);
+    expect(pageRead).toBeGreaterThan(layoutRead);
+    expect(source).toContain("notFoundComponent: NotFoundPage,");
+    // The layout is always rendered with content behind it.
+    expect(source).not.toContain("if (!morphContent)");
     expect(source).not.toMatch(/errorComponent|onError|catch/);
   });
 
   function site() {
-    const reads: string[] = [];
+    const pageReads: string[] = [];
+    const layoutReads: string[] = [];
     let fail = false;
+    const refuse = () => {
+      throw Object.assign(new Error("refused"), { code: "no_content_source" });
+    };
     const content = evaluate(STARTER_THEME_CONTENT_MODULE_SOURCE, {
       react: React,
       "@morph/sdk/start": {
         morph: {
           pages: {
             get: async (path: string) => {
-              reads.push(path);
-              if (fail) throw new Error("No content source.");
-              return { _hidden: [] };
+              pageReads.push(path);
+              if (fail) refuse();
+              return { hero: { title: "page" }, header: { title: "store" }, _hidden: [] };
+            },
+          },
+          layouts: {
+            get: async (name: string, options: { path: string }) => {
+              layoutReads.push(`${name}:${options.path}`);
+              if (fail) refuse();
+              return { header: { title: "store" }, _hidden: ["footer"] };
             },
           },
         },
       },
       "@tanstack/react-start": {
         // The browser side of the build: the isomorphic function is its
-        // client branch, and the server function is a request whose answer
-        // is the handler's.
+        // client branch, and a server function is a request whose answer is
+        // the handler's.
         createIsomorphicFn: () => ({
           client: (client: unknown) => ({ server: () => client }),
         }),
@@ -208,38 +234,59 @@ describe("the Starter root route, 32 to 33", () => {
         routeId: string;
         status: string;
         error?: unknown;
+        context?: { morphContent?: unknown };
         _notFound?: boolean;
       }>;
     };
-    return { router, reads, go, failReads: () => (fail = true) };
+    return {
+      root: root.Route,
+      pageReads,
+      layoutReads,
+      go,
+      failReads: () => (fail = true),
+    };
   }
+  const rootOf = (matches: Awaited<ReturnType<ReturnType<typeof site>["go"]>>) =>
+    matches.find((match) => match.routeId === "__root__")!;
 
-  it("reads a matched page's content, and answers an unmatched address as not found without reading", async () => {
-    const { reads, go } = site();
+  it("gives the root a notFoundComponent, the router's own way to show an unmatched address inside the root", () => {
+    expect(typeof site().root.options.notFoundComponent).toBe("function");
+  });
+
+  it("reads a matched page's content, and for an unmatched address only the shared layout's", async () => {
+    const { pageReads, layoutReads, go } = site();
     const matched = await go("/about");
-    expect(reads).toEqual(["/about"]);
+    expect(pageReads).toEqual(["/about"]);
+    expect(layoutReads).toEqual([]);
     expect(matched.map((match) => match.status)).toEqual(["success", "success"]);
 
     const unmatched = await go("/no-such-page");
-    expect(reads, "nothing is read for an unmatched address").toEqual(["/about"]);
+    expect(pageReads, "no page content is read for an unmatched address").toEqual([
+      "/about",
+    ]);
+    expect(layoutReads).toEqual(["default:/no-such-page"]);
     expect(unmatched.some((match) => match._notFound)).toBe(true);
     expect(unmatched.some((match) => match.status === "error")).toBe(false);
+    // The layout has its content behind it: what it stored, and what it hid.
+    expect(rootOf(unmatched).context?.morphContent).toEqual({
+      slots: { header: { title: "store" } },
+      hiddenSlots: ["footer"],
+    });
   });
 
-  it("answers an unmatched address as not found even where no content can be read, and still fails a matched page", async () => {
-    const { reads, go, failReads } = site();
+  it("fails closed when the layout cannot be read for an unmatched address, as for a matched page", async () => {
+    const { pageReads, layoutReads, go, failReads } = site();
     failReads();
 
     const unmatched = await go("/no-such-page");
-    expect(reads).toEqual([]);
-    expect(unmatched.some((match) => match._notFound)).toBe(true);
-    expect(unmatched.some((match) => match.status === "error")).toBe(false);
+    expect(pageReads).toEqual([]);
+    expect(layoutReads).toEqual(["default:/no-such-page"]);
+    expect(rootOf(unmatched).status).toBe("error");
+    expect(String(rootOf(unmatched).error)).toContain("No content source.");
 
-    // Fail closed for a page that exists: the read's failure is the root's.
     const matched = await go("/about");
-    expect(reads).toEqual(["/about"]);
-    const rootMatch = matched.find((match) => match.routeId === "__root__")!;
-    expect(rootMatch.status).toBe("error");
-    expect(String(rootMatch.error)).toContain("MorphContentError");
+    expect(pageReads).toEqual(["/about"]);
+    expect(rootOf(matched).status).toBe("error");
+    expect(String(rootOf(matched).error)).toContain("No content source.");
   });
 });
