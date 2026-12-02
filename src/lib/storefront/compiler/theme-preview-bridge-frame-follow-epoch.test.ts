@@ -27,13 +27,17 @@ type Posted = Record<string, unknown>;
 
 /**
  * A router on memory history, as the Client-only bootstrap creates one:
- * `navigate` commits to the history, and the state names what it shows.
+ * `navigate` commits to the history (pushing a new entry, or replacing the
+ * current one with `replace: true`), and the state names what it shows.
  */
 function memoryRouter(initial = "/") {
   const history = createMemoryHistory({ initialEntries: [initial] });
-  const navigate = vi.fn(async ({ to }: { to: string }) => {
-    history.push(to);
-  });
+  const navigate = vi.fn(
+    async ({ to, replace }: { to: string; replace?: boolean }) => {
+      if (replace) history.replace(to);
+      else history.push(to);
+    },
+  );
   return {
     history,
     navigate,
@@ -172,11 +176,14 @@ describe("a Client-only preview (memory history) counting frame navigations", ()
     page.applyEditorRoute(follow);
     await settle();
 
-    expect(router.history.location.pathname, "the frame stays where it went").toBe(
-      "/home",
-    );
     expect(
-      router.navigate.mock.calls.filter(([options]) => options.to === "/detail"),
+      router.history.location.pathname,
+      "the frame stays where it went",
+    ).toBe("/home");
+    expect(
+      router.navigate.mock.calls.filter(
+        ([options]) => options.to === "/detail",
+      ),
       "only the frame's own link went to /detail",
     ).toHaveLength(1);
     expect(page.answers().at(-1)).toMatchObject({
@@ -386,5 +393,43 @@ describe("a Client-only preview (memory history) counting frame navigations", ()
     await settle();
 
     expect(page.withdrawn).toEqual(["/home", "/other"]);
+  });
+});
+
+describe("a set-route from the editor and the frame's history", () => {
+  // Full Start shares one browser history between the editor and the frame.
+  // A set-route that pushed a frame entry made the author's single Back pop
+  // only that frame entry, leaving the editor's own address where it was; a
+  // Back before route-applied then left frame-follow blocked for good
+  // (#534 CI, selection-field-frame-navigated.spec.ts). The editor's move is
+  // already in the editor's address, so the frame replaces its entry.
+  it("navigates the frame without adding a history entry", async () => {
+    const router = memoryRouter("/");
+    const page = clientPreview(router);
+    page.reportStructure();
+    const before = router.history.length;
+
+    page.applyEditorRoute(setRoute("/home", 1, "author"));
+    await settle();
+    page.applyEditorRoute(setRoute("/detail", 2, "author"));
+    await settle();
+
+    expect(router.history.location.pathname).toBe("/detail");
+    expect(router.history.length, "no entry added by the editor's moves").toBe(
+      before,
+    );
+    for (const [options] of router.navigate.mock.calls) {
+      expect(options).toMatchObject({ replace: true });
+    }
+  });
+
+  it("leaves a link the author follows inside the frame as its own entry", async () => {
+    const { router } = await openedOn("/home");
+    const before = router.history.length;
+    // The Theme's own link: a push, Back returns to /home.
+    await router.navigate({ to: "/detail" });
+    expect(router.history.length).toBe(before + 1);
+    router.history.back();
+    expect(router.history.location.pathname).toBe("/home");
   });
 });
