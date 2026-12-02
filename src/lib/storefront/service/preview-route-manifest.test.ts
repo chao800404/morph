@@ -219,6 +219,34 @@ describe("recordPreviewRouteManifest", () => {
     expect(JSON.stringify(h.lines)).not.toContain("secret detail");
   });
 
+  it("stores and logs the capture without the comparison when the registry cannot be read", async () => {
+    const h = harness();
+    await recordPreviewRouteManifest({
+      ...scope,
+      when: "start",
+      capture: judgeStartRouteManifest({
+        text: manifestFor(FILES),
+        files: FILES,
+      }),
+      registryPages: () => {
+        throw new Error("registry failed");
+      },
+      dal: h.dal,
+      log: h.log,
+    });
+    expect(h.upsert).toHaveBeenCalledTimes(1);
+    expect(h.lines).toEqual([
+      {
+        when: "start",
+        themeId: "theme",
+        previewId: "preview",
+        status: "ok",
+        stored: true,
+        manifestPages: 2,
+      },
+    ]);
+  });
+
   it("an unavailable capture (not a Start preview) is logged and nothing more", async () => {
     const h = harness();
     await recordPreviewRouteManifest({

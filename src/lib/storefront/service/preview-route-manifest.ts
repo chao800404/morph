@@ -136,10 +136,17 @@ export async function recordPreviewRouteManifest(
       }
       line.stored = stored;
       line.manifestPages = capture.pages.length;
-      const registryPages =
-        typeof input.registryPages === "function"
-          ? input.registryPages()
-          : input.registryPages;
+      // The comparison is the optional half: a registry that cannot be read
+      // leaves the capture stored and logged without it.
+      let registryPages: readonly string[] | null = null;
+      try {
+        registryPages =
+          typeof input.registryPages === "function"
+            ? input.registryPages()
+            : input.registryPages;
+      } catch {
+        registryPages = null;
+      }
       if (registryPages) {
         const diff = routeManifestShadowDiff(capture.pages, registryPages);
         line.registryPages = registryPages.length;
