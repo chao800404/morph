@@ -1,5 +1,6 @@
 import {
   readRouteManifest,
+  ROUTE_MANIFEST_MAX_BYTES,
   routeManifestInputDigest,
   RouteManifestVirtualRoutesError,
   type RouteManifestRefusalCode,
@@ -229,6 +230,76 @@ export type RouteManifestCapture =
     }>
   /** There is nothing to judge: no generator ran, or the source has no key. */
   | Readonly<{ status: "unavailable"; reason: string }>;
+
+/**
+ * What reading a workspace's record gave, before anything is parsed. The
+ * record is the Theme's to write, so the Host bounds the read itself: the
+ * size is checked before the body is loaded, and the read has a time limit.
+ */
+export type RouteRecordRead =
+  | Readonly<{ kind: "text"; text: string }>
+  /** No file there. */
+  | Readonly<{ kind: "absent" }>
+  /** Larger than `ROUTE_MANIFEST_MAX_BYTES` by its size; the body was not read. */
+  | Readonly<{ kind: "too-large" }>
+  /** The read did not finish within its time limit. */
+  | Readonly<{ kind: "timeout" }>
+  /** The size or the body could not be read. */
+  | Readonly<{ kind: "failed" }>;
+
+/** How long a preview start waits for its workspace's record. */
+export const ROUTE_MANIFEST_READ_TIMEOUT_MS = 3_000;
+
+/**
+ * A record read held to a time limit, and never rejecting: a read that
+ * stalls is `timeout`, one that throws is `failed`. The read itself is not
+ * cancelled; its late answer is dropped.
+ */
+export function boundRouteRecordRead(
+  read: Promise<RouteRecordRead>,
+  timeoutMs: number = ROUTE_MANIFEST_READ_TIMEOUT_MS,
+): Promise<RouteRecordRead> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+    read.then(
+      (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve({ kind: "failed" });
+      },
+    );
+  });
+}
+
+/**
+ * `judgeStartRouteManifest` for a bounded read. An oversized record is
+ * refused as the validator refuses one, without its body; a read that
+ * failed or timed out is nothing to judge, named by a fixed label.
+ */
+export function judgeRouteRecordRead(
+  read: RouteRecordRead,
+  files: readonly RouteSourceFile[],
+): RouteManifestCapture {
+  switch (read.kind) {
+    case "text":
+      return judgeStartRouteManifest({ text: read.text, files });
+    case "absent":
+      return judgeStartRouteManifest({ text: null, files });
+    case "too-large":
+      return {
+        status: "refused",
+        code: "ROUTE_MANIFEST_INVALID",
+        reason: `the route manifest is larger than ${ROUTE_MANIFEST_MAX_BYTES} bytes`,
+      };
+    case "timeout":
+      return { status: "unavailable", reason: "record-read-timeout" };
+    case "failed":
+      return { status: "unavailable", reason: "record-read-failed" };
+  }
+}
 
 const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 

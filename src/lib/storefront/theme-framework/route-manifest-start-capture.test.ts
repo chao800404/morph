@@ -303,12 +303,10 @@ describe("the wrapped generator records the manifest after each run", () => {
         ".morph/records": "the author's own file",
       });
       await expect((await wrapped(root, mode)).run()).resolves.toBeUndefined();
-      expect(
-        fs.readFileSync(path.join(root, ".morph/records"), "utf8"),
-      ).toBe("the author's own file");
-      expect(fs.existsSync(path.join(root, "src/routeTree.gen.ts"))).toBe(
-        true,
+      expect(fs.readFileSync(path.join(root, ".morph/records"), "utf8")).toBe(
+        "the author's own file",
       );
+      expect(fs.existsSync(path.join(root, "src/routeTree.gen.ts"))).toBe(true);
     }
   });
 

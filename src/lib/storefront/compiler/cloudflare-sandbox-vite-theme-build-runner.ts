@@ -608,6 +608,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const loadBinary: ThemeWorkspaceBinaryLoader | undefined = readBinaryFile
         ? (ref) => readBinaryFile(ref.digest)
         : undefined;
+      // A native build records no route manifest yet: its launch loads only
+      // the native build hook, and the capture below is the managed lane's.
+      // Native capture is deferred to the PR that wires the native lane
+      // (with the fixture's own router pair under the contract test); until
+      // then a native build stores NULL in both route manifest columns.
       if (input.buildMode === "native") {
         return await this.runNativeBuild(input, {
           toolchain,
@@ -695,32 +700,47 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         );
         const routeRecord = `${workspaceRoot}/${ROUTE_MANIFEST_RECORD_PATH}`;
         const prepassRecord = `/tmp/morph-route-manifest-${passNonce()}.json`;
-        let prepassManifest: string | null = null;
+        // Reading evidence is not building: nothing in this block or in the
+        // read after the build can fail the build. A step the sandbox could
+        // not do is named by a fixed code and the build goes on without a
+        // manifest.
+        let prepassRead: RouteEvidenceRead = { kind: "absent" };
+        let prepassCode: string | null = null;
+        let clearFailed = false;
         if (captureRoutes) {
-          // No record of an earlier run can be read as this build's.
-          await sandbox.exec(`rm -f ${routeRecord} ${prepassRecord}`, {
-            timeout: 10_000,
-            timeoutMs: 10_000,
-          });
-          const prepass = await sandbox.exec(
-            routeManifestPrepassCommand(workspaceRoot, prepassRecord),
-            {
-              cwd: workspaceRoot,
-              timeout: this.maxDurationMs,
-              timeoutMs: this.maxDurationMs,
-              env: { NODE_ENV: "production" },
-            },
-          );
-          if (prepass.success ?? prepass.exitCode === 0) {
-            prepassManifest = await readRouteManifestRecord(
-              sandboxSession,
-              prepassRecord,
+          try {
+            // No record of an earlier run can be read as this build's.
+            const cleared = await sandbox.exec(
+              `rm -f ${routeRecord} ${prepassRecord}`,
+              { timeout: 10_000, timeoutMs: 10_000 },
             );
-          } else {
-            addLog(
-              "warn",
-              `Route manifest pre-pass recorded nothing: ${(prepass.stderr || "no reason given").trim().slice(0, 300)}`,
+            clearFailed = !(cleared.success ?? cleared.exitCode === 0);
+          } catch {
+            clearFailed = true;
+          }
+          try {
+            const prepass = await sandbox.exec(
+              routeManifestPrepassCommand(workspaceRoot, prepassRecord),
+              {
+                cwd: workspaceRoot,
+                timeout: this.maxDurationMs,
+                timeoutMs: this.maxDurationMs,
+                env: { NODE_ENV: "production" },
+              },
             );
+            if (prepass.success ?? prepass.exitCode === 0) {
+              prepassRead = await readRouteManifestRecord(
+                sandboxSession,
+                prepassRecord,
+              );
+              prepassCode = routeEvidenceCode("PREPASS", prepassRead);
+            } else {
+              // It ran and refused the source, or failed on it.
+              prepassCode = "ROUTE_MANIFEST_PREPASS_REFUSED";
+            }
+          } catch {
+            // The sandbox could not run it at all.
+            prepassCode = "ROUTE_MANIFEST_PREPASS_FAILED";
           }
         }
         const startExecResult = await sandbox.exec(
@@ -790,16 +810,19 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           };
         }
         if (captureRoutes) {
-          const recorded = await readRouteManifestRecord(
-            sandboxSession,
-            routeRecord,
-          );
-          // The same generator on the same files gives the same routes. If
-          // the build's own run recorded other bytes than the pre-pass, or
-          // only one of the two recorded any, the routes this artifact was
-          // built from are not the ones the manifest would name.
-          if (recorded !== prepassManifest) {
-            const message = `${ROUTE_MANIFEST_UNSTABLE}: The route generator gave different routes in the build than in the pass before it (${describeRouteRecord(prepassManifest)} before, ${describeRouteRecord(recorded)} in the build). Build again; if it repeats, a route file or the route config changes while the build runs.`;
+          const recordedRead: RouteEvidenceRead = clearFailed
+            ? { kind: "absent" }
+            : await readRouteManifestRecord(sandboxSession, routeRecord);
+          // The same generator on the same files gives the same routes. Only
+          // a confirmed disagreement fails the build: both records were read,
+          // and their bytes differ. Then the routes this artifact was built
+          // from are not the ones a manifest would name.
+          if (
+            prepassRead.kind === "text" &&
+            recordedRead.kind === "text" &&
+            recordedRead.text !== prepassRead.text
+          ) {
+            const message = `${ROUTE_MANIFEST_UNSTABLE}: The route generator gave different routes in the build than in the pass before it (a manifest of ${prepassRead.text.length} characters before, one of ${recordedRead.text.length} in the build). Build again; if it repeats, a route file or the route config changes while the build runs.`;
             addLog("error", message);
             return {
               success: false,
@@ -818,6 +841,19 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
               durationMs: Date.now() - startTime,
             };
           }
+          // Anything short of two records read is evidence Morph could not
+          // collect, never a reason to fail a build that built: the columns
+          // stay NULL and the log names which side, and whether it was not
+          // there or could not be read.
+          const missing = clearFailed
+            ? "ROUTE_MANIFEST_CLEAR_FAILED"
+            : [prepassCode, routeEvidenceCode("RECORD", recordedRead)]
+                .filter((code) => code !== null)
+                .join(", ");
+          const recorded =
+            missing === "" && recordedRead.kind === "text"
+              ? recordedRead.text
+              : null;
           // Judged against the files this build laid out, with Core's own
           // config and version. Shadow mode: a manifest Core does not accept
           // is not stored, and the build is what it was without one.
@@ -842,7 +878,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
               "warn",
               `Route manifest not stored for this build: ${
                 judged === null
-                  ? "the source has none to record"
+                  ? missing
                   : judged.status === "refused"
                     ? judged.code
                     : judged.reason
@@ -1468,41 +1504,68 @@ async function readBuildRecord(
 }
 
 /**
- * A route manifest record's text, or null: no file, one larger than a
- * manifest may be (its size is checked before its body is read), or one
- * that could not be read. Null is "no manifest" to every caller.
+ * What reading one of a build's two route manifest records gave. `absent` is
+ * no file at the path (a pre-pass or a capture that recorded nothing);
+ * `unreadable` is a file, or a sandbox, that would not be read. Neither is a
+ * manifest, and neither is a disagreement.
+ */
+type RouteEvidenceRead =
+  | Readonly<{ kind: "text"; text: string }>
+  | Readonly<{ kind: "absent" }>
+  | Readonly<{ kind: "too-large" }>
+  | Readonly<{ kind: "unreadable" }>;
+
+/** The log's fixed code for a record that was not read; null for one that was. */
+function routeEvidenceCode(
+  side: "PREPASS" | "RECORD",
+  read: RouteEvidenceRead,
+): string | null {
+  switch (read.kind) {
+    case "text":
+      return null;
+    case "absent":
+      return `ROUTE_MANIFEST_${side}_ABSENT`;
+    case "too-large":
+      return `ROUTE_MANIFEST_${side}_TOO_LARGE`;
+    case "unreadable":
+      return `ROUTE_MANIFEST_${side}_UNREADABLE`;
+  }
+}
+
+/**
+ * Reads a route manifest record, and never throws. Its size is asked before
+ * its body, so a record larger than a manifest may be is not loaded. When
+ * the size cannot be had, whether anything is at the path decides between
+ * `absent` and `unreadable`.
  */
 async function readRouteManifestRecord(
   sandbox: CloudflareSandboxSession,
   fullPath: string,
-): Promise<string | null> {
+): Promise<RouteEvidenceRead> {
+  const quick = { timeout: 10_000, timeoutMs: 10_000 };
   try {
-    const sized = await sandbox.exec(`stat -c %s ${fullPath}`, {
-      timeout: 10_000,
-      timeoutMs: 10_000,
-    });
-    const size = Number.parseInt((sized.stdout ?? "").trim(), 10);
-    if (
-      !(sized.success ?? sized.exitCode === 0) ||
-      !Number.isInteger(size) ||
-      size > ROUTE_MANIFEST_MAX_BYTES
-    ) {
-      return null;
+    const sized = await sandbox.exec(`stat -c %s ${fullPath}`, quick);
+    if (!(sized.success ?? sized.exitCode === 0)) {
+      const exists = await sandbox.exec(`test -e ${fullPath}`, quick);
+      return (exists.success ?? exists.exitCode === 0)
+        ? { kind: "unreadable" }
+        : { kind: "absent" };
     }
+    const size = Number.parseInt((sized.stdout ?? "").trim(), 10);
+    if (!Number.isInteger(size)) return { kind: "unreadable" };
+    if (size > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
     const read = await sandbox.readFile(fullPath, { encoding: "none" });
     const raw =
       read && typeof read === "object" && "content" in read
         ? read.content
         : read;
-    return new TextDecoder().decode(await fileContentToUint8Array(raw));
+    return {
+      kind: "text",
+      text: new TextDecoder().decode(await fileContentToUint8Array(raw)),
+    };
   } catch {
-    return null;
+    return { kind: "unreadable" };
   }
-}
-
-/** A record named in a message without its content: its size, or its absence. */
-function describeRouteRecord(text: string | null): string {
-  return text === null ? "no manifest" : `a manifest of ${text.length} characters`;
 }
 
 /** A native build's record, or `undefined` for none or one too large. */

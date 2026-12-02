@@ -82,6 +82,27 @@ export function registryStaticPagePaths(
   ].sort(compareText);
 }
 
+/**
+ * The files a workspace holds after a sync, as the Host judges its record
+ * against them: the snapshot's text files as the preview passes leave them,
+ * and its binary files by path. The binary ones matter although the sync
+ * never writes them: one under the routes directory is a file the generator
+ * reads and Core has no digest for, so such a source has no key, at a sync
+ * exactly as at a start (`judgeStartRouteManifest`).
+ */
+export function routeSourceAfterSync(input: {
+  prepared: readonly Readonly<{ path: string; content: string }>[];
+  binaryPaths: readonly string[];
+}): RouteSourceFile[] {
+  return [
+    ...input.prepared.map((file) => ({
+      path: file.path,
+      content: file.content,
+    })),
+    ...input.binaryPaths.map((path) => ({ path, binary: true })),
+  ];
+}
+
 type RegistryPages =
   readonly string[] | null | (() => readonly string[] | null);
 

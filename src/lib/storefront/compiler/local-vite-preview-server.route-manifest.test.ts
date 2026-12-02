@@ -171,9 +171,9 @@ describe("the local Start preview records the route manifest", () => {
     expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
     await fs.writeFile(own, kept);
 
-    expect(
-      await boundRouteRecordRead(new Promise(() => {}), 20),
-    ).toEqual({ kind: "timeout" });
+    expect(await boundRouteRecordRead(new Promise(() => {}), 20)).toEqual({
+      kind: "timeout",
+    });
     expect(
       await boundRouteRecordRead(Promise.reject(new Error("io")), 20),
     ).toEqual({ kind: "failed" });

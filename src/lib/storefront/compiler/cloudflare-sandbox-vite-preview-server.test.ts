@@ -4770,7 +4770,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
   const recording = (
     harness: Harness,
     record: (written: Map<string, string>) => string | null,
-    options: {
+    reading: {
       /** The size `stat` reports; the record's own when omitted. */
       size?: number;
       /** Reads of the record's body, counted. */
@@ -4788,7 +4788,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
           : {
               success: true,
               exitCode: 0,
-              stdout: `${options.size ?? new TextEncoder().encode(text).length}\n`,
+              stdout: `${reading.size ?? new TextEncoder().encode(text).length}\n`,
               stderr: "",
             };
       }
@@ -4800,8 +4800,8 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       options: never,
     ) => {
       if (file === RECORD) {
-        if (options.reads) options.reads.count += 1;
-        if (options.stalled) return new Promise(() => {});
+        if (reading.reads) reading.reads.count += 1;
+        if (reading.stalled) return new Promise(() => {});
         const text = record(harness.written);
         if (text === null) throw new Error(`ENOENT: ${file}`);
         return { content: text };

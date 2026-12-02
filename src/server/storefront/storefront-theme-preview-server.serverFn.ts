@@ -30,7 +30,7 @@ import {
 } from "@/lib/storefront/theme-preview-runtime";
 import { readAtSourceGeneration } from "@/lib/storefront/service/source-generation-snapshot";
 import {
-  readSandboxTextFile,
+  readSandboxRouteRecord,
   THEME_PREVIEW_ROUTE_MANIFEST_PATH,
   THEME_PREVIEW_SERVER_PORT,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
@@ -39,6 +39,7 @@ import {
   recordPreviewRouteManifest,
   recordPreviewRouteManifestAfterSync,
   registryStaticPagePaths,
+  routeSourceAfterSync,
 } from "@/lib/storefront/service/preview-route-manifest";
 import { MANAGED_START_ROUTE_CONFIG } from "@/lib/storefront/theme-framework/route-manifest-container";
 import {
@@ -1255,6 +1256,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       return { changed, unchanged, refused };
     };
 
+    let syncedBinaryPaths: string[] = [];
     let syncedSnapshot: {
       prepared: Array<{ path: string; content: string }>;
       saved: Array<{ path: string; content: string }>;
@@ -1275,6 +1277,12 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
                 ),
                 themeSourceStore.getWorkspaceSnapshot(storefrontId, themeId),
               ]);
+              // Not part of the sync's source graph, but part of what
+              // the workspace holds: the route manifest's Host check needs
+              // to know of a binary file under the routes directory.
+              syncedBinaryPaths = workspaceEntries.flatMap((entry) =>
+                isBinaryThemeFile(entry) ? [entry.path] : [],
+              );
               return {
                 files: savedFiles,
                 sourceFiles: workspaceEntries.flatMap((entry) =>
@@ -1361,7 +1369,8 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
         ? () => selection.readRouteManifest!(previewId)
         : async () => {
             const { getSandbox } = await import("@cloudflare/sandbox");
-            return readSandboxTextFile(
+            // Bounded like a start's read: sized first, and timed.
+            const read = await readSandboxRouteRecord(
               getSandbox(
                 previewSandboxBinding(
                   env as unknown as Record<string, unknown>,
@@ -1370,6 +1379,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
               ) as never,
               THEME_PREVIEW_ROUTE_MANIFEST_PATH,
             );
+            return read.kind === "text" ? read.text : null;
           };
       afterResponse(
         recordPreviewRouteManifestAfterSync({
@@ -1377,7 +1387,10 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
           themeId,
           previewId,
           read: readRecord,
-          files: snapshot.prepared,
+          files: routeSourceAfterSync({
+            prepared: snapshot.prepared,
+            binaryPaths: syncedBinaryPaths,
+          }),
           registryPages: () => registryStaticPagePaths(snapshot.saved),
         }),
       );

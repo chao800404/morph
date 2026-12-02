@@ -1,11 +1,14 @@
 import {
-  judgeStartRouteManifest,
+  boundRouteRecordRead,
+  judgeRouteRecordRead,
   plansRouteManifestCapture,
   ROUTE_MANIFEST_RECORD_PATH,
   routeManifestNodeOption,
   workspaceRouteSource,
   type RouteManifestCapture,
+  type RouteRecordRead,
 } from "../theme-framework/route-manifest-container";
+import { ROUTE_MANIFEST_MAX_BYTES } from "../theme-framework/route-manifest";
 import {
   resolveThemeFramework,
   type ThemeFrameworkAdapter,
@@ -403,22 +406,34 @@ export type StartPreviewServerResult =
 /** The preview's route manifest record, by its path in the container. */
 export const THEME_PREVIEW_ROUTE_MANIFEST_PATH = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
 
-/** A text file's content as the sandbox returns it, or null for none. */
-export async function readSandboxTextFile(
-  session: Pick<PreviewServerSession, "readFile">,
+/**
+ * A workspace's route manifest record, read within bounds: its size is
+ * asked first, and a record larger than a manifest may be is not loaded;
+ * the whole read has a time limit (`boundRouteRecordRead`). The record is
+ * the Theme's to write, so neither its size nor its arrival is trusted.
+ */
+export function readSandboxRouteRecord(
+  session: Pick<PreviewServerSession, "readFile" | "exec">,
   filePath: string,
-): Promise<string | null> {
-  try {
-    if (!session.readFile) return null;
+  timeoutMs?: number,
+): Promise<RouteRecordRead> {
+  const read = async (): Promise<RouteRecordRead> => {
+    if (!session.readFile) return { kind: "failed" };
+    const sized = await session.exec(`stat -c %s ${filePath}`);
+    if (!sized.success) return { kind: "absent" };
+    const size = Number.parseInt(sized.stdout.trim(), 10);
+    if (!Number.isInteger(size)) return { kind: "failed" };
+    if (size > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
     const value = await session.readFile(filePath, { encoding: "utf-8" });
-    return typeof value === "string"
-      ? value
-      : typeof value.content === "string"
-        ? value.content
-        : null;
-  } catch {
-    return null;
-  }
+    const text =
+      typeof value === "string"
+        ? value
+        : typeof value.content === "string"
+          ? value.content
+          : null;
+    return text === null ? { kind: "failed" } : { kind: "text", text };
+  };
+  return boundRouteRecordRead(read(), timeoutMs);
 }
 
 /**
@@ -427,7 +442,7 @@ export async function readSandboxTextFile(
  * preview runs no generator, and another framework's is not Start's.
  */
 async function readPreviewRouteManifest(
-  session: Pick<PreviewServerSession, "readFile">,
+  session: Pick<PreviewServerSession, "readFile" | "exec">,
   prepared: Readonly<{
     workspaceRoot: string;
     routeRegistry: unknown;
@@ -442,13 +457,13 @@ async function readPreviewRouteManifest(
       reason: prepared.routeRegistry ? "client-preview" : "not-start",
     };
   }
-  return judgeStartRouteManifest({
-    text: await readSandboxTextFile(
+  return judgeRouteRecordRead(
+    await readSandboxRouteRecord(
       session,
       `${prepared.workspaceRoot}/${ROUTE_MANIFEST_RECORD_PATH}`,
     ),
-    files: workspaceRouteSource(prepared.workspaceFiles, prepared.workspaceRoot),
-  });
+    workspaceRouteSource(prepared.workspaceFiles, prepared.workspaceRoot),
+  );
 }
 
 /** The interrupted first attempt a retried start recovered from. */

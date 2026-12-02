@@ -43,13 +43,16 @@ import {
 } from "./theme-preview-content";
 import { classifyWorkspacePath } from "./preview-server-observation";
 import {
-  judgeStartRouteManifest,
+  boundRouteRecordRead,
+  judgeRouteRecordRead,
   plansRouteManifestCapture,
   ROUTE_MANIFEST_HOOKS_PATH,
   ROUTE_MANIFEST_RECORD_PATH,
   workspaceRouteSource,
   type RouteManifestCapture,
+  type RouteRecordRead,
 } from "../theme-framework/route-manifest-container";
+import { ROUTE_MANIFEST_MAX_BYTES } from "../theme-framework/route-manifest";
 import type { PreviewContentWriteResult } from "./preview-content-write";
 import {
   PREVIEW_CONTENT_TICKET_HEADER,
@@ -448,12 +451,33 @@ async function routeManifestOf(
       reason: prepared.routeRegistry ? "client-preview" : "not-start",
     };
   }
-  return judgeStartRouteManifest({
-    text: await fs
-      .readFile(path.join(root, ROUTE_MANIFEST_RECORD_PATH), "utf8")
-      .catch(() => null),
-    files: workspaceRouteSource(prepared.workspaceFiles),
-  });
+  return judgeRouteRecordRead(
+    await boundRouteRecordRead(
+      readLocalRouteRecord(path.join(root, ROUTE_MANIFEST_RECORD_PATH)),
+    ),
+    workspaceRouteSource(prepared.workspaceFiles),
+  );
+}
+
+/**
+ * A workspace's route manifest record off disk, its size checked before its
+ * body is read: the record is the Theme's to write, and one larger than a
+ * manifest may be is never loaded. A path with nothing at it is `absent`;
+ * anything else that cannot be read is `failed`.
+ */
+export async function readLocalRouteRecord(
+  file: string,
+): Promise<RouteRecordRead> {
+  try {
+    const { size } = await fs.stat(file);
+    if (size > ROUTE_MANIFEST_MAX_BYTES) return { kind: "too-large" };
+    return { kind: "text", text: await fs.readFile(file, "utf8") };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR"
+      ? { kind: "absent" }
+      : { kind: "failed" };
+  }
 }
 
 export class LocalVitePreviewServer implements ThemePreviewServer {
@@ -1684,15 +1708,17 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    */
   /**
    * The route manifest record of a running preview's workspace, as it is on
-   * disk now, or null: no such preview, or no record. Unjudged text; the
+   * disk now, or null: no such preview, no record, or one the bounded read
+   * would not load (too large, or not read in time). Unjudged text; the
    * caller judges it against the files it knows the workspace holds.
    */
   async readRouteManifest(previewId: string): Promise<string | null> {
     const running = this.running.get(previewId);
     if (!running) return null;
-    return fs
-      .readFile(path.join(running.root, ROUTE_MANIFEST_RECORD_PATH), "utf8")
-      .catch(() => null);
+    const read = await boundRouteRecordRead(
+      readLocalRouteRecord(path.join(running.root, ROUTE_MANIFEST_RECORD_PATH)),
+    );
+    return read.kind === "text" ? read.text : null;
   }
 
   async writeFiles(
