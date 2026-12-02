@@ -5,6 +5,8 @@ import {
   resolvePublicOrigin,
   type PublicOriginEnv,
 } from "@/server/public-origin";
+import { onBetterAuthApiError } from "./auth-api-error-log";
+import { describeAuthError, logBetterAuthMessage } from "./auth-log-labels";
 import { buildAuthTrustedOrigins } from "./auth-trusted-origins";
 import { DISABLED_AUTH_PATHS } from "./disabled-auth-paths";
 import { resolveStorefrontTrustedOrigin } from "./storefront-origin";
@@ -42,7 +44,7 @@ async function endPreviewAccess(
   } catch (error) {
     console.error("[preview-access] revocation hook did not run", {
       hook,
-      error: error instanceof Error ? error.name : typeof error,
+      error: describeAuthError(error).name,
     });
   }
 }
@@ -191,6 +193,13 @@ function createAuth(
     }),
     secret: env?.BETTER_AUTH_SECRET || process.env.BETTER_AUTH_SECRET,
     baseURL,
+    // The default logger prints rejected callback URLs (query values
+    // included) and error objects; this one writes a constant category only.
+    // No `level`: setting one turns on a second, global logger for
+    // `APIError.message` that bypasses `log` (see auth-api-error-log.ts). The
+    // default level is "warn".
+    logger: { log: logBetterAuthMessage },
+    onAPIError: { onError: onBetterAuthApiError },
     trustedOrigins: buildAuthTrustedOrigins({
       baseURL,
       isProduction: isProductionRuntime((env ?? {}) as PublicOriginEnv),

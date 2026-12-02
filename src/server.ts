@@ -1,6 +1,10 @@
 import type { Register } from "@tanstack/react-router";
 import type { RequestHandler } from "@tanstack/react-start/server";
 import { keepImport } from "@/server/keep-import";
+import {
+  describeHttpMethod,
+  describeRequestRoute,
+} from "@/auth/auth-log-labels";
 
 /**
  * Worker entry.
@@ -462,7 +466,7 @@ export default {
           // generation. The recreated handler still resolves the current
           // router and server-function entries per request.
           console.error(
-            `Opaque SSR failure after HMR for ${request.method} ${url.pathname}; recreating the Start handler once.`,
+            `Opaque SSR failure after HMR for ${describeHttpMethod(request.method)} ${describeRequestRoute(url.pathname)}; recreating the Start handler once.`,
           );
           handler = undefined;
           if (hotData) hotData.handler = undefined;
