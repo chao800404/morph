@@ -1,4 +1,9 @@
 // @vitest-environment node
+import {
+  routeRecordAnswerFor,
+  routeRecordKindAnswer,
+  routeRecordTextAnswer,
+} from "../theme-framework/route-manifest-record.test-support";
 import { posix as posixPath } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
@@ -433,14 +438,25 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         ...overrides,
       });
 
+    /**
+     * What the bounded read answers for a record: something that is no
+     * regular file, a read that never answers, or an answer made from the
+     * record's text (a broken or cut-off one).
+     */
+    type RecordAs =
+      | "symlink"
+      | "not-regular"
+      | "stalled"
+      | ((text: string) => { stdout: string; exitCode: number });
+
     const startBuild = async (answers: {
       /** What the pre-pass wrote; null when it refused the source. */
       prepass: ((written: Written) => string) | null;
       /** What the Vite build's wrapped generator recorded; null for nothing. */
       recorded: ((written: Written) => string) | null;
       /** What is at the record's path instead of a regular file, or a read that never answers. */
-      recordedAs?: "symlink" | "not-regular" | "stalled";
-      prepassAs?: "symlink" | "not-regular" | "stalled";
+      recordedAs?: RecordAs;
+      prepassAs?: RecordAs;
       /** A sandbox call that fails: thrown by the transport, not answered. */
       broken?: (call: { command?: string; read?: string }) => boolean;
       /** Extra Theme files. */
@@ -467,14 +483,17 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
                   ? answers.recordedAs
                   : answers.prepassAs;
               if (answer === "stalled") return new Promise<never>(() => {});
-              if (answer) return { ...ok, stdout: `${answer}\n` };
-              const text = textAt(file, mock.writtenFiles);
+              const answered =
+                typeof answer === "function"
+                  ? answer(textAt(file, mock.writtenFiles) ?? "")
+                  : answer
+                    ? routeRecordKindAnswer(answer)
+                    : routeRecordAnswerFor(textAt(file, mock.writtenFiles));
               return {
-                ...ok,
-                stdout:
-                  text === undefined || text === null
-                    ? "absent\n"
-                    : `file\n${Buffer.from(text, "utf8").toString("base64")}\n`,
+                exitCode: answered.exitCode,
+                success: answered.exitCode === 0,
+                stdout: answered.stdout,
+                stderr: "",
               };
             }
           }
@@ -639,7 +658,9 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
             recorded: manifestOf,
             broken: ({ command }) =>
               Boolean(
-                command?.startsWith("if [ -L '/tmp/morph-route-manifest-"),
+                command?.startsWith("node -e ") &&
+                  command.endsWith(".json'") &&
+                  command.includes(" '/tmp/morph-route-manifest-"),
               ),
           })
         ).result,
@@ -683,6 +704,65 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it("an answer that is cut off, unmarked or from a failed read is never a record: no false disagreement, nothing stored", async () => {
+      const whole = (text: string) => routeRecordTextAnswer(text);
+      const broken: Array<[string, (text: string) => { stdout: string; exitCode: number }]> = [
+        // The read failed after the label: EACCES, or the file gone mid-read.
+        [
+          "a non-zero exit with a partial answer",
+          (text) => ({ stdout: whole(text).stdout.slice(0, 120), exitCode: 4 }),
+        ],
+        [
+          "a non-zero exit with a complete answer",
+          (text) => ({ stdout: whole(text).stdout, exitCode: 4 }),
+        ],
+        [
+          "output cut off before the end marker",
+          (text) => ({ stdout: whole(text).stdout.slice(0, -30), exitCode: 0 }),
+        ],
+        [
+          "no end marker",
+          (text) => ({
+            stdout: whole(text).stdout.replace("morph-route-record-end\n", ""),
+            exitCode: 0,
+          }),
+        ],
+        [
+          "fewer bytes than it says",
+          (text) => ({
+            stdout: whole(text).stdout.replace(
+              /^(morph-route-record text )\d+/,
+              "$11",
+            ),
+            exitCode: 0,
+          }),
+        ],
+        ["nothing at all, with exit 0", () => ({ stdout: "", exitCode: 0 })],
+        // What the old pipeline printed for a failed read: an empty body.
+        ["an empty body", () => ({ stdout: "file\n\n", exitCode: 0 })],
+      ];
+      for (const [name, recordedAs] of broken) {
+        const { result } = await startBuild({
+          prepass: manifestOf,
+          recorded: manifestOf,
+          recordedAs,
+        });
+        expect(result.success, name).toBe(true);
+        expectBuiltWithout(result, "ROUTE_MANIFEST_RECORD_UNREADABLE");
+      }
+      // The same on the pre-pass side.
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            prepassAs: () => ({ stdout: "", exitCode: 0 }),
+          })
+        ).result,
+        "ROUTE_MANIFEST_PREPASS_UNREADABLE",
+      );
     });
 
     it("reads each record in one bounded command, never through readFile", async () => {

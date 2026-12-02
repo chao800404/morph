@@ -1,5 +1,10 @@
 // @vitest-environment node
 import {
+  routeRecordAnswerFor,
+  routeRecordKindAnswer,
+  routeRecordTextAnswer,
+} from "../theme-framework/route-manifest-record.test-support";
+import {
   MANAGED_START_ROUTE_CONFIG,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
   ROUTE_MANIFEST_HOOKS_PATH,
@@ -4778,21 +4783,23 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       reads?: { count: number };
       /** The read never answers. */
       stalled?: boolean;
+      /** An answer made from the record's text: a broken or cut-off one. */
+      answer?: (text: string) => { stdout: string; exitCode: number };
     } = {},
   ) => {
     const ownExec = harness.session.exec.bind(harness.session);
     (harness.session as { exec: unknown }).exec = async (command: string) => {
       if (command === routeRecordReadCommand(RECORD)) {
         if (reading.stalled) return new Promise(() => {});
-        const text = reading.as ? null : record(harness.written);
+        const answered = reading.as
+          ? routeRecordKindAnswer(reading.as)
+          : reading.answer
+            ? reading.answer(record(harness.written) ?? "")
+            : routeRecordAnswerFor(record(harness.written));
         return {
-          success: true,
-          exitCode: 0,
-          stdout: reading.as
-            ? `${reading.as}\n`
-            : text === null
-              ? "absent\n"
-              : `file\n${Buffer.from(text, "utf8").toString("base64")}\n`,
+          success: answered.exitCode === 0,
+          exitCode: answered.exitCode,
+          stdout: answered.stdout,
           stderr: "",
         };
       }
@@ -4897,6 +4904,32 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       });
     }
     expect(reads.count).toBe(0);
+  });
+
+  it("takes no cut-off, unmarked or failed answer for a record", async () => {
+    for (const answer of [
+      (text: string) => ({
+        stdout: routeRecordTextAnswer(text).stdout.slice(0, -30),
+        exitCode: 0,
+      }),
+      (text: string) => ({
+        stdout: routeRecordTextAnswer(text).stdout,
+        exitCode: 4,
+      }),
+      () => ({ stdout: "file\n\n", exitCode: 0 }),
+      () => ({ stdout: "", exitCode: 0 }),
+    ]) {
+      const result = await startPreview(
+        recording(createSession("ready"), manifestOf, { answer }),
+      );
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.routeManifest).toEqual({
+          status: "unavailable",
+          reason: "record-read-failed",
+        });
+      }
+    }
   });
 
   it("refuses a symlink or a special file at the record's path by its own code, never as a missing record", async () => {

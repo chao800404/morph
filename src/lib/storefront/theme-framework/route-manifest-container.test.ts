@@ -45,6 +45,10 @@ import {
   workspaceRouteSource,
 } from "./route-manifest-container";
 import { routeManifestInputDigest } from "./route-manifest";
+import {
+  routeRecordKindAnswer,
+  routeRecordTextAnswer,
+} from "./route-manifest-record.test-support";
 
 const run = promisify(execFile);
 
@@ -407,32 +411,46 @@ describe("the bounded record read, run by a real shell", () => {
     fs.mkdtempSync(path.join(os.tmpdir(), "morph-route-record-")),
   );
   roots.push(directory);
-  const readAt = async (file: string) => {
+  /** The command as a sandbox runs it: by a shell, with `node` on its PATH. */
+  const answerAt = async (file: string) => {
     const started = Date.now();
-    const { stdout } = await run("sh", ["-c", routeRecordReadCommand(file)], {
+    const answer = await run("sh", ["-c", routeRecordReadCommand(file)], {
       maxBuffer: 8 * 1024 * 1024,
       timeout: 20_000,
-    });
+      env: {
+        PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+      },
+    }).then(
+      ({ stdout }) => ({ stdout, exitCode: 0 }),
+      (error: { stdout?: string; code?: number }) => ({
+        stdout: error.stdout ?? "",
+        exitCode: typeof error.code === "number" ? error.code : -1,
+      }),
+    );
     return {
-      read: parseRouteRecordRead(stdout),
-      stdout,
+      ...answer,
+      read: parseRouteRecordRead(answer),
       ms: Date.now() - started,
     };
   };
+  const readAt = answerAt;
 
-  it("reads a regular file whole, byte for byte", async () => {
+  it("reads a regular file whole, byte for byte, and exits 0 only then", async () => {
     const file = path.join(directory, "record.json");
     const text = JSON.stringify({ page: "/café", quote: "it's" });
     fs.writeFileSync(file, text);
-    expect((await readAt(file)).read).toEqual({ kind: "text", text });
+    const whole = await readAt(file);
+    expect(whole.read).toEqual({ kind: "text", text });
+    expect(whole.exitCode).toBe(0);
+    expect(whole.stdout).toBe(routeRecordTextAnswer(text).stdout);
     fs.writeFileSync(file, "");
     expect((await readAt(file)).read).toEqual({ kind: "text", text: "" });
   });
 
   it("names what is not a regular file, and nothing as absent but an absence", async () => {
-    expect((await readAt(path.join(directory, "none.json"))).read).toEqual({
-      kind: "absent",
-    });
+    const none = await readAt(path.join(directory, "none.json"));
+    expect(none.read).toEqual({ kind: "absent" });
+    expect(none.exitCode).not.toBe(0);
     fs.writeFileSync(path.join(directory, "plain"), "x");
     expect(
       (await readAt(path.join(directory, "plain", "record.json"))).read,
@@ -445,7 +463,7 @@ describe("the bounded record read, run by a real shell", () => {
     fs.symlinkSync(huge, link);
     const linked = await readAt(link);
     expect(linked.read).toEqual({ kind: "symlink" });
-    expect(linked.stdout.length).toBeLessThan(64);
+    expect(linked.stdout.length).toBeLessThan(96);
     const dangling = path.join(directory, "dangling.json");
     fs.symlinkSync(path.join(directory, "nowhere"), dangling);
     expect((await readAt(dangling)).read).toEqual({ kind: "symlink" });
@@ -454,26 +472,113 @@ describe("the bounded record read, run by a real shell", () => {
     await run("mkfifo", [fifo]);
     const special = await readAt(fifo);
     expect(special.read).toEqual({ kind: "not-regular" });
-    // Decided without opening it: a FIFO with no writer blocks a reader.
-    expect(special.ms).toBeLessThan(3_000);
+    // Opened without blocking and judged on the descriptor: a FIFO with no
+    // writer blocks an ordinary reader.
+    expect(special.ms).toBeLessThan(5_000);
   });
 
-  it("never hands back more than one byte past the cap, whatever the file's size", async () => {
+  it("never hands back more than the cap, whatever the file's size", async () => {
     const file = path.join(directory, "large.json");
     fs.writeFileSync(file, "x".repeat(4 * 1024 * 1024));
     const large = await readAt(file);
     expect(large.read).toEqual({ kind: "too-large" });
-    // Base64 of at most 256 KiB + 1 bytes, and the label.
-    expect(large.stdout.length).toBeLessThan(360_000);
+    expect(large.stdout.length).toBeLessThan(96);
     fs.writeFileSync(file, "x".repeat(256 * 1024));
     expect((await readAt(file)).read).toMatchObject({ kind: "text" });
     fs.writeFileSync(file, "x".repeat(256 * 1024 + 1));
     expect((await readAt(file)).read).toEqual({ kind: "too-large" });
   });
 
-  it("reads an answer it does not understand as a failed read", () => {
-    for (const stdout of ["", "vite build complete", "file\n***", "file"]) {
-      expect(parseRouteRecordRead(stdout), stdout).toEqual({ kind: "failed" });
+  it("a file it may not read is a failed read with a non-zero exit, never an empty record", async () => {
+    const file = path.join(directory, "locked.json");
+    fs.writeFileSync(file, "{}");
+    fs.chmodSync(file, 0o000);
+    const locked = await readAt(file);
+    fs.chmodSync(file, 0o600);
+    // Root reads through the mode: then it is simply the record.
+    if (process.getuid?.() === 0) {
+      expect(locked.read).toEqual({ kind: "text", text: "{}" });
+    } else {
+      expect(locked.read).toEqual({ kind: "failed" });
+      expect(locked.exitCode).not.toBe(0);
+    }
+  });
+
+  it("opens the path once: a record replaced by a symlink or removed after that is still the file that was opened, or a failed read", () => {
+    // One descriptor decides and is read, so there is no second lookup of
+    // the path for a swap to land in. What remains is the read itself
+    // failing, which the script answers as a failure and never as text.
+    const command = routeRecordReadCommand("/workspace/record.json");
+    expect(command.startsWith("node -e '")).toBe(true);
+    expect(command.endsWith(" '/workspace/record.json'")).toBe(true);
+    expect(command.match(/openSync/g)).toHaveLength(1);
+    expect(command).toContain("O_NOFOLLOW");
+    expect(command).toContain("O_NONBLOCK");
+    expect(command).toContain("fstatSync");
+    expect(command).not.toMatch(/\bhead\b|\bbase64 \||\[ -[Lfe] /);
+  });
+
+  it("accepts text only from a complete answer: the marker, the stated length and exit 0", () => {
+    const whole = routeRecordTextAnswer('{"schema":"x"}');
+    expect(parseRouteRecordRead(whole)).toEqual({
+      kind: "text",
+      text: '{"schema":"x"}',
+    });
+    const failed: Array<[string, { stdout: string; exitCode: number }]> = [
+      ["a non-zero exit", { ...whole, exitCode: 4 }],
+      [
+        "a non-zero exit, partial",
+        { stdout: whole.stdout.slice(0, 40), exitCode: 4 },
+      ],
+      ["cut off", { stdout: whole.stdout.slice(0, -10), exitCode: 0 }],
+      [
+        "no end marker",
+        {
+          stdout: whole.stdout.replace("morph-route-record-end\n", ""),
+          exitCode: 0,
+        },
+      ],
+      [
+        "a shorter body than stated",
+        {
+          stdout: whole.stdout.replace(/text \d+/, "text 99"),
+          exitCode: 0,
+        },
+      ],
+      [
+        "a longer body than stated",
+        { stdout: whole.stdout.replace(/text \d+/, "text 3"), exitCode: 0 },
+      ],
+      ["empty", { stdout: "", exitCode: 0 }],
+      ["the old pipeline's empty body", { stdout: "file\n\n", exitCode: 0 }],
+      ["other output", { stdout: "vite build complete", exitCode: 0 }],
+      [
+        "an unknown kind",
+        {
+          stdout: "morph-route-record weird 0\n\nmorph-route-record-end\n",
+          exitCode: 3,
+        },
+      ],
+      ["text after the marker", { stdout: `${whole.stdout}more`, exitCode: 0 }],
+      // A kind that is no record must come with the script's own exit.
+      [
+        "absent with exit 0",
+        { ...routeRecordKindAnswer("absent"), exitCode: 0 },
+      ],
+      ["text claimed with the refusal exit", { ...whole, exitCode: 3 }],
+    ];
+    for (const [name, answer] of failed) {
+      expect(parseRouteRecordRead(answer), name).toEqual({ kind: "failed" });
+    }
+    for (const kind of [
+      "absent",
+      "symlink",
+      "not-regular",
+      "too-large",
+    ] as const) {
+      expect(parseRouteRecordRead(routeRecordKindAnswer(kind))).toEqual({
+        kind,
+      });
     }
   });
 

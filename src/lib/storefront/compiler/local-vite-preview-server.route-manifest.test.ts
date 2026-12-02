@@ -235,6 +235,11 @@ describe("the local Start preview records the route manifest", () => {
       });
       await expect(fs.stat(record)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
+      // The instance serving is client-only, whatever is saved for the Theme
+      // by now and whatever turns up at the record's path: it is not read.
+      await fs.mkdir(path.dirname(record), { recursive: true });
+      await fs.writeFile(record, '{"schema":"morph.route-manifest/1"}');
+      expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
     },
   );
 

@@ -10,12 +10,16 @@ import { describe, expect, it, vi } from "vitest";
 import {
   judgeStartRouteManifest,
   MANAGED_START_ROUTE_CONFIG,
+  ROUTE_MANIFEST_HOOKS_PATH,
+  routeManifestWorkspaceFiles,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
   type RouteManifestCapture,
 } from "../theme-framework/route-manifest-container";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import {
+  launchedWithRouteManifestCapture,
   PREVIEW_ROUTE_MANIFEST_LOG_PREFIX,
+  syncRecordsRouteManifest,
   previewRecordsRouteManifest,
   recordPreviewRouteManifest,
   recordPreviewRouteManifestAfterSync,
@@ -450,6 +454,100 @@ describe("a sync records only where a start would: a Start Theme in the Start pr
     });
     expect(read).not.toHaveBeenCalled();
     expect(h.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("a sync records for the preview that is serving, not for the runtime that was saved since", () => {
+  const hook = routeManifestWorkspaceFiles("dev").find(
+    (file) => file.path === ROUTE_MANIFEST_HOOKS_PATH,
+  )!.content;
+
+  it("knows a workspace launched with the capture by the hook Morph laid out in it", () => {
+    expect(launchedWithRouteManifestCapture({ kind: "text", text: hook })).toBe(
+      true,
+    );
+    for (const read of [
+      { kind: "absent" },
+      { kind: "failed" },
+      { kind: "timeout" },
+      { kind: "symlink" },
+      { kind: "not-regular" },
+      { kind: "too-large" },
+      { kind: "text", text: "" },
+      { kind: "text", text: `${hook}// more` },
+    ] as const) {
+      expect(launchedWithRouteManifestCapture(read), read.kind).toBe(false);
+    }
+  });
+
+  const saved =
+    (runtime: string | null, framework: string | null = null) =>
+    async () => ({ framework, recordedPreviewRuntime: runtime });
+
+  it("needs both: the Theme's record says Start, and the serving instance was launched with the capture", async () => {
+    const decide = (
+      theme: () => Promise<{
+        framework: string | null;
+        recordedPreviewRuntime: string | null;
+      } | null>,
+      serving: () => Promise<boolean>,
+    ) => syncRecordsRouteManifest({ theme, serving });
+    expect(await decide(saved("start"), async () => true)).toBe(true);
+    // Saved as start a moment ago; the client-only preview is still serving.
+    expect(await decide(saved("start"), async () => false)).toBe(false);
+    // Saved back to client; the Start preview is still serving.
+    expect(await decide(saved("client"), async () => true)).toBe(false);
+    expect(await decide(saved("start", "astro"), async () => true)).toBe(false);
+    expect(
+      await decide(
+        async () => null,
+        async () => true,
+      ),
+    ).toBe(false);
+    // Unknown is no.
+    expect(
+      await decide(saved("start"), async () => {
+        throw new Error("container gone");
+      }),
+    ).toBe(false);
+    expect(
+      await decide(
+        async () => {
+          throw new Error("D1 unavailable");
+        },
+        async () => true,
+      ),
+    ).toBe(false);
+  });
+
+  it("does not ask the instance when the Theme's record already says no", async () => {
+    const serving = vi.fn(async () => true);
+    await syncRecordsRouteManifest({ theme: saved("client"), serving });
+    expect(serving).not.toHaveBeenCalled();
+  });
+
+  it("saved as start while a client-only instance serves: its record is not read and nothing is stored", async () => {
+    const h = harness();
+    const read = vi.fn(async () => manifestFor(FILES));
+    await recordPreviewRouteManifestAfterSync({
+      ...scope,
+      captures: () =>
+        syncRecordsRouteManifest({
+          theme: saved("start"),
+          // The workspace of a client-only preview holds no capture hook.
+          serving: async () =>
+            launchedWithRouteManifestCapture({ kind: "absent" }),
+        }),
+      read,
+      files: FILES,
+      registryPages: null,
+      dal: h.dal,
+      log: h.log,
+      wait: async () => {},
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(h.upsert).not.toHaveBeenCalled();
+    expect(h.lines).toEqual([]);
   });
 });
 
