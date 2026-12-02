@@ -84,7 +84,7 @@ export const MANAGED_START_ROUTE_CONFIG: StartRouteManifestConfig = {
  * constant to both. A manifest's own report of its generator is a claim,
  * checked against this.
  */
-export const MANAGED_START_ROUTE_GENERATOR_VERSION = "1.167.21";
+export const MANAGED_START_ROUTE_GENERATOR_VERSION = "1.167.41";
 
 /**
  * What the pre-pass passes the generator inline, which is what Start's

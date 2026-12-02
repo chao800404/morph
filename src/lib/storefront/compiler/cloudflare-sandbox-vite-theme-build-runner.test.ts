@@ -215,8 +215,8 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     expect(writtenPkg.dependencies["tailwindcss"]).toBe("4.1.17");
     expect(writtenPkg.dependencies["@tailwindcss/vite"]).toBe("4.1.17");
     expect(writtenPkg.dependencies["@vitejs/plugin-react"]).toBe("5.2.0");
-    expect(writtenPkg.dependencies["@tanstack/react-start"]).toBe("1.168.32");
-    expect(writtenPkg.dependencies["@tanstack/react-router"]).toBe("1.170.18");
+    expect(writtenPkg.dependencies["@tanstack/react-start"]).toBe("1.168.61");
+    expect(writtenPkg.dependencies["@tanstack/react-router"]).toBe("1.170.42");
 
     // Verify container vite.config.ts has injected dependency enforcer AND path containment
     const writtenViteConfig = String(

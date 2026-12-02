@@ -20,9 +20,9 @@ export function resolveThemeStartServerEntry(
 export const THEME_START_TOOLCHAIN = {
   react: "19.2.1",
   reactDom: "19.2.1",
-  reactRouter: "1.170.18",
-  reactStart: "1.168.32",
-  routerPlugin: "1.168.23",
+  reactRouter: "1.170.42",
+  reactStart: "1.168.61",
+  routerPlugin: "1.168.43",
   vite: "7.3.5",
   viteReact: "5.2.0",
   tailwind: "4.1.17",

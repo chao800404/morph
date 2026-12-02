@@ -21,7 +21,7 @@ import {
   type ValidatedRouteManifest,
 } from "./route-manifest";
 
-const START_VERSION = "1.167.21";
+const START_VERSION = "1.167.41";
 const ASTRO_VERSION = "7.3.5";
 
 const CONFIG: StartRouteManifestConfig = {
@@ -544,7 +544,7 @@ describe("versions and digests are Core's own, never the manifest's claim", () =
     );
     expect(result).toEqual(refusal("ROUTE_MANIFEST_UNSUPPORTED_GENERATOR"));
     expect(result).toMatchObject({
-      reason: expect.stringMatching(/1\.999\.0.*1\.167\.21.*1\.167\.40/s),
+      reason: expect.stringMatching(/1\.999\.0.*1\.167\.41.*1\.167\.40/s),
     });
   });
 
@@ -602,13 +602,13 @@ describe("versions and digests are Core's own, never the manifest's claim", () =
   it("names the supported generators", () => {
     expect(SUPPORTED_ROUTE_GENERATORS["tanstack-start"]).toEqual({
       name: "@tanstack/router-generator",
-      versions: ["1.167.21", "1.167.40"],
+      versions: ["1.167.41", "1.167.40"],
     });
     expect(SUPPORTED_ROUTE_GENERATORS.astro).toEqual({
       name: "astro",
       versions: ["7.3.5"],
     });
-    expect(isSupportedRouteGenerator("tanstack-start", "1.167.21")).toBe(true);
+    expect(isSupportedRouteGenerator("tanstack-start", "1.167.41")).toBe(true);
     expect(isSupportedRouteGenerator("tanstack-start", "1.167.22")).toBe(false);
     expect(isSupportedRouteGenerator("tanstack-start", "7.3.5")).toBe(false);
     expect(isSupportedRouteGenerator("astro", "7.3.5")).toBe(true);
