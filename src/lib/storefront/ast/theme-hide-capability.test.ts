@@ -4,6 +4,7 @@ import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
+  LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE,
   STARTER_THEME_CONTENT_MODULE_SOURCE,
 } from "@/lib/storefront/starter-theme-v3-files";
 import {
@@ -512,6 +513,32 @@ describe("classifyHideCapability: reverse checks (one variable each)", () => {
         kind: "supported",
       });
       expect(classify(v32(route), slot), slot).toEqual(
+        classify(theme(route), slot),
+      );
+    }
+  });
+
+  // Starter 33's root differs from 32's only in answering an unmatched
+  // address as not found before it reads. Both load the content into the
+  // route context the same way, so a Theme still on 32's root keeps Hide.
+  it("an untouched Starter 32 root route is admitted exactly as Starter 33's", () => {
+    const v32Root = (route: string) =>
+      theme(route).map((file) =>
+        file.path === "src/routes/__root.tsx"
+          ? { ...file, content: LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE }
+          : file,
+      );
+    for (const [route, slot] of [
+      [H2, "h2"],
+      [H1, "h1"],
+    ] as const) {
+      expect(
+        theme(route).some((file) => file.path === "src/routes/__root.tsx"),
+      ).toBe(true);
+      expect(classify(v32Root(route), slot), slot).toMatchObject({
+        kind: "supported",
+      });
+      expect(classify(v32Root(route), slot), slot).toEqual(
         classify(theme(route), slot),
       );
     }

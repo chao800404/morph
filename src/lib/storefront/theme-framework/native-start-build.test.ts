@@ -416,11 +416,10 @@ describe("a TanStack Start project built with its own configuration", () => {
   });
 
   it("answers an unknown page with 404", async () => {
-    // Asked as Core asks, with a content source. This used to be asked with
-    // none and still got 404; since router-core 1.171.35 the root route's
-    // content read runs for an unknown page too, so with no content source
-    // the request is refused like any other page's (the test above), and
-    // only a request Core could have sent shows the not-found answer.
+    expect((await request("/no-such-page")).status).toBe(404);
+  });
+
+  it("answers an unknown page with 404 when asked as Core asks, with a content source", async () => {
     const store = await contentStore("unknown-page-store", 0);
     try {
       const response = await worker!.fetch("http://localhost/no-such-page", {
@@ -431,9 +430,6 @@ describe("a TanStack Start project built with its own configuration", () => {
     } finally {
       store.close();
     }
-    const refused = await request("/no-such-page");
-    expect(refused.status).toBeGreaterThanOrEqual(500);
-    expect(await refused.text()).toContain("No content source.");
   });
 
   it("reads each request's own content origin through the SDK's Start thin entry", async () => {

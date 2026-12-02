@@ -36,7 +36,9 @@ import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_V12_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
+  LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE,
   STARTER_THEME_CONTENT_MODULE_SOURCE,
+  STARTER_THEME_ROOT_ROUTE_SOURCE,
   LEGACY_STARTER_THEME_HOME_ROUTE_ALWAYS_VISIBLE_SOURCE,
   LEGACY_STARTER_THEME_INDEX_SOURCE,
   LEGACY_STARTER_THEME_HOME_ROUTE_SOURCE,
@@ -1527,6 +1529,57 @@ describe("content slot upgrade", () => {
 
     expect(
       upgrades.some((upgrade) => upgrade.path === "src/routes/index.tsx"),
+    ).toBe(false);
+  });
+});
+
+describe("root route upgrade, Starter 32 to 33", () => {
+  const withRoot = (rootContent: string) => [
+    {
+      id: "manifest",
+      path: "morph.theme.json",
+      content: JSON.stringify({
+        name: "Dawn Starter",
+        entry: "src/routes/index.tsx",
+        router: { framework: "tanstack-start" },
+        components: {},
+      }),
+      version: 1,
+    },
+    {
+      id: "root",
+      path: "src/routes/__root.tsx",
+      content: rootContent,
+      version: 4,
+    },
+  ];
+
+  it("replaces an untouched Starter 32 root with the one that answers an unmatched address as not found", () => {
+    const upgrade = createStarterThemeWorkspaceUpgrade(
+      withRoot(LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE) as never,
+    ).find((candidate) => candidate.path === "src/routes/__root.tsx");
+
+    expect(upgrade).toMatchObject({
+      content: STARTER_THEME_ROOT_ROUTE_SOURCE,
+      expectedFileId: "root",
+      expectedVersion: 4,
+    });
+  });
+
+  it("never overwrites an edited Starter 32 root", () => {
+    const authored = `${LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE}\n// the author's\n`;
+    expect(
+      createStarterThemeWorkspaceUpgrade(withRoot(authored) as never).some(
+        (candidate) => candidate.path === "src/routes/__root.tsx",
+      ),
+    ).toBe(false);
+  });
+
+  it("plans nothing for a root already on Starter 33", () => {
+    expect(
+      createStarterThemeWorkspaceUpgrade(
+        withRoot(STARTER_THEME_ROOT_ROUTE_SOURCE) as never,
+      ).some((candidate) => candidate.path === "src/routes/__root.tsx"),
     ).toBe(false);
   });
 });
