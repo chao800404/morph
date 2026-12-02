@@ -8,6 +8,7 @@ import {
 } from "./route-manifest";
 import {
   ASTRO_PAGES_DIRECTORY,
+  isAstroRouteManifestInput,
   ROUTE_MANIFEST_RECORD_PATH,
   START_OWN_GENERATOR_PLUGINS,
 } from "./route-manifest-key";
@@ -570,9 +571,11 @@ export function judgeRouteManifest(input: {
       : MANAGED_START_ROUTE_GENERATOR_VERSION;
   const directory = routeManifestSourceDirectory(framework);
   const inRoutes = (file: RouteSourceFile) =>
-    file.path.startsWith(`${directory}/`);
-  // The digest is of text; a binary file under the routes directory has
-  // none Core can compute, so such a source has no key.
+    framework === "astro"
+      ? isAstroRouteManifestInput(file.path)
+      : file.path.startsWith(`${directory}/`);
+  // The digest is of text; a binary file among the key's inputs has none
+  // Core can compute, so such a source has no key.
   if (input.files.some((file) => !("content" in file) && inRoutes(file))) {
     return { status: "unavailable", reason: "binary-route-file" };
   }

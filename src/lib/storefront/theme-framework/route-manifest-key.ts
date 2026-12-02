@@ -113,9 +113,27 @@ export function canonicalStartConfig(config: StartRouteManifestConfig) {
   };
 }
 
+/** The config file names Astro reads at a project's root. */
+export const ASTRO_CONFIG_FILE = /^astro\.config\.(mjs|js|ts|mts|cjs|cts)$/;
+
+/**
+ * Whether a workspace-relative file is an input of an Astro manifest's key
+ * (C2): a file under `src/pages/`, or the Theme's Astro config at the root,
+ * which is Astro's effective route config (an integration it adds can
+ * inject routes). Morph's own wrapper config only imports it and adds
+ * Morph's integration, which injects no route.
+ */
+export function isAstroRouteManifestInput(path: string): boolean {
+  return (
+    path.startsWith(`${ASTRO_PAGES_DIRECTORY}/`) || ASTRO_CONFIG_FILE.test(path)
+  );
+}
+
 /**
  * The evidence key a manifest is bound to (C2): the generator, its effective
  * config, and the path and content of every file under the routes directory.
+ * For Astro, whose effective config is the Theme's config file itself, the
+ * path and content of that file too (`isAstroRouteManifestInput`).
  *
  * Content, not only paths: the generator drops a file that stops exporting a
  * `Route` with its path unchanged. A file outside the routes directory is not
@@ -152,7 +170,11 @@ export function routeManifestInputDigest(
     if (virtual.length > 0) throw new RouteManifestVirtualRoutesError(virtual);
   }
   const files = input.files
-    .filter((file) => file.path.startsWith(`${directory}/`))
+    .filter((file) =>
+      input.framework === "astro"
+        ? isAstroRouteManifestInput(file.path)
+        : file.path.startsWith(`${directory}/`),
+    )
     .map((file) => [file.path, sha256(file.content)] as const)
     .sort((a, b) => compareText(a[0], b[0]));
   return sha256(

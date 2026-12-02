@@ -5021,7 +5021,14 @@ describe("the route manifest of an Astro preview (design-route-manifest.md, Astr
           framework: "astro",
           generatorVersion: managedAstroRouteGeneratorVersion(),
           config: null,
-          files: pages,
+          // Every file laid out: the key takes its own inputs (the pages
+          // and the Theme's astro.config).
+          files: [...written]
+            .filter(([file]) => file.startsWith("/workspace/"))
+            .map(([file, content]) => ({
+              path: file.slice("/workspace/".length),
+              content,
+            })),
         }),
       }),
     );

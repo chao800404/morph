@@ -14,8 +14,8 @@
  * Morph's. A capture that fails is reported, leaves no record, and never
  * fails the dev server or the build.
  *
- * The manifest is stamped with the digest of the pages directory as it is
- * read here, so Core, which computes the same digest from the files it laid
+ * The manifest is stamped with the digest of the pages directory and the
+ * Theme's Astro config as they are read here, so Core, which computes the same digest from the files it laid
  * out, can tell a record of the current files from an older one.
  */
 import fs from "node:fs";
@@ -27,6 +27,7 @@ import type {
   RouteManifestPage,
 } from "./route-manifest";
 import {
+  ASTRO_CONFIG_FILE,
   ASTRO_PAGES_DIRECTORY,
   ROUTE_MANIFEST_RECORD_PATH,
   ROUTE_MANIFEST_SCHEMA,
@@ -113,9 +114,21 @@ export function astroRouteManifest(input: {
   };
 }
 
-/** Every file under the pages directory, by workspace-relative POSIX path. */
-function readPagesFiles(root: string): Array<{ path: string; content: string }> {
+/**
+ * The key's inputs as they are on disk, by workspace-relative POSIX path:
+ * every file under the pages directory, and the Theme's Astro config files
+ * at the root (`isAstroRouteManifestInput`).
+ */
+function readKeyFiles(root: string): Array<{ path: string; content: string }> {
   const files: Array<{ path: string; content: string }> = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (entry.isFile() && ASTRO_CONFIG_FILE.test(entry.name)) {
+      files.push({
+        path: entry.name,
+        content: fs.readFileSync(path.join(root, entry.name), "utf8"),
+      });
+    }
+  }
   const walk = (directory: string) => {
     let entries: fs.Dirent[];
     try {
@@ -187,7 +200,7 @@ export function recordAstroRouteManifest(
         framework: "astro",
         generatorVersion,
         config: null,
-        files: readPagesFiles(options.root),
+        files: readKeyFiles(options.root),
       }),
     });
     fs.mkdirSync(path.dirname(target), { recursive: true });

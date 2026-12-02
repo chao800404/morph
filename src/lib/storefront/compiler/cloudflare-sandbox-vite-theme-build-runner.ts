@@ -41,7 +41,10 @@ import type {
   ThemeBuildRunnerLog,
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
-import { refuseThemeWorkspacePath } from "./theme-workspace-path";
+import {
+  isRouteManifestRecordsPath,
+  refuseThemeWorkspacePath,
+} from "./theme-workspace-path";
 import { themePackageRoot } from "./theme-dependency-policy";
 import {
   resolveThemeFramework,
@@ -1464,6 +1467,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       if (!match) continue;
       const fullPath = match[2]!.trim();
       if (!fullPath.startsWith(`${root}/`)) continue;
+      // `.morph/records/` is Morph's shadow evidence (the route manifest),
+      // read only by its own bounded read below: never build output, so it
+      // never counts toward the limits and its read never fails the build.
+      if (isRouteManifestRecordsPath(fullPath.slice(root.length + 1))) continue;
       entries.push({
         fullPath,
         relPath: fullPath.slice(root.length + 1),
