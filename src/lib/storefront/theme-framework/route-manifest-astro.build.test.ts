@@ -204,8 +204,10 @@ describe.skipIf(missingToolchain)(
           status: "ok",
           framework: "astro",
           generatorVersion: managedAstroRouteGeneratorVersion(),
-          pages: ["/", "/injected", "/plain", "/ssr"],
+          // "/404" is Astro's own default 404 page (origin "internal").
+          pages: ["/", "/404", "/injected", "/plain", "/ssr"],
         });
+        expect(node("/404")).toMatchObject({ kind: "page", editable: false });
         if (judged.status !== "ok") return;
         const read = readRouteManifest(first.record!, {
           framework: "astro",
@@ -219,9 +221,11 @@ describe.skipIf(missingToolchain)(
           kind: "page",
           node: { filePath: "src/pages/index.astro" },
         });
-        expect(pageAt(read.manifest, "/injected")).toMatchObject({
-          kind: "not-editable",
-        });
+        for (const injected of ["/injected", "/404"]) {
+          expect(pageAt(read.manifest, injected), injected).toMatchObject({
+            kind: "not-editable",
+          });
+        }
         expect(pageAt(read.manifest, "/feed.xml")).toEqual({ kind: "none" });
 
         // Only the contents of a page changed: the same routes and pages, a

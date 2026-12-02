@@ -702,6 +702,7 @@ describe("judgeStartRouteManifest: Core's own config, version and files", () => 
   it("accepts a manifest for exactly these files", () => {
     expect(judgeStartRouteManifest({ text: manifest(), files })).toEqual({
       status: "ok",
+      framework: "tanstack-start",
       inputDigest: digest,
       generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
       manifestJson: manifest(),

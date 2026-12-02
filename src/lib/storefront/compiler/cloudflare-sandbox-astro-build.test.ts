@@ -374,7 +374,7 @@ describe("the route manifest of a native Astro build (design-route-manifest.md, 
       const { runner } = fakeSandbox(["built"], undefined, routeRecord);
       const result = await runner.run(astroInput(false));
       expect(result.success, routeRecord).toBe(true);
-      expect(result.routeManifest ?? null, routeRecord).toBeNull();
+      expect(result.success && (result.routeManifest ?? null), routeRecord).toBeNull();
     }
   });
 
@@ -382,6 +382,6 @@ describe("the route manifest of a native Astro build (design-route-manifest.md, 
     const { runner } = fakeSandbox(["built"], undefined, "read-throws");
     const result = await runner.run(astroInput(false));
     expect(result.success).toBe(true);
-    expect(result.routeManifest ?? null).toBeNull();
+    expect(result.success && (result.routeManifest ?? null)).toBeNull();
   });
 });
