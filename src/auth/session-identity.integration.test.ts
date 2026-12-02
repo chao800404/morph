@@ -464,9 +464,15 @@ describe("(a) B's session token with A's cache cookie", () => {
       returnHeaders: true,
     });
     expect(accountOf(response?.user.id)).toBe("b");
-    // The stale cache cookie is ignored, not expired: Better Auth neither
-    // rewrites nor clears it, and the browser drops it at its own Max-Age.
-    expect(setCookieNames(headers)).toEqual([]);
+    // The stale cache cookie is never used. With the cache off, better-auth
+    // 1.7 clears it (an expired session_data cookie); it never sets a session
+    // token, so the browser stays B.
+    for (const line of headers.getSetCookie()) {
+      expect(line.slice(0, line.indexOf("=")).trim()).toMatch(
+        /\.session_data(\.\d+)?$/,
+      );
+      expect(line).toMatch(/Max-Age=0/i);
+    }
   });
 
   it("refuses an editor save that claims A with ACCOUNT_CHANGED and leaves the file as it was", async () => {

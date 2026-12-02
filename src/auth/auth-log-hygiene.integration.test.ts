@@ -224,3 +224,81 @@ describe("Better Auth request logging", () => {
     expect(lines.some((l) => l.includes("callback URL rejected"))).toBe(true);
   });
 });
+
+let userSeq = 0;
+/** A real account and its sign-in cookies. */
+async function signedInCookies(a: Awaited<ReturnType<typeof auth>>) {
+  userSeq += 1;
+  const email = `log-hygiene-${userSeq}-${Date.now()}@example.test`;
+  const password = "correct horse battery staple";
+  await a.api.signUpEmail({ body: { email, password, name: "Log hygiene" } });
+  const signIn = await a.api.signInEmail({
+    body: { email, password },
+    returnHeaders: true,
+  });
+  const cookies = signIn.headers.getSetCookie().map((c) => c.split(";")[0]!);
+  return { email, password, cookies };
+}
+
+// Two library paths that wrote to the console directly in better-auth 1.6.23
+// and no Better Auth option could reach (Codex log-hygiene review r2). Both go
+// through the configured logger, or are not taken, from 1.7.29 on.
+describe("Better Auth library paths outside the router", () => {
+  it("a malformed session_data cookie is not printed, nor its parse error", async () => {
+    const a = await auth();
+    const { cookies } = await signedInCookies(a);
+    const token = cookies.find((c) => c.includes("session_token="));
+    expect(token).toBeDefined();
+    const dataName = token!
+      .split("=")[0]!
+      .replace("session_token", "session_data");
+    const malformed = Buffer.from(`{"session": ${SECRET}`).toString(
+      "base64url",
+    );
+    const lines = captureConsole();
+    const response = await a.handler(
+      new Request(`${ORIGIN}/api/auth/get-session`, {
+        headers: {
+          origin: ORIGIN,
+          cookie: [...cookies, `${dataName}=${malformed}`].join("; "),
+        },
+      }),
+    );
+    expectNoLeak(lines);
+    expect(lines.join("\n")).not.toMatch(/SyntaxError|Error parsing JSON/);
+    // The session still resolves from the token; the cookie cache is off.
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ user: expect.any(Object) });
+  });
+
+  it("a failed account lookup during sign-in prints neither the error nor the query", async () => {
+    const a = await auth();
+    const { email, password } = await signedInCookies(a);
+    const user = await d1
+      .prepare("SELECT id FROM users WHERE email = ?")
+      .bind(email)
+      .first<{ id: string }>();
+    // A real query failure on the joined table: the account lookup Better
+    // Auth runs as a fallback join for email sign-in.
+    await d1.prepare("ALTER TABLE accounts RENAME TO accounts_offline").run();
+    try {
+      const lines = captureConsole();
+      const response = await a.handler(
+        new Request(`${ORIGIN}/api/auth/sign-in/email`, {
+          method: "POST",
+          headers: { origin: ORIGIN, "content-type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        }),
+      );
+      expect(response.status).toBe(500);
+      expectNoLeak(lines);
+      for (const line of lines) {
+        expect(line).not.toContain(email);
+        expect(line).not.toContain(user!.id);
+        expect(line).not.toMatch(/no such table/i);
+      }
+    } finally {
+      await d1.prepare("ALTER TABLE accounts_offline RENAME TO accounts").run();
+    }
+  });
+});
