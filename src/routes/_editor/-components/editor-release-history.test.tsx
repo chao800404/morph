@@ -32,11 +32,19 @@ vi.mock("@/server/storefront/storefront-releases.serverFn", () => ({
   renameStorefrontRelease: (args: unknown) => renameStorefrontRelease(args),
 }));
 
+const getStorefrontThemeEditor = vi.fn();
+vi.mock("@/server/storefront/storefront-themes.serverFn", () => ({
+  getStorefrontThemeEditor: (args: unknown) => getStorefrontThemeEditor(args),
+  readThemeRouteBindings: vi.fn(),
+}));
+
 const toastError = vi.fn();
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: (m: string) => toastError(m) },
 }));
 
+import { useQuery } from "@tanstack/react-query";
+import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
 import { EditorReleaseHistoryDialog } from "./editor-release-history";
 
 const releases = [
@@ -271,5 +279,59 @@ describe("EditorReleaseHistoryDialog", () => {
     expect(await screen.findByText("v2.0.0-optimistic")).toBeTruthy();
 
     resolveRename!({ success: true, data: releases[0] });
+  });
+
+  it("moves the Live marker to the activated release without reopening", async () => {
+    // Mirrors the editor route: the pointer the dialog marks Live is read from
+    // the Theme editor query, not held by the dialog.
+    // The editor read is slow (it provisions and checks the preview), so the
+    // refetch that follows an activation has not answered yet when the dialog
+    // is looking at the result. The activation itself already said which
+    // release is live; the marker must not wait for the slower read.
+    getStorefrontThemeEditor.mockResolvedValueOnce({
+      success: true,
+      data: { storefront: { id: "store-1", activeReleaseId: releases[0].id } },
+    });
+    getStorefrontThemeEditor.mockImplementation(() => new Promise(() => {}));
+    activateStorefrontRelease.mockResolvedValue({
+      success: true,
+      data: releases[1],
+    });
+    function Host() {
+      const detail = useQuery(
+        storefrontThemeQueries.detail("store-1", "theme-1"),
+      );
+      if (!detail.data || !detail.data.success) return null;
+      const active = (
+        detail.data.data as unknown as {
+          storefront: { activeReleaseId: string };
+        }
+      ).storefront.activeReleaseId;
+      return (
+        <EditorReleaseHistoryDialog
+          open
+          onOpenChange={vi.fn()}
+          storefrontId="store-1"
+          themeId="theme-1"
+          activeReleaseId={active}
+        />
+      );
+    }
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <Host />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Activate/ }));
+
+    await waitFor(() => expect(activateStorefrontRelease).toHaveBeenCalled());
+    await waitFor(() => {
+      const liveRow = screen.getByText("Live").closest("tr");
+      expect(liveRow?.textContent).toContain(releases[1].id.slice(0, 8));
+    });
   });
 });
