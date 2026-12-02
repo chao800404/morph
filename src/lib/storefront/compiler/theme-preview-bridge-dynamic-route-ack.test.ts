@@ -75,12 +75,15 @@ function productRouter(
           return () => {};
         }
       : undefined,
-    // As TanStack Router's `getMatchedRoutes`: the route its tree matches
-    // for a path, whatever its matches say now.
+    // As TanStack Router's `getMatchedRoutes` (router-core 1.171.35): the
+    // route its tree matches for a path, whatever its matches say now, as
+    // the tuple `[matchedRoutes, rawParams, foundRoute]`.
     getMatchedRoutes: routeTree
-      ? (pathname: string) => ({
-          foundRoute: { fullPath: matchFor(pathname).fullPath },
-        })
+      ? (pathname: string) => [
+          [],
+          {},
+          { fullPath: matchFor(pathname).fullPath },
+        ]
       : undefined,
     hold: (pathname: string) => held.add(pathname),
     arrive: (pathname: string) => {

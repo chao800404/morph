@@ -421,10 +421,7 @@ function rootRouteHidesSection(sectionId) {
         !match ||
         match.status !== "success" ||
         match.error ||
-        // router-core 1.171.35 names the not-found mark _notFound; earlier
-        // routers named it globalNotFound. Either one refuses.
-        match._notFound === true ||
-        match.globalNotFound === true
+        match._notFound === true
       ) {
         return false;
       }
@@ -975,19 +972,16 @@ function currentRoutePattern() {
 /**
  * What the router's own route tree matches for a path (TanStack Router's
  * getMatchedRoutes): the route found and the params it matched, decoded.
- * router-core 1.171.35 answers a tuple, [matchedRoutes, rawParams,
- * foundRoute]; earlier routers answered an object with foundRoute and
- * routeParams. Any other answer names no route. May throw as the router does.
+ * The router (router-core 1.171.35) answers a tuple, [matchedRoutes,
+ * rawParams, foundRoute]. Any other answer names no route. May throw as the
+ * router does.
  */
 function routeTreeMatch(router, pathname) {
   const answer = router.getMatchedRoutes(pathname);
-  if (Array.isArray(answer)) {
-    return { foundRoute: answer[2], routeParams: answer[1] };
+  if (!Array.isArray(answer)) {
+    return { foundRoute: undefined, routeParams: undefined };
   }
-  if (answer && typeof answer === "object") {
-    return { foundRoute: answer.foundRoute, routeParams: answer.routeParams };
-  }
-  return { foundRoute: undefined, routeParams: undefined };
+  return { foundRoute: answer[2], routeParams: answer[1] };
 }
 
 /**

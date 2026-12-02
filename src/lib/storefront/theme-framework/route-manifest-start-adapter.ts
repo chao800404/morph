@@ -101,13 +101,7 @@ export type StartRouterRuntime = {
     routesById: Record<string, MountedRoute | undefined>;
     matchRoutes: (
       pathname: string,
-    ) => ReadonlyArray<{
-      routeId: string;
-      /** The not-found mark since router-core 1.171.35. */
-      _notFound?: boolean;
-      /** The same mark in earlier routers. */
-      globalNotFound?: boolean;
-    }>;
+    ) => ReadonlyArray<{ routeId: string; _notFound?: boolean }>;
   };
 };
 
@@ -409,7 +403,7 @@ export function startRouteManifestFromCrawl(input: {
     if (
       !leaf ||
       leaf.routeId === START_ROOT_ROUTE_ID ||
-      matches.some((match) => match._notFound || match.globalNotFound)
+      matches.some((match) => match._notFound)
     ) {
       continue;
     }
