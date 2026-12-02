@@ -41,11 +41,11 @@ import {
   recordPreviewRouteManifestAfterSync,
   registryStaticPagePaths,
   routeSourceAfterSync,
-  syncRecordsRouteManifest,
+  syncRouteManifestFramework,
 } from "@/lib/storefront/service/preview-route-manifest";
 import {
-  MANAGED_START_ROUTE_CONFIG,
-  ROUTE_MANIFEST_HOOKS_PATH,
+  routeManifestCaptureMarker,
+  routeManifestSourceDirectory,
 } from "@/lib/storefront/theme-framework/route-manifest-container";
 import {
   newDirtyWorkspaceMarker,
@@ -323,13 +323,14 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
           previewId,
           when: "start",
           capture,
-          registryPages: () =>
+          registryPages: (framework) =>
             registryStaticPagePaths(
               workspace.files.flatMap((file) =>
                 "content" in file
                   ? [{ path: file.path, content: file.content }]
                   : [],
               ),
+              framework,
             ),
         }),
       );
@@ -1356,11 +1357,16 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       };
     }
 
-    // A sync that changed a file under the routes directory: the preview's
-    // generator runs again, and its new record is read, judged against the
-    // files this sync left and stored in shadow mode, after this answer
-    // (preview-route-manifest.ts). Nothing here waits for it or reads it.
-    const routesDirectory = `${MANAGED_START_ROUTE_CONFIG.routesDirectory}/`;
+    // A sync that changed a file under a routes directory (Start's
+    // src/routes/, Astro's src/pages/): the preview records again (Start's
+    // generator, or Astro's astro:routes:resolved hook), and its new record
+    // is read, judged against the files this sync left and stored in shadow
+    // mode, after this answer (preview-route-manifest.ts). Which framework's
+    // directory counts is decided with the Theme's record, below. Nothing
+    // here waits for it or reads it.
+    const routesDirectories = (["tanstack-start", "astro"] as const).map(
+      (framework) => `${routeManifestSourceDirectory(framework)}/`,
+    );
     const snapshot = syncedSnapshot as {
       prepared: Array<{ path: string; content: string }>;
       saved: Array<{ path: string; content: string }>;
@@ -1368,7 +1374,9 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
     if (
       snapshot &&
       selection.enabled &&
-      result.changed.some((path) => path.startsWith(routesDirectory))
+      result.changed.some((path) =>
+        routesDirectories.some((directory) => path.startsWith(directory)),
+      )
     ) {
       const sandboxRecord = async (file: string) => {
         const { getSandbox } = await import("@cloudflare/sandbox");
@@ -1395,11 +1403,13 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
           themeId,
           previewId,
           // Only where a start laid the capture out: a Start Theme in the
-          // Start preview by the Theme's own record, and a serving instance
-          // that was launched that way. The saved runtime alone is not
-          // enough: it can change before the serving preview restarts.
+          // Start preview, or an Astro Theme in its Astro preview, by the
+          // Theme's own record, a change to that framework's routes, and a
+          // serving instance that was launched that way. The saved runtime
+          // alone is not enough: it can change before the serving preview
+          // restarts.
           captures: () =>
-            syncRecordsRouteManifest({
+            syncRouteManifestFramework({
               theme: async () => {
                 const editor = await storefrontThemeDal.findEditorContext(
                   storefrontId,
@@ -1414,17 +1424,19 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
               },
               deploymentPreviewRuntime: (env as unknown as PreviewEnv)
                 .MORPH_THEME_PREVIEW_RUNTIME,
+              changed: result.changed,
               serving: selection.readRouteManifest
                 ? // The sidecar answers a record only for an instance it
-                  // started with the Start runtime (readRouteManifest).
+                  // started with a capture (readRouteManifest).
                   async () => true
-                : // The container's workspace holds the capture hook only
-                  // when its start laid the capture out.
-                  async () =>
+                : // The container's workspace holds a framework's capture
+                  // marker only when its start laid that capture out.
+                  async (framework) =>
                     launchedWithRouteManifestCapture(
                       await sandboxRecord(
-                        `/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
+                        `/workspace/${routeManifestCaptureMarker(framework).path}`,
                       ),
+                      framework,
                     ),
             }),
           read: readRecord,
@@ -1432,7 +1444,8 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
             prepared: snapshot.prepared,
             binaryPaths: syncedBinaryPaths,
           }),
-          registryPages: () => registryStaticPagePaths(snapshot.saved),
+          registryPages: (framework) =>
+            registryStaticPagePaths(snapshot.saved, framework),
         }),
       );
     }

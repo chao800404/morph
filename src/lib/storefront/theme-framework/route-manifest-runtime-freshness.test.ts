@@ -11,12 +11,21 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  astroRouteManifestWorkspaceFiles,
+  managedAstroRouteGeneratorVersion,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
   routeManifestWorkspaceFiles,
+  ROUTE_MANIFEST_ASTRO_RUNTIME_PATH,
   ROUTE_MANIFEST_RUNTIME_PATH,
 } from "./route-manifest-container";
-import { ROUTE_MANIFEST_RUNTIME_SOURCE } from "./route-manifest-runtime.generated";
-import { isSupportedRouteGenerator } from "./route-manifest";
+import {
+  ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE,
+  ROUTE_MANIFEST_RUNTIME_SOURCE,
+} from "./route-manifest-runtime.generated";
+import {
+  isSupportedRouteGenerator,
+  ROUTE_MANIFEST_MAX_BYTES,
+} from "./route-manifest";
 
 describe("the route manifest's container runtime", () => {
   it("is what the generator script produces from the source", () => {
@@ -48,6 +57,52 @@ describe("the route manifest's container runtime", () => {
       );
       expect(runtime?.content).toBe(ROUTE_MANIFEST_RUNTIME_SOURCE);
     }
+  });
+});
+
+describe("the Astro capture's container runtime", () => {
+  it("imports nothing a Theme workspace does not have, and fits the bounded read it is checked with", () => {
+    const imports = [
+      ...ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE.matchAll(
+        /^import\s[^;]*?from\s+"([^"]+)";/gm,
+      ),
+    ].map((match) => match[1]);
+    expect(imports.length).toBeGreaterThan(0);
+    expect(imports.filter((name) => !name!.startsWith("node:"))).toEqual([]);
+    expect(ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE).not.toContain("strictObject");
+    // A sync reads it back whole as the serving instance's capture marker.
+    expect(
+      new TextEncoder().encode(ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE).length,
+    ).toBeLessThanOrEqual(ROUTE_MANIFEST_MAX_BYTES);
+    expect(ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE).toContain(
+      "recordAstroRouteManifest",
+    );
+  });
+
+  it("is the runtime file an Astro workspace lays out", () => {
+    expect(astroRouteManifestWorkspaceFiles()).toEqual([
+      {
+        path: ROUTE_MANIFEST_ASTRO_RUNTIME_PATH,
+        content: ROUTE_MANIFEST_ASTRO_RUNTIME_SOURCE,
+      },
+    ]);
+  });
+});
+
+describe("Core's record of the Astro toolchain's version", () => {
+  it("is the astro the Sandbox toolchain's lockfile installs, and a supported one", () => {
+    const lock = JSON.parse(
+      fs.readFileSync(
+        path.join(process.cwd(), "sandbox/toolchains/astro-7.3/package-lock.json"),
+        "utf8",
+      ),
+    ) as { packages: Record<string, { version?: string }> };
+    expect(lock.packages["node_modules/astro"]?.version).toBe(
+      managedAstroRouteGeneratorVersion(),
+    );
+    expect(
+      isSupportedRouteGenerator("astro", managedAstroRouteGeneratorVersion()),
+    ).toBe(true);
   });
 });
 

@@ -19,6 +19,10 @@ import {
 import { normalizeRoutePath } from "../theme-template-routes";
 import { nativeImportGuardPluginSource } from "./tanstack-start-native-wrapper";
 import { themeWorkerBundleGuardPluginSource } from "../compiler/theme-worker-graph-guard";
+import {
+  astroRouteManifestHookSource,
+  astroRouteManifestWorkspaceFiles,
+} from "./route-manifest-container";
 
 /**
  * How an Astro build's prerendered pages read the build's sealed content.
@@ -130,6 +134,9 @@ export function astroPrerenderWorkspaceFiles(options: {
     // The SDK the Theme reads content with (@morph/sdk/astro).
     ...themeMorphSdkFiles(),
     themeMorphSdkAstroMiddlewareFile(),
+    // The route manifest's capture, which the integration's
+    // astro:routes:resolved hook imports.
+    ...astroRouteManifestWorkspaceFiles(),
   ];
 }
 
@@ -423,6 +430,9 @@ export function morphAstroBuild() {
           throw new Error("ASTRO_BUILD_FORMAT_UNSUPPORTED: build.format " + JSON.stringify(format) + " is not supported yet; remove it from astro.config to use the default, \\"directory\\".");
         }
       },
+      // The route manifest of the routes this build resolved, beside its
+      // artifact (route-manifest-container.ts). Never fails the build.
+      ${astroRouteManifestHookSource("root")},
       "astro:build:start": async () => {
         try {
           import.meta.resolve(ADAPTER_ENTRY);

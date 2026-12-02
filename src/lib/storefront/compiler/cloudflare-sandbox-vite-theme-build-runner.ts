@@ -1,7 +1,9 @@
 import {
   boundRouteRecordRead,
+  judgeRouteRecordRead,
   judgeStartRouteManifest,
   parseRouteRecordRead,
+  plannedRouteManifestCapture,
   plansRouteManifestCapture,
   ROUTE_MANIFEST_BUILD_READ_TIMEOUT_MS,
   routeRecordReadCommand,
@@ -612,11 +614,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const loadBinary: ThemeWorkspaceBinaryLoader | undefined = readBinaryFile
         ? (ref) => readBinaryFile(ref.digest)
         : undefined;
-      // A native build records no route manifest yet: its launch loads only
-      // the native build hook, and the capture below is the managed lane's.
-      // Native capture is deferred to the PR that wires the native lane
-      // (with the fixture's own router pair under the contract test); until
-      // then a native build stores NULL in both route manifest columns.
+      // A native Start build records no route manifest yet: its launch loads
+      // only the native build hook, and the capture below is the managed
+      // lane's. Native Start capture is deferred to the PR that wires the
+      // native lane (with the fixture's own router pair under the contract
+      // test); until then it stores NULL in both route manifest columns. An
+      // Astro build records from its own astro:routes:resolved hook
+      // (runNativeBuildPass).
       if (input.buildMode === "native") {
         return await this.runNativeBuild(input, {
           toolchain,
@@ -1353,6 +1357,30 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       { loadBinary },
     );
 
+    // The route manifest of an Astro build (design-route-manifest.md,
+    // Astro): its plan lays out the capture, and the build's own
+    // astro:routes:resolved hook records it. No record of an earlier run can
+    // be read as this pass's. Evidence only: nothing here fails the build.
+    const captureRoutes =
+      framework.id === "astro" &&
+      plannedRouteManifestCapture(
+        plan.workspaceFiles.map((file) => ({ path: `${root}/${file.path}` })),
+        root,
+      ) === "astro";
+    const routeRecord = `${root}/${ROUTE_MANIFEST_RECORD_PATH}`;
+    let routeRecordCleared = false;
+    if (captureRoutes) {
+      try {
+        const cleared = await sandbox.exec(`rm -f ${routeRecord}`, {
+          timeout: 10_000,
+          timeoutMs: 10_000,
+        });
+        routeRecordCleared = cleared.success ?? cleared.exitCode === 0;
+      } catch {
+        routeRecordCleared = false;
+      }
+    }
+
     addLog(
       "info",
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
@@ -1436,6 +1464,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       if (!match) continue;
       const fullPath = match[2]!.trim();
       if (!fullPath.startsWith(`${root}/`)) continue;
+      // The route manifest record is shadow evidence, read only by its own
+      // bounded read below: never build output, so it never counts toward
+      // the limits and its read never fails the build. Only that one file:
+      // the native build's own proof records beside it are collected.
+      if (fullPath.slice(root.length + 1) === ROUTE_MANIFEST_RECORD_PATH) {
+        continue;
+      }
       entries.push({
         fullPath,
         relPath: fullPath.slice(root.length + 1),
@@ -1463,7 +1498,56 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       outputs.set(entry.relPath, await fileContentToUint8Array(raw));
     }
 
-    return nativeBuildResult({
+    // Read by the bounded read, never from the outputs above, and judged
+    // against the files this pass laid out, with Core's own Astro version.
+    // Shadow mode: a record Core does not accept is not stored, and the
+    // build is what it was without one.
+    let routeManifest: ThemeBuildRouteManifest | null = null;
+    if (captureRoutes) {
+      let outcome: string;
+      try {
+        const judged = routeRecordCleared
+          ? judgeRouteRecordRead(
+              await readRouteManifestRecord(sandbox, routeRecord),
+              [
+                ...plan.workspaceFiles.map((file) => ({
+                  path: file.path,
+                  content: file.content,
+                })),
+                ...binaryFiles.map((file) => ({
+                  path: file.path,
+                  binary: true,
+                })),
+              ],
+              "astro",
+            )
+          : null;
+        if (judged?.status === "ok") {
+          routeManifest = {
+            json: judged.manifestJson,
+            digest: judged.inputDigest,
+          };
+        }
+        outcome =
+          judged === null
+            ? "ROUTE_MANIFEST_CLEAR_FAILED"
+            : judged.status === "ok"
+              ? "ok"
+              : judged.status === "refused"
+                ? judged.code
+                : judged.reason;
+      } catch {
+        outcome = "ROUTE_MANIFEST_JUDGE_FAILED";
+      }
+      addLog(
+        outcome === "ok" ? "info" : "warn",
+        outcome === "ok"
+          ? "Route manifest recorded for this build."
+          : `Route manifest not stored for this build: ${outcome}`,
+      );
+    }
+
+    const result = nativeBuildResult({
       input,
       outputs,
       routeRegistry,
@@ -1479,6 +1563,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       addLog,
       startTime,
     });
+    // Only a build that succeeded carries its route manifest.
+    return result.success && routeManifest
+      ? { ...result, routeManifest }
+      : result;
   }
 }
 

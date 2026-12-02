@@ -48,6 +48,11 @@ import {
   astroPreviewLocatePluginSource,
   astroPreviewMarkerNonce,
 } from "./astro-preview-locate";
+import { isRouteManifestRecordsPath } from "../compiler/theme-workspace-path";
+import {
+  astroRouteManifestHookSource,
+  astroRouteManifestWorkspaceFiles,
+} from "./route-manifest-container";
 
 /**
  * The workspace an Astro Live Preview runs in (docs/astro-theme-plan.md 2.4,
@@ -308,6 +313,8 @@ export function morphAstroPreview() {
           },
         });
       },
+      // Runs again on every change under src/ while astro dev serves.
+      ${astroRouteManifestHookSource("workspaceRoot")},
     },
   };
 }
@@ -385,11 +392,15 @@ export function planAstroPreviewWorkspace(
     input.toolchainRoot ?? themeToolchainForFramework("astro").root;
   const at = (relative: string) => `${workspaceRoot}/${relative}`;
 
-  const workspaceFiles: ThemeWorkspacePlanFile[] = input.files.map((file) =>
-    isBinaryWorkspaceFile(file)
-      ? { path: at(file.path), binary: file.binary }
-      : { path: at(file.path), content: file.content },
-  );
+  // `.morph/records/` is Morph's in every workspace: a Theme's own file
+  // there is left out, as a Start plan leaves it out.
+  const workspaceFiles: ThemeWorkspacePlanFile[] = input.files
+    .filter((file) => !isRouteManifestRecordsPath(file.path))
+    .map((file) =>
+      isBinaryWorkspaceFile(file)
+        ? { path: at(file.path), binary: file.binary }
+        : { path: at(file.path), content: file.content },
+    );
   const generated: Array<{ path: string; content: string }> = [
     {
       path: ASTRO_PREVIEW_CONFIG_PATH,
@@ -407,6 +418,9 @@ export function planAstroPreviewWorkspace(
       path: ASTRO_PREVIEW_WRANGLER_PATH,
       content: previewWranglerSource(input.buildId),
     },
+    // The route manifest's capture, which the integration's
+    // astro:routes:resolved hook imports (route-manifest-container.ts).
+    ...astroRouteManifestWorkspaceFiles(),
     {
       path: THEME_PREVIEW_START_WORKER_PATH,
       // One content snapshot per request, stamped on the page: what the

@@ -1,5 +1,5 @@
 import {
-  plansRouteManifestCapture,
+  plannedRouteManifestCapture,
   ROUTE_MANIFEST_RECORD_PATH,
   routeManifestWorkspaceFiles,
 } from "../theme-framework/route-manifest-container";
@@ -1319,7 +1319,8 @@ export function unplannedWorkspaceFiles(
 ): string[] {
   const workspaceRoot = "/workspace";
   const expectedPaths = new Set(workspaceFiles.map((file) => file.path));
-  const keepsRecords = plansRouteManifestCapture(workspaceFiles, workspaceRoot);
+  const keepsRecords =
+    plannedRouteManifestCapture(workspaceFiles, workspaceRoot) !== null;
   const fingerprintPath = `${workspaceRoot}/${THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH}`;
   const manifestPath = `${workspaceRoot}/${THEME_PREVIEW_WORKSPACE_MANIFEST_RELATIVE_PATH}`;
   return listed
@@ -1336,9 +1337,9 @@ export function unplannedWorkspaceFiles(
         !filePath.startsWith(`${workspaceRoot}/dist/`) &&
         // What a run records for Morph (the route manifest), written by
         // Morph's own code in the workspace, never planned and never a
-        // Theme's file. Kept only for a plan that captures: in any other
-        // workspace (the client-only preview after a Start one, another
-        // framework's) a record is stale, and is removed like any file the
+        // Theme's file. Kept only for a plan that captures (Start's or
+        // Astro's): in any other workspace (the client-only preview after a
+        // Start one) a record is stale, and is removed like any file the
         // plan does not account for.
         !(
           keepsRecords &&
