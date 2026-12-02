@@ -389,12 +389,12 @@ jobs:
         run: |
           cat > .env.e2e <<EOF
           E2E_EMAIL=editor-e2e@morph.invalid
-          E2E_PASSWORD=$(openssl rand -hex 24)
+          E2E_PASSWORD=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))')
           E2E_EDITOR_PATH=/store/00000000-0000-4000-8000-000000000002/themes/00000000-0000-4000-8000-000000000003/editor?templateId=00000000-0000-4000-8000-000000000004
           EOF
           cat > .dev.vars.local_preview_e2e <<EOF
           MORPH_LOCAL_THEME_PREVIEW_ORIGIN=http://127.0.0.1:5199
-          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(openssl rand -hex 32)
+          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
           EOF
 
       # No Docker: the `local_preview_e2e` Wrangler
@@ -534,12 +534,12 @@ jobs:
         run: |
           cat > .env.e2e <<EOF
           E2E_EMAIL=editor-e2e@morph.invalid
-          E2E_PASSWORD=$(openssl rand -hex 24)
+          E2E_PASSWORD=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))')
           E2E_EDITOR_PATH=/store/00000000-0000-4000-8000-000000000002/themes/00000000-0000-4000-8000-000000000003/editor?templateId=00000000-0000-4000-8000-000000000004
           EOF
           cat > .dev.vars.local_preview_e2e <<EOF
           MORPH_LOCAL_THEME_PREVIEW_ORIGIN=http://127.0.0.1:5199
-          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(openssl rand -hex 32)
+          MORPH_LOCAL_THEME_PREVIEW_TOKEN=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')
           MORPH_THEME_PREVIEW_RUNTIME=start
           EOF
 
