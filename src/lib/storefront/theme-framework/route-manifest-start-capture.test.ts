@@ -296,6 +296,22 @@ describe("the wrapped generator records the manifest after each run", () => {
     expect(second.inputDigest).not.toBe(JSON.parse(first).inputDigest);
   });
 
+  it("runs the generator all the same when .morph/records is the Theme's own regular file", async () => {
+    for (const mode of ["build", "dev"] as const) {
+      const root = workspace({
+        ...FILES,
+        ".morph/records": "the author's own file",
+      });
+      await expect((await wrapped(root, mode)).run()).resolves.toBeUndefined();
+      expect(
+        fs.readFileSync(path.join(root, ".morph/records"), "utf8"),
+      ).toBe("the author's own file");
+      expect(fs.existsSync(path.join(root, "src/routeTree.gen.ts"))).toBe(
+        true,
+      );
+    }
+  });
+
   it("build: the first record of a build is the one kept", async () => {
     const root = workspace();
     await (await wrapped(root, "build")).run();

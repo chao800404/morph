@@ -14,11 +14,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  boundRouteRecordRead,
   judgeStartRouteManifest,
   MANAGED_START_ROUTE_CONFIG,
   ROUTE_MANIFEST_RECORD_PATH,
 } from "../theme-framework/route-manifest-container";
-import { LocalVitePreviewServer } from "./local-vite-preview-server";
+import {
+  LocalVitePreviewServer,
+  readLocalRouteRecord,
+} from "./local-vite-preview-server";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 
 const route = (id: string, body: string) =>
@@ -134,6 +138,46 @@ describe("the local Start preview records the route manifest", () => {
       }
     },
   );
+
+  it("refuses a record over 256 KiB by its size, and bounds the time a read may take", async () => {
+    const directory = path.join(WORKSPACES_ROOT, "bounded-read");
+    await fs.mkdir(directory, { recursive: true });
+    const record = path.join(directory, "route-manifest.json");
+    expect(await readLocalRouteRecord(record)).toEqual({ kind: "absent" });
+    await fs.writeFile(record, "{}");
+    expect(await readLocalRouteRecord(record)).toEqual({
+      kind: "text",
+      text: "{}",
+    });
+    await fs.writeFile(record, "x".repeat(256 * 1024 + 1));
+    expect(await readLocalRouteRecord(record)).toEqual({ kind: "too-large" });
+    // A directory where the record should be: a failed read, not an absence.
+    expect(await readLocalRouteRecord(directory)).toEqual({ kind: "failed" });
+    // The record path under a regular file: nothing is there.
+    expect(
+      await readLocalRouteRecord(path.join(record, "route-manifest.json")),
+    ).toEqual({ kind: "absent" });
+
+    // The running preview's own oversized record is refused the same way.
+    const root = path.join(
+      WORKSPACES_ROOT,
+      (await fs.readdir(WORKSPACES_ROOT)).find(
+        (name) => name !== "bounded-read",
+      )!,
+    );
+    const own = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
+    const kept = await fs.readFile(own, "utf8");
+    await fs.writeFile(own, "x".repeat(256 * 1024 + 1));
+    expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
+    await fs.writeFile(own, kept);
+
+    expect(
+      await boundRouteRecordRead(new Promise(() => {}), 20),
+    ).toEqual({ kind: "timeout" });
+    expect(
+      await boundRouteRecordRead(Promise.reject(new Error("io")), 20),
+    ).toEqual({ kind: "failed" });
+  });
 
   it("reads nothing for a preview that is not running", async () => {
     expect(await server.readRouteManifest("no-such-preview")).toBeNull();

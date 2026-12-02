@@ -20,6 +20,7 @@ import {
   recordPreviewRouteManifestAfterSync,
   registryStaticPagePaths,
   routeManifestShadowDiff,
+  routeSourceAfterSync,
 } from "./preview-route-manifest";
 
 const route = (id: string) =>
@@ -371,6 +372,56 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     expect(h.lines).toEqual([
       expect.objectContaining({ code: "ROUTE_MANIFEST_INVALID" }),
     ]);
+  });
+});
+
+describe("the files a sync left, as the Host judges them", () => {
+  it("carries the binary files of the snapshot, so a binary route file refuses the sync's record as it does a start's", async () => {
+    const files = routeSourceAfterSync({
+      prepared: FILES,
+      binaryPaths: ["src/routes/hero.png", "public/logo.png"],
+    });
+    expect(files).toEqual([
+      ...FILES,
+      { path: "src/routes/hero.png", binary: true },
+      { path: "public/logo.png", binary: true },
+    ]);
+    const h = harness();
+    await recordPreviewRouteManifestAfterSync({
+      ...scope,
+      // A record keyed to the text files alone, which would otherwise pass.
+      read: async () => manifestFor(FILES),
+      files,
+      registryPages: null,
+      dal: h.dal,
+      log: h.log,
+      wait: async () => {},
+    });
+    expect(h.upsert).not.toHaveBeenCalled();
+    expect(h.lines).toEqual([
+      expect.objectContaining({
+        status: "unavailable",
+        code: "binary-route-file",
+        stored: false,
+      }),
+    ]);
+  });
+
+  it("a binary file outside the routes directory changes nothing", async () => {
+    const h = harness();
+    await recordPreviewRouteManifestAfterSync({
+      ...scope,
+      read: async () => manifestFor(FILES),
+      files: routeSourceAfterSync({
+        prepared: FILES,
+        binaryPaths: ["public/logo.png"],
+      }),
+      registryPages: null,
+      dal: h.dal,
+      log: h.log,
+      wait: async () => {},
+    });
+    expect(h.upsert).toHaveBeenCalledTimes(1);
   });
 });
 

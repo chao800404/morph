@@ -3,6 +3,7 @@ import {
   MANAGED_START_ROUTE_CONFIG,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
   ROUTE_MANIFEST_HOOKS_PATH,
+  ROUTE_MANIFEST_READ_TIMEOUT_MS,
   ROUTE_MANIFEST_RECORD_PATH,
 } from "../theme-framework/route-manifest-container";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
@@ -4769,13 +4770,38 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
   const recording = (
     harness: Harness,
     record: (written: Map<string, string>) => string | null,
+    options: {
+      /** The size `stat` reports; the record's own when omitted. */
+      size?: number;
+      /** Reads of the record's body, counted. */
+      reads?: { count: number };
+      /** The body read never settles. */
+      stalled?: boolean;
+    } = {},
   ) => {
+    const ownExec = harness.session.exec.bind(harness.session);
+    (harness.session as { exec: unknown }).exec = async (command: string) => {
+      if (command === `stat -c %s ${RECORD}`) {
+        const text = record(harness.written);
+        return text === null
+          ? { success: false, exitCode: 1, stdout: "", stderr: "" }
+          : {
+              success: true,
+              exitCode: 0,
+              stdout: `${options.size ?? new TextEncoder().encode(text).length}\n`,
+              stderr: "",
+            };
+      }
+      return ownExec(command);
+    };
     const own = harness.session.readFile?.bind(harness.session);
     (harness.session as { readFile?: unknown }).readFile = (async (
       file: string,
       options: never,
     ) => {
       if (file === RECORD) {
+        if (options.reads) options.reads.count += 1;
+        if (options.stalled) return new Promise(() => {});
         const text = record(harness.written);
         if (text === null) throw new Error(`ENOENT: ${file}`);
         return { content: text };
@@ -4851,6 +4877,44 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
         status: "refused",
         code: "ROUTE_MANIFEST_INVALID",
       });
+    }
+  });
+
+  it("refuses a record over 256 KiB by its size, without reading it", async () => {
+    const reads = { count: 0 };
+    const result = await startPreview(
+      recording(createSession("ready"), manifestOf, {
+        size: 256 * 1024 + 1,
+        reads,
+      }),
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.routeManifest).toMatchObject({
+        status: "refused",
+        code: "ROUTE_MANIFEST_INVALID",
+      });
+    }
+    expect(reads.count).toBe(0);
+  });
+
+  it("does not wait on a read that stalls: the start answers, and the record is skipped by code", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = startPreview(
+        recording(createSession("ready"), manifestOf, { stalled: true }),
+      );
+      await vi.advanceTimersByTimeAsync(ROUTE_MANIFEST_READ_TIMEOUT_MS + 1);
+      const result = await pending;
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.routeManifest).toEqual({
+          status: "unavailable",
+          reason: "record-read-timeout",
+        });
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 

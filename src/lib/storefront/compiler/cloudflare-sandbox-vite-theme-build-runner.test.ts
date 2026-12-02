@@ -436,6 +436,10 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       prepass: ((written: Written) => string) | null;
       /** What the Vite build's wrapped generator recorded; null for nothing. */
       recorded: ((written: Written) => string) | null;
+      /** A sandbox call that fails: thrown by the transport, not answered. */
+      broken?: (call: { command?: string; read?: string }) => boolean;
+      /** Extra Theme files. */
+      files?: Array<{ path: string; content: string }>;
     }) => {
       const calls: Array<{ command: string; options: any }> = [];
       let prepassOut = "";
@@ -448,6 +452,16 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       const mock = createMockSandbox({
         exec: vi.fn(async (command: string, options?: any) => {
           calls.push({ command, options });
+          if (answers.broken?.({ command })) {
+            throw new Error("sandbox transport failed");
+          }
+          const exists = /^test -e (\S+)$/.exec(command);
+          if (exists) {
+            const text = textAt(exists[1]!, mock.writtenFiles);
+            return text === undefined || text === null
+              ? { exitCode: 1, success: false, stdout: "", stderr: "" }
+              : ok;
+          }
           if (command.includes("find /workspace/dist")) {
             return {
               ...ok,
@@ -479,17 +493,24 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           }
           return { ...ok, stdout: "vite build complete" };
         }),
-        readFile: vi.fn(async (file: string) => ({
-          content:
-            textAt(file, mock.writtenFiles) ??
-            (file.endsWith(".html") ? "<html></html>" : "compiled"),
-        })) as any,
+        readFile: vi.fn(async (file: string) => {
+          if (answers.broken?.({ read: file })) {
+            throw new Error("sandbox transport failed");
+          }
+          return {
+            content:
+              textAt(file, mock.writtenFiles) ??
+              (file.endsWith(".html") ? "<html></html>" : "compiled"),
+          };
+        }) as any,
       });
       const runner = new CloudflareSandboxViteThemeBuildRunner({
         sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
       });
       const result = await runner.run(
-        createInput(START_FILES, { entry: "src/routes/index.tsx" }),
+        createInput([...START_FILES, ...(answers.files ?? [])], {
+          entry: "src/routes/index.tsx",
+        }),
       );
       return { result, calls, mock };
     };
@@ -562,17 +583,117 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       });
     });
 
-    it("fails the same way when only one of the two produced a manifest", async () => {
-      for (const answers of [
-        { prepass: manifestOf, recorded: null },
-        { prepass: null, recorded: manifestOf },
-      ]) {
-        const { result } = await startBuild(answers);
-        expect(result.success).toBe(false);
-        if (!result.success) {
-          expect(result.errorMessage).toMatch(/^ROUTE_MANIFEST_UNSTABLE: /);
-        }
-      }
+    /** The build succeeded with no manifest, and its log names why by code. */
+    const expectBuiltWithout = (
+      result: Awaited<ReturnType<typeof startBuild>>["result"],
+      code: string,
+    ) => {
+      expect(result.success, !result.success ? result.errorMessage : "").toBe(
+        true,
+      );
+      if (!result.success) return;
+      expect(result.routeManifest).toBeNull();
+      const lines = (result.logs ?? []).map((line) => line.message);
+      expect(
+        lines.filter((line) => line.includes("Route manifest not stored")),
+      ).toEqual([expect.stringContaining(code)]);
+      expect(lines.join("\n")).not.toContain("ROUTE_MANIFEST_UNSTABLE");
+    };
+
+    it("only a confirmed disagreement is unstable: one side absent builds without a manifest", async () => {
+      expectBuiltWithout(
+        (await startBuild({ prepass: manifestOf, recorded: null })).result,
+        "ROUTE_MANIFEST_RECORD_ABSENT",
+      );
+      expectBuiltWithout(
+        (await startBuild({ prepass: null, recorded: manifestOf })).result,
+        "ROUTE_MANIFEST_PREPASS_REFUSED",
+      );
+    });
+
+    it("a record that could not be sized or read is not a disagreement: the build succeeds, and the log says unreadable, not absent", async () => {
+      const RECORD_STAT = `stat -c %s ${RECORD}`;
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            broken: ({ command }) => command === RECORD_STAT,
+          })
+        ).result,
+        "ROUTE_MANIFEST_RECORD_UNREADABLE",
+      );
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            broken: ({ read }) => read === RECORD,
+          })
+        ).result,
+        "ROUTE_MANIFEST_RECORD_UNREADABLE",
+      );
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            broken: ({ read }) =>
+              typeof read === "string" && read.startsWith("/tmp/"),
+          })
+        ).result,
+        "ROUTE_MANIFEST_PREPASS_UNREADABLE",
+      );
+    });
+
+    it("a pre-pass the sandbox could not run, or a record it could not clear, does not fail the build", async () => {
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            broken: ({ command }) =>
+              Boolean(command?.includes("route-manifest.mjs --out")),
+          })
+        ).result,
+        "ROUTE_MANIFEST_PREPASS_FAILED",
+      );
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            broken: ({ command }) => Boolean(command?.startsWith("rm -f ")),
+          })
+        ).result,
+        "ROUTE_MANIFEST_CLEAR_FAILED",
+      );
+    });
+
+    it("a record larger than a manifest may be is never read, and the build succeeds", async () => {
+      const huge = () => "x".repeat(256 * 1024 + 1);
+      const { result, mock } = await startBuild({
+        prepass: manifestOf,
+        recorded: huge,
+      });
+      expectBuiltWithout(result, "ROUTE_MANIFEST_RECORD_TOO_LARGE");
+      expect(mock.session.readFile).not.toHaveBeenCalledWith(
+        RECORD,
+        expect.anything(),
+      );
+    });
+
+    it("a Theme whose own .morph/records is a regular file builds: the capture cannot record, and that is not a disagreement", async () => {
+      const { result, mock } = await startBuild({
+        prepass: manifestOf,
+        // The hook cannot create `.morph/records/`: nothing is recorded.
+        recorded: null,
+        files: [{ path: ".morph/records", content: "the author's own file" }],
+      });
+      expect(mock.writtenFiles.get("/workspace/.morph/records")).toBe(
+        "the author's own file",
+      );
+      expectBuiltWithout(result, "ROUTE_MANIFEST_RECORD_ABSENT");
     });
 
     it("builds without a manifest when the source has none to record (both refuse it)", async () => {

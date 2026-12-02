@@ -21,6 +21,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { planThemeSandboxWorkspace } from "../compiler/theme-sandbox-workspace";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "../compiler/sandbox-vite-theme-build-runner.types";
 import {
+  judgeRouteRecordRead,
   judgeStartRouteManifest,
   MANAGED_START_ROUTE_CONFIG,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
@@ -400,6 +401,28 @@ describe("judgeStartRouteManifest: Core's own config, version and files", () => 
         files: [...files, { path: "src/routes/hero.png", binary: {} }],
       }),
     ).toMatchObject({ status: "unavailable" });
+  });
+
+  it("judges what a bounded read gave: a refusal for an oversized record, a skip for a read that failed or timed out", () => {
+    expect(
+      judgeRouteRecordRead({ kind: "text", text: manifest() }, files),
+    ).toMatchObject({ status: "ok" });
+    expect(judgeRouteRecordRead({ kind: "absent" }, files)).toMatchObject({
+      status: "refused",
+      code: "ROUTE_MANIFEST_MISSING",
+    });
+    expect(judgeRouteRecordRead({ kind: "too-large" }, files)).toMatchObject({
+      status: "refused",
+      code: "ROUTE_MANIFEST_INVALID",
+    });
+    expect(judgeRouteRecordRead({ kind: "timeout" }, files)).toEqual({
+      status: "unavailable",
+      reason: "record-read-timeout",
+    });
+    expect(judgeRouteRecordRead({ kind: "failed" }, files)).toEqual({
+      status: "unavailable",
+      reason: "record-read-failed",
+    });
   });
 
   it("reads the planned workspace's files by their workspace-relative paths", () => {
