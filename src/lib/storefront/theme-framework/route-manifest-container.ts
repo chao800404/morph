@@ -309,11 +309,17 @@ export function routeRecordReadCommand(file: string): string {
 }
 
 const ROUTE_RECORD_ANSWER = new RegExp(
-  `^${ROUTE_RECORD_FRAME} ([a-z-]+) (\\d+)\\n([A-Za-z0-9+/]*={0,2})\\n${ROUTE_RECORD_FRAME_END}\\n$`,
+  `^${ROUTE_RECORD_FRAME} ([a-z-]+) (\\d+)\\n([A-Za-z0-9+/]*={0,2})\\n${ROUTE_RECORD_FRAME_END}\\n?$`,
 );
 
 /**
  * What `routeRecordReadCommand` answered, as a read.
+ *
+ * The newline after the end marker is optional, and only that: the Sandbox
+ * SDK's `exec` returns a command's stdout as its lines joined again
+ * (`@cloudflare/sandbox`, sandbox-container/src/session.ts, `parseLogFile`),
+ * so the last line's own newline never arrives. The marker itself is what
+ * says the answer is whole.
  *
  * `text` only from a complete answer: the whole frame with its end marker,
  * as many bytes as it says, and exit 0. An answer that is cut off, carries
