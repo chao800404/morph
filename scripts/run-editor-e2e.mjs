@@ -84,9 +84,16 @@ import {
   ownProcessSessionId,
   writeHandoverRecord,
 } from "./container-run-handover.mjs";
+import {
+  INTERRUPT_GRACE_MS,
+  armStepDeadline,
+  readStepDeadlineMs,
+} from "./e2e-step-deadline.mjs";
 
 /** Whether an exit has already been chosen. See `exitAfterFlush` below. */
 let exiting = false;
+/** The code that exit chose; the step deadline's last resort keeps it. */
+let chosenExitCode = null;
 const RUNNER_STARTED_AT_UTC = new Date().toISOString();
 
 /**
@@ -125,6 +132,7 @@ async function exitAfterFlush(code) {
   // already on its way out and calls `process.exit` itself.
   if (exiting) return;
   exiting = true;
+  chosenExitCode = code;
   await Promise.all([
     new Promise((resolve) => process.stdout.write("", () => resolve())),
     new Promise((resolve) => process.stderr.write("", () => resolve())),
@@ -2175,6 +2183,43 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
         return exitAfterFlush(130);
       },
     );
+  });
+}
+
+// Set only where the platform's own step limit cannot signal this process: a
+// job with `container:` (see scripts/e2e-step-deadline.mjs). Read before
+// `main`, so a value that is set but unusable fails the run at once.
+const stepDeadlineMs = readStepDeadlineMs(process.env);
+if (stepDeadlineMs !== null) {
+  armStepDeadline({
+    // From this process's start, which is the step's within a node boot.
+    afterMs: Math.max(0, stepDeadlineMs - process.uptime() * 1000),
+    log,
+    // Ctrl-C's interrupt, to the suite's whole group: Playwright stops its
+    // workers, its reporters finish and the JSON report is written. Nothing is
+    // signalled when the suite is not running; the hang is elsewhere then.
+    interrupt: async () => {
+      const suite = started.find(({ name }) => name === "playwright");
+      if (!suite) return;
+      signalGroup(suite.child, "SIGINT");
+      await groupEmpties(suite.child, INTERRUPT_GRACE_MS);
+    },
+    // The same teardown and exit a failed run takes. When the interrupted
+    // suite already sent `main` there, both wait on the one teardown and the
+    // first exit wins.
+    finish: async () => {
+      await cleanUp().catch((error) => {
+        console.error(
+          `[e2e] teardown after the step deadline failed: ${error instanceof Error ? error.message : error}`,
+        );
+      });
+      await exitAfterFlush(1);
+    },
+    // The teardown itself hung: kill what is left and end, without waiting.
+    force: () => {
+      for (const { child } of started) signalGroup(child, "SIGKILL");
+      process.exit(chosenExitCode ?? 1);
+    },
   });
 }
 

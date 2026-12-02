@@ -218,7 +218,19 @@ if (tool === "vite") {
     }));
   }
   const mode = process.env.FAKE_PLAYWRIGHT_MODE;
-  if (mode === "hang") {
+  if (mode === "hang-until-interrupted") {
+    // A suite that never ends by itself and, like Playwright, answers an
+    // interrupt by writing its JSON report and exiting.
+    writeFileSync(process.env.FAKE_PLAYWRIGHT_PID_FILE, String(process.pid));
+    process.on("SIGINT", () => {
+      writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify({
+        stats: { interrupted: true },
+        suites: [],
+      }));
+      process.stdout.write("FAKE_PLAYWRIGHT_INTERRUPTED\\n", () => process.exit(130));
+    });
+    setInterval(() => {}, 1000);
+  } else if (mode === "hang") {
     writeFileSync(process.env.FAKE_PLAYWRIGHT_PID_FILE, String(process.pid));
     setInterval(() => {}, 1000);
   } else if (mode && mode.startsWith("swap")) {
@@ -854,6 +866,52 @@ describe("the e2e runner while the dev server writes more than a pipe holds", ()
       assert.match(result.stdout, /\[e2e\] stopped dev server/);
       assert.deepEqual(result.leftBehind, []);
       assert.equal(alive(playwrightPid), false);
+    },
+  );
+
+  it(
+    "at its step deadline interrupts a hung suite, keeps its report, tears down and fails",
+    { timeout: 90_000 },
+    async () => {
+      const pidFile = path.join(scratch, `playwright-${Date.now()}.pid`);
+      const report = path.join(scratch, "retained", `deadline-${Date.now()}.json`);
+      const startedAt = Date.now();
+      const result = await runRunner(
+        {
+          FAKE_PLAYWRIGHT_MODE: "hang-until-interrupted",
+          FAKE_PLAYWRIGHT_PID_FILE: pidFile,
+          MORPH_E2E_REPORT_PATH: report,
+          // 4 s: past the fake dev server's start, with the suite running.
+          MORPH_E2E_STEP_DEADLINE_MINUTES: String(4 / 60),
+        },
+        undefined,
+        [FIRST_SHARD],
+      );
+      const elapsed = Date.now() - startedAt;
+      const output = result.stdout + result.stderr;
+      assert.equal(result.code, 1, output.slice(-2000));
+      assert.match(output, /\[e2e\] STEP_DEADLINE: /);
+      assert.match(output, /FAKE_PLAYWRIGHT_INTERRUPTED/);
+      assert.match(output, /\[e2e\] stopped dev server/);
+      assert.doesNotMatch(output, /\[e2e\] passed/);
+      assert.doesNotMatch(output, /ending the run/, "the teardown finished without force");
+      assert.deepEqual(JSON.parse(await readFile(report, "utf8")).stats, {
+        interrupted: true,
+      });
+      assert.ok(elapsed < 30_000, `ended ${elapsed} ms after start`);
+      assert.deepEqual(result.leftBehind, []);
+    },
+  );
+
+  it(
+    "refuses a step deadline that is set but unusable, before starting anything",
+    { timeout: 90_000 },
+    async () => {
+      const result = await runRunner({ MORPH_E2E_STEP_DEADLINE_MINUTES: "22m" });
+      assert.notEqual(result.code, 0);
+      assert.match(result.stderr, /MORPH_E2E_STEP_DEADLINE_MINUTES must be a positive number of minutes/);
+      assert.doesNotMatch(result.stdout, /starting the dev server/);
+      assert.deepEqual(result.leftBehind, []);
     },
   );
 });
