@@ -19,7 +19,10 @@ import {
   routeRecordReadCommand,
 } from "../theme-framework/route-manifest-container";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
-import { routeRecordAnswerFor } from "../theme-framework/route-manifest-record.test-support";
+import {
+  routeRecordAnswerFor,
+  routeRecordKindAnswer,
+} from "../theme-framework/route-manifest-record.test-support";
 import {
   CloudflareSandboxViteThemeBuildRunner,
   type CloudflareSandboxSession,
@@ -100,7 +103,15 @@ type Pass =
  * recorded for other page contents, nothing, or a read the container cannot
  * answer.
  */
-type RouteRecord = "valid" | "stale" | "absent" | "read-throws";
+type RouteRecord =
+  | "valid"
+  | "stale"
+  | "absent"
+  | "read-throws"
+  /** Listed as larger than any output budget; the bounded read says too-large. */
+  | "huge"
+  /** Its body cannot be read, by readFile or by the bounded read. */
+  | "unreadable";
 
 const ROUTE_RECORD = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
 
@@ -134,7 +145,16 @@ function astroRecordFor(files: Map<string, string>, stale = false): string {
         framework: "astro",
         generatorVersion: version,
         config: null,
-        files: pages,
+        // Every file of the workspace: the key takes its own inputs.
+        files: [...files]
+          .filter(([path]) => path.startsWith("/workspace/"))
+          .map(([path, content]) => ({
+            path: path.slice("/workspace/".length),
+            content:
+              stale && path.startsWith("/workspace/src/pages/")
+                ? `${content}<!-- older -->`
+                : content,
+          })),
       }),
     }),
   );
@@ -157,9 +177,12 @@ function fakeSandbox(
       files.set(path, content);
     }),
     mkdir: vi.fn(async () => {}),
-    readFile: vi.fn(async (path: string) => ({
-      content: new TextEncoder().encode(files.get(path) ?? ""),
-    })) as never,
+    readFile: vi.fn(async (path: string) => {
+      if (path === ROUTE_RECORD && routeRecord === "unreadable") {
+        throw new Error("EIO: the record cannot be read");
+      }
+      return { content: new TextEncoder().encode(files.get(path) ?? "") };
+    }) as never,
     exec: vi.fn(
       async (command: string, opts?: { cwd?: string; env?: Record<string, string> }) => {
         const toolchainAnswer = answerToolchainCommand(command, ASTRO.id);
@@ -204,9 +227,7 @@ function fakeSandbox(
           // integration, when the workspace holds its runtime.
           if (
             files.has("/workspace/.morph/route-manifest-astro.mjs") &&
-            (routeRecord === "valid" ||
-              routeRecord === "stale" ||
-              routeRecord === "read-throws")
+            routeRecord !== "absent"
           ) {
             files.set(ROUTE_RECORD, astroRecordFor(files, routeRecord === "stale"));
           }
@@ -215,6 +236,12 @@ function fakeSandbox(
         if (command === routeRecordReadCommand(ROUTE_RECORD)) {
           if (routeRecord === "read-throws") {
             throw new Error("the container went away");
+          }
+          if (routeRecord === "huge") {
+            return { ...routeRecordKindAnswer("too-large"), stderr: "", success: false };
+          }
+          if (routeRecord === "unreadable") {
+            return { stdout: "", exitCode: 4, stderr: "EIO", success: false };
           }
           const answered = routeRecordAnswerFor(files.get(ROUTE_RECORD));
           return { ...answered, stderr: "", success: answered.exitCode === 0 };
@@ -239,7 +266,11 @@ function fakeSandbox(
         }
         if (command.startsWith("find /workspace")) {
           const stdout = [...files.entries()]
-            .map(([path, content]) => `${content.length} ${path}`)
+            .map(([path, content]) =>
+              path === ROUTE_RECORD && routeRecord === "huge"
+                ? `${10 ** 12} ${path}`
+                : `${content.length} ${path}`,
+            )
             .join("\n");
           return { exitCode: 0, stdout, stderr: "" };
         }
@@ -375,6 +406,25 @@ describe("the route manifest of a native Astro build (design-route-manifest.md, 
       const result = await runner.run(astroInput(false));
       expect(result.success, routeRecord).toBe(true);
       expect(result.success && (result.routeManifest ?? null), routeRecord).toBeNull();
+    }
+  });
+
+  it("never counts the record toward the output limits, nor fails on a record it cannot read: the artifact is the one built without a record", async () => {
+    const baseline = await fakeSandbox(["built"], undefined, "absent").runner.run(
+      astroInput(false),
+    );
+    if (!baseline.success) throw new Error(baseline.errorMessage);
+    for (const routeRecord of ["huge", "unreadable"] as const) {
+      const { runner } = fakeSandbox(["built"], undefined, routeRecord);
+      const result = await runner.run(astroInput(false));
+      if (!result.success) {
+        throw new Error(
+          `${routeRecord}: ${result.diagnosticsJson?.stage}: ${result.errorMessage}`,
+        );
+      }
+      expect(result.routeManifest ?? null, routeRecord).toBeNull();
+      expect(result.artifacts, routeRecord).toEqual(baseline.artifacts);
+      expect(result.manifestJson, routeRecord).toEqual(baseline.manifestJson);
     }
   });
 

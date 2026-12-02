@@ -241,6 +241,21 @@ describe.skipIf(missingToolchain)(
             "astro",
           ),
         ).toMatchObject({ status: "refused", code: "ROUTE_MANIFEST_STALE" });
+
+        // Only the Astro config changed (C2): the same pages, and the record
+        // of the old config is not the new source's.
+        const reconfigured = first.source.map((file) =>
+          file.path === "astro.config.mjs"
+            ? { ...file, content: `${file.content}\n// another config\n` }
+            : file,
+        );
+        expect(
+          judgeRouteRecordRead(
+            { kind: "text", text: first.record! },
+            reconfigured,
+            "astro",
+          ),
+        ).toMatchObject({ status: "refused", code: "ROUTE_MANIFEST_STALE" });
       },
     );
   },

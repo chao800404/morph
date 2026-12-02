@@ -285,6 +285,37 @@ describe("judgeAstroRouteManifest: Core's own version and files", () => {
     });
   });
 
+  it("keys the Theme's Astro config too (C2): the same pages with another astro.config give another key, and the old record is ineligible", () => {
+    const reconfigured = FILES.map((file) =>
+      file.path === "astro.config.mjs"
+        ? {
+            ...file,
+            content:
+              'export default { integrations: [{ name: "x", hooks: { "astro:config:setup": ({ injectRoute }) => injectRoute({ pattern: "/x", entrypoint: "./x.astro" }) } }] };',
+          }
+        : file,
+    );
+    expect(digest(reconfigured)).not.toBe(digest(FILES));
+    expect(
+      judgeAstroRouteManifest({ text: manifestText(FILES), files: reconfigured }),
+    ).toMatchObject({ status: "refused", code: "ROUTE_MANIFEST_STALE" });
+    // Each config name Astro reads is an input; another file at the root is not.
+    for (const name of [
+      "astro.config.js",
+      "astro.config.ts",
+      "astro.config.mts",
+      "astro.config.cjs",
+      "astro.config.cts",
+    ]) {
+      expect(digest([...FILES, { path: name, content: "x" }]), name).not.toBe(
+        digest(FILES),
+      );
+    }
+    expect(digest([...FILES, { path: "README.md", content: "x" }])).toBe(
+      digest(FILES),
+    );
+  });
+
   it("refuses a Start record, and an editable route whose file is not one of these", () => {
     const start = JSON.parse(manifestText()) as Record<string, unknown>;
     expect(
