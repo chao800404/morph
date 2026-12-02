@@ -838,7 +838,21 @@ const E2E_JOBS = {
   "editor-e2e-container-starter-publish": 95,
   "editor-e2e-container-preview": 55,
 };
-test("each E2E job's limit is its setup, Chromium install limit, E2E step limits and reserve, and the upload runs always", () => {
+/**
+ * The two Docker-free shard jobs run in the pinned Playwright image and have
+ * no Chromium install step, so their install allowance is replaced by an
+ * image-setup allowance (container creation and image pull happen before the
+ * first step and count against the job's limit).
+ *
+ * PROVISIONAL: 10 minutes is a conservative guess. Only the first CI run can
+ * measure the pull; it is then set to "measured pull + 50%". Until then the
+ * jobs keep their old overall limit (47), so the difference between the old
+ * install allowance (15) and this one is held as explicit slack, not removed.
+ */
+const IMAGE_JOBS = ["editor-e2e-local-preview", "editor-e2e-full-start"];
+const IMAGE_SETUP_MINUTES = 10; // provisional, see above
+const IMAGE_PROVISIONAL_SLACK_MINUTES = 5; // 15 - 10; goes when the pull is measured
+test("each E2E job's limit is its setup, Chromium install limit (or image setup allowance), E2E step limits and reserve, and the upload runs always", () => {
   const runsSuite = /(?:run-editor-e2e\.mjs|run-start-preview-shard\.mjs|pnpm test:e2e:local-preview)/;
   const limits = [];
   for (const [key, expected] of Object.entries(E2E_JOBS)) {
@@ -849,9 +863,15 @@ test("each E2E job's limit is its setup, Chromium install limit, E2E step limits
     );
     assert.ok(suiteSteps.length > 0, key + " runs the suite");
     const install = steps.find((step) => step.startsWith("Install Chromium for Playwright\n"));
-    assert.ok(install, key + " installs Chromium");
-    const installLimit = Number(/^ {8}timeout-minutes: (\d+)$/m.exec(install)?.[1]);
-    assert.equal(installLimit, 15, key + ": the install keeps its own limit");
+    let installLimit;
+    if (IMAGE_JOBS.includes(key)) {
+      assert.equal(install, undefined, key + " runs in the Playwright image and installs nothing");
+      installLimit = IMAGE_SETUP_MINUTES + IMAGE_PROVISIONAL_SLACK_MINUTES;
+    } else {
+      assert.ok(install, key + " installs Chromium");
+      installLimit = Number(/^ {8}timeout-minutes: (\d+)$/m.exec(install)?.[1]);
+      assert.equal(installLimit, 15, key + ": the install keeps its own limit");
+    }
     let sum = 0;
     for (const step of suiteSteps) {
       const name = step.split("\n")[0];
@@ -1344,7 +1364,19 @@ test("every Chromium install reads only the runner's signed Ubuntu sources, secu
       "- name: Install Chromium for Playwright",
     ),
   );
-  assert.equal(installers.length, 7, "every job that installs Chromium");
+  // The five container jobs: the only jobs that still install Chromium on the
+  // host. The two Docker-free shard jobs run in the Playwright image.
+  assert.deepEqual(
+    [...installers].sort(),
+    [
+      "editor-e2e-container",
+      "editor-e2e-container-presentation-ack",
+      "editor-e2e-container-preview",
+      "editor-e2e-container-publish",
+      "editor-e2e-container-starter-publish",
+    ],
+    "every job that installs Chromium on the host",
+  );
   const steps = installers.map((key) => {
     const block = withoutComments(jobBlock(workflow, key));
     const install = block.indexOf("- name: Install Chromium for Playwright");
@@ -1371,4 +1403,61 @@ test("every Chromium install reads only the runner's signed Ubuntu sources, secu
   }
   // One installation, the same in every job.
   assert.equal(new Set(steps.map(({ step }) => step)).size, 1);
+});
+
+/**
+ * The Docker-free E2E shard jobs run in the official Playwright image instead
+ * of installing Chromium through apt. The image's browsers are the build its
+ * own tag names, so the tag must be the exact Playwright version the lockfile
+ * installs; a Playwright upgrade without an image bump must fail here.
+ */
+const PLAYWRIGHT_IMAGE_JOBS = ["editor-e2e-local-preview", "editor-e2e-full-start"];
+const PLAYWRIGHT_IMAGE = /^ {4}container:\n {6}image: (mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble)\n {6}options: --init --ipc=host\n/m;
+
+function lockedPlaywrightVersions() {
+  const lock = readFileSync(new URL("../pnpm-lock.yaml", import.meta.url), "utf8");
+  const versions = {
+    core: [...lock.matchAll(/^ {2}playwright-core@(\d+\.\d+\.\d+):$/gm)].map((m) => m[1]),
+    test: [...lock.matchAll(/^ {2}'@playwright\/test@(\d+\.\d+\.\d+)':$/gm)].map((m) => m[1]),
+  };
+  return versions;
+}
+
+test("Docker-free E2E jobs run in the Playwright image whose tag matches the lockfile", () => {
+  const { core, test: playwrightTest } = lockedPlaywrightVersions();
+  assert.equal(core.length, 1, "the lockfile pins one playwright-core");
+  assert.equal(playwrightTest.length, 1, "the lockfile pins one @playwright/test");
+  assert.equal(core[0], playwrightTest[0], "playwright-core and @playwright/test agree");
+  const locked = core[0];
+  for (const key of PLAYWRIGHT_IMAGE_JOBS) {
+    const block = withoutComments(jobBlock(workflow, key));
+    const image = PLAYWRIGHT_IMAGE.exec(block);
+    assert.ok(image, `${key} runs in the Playwright image with --init --ipc=host`);
+    assert.equal(image[2], locked, `${key}: the image tag must equal the lockfile's Playwright version`);
+  }
+  // Every Playwright image tag anywhere in the workflow is the locked one.
+  const tags = [...withoutComments(workflow).matchAll(/mcr\.microsoft\.com\/playwright:v([^\s"']+)/g)];
+  assert.ok(tags.length >= PLAYWRIGHT_IMAGE_JOBS.length);
+  for (const [, tag] of tags) {
+    assert.equal(tag, `${locked}-noble`, "a Playwright image tag that differs from the lockfile");
+  }
+  // Only the two shard jobs move: the acceptance and Docker jobs do not.
+  const inImage = jobKeys(workflow).filter((key) =>
+    withoutComments(jobBlock(workflow, key)).includes("mcr.microsoft.com/playwright:"),
+  );
+  assert.deepEqual(inImage, PLAYWRIGHT_IMAGE_JOBS);
+});
+
+test("no job in the Playwright image runs `playwright install` or apt", () => {
+  const inImage = jobKeys(workflow).filter((key) =>
+    withoutComments(jobBlock(workflow, key)).includes("mcr.microsoft.com/playwright:"),
+  );
+  assert.deepEqual(inImage, PLAYWRIGHT_IMAGE_JOBS);
+  for (const key of inImage) {
+    const block = withoutComments(jobBlock(workflow, key));
+    assert.doesNotMatch(block, /playwright install/, `${key} must not install browsers`);
+    assert.doesNotMatch(block, /\bapt(?:-get|-cache)?\b|\bdpkg\b|apt-mirrors|\bsudo\b/, `${key} must not use apt or sudo`);
+    assert.doesNotMatch(block, /Install Chromium for Playwright|actions\/cache@/, `${key}`);
+    assert.doesNotMatch(block, /ms-playwright/, `${key} must not restore or cache browsers`);
+  }
 });
