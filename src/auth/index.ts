@@ -5,7 +5,7 @@ import {
   resolvePublicOrigin,
   type PublicOriginEnv,
 } from "@/server/public-origin";
-import { onBetterAuthApiError } from "./auth-api-error-log";
+import { withQuietAuthHandler } from "./auth-api-error-log";
 import { describeAuthError, logBetterAuthMessage } from "./auth-log-labels";
 import { buildAuthTrustedOrigins } from "./auth-trusted-origins";
 import { DISABLED_AUTH_PATHS } from "./disabled-auth-paths";
@@ -185,7 +185,7 @@ function createAuth(
     : ({} as ReturnType<typeof drizzle>);
   const baseURL = resolveAuthBaseURL(env, requestUrl);
 
-  return betterAuth({
+  const auth = betterAuth({
     database: drizzleAdapter(db, {
       provider: "sqlite",
       schema,
@@ -199,7 +199,9 @@ function createAuth(
     // `APIError.message` that bypasses `log` (see auth-api-error-log.ts). The
     // default level is "warn".
     logger: { log: logBetterAuthMessage },
-    onAPIError: { onError: onBetterAuthApiError },
+    // Errors leave the router instead of being logged there; the wrapper
+    // below answers them (see auth-api-error-log.ts).
+    onAPIError: { throw: true },
     trustedOrigins: buildAuthTrustedOrigins({
       baseURL,
       isProduction: isProductionRuntime((env ?? {}) as PublicOriginEnv),
@@ -401,6 +403,7 @@ function createAuth(
       tanstackStartCookies(),
     ],
   });
+  return withQuietAuthHandler(auth);
 }
 
 /**
