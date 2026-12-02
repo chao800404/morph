@@ -10,6 +10,7 @@
  * the record its generator run wrote, judged against the files this start
  * laid out.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -151,8 +152,32 @@ describe("the local Start preview records the route manifest", () => {
     });
     await fs.writeFile(record, "x".repeat(256 * 1024 + 1));
     expect(await readLocalRouteRecord(record)).toEqual({ kind: "too-large" });
-    // A directory where the record should be: a failed read, not an absence.
-    expect(await readLocalRouteRecord(directory)).toEqual({ kind: "failed" });
+    // A directory, a FIFO or a symlink where the record should be: named as
+    // what it is, and never opened for a read that could block or follow it.
+    expect(await readLocalRouteRecord(directory)).toEqual({
+      kind: "not-regular",
+    });
+    const fifo = path.join(directory, "fifo");
+    execFileSync("mkfifo", [fifo]);
+    expect(
+      await Promise.race([
+        readLocalRouteRecord(fifo),
+        new Promise((resolve) => setTimeout(() => resolve("blocked"), 2_000)),
+      ]),
+    ).toEqual({ kind: "not-regular" });
+    const link = path.join(directory, "link.json");
+    await fs.writeFile(path.join(directory, "target.json"), "{}");
+    await fs.symlink(path.join(directory, "target.json"), link);
+    expect(await readLocalRouteRecord(link)).toEqual({ kind: "symlink" });
+    // The cap holds for what is read, whatever a size said beforehand.
+    await fs.writeFile(record, "é".repeat(200_000));
+    expect(await readLocalRouteRecord(record)).toEqual({ kind: "too-large" });
+    await fs.writeFile(record, "é".repeat(100));
+    expect(await readLocalRouteRecord(record)).toEqual({
+      kind: "text",
+      text: "é".repeat(100),
+    });
+    await fs.writeFile(record, "x".repeat(256 * 1024 + 1));
     // The record path under a regular file: nothing is there.
     expect(
       await readLocalRouteRecord(path.join(record, "route-manifest.json")),
@@ -178,6 +203,38 @@ describe("the local Start preview records the route manifest", () => {
       await boundRouteRecordRead(Promise.reject(new Error("io")), 20),
     ).toEqual({ kind: "failed" });
   });
+
+  it(
+    "removes the record when the same preview is started client-only: no stale record is left to read",
+    { timeout: 180_000 },
+    async () => {
+      const root = path.join(
+        WORKSPACES_ROOT,
+        (await fs.readdir(WORKSPACES_ROOT)).find(
+          (name) => name !== "bounded-read",
+        )!,
+      );
+      const record = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
+      expect(await fs.readFile(record, "utf8")).toContain("morph.route-manifest");
+      const started = await server.start({
+        previewId: PREVIEW_ID,
+        files: THEME as never,
+        entry: "src/routes/index.tsx",
+        previewHostname: "127.0.0.1",
+        platformHostEnv: {},
+        previewContent: { templates: {}, pages: {} } as never,
+      });
+      if (!started.ok) {
+        throw new Error(`${started.stage}: ${started.errorMessage}`);
+      }
+      expect(started.routeManifest).toEqual({
+        status: "unavailable",
+        reason: "client-preview",
+      });
+      await expect(fs.stat(record)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
+    },
+  );
 
   it("reads nothing for a preview that is not running", async () => {
     expect(await server.readRouteManifest("no-such-preview")).toBeNull();

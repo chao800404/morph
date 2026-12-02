@@ -16,6 +16,7 @@ import {
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import {
   PREVIEW_ROUTE_MANIFEST_LOG_PREFIX,
+  previewRecordsRouteManifest,
   recordPreviewRouteManifest,
   recordPreviewRouteManifestAfterSync,
   registryStaticPagePaths,
@@ -288,6 +289,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     const waits: number[] = [];
     await recordPreviewRouteManifestAfterSync({
       ...scope,
+      captures: async () => true,
       read,
       files: next,
       registryPages: ["/", "/about", "/shop"],
@@ -310,6 +312,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     const read = vi.fn(async () => manifestFor(FILES));
     await recordPreviewRouteManifestAfterSync({
       ...scope,
+      captures: async () => true,
       read,
       files: [
         ...FILES,
@@ -343,6 +346,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
       const reader = vi.fn(read);
       await recordPreviewRouteManifestAfterSync({
         ...scope,
+        captures: async () => true,
         read: reader,
         files: FILES,
         registryPages: null,
@@ -361,6 +365,7 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     const registryPages = vi.fn(() => ["/"]);
     await recordPreviewRouteManifestAfterSync({
       ...scope,
+      captures: async () => true,
       read: async () => "not a manifest",
       files: FILES,
       registryPages,
@@ -372,6 +377,75 @@ describe("recordPreviewRouteManifestAfterSync", () => {
     expect(h.lines).toEqual([
       expect.objectContaining({ code: "ROUTE_MANIFEST_INVALID" }),
     ]);
+  });
+});
+
+describe("a sync records only where a start would: a Start Theme in the Start preview", () => {
+  it("is the start's own condition", () => {
+    const captures = (framework: string | null, recorded: string | null, deployment?: string) =>
+      previewRecordsRouteManifest({
+        framework,
+        recordedPreviewRuntime: recorded,
+        deploymentPreviewRuntime: deployment,
+      });
+    expect(captures("tanstack-start", "start")).toBe(true);
+    expect(captures(null, "start")).toBe(true);
+    expect(captures("tanstack-start", null, "start")).toBe(true);
+    // Client-only Start previews run no generator.
+    expect(captures("tanstack-start", "client")).toBe(false);
+    expect(captures("tanstack-start", null)).toBe(false);
+    expect(captures("tanstack-start", "client", "start")).toBe(false);
+    // Another framework's Theme is never recorded as Start's.
+    expect(captures("astro", "start")).toBe(false);
+    expect(captures("astro", null, "start")).toBe(false);
+    expect(captures("unknown-framework", "start")).toBe(false);
+  });
+
+  it("an Astro Theme syncing src/routes/x stores nothing, and its record is not even read", async () => {
+    for (const [framework, runtime] of [
+      ["astro", "start"],
+      ["tanstack-start", "client"],
+    ] as const) {
+      const h = harness();
+      // A record the Theme put there itself, valid for these files.
+      const read = vi.fn(async () => manifestFor(FILES));
+      await recordPreviewRouteManifestAfterSync({
+        ...scope,
+        captures: async () =>
+          previewRecordsRouteManifest({
+            framework,
+            recordedPreviewRuntime: runtime,
+          }),
+        read,
+        files: FILES,
+        registryPages: null,
+        dal: h.dal,
+        log: h.log,
+        wait: async () => {},
+      });
+      expect(read).not.toHaveBeenCalled();
+      expect(h.upsert).not.toHaveBeenCalled();
+      expect(h.lines).toEqual([]);
+    }
+  });
+
+  it("stores nothing when the condition cannot be read", async () => {
+    const h = harness();
+    const read = vi.fn(async () => manifestFor(FILES));
+    await recordPreviewRouteManifestAfterSync({
+      ...scope,
+      captures: async () => {
+        throw new Error("D1 unavailable");
+      },
+      read,
+      files: FILES,
+      registryPages: null,
+      dal: h.dal,
+      log: h.log,
+      wait: async () => {},
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(h.upsert).not.toHaveBeenCalled();
   });
 });
 
@@ -389,6 +463,7 @@ describe("the files a sync left, as the Host judges them", () => {
     const h = harness();
     await recordPreviewRouteManifestAfterSync({
       ...scope,
+      captures: async () => true,
       // A record keyed to the text files alone, which would otherwise pass.
       read: async () => manifestFor(FILES),
       files,
@@ -411,6 +486,7 @@ describe("the files a sync left, as the Host judges them", () => {
     const h = harness();
     await recordPreviewRouteManifestAfterSync({
       ...scope,
+      captures: async () => true,
       read: async () => manifestFor(FILES),
       files: routeSourceAfterSync({
         prepared: FILES,

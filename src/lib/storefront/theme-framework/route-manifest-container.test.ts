@@ -18,10 +18,16 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { planThemeSandboxWorkspace } from "../compiler/theme-sandbox-workspace";
+import {
+  planThemeSandboxWorkspace,
+  unplannedWorkspaceFiles,
+} from "../compiler/theme-sandbox-workspace";
+import { refuseThemeWorkspacePath } from "../compiler/theme-workspace-path";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "../compiler/sandbox-vite-theme-build-runner.types";
 import {
   judgeRouteRecordRead,
+  parseRouteRecordRead,
+  routeRecordReadCommand,
   judgeStartRouteManifest,
   MANAGED_START_ROUTE_CONFIG,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
@@ -275,6 +281,182 @@ describe("the container preview's dev server (cloudflare-sandbox-vite-preview-se
     expect(
       plan.workspaceFiles.some((file) => file.path.includes("route-manifest")),
     ).toBe(false);
+  });
+});
+
+describe(".morph/records is Morph's: a Theme's file is never placed there", () => {
+  const plan = (
+    files: Array<{ path: string; content: string }>,
+    mode: "build" | "preview-server",
+    previewRuntime?: "start",
+  ) => {
+    const planned = planThemeSandboxWorkspace({
+      files: [...THEME, ...files],
+      entry: "src/routes/index.tsx",
+      buildId: "route-manifest-reserved",
+      dependencies: {},
+      approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+      mode,
+      ...(mode === "preview-server"
+        ? { previewContent: { templates: {}, pages: {} } as never }
+        : {}),
+      ...(previewRuntime ? { previewRuntime } : {}),
+    });
+    if (!planned.ok) throw new Error(planned.errorMessage);
+    return planned;
+  };
+
+  it("leaves a Theme's own record, and anything else of its under .morph/records, out of every workspace", () => {
+    for (const [mode, runtime] of [
+      ["build", undefined],
+      ["preview-server", "start"],
+      ["preview-server", undefined],
+    ] as const) {
+      const planned = plan(
+        [
+          { path: ROUTE_MANIFEST_RECORD_PATH, content: "{}" },
+          { path: ".morph/records/other.json", content: "{}" },
+        ],
+        mode,
+        runtime,
+      );
+      expect(
+        planned.workspaceFiles
+          .map((file) => file.path)
+          .filter((file) => file.startsWith("/workspace/.morph/records")),
+      ).toEqual([]);
+    }
+    expect(
+      plan([{ path: ".morph/records", content: "a file" }], "build")
+        .workspaceFiles.map((file) => file.path),
+    ).not.toContain("/workspace/.morph/records");
+  });
+
+  it("refuses the path to a sync and to authoring", () => {
+    for (const file of [
+      ROUTE_MANIFEST_RECORD_PATH,
+      ".morph/records",
+      ".morph/records/other.json",
+      ".morph\\records\\route-manifest.json",
+    ]) {
+      expect(refuseThemeWorkspacePath(file), file).toMatch(
+        /^RESERVED_THEME_PREVIEW_PATH: /,
+      );
+    }
+    expect(refuseThemeWorkspacePath(".morph/recordsx/a.json")).toBeNull();
+    expect(refuseThemeWorkspacePath("src/.morph/records/a.json")).toBeNull();
+  });
+
+  it("keeps the record of a workspace that captures, and counts it unplanned (to be removed) in one that does not", () => {
+    const listed = [
+      {
+        absolutePath: `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`,
+        type: "file",
+      },
+    ];
+    expect(
+      unplannedWorkspaceFiles(
+        listed,
+        plan([], "preview-server", "start").workspaceFiles,
+      ),
+    ).toEqual([]);
+    // Switched to the client-only preview: no generator runs, and the record
+    // an earlier start left is stale.
+    expect(
+      unplannedWorkspaceFiles(listed, plan([], "preview-server").workspaceFiles),
+    ).toEqual([`/workspace/${ROUTE_MANIFEST_RECORD_PATH}`]);
+  });
+});
+
+describe("the bounded record read, run by a real shell", () => {
+  const directory = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "morph-route-record-")),
+  );
+  roots.push(directory);
+  const readAt = async (file: string) => {
+    const started = Date.now();
+    const { stdout } = await run("sh", ["-c", routeRecordReadCommand(file)], {
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 20_000,
+    });
+    return {
+      read: parseRouteRecordRead(stdout),
+      stdout,
+      ms: Date.now() - started,
+    };
+  };
+
+  it("reads a regular file whole, byte for byte", async () => {
+    const file = path.join(directory, "record.json");
+    const text = JSON.stringify({ page: "/café", quote: "it's" });
+    fs.writeFileSync(file, text);
+    expect((await readAt(file)).read).toEqual({ kind: "text", text });
+    fs.writeFileSync(file, "");
+    expect((await readAt(file)).read).toEqual({ kind: "text", text: "" });
+  });
+
+  it("names what is not a regular file, and nothing as absent but an absence", async () => {
+    expect((await readAt(path.join(directory, "none.json"))).read).toEqual({
+      kind: "absent",
+    });
+    fs.writeFileSync(path.join(directory, "plain"), "x");
+    expect(
+      (await readAt(path.join(directory, "plain", "record.json"))).read,
+    ).toEqual({ kind: "absent" });
+    expect((await readAt(directory)).read).toEqual({ kind: "not-regular" });
+
+    const huge = path.join(directory, "huge");
+    fs.writeFileSync(huge, "x".repeat(2 * 1024 * 1024));
+    const link = path.join(directory, "link.json");
+    fs.symlinkSync(huge, link);
+    const linked = await readAt(link);
+    expect(linked.read).toEqual({ kind: "symlink" });
+    expect(linked.stdout.length).toBeLessThan(64);
+    const dangling = path.join(directory, "dangling.json");
+    fs.symlinkSync(path.join(directory, "nowhere"), dangling);
+    expect((await readAt(dangling)).read).toEqual({ kind: "symlink" });
+
+    const fifo = path.join(directory, "fifo.json");
+    await run("mkfifo", [fifo]);
+    const special = await readAt(fifo);
+    expect(special.read).toEqual({ kind: "not-regular" });
+    // Decided without opening it: a FIFO with no writer blocks a reader.
+    expect(special.ms).toBeLessThan(3_000);
+  });
+
+  it("never hands back more than one byte past the cap, whatever the file's size", async () => {
+    const file = path.join(directory, "large.json");
+    fs.writeFileSync(file, "x".repeat(4 * 1024 * 1024));
+    const large = await readAt(file);
+    expect(large.read).toEqual({ kind: "too-large" });
+    // Base64 of at most 256 KiB + 1 bytes, and the label.
+    expect(large.stdout.length).toBeLessThan(360_000);
+    fs.writeFileSync(file, "x".repeat(256 * 1024));
+    expect((await readAt(file)).read).toMatchObject({ kind: "text" });
+    fs.writeFileSync(file, "x".repeat(256 * 1024 + 1));
+    expect((await readAt(file)).read).toEqual({ kind: "too-large" });
+  });
+
+  it("reads an answer it does not understand as a failed read", () => {
+    for (const stdout of ["", "vite build complete", "file\n***", "file"]) {
+      expect(parseRouteRecordRead(stdout), stdout).toEqual({ kind: "failed" });
+    }
+  });
+
+  it("refuses to build a command for a path it would have to quote around", () => {
+    expect(() => routeRecordReadCommand("/workspace/it's")).toThrow();
+    expect(() => routeRecordReadCommand("relative/path")).toThrow();
+  });
+
+  it("judges a symlink or a special file as a refusal with its own code", () => {
+    expect(judgeRouteRecordRead({ kind: "symlink" }, [])).toMatchObject({
+      status: "refused",
+      code: "ROUTE_MANIFEST_RECORD_SYMLINK",
+    });
+    expect(judgeRouteRecordRead({ kind: "not-regular" }, [])).toMatchObject({
+      status: "refused",
+      code: "ROUTE_MANIFEST_RECORD_NOT_REGULAR",
+    });
   });
 });
 

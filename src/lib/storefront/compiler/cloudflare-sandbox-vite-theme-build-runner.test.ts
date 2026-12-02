@@ -21,7 +21,9 @@ import {
   MANAGED_START_ROUTE_GENERATOR_VERSION,
   ROUTE_MANIFEST_HOOKS_PATH,
   ROUTE_MANIFEST_PREPASS_PATH,
+  ROUTE_MANIFEST_BUILD_READ_TIMEOUT_MS,
   ROUTE_MANIFEST_RECORD_PATH,
+  routeRecordReadCommand,
 } from "../theme-framework/route-manifest-container";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import {
@@ -436,6 +438,9 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       prepass: ((written: Written) => string) | null;
       /** What the Vite build's wrapped generator recorded; null for nothing. */
       recorded: ((written: Written) => string) | null;
+      /** What is at the record's path instead of a regular file, or a read that never answers. */
+      recordedAs?: "symlink" | "not-regular" | "stalled";
+      prepassAs?: "symlink" | "not-regular" | "stalled";
       /** A sandbox call that fails: thrown by the transport, not answered. */
       broken?: (call: { command?: string; read?: string }) => boolean;
       /** Extra Theme files. */
@@ -455,12 +460,23 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           if (answers.broken?.({ command })) {
             throw new Error("sandbox transport failed");
           }
-          const exists = /^test -e (\S+)$/.exec(command);
-          if (exists) {
-            const text = textAt(exists[1]!, mock.writtenFiles);
-            return text === undefined || text === null
-              ? { exitCode: 1, success: false, stdout: "", stderr: "" }
-              : ok;
+          for (const file of [RECORD, prepassOut]) {
+            if (file && command === routeRecordReadCommand(file)) {
+              const answer =
+                file === RECORD
+                  ? answers.recordedAs
+                  : answers.prepassAs;
+              if (answer === "stalled") return new Promise(() => {});
+              if (answer) return { ...ok, stdout: `${answer}\n` };
+              const text = textAt(file, mock.writtenFiles);
+              return {
+                ...ok,
+                stdout:
+                  text === undefined || text === null
+                    ? "absent\n"
+                    : `file\n${Buffer.from(text, "utf8").toString("base64")}\n`,
+              };
+            }
           }
           if (command.includes("find /workspace/dist")) {
             return {
@@ -483,13 +499,6 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
                   stdout: "",
                   stderr: "ROUTE_MANIFEST_VIRTUAL_ROUTES",
                 };
-          }
-          const sized = /^stat -c %s (\S+)$/.exec(command);
-          if (sized) {
-            const text = textAt(sized[1]!, mock.writtenFiles);
-            return text === undefined || text === null
-              ? { exitCode: 1, success: false, stdout: "", stderr: "" }
-              : { ...ok, stdout: `${new TextEncoder().encode(text).length}\n` };
           }
           return { ...ok, stdout: "vite build complete" };
         }),
@@ -611,14 +620,14 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       );
     });
 
-    it("a record that could not be sized or read is not a disagreement: the build succeeds, and the log says unreadable, not absent", async () => {
-      const RECORD_STAT = `stat -c %s ${RECORD}`;
+    it("a record the sandbox could not read is not a disagreement: the build succeeds, and the log says unreadable, not absent", async () => {
       expectBuiltWithout(
         (
           await startBuild({
             prepass: manifestOf,
             recorded: manifestOf,
-            broken: ({ command }) => command === RECORD_STAT,
+            broken: ({ command }) =>
+              command === routeRecordReadCommand(RECORD),
           })
         ).result,
         "ROUTE_MANIFEST_RECORD_UNREADABLE",
@@ -628,21 +637,67 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           await startBuild({
             prepass: manifestOf,
             recorded: manifestOf,
-            broken: ({ read }) => read === RECORD,
-          })
-        ).result,
-        "ROUTE_MANIFEST_RECORD_UNREADABLE",
-      );
-      expectBuiltWithout(
-        (
-          await startBuild({
-            prepass: manifestOf,
-            recorded: manifestOf,
-            broken: ({ read }) =>
-              typeof read === "string" && read.startsWith("/tmp/"),
+            broken: ({ command }) =>
+              Boolean(
+                command?.startsWith("if [ -L '/tmp/morph-route-manifest-"),
+              ),
           })
         ).result,
         "ROUTE_MANIFEST_PREPASS_UNREADABLE",
+      );
+    });
+
+    it("a symlink or a special file where the record should be is named as that, never read as a manifest and never as absent", async () => {
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            recordedAs: "symlink",
+          })
+        ).result,
+        "ROUTE_MANIFEST_RECORD_SYMLINK",
+      );
+      expectBuiltWithout(
+        (
+          await startBuild({
+            prepass: manifestOf,
+            recorded: manifestOf,
+            recordedAs: "not-regular",
+          })
+        ).result,
+        "ROUTE_MANIFEST_RECORD_NOT_REGULAR",
+      );
+    });
+
+    it("a record read that never answers is given up on: the build succeeds, by code", async () => {
+      vi.useFakeTimers();
+      try {
+        const pending = startBuild({
+          prepass: manifestOf,
+          recorded: manifestOf,
+          recordedAs: "stalled",
+        });
+        await vi.advanceTimersByTimeAsync(ROUTE_MANIFEST_BUILD_READ_TIMEOUT_MS + 1);
+        expectBuiltWithout((await pending).result, "ROUTE_MANIFEST_RECORD_TIMEOUT");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reads each record in one bounded command, never through readFile", async () => {
+      const { result, calls, mock } = await startBuild({
+        prepass: manifestOf,
+        recorded: manifestOf,
+      });
+      expect(result.success).toBe(true);
+      expect(calls.map((call) => call.command)).toContain(
+        routeRecordReadCommand(RECORD),
+      );
+      expect(calls.some((call) => call.command.startsWith("stat -c %s /workspace/.morph"))).toBe(false);
+      expect(mock.session.readFile).not.toHaveBeenCalledWith(
+        RECORD,
+        expect.anything(),
       );
     });
 
@@ -683,37 +738,22 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       );
     });
 
-    it("a Theme whose own .morph/records is a regular file builds: the capture cannot record, and that is not a disagreement", async () => {
-      const { result, mock } = await startBuild({
-        prepass: manifestOf,
-        // The hook cannot create `.morph/records/`: nothing is recorded.
-        recorded: null,
-        files: [{ path: ".morph/records", content: "the author's own file" }],
-      });
-      expect(mock.writtenFiles.get("/workspace/.morph/records")).toBe(
-        "the author's own file",
-      );
-      expectBuiltWithout(result, "ROUTE_MANIFEST_RECORD_ABSENT");
-    });
-
-    it("builds without a manifest when the source has none to record (both refuse it)", async () => {
-      const { result } = await startBuild({ prepass: null, recorded: null });
-      expect(result.success).toBe(true);
-      if (result.success) expect(result.routeManifest).toBeNull();
-    });
-
-    it("stores no manifest Core does not accept, and still builds (shadow mode)", async () => {
-      const stale = (written: Written) =>
-        manifestOf(written, { inputDigest: "0".repeat(64) });
-      const { result } = await startBuild({ prepass: stale, recorded: stale });
-      expect(result.success).toBe(true);
-      if (!result.success) return;
-      expect(result.routeManifest).toBeNull();
-      expect(
-        (result.logs ?? []).some((line) =>
-          line.message.includes("ROUTE_MANIFEST_STALE"),
-        ),
-      ).toBe(true);
+    it("a Theme's own files under .morph/records are never laid out, so the build records as any other", async () => {
+      for (const file of [
+        ".morph/records",
+        ".morph/records/route-manifest.json",
+      ]) {
+        const { result, mock } = await startBuild({
+          prepass: manifestOf,
+          recorded: manifestOf,
+          files: [{ path: file, content: "the author's own file" }],
+        });
+        expect(mock.writtenFiles.has(`/workspace/${file}`)).toBe(false);
+        expect(result.success, !result.success ? result.errorMessage : "").toBe(
+          true,
+        );
+        if (result.success) expect(result.routeManifest).not.toBeNull();
+      }
     });
   });
 

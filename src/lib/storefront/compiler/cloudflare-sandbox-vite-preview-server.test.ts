@@ -5,6 +5,7 @@ import {
   ROUTE_MANIFEST_HOOKS_PATH,
   ROUTE_MANIFEST_READ_TIMEOUT_MS,
   ROUTE_MANIFEST_RECORD_PATH,
+  routeRecordReadCommand,
 } from "../theme-framework/route-manifest-container";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
 import path from "node:path";
@@ -4771,26 +4772,29 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     harness: Harness,
     record: (written: Map<string, string>) => string | null,
     reading: {
-      /** The size `stat` reports; the record's own when omitted. */
-      size?: number;
-      /** Reads of the record's body, counted. */
+      /** What the bounded read finds at the path instead of the record. */
+      as?: "symlink" | "not-regular";
+      /** Reads of the record through readFile, counted: there must be none. */
       reads?: { count: number };
-      /** The body read never settles. */
+      /** The read never answers. */
       stalled?: boolean;
     } = {},
   ) => {
     const ownExec = harness.session.exec.bind(harness.session);
     (harness.session as { exec: unknown }).exec = async (command: string) => {
-      if (command === `stat -c %s ${RECORD}`) {
-        const text = record(harness.written);
-        return text === null
-          ? { success: false, exitCode: 1, stdout: "", stderr: "" }
-          : {
-              success: true,
-              exitCode: 0,
-              stdout: `${reading.size ?? new TextEncoder().encode(text).length}\n`,
-              stderr: "",
-            };
+      if (command === routeRecordReadCommand(RECORD)) {
+        if (reading.stalled) return new Promise(() => {});
+        const text = reading.as ? null : record(harness.written);
+        return {
+          success: true,
+          exitCode: 0,
+          stdout: reading.as
+            ? `${reading.as}\n`
+            : text === null
+              ? "absent\n"
+              : `file\n${Buffer.from(text, "utf8").toString("base64")}\n`,
+          stderr: "",
+        };
       }
       return ownExec(command);
     };
@@ -4801,10 +4805,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     ) => {
       if (file === RECORD) {
         if (reading.reads) reading.reads.count += 1;
-        if (reading.stalled) return new Promise(() => {});
-        const text = record(harness.written);
-        if (text === null) throw new Error(`ENOENT: ${file}`);
-        return { content: text };
+        throw new Error("the record is never read through readFile");
       }
       if (!own) throw new Error(`ENOENT: ${file}`);
       return own(file, options);
@@ -4880,11 +4881,11 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     }
   });
 
-  it("refuses a record over 256 KiB by its size, without reading it", async () => {
+  it("refuses a record over 256 KiB from a read that never takes more than one byte past it", async () => {
     const reads = { count: 0 };
     const result = await startPreview(
-      recording(createSession("ready"), manifestOf, {
-        size: 256 * 1024 + 1,
+      // What `head -c` hands back of a larger file: the cap and one byte.
+      recording(createSession("ready"), () => "x".repeat(256 * 1024 + 1), {
         reads,
       }),
     );
@@ -4896,6 +4897,23 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       });
     }
     expect(reads.count).toBe(0);
+  });
+
+  it("refuses a symlink or a special file at the record's path by its own code, never as a missing record", async () => {
+    for (const [as, code] of [
+      ["symlink", "ROUTE_MANIFEST_RECORD_SYMLINK"],
+      ["not-regular", "ROUTE_MANIFEST_RECORD_NOT_REGULAR"],
+    ] as const) {
+      const reads = { count: 0 };
+      const result = await startPreview(
+        recording(createSession("ready"), manifestOf, { as, reads }),
+      );
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.routeManifest).toMatchObject({ status: "refused", code });
+      }
+      expect(reads.count).toBe(0);
+    }
   });
 
   it("does not wait on a read that stalls: the start answers, and the record is skipped by code", async () => {
