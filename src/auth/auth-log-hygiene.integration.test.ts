@@ -37,9 +37,10 @@ const SECRET = "tok_SECRET_log_hygiene_9f3a";
 const AUTH_SECRET = "log-hygiene-integration-secret-0123456789";
 const ORIGIN = "http://localhost:3000";
 
-const mail = vi.hoisted(() => ({ fail: false }));
+const mail = vi.hoisted(() => ({ fail: false, attempts: 0 }));
 vi.mock("@/lib/email", () => ({
   sendAuthVerificationEmail: async () => {
+    mail.attempts += 1;
     if (mail.fail)
       throw new Error(`smtp refused ${"tok_SECRET_log_hygiene_9f3a"}`);
   },
@@ -95,6 +96,7 @@ afterAll(async () => {
 
 afterEach(() => {
   mail.fail = false;
+  mail.attempts = 0;
   vi.restoreAllMocks();
 });
 
@@ -174,7 +176,7 @@ describe("Better Auth request logging", () => {
     const a = await auth();
     mail.fail = true;
     const lines = captureConsole();
-    await a.handler(
+    const response = await a.handler(
       new Request(`${ORIGIN}/api/auth/email-otp/send-verification-otp`, {
         method: "POST",
         headers: { origin: ORIGIN, "content-type": "application/json" },
@@ -185,7 +187,14 @@ describe("Better Auth request logging", () => {
       }),
     );
     expectNoLeak(lines);
-    expect(lines.some((l) => l.includes("[better-auth]"))).toBe(true);
+    // Delivery was attempted and failed; Better Auth still answers success
+    // (the send runs through runInBackgroundOrAwait) and logs the failure
+    // through the configured logger, as a fixed category.
+    expect(mail.attempts).toBe(1);
+    expect(response.status).toBe(200);
+    expect(
+      lines.some((l) => l.includes("[better-auth] background task failed")),
+    ).toBe(true);
   });
 
   it("a rejected callback URL is reported without the URL", async () => {
