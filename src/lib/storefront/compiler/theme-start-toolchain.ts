@@ -59,14 +59,19 @@ export const THEME_START_BUILD_DEPENDENCIES: Readonly<Record<string, string>> =
  * From the history of the Starter template: before 2026-08-25 it declared
  * `react` and `react-dom` as `^19.0.0` and no build dependencies; since then
  * it spreads the constants above, whose `vite` was `7.2.7` until 2026-09-05
- * and whose `@cloudflare/vite-plugin` was `1.50.0` until 2026-10-03. Add the
- * old value here whenever a pin above changes.
+ * and whose `@cloudflare/vite-plugin` was `1.50.0` until 2026-10-03. The
+ * 2026-12-02 move to react-start 1.168.61 (Starter 33) replaced the router,
+ * Start and router plugin pins together. Add the old value here whenever a
+ * pin above changes.
  */
 export const PREVIOUS_THEME_START_DEPENDENCY_VERSIONS: Readonly<
   Record<string, readonly string[]>
 > = {
   react: ["^19.0.0"],
   "react-dom": ["^19.0.0"],
+  "@tanstack/react-router": ["1.170.18"],
+  "@tanstack/react-start": ["1.168.32"],
+  "@tanstack/router-plugin": ["1.168.23"],
   vite: ["7.2.7"],
   "@cloudflare/vite-plugin": ["1.50.0"],
 };

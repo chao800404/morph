@@ -51,7 +51,7 @@ function loader(options: {
           }),
         }),
         createServerFn: () => ({
-          inputValidator: (validate: (input: unknown) => unknown) => ({
+          validator: (validate: (input: unknown) => unknown) => ({
             handler:
               (handler: (ctx: { data: unknown }) => Promise<unknown>) =>
               async ({ data }: { data: unknown }) =>

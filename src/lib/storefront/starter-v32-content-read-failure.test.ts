@@ -60,7 +60,7 @@ function candidate(side: Side, pagesGet: (path: string) => Promise<unknown>) {
         // The server function as the handler it wraps: input validated, then
         // the handler's answer or its rejection, as Start returns them.
         createServerFn: () => ({
-          inputValidator: (validate: (input: unknown) => unknown) => ({
+          validator: (validate: (input: unknown) => unknown) => ({
             handler:
               (handler: (ctx: { data: unknown }) => Promise<unknown>) =>
               async ({ data }: { data: unknown }) =>

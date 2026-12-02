@@ -186,7 +186,7 @@ describe("seeding a client-lane Theme", () => {
 
   it("stays on Starter 31 while the current Starter is 32", () => {
     // The bump to 32 moves neither the lane's version nor its fixture.
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(32);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
     expect(CLIENT_LANE_STARTER_VERSION).toBe(31);
     expect(GUARD_STARTER_VERSION).toBe(31);
     expect(fixture.starterVersion).toBe(31);

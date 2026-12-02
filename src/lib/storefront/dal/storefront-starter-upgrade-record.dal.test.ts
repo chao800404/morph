@@ -3140,7 +3140,7 @@ describe("a Starter 31 Theme reviewed for Starter 32 (the real detection)", () =
   });
 
   it("offers 32's content module in place of 31's untouched one, and nothing else", async () => {
-    expect(CURRENT).toBe(32);
+    expect(CURRENT).toBe(33);
     const reviewed = await review();
     expect(reviewed.versionState).toBe("available");
     expect(reviewed.review.changes).toEqual([
@@ -3196,7 +3196,7 @@ describe("a Starter 31 Theme reviewed for Starter 32 (the real detection)", () =
       workspace.files.get(THEME_ID)!.find((file) => file.path === CONTENT)
         ?.content,
     ).toBe(STARTER_THEME_CONTENT_MODULE_SOURCE);
-    expect(storedRow().metadata.starterTemplateVersion).toBe(32);
+    expect(storedRow().metadata.starterTemplateVersion).toBe(33);
     expect(storedRuntime()).toEqual({ preview_runtime: "start" });
   });
 
@@ -3225,7 +3225,7 @@ describe("a Starter 31 Theme reviewed for Starter 32 (the real detection)", () =
       workspace.files.get(THEME_ID)!.find((file) => file.path === CONTENT)
         ?.content,
     ).toBe(authored);
-    expect(storedRow().metadata.starterTemplateVersion).toBe(32);
+    expect(storedRow().metadata.starterTemplateVersion).toBe(33);
     expect(storedRuntime()).toEqual({ preview_runtime: "client" });
   });
 });

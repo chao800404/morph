@@ -138,7 +138,7 @@ const CONTENT = "src/morph/content.ts";
  * match `starter-history-upgrade.test.ts`); a new Starter version changes
  * them, and this check makes that a decision rather than a drift.
  */
-const UPGRADE_TARGET_STARTER = 32;
+const UPGRADE_TARGET_STARTER = 33;
 /**
  * The files versions 29 (the layout) and 30 (the content module) changed.
  * Version 31 (#433) changed no file: it re-offers the content migration to

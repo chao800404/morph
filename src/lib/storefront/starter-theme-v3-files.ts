@@ -2811,7 +2811,7 @@ export const morph = {
  * needs the full Start preview (`sourceRequiresStartPreview`): every Starter
  * write of it is held to a Theme that records `start`.
  */
-export const STARTER_THEME_CONTENT_MODULE_SOURCE = `import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
+export const LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE = `import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
 import { morph as hostedMorph } from "@morph/sdk/start";
 import { createContext, useContext } from "react";
 
@@ -4076,6 +4076,33 @@ function CustomerAccountRoute() {
   );
 }
 `;
+
+/**
+ * The content module, Starter 33 (2026-12-02).
+ *
+ * Starter 32's module (`LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE`, kept
+ * byte for byte above) with one call renamed: the server function declares
+ * its input check through `.validator()`, where 32 wrote `.inputValidator()`.
+ * Start 1.168.61 has both and warns that the second is deprecated; Start
+ * 1.170.39 removed it. Writing the one both have lets a Theme keep building
+ * across the next toolchain move. The check itself, the handler, the exports
+ * and every other byte are Starter 32's, so everything said of that module
+ * above holds for this one.
+ *
+ * Derived, not copied, so the two cannot drift apart by accident; the next
+ * change to the module replaces this with its own source.
+ * starter-v33-content-module.test.ts holds the 32 bytes and the difference.
+ */
+export const STARTER_THEME_CONTENT_MODULE_SOURCE = (() => {
+  const from = ".inputValidator(";
+  const source = LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE;
+  if (source.split(from).length !== 2) {
+    throw new Error(
+      "Starter 32's content module must call .inputValidator() exactly once.",
+    );
+  }
+  return source.replace(from, ".validator(");
+})();
 
 export const STARTER_THEME_V4_NEW_FILES = [
   {

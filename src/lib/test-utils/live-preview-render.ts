@@ -136,25 +136,30 @@ function createInProcessServerFn() {
       `live-preview-render: createServerFn().${step}() is not modelled by this harness`,
     );
   };
-  const builder = (validate?: (data: unknown) => unknown) => ({
+  const withValidator = (step: string, check: unknown) => {
+    if (typeof check !== "function") {
+      return unsupported(`${step}(<non-function>)`)();
+    }
+    return builder((data) => {
+      const checked = (check as (data: unknown) => unknown)(data);
+      if (checked instanceof Promise) {
+        throw new Error(
+          `live-preview-render: an async ${step} is not modelled by this harness`,
+        );
+      }
+      return checked;
+    });
+  };
+  const builder = (
+    validate?: (data: unknown) => unknown,
+  ): Record<string, unknown> => ({
     middleware: unsupported("middleware"),
-    validator: unsupported("validator"),
     // A function validator, run on the input before the handler as Start does.
     // A schema object (with `.parse`) or an async validator is not modelled.
-    inputValidator: (check: unknown) => {
-      if (typeof check !== "function") {
-        return unsupported("inputValidator(<non-function>)")();
-      }
-      return builder((data) => {
-        const checked = (check as (data: unknown) => unknown)(data);
-        if (checked instanceof Promise) {
-          throw new Error(
-            "live-preview-render: an async inputValidator is not modelled by this harness",
-          );
-        }
-        return checked;
-      });
-    },
+    // `.validator()` is what Starter 33 writes; `.inputValidator()` is the
+    // same step under the name Starter 32 used, which Start 1.168.61 still has.
+    validator: (check: unknown) => withValidator("validator", check),
+    inputValidator: (check: unknown) => withValidator("inputValidator", check),
     handler:
       (handle: (context: { data: unknown; context: object }) => unknown) =>
       async (options?: { data?: unknown }) =>

@@ -223,19 +223,23 @@ describe("Starter history fixtures", () => {
     );
   });
 
-  it("v28 is the current Starter apart from the files versions 29 and 30 changed", () => {
+  it("v28 is the current Starter apart from the files versions 29 and 30 changed, and the pins 33 moved", () => {
     const { differs, extra, missing } = diffAgainstCurrent(workspace(28));
     expect({ differs, extra, missing }).toEqual({
-      differs: ["src/layouts/StorefrontLayout.tsx", "src/morph/content.ts"],
+      differs: [
+        "package.json",
+        "src/layouts/StorefrontLayout.tsx",
+        "src/morph/content.ts",
+      ],
       extra: [],
       missing: [],
     });
   });
 
-  it("v29 is the current Starter apart from the one file version 30 changed", () => {
+  it("v29 is the current Starter apart from the one file version 30 changed, and the pins 33 moved", () => {
     const { differs, extra, missing } = diffAgainstCurrent(workspace(29));
     expect({ differs, extra, missing }).toEqual({
-      differs: ["src/morph/content.ts"],
+      differs: ["package.json", "src/morph/content.ts"],
       extra: [],
       missing: [],
     });
@@ -285,9 +289,19 @@ describe("upgrading whole Starter workspaces from history", () => {
       differs: ["package.json", ...SECTION_REEXPORTS],
       missing: [],
     },
-    28: { extra: [], differs: [], missing: [] },
-    29: { extra: [], differs: [], missing: [] },
+    // Starter 33 (2026-12-02) moved the router, Start and router plugin pins,
+    // so these two have their package.json corrected like the older ones:
+    // equal as JSON, and serialised by the upgrade with a trailing newline.
+    28: { extra: [], differs: ["package.json"], missing: [] },
+    29: { extra: [], differs: ["package.json"], missing: [] },
   };
+
+  /**
+   * The first Starter version whose package.json carries the current
+   * toolchain pins. They moved after v26 and again at 33, so no history
+   * fixture has them: every one is corrected by the upgrade.
+   */
+  const FIRST_VERSION_WITH_CURRENT_PINS = 33;
 
   /** Passes that changed something before the workspace stopped changing. */
   const PASSES_TO_SETTLE: Record<number, number> = {
@@ -368,11 +382,11 @@ describe("upgrading whole Starter workspaces from history", () => {
         export: "default",
       });
 
-      // The toolchain pins it ships with moved after v26, so the old
-      // workspace is refused until the upgrade corrects them.
+      // The toolchain pins it ships with moved after v26 and again at 33, so
+      // the old workspace is refused until the upgrade corrects them.
       const old = () =>
         normalizeRevisionSnapshot(snapshot(workspace(v)), "rev");
-      if (v >= 28) expect(old).not.toThrow();
+      if (v >= FIRST_VERSION_WITH_CURRENT_PINS) expect(old).not.toThrow();
       else expect(old).toThrow(/INVALID_START_PACKAGE/);
     });
 
@@ -381,7 +395,7 @@ describe("upgrading whole Starter workspaces from history", () => {
       const pkg = settled.files.find((file) => file.path === "package.json")!;
       const current = currentStarter.get("package.json")!;
       expect(JSON.parse(pkg.content)).toEqual(JSON.parse(current));
-      if (v >= 28) expect(pkg.content).toBe(current);
+      if (v >= FIRST_VERSION_WITH_CURRENT_PINS) expect(pkg.content).toBe(current);
       // The upgrade serialises with a trailing newline; a new Theme has none.
       else expect(pkg.content).toBe(`${current}\n`);
     });
@@ -559,7 +573,7 @@ describe("upgrading whole Starter workspaces from history", () => {
         );
         const settled = upgradeToFixedPoint(before, v);
         const pkg = settled.files.find((f) => f.path === "package.json")!;
-        if (v >= 28) {
+        if (v >= FIRST_VERSION_WITH_CURRENT_PINS) {
           // Pins are current: nothing to correct, so the bytes are the author's.
           expect(pkg.content).toBe(edited);
           expect(

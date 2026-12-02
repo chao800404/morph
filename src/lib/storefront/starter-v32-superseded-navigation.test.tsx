@@ -74,7 +74,7 @@ function starterSite() {
       // In the browser the server function is a request of its own; its
       // handler's answer is what that request returns.
       createServerFn: () => ({
-        inputValidator: (validate: (input: unknown) => unknown) => ({
+        validator: (validate: (input: unknown) => unknown) => ({
           handler:
             (handler: (ctx: { data: unknown }) => Promise<unknown>) =>
             async ({ data }: { data: unknown }) =>

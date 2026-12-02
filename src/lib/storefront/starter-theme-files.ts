@@ -26,6 +26,7 @@ import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_V14_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V29_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE,
+  LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
   LEGACY_STARTER_THEME_INDEX_SOURCE,
   LEGACY_STARTER_THEME_LAYOUT_MARKED_SOURCE,
   LEGACY_STARTER_THEME_LAYOUT_ALWAYS_VISIBLE_SOURCE,
@@ -1484,7 +1485,11 @@ function planStarterThemeWorkspaceWrites(
         // Before its reads went through the hosted SDK, and while a failed
         // server read still answered with empty content (Starter 32).
         existingContentModule.content ===
-          LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE)
+          LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE ||
+        // While its server function declared its input check through
+        // `.inputValidator()`, which Start has since removed (Starter 33).
+        existingContentModule.content ===
+          LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE)
     ) {
       upgrades.push({
         path: existingContentModule.path,
