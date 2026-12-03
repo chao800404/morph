@@ -1448,21 +1448,23 @@ function planStarterThemeWorkspaceWrites(
     if (
       existingRootRoute &&
       targetRootRoute &&
+      // What is written is Starter 33's root, which imports what only its
+      // content module exports (loadLayoutSlots). So whichever untouched
+      // root this replaces, it is written only where that module is, or is
+      // about to be, the Starter's: never beside an author's own module,
+      // where it would not build.
+      starterContentModuleAfterUpgrade(
+        existingByPath.get("src/morph/content.ts")?.content,
+        targetByPath.get("src/morph/content.ts")?.content,
+      ) &&
       (existingRootRoute.content === LEGACY_STARTER_THEME_ROOT_ROUTE_SOURCE ||
         // Renders the shell but never loads slot values, so an edited heading
         // stayed in the Document and the site kept showing component defaults.
         existingRootRoute.content ===
           LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE ||
         // Read a page's content even for an address no route matches
-        // (Starter 33 reads the shared layout's there). Starter 33's root
-        // imports what only its content module exports, so it is written
-        // only where that module is, or is about to be, the Starter's.
-        (existingRootRoute.content ===
-          LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE &&
-          starterContentModuleAfterUpgrade(
-            existingByPath.get("src/morph/content.ts")?.content,
-            targetByPath.get("src/morph/content.ts")?.content,
-          )))
+        // (Starter 33 reads the shared layout's there).
+        existingRootRoute.content === LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE)
     ) {
       upgrades.push({
         path: existingRootRoute.path,
