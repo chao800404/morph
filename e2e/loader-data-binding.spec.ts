@@ -2214,6 +2214,8 @@ function PlainRoute() {
     const held: string[] = [];
     // The chunks still held when the bridge said it started: what it ran ahead of.
     let heldAtBridgeStart: string[] | null = null;
+    // How many chunks had been held by then: the hold must come first.
+    let heldBeforeBridgeStart = 0;
     page.on("console", (message) => {
       if (message.type() === "error") consoleErrors.push(message.text());
       const text = message.text();
@@ -2221,6 +2223,7 @@ function PlainRoute() {
       frameLines.push(text);
       if (text.includes("frame bridge started") && heldAtBridgeStart === null) {
         heldAtBridgeStart = [...holding];
+        heldBeforeBridgeStart = held.length;
       }
     });
     page.on("pageerror", (error) => consoleErrors.push(error.message));
@@ -2242,9 +2245,9 @@ function PlainRoute() {
         timeout: 60_000,
       })
       .toBe(true);
-    // The hold took effect: a route chunk was held, and none was still held
-    // when the bridge started, which only a wait for hydration explains.
-    expect(held.length, "no preview route chunk was held").toBeGreaterThan(0);
+    // The hold took effect: a route chunk was held before the bridge started,
+    // and none was still held then, which only a wait for hydration explains.
+    expect(heldBeforeBridgeStart, "no preview route chunk was held before the bridge started").toBeGreaterThan(0);
     expect(heldAtBridgeStart, frameLines.join("\n")).toEqual([]);
     expect(
       consoleErrors.filter((text) => /hydrat|did not match|mismatch/i.test(text)),
