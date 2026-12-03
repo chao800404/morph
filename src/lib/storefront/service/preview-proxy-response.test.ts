@@ -194,7 +194,55 @@ describe("bounded recovery of SDK module routing failures", () => {
     expect(proxy).toHaveBeenCalledTimes(1);
   });
 
+  // SDK 0.12.14 fetchPreviewIfRunning: a container-port fetch that fails with
+  // "Network connection lost." is answered with this 500 inside the Sandbox.
+  // Staging 12-03: a cold Start preview's burst of module reads all got a 500
+  // with no JSON code at the same instant, the readiness probe included.
+  const disconnected = () =>
+    new Response("Container suddenly disconnected, try again", {
+      status: 500,
+    });
+
+  it("retries a module the container disconnected from", async () => {
+    const success = new Response("export default {}");
+    const proxy = vi
+      .fn()
+      .mockResolvedValueOnce(disconnected())
+      .mockResolvedValueOnce(success);
+    const pause = vi.fn().mockResolvedValue(undefined);
+    expect(await proxyPreviewModuleRequest(request(), proxy, pause)).toBe(
+      success,
+    );
+    expect(pause.mock.calls).toEqual([[100]]);
+  });
+
+  it("answers a disconnection past the retries with the interruption status", async () => {
+    const proxy = vi.fn().mockImplementation(async () => disconnected());
+    const response = await proxyPreviewModuleRequest(
+      request(),
+      proxy,
+      vi.fn().mockResolvedValue(undefined),
+    );
+    expect(proxy).toHaveBeenCalledTimes(3);
+    expect(response?.status).toBe(PREVIEW_RUNTIME_INTERRUPTED_STATUS);
+  });
+
+  it("never replays a page the container disconnected from", async () => {
+    const refused = disconnected();
+    const proxy = vi.fn().mockResolvedValue(refused);
+    expect(
+      await proxyPreviewModuleRequest(request("/", "GET"), proxy, vi.fn()),
+    ).toBe(refused);
+    expect(proxy).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
+    new Response("Container suddenly disconnected, try again", {
+      status: 502,
+    }),
+    new Response("Container suddenly disconnected, try again.", {
+      status: 500,
+    }),
     new Response("compiler failed", { status: 500 }),
     new Response("Could not reach port 5173 in the container", { status: 500 }),
     new Response("Proxy routing error", { status: 502 }),
