@@ -2197,5 +2197,43 @@ function PlainRoute() {
     expect(again).toContain(PLAIN_STORED);
     await expect(section).toHaveCount(1);
   });
+
+  // CI run 46878180466: Start names its router before its hydrate() has
+  // loaded the matched routes' code, and React hydrates the document only
+  // after that. When that code is slow, a bridge loaded on the router alone
+  // marked <body> first, and React reported the mark as a mismatch. Holding
+  // the preview's route chunks makes that order certain instead of rare.
+  test("the bridge waits for React to hydrate the document, however slow the route code", async ({
+    page,
+  }) => {
+    test.setTimeout(300_000);
+    const consoleErrors: string[] = [];
+    const frameLines: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+      if (message.text().startsWith("[preview-frame] frame ")) frameLines.push(message.text());
+    });
+    page.on("pageerror", (error) => consoleErrors.push(error.message));
+    await page.route(
+      (url) => url.hostname === "127.0.0.1" && url.search.includes("tsr-split"),
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 2_500));
+        await route.continue();
+      },
+    );
+
+    await openPlain(page);
+    await expect
+      .poll(() => frameLines.some((line) => line.includes("frame bridge loaded")), {
+        timeout: 60_000,
+      })
+      .toBe(true);
+    expect(
+      consoleErrors.filter((text) => /hydrat|did not match|mismatch/i.test(text)),
+      consoleErrors.join("\n"),
+    ).toEqual([]);
+    const hydration = frameLines.find((line) => line.includes("frame hydration"));
+    expect(hydration, frameLines.join("\n")).toContain("react=yes");
+  });
 });
 
