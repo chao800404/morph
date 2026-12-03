@@ -21,7 +21,9 @@ import { expectHydrated, savedField } from "../native-acceptance";
 import { themeScopeFromEditorPath, writeThemeFiles } from "../native-compat";
 import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_V14_SOURCE,
+  LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE,
   STARTER_THEME_CONTENT_MODULE_SOURCE,
+  STARTER_THEME_ROOT_ROUTE_SOURCE,
 } from "../../src/lib/storefront/starter-theme-v3-files";
 import { THEME_PREVIEW_SERVER_BASE_PATH } from "../../src/lib/storefront/compiler/theme-preview-dev-server";
 import { STOREFRONT_STARTER_TEMPLATE_VERSION } from "../../src/lib/storefront/default-storefront-document";
@@ -58,6 +60,7 @@ export const SERVER_FN_MODULE =
   "/src/server/storefront/storefront-theme-files.serverFn.ts";
 
 export const CONTENT_MODULE = "src/morph/content.ts";
+export const ROOT_ROUTE = "src/routes/__root.tsx";
 export const PACKAGE = "package.json";
 export const PROBE_ROUTE = "src/routes/pages-probe.tsx";
 export const PROBE_FILE = {
@@ -146,6 +149,25 @@ export async function save(
 
 /** The Starter version below the current one, which the cases start from. */
 export const OLDER = STOREFRONT_STARTER_TEMPLATE_VERSION - 1;
+
+/**
+ * The root a Theme on the older Starter holds, where the shared Theme holds
+ * the current Starter's (the full Start lane). Since Starter 33 the root
+ * imports `loadLayoutSlots` from the content module, which no pre-pages
+ * module exports, so the current root beside one is a workspace no Theme on
+ * an older Starter has: neither Starter 32 nor any before it wrote that root,
+ * and the upgrade replaces the root only beside the current content module.
+ * An empty list where the shared Theme is already on an older Starter (the
+ * client lane's Starter 31), whose root is that Starter's own.
+ */
+export function olderStarterRoot(
+  original: Record<string, string>,
+): Array<{ path: string; content: string }> {
+  if (LANE_STARTER !== STOREFRONT_STARTER_TEMPLATE_VERSION) return [];
+  expect(original[ROOT_ROUTE], ROOT_ROUTE).toBe(STARTER_THEME_ROOT_ROUTE_SOURCE);
+  expect(OLDER, "the older Starter whose root this is").toBe(32);
+  return [{ path: ROOT_ROUTE, content: LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE }];
+}
 
 export function clearStarterVersion() {
   execLocalD1(
