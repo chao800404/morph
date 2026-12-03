@@ -47,13 +47,18 @@ import { insertThrowawayTheme } from "./helpers/throwaway-theme";
  * hold the upgrade's plan for each. Here the plan is not computed or written
  * by the test: the editor's review lists it and its apply writes it.
  *
- *   v28 (source-first, current toolchain pins): the old workspace builds, so
- *       the store publishes Release R0 from v28's own bytes. The review lists
- *       exactly the files versions 29 and 30 changed (the layout, and the
- *       content module's render-context reads); after it is applied the
- *       workspace is the current Starter. A new build is published as R1; the home page and a
- *       non-home route render, a draft edit does not leak, and rolling back
- *       to R0 serves R0's build and content again.
+ *   v28 (source-first, Starter 32's toolchain pins): since Starter 33 moved
+ *       the pins, the old workspace's build is refused (INVALID_START_PACKAGE,
+ *       naming the Starter 33 upgrade) and the live site stays on the
+ *       release it had: a baseline the test publishes itself from the
+ *       current Starter, before it installs v28's files. The review lists
+ *       exactly the files versions 29, 30 and 33 changed (the pins, the
+ *       layout, the content module and the root); after it is applied the
+ *       workspace is the current Starter (package.json equal as JSON). A new
+ *       build is published as R1; the home page and a non-home route render,
+ *       a draft edit does not leak, and rolling back to the baseline serves
+ *       its build, content and source again. Restoring v28's own original
+ *       artifact stays UNVERIFIED, as v20's does below.
  *   v20 (manifest era, flat components, stale toolchain pins): the old
  *       workspace's build is refused (INVALID_START_PACKAGE) and the live site
  *       stays on the release it had. The review brings the pins, Header,
@@ -92,13 +97,15 @@ import { insertThrowawayTheme } from "./helpers/throwaway-theme";
  * of this test's Theme.
  *
  * The two tests do not depend on each other: each sets up its own
- * preconditions (v28: its own Theme, and nothing published yet on this
- * run's D1; v20: its own Theme, baseline release and domain), they are not
+ * preconditions (v28: its own Theme, nothing published yet on this run's
+ * D1, then its baseline release and domain; v20: its own Theme, baseline
+ * release and domain), they are not
  * serial, and either runs alone with `-g` on its title.
  *
- * v28 and v20 bracket the two shapes an upgrade meets: a Starter whose pins
- * still build, and one the build refuses until the upgrade fixes them. v11,
- * v15 and v26 share v20's shape (manifest, flat components, stale pins), and
+ * v28 and v20 bracket the two shapes an upgrade meets: a source-first
+ * Starter, and one from the manifest era with flat components. Since Starter
+ * 33 both have pins the build refuses until the upgrade fixes them. v11, v15
+ * and v26 share v20's shape (manifest, flat components, stale pins), and
  * their plans are held by the unit tests.
  *
  * Containers only: the build, the publish and the release are the container
@@ -677,28 +684,55 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
         "v28 precondition: nothing is published on this run's D1",
       ).toBeNull();
 
-      await installStarter(page, run, V28);
-      await expectOpeningWritesNothing(page, run, 28);
-
-      // R0: published from v28's own bytes.
-      const contentA = `t1-v28-a-${randomUUID().slice(0, 8)}`;
-      await editHeroDraft(page, run, contentA);
+      // Precondition, established here: a release that is serving before the
+      // upgrade. Built and published from the current Starter on this Theme,
+      // because v28's own bytes cannot be built since Starter 33 moved the
+      // toolchain pins. So the rollback below returns to this baseline;
+      // restoring an artifact of v28's own bytes stays unverified.
+      const baselineMarker = `t1-v28-base-${randomUUID().slice(0, 8)}`;
+      await editHeroDraft(page, run, baselineMarker);
       await connectDomain(page, run, host);
       // Before any publish, the domain serves nothing, and not the draft.
       const unpublished = await storefront("/");
       expect(unpublished.status).toBe(404);
-      expect(unpublished.body).not.toContain(contentA);
+      expect(unpublished.body).not.toContain(baselineMarker);
 
-      const r0 = await publishRelease(page, run);
-      const r0Source = releaseSource(r0.releaseId);
-      expect(r0Source).toBeTruthy();
-      const served0 = await run.harness.serveActiveRelease(
-        contentA,
-        r0.releaseId,
+      const baseline = await publishRelease(page, run);
+      const baselineSource = releaseSource(baseline.releaseId);
+      expect(
+        baselineSource,
+        "v28 precondition: the baseline release names its source",
+      ).toBeTruthy();
+      const servedBaseline = await run.harness.serveActiveRelease(
+        baselineMarker,
+        baseline.releaseId,
         origin(host),
       );
-      expect(served0.buildId).toBe(r0.buildId);
-      await expectPublicSite(storefront, contentA, []);
+      expect(servedBaseline.buildId).toBe(baseline.buildId);
+      expect(
+        (await run.harness.publishedState()).active,
+        "v28 precondition: the baseline release is the one serving",
+      ).toBe(baseline.releaseId);
+      await expectPublicSite(storefront, baselineMarker, []);
+
+      await installStarter(page, run, V28);
+      await expectOpeningWritesNothing(page, run, 28);
+
+      // v28's pins are ones an earlier Starter wrote: the build refuses them
+      // and names the upgrade that brings them forward; the live site stays
+      // on the baseline.
+      const releasesBefore = (await run.harness.publishedState()).releases;
+      await build(page);
+      const refused = latestBuild(run);
+      expect(refused?.status).toBe("failed");
+      expect(refused?.error_message ?? "").toContain("INVALID_START_PACKAGE");
+      expect(refused?.error_message ?? "").toContain(
+        `Apply the Starter upgrade (Starter ${STOREFRONT_STARTER_TEMPLATE_VERSION}) in the editor before building again: package.json still has toolchain versions an earlier Starter wrote.`,
+      );
+      const unchanged = await run.harness.publishedState();
+      expect(unchanged.active).toBe(baseline.releaseId);
+      expect(unchanged.releases).toBe(releasesBefore);
+      await expectPublicSite(storefront, baselineMarker, []);
 
       // The reviewed upgrade: the files versions 29, 30 and 33 changed.
       const { after } = await reviewAndApply(page, run, V28_REVIEW);
@@ -712,46 +746,47 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
       expect(JSON.parse(after[PACKAGE]!)).toEqual(
         JSON.parse(run.original[PACKAGE]!),
       );
-      // The home Document was not reset: the draft still holds R0's content.
-      await savedField(page, run.scope, contentA);
+      // The home Document was not reset: the draft still holds the
+      // baseline's.
+      await savedField(page, run.scope, baselineMarker);
       await openEditor(page, run.editorPath);
       await expect(
         page.locator('[data-editor-starter-upgrade="available"]'),
       ).toHaveCount(0);
 
-      // R1: a new build of the upgraded source.
+      // R1: a new build of the upgraded source, published.
       const contentB = `t1-v28-b-${randomUUID().slice(0, 8)}`;
       await editHeroDraft(page, run, contentB);
       const r1 = await publishRelease(page, run);
-      expect(r1.releaseId).not.toBe(r0.releaseId);
+      expect(r1.releaseId).not.toBe(baseline.releaseId);
       expect(r1.buildId, "the upgraded source is built again").not.toBe(
-        r0.buildId,
+        baseline.buildId,
       );
       // serveActiveRelease below refuses a release whose build did not
       // succeed, or one of another Theme.
       const r1Source = releaseSource(r1.releaseId);
       expect(r1Source).toBeTruthy();
-      expect(r1Source).not.toBe(r0Source);
+      expect(r1Source).not.toBe(baselineSource);
       await run.harness.serveActiveRelease(contentB, r1.releaseId, origin(host));
-      await expectPublicSite(storefront, contentB, [contentA]);
+      await expectPublicSite(storefront, contentB, [baselineMarker]);
 
       // A draft edit after the publish stays out of the public site.
       const draftD = `t1-v28-d-${randomUUID().slice(0, 8)}`;
       await editHeroDraft(page, run, draftD);
-      await expectPublicSite(storefront, contentB, [contentA, draftD]);
+      await expectPublicSite(storefront, contentB, [baselineMarker, draftD]);
 
-      // Rolled back to R0, built from v28's own bytes: its own build, content
-      // and source again.
-      await rollBack(page, run, r0.releaseId, r1.releaseId);
+      // After the upgrade is published, the site returns to the release that
+      // was serving before it: its own build, content and source again.
+      await rollBack(page, run, baseline.releaseId, r1.releaseId);
       const restored = await run.harness.serveActiveRelease(
-        contentA,
-        r0.releaseId,
+        baselineMarker,
+        baseline.releaseId,
         origin(host),
       );
-      expect(restored.buildId).toBe(r0.buildId);
-      expect(restored.contentPublicationId).toBe(r0.releaseContent);
-      expect(restored.sourceRevisionId).toBe(r0Source);
-      await expectPublicSite(storefront, contentA, [contentB, draftD]);
+      expect(restored.buildId).toBe(baseline.buildId);
+      expect(restored.contentPublicationId).toBe(baseline.releaseContent);
+      expect(restored.sourceRevisionId).toBe(baselineSource);
+      await expectPublicSite(storefront, baselineMarker, [contentB, draftD]);
     } finally {
       await run.harness.dispose();
     }
