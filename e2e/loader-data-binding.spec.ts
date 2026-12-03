@@ -2209,16 +2209,30 @@ function PlainRoute() {
     test.setTimeout(300_000);
     const consoleErrors: string[] = [];
     const frameLines: string[] = [];
+    // Route chunks held now, and every chunk path held at all.
+    const holding = new Set<string>();
+    const held: string[] = [];
+    // The chunks still held when the bridge said it started: what it ran ahead of.
+    let heldAtBridgeStart: string[] | null = null;
     page.on("console", (message) => {
       if (message.type() === "error") consoleErrors.push(message.text());
-      if (message.text().startsWith("[preview-frame] frame ")) frameLines.push(message.text());
+      const text = message.text();
+      if (!text.startsWith("[preview-frame] frame ")) return;
+      frameLines.push(text);
+      if (text.includes("frame bridge started") && heldAtBridgeStart === null) {
+        heldAtBridgeStart = [...holding];
+      }
     });
     page.on("pageerror", (error) => consoleErrors.push(error.message));
     await page.route(
       (url) => url.hostname === "127.0.0.1" && url.search.includes("tsr-split"),
       async (route) => {
+        const request = route.request().url();
+        held.push(new URL(request).pathname);
+        holding.add(request);
         await new Promise((resolve) => setTimeout(resolve, 2_500));
         await route.continue();
+        holding.delete(request);
       },
     );
 
@@ -2228,6 +2242,10 @@ function PlainRoute() {
         timeout: 60_000,
       })
       .toBe(true);
+    // The hold took effect: a route chunk was held, and none was still held
+    // when the bridge started, which only a wait for hydration explains.
+    expect(held.length, "no preview route chunk was held").toBeGreaterThan(0);
+    expect(heldAtBridgeStart, frameLines.join("\n")).toEqual([]);
     expect(
       consoleErrors.filter((text) => /hydrat|did not match|mismatch/i.test(text)),
       consoleErrors.join("\n"),
