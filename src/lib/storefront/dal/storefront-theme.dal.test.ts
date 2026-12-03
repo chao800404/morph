@@ -16,6 +16,8 @@ import {
 } from "./storefront-theme.dal";
 import { storefrontContentPublicationDal } from "./storefront-content-publication.dal";
 import { storefrontReleaseDal } from "./storefront-release.dal";
+import { storefrontThemeBuildDal } from "./storefront-theme-build.dal";
+import { activateReleaseWithDeployment } from "../service/storefront-release-reconciler";
 import { storefrontPageDal } from "./storefront-page.dal";
 import { storefrontThemeFileDal } from "./storefront-theme-file.dal";
 import { describeContentChanges } from "../editor/unpublished-changes";
@@ -8769,6 +8771,195 @@ describe("publishing one page after a rollback", () => {
     const result = await publish("tpl-home");
     return { p1, p2, release1, release2, result, release3: active() };
   };
+
+  // A release published before the toolchain bump names a build of the
+  // retired Start toolchain. Publish refuses such a build
+  // (PUBLISH_BUILD_TOOLCHAIN_STALE); rolling back to the sealed release must
+  // not: it serves the artifact that release already sealed, without a
+  // rebuild. Driven through the activation the editor's rollback runs
+  // (`activateStorefrontRelease` → `activateReleaseWithDeployment`) with its
+  // DAL ports, and a deployer that records what it was asked to deploy.
+  it("rolls back to a sealed release whose build was made on a retired Start toolchain, serving that build", async () => {
+    const RETIRED_TOOLCHAIN =
+      "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
+    const CURRENT_BUILD = "44444444-4444-4444-8444-444444444444";
+    const manifest = {
+      artifactEntry: "preview/index.html",
+      runtime: {
+        kind: "cloudflare-worker",
+        workerEntry: "runtime/server/index.js",
+        clientAssetsDirectory: "runtime/client",
+      },
+      files: [
+        { path: "runtime/server/index.js", contentType: "application/javascript", sizeBytes: 195, sha256: "0" },
+        { path: "runtime/server/wrangler.json", contentType: "application/json", sizeBytes: 100, sha256: "0" },
+        { path: "runtime/client/assets/app.js", contentType: "application/javascript", sizeBytes: 10, sha256: "0" },
+      ],
+    };
+    sqlite
+      .prepare("UPDATE storefront_theme_builds SET manifest_json = ? WHERE id = ?")
+      .run(JSON.stringify(manifest), BUILD);
+    // The build DAL's own read (getBuildById) selects every column of the
+    // schema; this file's table has only those the publish reads.
+    for (const column of [
+      "input_hash",
+      "dependencies_json",
+      "diagnostics_json",
+      "error_message",
+      "started_at",
+      "completed_at",
+    ]) {
+      sqlite.exec(`ALTER TABLE storefront_theme_builds ADD COLUMN ${column} text`);
+    }
+
+    // Release 1, on the build as it was published: the toolchain then current.
+    const p1 = await publishPage("P1");
+    await publish("tpl-about");
+    const release1 = active();
+    const pins1 = pins(release1.publicationId);
+    expect(pins1).toEqual({
+      "tpl-about": "rev-B1",
+      "tpl-shell": "rev-L1",
+      [PAGE]: p1,
+    });
+
+    // The toolchain moves on: that build now names a retired toolchain, and
+    // the next publish needs a build of the current one.
+    sqlite
+      .prepare("UPDATE storefront_theme_builds SET toolchain_id = ? WHERE id = ?")
+      .run(RETIRED_TOOLCHAIN, BUILD);
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_builds
+          (id, storefront_id, theme_id, source_revision_id, status, artifact_prefix, manifest_json, compiler_id, compiler_version, framework, input_hash_format, toolchain_id, created_at, updated_at)
+         SELECT ?, storefront_id, theme_id, source_revision_id, status, 'themes/theme-a/builds/build-b', manifest_json, compiler_id, compiler_version, framework, input_hash_format, ?, created_at, updated_at
+           FROM storefront_theme_builds WHERE id = ?`,
+      )
+      .run(
+        CURRENT_BUILD,
+        themeToolchainForFramework("tanstack-start").id,
+        BUILD,
+      );
+
+    saveDraft("tpl-about", "B2");
+    const publishWith = (themeBuildId: string) => {
+      const row = templateRow("tpl-about");
+      const { releaseGeneration } = sqlite
+        .prepare(
+          "SELECT release_generation AS releaseGeneration FROM storefront_themes WHERE id = 'theme-a'",
+        )
+        .get() as { releaseGeneration: number };
+      return storefrontThemeDal.publishTemplate({
+        readSourceRevisionFiles: workspaceRevisionFiles,
+        verifyProductionBuild: acceptBuild,
+        deploymentPolicyRequired: true,
+        verifySourceRevision: acceptRevision,
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        templateId: "tpl-about",
+        sourceRevisionId: SOURCE,
+        themeBuildId,
+        expectedDraftRevisionId: row.draftRevisionId,
+        expectedDraftGeneration: row.draftGeneration,
+        expectedReleaseGeneration: releaseGeneration,
+      });
+    };
+    // Publish is gated: the retired build is not published again.
+    await expect(publishWith(BUILD)).rejects.toThrow(
+      /^PUBLISH_BUILD_TOOLCHAIN_STALE: /,
+    );
+    expect(active().releaseId).toBe(release1.releaseId);
+    const published = await publishWith(CURRENT_BUILD);
+    expect(published?.releaseCreated).toBe(true);
+    await storefrontReleaseDal.recordDeployedThemeBuild({
+      storefrontId: "storefront-a",
+      releaseId: published!.releaseId,
+      themeBuildId: CURRENT_BUILD,
+      deploymentPolicyApplied: true,
+    });
+    const release2 = active();
+    expect(release2.releaseId).not.toBe(release1.releaseId);
+
+    // The rollback, as activateStorefrontRelease wires it.
+    const deployer = {
+      kind: "sandbox-wrangler" as const,
+      deploy: vi.fn(async () => ({
+        success: true as const,
+        scriptName: "morph-theme-storefront-a",
+        deploymentId: "dep-rollback",
+        durationMs: 1,
+      })),
+    };
+    const r2Bucket = {
+      get: vi.fn(async () => ({
+        text: async () =>
+          JSON.stringify({
+            name: "morph-theme-build-a",
+            main: "index.js",
+            compatibility_date: "2025-09-02",
+            compatibility_flags: ["nodejs_compat"],
+            no_bundle: true,
+          }),
+      })),
+    };
+    const result = await activateReleaseWithDeployment({
+      releaseId: release1.releaseId,
+      expectedActiveReleaseId: release2.releaseId,
+      deployer,
+      r2Bucket: r2Bucket as never,
+      ports: {
+        getRelease: async (releaseId) => {
+          const release = await storefrontReleaseDal.getById(
+            "storefront-a",
+            releaseId,
+          );
+          return release
+            ? {
+                id: release.id,
+                storefrontId: "storefront-a",
+                themeId: release.themeId,
+                themeBuildId: release.themeBuildId,
+                contentPublicationId: release.contentPublicationId ?? null,
+              }
+            : null;
+        },
+        getBuild: (buildId) => storefrontThemeBuildDal.getBuildById(buildId),
+        activateRelease: (args) => storefrontReleaseDal.activateRelease(args),
+        recordDeployedThemeBuild: (args) =>
+          storefrontReleaseDal.recordDeployedThemeBuild(args),
+      },
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      releaseId: release1.releaseId,
+    });
+    // It deployed release 1's own sealed artifact: the retired build.
+    expect(deployer.deploy).toHaveBeenCalledTimes(1);
+    expect(deployer.deploy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        releaseId: release1.releaseId,
+        themeBuildId: BUILD,
+        artifactPrefix: "themes/theme-a/builds/build-a",
+      }),
+    );
+    // Release 1 is active again, with its own build, source and content.
+    expect(active()).toEqual(release1);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT theme_build_id AS build, source_revision_id AS source FROM storefront_releases WHERE id = ?",
+        )
+        .get(release1.releaseId),
+    ).toEqual({ build: BUILD, source: SOURCE });
+    expect(pins(release1.publicationId)).toEqual(pins1);
+    // The build's frozen record is left as it was.
+    expect(
+      sqlite
+        .prepare("SELECT toolchain_id FROM storefront_theme_builds WHERE id = ?")
+        .get(BUILD),
+    ).toEqual({ toolchain_id: RETIRED_TOOLCHAIN });
+  });
 
   // The agy P1 on 212f745: recording nothing under the operator-managed
   // deployer left every release without the went-live marker, so
