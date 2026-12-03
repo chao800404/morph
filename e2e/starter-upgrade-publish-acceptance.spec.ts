@@ -132,6 +132,7 @@ const SERVER_FN_MODULE =
 const PACKAGE = "package.json";
 const LAYOUT = "src/layouts/StorefrontLayout.tsx";
 const CONTENT = "src/morph/content.ts";
+const ROOT = "src/routes/__root.tsx";
 /**
  * The Starter this run upgrades to. The review lists below are what the
  * review shows for each fixture against this version, file by file (they
@@ -143,11 +144,14 @@ const UPGRADE_TARGET_STARTER = 33;
  * The files versions 29 (the layout) and 30 (the content module) changed.
  * Version 31 (#433) changed no file: it re-offers the content migration to
  * Themes recorded at 30. Version 32 changes the content module again (its
- * reads go through the hosted SDK), a path these lists already name, so they
- * are unchanged; that module needs the full Start preview, so the upgrade is
- * applied only on a Theme that records `start`.
+ * reads go through the hosted SDK), a path these lists already name; that
+ * module needs the full Start preview, so the upgrade is applied only on a
+ * Theme that records `start`. Version 33 moves the toolchain pins
+ * (package.json) and the root route (it reads the shared layout for an
+ * address no route matches); v28's root is Starter 32's, untouched beside
+ * the Starter's own content module, so the upgrade replaces it.
  */
-const V28_REVIEW = [LAYOUT, CONTENT];
+const V28_REVIEW = [PACKAGE, LAYOUT, CONTENT, ROOT];
 const MANIFEST = "morph.theme.json";
 /** A Starter route that is not the home page. */
 const OTHER_ROUTE = "/order-transfer";
@@ -434,7 +438,7 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
     expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(UPGRADE_TARGET_STARTER);
     expect(starterVersion({ scope })).toBe(STOREFRONT_STARTER_TEMPLATE_VERSION);
     // Equal to the current Starter, apart from exactly the files versions
-    // 29 and 30 changed.
+    // 29, 30 and 33 changed.
     for (const file of V28.files) {
       if (V28_REVIEW.includes(file.path)) {
         expect(original[file.path], file.path).not.toBe(file.content);
@@ -696,9 +700,18 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
       expect(served0.buildId).toBe(r0.buildId);
       await expectPublicSite(storefront, contentA, []);
 
-      // The reviewed upgrade: the files versions 29 and 30 changed.
+      // The reviewed upgrade: the files versions 29, 30 and 33 changed.
       const { after } = await reviewAndApply(page, run, V28_REVIEW);
-      expect(againstCurrent(run, after)).toEqual({ differs: [], missing: [] });
+      // As the unit test holds for v28: package.json has the current pins,
+      // serialised by the upgrade with a trailing newline; every other file
+      // is the current Starter's.
+      expect(againstCurrent(run, after)).toEqual({
+        differs: [PACKAGE],
+        missing: [],
+      });
+      expect(JSON.parse(after[PACKAGE]!)).toEqual(
+        JSON.parse(run.original[PACKAGE]!),
+      );
       // The home Document was not reset: the draft still holds R0's content.
       await savedField(page, run.scope, contentA);
       await openEditor(page, run.editorPath);
@@ -798,8 +811,10 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
       // The reviewed upgrade, in full: the pins, Header and Footer, the flat
       // components, the page-owned section entries and the sections/
       // re-exports it creates, the layout, the content module, and the
-      // routes (the home route updated; the account and order-transfer pages
-      // created).
+      // routes (the root and home routes updated; the account and
+      // order-transfer pages created). The root is Starter 32's, which v20
+      // already had, untouched beside the Starter's own content module, so
+      // Starter 33 replaces it.
       const { after } = await reviewAndApply(page, run, [
         PACKAGE,
         "src/components/Header.tsx",
@@ -809,6 +824,7 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
         ...SECTION_REEXPORTS,
         LAYOUT,
         CONTENT,
+        ROOT,
         "src/routes/account.tsx",
         "src/routes/index.tsx",
         "src/routes/order-transfer.tsx",
