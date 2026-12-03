@@ -19,6 +19,12 @@ import {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A Node timer can fire up to a millisecond before Date.now() shows its delay
+// has passed (libuv rounds its loop clock down to whole milliseconds), so a
+// lower bound measured with Date.now() allows that much. CI saw 159 ms for a
+// 160 ms allowance.
+const TIMER_EARLY_MS = 2;
+
 describe("readStepDeadlineMs", () => {
   it("is off when unset or empty", () => {
     assert.equal(readStepDeadlineMs({}), null);
@@ -112,7 +118,7 @@ describe("armStepDeadline", () => {
     assert.equal(events.length, 1);
     assert.equal(events[0][0], "finish");
     assert.ok(
-      events[0][1] >= 150,
+      events[0][1] >= 150 - TIMER_EARLY_MS,
       `teardown began after the grace: ${events[0][1]} ms`,
     );
   });
@@ -141,7 +147,7 @@ describe("armStepDeadline", () => {
       await sleep(400);
       assert.equal(events.length, 1, "force ran once");
       assert.ok(
-        events[0] >= 160 && events[0] < 360,
+        events[0] >= 160 - TIMER_EARLY_MS && events[0] < 360,
         `force at ${events[0]} ms`,
       );
       assert.match(logs[0], /^STEP_DEADLINE: /);
