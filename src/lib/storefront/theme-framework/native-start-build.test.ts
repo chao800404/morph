@@ -437,6 +437,25 @@ describe("a TanStack Start project built with its own configuration", () => {
     }
   });
 
+  it("answers an unknown page whose address is over 500 characters with 404 inside the layout too", async () => {
+    const store = await contentStore("overlong-unknown-page-store", 0);
+    try {
+      const response = await worker!.fetch(
+        `http://localhost/${"x".repeat(600)}`,
+        {
+          redirect: "manual",
+          headers: { "x-morph-content-origin": store.origin },
+        },
+      );
+      const html = await response.text();
+      expect(response.status).toBe(404);
+      expect(html).toContain("Page not found");
+      expect(html).toContain("<footer");
+    } finally {
+      store.close();
+    }
+  });
+
   it("refuses an unknown page too when the layout's content cannot be read, rendering no defaults", async () => {
     // No x-morph-content-origin: the layout read fails, and the not-found
     // page is not shown bare or with the layout's defaults.

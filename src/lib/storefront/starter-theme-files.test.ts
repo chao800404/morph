@@ -1592,6 +1592,49 @@ describe("root route upgrade, Starter 32 to 33", () => {
     ).toBe(false);
   });
 
+  // The same holds for the roots older Starters shipped: whichever root is
+  // replaced, what is written is Starter 33's, which imports loadLayoutSlots.
+  it.each([
+    ["the legacy root with no document shell", LEGACY_STARTER_THEME_ROOT_ROUTE_SOURCE],
+    ["the legacy root that loads no content", LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE],
+    ["Starter 32's root", LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE],
+  ])("never writes Starter 33's root over %s beside an author's content module", (_name, root) => {
+    for (const authoredModule of [
+      `${LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE}\n// the author's\n`,
+      `${LEGACY_STARTER_THEME_CONTENT_MODULE_SOURCE}\n// the author's\n`,
+      "export const mine = 1;\n",
+    ]) {
+      const upgrades = createStarterThemeWorkspaceUpgrade([
+        ...withRoot(root),
+        { id: "content", path: "src/morph/content.ts", content: authoredModule, version: 2 },
+      ] as never);
+      expect(
+        upgrades.some((candidate) => candidate.path === "src/routes/__root.tsx"),
+      ).toBe(false);
+    }
+  });
+
+  it.each([
+    ["the legacy root with no document shell", LEGACY_STARTER_THEME_ROOT_ROUTE_SOURCE],
+    ["the legacy root that loads no content", LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE],
+    ["Starter 32's root", LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE],
+  ])("writes Starter 33's root over %s where the content module is, or becomes, the Starter's", (_name, root) => {
+    for (const starterModule of [
+      STARTER_THEME_CONTENT_MODULE_SOURCE,
+      LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
+      LEGACY_STARTER_THEME_CONTENT_MODULE_SOURCE,
+    ]) {
+      const upgrades = createStarterThemeWorkspaceUpgrade([
+        ...withRoot(root),
+        { id: "content", path: "src/morph/content.ts", content: starterModule, version: 2 },
+      ] as never);
+      expect(
+        upgrades.find((candidate) => candidate.path === "src/routes/__root.tsx")
+          ?.content,
+      ).toBe(STARTER_THEME_ROOT_ROUTE_SOURCE);
+    }
+  });
+
   it("upgrades root and content module together when both are untouched Starter 32", () => {
     const upgrades = createStarterThemeWorkspaceUpgrade([
       ...withRoot(LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE),

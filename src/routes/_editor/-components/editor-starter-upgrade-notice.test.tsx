@@ -289,6 +289,50 @@ describe("EditorStarterUpgradeNotice", () => {
     );
   });
 
+  it("tells the author of a kept root what to change in it, and what their own content module must export first", async () => {
+    fns.review.mockResolvedValue({
+      success: true,
+      data: reviewOf({
+        versionState: "pending",
+        storedVersion: null,
+        starter: {
+          ...STARTER_PART,
+          kept: [
+            { path: "src/routes/__root.tsx", reason: "root-not-found-manual" },
+          ],
+        },
+      }),
+    });
+    renderNotice({
+      status: { ...AVAILABLE, versionState: "pending", storedVersion: null },
+    });
+    const dialog = await openReview();
+    const starter = within(dialog).getByRole("region", {
+      name: "Starter upgrade",
+    });
+    const text =
+      starter.querySelector('[data-kept-reason="root-not-found-manual"]')
+        ?.textContent ?? "";
+    expect(text).toContain("src/routes/__root.tsx");
+    // The change in the root.
+    expect(text).toContain("matches.some((match) => match._notFound)");
+    expect(text).toContain("loadLayoutSlots(location.pathname)");
+    expect(text).toContain("notFoundComponent");
+    // Before it: the export the root will import has to exist. A content
+    // module the author kept does not have it, and the notice says how to
+    // add it, so following the notice cannot leave an unresolved import.
+    const exportStep = text.indexOf(
+      "If src/morph/content.ts is yours, add a loadLayoutSlots export to it first",
+    );
+    expect(exportStep).toBeGreaterThan(-1);
+    expect(exportStep).toBeLessThan(
+      text.indexOf("matches.some((match) => match._notFound)"),
+    );
+    expect(text).toContain('morph.layouts.get("default", { path })');
+    expect(text).toContain('"@morph/sdk/start"');
+    expect(text).toContain("{ slots, hiddenSlots }");
+  });
+
   it("lists every file it leaves alone in the review, each with why, and nowhere else", async () => {
     fns.review.mockResolvedValue({
       success: true,

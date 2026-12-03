@@ -274,6 +274,32 @@ describe("the Starter root route, 32 to 33", () => {
     });
   });
 
+  it("reads the layout for an unmatched address longer than a content path may be, so it is still not found", async () => {
+    // The SDK refuses a path over 500 characters before sending anything
+    // (invalid_path). No page has such a path, so the layout is read as an
+    // address with no page renders it, under a path the SDK accepts.
+    const { pageReads, layoutReads, go } = site();
+    const overlong = `/${"x".repeat(600)}`;
+    const unmatched = await go(overlong);
+    expect(pageReads).toEqual([]);
+    expect(layoutReads).toHaveLength(1);
+    const sent = layoutReads[0]!.replace(/^default:/, "");
+    expect(sent.length).toBeLessThanOrEqual(500);
+    expect(sent.startsWith("/")).toBe(true);
+    expect(overlong.startsWith(sent)).toBe(true);
+    expect(unmatched.some((match) => match._notFound)).toBe(true);
+    expect(unmatched.some((match) => match.status === "error")).toBe(false);
+    expect(rootOf(unmatched).context?.morphContent).toEqual({
+      slots: { header: { title: "store" } },
+      hiddenSlots: ["footer"],
+    });
+
+    // A path the SDK accepts is sent as it is.
+    const exact = `/${"y".repeat(499)}`;
+    await go(exact);
+    expect(layoutReads[1]).toBe(`default:${exact}`);
+  });
+
   it("fails closed when the layout cannot be read for an unmatched address, as for a matched page", async () => {
     const { pageReads, layoutReads, go, failReads } = site();
     failReads();
