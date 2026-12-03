@@ -455,7 +455,8 @@ test.describe("Starter upgrade, reviewed by the author", () => {
 });
 
 /**
- * An unrecorded Starter 31 Theme, upgraded to 32 through the review, on the
+ * An unrecorded Starter 31 Theme, upgraded to the current Starter (32 when
+ * this was written, 33 since) through the review, on the
  * full Start lane. Starter 32's content module reads through a server
  * function, so the server applies it only to a Theme that records `start`
  * (STARTER_UPGRADE_START_PREVIEW_REQUIRED, nothing written otherwise). The
@@ -588,10 +589,14 @@ test.describe("an unrecorded Starter 31 Theme upgraded through the review", () =
     expect(await documentsOf()).toEqual(documentsBefore);
     expect(applies, "switching applies nothing").toEqual([]);
 
-    // 3. Applying is the author's own action: Starter 32 is recorded and runs.
+    // 3. Applying is the author's own action: the current Starter (33 since
+    // the toolchain bump; the title predates it) is recorded and runs.
     await applyReview(page, dialog, /^Apply selected$/);
     expect(applies).toHaveLength(1);
-    expect(row()).toEqual({ preview_runtime: "start", version: 32 });
+    expect(row()).toEqual({
+      preview_runtime: "start",
+      version: STOREFRONT_STARTER_TEMPLATE_VERSION,
+    });
     expect((await filesOf())[CONTENT_MODULE]).toBe(STARTER_THEME_CONTENT_MODULE_SOURCE);
     await page.goto(
       `/store/${own.storefrontId}/themes/${own.themeId}/editor?templateId=${home.id}`,
