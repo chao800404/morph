@@ -43,6 +43,7 @@ function harness() {
   }> = [];
   const refreshed: number[] = [];
   const behind: PreviewContentBehindReason[] = [];
+  let gone = 0;
   let editOpen = false;
   const sync = createPreviewContentSync({
     sync: () => {
@@ -58,6 +59,9 @@ function harness() {
     refresh: (ticket) => refreshed.push(ticket),
     canRefresh: () => !editOpen,
     onBehind: (reason) => behind.push(reason),
+    onServerGone: () => {
+      gone += 1;
+    },
   });
   return {
     sync,
@@ -65,6 +69,7 @@ function harness() {
     confirms,
     refreshed,
     behind,
+    gone: () => gone,
     setEditOpen: (open: boolean) => {
       editOpen = open;
     },
@@ -300,6 +305,40 @@ describe("syncing saved content into a preview that reads it on the server", () 
     h.syncs[0]!.resolve(refused("PREVIEW_CONTENT_NOT_CONFIRMED", 4, 3));
     await settle();
     expect(h.confirms).toEqual([]);
+    expect(h.behind).toEqual([]);
+  });
+
+  // Codex review of a2baa30: the local transport stops the least recently
+  // used preview to make room for another. The editor still framing it then
+  // reconnects at once, instead of waiting for its once-a-minute check.
+  it("reports a preview whose server is no longer running, so the editor reconnects", async () => {
+    const h = harness();
+    h.sync.requestSync();
+    await settle();
+    h.syncs[0]!.resolve({
+      success: false,
+      // As the sidecar client words it.
+      error:
+        'LOCAL_PREVIEW_SIDECAR_500: {"error":"LOCAL_PREVIEW_NOT_RUNNING: There is no preview server for \\"p\\"."}',
+    });
+    await settle();
+    expect(h.gone()).toBe(1);
+    expect(h.behind).toEqual([]);
+  });
+
+  it("reports a server that stopped before it confirmed a written sync", async () => {
+    const h = harness();
+    h.sync.requestSync();
+    await settle();
+    h.syncs[0]!.resolve(refused("PREVIEW_CONTENT_NOT_CONFIRMED", 4, 3));
+    await settle();
+    h.confirms[0]!.answer.resolve({
+      success: false,
+      error:
+        'LOCAL_PREVIEW_NOT_RUNNING: the preview server for "p" stopped before it confirmed ticket 4.',
+    });
+    await settle();
+    expect(h.gone()).toBe(1);
     expect(h.behind).toEqual([]);
   });
 });

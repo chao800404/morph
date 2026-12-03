@@ -9057,6 +9057,19 @@ export function VisualEditorShell({
           { id: "preview-content-behind", duration: 10_000 },
         );
       },
+      // The local transport stopped this preview's server to make room for
+      // another one: reconnect now, as for a sandbox that is gone, rather
+      // than at the next once-a-minute check.
+      onServerGone: () => {
+        const key = previewKeyRef.current;
+        if (!key) return;
+        dispatchPreviewLifecycle({
+          type: "automatic-recovery",
+          key,
+          message: PREVIEW_SANDBOX_GONE_MESSAGE,
+          at: Date.now(),
+        });
+      },
     });
     previewContentSyncRef.current = sync;
     return () => {
