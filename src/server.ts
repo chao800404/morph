@@ -1,5 +1,6 @@
 import type { Register } from "@tanstack/react-router";
 import type { RequestHandler } from "@tanstack/react-start/server";
+import type { PreviewModuleRetry } from "@/lib/storefront/service/preview-proxy-response";
 import { keepImport } from "@/server/keep-import";
 import {
   describeHttpMethod,
@@ -311,11 +312,27 @@ async function forwardToPreviewSandbox(
     // nothing past this point, Theme code included, can receive them.
     const { proxyPreviewModuleRequest, finishPreviewResponse } =
       await loadPreviewResponse();
+    const retries: PreviewModuleRetry[] = [];
     const response = await proxyPreviewModuleRequest(
       request,
       (moduleRequest) =>
         proxyToSandbox(moduleRequest, previewProxyEnv(bindings) as never),
+      undefined,
+      (moduleRetry) => {
+        retries.push(moduleRetry);
+      },
     );
+    for (const moduleRetry of retries) {
+      // A refusal a retry recovered from is otherwise invisible: the response
+      // observation below sees only the final answer. Off the response path.
+      waitUntil(
+        loadPreviewObservation()
+          .then(({ observePreviewModuleRetry }) =>
+            observePreviewModuleRetry(request, moduleRetry),
+          )
+          .catch(() => {}),
+      );
+    }
     if (response) {
       const durationMs = Date.now() - startedAt;
       const { observePreviewProxyResponse, previewResponseObservation } =

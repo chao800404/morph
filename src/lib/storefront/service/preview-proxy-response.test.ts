@@ -271,6 +271,100 @@ describe("bounded recovery of SDK module routing failures", () => {
   });
 });
 
+describe("what a retried module read reports", () => {
+  const request = (path = "/src/components/Hero.tsx", method = "GET") =>
+    new Request(`https://preview.example${path}`, { method });
+  const routingError = () =>
+    new Response("Proxy routing error", { status: 500 });
+  const portUnreachable = () =>
+    new Response("Could not reach port 5173 in the container", { status: 502 });
+  const disconnected = () =>
+    new Response("Container suddenly disconnected, try again", {
+      status: 500,
+    });
+  const pause = () => vi.fn().mockResolvedValue(undefined);
+
+  it("reports each refusal it matched and that the read recovered", async () => {
+    const proxy = vi
+      .fn()
+      .mockResolvedValueOnce(disconnected())
+      .mockResolvedValueOnce(routingError())
+      .mockResolvedValueOnce(new Response("export default {}"));
+    const onRetry = vi.fn();
+    await proxyPreviewModuleRequest(request(), proxy, pause(), onRetry);
+    expect(onRetry.mock.calls).toEqual([
+      [
+        {
+          reasons: ["container-disconnected", "proxy-routing-error"],
+          attempts: 3,
+          recovered: true,
+          status: 200,
+        },
+      ],
+    ]);
+  });
+
+  it("reports a read whose refusals outlasted the retries", async () => {
+    const proxy = vi.fn().mockImplementation(async () => portUnreachable());
+    const onRetry = vi.fn();
+    await proxyPreviewModuleRequest(request(), proxy, pause(), onRetry);
+    expect(onRetry.mock.calls).toEqual([
+      [
+        {
+          reasons: [
+            "port-unreachable",
+            "port-unreachable",
+            "port-unreachable",
+          ],
+          attempts: 3,
+          recovered: false,
+          status: PREVIEW_RUNTIME_INTERRUPTED_STATUS,
+        },
+      ],
+    ]);
+  });
+
+  it("reports nothing for a read that was never refused or never retried", async () => {
+    const onRetry = vi.fn();
+    await proxyPreviewModuleRequest(
+      request(),
+      vi.fn().mockResolvedValue(new Response("export default {}")),
+      pause(),
+      onRetry,
+    );
+    await proxyPreviewModuleRequest(
+      request("/", "GET"),
+      vi.fn().mockResolvedValue(routingError()),
+      pause(),
+      onRetry,
+    );
+    await proxyPreviewModuleRequest(
+      request(),
+      vi.fn().mockResolvedValue(new Response("compiler failed", { status: 500 })),
+      pause(),
+      onRetry,
+    );
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it("answers the read even when reporting it throws", async () => {
+    const success = new Response("export default {}");
+    const proxy = vi
+      .fn()
+      .mockResolvedValueOnce(routingError())
+      .mockResolvedValueOnce(success);
+    const response = await proxyPreviewModuleRequest(
+      request(),
+      proxy,
+      pause(),
+      () => {
+        throw new Error("observer failed");
+      },
+    );
+    expect(response).toBe(success);
+  });
+});
+
 describe("revalidation headers toward the container", () => {
   // A 304 has no body, and a bodiless first response on a fresh pooled
   // container-port tunnel gets the next request on it closed

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   claimStateLookup,
+  observePreviewModuleRetry,
   observePreviewProxyResponse,
   previewResponseObservation,
   previewRouteFromHostname,
@@ -160,5 +161,41 @@ describe("observePreviewProxyResponse", () => {
       readContainerState: async () => "healthy",
     });
     expect(log.lines()).toEqual([]);
+  });
+});
+
+describe("observePreviewModuleRetry", () => {
+  it("records the refusals a module read was retried past, and nothing private", () => {
+    const log = observedLines();
+    observePreviewModuleRetry(
+      new Request(
+        `http://${HOST}/__morph-theme-preview__/src/components/Hero.tsx?t=1`,
+        { headers: { Cookie: "session=secret" } },
+      ),
+      {
+        reasons: ["port-unreachable", "container-disconnected"],
+        attempts: 3,
+        recovered: true,
+        status: 200,
+      },
+    );
+    expect(log.fields()).toEqual([
+      {
+        at: expect.any(String),
+        kind: "retry",
+        previewId: "5f919496efe1c5c71e5c59c2aea22425",
+        port: 5173,
+        method: "GET",
+        path: "/__morph-theme-preview__/src/components/Hero.tsx",
+        status: 200,
+        reasons: ["port-unreachable", "container-disconnected"],
+        attempts: 3,
+        recovered: true,
+      },
+    ]);
+    const text = log.lines().join("\n");
+    expect(text).not.toContain("oyoqfh6fzfykvtz2");
+    expect(text).not.toContain("secret");
+    expect(text).not.toContain("t=1");
   });
 });

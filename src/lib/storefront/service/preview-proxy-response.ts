@@ -61,13 +61,37 @@ function withoutModuleRevalidation(request: Request): Request {
  *   frame never hydrated. The SDK says to try again, so it gets the same
  *   bounded retry.
  */
-const SDK_ROUTING_FAILURES: ReadonlyArray<
-  Readonly<{ status: number; body: RegExp }>
-> = [
-  { status: 500, body: /^Proxy routing error$/ },
-  { status: 502, body: /^Could not reach port \d{1,5} in the container$/ },
-  { status: 500, body: /^Container suddenly disconnected, try again$/ },
-];
+const SDK_ROUTING_FAILURES = [
+  { status: 500, body: /^Proxy routing error$/, reason: "proxy-routing-error" },
+  {
+    status: 502,
+    body: /^Could not reach port \d{1,5} in the container$/,
+    reason: "port-unreachable",
+  },
+  {
+    status: 500,
+    body: /^Container suddenly disconnected, try again$/,
+    reason: "container-disconnected",
+  },
+] as const satisfies ReadonlyArray<
+  Readonly<{ status: number; body: RegExp; reason: string }>
+>;
+
+/** A short label for which of the SDK's refusals above a module read got. */
+export type SdkRoutingFailureReason =
+  (typeof SDK_ROUTING_FAILURES)[number]["reason"];
+
+/**
+ * How a module read the SDK refused went: the refusal each refused attempt
+ * got, in order, how many attempts were made, whether a later attempt got an
+ * answer that was not one of those refusals, and the status sent on.
+ */
+export type PreviewModuleRetry = Readonly<{
+  reasons: ReadonlyArray<SdkRoutingFailureReason>;
+  attempts: number;
+  recovered: boolean;
+  status: number | null;
+}>;
 
 /**
  * The SDK answers a runtime interruption with one of the exact, opaque
@@ -84,6 +108,12 @@ export async function proxyPreviewModuleRequest(
   proxy: (request: Request) => Promise<Response | null>,
   pause: (milliseconds: number) => Promise<void> = (milliseconds) =>
     new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  /**
+   * Told once, after the fact, about a module read that got at least one of
+   * the SDK's refusals, so a retry is not invisible. Observation only: what
+   * it does, or throws, never changes the answer.
+   */
+  onRetry?: (retry: PreviewModuleRetry) => void,
 ): Promise<Response | null> {
   // The client-only runtime's Vite modules live under its base; Start's are
   // at the origin root. Classify the module path, never alter the request URL.
@@ -113,21 +143,41 @@ export async function proxyPreviewModuleRequest(
         path.startsWith("/@id/")) &&
         /\.(?:[cm]?[jt]sx?|css)$/.test(path)));
   const forwarded = moduleRead ? withoutModuleRevalidation(request) : request;
+  const reasons: SdkRoutingFailureReason[] = [];
+  const answer = (
+    response: Response | null,
+    recovered: boolean,
+  ): Response | null => {
+    if (reasons.length > 0 && onRetry) {
+      try {
+        onRetry({
+          reasons,
+          attempts: reasons.length + (recovered ? 1 : 0),
+          recovered,
+          status: response?.status ?? null,
+        });
+      } catch {
+        // Observation never changes the answer.
+      }
+    }
+    return response;
+  };
   for (let attempt = 0; ; attempt++) {
     const response = await proxy(forwarded);
-    const bodies = moduleRead
+    const candidates = moduleRead
       ? SDK_ROUTING_FAILURES.filter(
           ({ status }) => status === response?.status,
-        ).map(({ body }) => body)
+        )
       : [];
-    if (!response || bodies.length === 0) return response;
+    if (!response || candidates.length === 0)
+      return answer(response, response !== null);
     // Only inspect a bounded text body. The SDK uses a short plain-text
     // response, but the container can also return arbitrary 500/502 bodies.
     if (!response.headers.get("content-type")?.startsWith("text/plain"))
-      return response;
+      return answer(response, true);
     const copy = response.clone();
     const reader = copy.body?.getReader();
-    if (!reader) return response;
+    if (!reader) return answer(response, true);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const matches = await Promise.race([
       (async () => {
@@ -147,20 +197,24 @@ export async function proxyPreviewModuleRequest(
           offset += chunk.byteLength;
         }
         const text = new TextDecoder().decode(bytes);
-        return bodies.some((body) => body.test(text));
+        return (
+          candidates.find(({ body }) => body.test(text))?.reason ?? false
+        );
       })(),
       new Promise<false>((resolve) => {
         timer = setTimeout(() => resolve(false), 250);
       }),
     ])
-      .catch(() => false)
+      .catch((): false => false)
       .finally(() => {
         clearTimeout(timer);
         void reader.cancel().catch(() => {});
       });
-    if (!matches) return response;
+    if (!matches) return answer(response, true);
+    reasons.push(matches);
     void response.body?.cancel().catch(() => {});
-    if (attempt === 2) return previewRuntimeInterruptedResponse();
+    if (attempt === 2)
+      return answer(previewRuntimeInterruptedResponse(), false);
     await pause(attempt === 0 ? 100 : 250);
   }
 }
