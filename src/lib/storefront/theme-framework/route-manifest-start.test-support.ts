@@ -52,16 +52,16 @@ export type StartGeneratorPin = Readonly<{
 }>;
 
 /**
- * One entry per exact Start pin Morph supports: 1.167.21 is the managed
+ * One entry per exact Start pin Morph supports: 1.167.41 is the managed
  * toolchain's (`sandbox/toolchains/tanstack-start-1.168`), 1.167.40 the
  * `fixtures/tanstack/start-basic-cloudflare` project's.
  */
 export const START_GENERATOR_PINS: readonly StartGeneratorPin[] = [
   {
-    version: "1.167.21",
-    alias: "router-generator-1-167-21",
+    version: "1.167.41",
+    alias: "router-generator-1-167-41",
     load: async () =>
-      (await import("router-generator-1-167-21")) as unknown as GeneratorModule,
+      (await import("router-generator-1-167-41")) as unknown as GeneratorModule,
   },
   {
     version: "1.167.40",
@@ -255,7 +255,7 @@ async function loadedTreeOracle(
       const leaf = matches.at(-1)!;
       if (
         leaf.routeId === root.id ||
-        matches.some((match) => match.globalNotFound)
+        matches.some((match) => match._notFound)
       ) {
         return null;
       }

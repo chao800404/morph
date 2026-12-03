@@ -9,6 +9,7 @@ import {
   shortToolchainId,
   themeToolchainById,
   themeToolchainForFramework,
+  toolchainPublishProblem,
 } from "./theme-toolchains";
 
 const sha256 = (path: string) =>
@@ -86,5 +87,49 @@ describe("the Sandbox toolchain registry", () => {
         );
       }
     }
+  });
+});
+
+describe("whether a build may still be published on its toolchain", () => {
+  const START = themeToolchainForFramework("tanstack-start");
+  const RETIRED =
+    "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
+
+  it("admits a Start build on the current Start toolchain", () => {
+    expect(
+      toolchainPublishProblem({ framework: "tanstack-start", toolchainId: START.id }),
+    ).toBeNull();
+    // A record from before builds named their framework is a Start build.
+    expect(
+      toolchainPublishProblem({ framework: null, toolchainId: START.id }),
+    ).toBeNull();
+  });
+
+  it("names a Start build made on another toolchain, by both short ids", () => {
+    expect(RETIRED).not.toBe(START.id);
+    expect(
+      toolchainPublishProblem({ framework: "tanstack-start", toolchainId: RETIRED }),
+    ).toBe(
+      `it was built with Start toolchain 333ad450c681, not the current ${START.id.slice(0, 12)}`,
+    );
+  });
+
+  it("refuses a Start build that records no toolchain: it predates every registered one", () => {
+    for (const framework of ["tanstack-start", null, undefined]) {
+      for (const toolchainId of [null, undefined, ""]) {
+        expect(toolchainPublishProblem({ framework, toolchainId })).toBe(
+          "it records no toolchain",
+        );
+      }
+    }
+  });
+
+  it("is a rule for Start builds only", () => {
+    expect(
+      toolchainPublishProblem({ framework: "astro", toolchainId: RETIRED }),
+    ).toBeNull();
+    expect(
+      toolchainPublishProblem({ framework: "astro", toolchainId: null }),
+    ).toBeNull();
   });
 });

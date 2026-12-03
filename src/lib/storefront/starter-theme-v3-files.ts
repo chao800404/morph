@@ -1750,7 +1750,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
 }
 `;
 
-export const STARTER_THEME_ROOT_ROUTE_SOURCE = `import type { ReactNode } from "react";
+export const LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE = `import type { ReactNode } from "react";
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { MorphContentProvider, loadContentSlots } from "../morph/content";
 import StorefrontLayout from "../layouts/StorefrontLayout";
@@ -1798,6 +1798,82 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   );
 }
 `;
+
+/**
+ * The root route, Starter 33 (2026-12-02).
+ *
+ * Starter 32's root (`LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE`, kept byte
+ * for byte above) with one question asked before the content read: whether
+ * the router has already found the location unmatched. Since router-core
+ * 1.171.35 the root's `beforeLoad` runs for such an address too, so the read
+ * ran for a page that does not exist, and where it failed the answer was the
+ * read's error (500) instead of not found (404). The router marks the match
+ * that will show its not-found page (`_notFound`) before any `beforeLoad`
+ * runs. Where one is marked there is no page to read, so the root reads only
+ * the shared layout's content (`loadLayoutSlots`, the SDK's `layouts.get`)
+ * and the router shows the root's `notFoundComponent`, TanStack's own way,
+ * inside the store's layout with its header and footer. That read fails
+ * closed like the page's: a failed one is the root's error, never a bare
+ * page or a layout with its defaults.
+ *
+ * Every matched page reads exactly as before, and a failed read is still the
+ * root's error with no boundary of its own
+ * (starter-v32-content-read-failure.test.ts): nothing here handles a failure.
+ *
+ * Derived, not copied, so the two cannot drift apart by accident.
+ * starter-v33-content-module.test.ts holds the 32 bytes and the behaviour.
+ */
+export const STARTER_THEME_ROOT_ROUTE_SOURCE = (() => {
+  const edits: ReadonlyArray<readonly [string, string]> = [
+    [
+      'import { MorphContentProvider, loadContentSlots } from "../morph/content";',
+      'import { MorphContentProvider, loadContentSlots, loadLayoutSlots } from "../morph/content";',
+    ],
+    [
+      `  beforeLoad: async ({ location }) => ({
+    morphContent: await loadContentSlots(location.pathname),
+  }),
+  component: RootComponent,`,
+      `  // An address no route matches has no page of its own, so only the
+  // shared layout's content is read for it: the router marks that before
+  // this runs, and shows notFoundComponent inside the layout.
+  beforeLoad: async ({ location, matches }) => {
+    if (matches.some((match) => match._notFound)) {
+      return { morphContent: await loadLayoutSlots(location.pathname) };
+    }
+    return {
+      morphContent: await loadContentSlots(location.pathname),
+    };
+  },
+  component: RootComponent,
+  notFoundComponent: NotFoundPage,`,
+    ],
+    [
+      `function RootDocument(`,
+      `function NotFoundPage() {
+  return (
+    <main className="mx-auto max-w-3xl px-6 py-24 text-center">
+      <h1 className="text-3xl font-semibold">Page not found</h1>
+      <p className="mt-4">The page you are looking for does not exist.</p>
+      <a className="mt-8 inline-block underline" href="/">
+        Back to the store
+      </a>
+    </main>
+  );
+}
+
+function RootDocument(`,
+    ],
+  ];
+  let source = LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE;
+  for (const [from, to] of edits) {
+    if (source.split(from).length !== 2) {
+      throw new Error(`Starter 32's root route must contain exactly once: ${from}`);
+    }
+    source = source.replace(from, to);
+  }
+  return source;
+})();
 
 export const STARTER_THEME_ROUTER_SOURCE = `import { createRouter } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
@@ -2811,7 +2887,7 @@ export const morph = {
  * needs the full Start preview (`sourceRequiresStartPreview`): every Starter
  * write of it is held to a Theme that records `start`.
  */
-export const STARTER_THEME_CONTENT_MODULE_SOURCE = `import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
+export const LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE = `import { createIsomorphicFn, createServerFn } from "@tanstack/react-start";
 import { morph as hostedMorph } from "@morph/sdk/start";
 import { createContext, useContext } from "react";
 
@@ -4076,6 +4152,95 @@ function CustomerAccountRoute() {
   );
 }
 `;
+
+/**
+ * The content module, Starter 33 (2026-12-02).
+ *
+ * Starter 32's module (`LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE`, kept
+ * byte for byte above) with the layout read added (`loadLayoutSlots`, for
+ * the root's not-found page; see `STARTER_THEME_ROOT_ROUTE_SOURCE`) and one
+ * call renamed: the server function declares
+ * its input check through `.validator()`, where 32 wrote `.inputValidator()`.
+ * Start 1.168.61 has both and warns that the second is deprecated; Start
+ * 1.170.39 removed it. Writing the one both have lets a Theme keep building
+ * across the next toolchain move. The check itself, the handler, the exports
+ * and every other byte are Starter 32's, so everything said of that module
+ * above holds for this one.
+ *
+ * Derived, not copied, so the two cannot drift apart by accident; the next
+ * change to the module replaces this with its own source.
+ * starter-v33-content-module.test.ts holds the 32 bytes and the difference.
+ */
+export const STARTER_THEME_CONTENT_MODULE_SOURCE = (() => {
+  const pageRead = `  .handler(({ data }) => hostedMorph.pages.get(data));
+`;
+  const errorCodes = `/**
+ * Why a page could not be read. A closed set, so a route can show something
+`;
+  const edits: ReadonlyArray<readonly [string, string]> = [
+    [".inputValidator(", ".validator("],
+    [
+      pageRead,
+      `${pageRead}
+/**
+ * The shared layout's content alone, as one address renders it: what the
+ * header and footer need where the address has no page of its own (the
+ * root's not-found page). Read like a page, through the hosted SDK.
+ */
+const readLayout = createServerFn({ method: "GET" })
+  .validator((path: unknown) => {
+    if (typeof path !== "string") throw new Error("A page path is a string.");
+    return path;
+  })
+  .handler(({ data }) => hostedMorph.layouts.get("default", { path: data }));
+`,
+    ],
+    [
+      errorCodes,
+      `/**
+ * Loads the shared layout's published content for an address no route
+ * matches, so its not-found page keeps the store's header and footer. The
+ * page's own content is not read: there is no page. It fails as
+ * loadContentSlots does: a failed or refused read rejects with
+ * MorphContentError and is never answered with empty content.
+ *
+ * The layout is read as the address renders it. An address longer than a
+ * content path may be (500 characters) is no page's, and the read would be
+ * refused before it was sent, so it is read under its first 500 characters:
+ * still an address with no page, and still not found.
+ */
+export const loadLayoutSlots = createIsomorphicFn()
+  .client(async (pathname: string): Promise<MorphContent> => {
+    try {
+      return withLivePreviewEdits(pathname, toContent(await readLayout({ data: layoutReadPath(pathname) })));
+    } catch (error) {
+      throw contentError(error);
+    }
+  })
+  .server(async (pathname: string): Promise<MorphContent> => {
+    try {
+      return toContent(await readLayout({ data: layoutReadPath(pathname) }));
+    } catch (error) {
+      throw contentError(error);
+    }
+  });
+
+function layoutReadPath(pathname: string): string {
+  return pathname.length > 500 ? pathname.slice(0, 500) : pathname;
+}
+
+${errorCodes}`,
+    ],
+  ];
+  let source = LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE;
+  for (const [from, to] of edits) {
+    if (source.split(from).length !== 2) {
+      throw new Error(`Starter 32's content module must contain exactly once: ${from}`);
+    }
+    source = source.replace(from, to);
+  }
+  return source;
+})();
 
 export const STARTER_THEME_V4_NEW_FILES = [
   {

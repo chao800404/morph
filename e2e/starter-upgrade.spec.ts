@@ -16,6 +16,8 @@ import {
   STATE_DIR,
   scope,
   CONTENT_MODULE,
+  ROOT_ROUTE,
+  olderStarterRoot,
   PACKAGE,
   PROBE_ROUTE,
   PROBE_FILE,
@@ -113,6 +115,7 @@ test.describe("Starter upgrade, reviewed by the author", () => {
     await save(page, [
       { path: CONTENT_MODULE, content: original[CONTENT_MODULE]! },
       { path: PACKAGE, content: original[PACKAGE]! },
+      { path: ROOT_ROUTE, content: original[ROOT_ROUTE]! },
     ]);
     await page.context().close();
   });
@@ -179,7 +182,11 @@ test.describe("Starter upgrade, reviewed by the author", () => {
     // The probe imports morph, which the pre-pages module does not export.
     const removed = await removeThemeFiles(page, scope!, [PROBE_ROUTE]);
     expect(removed.success, JSON.stringify(removed)).toBe(true);
-    await save(page, [{ path: CONTENT_MODULE, content: EDITED_PRE_PAGES_MODULE }]);
+    // With the older Starter's root, as such a Theme holds (olderStarterRoot).
+    await save(page, [
+      { path: CONTENT_MODULE, content: EDITED_PRE_PAGES_MODULE },
+      ...olderStarterRoot(original),
+    ]);
     setStarterVersion(OLDER);
     const before = await workspace(page);
 

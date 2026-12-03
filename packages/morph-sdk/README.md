@@ -215,7 +215,7 @@ Three kinds of file reach a Theme's workspace from the platform rather than from
 
 - A generator (or the existing SDK one) renders each wrapper with fixed canonical inputs: the native wrapper config, hooks and loader; the platform `vite.config.ts` and `wrangler.json` of a canonical Start fixture in mode `"build"`; the Astro wrapper. Build-specific values are left out: build id, workspace roots and content. The generator emits `MORPH_WRAPPER_HASH`, and its `--check` freshness test fails when a wrapper changes without regeneration.
 - `compilerVersion` becomes `<toolchain>+morph-sdk.<12 hex>.wrap.<8 hex>`. Astro gets `<astro>+wrap.<8 hex>`.
-- The column's 50-character input limit holds: `1.168.32+morph-sdk.<12>.wrap.<8>` is 45 characters.
+- The column's 50-character input limit holds: `1.168.61+morph-sdk.<12>.wrap.<8>` is 45 characters.
 - Existing records keep their frozen value and still verify. A new build gets a new tuple, so a reuse match can no longer cross a wrapper change.
 
 One side effect of (a): a platform build of a legacy Theme with no route registry also records the SDK suffix, though its workspace carries no SDK. This only makes an identity change more often than needed. It never makes one too rarely.

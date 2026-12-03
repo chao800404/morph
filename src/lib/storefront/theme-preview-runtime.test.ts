@@ -72,7 +72,7 @@ describe("what a new Theme records", () => {
 
   it("records start from Starter 32, the current one, on", () => {
     expect(FIRST_STARTER_VERSION_RECORDING_START_PREVIEW).toBe(32);
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(32);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
     expect(
       defaultPreviewRuntimeForNewTheme(STOREFRONT_STARTER_TEMPLATE_VERSION),
     ).toBe("start");

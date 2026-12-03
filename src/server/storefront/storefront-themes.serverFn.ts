@@ -1018,6 +1018,14 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           { error: "PUBLISH_BUILD_GUARD_STALE" },
         );
       }
+      // A succeeded build made on an earlier Start toolchain: the same,
+      // said for its own reason (theme-toolchains.ts).
+      if (message.includes("PUBLISH_BUILD_TOOLCHAIN_STALE")) {
+        return fail(
+          "Build Preview again: this build was made with an earlier toolchain that has since had a security update. The existing release is unchanged.",
+          { error: "PUBLISH_BUILD_TOOLCHAIN_STALE" },
+        );
+      }
       if (
         message.includes("PUBLISH_BUILD_NOT_FOUND") ||
         message.includes("PUBLISH_BUILD_NOT_READY") ||

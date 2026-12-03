@@ -182,7 +182,7 @@ const PAGE_ROWS: PageRow[] = [
     noPage: ["/shop/products"],
   },
   {
-    name: "Codex: a pathless layout with no index serves no page at its path (globalNotFound)",
+    name: "Codex: a pathless layout with no index serves no page at its path (_notFound)",
     files: ["_auth.tsx", "_auth/account.tsx"],
     pages: { "/account": "src/routes/_auth/account.tsx" },
     noPage: ["/", "/missing"],

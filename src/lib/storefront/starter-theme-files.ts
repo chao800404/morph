@@ -26,6 +26,7 @@ import {
   LEGACY_STARTER_THEME_CONTENT_MODULE_V14_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V29_SOURCE,
   LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE,
+  LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE,
   LEGACY_STARTER_THEME_INDEX_SOURCE,
   LEGACY_STARTER_THEME_LAYOUT_MARKED_SOURCE,
   LEGACY_STARTER_THEME_LAYOUT_ALWAYS_VISIBLE_SOURCE,
@@ -35,6 +36,7 @@ import {
   LEGACY_STARTER_THEME_HOME_ROUTE_SLOTLESS_SOURCE,
   LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE,
   LEGACY_STARTER_THEME_ROOT_ROUTE_SOURCE,
+  LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE,
   LEGACY_STARTER_THEME_STOREFRONT_PAGE_ROUTE_SOURCE,
   STARTER_THEME_FOOTER_SOURCE,
   STARTER_THEME_V4_NEW_FILES,
@@ -1446,11 +1448,23 @@ function planStarterThemeWorkspaceWrites(
     if (
       existingRootRoute &&
       targetRootRoute &&
+      // What is written is Starter 33's root, which imports what only its
+      // content module exports (loadLayoutSlots). So whichever untouched
+      // root this replaces, it is written only where that module is, or is
+      // about to be, the Starter's: never beside an author's own module,
+      // where it would not build.
+      starterContentModuleAfterUpgrade(
+        existingByPath.get("src/morph/content.ts")?.content,
+        targetByPath.get("src/morph/content.ts")?.content,
+      ) &&
       (existingRootRoute.content === LEGACY_STARTER_THEME_ROOT_ROUTE_SOURCE ||
         // Renders the shell but never loads slot values, so an edited heading
         // stayed in the Document and the site kept showing component defaults.
         existingRootRoute.content ===
-          LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE)
+          LEGACY_STARTER_THEME_ROOT_ROUTE_CONTENTLESS_SOURCE ||
+        // Read a page's content even for an address no route matches
+        // (Starter 33 reads the shared layout's there).
+        existingRootRoute.content === LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE)
     ) {
       upgrades.push({
         path: existingRootRoute.path,
@@ -1469,22 +1483,7 @@ function planStarterThemeWorkspaceWrites(
     if (
       existingContentModule &&
       targetContentModule &&
-      (existingContentModule.content ===
-        LEGACY_STARTER_THEME_CONTENT_MODULE_SOURCE ||
-        existingContentModule.content ===
-          LEGACY_STARTER_THEME_CONTENT_MODULE_V12_SOURCE ||
-        existingContentModule.content ===
-          LEGACY_STARTER_THEME_CONTENT_MODULE_V13_SOURCE ||
-        // Before `morph.pages.get`.
-        existingContentModule.content ===
-          LEGACY_STARTER_THEME_CONTENT_MODULE_V14_SOURCE ||
-        // Before its server reads sent back the render context.
-        existingContentModule.content ===
-          LEGACY_STARTER_THEME_CONTENT_MODULE_V29_SOURCE ||
-        // Before its reads went through the hosted SDK, and while a failed
-        // server read still answered with empty content (Starter 32).
-        existingContentModule.content ===
-          LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE)
+      isLegacyStarterContentModule(existingContentModule.content)
     ) {
       upgrades.push({
         path: existingContentModule.path,
@@ -1977,4 +1976,54 @@ export function createStarterThemeWorkspaceUpgradePlan(
     files: withAdoptedStarterHome(files, deletions, existingFiles),
     deletions,
   };
+}
+
+/**
+ * Whether a content module is an untouched copy of one an earlier Starter
+ * shipped, which the upgrade replaces with the current one.
+ */
+function isLegacyStarterContentModule(content: string): boolean {
+  return (
+    content === LEGACY_STARTER_THEME_CONTENT_MODULE_SOURCE ||
+    content === LEGACY_STARTER_THEME_CONTENT_MODULE_V12_SOURCE ||
+    content === LEGACY_STARTER_THEME_CONTENT_MODULE_V13_SOURCE ||
+    // Before `morph.pages.get`.
+    content === LEGACY_STARTER_THEME_CONTENT_MODULE_V14_SOURCE ||
+    // Before its server reads sent back the render context.
+    content === LEGACY_STARTER_THEME_CONTENT_MODULE_V29_SOURCE ||
+    // Before its reads went through the hosted SDK, and while a failed
+    // server read still answered with empty content (Starter 32).
+    content === LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE ||
+    // Before the layout read, and while its server function declared its
+    // input check through `.inputValidator()` (Starter 33).
+    content === LEGACY_STARTER_THEME_CONTENT_MODULE_V32_SOURCE
+  );
+}
+
+/**
+ * Whether the content module will be the current Starter's once this upgrade
+ * is applied: it already is, it is an untouched earlier copy the upgrade
+ * replaces, or the Theme has none and the current one is what gets added.
+ * An author's own module is kept, and is not.
+ */
+export function starterContentModuleAfterUpgrade(
+  existing: string | undefined,
+  target: string | undefined,
+): boolean {
+  if (target === undefined) return false;
+  return (
+    existing === undefined ||
+    existing === target ||
+    isLegacyStarterContentModule(existing)
+  );
+}
+
+/**
+ * Whether a root route the upgrade keeps still needs Starter 33's change made
+ * by hand: it loads page content in the root (`loadContentSlots`) and never
+ * asks the router's not-found mark, so it reads a page for an address that
+ * has none. A root that does not load content this way is not judged.
+ */
+export function starterRootNeedsNotFoundRead(content: string): boolean {
+  return content.includes("loadContentSlots(") && !content.includes("_notFound");
 }

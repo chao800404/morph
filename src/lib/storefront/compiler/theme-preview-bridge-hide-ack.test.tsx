@@ -77,7 +77,7 @@ type StandInMatch = {
   context: unknown;
   loaderData?: unknown;
   error?: unknown;
-  globalNotFound?: boolean;
+  _notFound?: boolean;
 };
 /**
  * The router the preview hands the bridge, as far as the check reads it:
@@ -95,7 +95,7 @@ const rootMatch = (context: unknown, status = "success"): StandInMatch => ({
 });
 const leafMatch = (
   status = "success",
-  extra: Partial<Pick<StandInMatch, "loaderData" | "error" | "globalNotFound">> = {
+  extra: Partial<Pick<StandInMatch, "loaderData" | "error" | "_notFound">> = {
     loaderData: { released: pendingDeferred() },
   },
 ): StandInMatch => ({
@@ -388,7 +388,7 @@ describe("a hidden section a Suspense fallback stands in for (render finding 2)"
     expect(committed("hero", true)).toBe(false);
   });
 
-  it("does not acknowledge Hide when a match carries error or globalNotFound even if Suspense is suspended", () => {
+  it("does not acknowledge Hide when a match carries error or _notFound even if Suspense is suspended", () => {
     const page = deferredPage(["hero"]);
     page.suspend();
 
@@ -400,7 +400,7 @@ describe("a hidden section a Suspense fallback stands in for (render finding 2)"
 
     showRouter([
       rootMatch(visibility(["hero"])),
-      leafMatch("success", { loaderData: { released: pendingDeferred() }, globalNotFound: true }),
+      leafMatch("success", { loaderData: { released: pendingDeferred() }, _notFound: true }),
     ]);
     expect(committed("hero", false)).toBe(false);
   });

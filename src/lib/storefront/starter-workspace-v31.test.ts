@@ -83,9 +83,9 @@ describe("Starter 31 workspace fixture", () => {
     expect(filesSha256(fixture.files)).toBe(fixture.sha256);
   });
 
-  it("differs from what the init produces at Starter 32 only in the content module", () => {
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(32);
-    expect(produced.metadata.starterTemplateVersion).toBe(32);
+  it("differs from what the init produces at Starter 33 only in the content module, the root route and the package pins", () => {
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
+    expect(produced.metadata.starterTemplateVersion).toBe(33);
 
     expect(produced.files.map((file) => file.path).sort()).toEqual(
       fixture.files.map((file) => file.path).sort(),
@@ -99,11 +99,17 @@ describe("Starter 31 workspace fixture", () => {
       expect(actual.encoding, file.path).toBe(file.encoding);
       expect(actual.isEntry, file.path).toBe(file.isEntry);
     }
-    expect(differing).toEqual([CONTENT_MODULE_PATH]);
+    // The content module since Starter 32, and since Starter 33 the router,
+    // Start and router plugin pins in package.json and the root route.
+    expect(differing.sort()).toEqual([
+      "package.json",
+      CONTENT_MODULE_PATH,
+      "src/routes/__root.tsx",
+    ]);
     expect(filesSha256(produced.files)).not.toBe(fixture.sha256);
   });
 
-  it("holds Starter 31's content module, and the init writes 32's", () => {
+  it("holds Starter 31's content module, and the init writes the current one", () => {
     const pinned = fixture.files.find(
       (file) => file.path === CONTENT_MODULE_PATH,
     );

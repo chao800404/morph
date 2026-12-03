@@ -120,7 +120,7 @@ function countOf(source: string, pattern: RegExp): number {
 
 describe("Starter 32 (narrow A: the read source only)", () => {
   it("is the current Starter, and ships the content module that reads through the hosted SDK", () => {
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(32);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
     expect(fileOf(v32Workspace(), CONTENT)).toBe(
       STARTER_THEME_CONTENT_MODULE_SOURCE,
     );
@@ -167,8 +167,11 @@ describe("Starter 32 (narrow A: the read source only)", () => {
     const module = fileOf(files, CONTENT);
     // One server read entry, one SDK read inside it, and no read of its own.
     expect(module).toContain('from "@morph/sdk/start"');
-    expect(countOf(module, /createServerFn\(/g)).toBe(1);
+    // Since Starter 33 a second server function reads the shared layout
+    // alone, for the not-found page; page content is still read in one place.
+    expect(countOf(module, /createServerFn\(/g)).toBe(2);
     expect(countOf(module, /hostedMorph\.pages\.get\(/g)).toBe(1);
+    expect(countOf(module, /hostedMorph\.layouts\.get\(/g)).toBe(1);
     expect(module).not.toMatch(/\bfetch\(/);
     expect(module).not.toContain("getRequest");
     expect(module).not.toContain("x-morph-content-origin");

@@ -1,4 +1,7 @@
-import { getResponseHeaders } from "@tanstack/react-start/server";
+import {
+  getResponseHeaders,
+  setResponseHeader,
+} from "@tanstack/react-start/server";
 import type { AuthWithAdmin } from "./helpers";
 
 /**
@@ -27,8 +30,11 @@ export async function withoutSessionCookieRewrite<T>(
   auth: AuthWithAdmin,
   run: () => Promise<T>,
 ): Promise<T> {
-  const headers = getResponseHeaders();
-  const before = new Set(headers.getSetCookie());
+  // The response's headers are read here and changed only through Start's
+  // own helper below, never by mutating what `getResponseHeaders()` returned:
+  // later Start versions hand back a detached copy, where a mutation would
+  // change nothing and the cookie would go out after all.
+  const before = new Set(getResponseHeaders().getSetCookie());
   try {
     return await run();
   } finally {
@@ -43,13 +49,14 @@ export async function withoutSessionCookieRewrite<T>(
       names.some(
         (name) => entry.startsWith(`${name}=`) || entry.startsWith(`${name}.`),
       );
-    const all = headers.getSetCookie();
+    const all = getResponseHeaders().getSetCookie();
     const kept = all.filter(
       (entry) => before.has(entry) || !isSessionCookie(entry),
     );
     if (kept.length !== all.length) {
-      headers.delete("set-cookie");
-      for (const entry of kept) headers.append("set-cookie", entry);
+      // An array replaces every Set-Cookie with exactly these, one header
+      // each; an empty one leaves none.
+      setResponseHeader("set-cookie", kept);
     }
   }
 }

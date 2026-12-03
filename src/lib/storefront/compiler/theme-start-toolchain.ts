@@ -20,9 +20,9 @@ export function resolveThemeStartServerEntry(
 export const THEME_START_TOOLCHAIN = {
   react: "19.2.1",
   reactDom: "19.2.1",
-  reactRouter: "1.170.18",
-  reactStart: "1.168.32",
-  routerPlugin: "1.168.23",
+  reactRouter: "1.170.42",
+  reactStart: "1.168.61",
+  routerPlugin: "1.168.43",
   vite: "7.3.5",
   viteReact: "5.2.0",
   tailwind: "4.1.17",
@@ -59,14 +59,19 @@ export const THEME_START_BUILD_DEPENDENCIES: Readonly<Record<string, string>> =
  * From the history of the Starter template: before 2026-08-25 it declared
  * `react` and `react-dom` as `^19.0.0` and no build dependencies; since then
  * it spreads the constants above, whose `vite` was `7.2.7` until 2026-09-05
- * and whose `@cloudflare/vite-plugin` was `1.50.0` until 2026-10-03. Add the
- * old value here whenever a pin above changes.
+ * and whose `@cloudflare/vite-plugin` was `1.50.0` until 2026-10-03. The
+ * 2026-12-02 move to react-start 1.168.61 (Starter 33) replaced the router,
+ * Start and router plugin pins together. Add the old value here whenever a
+ * pin above changes.
  */
 export const PREVIOUS_THEME_START_DEPENDENCY_VERSIONS: Readonly<
   Record<string, readonly string[]>
 > = {
   react: ["^19.0.0"],
   "react-dom": ["^19.0.0"],
+  "@tanstack/react-router": ["1.170.18"],
+  "@tanstack/react-start": ["1.168.32"],
+  "@tanstack/router-plugin": ["1.168.23"],
   vite: ["7.2.7"],
   "@cloudflare/vite-plugin": ["1.50.0"],
 };
@@ -145,6 +150,45 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * still owns the executable toolchain; package.json is the portable Theme
  * declaration shown to customers and AI authoring.
  */
+/**
+ * Whether a `package.json` still carries a toolchain version an earlier
+ * Starter wrote (`PREVIOUS_THEME_START_DEPENDENCY_VERSIONS`): the Theme has
+ * not taken the Starter upgrade that moves those pins, which is what brings
+ * it back to a buildable state. An author's own version is not one of those.
+ */
+export function hasEarlierStarterPins(
+  files: readonly ThemeStartContractFile[],
+): boolean {
+  const packageFile = files.find(
+    (file) => file.path.replace(/\\/g, "/") === "package.json",
+  );
+  if (!packageFile) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(packageFile.content);
+  } catch {
+    return false;
+  }
+  if (!isRecord(parsed)) return false;
+  const stale = (
+    declared: unknown,
+    expected: Readonly<Record<string, string>>,
+  ) =>
+    isRecord(declared) &&
+    Object.entries(expected).some(([name, version]) => {
+      const current = declared[name];
+      return (
+        current !== version &&
+        typeof current === "string" &&
+        (PREVIOUS_THEME_START_DEPENDENCY_VERSIONS[name] ?? []).includes(current)
+      );
+    });
+  return (
+    stale(parsed.dependencies, THEME_START_RUNTIME_DEPENDENCIES) ||
+    stale(parsed.devDependencies, THEME_START_BUILD_DEPENDENCIES)
+  );
+}
+
 export function validateThemeStartPackageContract(
   files: readonly ThemeStartContractFile[],
 ): string[] {

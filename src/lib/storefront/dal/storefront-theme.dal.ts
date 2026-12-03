@@ -95,6 +95,7 @@ import {
 import { hideRefusalMessage } from "../ast/theme-hide-capability";
 import { buildHideGuardVersion } from "../compiler/theme-morph-sdk";
 import { workerGuardPublishProblem } from "../compiler/theme-worker-guard-version";
+import { toolchainPublishProblem } from "../theme-framework/theme-toolchains";
 import {
   contentTargetForRoutePath,
   normalizeRoutePath,
@@ -3286,6 +3287,8 @@ export const storefrontThemeDal = {
         contentDependency: storefrontThemeBuilds.contentDependency,
         compilerId: storefrontThemeBuilds.compilerId,
         compilerVersion: storefrontThemeBuilds.compilerVersion,
+        framework: storefrontThemeBuilds.framework,
+        toolchainId: storefrontThemeBuilds.toolchainId,
       })
       .from(storefrontThemeBuilds)
       .where(
@@ -3327,6 +3330,19 @@ export const storefrontThemeDal = {
     if (workerGuardProblem) {
       throw new Error(
         `PUBLISH_BUILD_GUARD_STALE: Theme build "${themeBuildId}" cannot be published because ${workerGuardProblem}. Build Preview is required before publishing.`,
+      );
+    }
+
+    // The same rule for the toolchain: a Start build made on an earlier
+    // toolchain carries that toolchain's Start, security fixes missing
+    // (theme-toolchains.ts, `toolchainPublishProblem`), and is not sealed
+    // into a new release, whether this publish named it or is republishing
+    // the active release's own build. Activating an existing release stays
+    // possible, as above.
+    const toolchainProblem = toolchainPublishProblem(build);
+    if (toolchainProblem) {
+      throw new Error(
+        `PUBLISH_BUILD_TOOLCHAIN_STALE: Theme build "${themeBuildId}" cannot be published because ${toolchainProblem}. Build Preview is required before publishing.`,
       );
     }
 

@@ -1,4 +1,4 @@
-import { defaultSerovalPlugins } from "@tanstack/router-core";
+import { defaultSerovalPlugins } from "@tanstack/router-core/ssr/client";
 import { fromCrossJSON, fromJSON } from "seroval";
 
 /**

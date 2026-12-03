@@ -81,8 +81,22 @@ import {
  *     structure editing and Hide. The module needs the full Start preview: a
  *     Theme created from 32 records `start`, and an upgrade, initialisation or
  *     restore that writes it is held to a Theme that records `start`.
+ * 33: the managed Start toolchain moved to react-start 1.168.61 (router-core
+ *     1.171.35, which no longer shows an earlier navigation's content under
+ *     a later page; GHSA-qx66-fv34-fjm8 fixed). A `package.json` still on the
+ *     pins Starter 32 wrote is brought to the new ones; a version the author
+ *     chose stays and the build reports it. An untouched
+ *     `src/morph/content.ts` declares its server function's input check
+ *     through `.validator()` instead of `.inputValidator()`, which later
+ *     Start versions removed. An untouched `src/routes/__root.tsx` reads no
+ *     content for an address no route matches and shows only the not-found
+ *     page:
+ *     the new router runs the root's read for such an address too, and a
+ *     failed read answered 500 where the page simply does not exist. No
+ *     page route, layout or component changes, and the preview runtime rule
+ *     is 32's.
  */
-export const STOREFRONT_STARTER_TEMPLATE_VERSION = 32;
+export const STOREFRONT_STARTER_TEMPLATE_VERSION = 33;
 
 const imageSrc = "/static/storefront/theme-preview-default.png";
 

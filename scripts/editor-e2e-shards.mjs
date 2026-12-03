@@ -253,7 +253,7 @@ export const LANE_EXCLUSIVE_SPECS = Object.freeze([
       "B. the untouched pre-pages module on an older Starter: reviewed, then only content.ts is replaced, once",
       "Q. a Theme of unknown origin, upgraded in part: still pending, and the next review offers only what is left",
       "R. a Theme created without the Starter's new pages: offered unselected; the Header waits for them",
-      "explains Full Start before Apply; the switch changes no file, version or content; Apply then records 32 and renders it",
+      "explains Full Start before Apply; the switch changes no file, version or content; Apply then records the current Starter and renders it",
     ]),
   }),
   Object.freeze({

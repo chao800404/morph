@@ -8,7 +8,7 @@
 export const TARGET = Object.freeze({
   file: "starter-upgrade-publish-acceptance.spec.ts",
   titles: Object.freeze([
-    "Starter upgrade from history, built, published and rolled back › v28: published from its own bytes, upgraded by review, published again, rolled back",
+    "Starter upgrade from history, built, published and rolled back › v28: refused for its old toolchain pins until upgraded by review, then published; the site can return to the release serving before the upgrade",
     "Starter upgrade from history, built, published and rolled back › v20: refused until upgraded by review, then published; the site can return to the release serving before the upgrade",
   ]),
 });

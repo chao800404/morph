@@ -188,13 +188,14 @@ describe("client-only preview limits", () => {
 
     it("is reported as needing the full Start preview: its content module's createServerFn", () => {
       const { limits } = collectThemeClientOnlyPreviewLimits(starterFiles);
-      expect(limits).toEqual([
-        {
-          file: "src/morph/content.ts",
-          line: expect.any(Number),
-          kind: "createServerFn",
-        },
-      ]);
+      // Two since Starter 33: the page read, and the shared layout's read
+      // for the not-found page.
+      const serverFn = {
+        file: "src/morph/content.ts",
+        line: expect.any(Number),
+        kind: "createServerFn",
+      };
+      expect(limits).toEqual([serverFn, serverFn]);
       expect(
         themePreviewRuntimeReport({
           previewRuntime: undefined,

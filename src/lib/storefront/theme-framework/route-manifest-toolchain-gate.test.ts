@@ -88,7 +88,7 @@ describe("every Sandbox toolchain generates routes with a supported version", ()
         SUPPORTED_ROUTE_GENERATORS[framework].name,
       );
     expect(pinned("tanstack-start-1.168", "tanstack-start")).toEqual([
-      "1.167.21",
+      "1.167.41",
     ]);
     expect(pinned("astro-7.3", "astro")).toEqual(["7.3.5"]);
   });

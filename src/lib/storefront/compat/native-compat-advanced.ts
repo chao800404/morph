@@ -94,7 +94,7 @@ import { CompatAmount } from '@compat/amount';
 export const getAmount = createServerFn({ method: 'GET' })
   .handler(async () => new CompatAmount(1234));
 export const echoAmount = createServerFn({ method: 'POST' })
-  .inputValidator((data: CompatAmount) => data)
+  .validator((data: CompatAmount) => data)
   .handler(async ({ data }) => ({
     instance: data instanceof CompatAmount,
     description: data.describe(),

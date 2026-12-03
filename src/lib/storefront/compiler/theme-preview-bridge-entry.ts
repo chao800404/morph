@@ -421,7 +421,7 @@ function rootRouteHidesSection(sectionId) {
         !match ||
         match.status !== "success" ||
         match.error ||
-        match.globalNotFound === true
+        match._notFound === true
       ) {
         return false;
       }
@@ -970,9 +970,24 @@ function currentRoutePattern() {
 }
 
 /**
- * The route pattern the router's own route tree matches for a path
- * (TanStack Router's getMatchedRoutes), for a location it has committed
- * before its matches follow. Undefined when the router cannot say.
+ * What the router's own route tree matches for a path (TanStack Router's
+ * getMatchedRoutes): the route found and the params it matched, decoded.
+ * The router (router-core 1.171.35) answers a tuple, [matchedRoutes,
+ * rawParams, foundRoute]. Any other answer names no route. May throw as the
+ * router does.
+ */
+function routeTreeMatch(router, pathname) {
+  const answer = router.getMatchedRoutes(pathname);
+  if (!Array.isArray(answer)) {
+    return { foundRoute: undefined, routeParams: undefined };
+  }
+  return { foundRoute: answer[2], routeParams: answer[1] };
+}
+
+/**
+ * The route pattern the router's own route tree matches for a path, for a
+ * location it has committed before its matches follow. Undefined when the
+ * router cannot say.
  */
 function routeTreePattern(router, pathname) {
   if (documentNavigation || typeof router?.getMatchedRoutes !== "function") {
@@ -980,7 +995,7 @@ function routeTreePattern(router, pathname) {
   }
   let found;
   try {
-    found = router.getMatchedRoutes(pathname)?.foundRoute;
+    found = routeTreeMatch(router, pathname).foundRoute;
   } catch {
     return undefined;
   }
@@ -1017,8 +1032,8 @@ function matchesReachedPath(router, pathname) {
   let shown;
   let committed;
   try {
-    shown = router.getMatchedRoutes(leaf.pathname);
-    committed = router.getMatchedRoutes(pathname);
+    shown = routeTreeMatch(router, leaf.pathname);
+    committed = routeTreeMatch(router, pathname);
   } catch {
     return false;
   }

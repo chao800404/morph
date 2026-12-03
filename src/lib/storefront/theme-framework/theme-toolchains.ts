@@ -71,6 +71,35 @@ export function shortToolchainId(id: string): string {
 }
 
 /**
+ * Why a build may not be published on the toolchain it records, or null when
+ * it may.
+ *
+ * A TanStack Start build is published only from the current Start toolchain.
+ * The toolchain is where a Theme's copy of Start comes from, so a build made
+ * on an earlier one keeps whatever that Start had: the 2026-12-02 move to
+ * react-start 1.168.61 fixed GHSA-qx66-fv34-fjm8 (reflected XSS in server
+ * function responses), and a build from before it still serves the affected
+ * code. A record that names no toolchain predates every registered one. The
+ * record itself stays as it was frozen; only a new Build Preview is on the
+ * current toolchain.
+ *
+ * Asked by a publish, named or implicit. Activating a release that already
+ * exists puts back an artifact that was already published and is not asked.
+ * Other frameworks' builds are not judged here.
+ */
+export function toolchainPublishProblem(build: {
+  framework: string | null | undefined;
+  toolchainId: string | null | undefined;
+}): string | null {
+  // A record from before builds named their framework is a Start build.
+  if ((build.framework ?? "tanstack-start") !== "tanstack-start") return null;
+  if (!build.toolchainId) return "it records no toolchain";
+  const current = themeToolchainForFramework("tanstack-start").id;
+  if (build.toolchainId === current) return null;
+  return `it was built with Start toolchain ${shortToolchainId(build.toolchainId)}, not the current ${shortToolchainId(current)}`;
+}
+
+/**
  * Platform tools: the Wrangler that deploys a release and serves a Build
  * Preview. Fixed by the platform, never switched by a Theme's framework. A
  * separation of tool versions, not a security boundary inside one container.

@@ -194,6 +194,22 @@ describe("publishStorefrontThemeTemplate answers a hidden-section refusal with i
     expect(result).not.toHaveProperty("details");
   });
 
+  it("says a build made on an earlier Start toolchain needs a new Build Preview, not that none succeeded", async () => {
+    dal.publishTemplate.mockRejectedValue(
+      new Error(
+        'PUBLISH_BUILD_TOOLCHAIN_STALE: Theme build "build-1" cannot be published because it was built with Start toolchain 333ad450c681, not the current 11e23388f3c8. Build Preview is required before publishing.',
+      ),
+    );
+    const result = await call(input);
+    expect(result).toMatchObject({
+      success: false,
+      error: "PUBLISH_BUILD_TOOLCHAIN_STALE",
+      message:
+        "Build Preview again: this build was made with an earlier toolchain that has since had a security update. The existing release is unchanged.",
+    });
+    expect(result).not.toHaveProperty("details");
+  });
+
   it("says a build made before the current build guard needs a new Build Preview, not that none succeeded", async () => {
     dal.publishTemplate.mockRejectedValue(
       new Error(

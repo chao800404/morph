@@ -27,7 +27,7 @@ const CONFIG: StartRouteManifestConfig = {
   customScaffoldingDigest: null,
 };
 
-type Match = { routeId: string; globalNotFound?: boolean };
+type Match = { routeId: string; _notFound?: boolean };
 
 /**
  * A router that mounts each route under the id it was created with and
@@ -127,7 +127,7 @@ describe("the page at a route's own path is what the router answers", () => {
       crawl,
       fakeRuntime({
         "/shop": [
-          { routeId: "__root__", globalNotFound: true },
+          { routeId: "__root__", _notFound: true },
           { routeId: "/shop" },
         ],
         "/about": [{ routeId: "__root__" }, { routeId: "/about" }],
