@@ -667,7 +667,7 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
     }
   });
 
-  test("v28: published from its own bytes, upgraded by review, published again, rolled back", async ({
+  test("v28: refused for its old toolchain pins until upgraded by review, then published; the site can return to the release serving before the upgrade", async ({
     page,
   }) => {
     const host = HOSTS.v28;

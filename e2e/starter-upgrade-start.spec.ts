@@ -474,7 +474,7 @@ test.describe("an unrecorded Starter 31 Theme upgraded through the review", () =
   const PREVIEW_SERVER =
     "/src/server/storefront/storefront-theme-preview-server.serverFn.ts";
 
-  test("explains Full Start before Apply; the switch changes no file, version or content; Apply then records 32 and renders it", async ({
+  test("explains Full Start before Apply; the switch changes no file, version or content; Apply then records the current Starter and renders it", async ({
     page,
   }) => {
     test.setTimeout(6 * 60_000);
@@ -590,7 +590,7 @@ test.describe("an unrecorded Starter 31 Theme upgraded through the review", () =
     expect(applies, "switching applies nothing").toEqual([]);
 
     // 3. Applying is the author's own action: the current Starter (33 since
-    // the toolchain bump; the title predates it) is recorded and runs.
+    // the toolchain bump) is recorded and runs.
     await applyReview(page, dialog, /^Apply selected$/);
     expect(applies).toHaveLength(1);
     expect(row()).toEqual({
