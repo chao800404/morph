@@ -28,15 +28,27 @@ const jsFiles = (dir: string): string[] =>
     return entry.name.endsWith(".js") ? [full] : [];
   });
 
-/** Every `stores.<name>` the devtools panel reads. */
-const readStores = () => {
+/** Every name the devtools panel's code reads through `pattern`. */
+const readNames = (pattern: RegExp) => {
   const names = new Set<string>();
   for (const file of jsFiles(path.join(devtoolsCoreDir, "dist"))) {
-    for (const match of fs.readFileSync(file, "utf8").matchAll(/\bstores\??\.([A-Za-z_$][\w$]*)/g)) {
+    for (const match of fs.readFileSync(file, "utf8").matchAll(pattern)) {
       names.add(match[1]);
     }
   }
   return [...names].sort();
+};
+
+/** Every `stores.<name>` the devtools panel reads. */
+const readStores = () => readNames(/\bstores\??\.([A-Za-z_$][\w$]*)/g);
+
+/** Every private `router()._<name>` the devtools panel reads. */
+const readPrivateMembers = () => readNames(/\brouter\(\)\??\.(_[A-Za-z_$][\w$]*)/g);
+
+/** The private members router-core's router assigns on itself. */
+const assignedPrivateMembers = () => {
+  const source = fs.readFileSync(path.join(routerCoreDir, "dist/esm/router.js"), "utf8");
+  return new Set([...source.matchAll(/\bthis\.(_[A-Za-z_$][\w$]*)\s*=[^=]/g)].map((match) => match[1]));
 };
 
 /** The members of the store object router-core's `createRouterStores` returns. */
@@ -60,11 +72,21 @@ describe("the admin's router devtools match the installed router-core", () => {
     expect(routerCoreDir).toBe(realDir(path.join(root, "node_modules/@tanstack/router-core")));
   });
 
+  it("reads router state the panel can find", () => {
+    // Either through the router's stores or its private members; a panel that
+    // reads neither would make the two checks below vacuous.
+    expect(readStores().length + readPrivateMembers().length).toBeGreaterThan(0);
+  });
+
   it("reads only router stores router-core defines", () => {
-    const read = readStores();
-    expect(read.length).toBeGreaterThan(0);
     const defined = definedStores();
     expect(defined.has("__store")).toBe(true);
-    expect(read.filter((name) => !defined.has(name))).toEqual([]);
+    expect(readStores().filter((name) => !defined.has(name))).toEqual([]);
+  });
+
+  it("reads only private router members router-core assigns", () => {
+    const assigned = assignedPrivateMembers();
+    expect(assigned.size).toBeGreaterThan(0);
+    expect(readPrivateMembers().filter((name) => !assigned.has(name))).toEqual([]);
   });
 });
