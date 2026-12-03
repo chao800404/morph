@@ -4203,22 +4203,31 @@ const readLayout = createServerFn({ method: "GET" })
  * page's own content is not read: there is no page. It fails as
  * loadContentSlots does: a failed or refused read rejects with
  * MorphContentError and is never answered with empty content.
+ *
+ * The layout is read as the address renders it. An address longer than a
+ * content path may be (500 characters) is no page's, and the read would be
+ * refused before it was sent, so it is read under its first 500 characters:
+ * still an address with no page, and still not found.
  */
 export const loadLayoutSlots = createIsomorphicFn()
   .client(async (pathname: string): Promise<MorphContent> => {
     try {
-      return withLivePreviewEdits(pathname, toContent(await readLayout({ data: pathname })));
+      return withLivePreviewEdits(pathname, toContent(await readLayout({ data: layoutReadPath(pathname) })));
     } catch (error) {
       throw contentError(error);
     }
   })
   .server(async (pathname: string): Promise<MorphContent> => {
     try {
-      return toContent(await readLayout({ data: pathname }));
+      return toContent(await readLayout({ data: layoutReadPath(pathname) }));
     } catch (error) {
       throw contentError(error);
     }
   });
+
+function layoutReadPath(pathname: string): string {
+  return pathname.length > 500 ? pathname.slice(0, 500) : pathname;
+}
 
 ${errorCodes}`,
     ],
