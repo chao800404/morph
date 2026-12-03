@@ -139,6 +139,16 @@ export type LocalVitePreviewServerOptions = Readonly<{
   /** How long a stop may wait on Vite's own teardown before carrying on. */
   stopTimeoutMs?: number;
   maxLogLines?: number;
+  /**
+   * Most dev servers kept running at once. Starting another stops the one
+   * least recently used first. A Start preview is a Vite process plus a
+   * workerd, about 0.7 GB together, and none is ever stopped otherwise: a
+   * full Start E2E shard left 17 running (12.6 GB, the machine swapping), and
+   * the specs that came last stalled or could not start a server
+   * (handoff/2026-12-02/flaky-b). A stopped preview starts again on its next
+   * `start`, which every editor load sends.
+   */
+  maxRunningPreviews?: number;
   /** Port to bind. Zero, the default, asks the OS for a free one. */
   port?: number;
   /**
@@ -530,6 +540,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly readyTimeoutMs: number;
   private readonly stopTimeoutMs: number;
   private readonly maxLogLines: number;
+  private readonly maxRunningPreviews: number;
+  /** When each preview was last started, written to or asked about. */
+  private readonly lastUsedAt = new Map<string, number>();
   private readonly port: number;
   private readonly running = new Map<string, RunningPreview>();
   /**
@@ -564,6 +577,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     this.readyTimeoutMs = options.readyTimeoutMs ?? 60_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
     this.maxLogLines = options.maxLogLines ?? 200;
+    this.maxRunningPreviews = Math.max(1, options.maxRunningPreviews ?? 4);
     this.port = options.port ?? 0;
     this.maxStagedBytes = options.maxStagedBytes ?? 64 * 1024 * 1024;
     this.stagedTtlMs = options.stagedTtlMs ?? 60 * 60 * 1000;
@@ -661,6 +675,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     input: StartPreviewServerInput,
   ): Promise<StartPreviewServerResult> {
     const requestStartedAt = Date.now();
+    this.touch(input.previewId);
     const logs: string[] = [];
     const addLog = boundedPreviewLogAppender(logs, {
       maxLines: this.maxLogLines,
@@ -845,7 +860,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         }
         if (existing) {
           await this.stop(input.previewId);
+          this.touch(input.previewId);
         }
+        // Room for this server, before it takes its share of the machine.
+        await this.stopLeastRecentlyUsed(input.previewId, addLog);
 
         const workspaceStartedAt = Date.now();
         let mkdirCalls = 0;
@@ -1229,6 +1247,8 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const running = this.running.get(input.previewId);
     if (!running) return false;
     if (!running.server.listening()) return false;
+    // An editor asking about its preview is using it.
+    this.touch(input.previewId);
     if (!input.expectedOrigin) return true;
     const expected = safeOrigin(input.expectedOrigin);
     return expected !== null && expected === running.origin;
@@ -1468,6 +1488,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     content: string,
     options: Readonly<{ confirmTimeoutMs?: number }> = {},
   ): Promise<PreviewContentWriteResult> {
+    if (this.running.has(previewId)) this.touch(previewId);
     const ticket = previewContentTicket(content);
     if (ticket === 0) {
       throw new Error(
@@ -1588,8 +1609,41 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   async stop(previewId: string, _processId?: string): Promise<void> {
     const running = this.running.get(previewId);
     this.running.delete(previewId);
+    this.lastUsedAt.delete(previewId);
     if (!running) return;
     await running.server.close();
+  }
+
+  private touch(previewId: string) {
+    this.lastUsedAt.set(previewId, Date.now());
+  }
+
+  /**
+   * Stops the least recently used servers until one more fits under
+   * `maxRunningPreviews`. `previewId`, the one about to start, is never
+   * stopped. Each stop is in this start's log.
+   */
+  private async stopLeastRecentlyUsed(
+    previewId: string,
+    addLog: (line: string) => void,
+  ) {
+    while (this.running.size >= this.maxRunningPreviews) {
+      let oldest: string | null = null;
+      for (const id of this.running.keys()) {
+        if (id === previewId) continue;
+        if (
+          oldest === null ||
+          (this.lastUsedAt.get(id) ?? 0) < (this.lastUsedAt.get(oldest) ?? 0)
+        ) {
+          oldest = id;
+        }
+      }
+      if (oldest === null) return;
+      addLog(
+        `PREVIEW_STOPPED_LEAST_RECENTLY_USED: stopped preview ${oldest} to keep at most ${this.maxRunningPreviews} running; it starts again on its next start.`,
+      );
+      await this.stop(oldest).catch(() => undefined);
+    }
   }
 
   /**
