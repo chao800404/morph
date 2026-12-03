@@ -716,7 +716,11 @@ describe("themePreviewStartClientSource where the page cannot paint", () => {
 });
 
 describe("themePreviewStartClientSource [preview-frame] lines", () => {
-  async function runClient(options: { router: boolean; clock: number[] }) {
+  async function runClient(options: {
+    router: boolean;
+    clock: number[];
+    hydrated?: boolean;
+  }) {
     const lines: string[] = [];
     const browser: Record<string, unknown> = {
       addEventListener: () => {},
@@ -732,17 +736,22 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
       window: browser,
       document: {
         readyState: options.router ? "complete" : "interactive",
-        body: hydratedBody(),
+        body: options.hydrated === false ? {} : hydratedBody(),
       },
       performance: { now: () => (clock.length > 1 ? clock.shift()! : clock[0]!) },
       setTimeout: (callback: () => void) => callback(),
       requestAnimationFrame: (callback: () => void) => callback(),
-      console: { info: (line: string) => lines.push(line) },
+      console: {
+        info: (line: string) => lines.push(line),
+        warn: (line: string) => lines.push(`warn: ${line}`),
+      },
       documentPreviewIdentity: () => "0123456789abcdef0123456789abcdef",
       documentPreviewRuntimeChannel: () => ({}),
       parseEditorToPreviewWindowEvent: () => null,
       contentPromise: Promise.resolve({ updatePreviewContent: () => {} }),
-      loadBridge: async () => {},
+      loadBridge: async () => {
+        lines.push("bridge imported");
+      },
     });
     return lines;
   }
@@ -750,6 +759,7 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
   it("says how the hydration wait ended and that the bridge loaded, once each, by document", async () => {
     expect(await runClient({ router: true, clock: [0, 120] })).toEqual([
       "[preview-frame] frame hydration waited router=yes react=yes readyState=complete waitedMs=120 earlyTokens=0 doc=01234567",
+      "bridge imported",
       "[preview-frame] frame bridge loaded contentBeforeBridge=no doc=01234567",
     ]);
   });
@@ -759,5 +769,23 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
     expect(lines[0]).toBe(
       "[preview-frame] frame hydration timed-out router=no react=yes readyState=interactive waitedMs=40000 earlyTokens=0 doc=01234567",
     );
+  });
+
+  // Codex review of 66b445c: a page whose <body> never gets React's fiber
+  // (React never rendered it, a React without that key, a fatal error first)
+  // waits the whole limit. It then loads the bridge as before, and says that
+  // it did so without knowing React had hydrated the document.
+  it("loads the bridge after the limit when React never hydrated <body>, and says so", async () => {
+    const lines = await runClient({
+      router: true,
+      hydrated: false,
+      clock: [0, 40_000],
+    });
+    expect(lines).toEqual([
+      "[preview-frame] frame hydration timed-out router=yes react=no readyState=complete waitedMs=40000 earlyTokens=0 doc=01234567",
+      "warn: [preview-frame] frame hydration not confirmed after 30000 ms (no React fiber on <body>): the bridge loads anyway, and if React has yet to hydrate the document its marks on <html> and <body> will be reported as a hydration mismatch doc=01234567",
+      "bridge imported",
+      "[preview-frame] frame bridge loaded contentBeforeBridge=no doc=01234567",
+    ]);
   });
 });

@@ -754,6 +754,29 @@ function nextFrame() {
 // hydration mismatch (loader-data-binding.spec.ts, the hidden plain section,
 // CI run 46878180466). React puts the fiber on <body> when it completes it,
 // after both comparisons, so from then on writing to either is no difference.
+//
+// "__reactFiber$<random>" is React's private property, not an API. Neither
+// React 19 nor Start documents a "document hydrated" signal, and the one
+// public way to get one, an effect in the committed document shell, would
+// need code in the Theme. So the key is read, and its absence is never a
+// reason to hang: after HYDRATION_WAIT_LIMIT_MS the bridge loads as it did
+// before this wait existed, and says it did (the warning below). React DOM
+// 19.2 sets the key in development and production alike, during the render
+// and before the commit. A render React throws away after completing <body>
+// leaves the key behind, and its retry would compare <body> again, after the
+// bridge's marks. React only does that when an update interrupts the render
+// between <body> and the root's commit; the two frames waited after the key
+// leave that commit time to happen.
+//
+// ssr: false routes and an SPA shell: the root route's shell (<html>,
+// <body>) is server-rendered in every Start mode and hydrated by React; a
+// route without SSR renders its own subtree on the client, after the fiber
+// is on <body>. The bridge may then load before that subtree exists. That is
+// no mismatch: what the client renders there is created by the client, not
+// compared with server HTML, and the bridge's only marks before an author
+// acts are the ones on <html> and <body>, which React has already compared.
+// The same holds for a Suspense boundary that hydrates after the shell: the
+// bridge writes nothing inside it until the author selects something there.
 function documentHydrated() {
   const body = document.body;
   if (!body) return false;
@@ -801,6 +824,16 @@ function traceFrameStart(text) {
   console.info("[preview-frame] frame " + text + " doc=" + doc);
 }
 
+/** The same line, as a warning: something the author may see go wrong. */
+function traceFrameWarning(text) {
+  if (typeof console === "undefined" || typeof console.warn !== "function") return;
+  const doc =
+    typeof documentPreviewIdentity === "function"
+      ? String(documentPreviewIdentity()).slice(0, 8)
+      : "none";
+  console.warn("[preview-frame] frame " + text + " doc=" + doc);
+}
+
 // The bridge navigates with the router the preview hands it. Start creates
 // its own, so the name the bridge reads points at it.
 Object.defineProperty(window, "__morphPreviewRouter", {
@@ -833,6 +866,14 @@ traceFrameStart(
     " waitedMs=" + hydration.waitedMs +
     " earlyTokens=" + earlyPresentationQueue.length,
 );
+if (hydration.timedOut && !hydration.hydrated) {
+  traceFrameWarning(
+    "hydration not confirmed after " + HYDRATION_WAIT_LIMIT_MS +
+      " ms (no React fiber on <body>): the bridge loads anyway, and if React" +
+      " has yet to hydrate the document its marks on <html> and <body> will" +
+      " be reported as a hydration mismatch",
+  );
+}
 await contentModule.catch(reportFailedImport("/${THEME_PREVIEW_CONTENT_MODULE_PATH}"));
 await import("/${THEME_PREVIEW_BRIDGE_PATH}").catch(reportFailedImport("/${THEME_PREVIEW_BRIDGE_PATH}"));
 window.removeEventListener("message", receiveEarlyContent);
