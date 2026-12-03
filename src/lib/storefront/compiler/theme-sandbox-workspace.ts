@@ -19,6 +19,7 @@ import {
 } from "./theme-start-toolchain";
 import { themePreviewServerStubPluginSource } from "./theme-preview-server-stub";
 import { themeStartStaticPreviewPluginSource } from "./theme-start-static-preview";
+import { themePreviewKeepIdleConnectionsPluginSource } from "./theme-preview-keep-idle-connections";
 import { themePreviewRequestTracePluginSource } from "./theme-preview-request-trace";
 import {
   previewDevInfrastructureGuardSource,
@@ -920,6 +921,11 @@ const previewSvgIsolationPlugin = ${
 const previewRequestTracePlugin = ${
     mode === "preview-server" ? themePreviewRequestTracePluginSource() : "null"
   };
+// The dev server never closes an idle connection the Worker's container
+// connection pool may reuse; see theme-preview-keep-idle-connections.ts.
+const previewKeepIdleConnectionsPlugin = ${
+    mode === "preview-server" ? themePreviewKeepIdleConnectionsPluginSource() : "null"
+  };
 // A Theme's root-path public/ URL (\`/images/hero.png\`) served from under the
 // preview's base, as the storefront serves it at the root; see
 // theme-preview-root-public.ts. Preview only: builds keep Vite's own serving.
@@ -1162,6 +1168,7 @@ export default defineConfig({
     // the Worker does. No debugger port, no persisted state: the Worker has
     // no bindings to persist.
     ...(previewRequestTracePlugin ? [previewRequestTracePlugin] : []),
+    ...(previewKeepIdleConnectionsPlugin ? [previewKeepIdleConnectionsPlugin] : []),
     ...(previewServerSourcePlugin ? [previewServerSourcePlugin] : []),
     ...(previewSvgIsolationPlugin ? [previewSvgIsolationPlugin] : []),
     ...(previewContentPlugin ? [previewContentPlugin] : []),
@@ -1182,6 +1189,7 @@ export default defineConfig({
     // .server implementations are removed. Only the legacy live preview
     // and non-Start Themes retain the shared server-module stubs.
     ...(previewRequestTracePlugin ? [previewRequestTracePlugin] : []),
+    ...(previewKeepIdleConnectionsPlugin ? [previewKeepIdleConnectionsPlugin] : []),
     ...(previewServerSourcePlugin ? [previewServerSourcePlugin] : []),
     ...(previewHealthPlugin ? [previewHealthPlugin] : []),
     ...(previewSvgIsolationPlugin ? [previewSvgIsolationPlugin] : []),

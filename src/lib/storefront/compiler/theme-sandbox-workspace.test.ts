@@ -434,6 +434,22 @@ export const Route = createFileRoute('/helper')({ loader: () => fn() });`,
     expect(build).not.toContain('name: "morph-preview-request-trace"');
   });
 
+  it("never lets the Live Preview's dev server close an idle connection, in both runtimes", async () => {
+    // workerd's container connection pool keeps idle connections 5 s, as
+    // Node's server does; see theme-preview-keep-idle-connections.ts.
+    const preview = (await prepare("preview-server")).viteConfig;
+    expect(preview).toContain('name: "morph-preview-keep-idle-connections"');
+    // Once in the full Start preview's plugins, once in the client-only one's.
+    expect(
+      preview.split(
+        "...(previewKeepIdleConnectionsPlugin ? [previewKeepIdleConnectionsPlugin] : []),",
+      ).length - 1,
+    ).toBe(2);
+    const build = (await prepare("build")).viteConfig;
+    expect(build).toContain("const previewKeepIdleConnectionsPlugin = null;");
+    expect(build).not.toContain('name: "morph-preview-keep-idle-connections"');
+  });
+
   it("leaves authored route modules for the generated preview entry to accept", async () => {
     const written = new Map<string, string>();
     const result = await prepareThemeSandboxWorkspace({
