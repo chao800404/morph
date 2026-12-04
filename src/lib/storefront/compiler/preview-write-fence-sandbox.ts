@@ -70,6 +70,26 @@ export type PreviewStartClaim = Readonly<{
  */
 export type PreviewClaimStanding = "owner" | "superseded" | "unknown";
 
+/**
+ * A route delta whose readiness check has not passed yet: a start laid route
+ * files out under a running dev server (`processId`) and committed `marker`,
+ * and that server has not been seen serving the plan. Kept in the ledger with
+ * the commit it belongs to, so a later start that finds the marker also finds
+ * that the server may not have caught up, and checks before it answers.
+ * Dropped once a start reports the check passed (`op: "gate-passed"`), and
+ * with the commit, whenever that is dropped or replaced.
+ */
+export type PreviewRouteGate = Readonly<{
+  id: string;
+  /** The marker the delta committed. */
+  marker: string;
+  /** The dev server that was running when the files were laid out. */
+  processId: string;
+  /** Route files added and removed, relative to the workspace root. */
+  added: readonly string[];
+  removed: readonly string[];
+}>;
+
 export type FencedWriteRequest =
   | Readonly<{
       /** Registers `claim` as the owner unless a higher one is registered. */
@@ -95,6 +115,11 @@ export type FencedWriteRequest =
        */
       op: "serve";
       claim: PreviewStartClaim;
+    }>
+  | Readonly<{
+      /** The route gate `id` passed: dropped from the ledger if still kept. */
+      op: "gate-passed";
+      id: string;
     }>
   | Readonly<{
       op: "write";
@@ -137,6 +162,13 @@ export type FencedWriteRequest =
         dirty: string;
         /** What this start read; committing requires that it still stands. */
         expected: string | null;
+        /**
+         * Applies nothing at all unless `expected` still stands (a route
+         * delta): the files are laid over the disk the start read, so a
+         * disk another writer has marked since is left as it is, and the
+         * start is answered `markerMismatch`.
+         */
+        requireExpected?: boolean;
       }>;
       /** What to commit once the files are in place; null commits nothing. */
       commit: Readonly<{
@@ -168,6 +200,11 @@ export type FencedWriteRequest =
        * sees node_modules missing.
        */
       link?: Readonly<{ path: string; target: string }>;
+      /**
+       * Kept in the ledger with this start's commit, and only if it commits
+       * (`PreviewRouteGate`).
+       */
+      gate?: Omit<PreviewRouteGate, "marker">;
     }>;
 
 /**
@@ -238,6 +275,11 @@ export type FencedWriteResult = Readonly<{
   ownership?: PreviewClaimStanding;
   /** For `op: "mark"`: whether the marker was written. */
   marked?: boolean;
+  /**
+   * For a start that required the marker it read (`requireExpected`): the
+   * marker had changed, and nothing was applied.
+   */
+  markerMismatch?: boolean;
 }>;
 
 /** The container's disk, as `applyFencedRequest` uses it. */
@@ -299,6 +341,14 @@ export function applyFencedRequest(
   };
   let owner: Claim | null = null;
   let committedMarker: string | null = null;
+  // A route delta's pending readiness check; kept only with its commit.
+  let routeGate: {
+    id: string;
+    marker: string;
+    processId: string;
+    added: string[];
+    removed: string[];
+  } | null = null;
   // Unreadable proves no ownership: a claim judged against it writes nothing.
   let ownershipReadable = true;
   const stored = io.readText(ledgerPath);
@@ -326,6 +376,9 @@ export function applyFencedRequest(
         }
         if (typeof parsed.committed === "string") {
           committedMarker = parsed.committed;
+        }
+        if (parsed.routeGate && typeof parsed.routeGate === "object") {
+          routeGate = parsed.routeGate;
         }
       } else if (parsed && typeof parsed === "object") {
         ledger = { files: parsed, readAt: {}, generation: 0 };
@@ -369,6 +422,9 @@ export function applyFencedRequest(
       generation: versions.generation,
       ...(owner ? { owner } : {}),
       ...(committedMarker !== null ? { committed: committedMarker } : {}),
+      ...(routeGate !== null && routeGate.marker === committedMarker
+        ? { routeGate }
+        : {}),
     });
 
   if (request.op === "claim") {
@@ -386,6 +442,13 @@ export function applyFencedRequest(
       unchanged: [],
       ownership: standing(request.claim),
     };
+  }
+  if (request.op === "gate-passed") {
+    if (routeGate !== null && routeGate.id === request.id) {
+      routeGate = null;
+      io.writeText(ledgerPath, ledgerText(ledger));
+    }
+    return { refused: [], changed: [], unchanged: [] };
   }
   if (request.op === "mark") {
     const ownership = standing(request.claim);
@@ -476,6 +539,19 @@ export function applyFencedRequest(
     const markerStands =
       (markerNow === null ? null : markerNow.trim()) ===
       request.marker.expected;
+    // A start that lays its files over the disk it read applies nothing to
+    // a disk that has been marked since: not a file, not the link, not the
+    // marker, not the ledger.
+    if (request.marker.requireExpected && !markerStands) {
+      return {
+        refused: [],
+        changed: [],
+        unchanged: [],
+        committed: false,
+        markerMismatch: true,
+        ...(request.claim ? { ownership: "owner" as const } : {}),
+      };
+    }
 
     // The toolchain link, by the owner only (user, 2026-11-24): not a
     // Theme file, so neither the marker nor the manifest covers it.
@@ -547,7 +623,18 @@ export function applyFencedRequest(
     // Vouches for the commit below before it is made: a failure between
     // the two leaves a dirty marker the ledger does not name, which proves
     // nothing, so the next start lays out again.
-    if (request.commit && markerStands) committedMarker = request.commit.marker;
+    if (request.commit && markerStands) {
+      committedMarker = request.commit.marker;
+      if (request.gate) {
+        routeGate = {
+          id: request.gate.id,
+          marker: request.commit.marker,
+          processId: request.gate.processId,
+          added: [...request.gate.added],
+          removed: [...request.gate.removed],
+        };
+      }
+    }
     io.writeText(ledgerPath, ledgerText(plan.ledger));
 
     let committed = false;
@@ -844,6 +931,7 @@ export async function runFencedWriteInSandbox(
       : {}),
     ...(parsed.ownership ? { ownership: parsed.ownership } : {}),
     ...(typeof parsed.marked === "boolean" ? { marked: parsed.marked } : {}),
+    ...(parsed.markerMismatch === true ? { markerMismatch: true } : {}),
   };
 }
 
@@ -889,6 +977,48 @@ export function gatedServeCommand(gate: string, command: string): string {
  * workspace, or diffs it against its manifest, only then (user,
  * 2026-11-24); otherwise it lays the workspace out again.
  */
+/**
+ * The route gate the ledger keeps for `marker`, if the ledger vouches for
+ * that marker and the gate is that commit's. Null for anything else,
+ * including a gate that does not read as one.
+ */
+export function fenceLedgerRouteGate(
+  ledgerText: string | null,
+  marker: string,
+): PreviewRouteGate | null {
+  if (!ledgerText) return null;
+  try {
+    const parsed = JSON.parse(ledgerText) as {
+      committed?: unknown;
+      routeGate?: Partial<Record<keyof PreviewRouteGate, unknown>> | null;
+    } | null;
+    const gate = parsed?.routeGate;
+    const files = (value: unknown): value is string[] =>
+      Array.isArray(value) && value.every((file) => typeof file === "string");
+    if (
+      !parsed ||
+      parsed.committed !== marker ||
+      !gate ||
+      gate.marker !== marker ||
+      typeof gate.id !== "string" ||
+      typeof gate.processId !== "string" ||
+      !files(gate.added) ||
+      !files(gate.removed)
+    ) {
+      return null;
+    }
+    return {
+      id: gate.id,
+      marker,
+      processId: gate.processId,
+      added: gate.added,
+      removed: gate.removed,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function fenceLedgerVouchesFor(
   ledgerText: string | null,
   marker: string | null,
