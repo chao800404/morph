@@ -5349,6 +5349,135 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(probes).toHaveLength(asked);
     });
 
+    it("joins the same plan when another start committed it between this one's read and its lock: one apply, no restart", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      let served = false;
+      const probes = answering(harness, (route) =>
+        served ? fromDisk(harness)(route) : { status: 404, has: false },
+      );
+      await startPages(harness);
+      serving(harness);
+      const gate = { routeGateTimeoutMs: 5_000, routeGatePollMs: 5 };
+
+      // The first fenced start to arrive (B's) is held at the container's
+      // door: B has read the marker, and has not taken the lock.
+      const ownExec = harness.session.exec.bind(harness.session);
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const fencedStarts: Array<{ requireExpected: boolean; files: string[] }> =
+        [];
+      (harness.session as { exec: unknown }).exec = async (command: string) => {
+        const fenced = /^node (\S+) (\S+)$/.exec(command);
+        const request = fenced
+          ? JSON.parse(harness.written.get(fenced[2]!) ?? "null")
+          : null;
+        if (request?.op !== "start") return ownExec(command);
+        fencedStarts.push({
+          requireExpected: request.marker.requireExpected === true,
+          files: request.files,
+        });
+        if (fencedStarts.length === 1) await held;
+        return ownExec(command);
+      };
+
+      const log = observe();
+      let bAnswered = false;
+      const b = startPages(harness, [ABOUT], gate).then((result) => {
+        bAnswered = true;
+        return result;
+      });
+      await until(() => fencedStarts.length === 1);
+      // A, the same plan: it commits, and is still checking the server.
+      const a = startPages(harness, [ABOUT], gate);
+      await until(() => probes.length > 0);
+      const configWrites = () =>
+        harness.writePaths.filter(
+          (file) => file === "/workspace/vite.config.ts",
+        ).length;
+      const configWritesBefore = configWrites();
+
+      release();
+      // B waits on A's check instead of laying the workspace out again.
+      const probesWhenReleased = probes.length;
+      await until(() => probes.length > probesWhenReleased + 4);
+      expect(bAnswered).toBe(false);
+
+      served = true;
+      const [first, second] = await Promise.all([a, b]);
+      const starts = startsOf(log.events());
+      log.restore();
+
+      expect(first.ok, !first.ok ? first.errorMessage : "").toBe(true);
+      expect(second.ok, !second.ok ? second.errorMessage : "").toBe(true);
+      // B's delta was refused whole, and nothing followed it.
+      expect(fencedStarts).toHaveLength(2);
+      expect(fencedStarts.every((start) => start.requireExpected)).toBe(true);
+      const bStart = starts.find(
+        (start) => start.attemptId === second.attemptId,
+      )!;
+      expect(bStart.workspace.update).toBe("none");
+      expect(bStart.vite.action).toBe("reused");
+      expect(bStart.routeGate).toMatchObject({ outcome: "passed", waited: true });
+      expect(second.ok && second.timings.reusedProcess).toBe(true);
+      expect(
+        starts.find((start) => start.attemptId === first.attemptId)!.vite
+          .action,
+      ).toBe("reused");
+      // A's files stand as it laid them out, under the one process.
+      expect(
+        harness.writePaths.filter((file) => file === ABOUT_ON_DISK),
+      ).toHaveLength(1);
+      expect(configWrites()).toBe(configWritesBefore);
+      expect(harness.killed).toEqual([]);
+      expect(harness.commands).toHaveLength(1);
+    });
+
+    it("gives the server it starts after a failed check only what is left of the ready limit", async () => {
+      // The record never matches (the check times out), and the server
+      // started in its place never answers.
+      let frozen: string | null = null;
+      const harness = recording(
+        createSession("ready"),
+        (written) => frozen ?? manifestOf(written),
+      );
+      answering(harness);
+      await startPages(harness);
+      frozen = manifestOf(harness.written);
+      serving(harness);
+      const ownStart = harness.session.startProcess.bind(harness.session);
+      (harness.session as { startProcess: unknown }).startProcess = async (
+        ...args: Parameters<PreviewServerSession["startProcess"]>
+      ) => ({
+        ...(await ownStart(...args)),
+        waitForPort: () => new Promise<void>(() => {}),
+      });
+
+      const log = observe();
+      const startedAt = Date.now();
+      const result = await startPages(harness, [ABOUT], {
+        routeGateTimeoutMs: 300,
+        routeGatePollMs: 5,
+        readyTimeoutMs: 900,
+      });
+      const elapsedMs = Date.now() - startedAt;
+      const start = startsOf(log.events()).find(
+        (entry) => entry.vite?.action === "restarted-after-gate",
+      )!;
+      log.restore();
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
+      }
+      expect(start.routeGate).toMatchObject({ outcome: "timeout" });
+      expect(start.routeGate.waitedMs).toBeGreaterThanOrEqual(250);
+      // The check's time came out of the wait for the new server.
+      expect(start.vite.readyWaitMs).toBe(900 - start.routeGate.waitedMs);
+      expect(elapsedMs).toBeLessThan(900 + 250);
+    });
+
     it("lets a superseded start leave without restarting; the newer start's files and process stay", async () => {
       const harness = recording(createSession("ready"), manifestOf);
       // The first start asks for its page alone and is never served it.

@@ -724,6 +724,12 @@ type StartObservation = {
     previous: string | null;
     /** A committed marker the fence ledger did not vouch for: laid out again. */
     unvouched?: true;
+    /**
+     * A route delta found, at the lock, that another start had committed
+     * this same plan since it read the marker: it wrote nothing and took
+     * that commit as its own.
+     */
+    joined?: true;
     change?: WorkspaceChange;
     /**
      * What was written: nothing, only the content snapshot, only the route
@@ -744,6 +750,11 @@ type StartObservation = {
     action: "reused" | "restarted" | "restarted-after-gate" | "started";
     runningProcessId: string | null;
     processId: string | null;
+    /**
+     * `restarted-after-gate` only: how long the new server was given to
+     * become ready, the limit less the time the failed check took.
+     */
+    readyWaitMs?: number;
     /**
      * Present, and true, only when this start handed the Vite process the
      * container-side request record's switch (theme-preview-request-trace.ts):
@@ -1614,6 +1625,48 @@ export class CloudflareSandboxVitePreviewServer {
    * without a server error. The record alone proves the generator ran, not
    * that the server renders from the new route tree.
    */
+  /**
+   * Whether the workspace now stands committed for `fingerprint`, by a start
+   * that kept the server `processId`: the marker names it, the fence ledger
+   * vouches for that commit, any readiness check it still owes is for that
+   * server, and that server is still running. Null otherwise, and when any
+   * of it cannot be read.
+   */
+  private async readSamePlanCommit(
+    session: PreviewServerSession,
+    fingerprint: string,
+    processId: string | undefined,
+  ): Promise<{ gate: PreviewRouteGate | null } | null> {
+    if (!processId || !session.readFile) return null;
+    const readText = async (path: string) => {
+      const value = await session.readFile!(path, { encoding: "utf-8" });
+      return typeof value === "string"
+        ? value
+        : typeof value.content === "string"
+          ? value.content
+          : null;
+    };
+    try {
+      if ((await readText(THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH))?.trim() !== fingerprint) {
+        return null;
+      }
+      const ledger = await readText(PREVIEW_FENCE_LEDGER_PATH);
+      if (!fenceLedgerVouchesFor(ledger, fingerprint)) return null;
+      const gate = fenceLedgerRouteGate(ledger, fingerprint);
+      if (gate !== null && gate.processId !== processId) return null;
+      const running = (await session.listProcesses?.()) ?? [];
+      const stillServing = running.some(
+        (process) =>
+          process.id === processId &&
+          isPreviewViteCommand(process.command) &&
+          (process.status === "running" || process.status === "starting"),
+      );
+      return stillServing ? { gate } : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async awaitRouteGate(
     session: PreviewServerSession,
     prepared: Parameters<typeof readPreviewRouteManifest>[1],
@@ -2076,7 +2129,9 @@ export class CloudflareSandboxVitePreviewServer {
         : null;
       const workspaceFingerprintReadMs =
         Date.now() - workspaceFingerprintReadStartedAt;
-      const workspaceReused =
+      // Also true once this start finds, at the lock, that another start
+      // committed its very plan after it read the marker (below).
+      let workspaceReused =
         trustedWorkspaceFingerprint === prepared.workspaceFingerprint;
       observation.workspace = {
         reused: workspaceReused,
@@ -2363,10 +2418,29 @@ export class CloudflareSandboxVitePreviewServer {
       observation.step = "fence";
       let applied = await applyStaged(stagedStart, routeGate);
       pendingStaging = null;
-      if (applied.markerMismatch) {
-        // Another writer marked the workspace after this start read it: the
-        // delta applied nothing. The whole workspace is laid out instead,
-        // and Vite replaced, as for any disk that is not known.
+      // Another writer marked the workspace after this start read it: the
+      // delta applied nothing. When that writer was a start of this same
+      // plan, its commit is this start's too: nothing is written, the server
+      // it kept is kept, and its readiness check, if still owed, is waited
+      // on like any same-plan start's.
+      const joined = applied.markerMismatch
+        ? await this.readSamePlanCommit(
+            session,
+            prepared.workspaceFingerprint,
+            alreadyServing?.id,
+          )
+        : null;
+      if (joined) {
+        routeGate = null;
+        vouchedRouteGate = joined.gate;
+        workspaceReused = true;
+        workspaceUpdate = "none";
+        observation.workspace.reused = true;
+        observation.workspace.update = workspaceUpdate;
+        observation.workspace.joined = true;
+      } else if (applied.markerMismatch) {
+        // Any other marker: the whole workspace is laid out instead, and
+        // Vite replaced, as for any disk that is not known.
         routeGate = null;
         workspaceUpdate = "full";
         observation.workspace.update = workspaceUpdate;
@@ -2857,9 +2931,19 @@ export class CloudflareSandboxVitePreviewServer {
       // output marker.
       observation.vite.processId = process.id ?? null;
       const portReady = waitUntilServing(process);
+      // A server started because a route check failed has the ready limit
+      // less what that check already took of it: the two together stay
+      // within the limit the request was given.
+      const readyWaitMs = restartAfterGate
+        ? Math.max(
+            0,
+            limits.readyTimeoutMs - (observation.routeGate?.waitedMs ?? 0),
+          )
+        : limits.readyTimeoutMs;
+      if (restartAfterGate) observation.vite.readyWaitMs = readyWaitMs;
       const outcome = await withReadyTimeout(
         portReady ? Promise.race([portReady, logOrExit]) : logOrExit,
-        limits.readyTimeoutMs,
+        readyWaitMs,
       );
       if (outcome !== "ready") {
         const closed = await failClosed(`vite-${outcome}`);
