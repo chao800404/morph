@@ -198,6 +198,34 @@ export const THEME_PREVIEW_DEP_OPTIMIZE_INCLUDES: readonly string[] = [
 ];
 
 /**
+ * What the Start Live Preview's browser pre-bundles behind the packages
+ * TanStack Start keeps raw.
+ *
+ * Start's Vite plugin excludes `@tanstack/react-start` and
+ * `@tanstack/react-router` from the client's dependency optimizer, and Vite
+ * never optimizes a bare import made from a file already inside
+ * `node_modules`. So router-core, history and seroval behind them reached the
+ * browser one file at a time: 125 of the ~186 modules a staging page load
+ * fetched through the preview proxy, about 11 s of it.
+ *
+ * Start's excludes are kept as Start sets them. Each entry uses Vite's
+ * nested `parent > dependency` form, the same form Start's plugin uses for
+ * `@tanstack/react-router > @tanstack/react-store`, so only what an excluded
+ * package reaches is pre-bundled. router-core's `ssr/client` and `isServer`
+ * entries are listed because raw start-client-core imports them; without them
+ * router-core would load both raw and bundled, two copies of its state. Client
+ * environment of the Start preview only: `vite build` has no pre-bundling,
+ * and the server environment is left as Start configures it.
+ */
+export const THEME_START_PREVIEW_CLIENT_DEP_OPTIMIZE_INCLUDES: readonly string[] = [
+  "@tanstack/react-router > @tanstack/router-core",
+  "@tanstack/react-router > @tanstack/router-core/ssr/client",
+  "@tanstack/react-router > @tanstack/router-core/isServer",
+  "@tanstack/react-router > @tanstack/history",
+  "@tanstack/react-start > @tanstack/start-client-core > seroval",
+];
+
+/**
  * Window event the preview's Vite client fires when a hot update could not be
  * applied — a module it fetched answered with an error, usually because it no
  * longer compiles.

@@ -30,6 +30,7 @@ import {
   themePreviewStartClientSource,
   themePreviewStartWorkerSource,
 } from "./theme-preview-start-runtime";
+import { THEME_START_PREVIEW_CLIENT_DEP_OPTIMIZE_INCLUDES } from "./theme-preview-dev-server";
 import { refuseThemeWorkspacePath } from "./theme-workspace-path";
 import { previewContentAsCoreWrites } from "./theme-preview-content.test-support";
 import { normalizeRevisionSnapshot } from "./theme-build-materializer";
@@ -301,6 +302,36 @@ describe("a Start Live Preview workspace (prototype)", () => {
     expect(config).toContain("base: isStartRuntimeBuild || isStartPreview");
     // The browser-only stand-ins are not what answers in this preview.
     expect(config).toContain("const previewRootPublicPlugin = null;");
+  });
+
+  it("pre-bundles what Start's excluded router packages reach, in the browser only", () => {
+    expect(THEME_START_PREVIEW_CLIENT_DEP_OPTIMIZE_INCLUDES).toEqual([
+      "@tanstack/react-router > @tanstack/router-core",
+      "@tanstack/react-router > @tanstack/router-core/ssr/client",
+      "@tanstack/react-router > @tanstack/router-core/isServer",
+      "@tanstack/react-router > @tanstack/history",
+      "@tanstack/react-start > @tanstack/start-client-core > seroval",
+    ]);
+    // Start's own excludes stay as Start sets them: every entry reaches its
+    // dependency through a package Start keeps raw, never names one itself.
+    for (const entry of THEME_START_PREVIEW_CLIENT_DEP_OPTIMIZE_INCLUDES) {
+      const chain = entry.split(" > ");
+      expect(chain.length).toBeGreaterThan(1);
+      expect(chain[0]).toMatch(/^@tanstack\/react-(router|start)$/);
+    }
+    const start = plan("start").files.get("/workspace/vite.config.ts")!;
+    expect(start).toContain(
+      `environments: isStartPreview ? { client: { optimizeDeps: { include: ${JSON.stringify(
+        THEME_START_PREVIEW_CLIENT_DEP_OPTIMIZE_INCLUDES,
+      )} } } } : undefined,`,
+    );
+    for (const [runtime, mode] of [
+      [undefined, "preview-server"],
+      ["start", "build"],
+    ] as const) {
+      const config = plan(runtime, mode).files.get("/workspace/vite.config.ts")!;
+      expect(config).toContain("const isStartPreview = false;");
+    }
   });
 
   it("ignores the option for a build", () => {
