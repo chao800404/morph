@@ -603,6 +603,7 @@ import { resolveStylesSelectionTransition } from "./editor-styles-selection-mode
 import {
   initialLivePreviewLifecycleState,
   livePreviewLifecycleLabel,
+  interruptedRouteChangeGoTo,
   previewKeepsFrameAcrossRouteChange,
   routeChangeFrameDestination,
   routeChangeKeepsFrame,
@@ -6633,6 +6634,27 @@ export function VisualEditorShell({
     }
     settleRouteChange(false);
   }, [previewLifecycle.key, previewLifecycle.readySequence, settleRouteChange]);
+  // A recovery took a pending route change over (the frame was interrupted,
+  // or reconnected for another reason): its start's answer is no longer
+  // waited for, so the added page is opened by the next document that is
+  // up, and given up when the preview failed instead.
+  useEffect(() => {
+    if (
+      previewLifecycle.routeChangePending ||
+      routeChangeReloadRef.current !== null ||
+      routeChangeGoToRef.current === null
+    ) {
+      return;
+    }
+    const owed = interruptedRouteChangeGoTo(previewLifecycle);
+    if (owed === "wait") return;
+    routeChangeStartRef.current = null;
+    if (owed === "drop") {
+      routeChangeGoToRef.current = null;
+      return;
+    }
+    settleRouteChange(false);
+  }, [previewLifecycle, settleRouteChange]);
   useEffect(
     () => () => {
       const reload = routeChangeReloadRef.current;
@@ -6642,7 +6664,9 @@ export function VisualEditorShell({
   );
   /**
    * Tells the preview a page was added or deleted. `goTo` is the added page:
-   * the editor opens it once the preview has a document that knows it.
+   * the editor opens it once the preview has a document that knows it. One
+   * page is owed at a time: a second add while the first is still pending
+   * opens only the last page added.
    */
   const notifyPreviewOfRouteChange = useCallback((goTo: string | null) => {
     const answer = previewServerDataRef.current;

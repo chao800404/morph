@@ -7,6 +7,7 @@ import {
   reduceLivePreviewLifecycle,
   routeChangeFrameDestination,
   routeChangeKeepsFrame,
+  interruptedRouteChangeGoTo,
   type LivePreviewLifecycleEvent,
   type LivePreviewLifecycleState,
 } from "./live-preview-lifecycle";
@@ -960,6 +961,48 @@ describe("a page added or deleted under a serving preview", () => {
       // The same answer the event itself gives.
       expect(routeChange(state).routeChangePending).toBe(false);
     }
+  });
+
+  it("opens the page an interrupted route change owed once a new document is up, and drops it when none will be", () => {
+    // A recovery took the pending route change over: its answer is no
+    // longer waited for, so the added page has to be opened another way.
+    const interrupted = reduceLivePreviewLifecycle(routeChange(ready()), {
+      type: "frame-interrupted",
+      key: "preview-1",
+      message: "Preview runtime was interrupted",
+      at: 20,
+    });
+    expect(interrupted).toMatchObject({
+      phase: "reconnecting",
+      routeChangePending: false,
+    });
+    expect(interruptedRouteChangeGoTo(interrupted)).toBe("wait");
+
+    // The recovery's own start was asked for, then answered.
+    const asked = reduceLivePreviewLifecycle(interrupted, {
+      type: "recovery-request-finished",
+      recoveryId: interrupted.recoveryId,
+    });
+    expect(interruptedRouteChangeGoTo(asked)).toBe("wait");
+    const restarted = reduceLivePreviewLifecycle(asked, {
+      type: "server-ready",
+      key: "preview-2",
+    });
+    expect(interruptedRouteChangeGoTo(restarted)).toBe("wait");
+    const announced = reduceLivePreviewLifecycle(restarted, {
+      type: "frame-ready",
+      key: "preview-2",
+    });
+    expect(interruptedRouteChangeGoTo(announced)).toBe("open");
+    expect(interruptedRouteChangeGoTo(ready())).toBe("open");
+
+    // No document is coming: the page is not kept for whenever one does.
+    const failed = reduceLivePreviewLifecycle(asked, {
+      type: "server-failed",
+      message: "Live Preview server did not start in time. Retry Preview.",
+    });
+    expect(failed.phase).toBe("failed");
+    expect(interruptedRouteChangeGoTo(failed)).toBe("drop");
   });
 
   it("keeps the frame only for a full Start preview served from a container", () => {

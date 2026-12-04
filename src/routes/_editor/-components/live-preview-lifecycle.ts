@@ -162,6 +162,25 @@ export function routeChangeKeepsFrame(
 }
 
 /**
+ * What becomes of the page a route change still owed to open (an added
+ * page) once a recovery has taken that route change over, so its answer is
+ * no longer waited for: opened when a document is up to show it, dropped
+ * when the preview has failed and none is coming (it would otherwise be
+ * opened by whatever document came up much later), and waited for until
+ * then.
+ */
+export function interruptedRouteChangeGoTo(
+  state: LivePreviewLifecycleState,
+): "wait" | "open" | "drop" {
+  if (state.phase === "failed" || state.phase === "theme-error") return "drop";
+  return state.key !== null &&
+    state.readySequence > 0 &&
+    (state.phase === "syncing-source" || state.phase === "ready")
+    ? "open"
+    : "wait";
+}
+
+/**
  * Where the frame is sent before a deleted page's files leave the preview:
  * the home page when the frame is showing the page being deleted, so the
  * framework's reload does not land on an address that no longer exists.
