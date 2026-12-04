@@ -650,10 +650,12 @@ ${pin ? pinnedPageBlock(options.stampServedContent !== false) : START_PAGE_BLOCK
  *
  * The bridge reads DOM the Theme renders and marks the page root. Run before
  * React hydrates the server's HTML, those marks would be differences between
- * the HTML and the first client render. So it waits for the router Start
- * created (the bridge navigates with it), for the document to finish
- * loading and for React to have hydrated <body>, then two frames, and only
- * then loads the content module and the bridge.
+ * the HTML and the first client render, and a navigation it issues before
+ * Start's hydrate() has settled aborts that hydrate. So it waits for the
+ * router Start created (the bridge navigates with it), for the document to
+ * finish loading, for React to have hydrated <body> and for Start to say it
+ * has hydrated ($_TSR), then two frames, and only then loads the content
+ * module and the bridge.
  */
 export function themePreviewStartClientSource(): string {
   return `import { documentPreviewIdentity, documentPreviewRuntimeChannel, parseEditorToPreviewWindowEvent } from "/src/morph/preview/preview-protocol.ts";
@@ -783,13 +785,32 @@ function documentHydrated() {
   return Object.keys(body).some((key) => key.startsWith("__reactFiber$"));
 }
 
+// Start's own hydration, as its bootstrap object $_TSR tells it. The router
+// alone does not: the Router constructor names itself __TSR_ROUTER__ before
+// Start's hydrate() has run, and a navigation issued in between (the bridge
+// navigates for the editor) aborts that hydrate(): the page keeps the
+// server's layout tree and renders a second one beside it (diag spec on
+// diag/preview-dup-tree-race, 3 of 3 with the route's code slow).
+// hydrateStart().finally(() => $_TSR.h()) sets $_TSR.hydrated once hydrate()
+// has settled, however it ended; $_TSR is deleted once that and the end of
+// the stream have both happened. "hydrated" is read rather than the deletion,
+// so a stream that ends late (a held deferred value) or never says so adds
+// no wait of its own. A document Start did not server-render has no $_TSR at
+// all, and nothing to wait for.
+function startHydration() {
+  const tsr = window.$_TSR;
+  if (typeof tsr === "undefined" || tsr === null) return "gone";
+  return tsr.hydrated === true ? "hydrated" : "pending";
+}
+
 async function whenHydrated() {
   const started = performance.now();
   let timedOut = false;
   while (
     !window.__TSR_ROUTER__ ||
     document.readyState !== "complete" ||
-    !documentHydrated()
+    !documentHydrated() ||
+    startHydration() === "pending"
   ) {
     if (performance.now() - started > HYDRATION_WAIT_LIMIT_MS) {
       timedOut = true;
@@ -807,6 +828,7 @@ async function whenHydrated() {
     timedOut,
     router: Boolean(window.__TSR_ROUTER__),
     hydrated: documentHydrated(),
+    tsr: startHydration(),
     readyState: document.readyState,
     waitedMs: Math.round(performance.now() - started),
   };
@@ -862,6 +884,7 @@ traceFrameStart(
     (hydration.timedOut ? "timed-out" : "waited") +
     " router=" + (hydration.router ? "yes" : "no") +
     " react=" + (hydration.hydrated ? "yes" : "no") +
+    " tsr=" + hydration.tsr +
     " readyState=" + hydration.readyState +
     " waitedMs=" + hydration.waitedMs +
     " earlyTokens=" + earlyPresentationQueue.length,
