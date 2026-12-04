@@ -26,6 +26,7 @@ import {
   SANDBOX_TOOLCHAIN_ROOT,
   THEME_PREVIEW_DEP_OPTIMIZE_EXCLUDES,
   THEME_PREVIEW_DEP_OPTIMIZE_INCLUDES,
+  THEME_START_PREVIEW_CLIENT_DEP_OPTIMIZE_INCLUDES,
   THEME_PREVIEW_SERVER_BASE_PATH,
   THEME_PREVIEW_SERVER_HMR_PATH,
   previewHttpHmrPluginSource,
@@ -1242,6 +1243,11 @@ export default defineConfig({
     ])},
     exclude: ${JSON.stringify(THEME_PREVIEW_DEP_OPTIMIZE_EXCLUDES)},
   },
+  // The Start preview keeps Start's own optimizer settings and adds, for the
+  // browser only, what Start's excluded router packages reach.
+  environments: isStartPreview ? { client: { optimizeDeps: { include: ${JSON.stringify(
+    THEME_START_PREVIEW_CLIENT_DEP_OPTIMIZE_INCLUDES,
+  )} } } } : undefined,
   // Which files a dev server may read off disk. Unset, Vite guesses a root;
   // the Live Preview states it instead, so nothing outside the workspace and
   // the pinned toolchain is reachable over HTTP.
