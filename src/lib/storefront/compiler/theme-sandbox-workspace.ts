@@ -841,8 +841,11 @@ const morphSdkModuleNames = new Set(${JSON.stringify(
 // Route modules export TanStack Route objects, which are intentionally not a
 // React Fast Refresh boundary. The generated preview entry accepts those
 // modules and updates the existing router without replacing the iframe.
+// The full Start preview's viteReact() takes no exclude, so its config leaves
+// the list out: a page add or delete then changes no config byte, which would
+// otherwise make Vite restart itself.
 const previewRouteSourcePatterns = ${JSON.stringify(
-    routeRegistry?.routes
+    (startPreview ? undefined : routeRegistry)?.routes
       .filter((route) => !route.isVirtual)
       .map(
         (route) =>
