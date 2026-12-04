@@ -1880,3 +1880,166 @@ export const Route = createFileRoute("/lookbook.png")({ component: () => null })
     expect(generation()).toBe(1);
   });
 });
+
+describe("a revision's source blobs, against the Theme's last committed manifest", () => {
+  const spies: Array<{ mockRestore: () => void }> = [];
+  const spyOnPut = () => {
+    const spy = vi.spyOn(r2.bucket, "put");
+    spies.push(spy);
+    return spy;
+  };
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+  const revisionCount = () =>
+    (
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM storefront_theme_revisions")
+        .get() as { n: number }
+    ).n;
+  const sourceBlobPuts = (put: { mock: { calls: unknown[][] } }) =>
+    put.mock.calls.filter(([key]) =>
+      String(key).startsWith("theme-source/"),
+    ).length;
+
+  it("puts only what that manifest does not already name", async () => {
+    seedSource();
+    await revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: 1,
+    });
+    const put = spyOnPut();
+
+    await revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: 1,
+    });
+    expect(sourceBlobPuts(put)).toBe(0);
+
+    await d1ThemeSourceStore.saveFile(
+      STORE,
+      THEME,
+      "src/routes/index.tsx",
+      "export default 2;",
+      "text/typescript",
+      {
+        expectedSourceGeneration: 1,
+        expectedFileId: "file-route",
+        expectedVersion: 1,
+        createRevision: true,
+      },
+    );
+    expect(sourceBlobPuts(put)).toBe(1);
+    expect(r2.objects.has(`theme-source/${sha256("export default 2;")}`)).toBe(
+      true,
+    );
+  });
+
+  it("puts everything when the last revision is a legacy snapshot", async () => {
+    seedSource();
+    await revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: 1,
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_revisions
+          (id, storefront_id, theme_id, revision_number, message, source, snapshot, created_at, updated_at)
+         VALUES ('legacy', ?, ?, 99, 'legacy', 'manual', '[]', 'now', 'now')`,
+      )
+      .run(STORE, THEME);
+    const put = spyOnPut();
+
+    await revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: 1,
+    });
+
+    expect(sourceBlobPuts(put)).toBe(1);
+  });
+
+  it("never takes another Theme's manifest as proof a blob exists", async () => {
+    seedSource();
+    sqlite.exec(`
+      INSERT INTO storefront_themes (id, storefront_id, name, status, source_generation, created_at, updated_at)
+      VALUES ('theme-b', 'storefront-a', 'Theme B', 'draft', 1, 'now', 'now');
+    `);
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_revisions
+          (id, storefront_id, theme_id, revision_number, message, source, snapshot, source_manifest, created_at, updated_at)
+         VALUES ('other', ?, 'theme-b', 1, 'other', 'manual', '[]', ?, 'now', 'now')`,
+      )
+      .run(
+        STORE,
+        JSON.stringify({
+          version: 1,
+          algorithm: "sha256",
+          files: [
+            {
+              path: "src/routes/index.tsx",
+              digest: sha256("export default 1;"),
+              sizeBytes: 17,
+              mimeType: "text/typescript",
+              isEntry: false,
+            },
+          ],
+        }),
+      );
+
+    await revisions().createRevision(STORE, THEME, {
+      expectedSourceGeneration: 1,
+    });
+
+    expect(r2.objects.has(`theme-source/${sha256("export default 1;")}`)).toBe(
+      true,
+    );
+  });
+
+  it("deletes a page under exactly one revision", async () => {
+    seedSource();
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_files
+          (id, storefront_id, theme_id, path, content, mime_type, version, created_at, updated_at)
+         VALUES ('file-about', ?, ?, 'src/routes/about.tsx', 'export default 3;', 'text/typescript', 1, 'now', 'now')`,
+      )
+      .run(STORE, THEME);
+
+    await d1ThemeSourceStore.deleteFile(
+      STORE,
+      THEME,
+      "src/routes/about.tsx",
+      "file-about",
+      1,
+      {
+        expectedSourceGeneration: 1,
+        requireRevision: true,
+        revisionMessage: "Delete page /about",
+      },
+    );
+
+    expect(revisionCount()).toBe(1);
+    expect(fileRow("src/routes/about.tsx")).toBeUndefined();
+    expect(latestManifest()?.files.map((file) => file.path)).toEqual([
+      "src/routes/about.tsx",
+      "src/routes/index.tsx",
+    ]);
+  });
+
+  it("refuses a page delete whose revision cannot be written, and keeps the file", async () => {
+    seedSource();
+    spyOnPut().mockRejectedValue(new Error("R2_PUT_FAILED"));
+
+    await expect(
+      d1ThemeSourceStore.deleteFile(
+        STORE,
+        THEME,
+        "src/routes/index.tsx",
+        "file-route",
+        1,
+        { expectedSourceGeneration: 1, requireRevision: true },
+      ),
+    ).rejects.toThrow("R2_PUT_FAILED");
+
+    expect(fileRow("src/routes/index.tsx")).toBeDefined();
+    expect(revisionCount()).toBe(0);
+    expect(generation()).toBe(1);
+  });
+});

@@ -35,7 +35,10 @@ import {
   type ThemeRevisionReason,
 } from "@/lib/storefront/editor/theme-revision-policy";
 import { persistThemeSourceRevisionBlobs } from "./theme-source-revision-manifest";
-import { deriveThemeSourceIndex } from "../theme-source-index";
+import {
+  deriveThemeSourceIndex,
+  type ThemeSourceIndex,
+} from "../theme-source-index";
 import type {
   SaveThemeBinaryFileInput,
   SaveThemeBinaryFileOptions,
@@ -106,6 +109,21 @@ function nextWorkspaceFilesForRevision(
   return [...byPath.values()];
 }
 
+/**
+ * The digests the Theme's latest committed R2 manifest names, whose blobs
+ * need not be put again; undefined (put everything) when there is none.
+ */
+async function knownSourceDigests(
+  storefrontId: string,
+  themeId: string,
+): Promise<ReadonlySet<string> | undefined> {
+  const digests = await storefrontThemeFileDal.getLatestRevisionSourceDigests(
+    storefrontId,
+    themeId,
+  );
+  return digests ? new Set(digests) : undefined;
+}
+
 async function manifestForWorkspaceMutation(args: {
   storefrontId: string;
   themeId: string;
@@ -140,6 +158,9 @@ async function manifestForWorkspaceMutation(args: {
   return persistThemeSourceRevisionBlobs(
     nextFiles,
     runtimeThemeSourceBlobStore,
+    {
+      knownDigests: await knownSourceDigests(args.storefrontId, args.themeId),
+    },
   );
 }
 
@@ -356,6 +377,7 @@ export async function saveThemeBinaryFile(
     ? await persistThemeSourceRevisionBlobs(
         [...entries.filter((entry) => entry.path !== file.path), stored],
         blobStore,
+        { knownDigests: await knownSourceDigests(storefrontId, themeId) },
       )
     : undefined;
 
@@ -510,9 +532,11 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     expectedVersion,
     options,
   ) {
+    const { requireRevision, revisionMessage, ...deleteOptions } = options;
     // The workspace as it stands, with the file still in it: that is the state
     // worth returning to, and the only one that can bring the file back.
     let sourceManifest: ThemeSourceRevisionManifest | undefined;
+    let revisionSourceIndex: ThemeSourceIndex | undefined;
     try {
       sourceManifest = await manifestForWorkspaceMutation({
         storefrontId,
@@ -520,11 +544,20 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
         files: [],
         deletions: [],
       });
-    } catch {
-      // A workspace that cannot be snapshotted — no R2 binding, or already
-      // empty — must not block the deletion itself. The delete is what the
-      // author asked for; the history is what this layer adds on top.
+      revisionSourceIndex = deriveThemeSourceIndex({
+        files: await storefrontThemeFileDal.listFiles(storefrontId, themeId),
+        scope: "revision",
+        sourceManifest,
+      });
+    } catch (error) {
+      // A caller whose only way back is this revision (a page delete) gets
+      // no delete without it.
+      if (requireRevision) throw error;
+      // Otherwise a workspace that cannot be snapshotted — no R2 binding, or
+      // already empty — must not block the deletion itself. The delete is
+      // what the author asked for; the history is what this layer adds on top.
       sourceManifest = undefined;
+      revisionSourceIndex = undefined;
     }
     const sourceIndex = await sourceIndexForWorkspaceMutation({
       storefrontId,
@@ -540,11 +573,12 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       expectedFileId,
       expectedVersion,
       {
-        ...options,
+        ...deleteOptions,
         createRevision: sourceManifest !== undefined,
-        revisionMessage: `Before deleting ${path}`,
+        revisionMessage: revisionMessage ?? `Before deleting ${path}`,
         sourceManifest,
         sourceIndex,
+        revisionSourceIndex,
       },
     );
   },
@@ -723,6 +757,7 @@ export function createD1ThemeRevisionStore(
       const sourceManifest = await persistThemeSourceRevisionBlobs(
         files,
         blobStore,
+        { knownDigests: await knownSourceDigests(storefrontId, themeId) },
       );
       const sourceIndex = deriveThemeSourceIndex({
         files: files.filter((file) => !isBinaryThemeFile(file)),

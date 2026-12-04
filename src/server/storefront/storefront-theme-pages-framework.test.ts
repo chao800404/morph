@@ -138,15 +138,35 @@ describe("adding and deleting a page on a Start Theme", () => {
 
       const deleted = await remove();
       expect(deleted).toMatchObject({ success: true });
-      expect(revisions.createRevision).toHaveBeenCalledTimes(1);
+      // One pre-delete revision, written by the delete itself in its atomic
+      // batch, which must refuse the delete if it cannot snapshot. A separate
+      // createRevision first wrote every blob a second time for nothing.
+      expect(revisions.createRevision).not.toHaveBeenCalled();
       expect(store.deleteFile).toHaveBeenCalledWith(
         "sf1",
         "th1",
         ABOUT.sourcePath,
         fileId,
         1,
-        { expectedSourceGeneration: 3 },
+        {
+          expectedSourceGeneration: 3,
+          requireRevision: true,
+          revisionMessage: `Delete page ${ABOUT.routePath}`,
+          createdBy: "u1",
+        },
       );
     },
   );
+
+  it("reports the delete as failed when its revision cannot be written", async () => {
+    recorded.readThemeFramework.mockResolvedValue(null);
+    store.deleteFile.mockRejectedValue(new Error("R2_PUT_FAILED"));
+
+    const deleted = await remove();
+
+    expect(deleted).toMatchObject({
+      success: false,
+      error: "PAGE_DELETE_FAILED",
+    });
+  });
 });
