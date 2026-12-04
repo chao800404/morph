@@ -146,11 +146,14 @@
         "disk_mb": 4000,
       },
     },
-    // Live Preview: peaks under 520 MiB while starting, settles near 380 MiB.
+    // Live Preview: sized by CPU, not memory (peaks under 520 MiB). On
+    // staging (2026-12-04) a dev-server restart took a median 154 s on `basic`
+    // (¼ vCPU), with Vite alone 73-96 s; `standard-1` (½ vCPU) brought Vite to
+    // ~17 s and the restart to a median ~91 s.
     {
       "class_name": "PreviewSandbox",
       "image": "./Dockerfile.sandbox",
-      "instance_type": "basic",
+      "instance_type": "standard-1",
     },
     // Build Preview: under 460 MiB.
     {
