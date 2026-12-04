@@ -38,7 +38,8 @@ async function runClient(options: { framed: boolean; channel: boolean }) {
     .replace('import("/src/morph/preview-bridge.ts")', "loadBridge()");
   await (runInNewContext(`(async () => { ${source} })()`, {
     window: browser,
-    document: { readyState: "complete" },
+    // A <body> React has hydrated carries its fiber.
+    document: { readyState: "complete", body: { "__reactFiber$test": {} } },
     performance: { now: () => 0 },
     setTimeout: (callback: () => void) => callback(),
     requestAnimationFrame: (callback: () => void) => callback(),
