@@ -193,6 +193,15 @@ export interface ThemeSourceStore {
     options: {
       expectedSourceGeneration: number;
       sourceIndex?: ThemeSourceIndex;
+      /**
+       * Refuse the delete unless the pre-delete revision is written in the
+       * same batch. Without it, a workspace that cannot be snapshotted is
+       * still deleted from, with no revision; a page delete, whose only way
+       * back is that revision, sets it.
+       */
+      requireRevision?: boolean;
+      revisionMessage?: string;
+      createdBy?: string;
     },
   ): Promise<boolean>;
 
