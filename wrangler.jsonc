@@ -46,7 +46,6 @@
   "observability": {
     "enabled": true,
   },
-  "placement": { "mode": "smart" },
   "d1_databases": [
     {
       "binding": "DATABASE",
@@ -165,11 +164,6 @@
   // IMPORTANT: Do NOT put BETTER_AUTH_SECRET in vars!
 
   // Set it as a secret using: pnpm wrangler secret put BETTER_AUTH_SECRET
-  /**
-   * Smart Placement
-   * Docs: https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
-   */
-  //
   /**
    * Bindings
    * Bindings allow your Worker to interact with resources on the Cloudflare Developer Platform, including
