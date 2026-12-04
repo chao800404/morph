@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createLogger, createServer, type ViteDevServer } from "vite";
 import { LocalThemeWorkspaceWriter } from "./local-theme-workspace-writer";
@@ -139,6 +139,16 @@ export type LocalVitePreviewServerOptions = Readonly<{
   /** How long a stop may wait on Vite's own teardown before carrying on. */
   stopTimeoutMs?: number;
   maxLogLines?: number;
+  /**
+   * Most dev servers kept running at once. Starting another stops the one
+   * least recently used first. A Start preview is a Vite process plus a
+   * workerd, about 0.7 GB together, and none is ever stopped otherwise: a
+   * full Start E2E shard left 17 running (12.6 GB, the machine swapping), and
+   * the specs that came last stalled or could not start a server
+   * (handoff/2026-12-02/flaky-b). A stopped preview starts again on its next
+   * `start`, which every editor load sends.
+   */
+  maxRunningPreviews?: number;
   /** Port to bind. Zero, the default, asks the OS for a free one. */
   port?: number;
   /**
@@ -230,6 +240,61 @@ const CONTENT_DATA_PATH = `/workspace/${THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH
 const START_PREVIEW_CHILD = fileURLToPath(
   new URL("./local-vite-preview-child.mjs", import.meta.url),
 );
+
+/**
+ * Every process below `pid` (a Start child's workerd, and anything that
+ * starts), read with `pgrep -P` while they are still its descendants: once
+ * the child exits they are re-parented and can no longer be found from it.
+ * None where `pgrep` is unavailable (Windows), which leaves the child's own
+ * exit as the only wait, as before.
+ */
+function processDescendants(pid: number | undefined): number[] {
+  if (pid === undefined || process.platform === "win32") return [];
+  let children: number[] = [];
+  try {
+    children = execFileSync("pgrep", ["-P", String(pid)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split("\n")
+      .filter(Boolean)
+      .map(Number)
+      .filter(Number.isInteger);
+  } catch {
+    // pgrep exits 1 when there is none, and fails where it is missing.
+  }
+  return children.flatMap((child) => [child, ...processDescendants(child)]);
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function signalAll(pids: readonly number[], signal: NodeJS.Signals) {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/** Waits up to `ms` for every pid to exit; answers the ones still running. */
+async function untilExited(pids: readonly number[], ms: number): Promise<number[]> {
+  const deadline = Date.now() + ms;
+  let left = pids.filter(processAlive);
+  while (left.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    left = left.filter(processAlive);
+  }
+  return left;
+}
 
 /** The forked child that runs a framework's own dev server (`astro dev`). */
 const DEV_SERVER_PREVIEW_CHILD = fileURLToPath(
@@ -530,6 +595,19 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly readyTimeoutMs: number;
   private readonly stopTimeoutMs: number;
   private readonly maxLogLines: number;
+  private readonly maxRunningPreviews: number;
+  /** When each preview was last started, written to or asked about. */
+  private readonly lastUsedAt = new Map<string, number>();
+  /**
+   * Starts accepted and not yet answered, per preview. Each holds a slot
+   * from the moment it is accepted, so two starts at once never both find
+   * the one free slot; and a preview with a start pending is never the one
+   * stopped to make room (its start would be queued behind the stop, and
+   * the stop behind a start waiting for room: neither would finish).
+   */
+  private readonly acceptedStarts = new Map<string, number>();
+  /** Room is made one start at a time. */
+  private capacityTurn: Promise<void> = Promise.resolve();
   private readonly port: number;
   private readonly running = new Map<string, RunningPreview>();
   /**
@@ -564,6 +642,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     this.readyTimeoutMs = options.readyTimeoutMs ?? 60_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
     this.maxLogLines = options.maxLogLines ?? 200;
+    this.maxRunningPreviews = Math.max(1, options.maxRunningPreviews ?? 4);
     this.port = options.port ?? 0;
     this.maxStagedBytes = options.maxStagedBytes ?? 64 * 1024 * 1024;
     this.stagedTtlMs = options.stagedTtlMs ?? 60 * 60 * 1000;
@@ -660,7 +739,22 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   async start(
     input: StartPreviewServerInput,
   ): Promise<StartPreviewServerResult> {
+    const id = input.previewId;
+    this.acceptedStarts.set(id, (this.acceptedStarts.get(id) ?? 0) + 1);
+    try {
+      return await this.startAccepted(input);
+    } finally {
+      const left = (this.acceptedStarts.get(id) ?? 1) - 1;
+      if (left > 0) this.acceptedStarts.set(id, left);
+      else this.acceptedStarts.delete(id);
+    }
+  }
+
+  private async startAccepted(
+    input: StartPreviewServerInput,
+  ): Promise<StartPreviewServerResult> {
     const requestStartedAt = Date.now();
+    this.touch(input.previewId);
     const logs: string[] = [];
     const addLog = boundedPreviewLogAppender(logs, {
       maxLines: this.maxLogLines,
@@ -845,7 +939,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         }
         if (existing) {
           await this.stop(input.previewId);
+          this.touch(input.previewId);
         }
+        // Room for this server, before it takes its share of the machine.
+        await this.makeRoom(input.previewId, addLog);
 
         const workspaceStartedAt = Date.now();
         let mkdirCalls = 0;
@@ -1229,6 +1326,8 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const running = this.running.get(input.previewId);
     if (!running) return false;
     if (!running.server.listening()) return false;
+    // An editor asking about its preview is using it.
+    this.touch(input.previewId);
     if (!input.expectedOrigin) return true;
     const expected = safeOrigin(input.expectedOrigin);
     return expected !== null && expected === running.origin;
@@ -1468,6 +1567,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     content: string,
     options: Readonly<{ confirmTimeoutMs?: number }> = {},
   ): Promise<PreviewContentWriteResult> {
+    if (this.running.has(previewId)) this.touch(previewId);
     const ticket = previewContentTicket(content);
     if (ticket === 0) {
       throw new Error(
@@ -1520,6 +1620,14 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const deadline = Date.now() + (options.confirmTimeoutMs ?? 10_000);
     let read = 0;
     for (;;) {
+      // A server stopped while this waits (one made room for another
+      // preview) never confirms anything: said at once, as a write to a
+      // stopped preview is, rather than after the whole wait.
+      if (this.running.get(previewId) !== running) {
+        throw new Error(
+          `LOCAL_PREVIEW_NOT_RUNNING: the preview server for "${previewId}" stopped before it confirmed ticket ${ticket}.`,
+        );
+      }
       try {
         const probe = await fetch(
           new URL(START_PREVIEW_ADDRESS_PROBE_PATH, running.origin),
@@ -1588,8 +1696,62 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   async stop(previewId: string, _processId?: string): Promise<void> {
     const running = this.running.get(previewId);
     this.running.delete(previewId);
+    this.lastUsedAt.delete(previewId);
     if (!running) return;
     await running.server.close();
+  }
+
+  private touch(previewId: string) {
+    this.lastUsedAt.set(previewId, Date.now());
+  }
+
+  /**
+   * Stops the least recently used servers until the running ones and the
+   * accepted starts (this one, `previewId`, among them) fit under
+   * `maxRunningPreviews`. One start at a time makes room.
+   */
+  private makeRoom(previewId: string, addLog: (line: string) => void) {
+    const turn = this.capacityTurn.then(() =>
+      this.stopLeastRecentlyUsed(previewId, addLog),
+    );
+    this.capacityTurn = turn.catch(() => {});
+    return turn;
+  }
+
+  private async stopLeastRecentlyUsed(
+    previewId: string,
+    addLog: (line: string) => void,
+  ) {
+    const taken = () =>
+      new Set([...this.running.keys(), ...this.acceptedStarts.keys()]).size;
+    while (taken() > this.maxRunningPreviews) {
+      let oldest: string | null = null;
+      for (const id of this.running.keys()) {
+        if (id === previewId || this.acceptedStarts.has(id)) continue;
+        if (
+          oldest === null ||
+          (this.lastUsedAt.get(id) ?? 0) < (this.lastUsedAt.get(oldest) ?? 0)
+        ) {
+          oldest = id;
+        }
+      }
+      if (oldest === null) {
+        addLog(
+          `PREVIEW_RUNNING_OVER_LIMIT: more than ${this.maxRunningPreviews} previews run while every other one has a start of its own in progress.`,
+        );
+        return;
+      }
+      const victim = oldest;
+      addLog(
+        `PREVIEW_STOPPED_LEAST_RECENTLY_USED: stopped preview ${victim} to keep at most ${this.maxRunningPreviews} running; it starts again on its next start.`,
+      );
+      // In the victim's own queue: never under one of its operations (a
+      // sync, a reuse, a write), and before any queued after this. The stop
+      // returns once its processes have exited.
+      await this.serialised(victim, () => this.stop(victim)).catch(
+        () => undefined,
+      );
+    }
   }
 
   /**
@@ -1643,10 +1805,15 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       );
       let alive = true;
       let settled = false;
+      // A child refused or given up on goes with whatever it started.
+      const killFamily = () => {
+        signalAll(processDescendants(child.pid), "SIGKILL");
+        child.kill("SIGKILL");
+      };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        child.kill("SIGKILL");
+        killFamily();
         reject(
           new Error(
             `LOCAL_PREVIEW_TIMEOUT: Vite did not start listening within ${this.readyTimeoutMs}ms.`,
@@ -1683,20 +1850,34 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             servedTiming: message.servedTiming ?? null,
             handle: {
               listening: () => alive,
-              close: () =>
-                new Promise<void>((done) => {
-                  if (!alive) return done();
-                  const force = setTimeout(() => child.kill("SIGKILL"), this.stopTimeoutMs);
-                  child.once("exit", () => {
-                    clearTimeout(force);
-                    done();
+              // Returns once the child and every process it started (the
+              // workerd its Vite runs) have exited: a stop that made room for
+              // another preview has then really freed it.
+              close: async () => {
+                const family = processDescendants(child.pid);
+                if (alive) {
+                  await new Promise<void>((done) => {
+                    const force = setTimeout(() => {
+                      signalAll(processDescendants(child.pid), "SIGKILL");
+                      child.kill("SIGKILL");
+                    }, this.stopTimeoutMs);
+                    child.once("exit", () => {
+                      clearTimeout(force);
+                      done();
+                    });
+                    child.kill("SIGTERM");
                   });
-                  child.kill("SIGTERM");
-                }),
+                }
+                const left = await untilExited(family, this.stopTimeoutMs);
+                if (left.length > 0) {
+                  signalAll(left, "SIGKILL");
+                  await untilExited(left, this.stopTimeoutMs);
+                }
+              },
             },
           });
         } else {
-          child.kill("SIGKILL");
+          killFamily();
           reject(new Error(message?.message ?? "PREVIEW_SERVER_START_FAILED"));
         }
       });

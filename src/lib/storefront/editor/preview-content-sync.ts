@@ -64,7 +64,19 @@ export type PreviewContentSyncDeps = Readonly<{
   canRefresh: () => boolean;
   /** A non-blocking notice; the author's work is never interrupted. */
   onBehind: (reason: PreviewContentBehindReason) => void;
+  /**
+   * The preview's server is not running any more (the local transport
+   * stopped it to make room for another preview): the editor reconnects.
+   */
+  onServerGone?: () => void;
 }>;
+
+/** A refusal saying the preview's dev server is not running. */
+export function previewServerGone(error: string): boolean {
+  // Through the sidecar it arrives inside its HTTP refusal
+  // (LOCAL_PREVIEW_SIDECAR_500: {"error":"LOCAL_PREVIEW_NOT_RUNNING: ..."}).
+  return error.includes("LOCAL_PREVIEW_NOT_RUNNING");
+}
 
 export type PreviewContentSync = Readonly<{
   /** A content write was saved. */
@@ -125,10 +137,16 @@ export function createPreviewContentSync(
         noteConfirmed(confirmation.data.ticket);
         return;
       }
-      deps.onBehind({
-        kind: "refused",
-        error: confirmation.error ?? error,
-      });
+      const confirmError = confirmation.error ?? error;
+      if (previewServerGone(confirmError) && deps.onServerGone) {
+        deps.onServerGone();
+        return;
+      }
+      deps.onBehind({ kind: "refused", error: confirmError });
+      return;
+    }
+    if (previewServerGone(error) && deps.onServerGone) {
+      deps.onServerGone();
       return;
     }
     deps.onBehind({ kind: "refused", error });
