@@ -257,6 +257,17 @@ test.describe("Start preview content sync on the container transport", () => {
     await element.evaluate((node) => {
       (node as unknown as { morphKeptFrame?: true }).morphKeptFrame = true;
     });
+    // Every document the frame asked for, by the time it was answered.
+    const openedAt = Date.now();
+    const frameDocuments: string[] = [];
+    page.on("response", (response) => {
+      const request = response.request();
+      if (!request.isNavigationRequest() || request.frame() !== frame) return;
+      const url = new URL(response.url());
+      frameDocuments.push(
+        `${Date.now() - openedAt} ${response.status()} ${url.pathname}`,
+      );
+    });
     const frameIsKept = async () =>
       !frame.isDetached() &&
       (await (await frame.frameElement()).evaluate(
@@ -282,6 +293,13 @@ test.describe("Start preview content sync on the container transport", () => {
       .then(() => true)
       .catch(() => false);
     const keptAfterAdd = await frameIsKept().catch(() => false);
+    const frameAfterAdd = {
+      path: new URL(frame.url()).pathname,
+      editor: new URL(page.url()).search,
+      text: await frame
+        .evaluate(() => document.body?.innerText.slice(0, 300) ?? "")
+        .catch((error) => `unreadable: ${String(error).slice(0, 120)}`),
+    };
 
     // ---- delete, while the frame shows the page ----
     // The action sits under the page row's own button; invoke it itself.
@@ -310,6 +328,8 @@ test.describe("Start preview content sync on the container transport", () => {
         afterAdd,
         frameShowsPage,
         keptAfterAdd,
+        frameAfterAdd,
+        frameDocuments,
         deleteStarts,
         afterDelete,
         frameShowsHome,
