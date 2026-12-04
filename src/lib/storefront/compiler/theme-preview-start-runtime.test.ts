@@ -638,6 +638,115 @@ describe("themePreviewStartClientSource before React has hydrated the document",
   });
 });
 
+describe("themePreviewStartClientSource while Start is still hydrating", () => {
+  // Start names its router (__TSR_ROUTER__) in the Router constructor, before
+  // its hydrate() has settled. A navigation the bridge issues in between
+  // aborts that hydrate(), and the page ends up with two layout trees (diag
+  // spec on diag/preview-dup-tree-race, 3/3). Start's bootstrap object,
+  // $_TSR, says hydrated once hydrate() has settled (hydrateStart's finally
+  // calls $_TSR.h()), and is deleted once the stream has ended as well.
+  function start(tsr: Record<string, unknown> | undefined, now: () => number = () => 0) {
+    const loadBridge = vi.fn(async () => {});
+    const timers: Array<() => void> = [];
+    const lines: string[] = [];
+    const browser: Record<string, unknown> = {
+      __TSR_ROUTER__: { invalidate: async () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      ...(tsr ? { $_TSR: tsr } : {}),
+    };
+    const execution = runInNewContext(
+      `(async () => { ${themePreviewStartClientSource()
+        .replace(/^import .*;\n/, "")
+        .replace('import("/src/morph/preview-content.ts")', "contentPromise")
+        .replace('import("/src/morph/preview-bridge.ts")', "loadBridge()")} })()`,
+      {
+        window: browser,
+        // React has hydrated <body>; only $_TSR is left to wait for.
+        document: { readyState: "complete", body: { "__reactFiber$test": {} } },
+        performance: { now },
+        setTimeout: (callback: () => void) => {
+          timers.push(callback);
+          return timers.length;
+        },
+        clearTimeout: () => {},
+        requestAnimationFrame: (callback: () => void) => callback(),
+        console: { info: (line: string) => lines.push(line) },
+        documentPreviewIdentity: () => "0123456789abcdef0123456789abcdef",
+        documentPreviewRuntimeChannel: () => ({}),
+        parseEditorToPreviewWindowEvent: () => null,
+        contentPromise: Promise.resolve({ updatePreviewContent: () => {} }),
+        loadBridge,
+      },
+    ) as Promise<void>;
+    // Runs the polls queued so far until the client module has finished.
+    const settle = async () => {
+      for (let turn = 0; turn < 50; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        const timer = timers.shift();
+        if (!timer) break;
+        timer();
+      }
+      await execution;
+    };
+    return { browser, loadBridge, timers, lines, settle };
+  }
+
+  it("does not load the bridge while $_TSR is not yet hydrated, though the router and the document are ready", async () => {
+    const tsr: Record<string, unknown> = { buffer: [] };
+    const client = start(tsr);
+    for (let turn = 0; turn < 3; turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(client.timers.length, "still polling for hydration").toBe(1);
+      client.timers.shift()!();
+    }
+    expect(client.loadBridge).not.toHaveBeenCalled();
+
+    // hydrateStart().finally(() => $_TSR.h()): hydrate() has settled.
+    tsr.hydrated = true;
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toMatch(/^\[preview-frame\] frame hydration waited router=yes react=yes tsr=hydrated /);
+  });
+
+  it("loads the bridge once $_TSR is deleted (hydrated and the stream ended)", async () => {
+    const client = start({ buffer: [] });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.loadBridge).not.toHaveBeenCalled();
+    delete client.browser.$_TSR;
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toContain(" tsr=gone ");
+  });
+
+  it("does not wait for the stream to end once hydrate() has settled (a held deferred value)", async () => {
+    const client = start({ buffer: [], hydrated: true });
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toContain("frame hydration waited ");
+  });
+
+  it("does not wait on a document Start did not server-render (no $_TSR at all)", async () => {
+    const client = start(undefined);
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toContain("frame hydration waited router=yes react=yes tsr=gone ");
+  });
+
+  it("gives up after the same bound when hydrate() never settles, and says so", async () => {
+    let clock = 0;
+    const client = start({ buffer: [] }, () => clock);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(client.loadBridge).not.toHaveBeenCalled();
+    clock = 30_001;
+    await client.settle();
+    expect(client.loadBridge).toHaveBeenCalledTimes(1);
+    expect(client.lines[0]).toMatch(
+      /^\[preview-frame\] frame hydration timed-out router=yes react=yes tsr=pending readyState=complete waitedMs=30001 /,
+    );
+  });
+});
+
 describe("themePreviewStartClientSource where the page cannot paint", () => {
   const source = () =>
     themePreviewStartClientSource()
@@ -758,7 +867,7 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
 
   it("says how the hydration wait ended and that the bridge loaded, once each, by document", async () => {
     expect(await runClient({ router: true, clock: [0, 120] })).toEqual([
-      "[preview-frame] frame hydration waited router=yes react=yes readyState=complete waitedMs=120 earlyTokens=0 doc=01234567",
+      "[preview-frame] frame hydration waited router=yes react=yes tsr=gone readyState=complete waitedMs=120 earlyTokens=0 doc=01234567",
       "bridge imported",
       "[preview-frame] frame bridge loaded contentBeforeBridge=no doc=01234567",
     ]);
@@ -767,7 +876,7 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
   it("says when the wait gave up without a router", async () => {
     const lines = await runClient({ router: false, clock: [0, 40_000] });
     expect(lines[0]).toBe(
-      "[preview-frame] frame hydration timed-out router=no react=yes readyState=interactive waitedMs=40000 earlyTokens=0 doc=01234567",
+      "[preview-frame] frame hydration timed-out router=no react=yes tsr=gone readyState=interactive waitedMs=40000 earlyTokens=0 doc=01234567",
     );
   });
 
@@ -782,7 +891,7 @@ describe("themePreviewStartClientSource [preview-frame] lines", () => {
       clock: [0, 40_000],
     });
     expect(lines).toEqual([
-      "[preview-frame] frame hydration timed-out router=yes react=no readyState=complete waitedMs=40000 earlyTokens=0 doc=01234567",
+      "[preview-frame] frame hydration timed-out router=yes react=no tsr=gone readyState=complete waitedMs=40000 earlyTokens=0 doc=01234567",
       "warn: [preview-frame] frame hydration not confirmed after 30000 ms (no React fiber on <body>): the bridge loads anyway, and if React has yet to hydrate the document its marks on <html> and <body> will be reported as a hydration mismatch doc=01234567",
       "bridge imported",
       "[preview-frame] frame bridge loaded contentBeforeBridge=no doc=01234567",

@@ -393,18 +393,27 @@ function fetchIn(
   );
 }
 
-/** Waits until Start's client router exists and the document has loaded. */
+/**
+ * Waits until Start's client router exists, the document has loaded and
+ * Start has hydrated ($_TSR says hydrated, or is gone), as
+ * e2e/helpers/start-render-modes.ts waitForRouter does.
+ */
 async function waitForRouter(target: Page) {
   await expect
     .poll(
       () =>
-        target.evaluate(
-          () =>
-            Boolean(
-              (window as unknown as { __TSR_ROUTER__?: unknown }).__TSR_ROUTER__,
-            ) && document.readyState === "complete",
-        ),
-      { timeout: 60_000, message: "Start's client router is running" },
+        target.evaluate(() => {
+          const page = window as unknown as {
+            __TSR_ROUTER__?: unknown;
+            $_TSR?: { hydrated?: boolean } | null;
+          };
+          return (
+            Boolean(page.__TSR_ROUTER__) &&
+            document.readyState === "complete" &&
+            (page.$_TSR == null || page.$_TSR.hydrated === true)
+          );
+        }),
+      { timeout: 60_000, message: "Start's client router is running and has hydrated" },
     )
     .toBe(true);
 }

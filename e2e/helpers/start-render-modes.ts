@@ -371,16 +371,31 @@ export function expectNoCrash(errors: readonly string[], where: string) {
   ).toEqual([]);
 }
 
+/**
+ * Waits until Start's client router exists, the document has loaded and
+ * Start has hydrated. The router alone is not enough: Start names it
+ * (__TSR_ROUTER__) before its hydrate() has run, and a navigation issued in
+ * between aborts that hydrate and leaves two layout trees on the page. Start's
+ * bootstrap object $_TSR says `hydrated` once hydrate() has settled, and is
+ * deleted once the stream has ended too; a document Start did not
+ * server-render has none.
+ */
 export async function waitForRouter(target: Page | Frame) {
   await expect
     .poll(
       () =>
-        target.evaluate(
-          () =>
-            Boolean((window as unknown as { __TSR_ROUTER__?: unknown }).__TSR_ROUTER__) &&
-            document.readyState === "complete",
-        ),
-      { timeout: 90_000, message: "Start's client router is running" },
+        target.evaluate(() => {
+          const page = window as unknown as {
+            __TSR_ROUTER__?: unknown;
+            $_TSR?: { hydrated?: boolean } | null;
+          };
+          return (
+            Boolean(page.__TSR_ROUTER__) &&
+            document.readyState === "complete" &&
+            (page.$_TSR == null || page.$_TSR.hydrated === true)
+          );
+        }),
+      { timeout: 90_000, message: "Start's client router is running and has hydrated" },
     )
     .toBe(true);
 }
