@@ -69,6 +69,8 @@ import {
 import type { ThemePreviewContentSnapshot } from "./theme-preview-content";
 import type { PlatformHostnameEnv } from "@/lib/storefront/service/storefront-request-routing";
 import {
+  SPIKE_F3_ROUTE_REUSE,
+  classifyWorkspacePath,
   diffWorkspaceFileDigests,
   enterPreviewStart,
   isContentOnlyChange,
@@ -624,7 +626,9 @@ type StartObservation = {
     unvouched?: true;
     change?: WorkspaceChange;
     /** What was written: nothing, only the content snapshot, or everything. */
-    update?: "none" | "content-only" | "full";
+    update?: "none" | "content-only" | "route-delta" | "full";
+    /** SPIKE F3: why a changed Start workspace did or did not take the route fast path. */
+    spikeF3?: Record<string, unknown>;
     /** For a `dirty` workspace: how many files were read back, or why not. */
     verification?: { read: number } | { failed: string };
     /** False when another writer marked the workspace before this one committed. */
@@ -1385,7 +1389,7 @@ export class CloudflareSandboxVitePreviewServer {
     session: PreviewServerSession,
     writer: ThemeWorkspaceWriter,
     workspaceFiles: readonly ThemeWorkspaceFile[],
-    update: "content-only" | "full",
+    update: "content-only" | "route-delta" | "full",
     changedPaths: ReadonlySet<string>,
     loadBinary: ThemeWorkspaceBinaryLoader | undefined,
   ): Promise<StagedStart> {
@@ -1447,7 +1451,16 @@ export class CloudflareSandboxVitePreviewServer {
         await stagingWriter.writeFile(file.path, file.content);
         files.push(workspaceRelative(file.path));
       }
-      return { staging, files, prune: [] };
+      // SPIKE F3: a route delta also removes the files the plan no longer
+      // has, by name, in the same fenced step that lays the others out.
+      const planned = new Set(workspaceFiles.map((file) => file.path));
+      const prune =
+        update === "route-delta"
+          ? [...changedPaths]
+              .filter((path) => !planned.has(path))
+              .map(workspaceRelative)
+          : [];
+      return { staging, files, prune };
     } catch (error) {
       // Any failure clears its own staging, and only that (user,
       // 2026-11-24), except a start the preview's stop refused: the stop
@@ -1879,7 +1892,8 @@ export class CloudflareSandboxVitePreviewServer {
       );
 
       let workspaceMaterializeMs = 0;
-      let workspaceUpdate: "none" | "content-only" | "full" = workspaceReused
+      let workspaceUpdate: "none" | "content-only" | "route-delta" | "full" =
+        workspaceReused
         ? "none"
         : "full";
       let stagedStart: StagedStart = { staging: null, files: [], prune: [] };
@@ -1969,6 +1983,49 @@ export class CloudflareSandboxVitePreviewServer {
             : isContentOnlyChange(change)
               ? "content-only"
               : "full";
+
+        // SPIKE F3 (never merge): a full Start preview with a known disk and
+        // a running server, whose only differences are route files under
+        // src/routes (added, removed or changed) and the preview content,
+        // takes the files and the explicit deletions through the same fenced
+        // step and keeps its Vite process.
+        if (workspaceUpdate === "full" && input.previewRuntime === "start") {
+          const routePrefix = `${WORKSPACE_ROOT}/src/routes/`;
+          const plannedBinary = new Set(
+            prepared.workspaceFiles
+              .filter((file) => isBinaryWorkspaceFile(file))
+              .map((file) => file.path),
+          );
+          const blocking = change.paths.filter(
+            (path) =>
+              plannedBinary.has(path) ||
+              !(
+                path.startsWith(routePrefix) ||
+                classifyWorkspacePath(path, themeSourcePaths) ===
+                  "preview-content"
+              ),
+          );
+          const routePaths = change.paths.filter((path) =>
+            path.startsWith(routePrefix),
+          );
+          const eligible =
+            SPIKE_F3_ROUTE_REUSE &&
+            diskIsKnown &&
+            !devServer &&
+            Boolean(alreadyServing) &&
+            routePaths.length > 0 &&
+            blocking.length === 0;
+          observation.workspace.spikeF3 = {
+            enabled: SPIKE_F3_ROUTE_REUSE,
+            eligible,
+            diskIsKnown,
+            serving: Boolean(alreadyServing),
+            routePaths: routePaths.slice(0, 8),
+            blocking: blocking.slice(0, 12),
+            blockingCount: blocking.length,
+          };
+          if (eligible) workspaceUpdate = "route-delta";
+        }
 
         // The files are staged, not written: where they land, and whether
         // they land at all, is decided in the container under the lock every
@@ -2241,6 +2298,22 @@ export class CloudflareSandboxVitePreviewServer {
         const reusedReadyMs = reusedWaited
           ? Date.now() - reuseWaitStartedAt
           : 0;
+        // SPIKE F3: what the generator's route record said at the moment
+        // this start answered (observation only).
+        const reusedRouteManifest = await readPreviewRouteManifest(
+          session,
+          prepared,
+        );
+        if (observation.workspace?.spikeF3) {
+          const { status, reason } = reusedRouteManifest as {
+            status?: unknown;
+            reason?: unknown;
+          };
+          observation.workspace.spikeF3.routeRecordAtReturn = {
+            status,
+            reason,
+          };
+        }
         const totalMs = Date.now() - requestStartedAt;
         return {
           ok: true,
@@ -2272,7 +2345,7 @@ export class CloudflareSandboxVitePreviewServer {
           warnings: prepared.previewWarnings,
           logs,
           serving,
-          routeManifest: await readPreviewRouteManifest(session, prepared),
+          routeManifest: reusedRouteManifest,
         };
       }
 

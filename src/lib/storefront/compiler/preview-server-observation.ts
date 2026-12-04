@@ -17,6 +17,13 @@ import { THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH } from "./theme-workspace-path
  * Observation only: nothing here changes what a start does.
  */
 
+/**
+ * SPIKE F3 (never merge): a full Start Live Preview keeps its running Vite
+ * process when only route files (and preview content) changed. Flip to false
+ * for the unpatched restart baseline.
+ */
+export const SPIKE_F3_ROUTE_REUSE = true;
+
 export type WorkspaceFileDigests = Readonly<Record<string, string>>;
 
 /** Which side of the preview a workspace file belongs to. */

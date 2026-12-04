@@ -36,6 +36,7 @@ import { GENERATED_SANDBOX_DEPENDENCY_VERSIONS } from "./theme-sandbox-dependenc
 import { themePackageRoot } from "./theme-dependency-policy";
 import { themeWorkerBundleGuardPluginSource } from "./theme-worker-graph-guard";
 import { sha256 } from "./theme-compiler-hasher";
+import { SPIKE_F3_ROUTE_REUSE } from "./preview-server-observation";
 import { collectThemeImportProtectionDiagnosticsForBuild } from "./theme-import-protection";
 import {
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
@@ -842,7 +843,10 @@ const morphSdkModuleNames = new Set(${JSON.stringify(
 // React Fast Refresh boundary. The generated preview entry accepts those
 // modules and updates the existing router without replacing the iframe.
 const previewRouteSourcePatterns = ${JSON.stringify(
-    routeRegistry?.routes
+    // SPIKE F3: the Start preview never reads this list (viteReact() there
+    // takes no exclude), so it is left out and the config bytes stay stable
+    // across page adds and deletes.
+    (SPIKE_F3_ROUTE_REUSE && startPreview ? undefined : routeRegistry)?.routes
       .filter((route) => !route.isVirtual)
       .map(
         (route) =>

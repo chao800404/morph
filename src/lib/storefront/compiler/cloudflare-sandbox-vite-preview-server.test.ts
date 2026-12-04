@@ -1736,6 +1736,52 @@ describe("recording what a start decided", () => {
     expect(start.vite.action).toBe("restarted");
   });
 
+  it("SPIKE F3: a Start preview keeps its Vite process across a page add and a page delete", async () => {
+    const page = {
+      path: "src/routes/spike-f3.tsx",
+      content: `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("/spike-f3")({ component: () => <main></main> });
+`,
+    };
+    const harness = createSession("ready");
+    await startWith(harness, {
+      previewRuntime: "start",
+      previewContent: contentFor("one"),
+    });
+    withRunningVite(harness);
+    const configBefore = harness.written.get("/workspace/vite.config.ts");
+
+    const log = observe();
+    const added = await startWith(harness, {
+      previewRuntime: "start",
+      previewContent: contentFor("two"),
+      files: [...THEME, page],
+    });
+    const addStart = lastStart(log.events());
+    expect(added.ok, !added.ok ? added.errorMessage : "").toBe(true);
+    expect(addStart.workspace.update).toBe("route-delta");
+    expect(addStart.vite.action).toBe("reused");
+    expect(harness.killed).toEqual([]);
+    expect(harness.written.get("/workspace/src/routes/spike-f3.tsx")).toContain(
+      "/spike-f3",
+    );
+    expect(harness.written.get("/workspace/vite.config.ts")).toBe(configBefore);
+
+    const removed = await startWith(harness, {
+      previewRuntime: "start",
+      previewContent: contentFor("two"),
+    });
+    const removeStart = lastStart(log.events());
+    log.restore();
+    expect(removed.ok, !removed.ok ? removed.errorMessage : "").toBe(true);
+    expect(removeStart.workspace.update).toBe("route-delta");
+    expect(removeStart.vite.action).toBe("reused");
+    expect(harness.killed).toEqual([]);
+    expect(harness.written.has("/workspace/src/routes/spike-f3.tsx")).toBe(
+      false,
+    );
+  });
+
   it("keeps the manifest beside the marker across a rewrite", async () => {
     const harness = createSession("ready");
     await startWith(harness);
