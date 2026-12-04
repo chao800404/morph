@@ -703,6 +703,49 @@ export const Route = createFileRoute('/helper')({ loader: () => fn() });`,
     expect(viteConfig).toContain("const isLivePreview = false");
     expect(viteConfig).toContain("watch: isLivePreview");
   });
+
+  describe("the preview's vite.config.ts across a page add", () => {
+    const PAGE = {
+      path: "src/routes/about.tsx",
+      content: `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("/about")({ component: () => <main></main> });
+`,
+    };
+    const viteConfigFor = (
+      previewRuntime: "start" | "client",
+      extra: ReadonlyArray<{ path: string; content: string }>,
+    ) => {
+      const plan = planThemeSandboxWorkspace({
+        files: [...STARTER_THEME_FILES, ...extra],
+        entry: "src/routes/index.tsx",
+        buildId: "route-set",
+        approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+        mode: "preview-server",
+        previewRuntime,
+      });
+      if (!plan.ok) throw new Error(`plan refused at ${plan.stage}`);
+      const config = plan.workspaceFiles.find(
+        (file) => file.path === "/workspace/vite.config.ts",
+      );
+      return config && "content" in config ? String(config.content) : "";
+    };
+
+    // A changed config makes the running Vite restart itself, and makes the
+    // Sandbox start treat the change as a platform change. The full Start
+    // preview never reads the route list (its viteReact() takes no exclude),
+    // so its config must not carry one.
+    it("is the same bytes in the full Start preview", () => {
+      const before = viteConfigFor("start", []);
+      expect(before).toContain("tanstackStart()");
+      expect(viteConfigFor("start", [PAGE])).toBe(before);
+    });
+
+    it("still lists the route for the client-only preview, which excludes it from Fast Refresh", () => {
+      expect(viteConfigFor("client", [PAGE])).toContain(
+        '"/workspace/src/routes/about.tsx"',
+      );
+    });
+  });
 });
 
 describe("what a build is given", () => {
