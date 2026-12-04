@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   saveFile: vi.fn(),
   saveFilesBatch: vi.fn(),
   putImmutable: vi.fn(),
+  getLatestRevisionSourceDigests: vi.fn(),
 }));
 
 vi.mock("cloudflare:workers", () => ({
@@ -31,6 +32,7 @@ vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
     // These workspaces hold source only, so the whole workspace is its source.
     listWorkspaceEntries: (...args: unknown[]) => mocks.listFiles(...args),
     getLatestRevisionAt: mocks.getLatestRevisionAt,
+    getLatestRevisionSourceDigests: mocks.getLatestRevisionSourceDigests,
     deleteFile: mocks.deleteFile,
     saveFile: mocks.saveFile,
     saveFilesBatch: mocks.saveFilesBatch,
@@ -68,6 +70,7 @@ beforeEach(() => {
   mocks.saveFile.mockResolvedValue({ path: "src/components/Header.tsx" });
   mocks.saveFilesBatch.mockResolvedValue([]);
   mocks.putImmutable.mockResolvedValue(undefined);
+  mocks.getLatestRevisionSourceDigests.mockResolvedValue(null);
 });
 
 const deleteHeader = () =>
@@ -178,5 +181,77 @@ describe("a batch that removes files", () => {
     });
 
     expect(mocks.saveFilesBatch.mock.calls[0]?.[3].createRevision).toBe(true);
+  });
+});
+
+describe("deleting a page, which must leave a way back", () => {
+  const deletePage = () =>
+    d1ThemeSourceStore.deleteFile("s", "t", "src/components/Header.tsx", "f1", 1, {
+      expectedSourceGeneration: 3,
+      requireRevision: true,
+      revisionMessage: "Delete page /header",
+      createdBy: "u1",
+    });
+
+  it("refuses the deletion when the workspace cannot be snapshotted", async () => {
+    // The page delete used to write its own revision first and fail on its
+    // own; the one revision left is this one, so it cannot be optional here.
+    mocks.putImmutable.mockRejectedValue(new Error("R2_PUT_FAILED"));
+
+    await expect(deletePage()).rejects.toThrow("R2_PUT_FAILED");
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses it for an empty workspace too", async () => {
+    mocks.listFiles.mockResolvedValue([]);
+
+    await expect(deletePage()).rejects.toThrow("EMPTY_THEME_WORKSPACE");
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it("records the revision in the same batch, under the caller's message and author", async () => {
+    await deletePage();
+
+    const options = mocks.deleteFile.mock.calls[0]?.[5];
+    expect(options.createRevision).toBe(true);
+    expect(options.revisionMessage).toBe("Delete page /header");
+    expect(options.createdBy).toBe("u1");
+    expect(
+      options.sourceManifest.files.map((file: { path: string }) => file.path),
+    ).toEqual(["src/components/Header.tsx"]);
+  });
+
+  it("indexes the revision as the workspace it records, with the file still in it", async () => {
+    // The workspace index after the delete no longer has the file; the
+    // revision's own index must describe the revision, as createRevision's did.
+    await deletePage();
+
+    const options = mocks.deleteFile.mock.calls[0]?.[5];
+    expect(options.revisionSourceIndex.key.scope).toBe("revision");
+    expect(Object.keys(options.revisionSourceIndex.sourceScan.entries)).toContain(
+      "src/components/Header.tsx",
+    );
+    expect(options.sourceIndex.key.scope).toBe("workspace");
+  });
+});
+
+describe("a revision's blobs", () => {
+  it("are not put again when the Theme's last manifest already names them", async () => {
+    // The mocked digest of every file is "a" * 64.
+    mocks.getLatestRevisionSourceDigests.mockResolvedValue(["a".repeat(64)]);
+
+    await deleteHeader();
+
+    expect(mocks.getLatestRevisionSourceDigests).toHaveBeenCalledWith("s", "t");
+    expect(mocks.putImmutable).not.toHaveBeenCalled();
+    expect(mocks.deleteFile.mock.calls[0]?.[5].sourceManifest.files).toHaveLength(1);
+  });
+
+  it("are put when there is no committed manifest to reuse", async () => {
+    mocks.getLatestRevisionSourceDigests.mockResolvedValue(null);
+
+    await deleteHeader();
+
+    expect(mocks.putImmutable).toHaveBeenCalledTimes(1);
   });
 });

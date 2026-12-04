@@ -1689,6 +1689,60 @@ export const storefrontThemeFileDal = {
     return row?.createdAt ?? null;
   },
 
+  /**
+   * The source digests the Theme's newest revision's R2 manifest names, or
+   * null when there is no revision, the newest is a legacy D1 snapshot, or
+   * its manifest is not one this reader recognises.
+   *
+   * Only a committed row is read, and a manifest is committed only after
+   * every blob it names was put, so these blobs exist (nothing deletes
+   * `theme-source/` blobs). A writer may skip putting them again; it must
+   * still put every digest not listed here.
+   */
+  async getLatestRevisionSourceDigests(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<string[] | null> {
+    const row = await env.DATABASE.prepare(
+      `
+      SELECT source_manifest AS sourceManifest
+      FROM storefront_theme_revisions
+      WHERE storefront_id = ?1 AND theme_id = ?2 AND deleted_at IS NULL
+      ORDER BY revision_number DESC
+      LIMIT 1
+    `,
+    )
+      .bind(storefrontId, themeId)
+      .first<{ sourceManifest: string | null }>();
+    if (!row?.sourceManifest) return null;
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(row.sourceManifest);
+    } catch {
+      return null;
+    }
+    const candidate = manifest as Partial<ThemeSourceRevisionManifest> | null;
+    if (
+      !candidate ||
+      candidate.version !== 1 ||
+      candidate.algorithm !== "sha256" ||
+      !Array.isArray(candidate.files)
+    ) {
+      return null;
+    }
+    const digests: string[] = [];
+    for (const file of candidate.files) {
+      if (
+        typeof file?.digest !== "string" ||
+        !/^[a-f0-9]{64}$/.test(file.digest)
+      ) {
+        return null;
+      }
+      digests.push(file.digest);
+    }
+    return digests;
+  },
+
   async deleteFile(
     storefrontId: string,
     themeId: string,
@@ -1710,6 +1764,12 @@ export const storefrontThemeFileDal = {
       createdBy?: string;
       sourceManifest?: ThemeSourceRevisionManifest;
       sourceIndex?: ThemeSourceIndex;
+      /**
+       * The index of the workspace the revision records (the file still in
+       * it). `sourceIndex` is the workspace after the delete; the revision
+       * falls back to it only when this is absent.
+       */
+      revisionSourceIndex?: ThemeSourceIndex;
     },
   ): Promise<boolean> {
     if (!options || typeof options.expectedSourceGeneration !== "number") {
@@ -1752,7 +1812,7 @@ export const storefrontThemeFileDal = {
               now,
               sourceGeneration: options.expectedSourceGeneration,
               sourceManifest: options.sourceManifest,
-              sourceIndex: options.sourceIndex,
+              sourceIndex: options.revisionSourceIndex ?? options.sourceIndex,
             }),
           ]
         : []),

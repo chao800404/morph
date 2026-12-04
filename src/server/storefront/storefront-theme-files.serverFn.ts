@@ -1485,8 +1485,10 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
  * to describe its own routes — or with no page at all — is refused while
  * refusing still costs nothing.
  *
- * A revision is written first. This is the one editor action that destroys
- * work outright, and rollback is the only way back.
+ * A revision of the workspace with the page still in it is written in the
+ * same batch as the delete, and the delete is refused if it cannot be. This
+ * is the one editor action that destroys work outright, and rollback is the
+ * only way back.
  */
 export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(deleteThemePageInputSchema, data))
@@ -1520,18 +1522,20 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
     }
 
     try {
-      await themeRevisionStore.createRevision(storefrontId, themeId, {
-        message: `Delete page ${plan.routePath}`,
-        createdBy: context.user?.id,
-        expectedSourceGeneration,
-      });
+      // The pre-delete revision is written in the delete's own atomic batch,
+      // and a delete whose revision cannot be written is refused.
       const deleted = await themeSourceStore.deleteFile(
         storefrontId,
         themeId,
         plan.sourcePath,
         expectedFileId,
         expectedVersion,
-        { expectedSourceGeneration },
+        {
+          expectedSourceGeneration,
+          requireRevision: true,
+          revisionMessage: `Delete page ${plan.routePath}`,
+          createdBy: context.user?.id,
+        },
       );
       if (!deleted) {
         return fail("Could not delete the page.", { error: "DELETE_FAILED" });
