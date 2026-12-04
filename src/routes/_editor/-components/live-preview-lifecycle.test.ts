@@ -6,6 +6,7 @@ import {
   previewKeepsFrameAcrossRouteChange,
   reduceLivePreviewLifecycle,
   routeChangeFrameDestination,
+  routeChangeKeepsFrame,
   type LivePreviewLifecycleEvent,
   type LivePreviewLifecycleState,
 } from "./live-preview-lifecycle";
@@ -940,6 +941,24 @@ describe("a page added or deleted under a serving preview", () => {
         recoveryId: state.recoveryId + 1,
         routeChangePending: false,
       });
+    }
+  });
+
+  it("says beforehand whether a route change has a frame to keep", () => {
+    const failed = reduceLivePreviewLifecycle(ready(), {
+      type: "source-failed",
+      key: "preview-1",
+      message: "Preview did not confirm",
+    });
+    expect(routeChangeKeepsFrame(ready())).toBe(true);
+    for (const state of [
+      initialLivePreviewLifecycleState,
+      failed,
+      reduceLivePreviewLifecycle(ready(), { type: "manual-recovery" }),
+    ]) {
+      expect(routeChangeKeepsFrame(state)).toBe(false);
+      // The same answer the event itself gives.
+      expect(routeChange(state).routeChangePending).toBe(false);
     }
   });
 

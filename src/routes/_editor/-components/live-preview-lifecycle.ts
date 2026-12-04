@@ -103,9 +103,10 @@ export type LivePreviewLifecycleEvent =
    * serving, and the preview can take that without a new server
    * (`previewKeepsFrameAcrossRouteChange`). The frame is kept, with its key
    * and its ready round: the start lays the route files out under the
-   * running dev server, the framework reloads the page itself, and the
-   * reloaded document announces itself to the editor as any new document
-   * does. With no frame to keep, it is a reconnect as before.
+   * running dev server, the page takes the framework's own reload once it
+   * is told the files were written, and the reloaded document announces
+   * itself to the editor as any new document does. With no frame to keep,
+   * it is a reconnect as before.
    */
   | Readonly<{ type: "route-change" }>
   /**
@@ -142,6 +143,21 @@ export function previewKeepsFrameAcrossRouteChange(
 ): boolean {
   return (
     answer?.kind === "cloudflare-sandbox" && answer.previewRuntime === "start"
+  );
+}
+
+/**
+ * Whether a route change now would keep the frame: there is one, loading or
+ * loaded. The `route-change` event answers the same way.
+ */
+export function routeChangeKeepsFrame(
+  state: LivePreviewLifecycleState,
+): boolean {
+  return (
+    state.key !== null &&
+    (state.phase === "loading-frame" ||
+      state.phase === "syncing-source" ||
+      state.phase === "ready")
   );
 }
 
@@ -378,12 +394,7 @@ function reduce(
         routeChangePending: false,
       };
     case "route-change":
-      if (
-        state.key === null ||
-        (state.phase !== "loading-frame" &&
-          state.phase !== "syncing-source" &&
-          state.phase !== "ready")
-      ) {
+      if (!routeChangeKeepsFrame(state)) {
         return reduce(state, { type: "manual-recovery" });
       }
       return {

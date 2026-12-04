@@ -177,7 +177,8 @@ test.describe("Start preview content sync on the container transport", () => {
    * the start that follows each lays the route file out under the dev server
    * that is already serving and keeps it, and answers only once that server
    * renders the new page (or no longer renders the deleted one). The editor
-   * keeps its frame through both.
+   * keeps its frame through both: the page in it takes the framework's own
+   * reload, and the editor opens the added page in that same frame.
    */
   test("a page added, then deleted, is served by the same dev server in the same frame", async ({
     page,
@@ -296,10 +297,8 @@ test.describe("Start preview content sync on the container transport", () => {
     const frameAfterAdd = {
       path: new URL(frame.url()).pathname,
       editor: new URL(page.url()).search,
-      text: await frame
-        .evaluate(() => document.body?.innerText.slice(0, 300) ?? "")
-        .catch((error) => `unreadable: ${String(error).slice(0, 120)}`),
     };
+    const documentsAfterAdd = frameDocuments.length;
 
     // ---- delete, while the frame shows the page ----
     // The action sits under the page row's own button; invoke it itself.
@@ -345,6 +344,9 @@ test.describe("Start preview content sync on the container transport", () => {
       hasMarker: true,
     });
     expect.soft(frameShowsPage, "the frame shows the added page").toBe(true);
+    expect
+      .soft(documentsAfterAdd, "the frame reloaded for the added route")
+      .toBeGreaterThan(0);
     expect.soft(keptAfterAdd, "the add kept the editor's frame").toBe(true);
     expect
       .soft(deleteStarts, "the start after the delete kept the dev server")
