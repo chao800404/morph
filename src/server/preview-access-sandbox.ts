@@ -3,6 +3,7 @@ import {
   parsePreviewAccessHost,
   previewAccessHostname,
 } from "@/lib/storefront/service/preview-access/preview-access-request";
+import { PreviewSdkUrlCache } from "@/lib/storefront/service/preview-access/preview-sdk-url-cache";
 import { previewSandboxBinding } from "@/lib/storefront/service/preview-sandbox-binding";
 
 /**
@@ -15,6 +16,22 @@ import { previewSandboxBinding } from "@/lib/storefront/service/preview-sandbox-
  * whether the framed preview still answers, is translated to the current SDK
  * address here, and that address never leaves the Worker.
  */
+
+/**
+ * This isolate's copy of each preview's SDK address, for the `pv-` proxy
+ * only (preview-sdk-url-cache.ts). The checks below that ask whether an
+ * address still answers always read the Durable Object instead.
+ */
+export const previewSdkUrlCache = new PreviewSdkUrlCache();
+
+/**
+ * Drops this isolate's copy of a preview's SDK address once it was started,
+ * stopped or re-exposed here. Best effort: other isolates find out from the
+ * SDK's refusal of the old address.
+ */
+export function forgetPreviewSdkUrl(previewId: string): void {
+  previewSdkUrlCache.forgetPreview(previewId);
+}
 
 /** The preview's current SDK address for the Live Preview port, or null. */
 export async function currentPreviewSdkUrl(

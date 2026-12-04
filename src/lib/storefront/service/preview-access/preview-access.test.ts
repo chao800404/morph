@@ -27,6 +27,10 @@ import {
   previewAccessHostname,
   type PreviewAccessRequestDeps,
 } from "./preview-access-request";
+import {
+  forwardThroughCachedSdkUrl,
+  PreviewSdkUrlCache,
+} from "./preview-sdk-url-cache";
 
 vi.mock("cloudflare:workers", () => ({ env: {} }));
 vi.mock("@/db", () => ({ getDb: vi.fn() }));
@@ -1044,6 +1048,53 @@ describe("a request on the pv- preview host", () => {
     expect(await refused!.text()).not.toContain(DRAFT);
     expect(served!.status).toBe(200);
     expect(forwarded).toHaveLength(1);
+  });
+
+  it("verifies the grant on every request even while the SDK address is cached", async () => {
+    const grant = await pvGrant();
+    const cache = new PreviewSdkUrlCache({
+      maxEntries: 4,
+      maxAgeMs: 60_000,
+      now: () => 0,
+    });
+    let lookups = 0;
+    const sent: Request[] = [];
+    const { value } = deps({
+      now: () => later(5000),
+      forward: (previewId, request) =>
+        forwardThroughCachedSdkUrl({
+          cache,
+          previewId,
+          previewParentHostname: PARENT,
+          request,
+          resolve: async () => {
+            lookups += 1;
+            return `https://5173-${previewId}-token.${PARENT}`;
+          },
+          send: async (request) => {
+            sent.push(request);
+            return new Response(`<p>${DRAFT}</p>`);
+          },
+        }),
+    });
+
+    const served = await handlePreviewAccessRequest(
+      get("/", { cookie: cookie(grant) }),
+      value,
+    );
+    expect(served!.status).toBe(200);
+    expect(cache.get(PREVIEW_ID, PARENT)).not.toBeNull();
+
+    sqlite.exec("DELETE FROM sessions WHERE id = 'session-a'");
+    const refused = await handlePreviewAccessRequest(
+      get("/src/a.tsx", { cookie: cookie(grant) }),
+      value,
+    );
+
+    expect(refused!.status).toBe(403);
+    expect(await refused!.text()).not.toContain(DRAFT);
+    expect(lookups).toBe(1);
+    expect(sent).toHaveLength(1);
   });
 
   it("refuses a grant after a ban or a role change", async () => {
