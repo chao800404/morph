@@ -3,7 +3,9 @@ import {
   initialLivePreviewLifecycleState,
   LIVE_PREVIEW_HEALTHY_EPISODE_MS,
   livePreviewLifecycleLabel,
+  previewKeepsFrameAcrossRouteChange,
   reduceLivePreviewLifecycle,
+  routeChangeFrameDestination,
   type LivePreviewLifecycleEvent,
   type LivePreviewLifecycleState,
 } from "./live-preview-lifecycle";
@@ -823,5 +825,168 @@ describe("a Theme that does not compile", () => {
         }),
       ).toBe(state);
     }
+  });
+});
+
+/**
+ * F3b: a page added or deleted under a full Start preview in a container.
+ * The start lays the route files out under the running server, so the frame
+ * stays: it takes Start's own full reload and announces a new document.
+ */
+describe("a page added or deleted under a serving preview", () => {
+  const ready = () =>
+    (
+      [
+        { type: "server-ready", key: "preview-1" },
+        { type: "frame-ready", key: "preview-1" },
+        { type: "source-confirmed", key: "preview-1", at: 10 },
+      ] as LivePreviewLifecycleEvent[]
+    ).reduce(reduceLivePreviewLifecycle, initialLivePreviewLifecycleState);
+  const routeChange = (state: LivePreviewLifecycleState) =>
+    reduceLivePreviewLifecycle(state, {
+      type: "route-change",
+    } as LivePreviewLifecycleEvent);
+  const finished = (
+    state: LivePreviewLifecycleState,
+    id: number,
+    reused: boolean,
+  ) =>
+    reduceLivePreviewLifecycle(state, {
+      type: "route-change-finished",
+      id,
+      reused,
+    } as LivePreviewLifecycleEvent);
+
+  it("keeps the frame's key, phase and ready round while the start runs", () => {
+    const before = ready();
+    const during = routeChange(before);
+
+    expect(during).toMatchObject({
+      phase: "ready",
+      key: "preview-1",
+      readySequence: before.readySequence,
+      readySince: 10,
+      recoveryId: before.recoveryId,
+      routeChangePending: true,
+      routeChangeId: 1,
+    });
+    // The answer of the frame's own start, repeated, is still no news.
+    expect(
+      reduceLivePreviewLifecycle(during, {
+        type: "server-ready",
+        key: "preview-1",
+      }),
+    ).toBe(during);
+  });
+
+  it("leaves the frame as it is once the start reused the server, and takes its new document", () => {
+    const after = finished(routeChange(ready()), 1, true);
+    expect(after).toMatchObject({
+      phase: "ready",
+      key: "preview-1",
+      routeChangePending: false,
+    });
+
+    // Start's full reload: the same frame announces a new document.
+    const reloaded = reduceLivePreviewLifecycle(after, {
+      type: "frame-ready",
+      key: "preview-1",
+    });
+    expect(reloaded).toMatchObject({
+      phase: "syncing-source",
+      key: "preview-1",
+      readySequence: after.readySequence + 1,
+    });
+  });
+
+  it("falls back to the reconnect when the start replaced the server", () => {
+    const during = routeChange(ready());
+    expect(finished(during, 1, false)).toMatchObject({
+      phase: "reconnecting",
+      key: null,
+      readySequence: 0,
+      recoveryId: during.recoveryId + 1,
+      routeChangePending: false,
+    });
+  });
+
+  it("ignores the answer of a route change that is no longer the pending one", () => {
+    const first = routeChange(ready());
+    const second = routeChange(first);
+    expect(second.routeChangeId).toBe(2);
+    expect(finished(second, 1, false)).toBe(second);
+
+    const recovered = reduceLivePreviewLifecycle(second, {
+      type: "manual-recovery",
+    });
+    expect(recovered.routeChangePending).toBe(false);
+    expect(finished(recovered, 2, true)).toBe(recovered);
+  });
+
+  it("reconnects as before when there is no frame to keep", () => {
+    const failed = reduceLivePreviewLifecycle(ready(), {
+      type: "source-failed",
+      key: "preview-1",
+      message: "Preview did not confirm",
+    });
+    for (const state of [
+      initialLivePreviewLifecycleState,
+      failed,
+      reduceLivePreviewLifecycle(ready(), { type: "manual-recovery" }),
+    ]) {
+      expect(routeChange(state)).toMatchObject({
+        phase: "reconnecting",
+        key: null,
+        recoveryId: state.recoveryId + 1,
+        routeChangePending: false,
+      });
+    }
+  });
+
+  it("keeps the frame only for a full Start preview served from a container", () => {
+    expect(
+      previewKeepsFrameAcrossRouteChange({
+        kind: "cloudflare-sandbox",
+        previewRuntime: "start",
+      }),
+    ).toBe(true);
+    for (const answer of [
+      { kind: "cloudflare-sandbox", previewRuntime: "client" },
+      { kind: "cloudflare-sandbox" },
+      { kind: "local-sidecar", previewRuntime: "start" },
+      null,
+      undefined,
+    ]) {
+      expect(previewKeepsFrameAcrossRouteChange(answer)).toBe(false);
+    }
+  });
+
+  it("sends the frame to the home page first when the page it shows is deleted", () => {
+    expect(
+      routeChangeFrameDestination({
+        framedRoutePath: "/about",
+        deletedRoutePath: "/about",
+      }),
+    ).toBe("/");
+    // Another page's delete leaves the frame where it is, and so does a
+    // delete of the home page, which has nowhere else to go.
+    expect(
+      routeChangeFrameDestination({
+        framedRoutePath: "/",
+        deletedRoutePath: "/about",
+      }),
+    ).toBeNull();
+    expect(
+      routeChangeFrameDestination({
+        framedRoutePath: undefined,
+        deletedRoutePath: "/about",
+      }),
+    ).toBeNull();
+    expect(
+      routeChangeFrameDestination({
+        framedRoutePath: undefined,
+        deletedRoutePath: "/",
+      }),
+    ).toBeNull();
   });
 });
