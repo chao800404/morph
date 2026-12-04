@@ -22,7 +22,7 @@ import { THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH } from "./theme-workspace-path
  * process when only route files (and preview content) changed. Flip to false
  * for the unpatched restart baseline.
  */
-export const SPIKE_F3_ROUTE_REUSE = true;
+export const SPIKE_F3_ROUTE_REUSE = false;
 
 export type WorkspaceFileDigests = Readonly<Record<string, string>>;
 
