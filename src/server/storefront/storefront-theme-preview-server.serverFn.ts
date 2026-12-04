@@ -74,6 +74,7 @@ import {
   recordPreviewStartRecovery,
 } from "./preview-start-failure-record";
 import {
+  forgetPreviewSdkUrl,
   previewAccessOriginFor,
   sdkOriginForFramed,
 } from "../preview-access-sandbox";
@@ -278,7 +279,10 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       // is previewed at all only where this server turns Astro on.
       framework: editorContext.theme.framework,
       astroThemes,
-    });
+    })
+      // A start may expose the port again under a new address; this
+      // isolate's `pv-` proxy asks for it afresh, whatever the outcome.
+      .finally(() => forgetPreviewSdkUrl(previewId));
     if (!started.ok) {
       const traceId = recordPreviewStartFailure({
         stage: started.stage,
@@ -818,6 +822,7 @@ export const stopThemePreviewServer = createServerFn({ method: "POST" })
     if (selection.enabled) {
       await selection.server.stop(previewId).catch(() => {});
     }
+    forgetPreviewSdkUrl(previewId);
 
     return ok("Live Preview server stopped", { previewId });
   });
@@ -1233,13 +1238,12 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
             entry.status === "active",
         );
         if (!isPortActive) {
-          const reexposed = await sandbox.exposePort(
-            THEME_PREVIEW_SERVER_PORT,
-            {
+          const reexposed = await sandbox
+            .exposePort(THEME_PREVIEW_SERVER_PORT, {
               hostname: selection.previewHostname,
               name: "live-preview",
-            },
-          );
+            })
+            .finally(() => forgetPreviewSdkUrl(previewId));
           reexposedAddress =
             previewAddressDigest(
               (reexposed as { url?: string } | undefined)?.url,
