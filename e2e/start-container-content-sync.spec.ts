@@ -250,9 +250,26 @@ test.describe("Start preview content sync on the container transport", () => {
       return last;
     };
 
+    // The editor's own account of its preview. A page is added or deleted
+    // here only under a preview the editor calls ready: one still loading
+    // its frame is reconnected for a route change, as it always was.
+    const phases: string[] = [];
+    page.on("console", (message) => {
+      const phase = /^\[preview-lifecycle\] (\S+)/.exec(message.text())?.[1];
+      if (phase) phases.push(phase);
+    });
+    const previewIsReady = (when: string) =>
+      expect
+        .poll(() => phases.at(-1), {
+          timeout: 120_000,
+          message: `the editor's preview is ready ${when}`,
+        })
+        .toBe("ready");
+
     await openEditor(page);
     const frame = await previewDocument(page);
     await expect(frame.locator(HERO)).toBeVisible({ timeout: 90_000 });
+    await previewIsReady("before the page is added");
     // The frame's own element, to tell a kept frame from a new one.
     const element = await frame.frameElement();
     await element.evaluate((node) => {
@@ -301,6 +318,8 @@ test.describe("Start preview content sync on the container transport", () => {
     const documentsAfterAdd = frameDocuments.length;
 
     // ---- delete, while the frame shows the page ----
+    await previewIsReady("before the page is deleted");
+    const phasesBeforeDelete = phases.length;
     // The action sits under the page row's own button; invoke it itself.
     await page
       .getByRole("button", { name: `Delete page ${routePath}`, exact: true })
@@ -329,6 +348,11 @@ test.describe("Start preview content sync on the container transport", () => {
         keptAfterAdd,
         frameAfterAdd,
         frameDocuments,
+        phases: [
+          ...phases.slice(0, phasesBeforeDelete),
+          "(delete)",
+          ...phases.slice(phasesBeforeDelete),
+        ],
         deleteStarts,
         afterDelete,
         frameShowsHome,

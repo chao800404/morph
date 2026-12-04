@@ -952,8 +952,23 @@ describe("a page added or deleted under a serving preview", () => {
       message: "Preview did not confirm",
     });
     expect(routeChangeKeepsFrame(ready())).toBe(true);
+    // A frame still loading has not announced itself: its page has not yet
+    // noted where the dev server's broadcasts stood, so it may note that
+    // after the route change's reload was broadcast, and never take it.
+    const loading = reduceLivePreviewLifecycle(
+      initialLivePreviewLifecycleState,
+      { type: "server-ready", key: "preview-1" },
+    );
+    expect(loading.phase).toBe("loading-frame");
+    const announced = reduceLivePreviewLifecycle(loading, {
+      type: "frame-ready",
+      key: "preview-1",
+    });
+    expect(announced.phase).toBe("syncing-source");
+    expect(routeChangeKeepsFrame(announced)).toBe(true);
     for (const state of [
       initialLivePreviewLifecycleState,
+      loading,
       failed,
       reduceLivePreviewLifecycle(ready(), { type: "manual-recovery" }),
     ]) {

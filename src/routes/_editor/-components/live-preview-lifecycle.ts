@@ -147,17 +147,21 @@ export function previewKeepsFrameAcrossRouteChange(
 }
 
 /**
- * Whether a route change now would keep the frame: there is one, loading or
- * loaded. The `route-change` event answers the same way.
+ * Whether a route change now would keep the frame: there is one, and its
+ * page has announced itself. The `route-change` event answers the same way.
+ *
+ * A frame still loading is not kept. Its page notes where the dev server's
+ * broadcasts stand only when its bridge starts; a route change begun before
+ * that can have its reload broadcast first, and the page, loaded from the
+ * route tree as it was, would then never be handed it. That frame is
+ * reconnected, as a page add or delete always was.
  */
 export function routeChangeKeepsFrame(
   state: LivePreviewLifecycleState,
 ): boolean {
   return (
     state.key !== null &&
-    (state.phase === "loading-frame" ||
-      state.phase === "syncing-source" ||
-      state.phase === "ready")
+    (state.phase === "syncing-source" || state.phase === "ready")
   );
 }
 
