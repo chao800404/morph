@@ -55,8 +55,11 @@ vi.mock("@/lib/storefront/dal/storefront-theme-build.dal", () => ({
   storefrontThemeBuildDal: recorded,
 }));
 
-const { createStorefrontThemePage, deleteStorefrontThemePage } =
-  await import("./storefront-theme-files.serverFn");
+const {
+  createStorefrontThemePage,
+  deleteStorefrontThemePage,
+  deleteStorefrontThemeFile,
+} = await import("./storefront-theme-files.serverFn");
 
 type Result = { success: boolean; error?: string; message: string };
 const call = (fn: unknown, data: unknown) =>
@@ -157,6 +160,30 @@ describe("adding and deleting a page on a Start Theme", () => {
       );
     },
   );
+
+  // The delete's batch commits only at the generation it expected, and
+  // advances it by one. Reading the generation again afterwards can return
+  // a later writer's: an editor that adopted it would then save over that
+  // writer's change without the generation check refusing it.
+  it("reports the generation its own delete committed, not a later writer's", async () => {
+    recorded.readThemeFramework.mockResolvedValue(null);
+    store.getSourceGeneration.mockResolvedValue(9);
+
+    const page = (await remove()) as Result & {
+      data?: { sourceGeneration?: number };
+    };
+    const file = (await call(deleteStorefrontThemeFile, {
+      ...theme,
+      path: ABOUT.sourcePath,
+      expectedFileId: fileId,
+      expectedVersion: 1,
+    })) as Result & { data?: { sourceGeneration?: number } };
+
+    expect(page).toMatchObject({ success: true });
+    expect(page.data?.sourceGeneration).toBe(4);
+    expect(file).toMatchObject({ success: true });
+    expect(file.data?.sourceGeneration).toBe(4);
+  });
 
   it("reports the delete as failed when its revision cannot be written", async () => {
     recorded.readThemeFramework.mockResolvedValue(null);

@@ -1562,14 +1562,12 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
       );
     }
 
-    const sourceGeneration = await themeSourceStore.getSourceGeneration(
-      storefrontId,
-      themeId,
-    );
+    // The delete committed only at expectedSourceGeneration and advanced it
+    // by one. A read now could return a later writer's generation.
     return ok("Page deleted", {
       sourcePath: plan.sourcePath,
       routePath: plan.routePath,
-      sourceGeneration: sourceGeneration ?? expectedSourceGeneration + 1,
+      sourceGeneration: expectedSourceGeneration + 1,
     });
   });
 
@@ -1598,13 +1596,11 @@ export const deleteStorefrontThemeFile = createServerFn({ method: "POST" })
       );
       if (!success)
         return fail("Failed to delete file", { error: "DELETE_FAILED" });
-      const sourceGeneration = await themeSourceStore.getSourceGeneration(
-        data.storefrontId,
-        data.themeId,
-      );
+      // Committed only at the expected generation, advanced by one; a read
+      // now could return a later writer's.
       return ok("Theme file deleted", {
         path: data.path,
-        sourceGeneration: sourceGeneration ?? data.expectedSourceGeneration + 1,
+        sourceGeneration: data.expectedSourceGeneration + 1,
       });
     } catch (error) {
       if (
