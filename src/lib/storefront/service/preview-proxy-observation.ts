@@ -1,4 +1,5 @@
 import { logPreviewServerEvent } from "@/lib/storefront/compiler/preview-server-observation";
+import type { PreviewModuleRetry } from "./preview-proxy-response";
 
 /**
  * What the preview proxy answered, for the requests that went wrong.
@@ -145,5 +146,32 @@ export async function observePreviewProxyResponse(
     code,
     durationMs: input.durationMs,
     containerState,
+  });
+}
+
+/**
+ * A module read the SDK refused and the proxy retried. The response
+ * observation above sees only the final answer, so a refusal a retry recovered
+ * from, and which refusal each attempt got, would otherwise leave no trace.
+ * Records the route, the path without its query, the status sent on, the
+ * SDK's refusal per refused attempt as a short label, how many attempts were
+ * made, and whether a later one recovered; no header, cookie or body.
+ */
+export function observePreviewModuleRetry(
+  request: Request,
+  retry: PreviewModuleRetry,
+): void {
+  const url = new URL(request.url);
+  const route = previewRouteFromHostname(url.hostname);
+  logPreviewServerEvent("proxy", {
+    kind: "retry",
+    previewId: route?.sandboxId ?? null,
+    port: route?.port ?? null,
+    method: request.method,
+    path: url.pathname.slice(0, MAX_PATH_LENGTH),
+    status: retry.status,
+    reasons: retry.reasons,
+    attempts: retry.attempts,
+    recovered: retry.recovered,
   });
 }

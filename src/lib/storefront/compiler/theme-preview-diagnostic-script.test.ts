@@ -5,7 +5,16 @@ import {
   previewHttpHmrPluginSource,
   THEME_PREVIEW_HMR_FAILED_EVENT,
 } from "./theme-preview-dev-server";
-import { previewLoadWasInterrupted } from "../service/preview-runtime-interruption";
+import {
+  initialLivePreviewLifecycleState,
+  reduceLivePreviewLifecycle,
+  type LivePreviewLifecycleEvent,
+  type LivePreviewLifecycleState,
+} from "@/routes/_editor/-components/live-preview-lifecycle";
+import {
+  PREVIEW_RUNTIME_INTERRUPTED_STATUS,
+  previewLoadWasInterrupted,
+} from "../service/preview-runtime-interruption";
 import {
   THEME_PREVIEW_BRIDGE_READY_EVENT,
   THEME_PREVIEW_BRIDGE_STARTED_EVENT,
@@ -536,5 +545,108 @@ describe("a hot update the page could not apply", () => {
     expect(previewHttpHmrPluginSource()).toContain(
       `new Event(${JSON.stringify(THEME_PREVIEW_HMR_FAILED_EVENT)})`,
     );
+  });
+});
+
+describe("a page whose burst of module reads was only partly interrupted", () => {
+  // Staging 12-03: on a slow cold start 7-8 module reads failed at one
+  // instant while ~26 others succeeded. Each read the proxy gave up on ends
+  // as its interruption status; the rest load. The page's reports go through
+  // the same steps as the editor's diagnostic handler (visual-editor-shell):
+  // parse, previewLoadWasInterrupted, then the lifecycle's frame-interrupted.
+  const origin = "https://5173-sbx-secret.preview.example.com";
+  const succeeded = Array.from({ length: 26 }, (_, index) => ({
+    name: `${origin}/src/components/Part${index}.tsx?t=1`,
+    responseStatus: 200,
+  }));
+  const interrupted = Array.from({ length: 7 }, (_, index) => ({
+    name: `${origin}/node_modules/.vite/deps/chunk-${index}.js?v=1`,
+    responseStatus: PREVIEW_RUNTIME_INTERRUPTED_STATUS,
+  }));
+
+  /** What the editor's diagnostic handler does with each report a page sent. */
+  function editorReceives(
+    state: LivePreviewLifecycleState,
+    key: string,
+    page: ReturnType<typeof runInPage>,
+  ) {
+    return page.failuresPosted().reduce((current, { message }) => {
+      const report = parsePreviewToEditorMessage(message);
+      if (report?.type !== "morph:storefront-preview-diagnostic") {
+        throw new Error("the editor refused the page's report");
+      }
+      if (report.kind === "progress" || !previewLoadWasInterrupted(report)) {
+        return current;
+      }
+      return reduceLivePreviewLifecycle(current, {
+        type: "frame-interrupted",
+        key,
+        message: "Interrupted",
+        at: 0,
+      });
+    }, state);
+  }
+
+  it("reconnects the frame once, and the next frame comes up", () => {
+    const first = runInPage({
+      entries: [
+        ...succeeded.slice(0, 13),
+        ...interrupted,
+        { name: `${origin}/favicon.ico`, responseStatus: 404 },
+        ...succeeded.slice(13),
+      ],
+    });
+    // The client entry's graph failed, the runtime's own import failed, and
+    // the summary after load repeats both: three reports from one document.
+    first.listeners.get("error")!({
+      target: {
+        tagName: "SCRIPT",
+        getAttribute: () => "/@id/virtual:tanstack-start-dev-client-entry",
+      },
+    });
+    first.listeners.get(THEME_PREVIEW_MODULE_FAILED_EVENT)!({
+      detail: { path: "/src/morph/preview-bridge.ts" },
+    });
+    first.listeners.get("load")!({});
+    vi.advanceTimersByTime(1_000);
+    expect(first.failuresPosted().map(({ message }) => message.kind)).toEqual([
+      "script-failed",
+      "script-failed",
+      "load-summary",
+    ]);
+
+    const loading = reduceLivePreviewLifecycle(
+      initialLivePreviewLifecycleState,
+      { type: "server-ready", key: "preview-1" },
+    );
+    const afterBurst = editorReceives(loading, "preview-1", first);
+    // One reconnect: not none, and the later reports start no second one.
+    expect(afterBurst).toMatchObject({
+      phase: "reconnecting",
+      automaticRecoveryAttempts: 1,
+      recoveryId: 1,
+    });
+
+    // The reconnected frame's reads all succeed: it reports no failure, and
+    // the preview comes up.
+    const second = runInPage({ entries: succeeded });
+    second.listeners.get("load")!({});
+    vi.advanceTimersByTime(1_000);
+    expect(second.failuresPosted()).toEqual([]);
+    const ready = [
+      { type: "recovery-request-finished", recoveryId: 1 },
+      { type: "server-ready", key: "preview-2" },
+      { type: "frame-ready", key: "preview-2" },
+      { type: "source-confirmed", key: "preview-2", at: 1 },
+    ].reduce(
+      (state, event) =>
+        reduceLivePreviewLifecycle(state, event as LivePreviewLifecycleEvent),
+      editorReceives(afterBurst, "preview-1", second),
+    );
+    expect(ready).toMatchObject({
+      phase: "ready",
+      automaticRecoveryAttempts: 1,
+      recoveryId: 1,
+    });
   });
 });
