@@ -14,5 +14,6 @@ export const TARGET = Object.freeze({
   file: "start-container-content-sync.spec.ts",
   titles: Object.freeze([
     "Start preview content sync on the container transport › a saved edit reaches the running preview's server without a restart",
+    "Start preview content sync on the container transport › a page added, then deleted, is served by the same dev server in the same frame",
   ]),
 });
