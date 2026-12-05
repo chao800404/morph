@@ -299,6 +299,8 @@ export type ThemePreviewWorkerOptions = Readonly<{
    * Start preview leaves it off.
    */
   stampServedContent?: boolean;
+  /** Start can download its bridge before hydration without executing it. */
+  preloadBridge?: boolean;
 }>;
 
 /** The page path of a Start preview, exactly as it was before the option. */
@@ -604,7 +606,12 @@ ${contentRead}  }
 
 const HEAD_SCRIPTS =
   "<script>" + ${JSON.stringify(themePreviewDiagnosticScriptSource())} + "</script>" +
-  '<script type="module" src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';
+${
+  options.preloadBridge
+    ? `  '<link rel="modulepreload" href="/${THEME_PREVIEW_BRIDGE_PATH}">' +
+`
+    : ""
+}  '<script type="module" src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';
 
 export default {
   async fetch(request, env, ctx) {

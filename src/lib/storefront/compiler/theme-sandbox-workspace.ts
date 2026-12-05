@@ -707,7 +707,11 @@ export function planThemeSandboxWorkspace({
         resolveThemeStartServerEntry(files),
         // No stamp: the Start editor reads none, and the Worker's own
         // Server-Timing would replace the dev server's morph-instance.
-        { pinRequestSnapshot: true, stampServedContent: false },
+        {
+          pinRequestSnapshot: true,
+          stampServedContent: false,
+          preloadBridge: true,
+        },
       ),
     );
     queueWorkspaceFile(

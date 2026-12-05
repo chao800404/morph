@@ -266,10 +266,32 @@ test.describe("Start preview content sync on the container transport", () => {
         })
         .toBe("ready");
 
+    const bridgeTimeline: ("request" | "hydrated")[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/src/morph/preview-bridge.ts") {
+        bridgeTimeline.push("request");
+      }
+    });
+    page.on("console", (message) => {
+      if (
+        /^\[preview-frame\] frame hydration (waited|timed-out) /.test(
+          message.text(),
+        )
+      ) {
+        bridgeTimeline.push("hydrated");
+      }
+    });
+
     await openEditor(page);
     const frame = await previewDocument(page);
     await expect(frame.locator(HERO)).toBeVisible({ timeout: 90_000 });
     await previewIsReady("before the page is added");
+    expect
+      .soft(
+        bridgeTimeline.splice(0),
+        "the first document preloads the bridge once",
+      )
+      .toEqual(["request", "hydrated"]);
     // The frame's own element, to tell a kept frame from a new one.
     const element = await frame.frameElement();
     await element.evaluate((node) => {
@@ -335,6 +357,12 @@ test.describe("Start preview content sync on the container transport", () => {
 
     // ---- delete, while the frame shows the page ----
     await previewIsReady("before the page is deleted");
+    expect
+      .soft(
+        bridgeTimeline.splice(0),
+        "the added route preloads the bridge once",
+      )
+      .toEqual(["request", "hydrated"]);
     const phasesBeforeDelete = phases.length;
     // The action sits under the page row's own button; invoke it itself.
     await page
@@ -356,6 +384,12 @@ test.describe("Start preview content sync on the container transport", () => {
       () => phases.slice(phasesBeforeDelete).includes("ready"),
       { timeout: 120_000, message: "the reloaded home document is ready" },
     ).toBe(true);
+    expect
+      .soft(
+        bridgeTimeline,
+        "the reloaded home document preloads the bridge once",
+      )
+      .toEqual(["request", "hydrated"]);
     const afterDelete = await served(frame, routePath, marker);
     const keptAfterDelete = await frameIsKept().catch(() => false);
 
