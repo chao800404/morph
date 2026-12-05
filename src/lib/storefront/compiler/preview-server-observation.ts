@@ -148,6 +148,55 @@ export function classifyWorkspacePath(
   return "platform";
 }
 
+/** Route files that differ, relative to the workspace root. */
+export type RouteDelta = Readonly<{
+  added: readonly string[];
+  removed: readonly string[];
+  changed: readonly string[];
+}>;
+
+const ROUTES_DIRECTORY = `${WORKSPACE_ROOT}src/routes/`;
+const NO_THEME_SOURCE: ReadonlySet<string> = new Set();
+
+/**
+ * The route files that differ between a known disk and a plan, when nothing
+ * else does but the draft content snapshot: what a running Start dev server
+ * can take without being restarted. Null for any other difference, for a
+ * binary file among them, and when no route file differs.
+ *
+ * A removed file is known from `previous`, the disk as the last commit (or a
+ * read of it) described it, never from the incoming source alone: a path the
+ * plan no longer has is otherwise indistinguishable from a platform file.
+ */
+export function routeDeltaBetween(
+  previous: WorkspaceFileDigests,
+  next: WorkspaceFileDigests,
+  binaryPaths: ReadonlySet<string>,
+): RouteDelta | null {
+  const added: string[] = [];
+  const removed: string[] = [];
+  const changed: string[] = [];
+  for (const path of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (previous[path] === next[path]) continue;
+    if (classifyWorkspacePath(path, NO_THEME_SOURCE) === "preview-content") {
+      continue;
+    }
+    if (!path.startsWith(ROUTES_DIRECTORY) || binaryPaths.has(path)) {
+      return null;
+    }
+    const relative = path.slice(WORKSPACE_ROOT.length);
+    if (!(path in previous)) added.push(relative);
+    else if (!(path in next)) removed.push(relative);
+    else changed.push(relative);
+  }
+  if (added.length + removed.length + changed.length === 0) return null;
+  return {
+    added: added.sort(),
+    removed: removed.sort(),
+    changed: changed.sort(),
+  };
+}
+
 export type WorkspaceChange = Readonly<{
   /** False when there was no earlier manifest to compare with. */
   comparable: boolean;

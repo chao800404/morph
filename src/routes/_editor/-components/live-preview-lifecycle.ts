@@ -35,6 +35,13 @@ export type LivePreviewLifecycleState = Readonly<{
   compileFailure: PreviewCompileFailure | null;
   /** When the current uninterrupted healthy period began, if there is one. */
   readySince: number | null;
+  /** Counts route changes, so each one's start is asked for once. */
+  routeChangeId: number;
+  /**
+   * A page was added or deleted and the start that lays it out under the
+   * running server has not answered yet. The frame stays on screen for it.
+   */
+  routeChangePending: boolean;
 }>;
 
 /**
@@ -90,7 +97,23 @@ export type LivePreviewLifecycleEvent =
       failure: PreviewCompileFailure;
     }>
   | Readonly<{ type: "recovery-request-finished"; recoveryId: number }>
-  | Readonly<{ type: "manual-recovery" }>;
+  | Readonly<{ type: "manual-recovery" }>
+  /**
+   * A page was added to or deleted from the Theme while its preview is
+   * serving, and the preview can take that without a new server
+   * (`previewKeepsFrameAcrossRouteChange`). The frame is kept, with its key
+   * and its ready round: the start lays the route files out under the
+   * running dev server, the page takes the framework's own reload once it
+   * is told the files were written, and the reloaded document announces
+   * itself to the editor as any new document does. With no frame to keep,
+   * it is a reconnect as before.
+   */
+  | Readonly<{ type: "route-change" }>
+  /**
+   * That start answered. `reused` when it kept the dev server; when it had
+   * to replace it (or failed), the frame is reconnected as before.
+   */
+  | Readonly<{ type: "route-change-finished"; id: number; reused: boolean }>;
 
 export const initialLivePreviewLifecycleState: LivePreviewLifecycleState = {
   phase: "starting-server",
@@ -101,7 +124,79 @@ export const initialLivePreviewLifecycleState: LivePreviewLifecycleState = {
   message: null,
   compileFailure: null,
   readySince: null,
+  routeChangeId: 0,
+  routeChangePending: false,
 };
+
+/**
+ * Whether the preview a start answered for takes a page add or delete under
+ * its running server: the full Start preview in a container, whose start
+ * lays the route files out and keeps its dev server. Every other preview
+ * (client-only, another framework's, the local transport) restarts its
+ * server for a new route, so its frame is reconnected.
+ */
+export function previewKeepsFrameAcrossRouteChange(
+  answer:
+    | Readonly<{ kind?: unknown; previewRuntime?: unknown }>
+    | null
+    | undefined,
+): boolean {
+  return (
+    answer?.kind === "cloudflare-sandbox" && answer.previewRuntime === "start"
+  );
+}
+
+/**
+ * Whether a route change now would keep the frame: there is one, and its
+ * page has announced itself. The `route-change` event answers the same way.
+ *
+ * A frame still loading is not kept. Its page notes where the dev server's
+ * broadcasts stand only when its bridge starts; a route change begun before
+ * that can have its reload broadcast first, and the page, loaded from the
+ * route tree as it was, would then never be handed it. That frame is
+ * reconnected, as a page add or delete always was.
+ */
+export function routeChangeKeepsFrame(
+  state: LivePreviewLifecycleState,
+): boolean {
+  return (
+    state.key !== null &&
+    (state.phase === "syncing-source" || state.phase === "ready")
+  );
+}
+
+/**
+ * What becomes of the page a route change still owed to open (an added
+ * page) once a recovery has taken that route change over, so its answer is
+ * no longer waited for: opened when a document is up to show it, dropped
+ * when the preview has failed and none is coming (it would otherwise be
+ * opened by whatever document came up much later), and waited for until
+ * then.
+ */
+export function interruptedRouteChangeGoTo(
+  state: LivePreviewLifecycleState,
+): "wait" | "open" | "drop" {
+  if (state.phase === "failed" || state.phase === "theme-error") return "drop";
+  return state.key !== null &&
+    state.readySequence > 0 &&
+    (state.phase === "syncing-source" || state.phase === "ready")
+    ? "open"
+    : "wait";
+}
+
+/**
+ * Where the frame is sent before a deleted page's files leave the preview:
+ * the home page when the frame is showing the page being deleted, so the
+ * framework's reload does not land on an address that no longer exists.
+ * Null when the frame can stay where it is.
+ */
+export function routeChangeFrameDestination(input: {
+  framedRoutePath: string | null | undefined;
+  deletedRoutePath: string;
+}): "/" | null {
+  const framed = input.framedRoutePath || "/";
+  return framed === input.deletedRoutePath && framed !== "/" ? "/" : null;
+}
 
 /**
  * One owner for the Live Preview lifecycle.
@@ -130,6 +225,7 @@ function reduce(
       return {
         ...initialLivePreviewLifecycleState,
         recoveryId: state.recoveryId,
+        routeChangeId: state.routeChangeId,
       };
     case "server-ready":
       // A reconnect in progress is ended only by its own request finishing
@@ -254,6 +350,7 @@ function reduce(
           : state.automaticRecoveryAttempts + 1,
         recoveryId: state.recoveryId + 1,
         message: event.message,
+        routeChangePending: false,
       };
     }
     case "frame-interrupted":
@@ -317,7 +414,24 @@ function reduce(
         automaticRecoveryAttempts: 0,
         recoveryId: state.recoveryId + 1,
         message: null,
+        routeChangePending: false,
       };
+    case "route-change":
+      if (!routeChangeKeepsFrame(state)) {
+        return reduce(state, { type: "manual-recovery" });
+      }
+      return {
+        ...state,
+        routeChangeId: state.routeChangeId + 1,
+        routeChangePending: true,
+      };
+    case "route-change-finished":
+      if (!state.routeChangePending || state.routeChangeId !== event.id) {
+        return state;
+      }
+      return event.reused
+        ? { ...state, routeChangePending: false }
+        : reduce(state, { type: "manual-recovery" });
   }
 }
 

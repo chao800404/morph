@@ -4,6 +4,7 @@ import {
   parseRouteRecordRead,
   plannedRouteManifestCapture,
   plansRouteManifestCapture,
+  ROUTE_MANIFEST_READ_TIMEOUT_MS,
   ROUTE_MANIFEST_RECORD_PATH,
   routeManifestNodeOption,
   routeRecordReadCommand,
@@ -53,7 +54,9 @@ import {
   THEME_PREVIEW_WORKSPACE_MANIFEST_RELATIVE_PATH,
 } from "./theme-workspace-path";
 import { verifyWorkspaceOnDisk } from "./theme-workspace-verification";
+import { parseThemeRouteSourcePath } from "./theme-route-registry";
 import {
+  fenceLedgerRouteGate,
   fenceLedgerVouchesFor,
   gatedServeCommand,
   PREVIEW_FENCE_LEDGER_PATH,
@@ -64,6 +67,7 @@ import {
   writePreviewServeGate,
   type FenceSandbox,
   type PreviewClaimStanding,
+  type PreviewRouteGate,
   type PreviewStartClaim,
 } from "./preview-write-fence-sandbox";
 import type { ThemePreviewContentSnapshot } from "./theme-preview-content";
@@ -76,9 +80,11 @@ import {
   newPreviewAttemptId,
   parseWorkspaceManifest,
   previewAddressDigest,
+  routeDeltaBetween,
   serializeWorkspaceManifest,
   workspaceFileDigests,
   type WorkspaceChange,
+  type WorkspaceFileDigests,
   type WorkspaceManifest,
 } from "./preview-server-observation";
 import type { PreviewStartAttemptStatus } from "./preview-start-attempt-guard";
@@ -452,6 +458,7 @@ async function readPreviewRouteManifest(
     routeRegistry: unknown;
     workspaceFiles: Parameters<typeof workspaceRouteSource>[0];
   }>,
+  timeoutMs?: number,
 ): Promise<RouteManifestCapture> {
   const framework = plannedRouteManifestCapture(
     prepared.workspaceFiles,
@@ -467,11 +474,106 @@ async function readPreviewRouteManifest(
     await readSandboxRouteRecord(
       session,
       `${prepared.workspaceRoot}/${ROUTE_MANIFEST_RECORD_PATH}`,
+      timeoutMs,
     ),
     workspaceRouteSource(prepared.workspaceFiles, prepared.workspaceRoot),
     framework,
   );
 }
+
+/**
+ * The page a route file serves on its own, or null: the root, a layout, a
+ * route piece, a pathless or dynamic route has no one address whose HTML
+ * says the file is (or is no longer) part of the running route tree.
+ */
+function routeGatePagePath(file: string): string | null {
+  const route = parseThemeRouteSourcePath(file);
+  if (
+    !route ||
+    route.routeType !== "route" ||
+    route.isRoutePiece ||
+    route.isPathless ||
+    route.isSplat ||
+    route.path.includes("$")
+  ) {
+    return null;
+  }
+  return route.path;
+}
+
+/** What a route file's own elements carry in the preview's HTML. */
+const routeSourceMarker = (file: string) =>
+  `data-morph-source-file="${file}"`;
+
+type RouteGateProbe = Readonly<{ path: string; marker: string }>;
+
+const ROUTE_GATE_PROBE_FRAME = "morph-route-probe";
+/**
+ * The script a start asks its own dev server for pages with, for `node -e`:
+ * one GET per page on the container's loopback, where the server listens and
+ * no preview address or credential is involved, answered with the status and
+ * whether the HTML carries the route file's marker. A path that would leave
+ * the loopback origin is not requested. Written without a single quote; the
+ * request travels as base64.
+ */
+const ROUTE_GATE_PROBE_SCRIPT = [
+  `const a=JSON.parse(Buffer.from(process.argv[1],"base64").toString("utf8"));`,
+  `const o="http://127.0.0.1:"+a.port;`,
+  `Promise.all(a.routes.map(async(r)=>{try{`,
+  `const u=new URL(r.path,o);if(u.origin!==o)return{status:0,has:false};`,
+  `const s=await fetch(u,{redirect:"manual",headers:{accept:"text/html"},signal:AbortSignal.timeout(a.timeoutMs)});`,
+  `return{status:s.status,has:(await s.text()).includes(r.marker)}`,
+  `}catch(e){return{status:0,has:false}}}))`,
+  `.then((x)=>{process.stdout.write("${ROUTE_GATE_PROBE_FRAME} "+JSON.stringify(x))});`,
+].join("");
+
+/** Each page's status and whether its marker was served; null when unanswered. */
+async function probeRoutePages(
+  session: Pick<PreviewServerSession, "exec">,
+  routes: readonly RouteGateProbe[],
+  timeoutMs: number,
+): Promise<Array<{ status: number; has: boolean }> | null> {
+  const request = new TextEncoder().encode(
+    JSON.stringify({ port: THEME_PREVIEW_SERVER_PORT, timeoutMs, routes }),
+  );
+  const command = `node -e '${ROUTE_GATE_PROBE_SCRIPT}' '${btoa(String.fromCharCode(...request))}'`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answered = await Promise.race([
+      session.exec(command),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs + 1_000);
+      }),
+    ]);
+    const stdout = typeof answered?.stdout === "string" ? answered.stdout : "";
+    if (!stdout.startsWith(`${ROUTE_GATE_PROBE_FRAME} `)) return null;
+    const parsed: unknown = JSON.parse(
+      stdout.slice(ROUTE_GATE_PROBE_FRAME.length + 1),
+    );
+    if (!Array.isArray(parsed) || parsed.length !== routes.length) return null;
+    return parsed.map((entry: { status?: unknown; has?: unknown }) => ({
+      status: typeof entry?.status === "number" ? entry.status : 0,
+      has: entry?.has === true,
+    }));
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How a route delta's readiness check ended, for the start's log line. */
+type RouteGateObservation = {
+  outcome: "passed" | "timeout" | "refused" | "marker-mismatch";
+  /** This start found another start's check pending, and waited on it. */
+  waited?: true;
+  budgetMs?: number;
+  waitedMs?: number;
+  /** When the route record first matched the plan, from the check's start. */
+  recordMs?: number | null;
+  /** How many times the pages were asked for. */
+  probes?: number;
+};
 
 /** The interrupted first attempt a retried start recovered from. */
 export type PreviewStartRecoveredFrom = Readonly<{
@@ -622,9 +724,18 @@ type StartObservation = {
     previous: string | null;
     /** A committed marker the fence ledger did not vouch for: laid out again. */
     unvouched?: true;
+    /**
+     * A route delta found, at the lock, that another start had committed
+     * this same plan since it read the marker: it wrote nothing and took
+     * that commit as its own.
+     */
+    joined?: true;
     change?: WorkspaceChange;
-    /** What was written: nothing, only the content snapshot, or everything. */
-    update?: "none" | "content-only" | "full";
+    /**
+     * What was written: nothing, only the content snapshot, only the route
+     * files that differ (a Start preview's page add or delete), or everything.
+     */
+    update?: "none" | "content-only" | "route-delta" | "full";
     /** For a `dirty` workspace: how many files were read back, or why not. */
     verification?: { read: number } | { failed: string };
     /** False when another writer marked the workspace before this one committed. */
@@ -632,10 +743,18 @@ type StartObservation = {
     /** How many files already held a newer version, refusing the start. */
     refused?: number;
   };
+  /** A route delta's readiness check, when one was run or fell back. */
+  routeGate?: RouteGateObservation;
   vite?: {
-    action: "reused" | "restarted" | "started";
+    /** `restarted-after-gate`: reused first, replaced when the check failed. */
+    action: "reused" | "restarted" | "restarted-after-gate" | "started";
     runningProcessId: string | null;
     processId: string | null;
+    /**
+     * `restarted-after-gate` only: how long the new server was given to
+     * become ready, the limit less the time the failed check took.
+     */
+    readyWaitMs?: number;
     /**
      * Present, and true, only when this start handed the Vite process the
      * container-side request record's switch (theme-preview-request-trace.ts):
@@ -753,6 +872,14 @@ export type CloudflareSandboxVitePreviewServerOptions = Readonly<{
   retryPauseMs?: number;
   /** How long after the request began a retry may still be sent. */
   retryWindowMs?: number;
+  /**
+   * How long a route delta may wait for the running dev server to serve the
+   * new plan before it is replaced, at most; never more than half of what is
+   * left of the start, so the replacement has time to come up.
+   */
+  routeGateTimeoutMs?: number;
+  /** The pause between two looks at the record and the pages. */
+  routeGatePollMs?: number;
   /** The clock the deadline and the window are read on. Tests only. */
   now?: () => number;
   /** How the pause is waited out. Tests only. */
@@ -833,6 +960,8 @@ export class CloudflareSandboxVitePreviewServer {
   private readonly startDeadlineMs: number;
   private readonly retryPauseMs: number;
   private readonly retryWindowMs: number;
+  private readonly routeGateTimeoutMs: number;
+  private readonly routeGatePollMs: number;
   private readonly now: () => number;
   private readonly pause: (ms: number) => Promise<void>;
 
@@ -850,6 +979,8 @@ export class CloudflareSandboxVitePreviewServer {
     this.startDeadlineMs = options.startDeadlineMs ?? PREVIEW_START_DEADLINE_MS;
     this.retryPauseMs = options.retryPauseMs ?? PREVIEW_START_RETRY_PAUSE_MS;
     this.retryWindowMs = options.retryWindowMs ?? PREVIEW_START_RETRY_WINDOW_MS;
+    this.routeGateTimeoutMs = options.routeGateTimeoutMs ?? 10_000;
+    this.routeGatePollMs = options.routeGatePollMs ?? 250;
     this.now = options.now ?? (() => Date.now());
     this.pause =
       options.pause ??
@@ -1241,6 +1372,7 @@ export class CloudflareSandboxVitePreviewServer {
           : {}),
         workspace: observation.workspace ?? null,
         vite: observation.vite ?? null,
+        ...(observation.routeGate ? { routeGate: observation.routeGate } : {}),
         address: observation.address ?? null,
         failedClosed: observation.failedClosed ?? null,
         ...(request.guard ? {} : { guarded: false }),
@@ -1379,13 +1511,14 @@ export class CloudflareSandboxVitePreviewServer {
    *
    * A full update stages every planned file through the same materializer
    * as ever, pointed at the staging directory; a content-only one stages the
-   * changed content files alone.
+   * changed content files alone; a route delta stages the changed files and
+   * names the ones the plan no longer has, to be removed in the same step.
    */
   private async stageStart(
     session: PreviewServerSession,
     writer: ThemeWorkspaceWriter,
     workspaceFiles: readonly ThemeWorkspaceFile[],
-    update: "content-only" | "full",
+    update: "content-only" | "route-delta" | "full",
     changedPaths: ReadonlySet<string>,
     loadBinary: ThemeWorkspaceBinaryLoader | undefined,
   ): Promise<StagedStart> {
@@ -1447,7 +1580,15 @@ export class CloudflareSandboxVitePreviewServer {
         await stagingWriter.writeFile(file.path, file.content);
         files.push(workspaceRelative(file.path));
       }
-      return { staging, files, prune: [] };
+      if (update !== "route-delta") return { staging, files, prune: [] };
+      const planned = new Set(workspaceFiles.map((file) => file.path));
+      return {
+        staging,
+        files,
+        prune: [...changedPaths]
+          .filter((path) => !planned.has(path))
+          .map(workspaceRelative),
+      };
     } catch (error) {
       // Any failure clears its own staging, and only that (user,
       // 2026-11-24), except a start the preview's stop refused: the stop
@@ -1474,6 +1615,132 @@ export class CloudflareSandboxVitePreviewServer {
   ): Promise<void> {
     if (!staging) return;
     await session.exec(`rm -rf ${staging}`).catch(() => undefined);
+  }
+
+  /**
+   * Waits, within `budgetMs`, for the running dev server to serve a route
+   * delta: first the generator's record must match the files laid out (it
+   * ran again, on this plan), then the server itself must answer each added
+   * page with that route file's HTML, and each removed page without it and
+   * without a server error. The record alone proves the generator ran, not
+   * that the server renders from the new route tree.
+   */
+  /**
+   * Whether the workspace now stands committed for `fingerprint`, by a start
+   * that kept the server `processId`: the marker names it, the fence ledger
+   * vouches for that commit, any readiness check it still owes is for that
+   * server, and that server is still running. Null otherwise, and when any
+   * of it cannot be read.
+   */
+  private async readSamePlanCommit(
+    session: PreviewServerSession,
+    fingerprint: string,
+    processId: string | undefined,
+  ): Promise<{ gate: PreviewRouteGate | null } | null> {
+    if (!processId || !session.readFile) return null;
+    const readText = async (path: string) => {
+      const value = await session.readFile!(path, { encoding: "utf-8" });
+      return typeof value === "string"
+        ? value
+        : typeof value.content === "string"
+          ? value.content
+          : null;
+    };
+    try {
+      if ((await readText(THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH))?.trim() !== fingerprint) {
+        return null;
+      }
+      const ledger = await readText(PREVIEW_FENCE_LEDGER_PATH);
+      if (!fenceLedgerVouchesFor(ledger, fingerprint)) return null;
+      const gate = fenceLedgerRouteGate(ledger, fingerprint);
+      if (gate !== null && gate.processId !== processId) return null;
+      const running = (await session.listProcesses?.()) ?? [];
+      const stillServing = running.some(
+        (process) =>
+          process.id === processId &&
+          isPreviewViteCommand(process.command) &&
+          (process.status === "running" || process.status === "starting"),
+      );
+      return stillServing ? { gate } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async awaitRouteGate(
+    session: PreviewServerSession,
+    prepared: Parameters<typeof readPreviewRouteManifest>[1],
+    gate: Readonly<{ added: readonly string[]; removed: readonly string[] }>,
+    budgetMs: number,
+  ): Promise<
+    Readonly<{
+      outcome: "passed" | "timeout" | "refused";
+      capture: RouteManifestCapture | null;
+      waitedMs: number;
+      recordMs: number | null;
+      probes: number;
+    }>
+  > {
+    const startedAt = Date.now();
+    const deadline = startedAt + budgetMs;
+    let capture: RouteManifestCapture | null = null;
+    let recordMs: number | null = null;
+    let probes = 0;
+    const ended = (outcome: "passed" | "timeout" | "refused") => ({
+      outcome,
+      capture,
+      waitedMs: Date.now() - startedAt,
+      recordMs,
+      probes,
+    });
+    const routes: RouteGateProbe[] = [];
+    for (const file of [...gate.added, ...gate.removed]) {
+      const path = routeGatePagePath(file);
+      if (path === null) return ended("refused");
+      routes.push({ path, marker: routeSourceMarker(file) });
+    }
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return ended("timeout");
+      capture = await readPreviewRouteManifest(
+        session,
+        prepared,
+        Math.min(ROUTE_MANIFEST_READ_TIMEOUT_MS, remaining),
+      );
+      if (capture.status === "ok") {
+        recordMs ??= Date.now() - startedAt;
+        const left = deadline - Date.now();
+        if (left <= 0) return ended("timeout");
+        probes += 1;
+        const answers = await probeRoutePages(
+          session,
+          routes,
+          Math.min(5_000, left),
+        );
+        if (
+          answers?.every((answer, index) =>
+            index < gate.added.length
+              ? answer.status === 200 && answer.has
+              : answer.status !== 0 && answer.status < 500 && !answer.has,
+          )
+        ) {
+          return ended("passed");
+        }
+      } else if (
+        capture.status === "refused"
+          ? capture.code === "ROUTE_MANIFEST_VIRTUAL_ROUTES" ||
+            capture.code === "ROUTE_MANIFEST_UNSUPPORTED_GENERATOR"
+          : capture.reason !== "record-read-timeout" &&
+            capture.reason !== "record-read-failed"
+      ) {
+        // Nothing a later look would change.
+        return ended("refused");
+      }
+      const pauseMs = Math.min(this.routeGatePollMs, deadline - Date.now());
+      if (pauseMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, pauseMs));
+      }
+    }
   }
 
   private async startObserved(
@@ -1824,6 +2091,8 @@ export class CloudflareSandboxVitePreviewServer {
       // the manifest say. A dirty marker is not trusted anyway: the disk is
       // read back below.
       let markerVouched = false;
+      // A route delta's check another start left pending for this marker.
+      let vouchedRouteGate: PreviewRouteGate | null = null;
       if (
         existingWorkspaceFingerprint !== null &&
         !isDirtyWorkspaceMarker(existingWorkspaceFingerprint) &&
@@ -1837,12 +2106,18 @@ export class CloudflareSandboxVitePreviewServer {
               }),
             "read",
           );
-          markerVouched = fenceLedgerVouchesFor(
+          const ledgerText =
             typeof value === "string"
               ? value
               : typeof value.content === "string"
                 ? value.content
-                : null,
+                : null;
+          markerVouched = fenceLedgerVouchesFor(
+            ledgerText,
+            existingWorkspaceFingerprint,
+          );
+          vouchedRouteGate = fenceLedgerRouteGate(
+            ledgerText,
             existingWorkspaceFingerprint,
           );
         } catch {
@@ -1854,7 +2129,9 @@ export class CloudflareSandboxVitePreviewServer {
         : null;
       const workspaceFingerprintReadMs =
         Date.now() - workspaceFingerprintReadStartedAt;
-      const workspaceReused =
+      // Also true once this start finds, at the lock, that another start
+      // committed its very plan after it read the marker (below).
+      let workspaceReused =
         trustedWorkspaceFingerprint === prepared.workspaceFingerprint;
       observation.workspace = {
         reused: workspaceReused,
@@ -1879,9 +2156,10 @@ export class CloudflareSandboxVitePreviewServer {
       );
 
       let workspaceMaterializeMs = 0;
-      let workspaceUpdate: "none" | "content-only" | "full" = workspaceReused
-        ? "none"
-        : "full";
+      let workspaceUpdate: "none" | "content-only" | "route-delta" | "full" =
+        workspaceReused ? "none" : "full";
+      // The check a route delta of this start leaves pending until it passes.
+      let routeGate: Omit<PreviewRouteGate, "marker"> | null = null;
       let stagedStart: StagedStart = { staging: null, files: [], prune: [] };
       let startCommit: {
         marker: string;
@@ -1894,6 +2172,7 @@ export class CloudflareSandboxVitePreviewServer {
         // What the disk holds, known one of two ways or not at all.
         let change: WorkspaceChange;
         let diskIsKnown: boolean;
+        let knownDisk: WorkspaceFileDigests | null;
         if (isDirtyWorkspaceMarker(existingWorkspaceFingerprint)) {
           // Something wrote here after the last complete write, so neither
           // the marker nor the manifest describes the disk. Read it instead.
@@ -1921,6 +2200,7 @@ export class CloudflareSandboxVitePreviewServer {
             themeSourcePaths,
           );
           diskIsKnown = verification.ok;
+          knownDisk = verification.ok ? verification.onDisk : null;
         } else {
           let previousManifest: WorkspaceManifest | null = null;
           if (trustedWorkspaceFingerprint !== null && session.readFile) {
@@ -1955,6 +2235,7 @@ export class CloudflareSandboxVitePreviewServer {
             previousManifest !== null &&
             trustedWorkspaceFingerprint !== null &&
             previousManifest.fingerprint === trustedWorkspaceFingerprint;
+          knownDisk = previousManifest?.files ?? null;
         }
         observation.workspace.change = change;
 
@@ -1969,6 +2250,75 @@ export class CloudflareSandboxVitePreviewServer {
             : isContentOnlyChange(change)
               ? "content-only"
               : "full";
+
+        // A full Start preview that is already serving, on a known disk that
+        // differs from the plan only in route files (and the content
+        // snapshot): Start's own router plugin regenerates the route tree
+        // when a route file is added or removed, so the files are laid out
+        // under the running server instead of replacing it. Only for added
+        // and removed files that are a page of their own, which the start can
+        // then ask the server for (`awaitRouteGate`); a layout, a piece or a
+        // dynamic route keeps the restart. So does every other preview: the
+        // client-only one, a framework's own dev server, a server that was
+        // not launched with the route record's capture.
+        if (
+          workspaceUpdate === "full" &&
+          diskIsKnown &&
+          knownDisk &&
+          input.previewRuntime === "start" &&
+          !devServer &&
+          alreadyServing?.id &&
+          plansRouteManifestCapture(
+            prepared.workspaceFiles,
+            prepared.workspaceRoot,
+          )
+        ) {
+          const delta = routeDeltaBetween(
+            knownDisk,
+            nextDigests,
+            new Set(
+              prepared.workspaceFiles
+                .filter(isBinaryWorkspaceFile)
+                .map((file) => file.path),
+            ),
+          );
+          if (
+            delta &&
+            [...delta.added, ...delta.removed].every(
+              (file) => routeGatePagePath(file) !== null,
+            )
+          ) {
+            // A check the same server still owes for the marker this start
+            // read is carried over, for the files this plan still agrees on.
+            const owed =
+              vouchedRouteGate?.processId === alreadyServing.id
+                ? vouchedRouteGate
+                : null;
+            const planned = new Set(
+              prepared.workspaceFiles.map((file) =>
+                workspaceRelative(file.path),
+              ),
+            );
+            workspaceUpdate = "route-delta";
+            routeGate = {
+              id: crypto.randomUUID(),
+              processId: alreadyServing.id,
+              added: [
+                ...new Set([
+                  ...delta.added,
+                  ...(owed?.added.filter((file) => planned.has(file)) ?? []),
+                ]),
+              ],
+              removed: [
+                ...new Set([
+                  ...delta.removed,
+                  ...(owed?.removed.filter((file) => !planned.has(file)) ??
+                    []),
+                ]),
+              ],
+            };
+          }
+        }
 
         // The files are staged, not written: where they land, and whether
         // they land at all, is decided in the container under the lock every
@@ -2010,24 +2360,31 @@ export class CloudflareSandboxVitePreviewServer {
       // and the marker. A start read before a newer save is refused whole
       // and leaves the workspace as it was, whichever of the two arrived
       // first. Equal versions pass: the later write wins, as for a sync.
-      await beforeContainerStep();
-      observation.step = "fence";
-      const applied = await runFencedWriteInSandbox(
-        session as unknown as FenceSandbox,
-        {
+      //
+      // A route delta is laid over the disk this start read, so it also
+      // requires the marker it read, inside the lock, before anything is
+      // applied, and leaves its readiness check in the ledger with its
+      // commit (`gate`).
+      const applyStaged = (
+        staged: StagedStart,
+        gate: Omit<PreviewRouteGate, "marker"> | null,
+      ) =>
+        runFencedWriteInSandbox(session as unknown as FenceSandbox, {
           op: "start",
           root: "/workspace",
-          staging: stagedStart.staging,
-          files: stagedStart.files,
-          prune: stagedStart.prune,
+          staging: staged.staging,
+          files: staged.files,
+          prune: staged.prune,
           versions: input.fileVersions ?? {},
           generation: input.sourceGeneration ?? null,
           marker: {
             path: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
             dirty: newDirtyWorkspaceMarker(),
             expected: existingWorkspaceFingerprint,
+            ...(gate ? { requireExpected: true } : {}),
           },
           commit: startCommit,
+          ...(gate ? { gate } : {}),
           // Registered as the owner in the same locked step that lays the
           // files out; refused whole, writing nothing, once a higher claim
           // is registered.
@@ -2048,17 +2405,61 @@ export class CloudflareSandboxVitePreviewServer {
                 },
               }
             : {}),
-        },
-      ).catch(async (error: unknown) => {
-        pendingStaging = null;
-        // Not after a container that failed to start: its /tmp is gone, and
-        // the call would start another container.
-        if (!isContainerStartFailure(error)) {
-          await this.discardStaging(session!, stagedStart.staging);
-        }
-        throw error;
-      });
+        }).catch(async (error: unknown) => {
+          pendingStaging = null;
+          // Not after a container that failed to start: its /tmp is gone, and
+          // the call would start another container.
+          if (!isContainerStartFailure(error)) {
+            await this.discardStaging(session!, staged.staging);
+          }
+          throw error;
+        });
+      await beforeContainerStep();
+      observation.step = "fence";
+      let applied = await applyStaged(stagedStart, routeGate);
       pendingStaging = null;
+      // Another writer marked the workspace after this start read it: the
+      // delta applied nothing. When that writer was a start of this same
+      // plan, its commit is this start's too: nothing is written, the server
+      // it kept is kept, and its readiness check, if still owed, is waited
+      // on like any same-plan start's.
+      const joined = applied.markerMismatch
+        ? await this.readSamePlanCommit(
+            session,
+            prepared.workspaceFingerprint,
+            alreadyServing?.id,
+          )
+        : null;
+      if (joined) {
+        routeGate = null;
+        vouchedRouteGate = joined.gate;
+        workspaceReused = true;
+        workspaceUpdate = "none";
+        observation.workspace.reused = true;
+        observation.workspace.update = workspaceUpdate;
+        observation.workspace.joined = true;
+      } else if (applied.markerMismatch) {
+        // Any other marker: the whole workspace is laid out instead, and
+        // Vite replaced, as for any disk that is not known.
+        routeGate = null;
+        workspaceUpdate = "full";
+        observation.workspace.update = workspaceUpdate;
+        observation.routeGate = { outcome: "marker-mismatch" };
+        observation.step = "stage";
+        stagedStart = await this.stageStart(
+          session,
+          measuredWriter,
+          prepared.workspaceFiles,
+          workspaceUpdate,
+          new Set(),
+          input.loadBinary,
+        );
+        pendingStaging = stagedStart.staging;
+        await beforeContainerStep();
+        observation.step = "fence";
+        applied = await applyStaged(stagedStart, null);
+        pendingStaging = null;
+      }
       observation.step = undefined;
       if (applied.ownership !== undefined && applied.ownership !== "owner") {
         // Another start owns the workspace (or none can be proven): this one
@@ -2192,7 +2593,81 @@ export class CloudflareSandboxVitePreviewServer {
       // just created. Restart on a fingerprint change so the first request is
       // compiled from the complete new plan; incremental source edits continue
       // to use the live process and React Refresh.
-      if (alreadyServing && workspaceUpdate !== "full") {
+      //
+      // A route delta is the exception that is checked: the files changed
+      // under the running server, so this start answers ready only once
+      // that server serves the new plan (`awaitRouteGate`). So does a start
+      // that finds the marker already naming its plan while another start's
+      // check for it is still pending in the ledger: it waits on the same
+      // check instead of framing a route tree that may not have caught up.
+      // When the check fails, the server is replaced as before, and only by
+      // the start that still owns the workspace.
+      const pendingGate =
+        workspaceUpdate === "route-delta"
+          ? routeGate
+          : workspaceReused &&
+              vouchedRouteGate !== null &&
+              vouchedRouteGate.processId === alreadyServing?.id
+            ? vouchedRouteGate
+            : null;
+      let gateCapture: RouteManifestCapture | null = null;
+      let restartAfterGate = false;
+      if (alreadyServing && pendingGate) {
+        const budgetMs = Math.max(
+          0,
+          Math.min(
+            this.routeGateTimeoutMs,
+            Math.floor(
+              (limits.readyTimeoutMs - (Date.now() - requestStartedAt)) / 2,
+            ),
+          ),
+        );
+        const gate = await this.awaitRouteGate(
+          session,
+          prepared,
+          pendingGate,
+          budgetMs,
+        );
+        observation.routeGate = {
+          outcome: gate.outcome,
+          ...(workspaceUpdate === "route-delta" ? {} : { waited: true }),
+          budgetMs,
+          waitedMs: gate.waitedMs,
+          recordMs: gate.recordMs,
+          probes: gate.probes,
+        };
+        if (gate.outcome === "passed") {
+          gateCapture = gate.capture;
+          await beforeContainerStep();
+          // Best effort: a check left in the ledger is only asked again.
+          await runFencedWriteInSandbox(session as unknown as FenceSandbox, {
+            op: "gate-passed",
+            id: pendingGate.id,
+          }).catch(() => undefined);
+        } else {
+          // Only the owner replaces the server. A start another one has
+          // superseded leaves it, and the files, to that one.
+          if (claim) {
+            const standing = await runFencedWriteInSandbox(
+              session as unknown as FenceSandbox,
+              { op: "serve", claim },
+            );
+            if (standing.ownership !== "owner") {
+              return {
+                ok: false,
+                ...notOwner(
+                  standing.ownership === "superseded"
+                    ? "superseded"
+                    : "unknown",
+                ),
+                logs,
+              };
+            }
+          }
+          restartAfterGate = true;
+        }
+      }
+      if (alreadyServing && workspaceUpdate !== "full" && !restartAfterGate) {
         observation.vite = {
           action: "reused",
           runningProcessId: alreadyServing.id ?? null,
@@ -2272,7 +2747,8 @@ export class CloudflareSandboxVitePreviewServer {
           warnings: prepared.previewWarnings,
           logs,
           serving,
-          routeManifest: await readPreviewRouteManifest(session, prepared),
+          routeManifest:
+            gateCapture ?? (await readPreviewRouteManifest(session, prepared)),
         };
       }
 
@@ -2363,7 +2839,11 @@ export class CloudflareSandboxVitePreviewServer {
       });
 
       observation.vite = {
-        action: alreadyServing ? "restarted" : "started",
+        action: restartAfterGate
+          ? "restarted-after-gate"
+          : alreadyServing
+            ? "restarted"
+            : "started",
         runningProcessId: alreadyServing?.id ?? null,
         processId: null,
         ...(this.requestTrace ? { requestTrace: true as const } : {}),
@@ -2451,9 +2931,19 @@ export class CloudflareSandboxVitePreviewServer {
       // output marker.
       observation.vite.processId = process.id ?? null;
       const portReady = waitUntilServing(process);
+      // A server started because a route check failed has the ready limit
+      // less what that check already took of it: the two together stay
+      // within the limit the request was given.
+      const readyWaitMs = restartAfterGate
+        ? Math.max(
+            0,
+            limits.readyTimeoutMs - (observation.routeGate?.waitedMs ?? 0),
+          )
+        : limits.readyTimeoutMs;
+      if (restartAfterGate) observation.vite.readyWaitMs = readyWaitMs;
       const outcome = await withReadyTimeout(
         portReady ? Promise.race([portReady, logOrExit]) : logOrExit,
-        limits.readyTimeoutMs,
+        readyWaitMs,
       );
       if (outcome !== "ready") {
         const closed = await failClosed(`vite-${outcome}`);

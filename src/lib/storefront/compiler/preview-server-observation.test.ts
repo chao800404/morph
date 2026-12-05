@@ -8,8 +8,10 @@ import {
   parseWorkspaceManifest,
   serializeWorkspaceManifest,
   previewAddressDigest,
+  routeDeltaBetween,
   workspaceFileDigests,
 } from "./preview-server-observation";
+import { THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH } from "./theme-workspace-path";
 
 const SOURCE = new Set(["src/routes/index.tsx", "src/components/Hero.tsx"]);
 
@@ -160,6 +162,72 @@ describe("isContentOnlyChange", () => {
     expect(isContentOnlyChange({ ...base, byKind, comparable: false })).toBe(
       false,
     );
+  });
+});
+
+describe("routeDeltaBetween", () => {
+  const NONE = new Set<string>();
+  const CONTENT = `/workspace/${THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH}`;
+  const disk = {
+    "/workspace/vite.config.ts": "config",
+    "/workspace/src/routes/index.tsx": "home",
+    "/workspace/src/routes/about.tsx": "about",
+    [CONTENT]: "content-1",
+  };
+
+  it("names the route files that were added, removed and changed, whatever the content snapshot did", () => {
+    expect(
+      routeDeltaBetween(
+        disk,
+        {
+          "/workspace/vite.config.ts": "config",
+          "/workspace/src/routes/index.tsx": "home v2",
+          "/workspace/src/routes/contact.tsx": "contact",
+          [CONTENT]: "content-2",
+        },
+        NONE,
+      ),
+    ).toEqual({
+      added: ["src/routes/contact.tsx"],
+      // Known from the disk it is compared with, not from the plan.
+      removed: ["src/routes/about.tsx"],
+      changed: ["src/routes/index.tsx"],
+    });
+  });
+
+  it("is none when anything outside src/routes differs, or a binary file does", () => {
+    expect(
+      routeDeltaBetween(
+        disk,
+        { ...disk, "/workspace/src/routes/contact.tsx": "c", "/workspace/vite.config.ts": "other" },
+        NONE,
+      ),
+    ).toBeNull();
+    expect(
+      routeDeltaBetween(
+        disk,
+        { ...disk, "/workspace/src/components/Hero.tsx": "hero" },
+        NONE,
+      ),
+    ).toBeNull();
+    expect(
+      routeDeltaBetween(
+        disk,
+        { ...disk, "/workspace/src/routes/hero.png": "bytes" },
+        new Set(["/workspace/src/routes/hero.png"]),
+      ),
+    ).toBeNull();
+  });
+
+  it("is none when no route file differs", () => {
+    expect(routeDeltaBetween(disk, disk, NONE)).toBeNull();
+    expect(
+      routeDeltaBetween(
+        disk,
+        { ...disk, [CONTENT]: "content-2" },
+        NONE,
+      ),
+    ).toBeNull();
   });
 });
 

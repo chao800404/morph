@@ -603,6 +603,10 @@ import { resolveStylesSelectionTransition } from "./editor-styles-selection-mode
 import {
   initialLivePreviewLifecycleState,
   livePreviewLifecycleLabel,
+  interruptedRouteChangeGoTo,
+  previewKeepsFrameAcrossRouteChange,
+  routeChangeFrameDestination,
+  routeChangeKeepsFrame,
   reduceLivePreviewLifecycle,
 } from "./live-preview-lifecycle";
 import {
@@ -1471,6 +1475,16 @@ const PREVIEW_SOURCE_TIMEOUT_MS = 15_000;
 const PREVIEW_SOURCE_FAILURE_MESSAGE =
   "Live Preview did not confirm the current Theme source after one automatic reconnect. Retry Preview.";
 const PREVIEW_SERVER_TIMEOUT_MS = 180_000;
+/**
+ * How long a page delete waits for the editor to leave the deleted page
+ * before the preview is told anyway.
+ */
+const ROUTE_CHANGE_LEAVE_WAIT_MS = 3_000;
+/**
+ * How long a kept frame has to announce the document it reloaded into after
+ * a route change, before it is reconnected instead.
+ */
+const ROUTE_CHANGE_RELOAD_WAIT_MS = 15_000;
 /** The origin of a URL, or null when it is not one this can read. */
 function safeOrigin(url: string): string | null {
   try {
@@ -5878,7 +5892,9 @@ export function VisualEditorShell({
   );
   const previewServerUrl =
     previewLifecycle.phase !== "reconnecting" &&
-    !previewServer.isFetching &&
+    // A route change's start runs under the frame on screen: its files are
+    // laid out under the server that frame is loaded from.
+    (!previewServer.isFetching || previewLifecycle.routeChangePending) &&
     previewServer.data?.success === true
       ? previewServer.data.data.url
       : null;
@@ -6502,6 +6518,185 @@ export function VisualEditorShell({
 
   const previewServerDataRef = useRef(previewServer.data);
   previewServerDataRef.current = previewServer.data;
+
+  // A page added or deleted under a preview that keeps its server: the start
+  // is asked again with the frame left in place. Its answer is read from the
+  // query once a newer one has arrived, and only says whether the server was
+  // kept. A kept server has the framework's reload waiting for the page:
+  // the page is told the files were written, takes that reload, and
+  // announces its new document. An added page is opened only then, since
+  // the document on screen before it has no such route.
+  const routeChangeGoToRef = useRef<string | null>(null);
+  const routeChangeReloadRef = useRef<{
+    key: string | null;
+    readySequence: number;
+    styleRevision: number;
+    timer: number;
+  } | null>(null);
+  /** Ends a route change: what it still owed is done or given up. */
+  const settleRouteChange = useCallback((reconnect: boolean) => {
+    const reload = routeChangeReloadRef.current;
+    if (reload) window.clearTimeout(reload.timer);
+    routeChangeReloadRef.current = null;
+    const goTo = routeChangeGoToRef.current;
+    routeChangeGoToRef.current = null;
+    if (reconnect) dispatchPreviewLifecycle({ type: "manual-recovery" });
+    if (goTo !== null) setPendingRoutePath(goTo);
+  }, []);
+  /** Tells the kept frame its files were written; set where it can post. */
+  const announceRouteChangeToFrameRef = useRef<() => number | null>(
+    () => null,
+  );
+  const previewServerAnsweredAtRef = useRef({ data: 0, error: 0 });
+  previewServerAnsweredAtRef.current = {
+    data: previewServer.dataUpdatedAt,
+    error: previewServer.errorUpdatedAt,
+  };
+  const routeChangeStartRef = useRef<{
+    id: number;
+    data: number;
+    error: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!previewLifecycle.routeChangePending) return;
+    routeChangeStartRef.current = {
+      id: previewLifecycle.routeChangeId,
+      ...previewServerAnsweredAtRef.current,
+    };
+    void refetchPreviewServer();
+  }, [
+    previewLifecycle.routeChangeId,
+    previewLifecycle.routeChangePending,
+    refetchPreviewServer,
+  ]);
+  useEffect(() => {
+    const asked = routeChangeStartRef.current;
+    if (
+      !previewLifecycle.routeChangePending ||
+      asked === null ||
+      asked.id !== previewLifecycle.routeChangeId ||
+      previewServer.isFetching ||
+      (previewServer.dataUpdatedAt === asked.data &&
+        previewServer.errorUpdatedAt === asked.error)
+    ) {
+      return;
+    }
+    routeChangeStartRef.current = null;
+    const reused =
+      !previewServer.isError &&
+      previewServer.data?.success === true &&
+      previewServer.data.data.timings?.reusedProcess === true;
+    dispatchPreviewLifecycle({
+      type: "route-change-finished",
+      id: asked.id,
+      reused,
+    });
+    const styleRevision = reused
+      ? announceRouteChangeToFrameRef.current()
+      : null;
+    if (styleRevision === null) {
+      // The server was replaced, and the frame with it (the event above).
+      settleRouteChange(false);
+      return;
+    }
+    const waiting = routeChangeReloadRef.current;
+    if (waiting) window.clearTimeout(waiting.timer);
+    routeChangeReloadRef.current = {
+      key: previewLifecycle.key,
+      readySequence: previewLifecycle.readySequence,
+      styleRevision,
+      timer: window.setTimeout(
+        () => settleRouteChange(true),
+        ROUTE_CHANGE_RELOAD_WAIT_MS,
+      ),
+    };
+  }, [
+    previewLifecycle.key,
+    previewLifecycle.readySequence,
+    previewLifecycle.routeChangeId,
+    previewLifecycle.routeChangePending,
+    previewServer.data,
+    previewServer.dataUpdatedAt,
+    previewServer.errorUpdatedAt,
+    previewServer.isError,
+    previewServer.isFetching,
+    settleRouteChange,
+  ]);
+  // The frame's new document (or another frame altogether) is up.
+  useEffect(() => {
+    const reload = routeChangeReloadRef.current;
+    if (
+      reload === null ||
+      (previewLifecycle.key === reload.key &&
+        previewLifecycle.readySequence === reload.readySequence)
+    ) {
+      return;
+    }
+    settleRouteChange(false);
+  }, [previewLifecycle.key, previewLifecycle.readySequence, settleRouteChange]);
+  // A recovery took a pending route change over (the frame was interrupted,
+  // or reconnected for another reason): its start's answer is no longer
+  // waited for, so the added page is opened by the next document that is
+  // up, and given up when the preview failed instead.
+  useEffect(() => {
+    if (
+      previewLifecycle.routeChangePending ||
+      routeChangeReloadRef.current !== null ||
+      routeChangeGoToRef.current === null
+    ) {
+      return;
+    }
+    const owed = interruptedRouteChangeGoTo(previewLifecycle);
+    if (owed === "wait") return;
+    routeChangeStartRef.current = null;
+    if (owed === "drop") {
+      routeChangeGoToRef.current = null;
+      return;
+    }
+    settleRouteChange(false);
+  }, [previewLifecycle, settleRouteChange]);
+  useEffect(
+    () => () => {
+      const reload = routeChangeReloadRef.current;
+      if (reload) window.clearTimeout(reload.timer);
+    },
+    [],
+  );
+  /**
+   * Tells the preview a page was added or deleted. `goTo` is the added page:
+   * the editor opens it once the preview has a document that knows it. One
+   * page is owed at a time: a second add while the first is still pending
+   * opens only the last page added.
+   */
+  const notifyPreviewOfRouteChange = useCallback((goTo: string | null) => {
+    const answer = previewServerDataRef.current;
+    const reload = routeChangeReloadRef.current;
+    if (reload) window.clearTimeout(reload.timer);
+    routeChangeReloadRef.current = null;
+    if (
+      answer?.success === true &&
+      previewKeepsFrameAcrossRouteChange(answer.data) &&
+      routeChangeKeepsFrame(previewLifecycleRef.current)
+    ) {
+      routeChangeGoToRef.current = goTo;
+      dispatchPreviewLifecycle({ type: "route-change" });
+      return;
+    }
+    routeChangeGoToRef.current = null;
+    dispatchPreviewLifecycle({ type: "manual-recovery" });
+    if (goTo !== null) setPendingRoutePath(goTo);
+  }, []);
+  // A deleted page the frame is showing: the route change waits for the
+  // editor to have left that page (below), or for this long.
+  const routeChangeAfterLeavingRef = useRef<string | null>(null);
+  useEffect(() => {
+    const leaving = routeChangeAfterLeavingRef.current;
+    if (leaving === null || editorRoutePathsMatch(leaving, search.routePath)) {
+      return;
+    }
+    routeChangeAfterLeavingRef.current = null;
+    notifyPreviewOfRouteChange(null);
+  }, [notifyPreviewOfRouteChange, search.routePath]);
   const unsupportedBridgeFailedRef = useRef(false);
 
   // Every serving report this tab gets, by the instance it named: the start
@@ -8206,10 +8401,12 @@ export function VisualEditorShell({
   /**
    * Adds a page, then makes the preview aware a route now exists.
    *
-   * A new route is not an incremental file update: the preview's entry module
-   * lists the routes it was built with, and it is regenerated when the
-   * workspace is planned. Reusing the retry path is what forces that plan —
-   * writing the file alone would leave a page the container cannot reach.
+   * A new route is not an incremental file update: the workspace is planned
+   * again by a start. A full Start preview in a container takes the new
+   * route file under its running server, and its frame stays
+   * (`notifyPreviewOfRouteChange`); any other preview lists its routes in
+   * what it was built with, and is reconnected so that is regenerated.
+   * Either way the editor opens the new page once the preview can show it.
    */
   const handleAddPage = useCallback(
     async (routePath: string) => {
@@ -8255,14 +8452,14 @@ export function VisualEditorShell({
           .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
       }
       await refetchThemeFiles();
-      dispatchPreviewLifecycle({ type: "manual-recovery" });
+      notifyPreviewOfRouteChange(result.data.routePath);
       toast.success(`Added ${result.data.routePath}`);
-      setPendingRoutePath(result.data.routePath);
       return { ok: true };
     },
     [
       context.storefront.id,
       context.theme.id,
+      notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
       workspaceScope,
@@ -8314,10 +8511,31 @@ export function VisualEditorShell({
         .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
       await refetchThemeFiles();
       // The routes the preview was built with no longer match the theme, and
-      // the author may be standing on the page that just went.
-      dispatchPreviewLifecycle({ type: "manual-recovery" });
-      if ((search.routePath ?? "/") === route.path) {
-        setPendingRoutePath("/");
+      // the author may be standing on the page that just went. A preview
+      // that keeps its frame is sent to the home page first, so the reload
+      // that follows the delete does not land on the deleted address.
+      const answer = previewServerDataRef.current;
+      const leaveFirst =
+        answer?.success === true &&
+        previewKeepsFrameAcrossRouteChange(answer.data)
+          ? routeChangeFrameDestination({
+              framedRoutePath: search.routePath,
+              deletedRoutePath: route.path,
+            })
+          : null;
+      if (leaveFirst !== null) {
+        routeChangeAfterLeavingRef.current = route.path;
+        setPendingRoutePath(leaveFirst);
+        window.setTimeout(() => {
+          if (routeChangeAfterLeavingRef.current !== route.path) return;
+          routeChangeAfterLeavingRef.current = null;
+          notifyPreviewOfRouteChange(null);
+        }, ROUTE_CHANGE_LEAVE_WAIT_MS);
+      } else {
+        notifyPreviewOfRouteChange(null);
+        if ((search.routePath ?? "/") === route.path) {
+          setPendingRoutePath("/");
+        }
       }
       toast.success(`Deleted ${result.data.routePath}`);
       return { ok: true };
@@ -8325,6 +8543,7 @@ export function VisualEditorShell({
     [
       context.storefront.id,
       context.theme.id,
+      notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
       search.routePath,
@@ -9470,6 +9689,26 @@ export function VisualEditorShell({
     ],
   );
   postPreviewThemeFilesRef.current = postPreviewThemeFiles;
+  // A route change wrote nothing through this tab: the start laid the route
+  // files out. The page is given a revision with no files and told it was
+  // written, which is what makes it pull what the dev server broadcast for
+  // them (the framework's full reload).
+  announceRouteChangeToFrameRef.current = () => {
+    const frame = previewIframeRef.current?.contentWindow;
+    if (!frame) return null;
+    const styleRevision = latestStyleRevisionRef.current + 1;
+    latestStyleRevisionRef.current = styleRevision;
+    postEditorToPreviewMessage(frame, {
+      type: "morph:storefront-preview-update-theme-files",
+      files: [],
+      styleRevision,
+    });
+    postEditorToPreviewMessage(frame, {
+      type: "morph:storefront-preview-theme-files-written",
+      styleRevision,
+    });
+    return styleRevision;
+  };
   useEffect(() => {
     if (
       !previewKey ||
@@ -14983,6 +15222,14 @@ export function VisualEditorShell({
         return;
       }
       if (message.type === "morph:storefront-preview-theme-files-failed") {
+        // The page could not take a route change's reload: reconnected, as
+        // a page add or delete always was before.
+        if (
+          routeChangeReloadRef.current?.styleRevision === message.styleRevision
+        ) {
+          settleRouteChange(true);
+          return;
+        }
         const initialPreviewSync = initialPreviewSyncRef.current;
         if (
           !shouldConfirmPreviewStyleRevision({
@@ -15335,6 +15582,7 @@ export function VisualEditorShell({
     previewSelection,
     search.section,
     search.viewport,
+    settleRouteChange,
     stepCanvasDeferral,
   ]);
 

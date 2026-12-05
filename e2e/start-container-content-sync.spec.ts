@@ -22,6 +22,9 @@ import { themeScopeFromEditorPath } from "./native-compat";
  * - and no preview start was requested after the save.
  *
  * A new tab is #214 P3's to prove (preview-access-container.spec.ts).
+ *
+ * The second case is the same promise for the Theme's routes: a page added
+ * or deleted reaches the running preview's server without a new one.
  */
 
 const STATE_DIR = process.env.MORPH_E2E_STATE_DIR;
@@ -167,5 +170,219 @@ test.describe("Start preview content sync on the container transport", () => {
     expect.soft(rendered.body, "the server renders the saved edit").toContain(marker);
     expect.soft(reloadShows, "the reloaded frame shows the saved edit").toBe(true);
     expect.soft(startsAfter, "no preview start after the save").toBe(0);
+  });
+
+  /**
+   * A page added through the editor, then deleted, on the running preview:
+   * the start that follows each lays the route file out under the dev server
+   * that is already serving and keeps it, and answers only once that server
+   * renders the new page (or no longer renders the deleted one). The editor
+   * keeps its frame through both: the page in it takes the framework's own
+   * reload, and the editor opens the added page in that same frame.
+   */
+  test("a page added, then deleted, is served by the same dev server in the same frame", async ({
+    page,
+  }) => {
+    type StartSeen = { at: number; body: unknown };
+    const starts: StartSeen[] = [];
+    page.on("request", (request) => {
+      if (!isServerFunctionCall(request.url(), "startThemePreviewServer")) {
+        return;
+      }
+      const entry: StartSeen = { at: Date.now(), body: null };
+      starts.push(entry);
+      void request
+        .response()
+        .then(async (response) => {
+          entry.body = decodeServerFnResult(
+            (await response?.text().catch(() => "")) ?? "",
+          );
+        })
+        .catch(() => {
+          entry.body = { success: false };
+        });
+    });
+    /** The starts asked for since `since`, once every one has answered. */
+    const answeredStartsSince = async (since: number) => {
+      await expect
+        .poll(
+          () => {
+            const asked = starts.filter((start) => start.at >= since);
+            return asked.length > 0 && asked.every((start) => start.body !== null);
+          },
+          { timeout: 180_000, message: "the start after the change answered" },
+        )
+        .toBe(true);
+      return starts
+        .filter((start) => start.at >= since)
+        .map((start) => {
+          const body = start.body as {
+            success?: boolean;
+            data?: { timings?: { reusedProcess?: boolean } };
+          } | null;
+          return {
+            success: body?.success === true,
+            reusedProcess: body?.data?.timings?.reusedProcess ?? null,
+          };
+        });
+    };
+    /** What the preview's server renders for `path`, through a reloading frame. */
+    const served = async (frame: Frame, path: string, marker: string) => {
+      let last = { status: 0, hasMarker: false };
+      await expect
+        .poll(
+          async () => {
+            try {
+              const rendered = await renderedDocument(frame, path);
+              last = {
+                status: rendered.status,
+                hasMarker: rendered.body.includes(marker),
+              };
+              return true;
+            } catch {
+              // The frame is between two documents: ask the next one.
+              return false;
+            }
+          },
+          { timeout: 60_000, message: `the frame could ask for ${path}` },
+        )
+        .toBe(true);
+      return last;
+    };
+
+    // The editor's own account of its preview. A page is added or deleted
+    // here only under a preview the editor calls ready: one still loading
+    // its frame is reconnected for a route change, as it always was.
+    const phases: string[] = [];
+    page.on("console", (message) => {
+      const phase = /^\[preview-lifecycle\] (\S+)/.exec(message.text())?.[1];
+      if (phase) phases.push(phase);
+    });
+    const previewIsReady = (when: string) =>
+      expect
+        .poll(() => phases.at(-1), {
+          timeout: 120_000,
+          message: `the editor's preview is ready ${when}`,
+        })
+        .toBe("ready");
+
+    await openEditor(page);
+    const frame = await previewDocument(page);
+    await expect(frame.locator(HERO)).toBeVisible({ timeout: 90_000 });
+    await previewIsReady("before the page is added");
+    // The frame's own element, to tell a kept frame from a new one.
+    const element = await frame.frameElement();
+    await element.evaluate((node) => {
+      (node as unknown as { morphKeptFrame?: true }).morphKeptFrame = true;
+    });
+    // Every document the frame asked for, by the time it was answered.
+    const openedAt = Date.now();
+    const frameDocuments: string[] = [];
+    page.on("response", (response) => {
+      const request = response.request();
+      if (!request.isNavigationRequest() || request.frame() !== frame) return;
+      const url = new URL(response.url());
+      frameDocuments.push(
+        `${Date.now() - openedAt} ${response.status()} ${url.pathname}`,
+      );
+    });
+    const frameIsKept = async () =>
+      !frame.isDetached() &&
+      (await (await frame.frameElement()).evaluate(
+        (node) =>
+          (node as unknown as { morphKeptFrame?: true }).morphKeptFrame === true,
+      ));
+
+    const slug = `route-delta-${randomUUID().slice(0, 8)}`;
+    const routePath = `/${slug}`;
+    const marker = `src/routes/${slug}.tsx`;
+    const ownPage = `main[data-morph-source-file="${marker}"]`;
+
+    // ---- add ----
+    await page.getByRole("button", { name: "Add page", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Path").fill(routePath);
+    const addedAt = Date.now();
+    await dialog.getByRole("button", { name: "Add page", exact: true }).click();
+    const addStarts = await answeredStartsSince(addedAt);
+    const afterAdd = await served(frame, routePath, marker);
+    const frameShowsPage = await expect(frame.locator(ownPage))
+      .toBeAttached({ timeout: 120_000 })
+      .then(() => true)
+      .catch(() => false);
+    const keptAfterAdd = await frameIsKept().catch(() => false);
+    const frameAfterAdd = {
+      path: new URL(frame.url()).pathname,
+      editor: new URL(page.url()).search,
+    };
+    const documentsAfterAdd = frameDocuments.length;
+
+    // ---- delete, while the frame shows the page ----
+    await previewIsReady("before the page is deleted");
+    const phasesBeforeDelete = phases.length;
+    // The action sits under the page row's own button; invoke it itself.
+    await page
+      .getByRole("button", { name: `Delete page ${routePath}`, exact: true })
+      .first()
+      .evaluate((button) => (button as HTMLButtonElement).click());
+    const confirmation = page.getByRole("alertdialog");
+    await expect(confirmation).toBeVisible();
+    const deletedAt = Date.now();
+    await confirmation
+      .getByRole("button", { name: "Delete page", exact: true })
+      .click();
+    const deleteStarts = await answeredStartsSince(deletedAt);
+    const frameShowsHome = await expect(frame.locator(HERO))
+      .toBeVisible({ timeout: 120_000 })
+      .then(() => true)
+      .catch(() => false);
+    const afterDelete = await served(frame, routePath, marker);
+    const keptAfterDelete = await frameIsKept().catch(() => false);
+
+    test.info().annotations.push({
+      type: "observed",
+      description: JSON.stringify({
+        addStarts,
+        afterAdd,
+        frameShowsPage,
+        keptAfterAdd,
+        frameAfterAdd,
+        frameDocuments,
+        phases: [
+          ...phases.slice(0, phasesBeforeDelete),
+          "(delete)",
+          ...phases.slice(phasesBeforeDelete),
+        ],
+        deleteStarts,
+        afterDelete,
+        frameShowsHome,
+        keptAfterDelete,
+      }),
+    });
+
+    expect
+      .soft(addStarts, "the start after the add kept the dev server")
+      .toEqual(addStarts.map(() => ({ success: true, reusedProcess: true })));
+    expect.soft(afterAdd, "the server renders the added page").toEqual({
+      status: 200,
+      hasMarker: true,
+    });
+    expect.soft(frameShowsPage, "the frame shows the added page").toBe(true);
+    expect
+      .soft(documentsAfterAdd, "the frame reloaded for the added route")
+      .toBeGreaterThan(0);
+    expect.soft(keptAfterAdd, "the add kept the editor's frame").toBe(true);
+    expect
+      .soft(deleteStarts, "the start after the delete kept the dev server")
+      .toEqual(deleteStarts.map(() => ({ success: true, reusedProcess: true })));
+    expect
+      .soft(afterDelete.hasMarker, "the server no longer renders the deleted page")
+      .toBe(false);
+    expect.soft(afterDelete.status, "the deleted path answers").toBeGreaterThan(0);
+    expect
+      .soft(afterDelete.status, "the deleted path is not a server error")
+      .toBeLessThan(500);
+    expect.soft(frameShowsHome, "the frame is back on the home page").toBe(true);
+    expect.soft(keptAfterDelete, "the delete kept the editor's frame").toBe(true);
   });
 });

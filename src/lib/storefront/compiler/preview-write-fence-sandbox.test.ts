@@ -270,6 +270,113 @@ describe("the container's fenced start", () => {
     expect(existsSync(MANIFEST())).toBe(false);
   });
 
+  type StartRequest = Extract<FencedWriteRequest, { op: "start" }>;
+  /** A start that applies only to the disk it read (a route delta). */
+  const requiringMarker = (request: FencedWriteRequest): StartRequest => {
+    const start = request as StartRequest;
+    return { ...start, marker: { ...start.marker, requireExpected: true } };
+  };
+  /** The ledger with what it vouches for, beside the versions. */
+  const readVouched = () =>
+    JSON.parse(readFileSync(ledger, "utf8")) as {
+      committed?: string;
+      routeGate?: unknown;
+    };
+
+  it("applies nothing when it requires the marker it read and another writer marked since", () => {
+    writeFileSync(MARKER(), "dirty:sync-after-read");
+    writeFileSync(path.join(root, "src/Old.tsx"), "old");
+    const required = requiringMarker(
+      startRequest(
+        { [HERO]: "hero v2" },
+        { [HERO]: 2 },
+        { expected: "fingerprint-old", prune: ["src/Old.tsx"] },
+      ),
+    );
+
+    expect(run(required)).toEqual({
+      refused: [],
+      changed: [],
+      unchanged: [],
+      committed: false,
+      markerMismatch: true,
+    });
+    // Not a file, not the prune, not the marker, not the ledger.
+    expect(existsSync(path.join(root, HERO))).toBe(false);
+    expect(read("src/Old.tsx")).toBe("old");
+    expect(read(".morph-preview-workspace")).toBe("dirty:sync-after-read");
+    expect(existsSync(ledger)).toBe(false);
+    expect(existsSync(required.staging!)).toBe(false);
+  });
+
+  it("applies and commits when the marker it requires still stands", () => {
+    writeFileSync(MARKER(), "fingerprint-old");
+    const required = requiringMarker(
+      startRequest(
+        { [HERO]: "hero v2" },
+        { [HERO]: 2 },
+        { expected: "fingerprint-old" },
+      ),
+    );
+
+    expect(run(required).committed).toBe(true);
+    expect(read(HERO)).toBe("hero v2");
+    expect(read(".morph-preview-workspace")).toBe("fingerprint-new");
+  });
+
+  it("keeps a route gate with the commit it belongs to, until it is passed or the commit is dropped", () => {
+    const gate = {
+      id: "gate-1",
+      processId: "proc-1",
+      added: ["src/routes/about.tsx"],
+      removed: [],
+    };
+    const gated = (expected: string | null = null): StartRequest => ({
+      ...(startRequest(
+        { [HERO]: "hero v2" },
+        { [HERO]: 2 },
+        { expected },
+      ) as StartRequest),
+      gate,
+    });
+    const kept = { ...gate, marker: "fingerprint-new" };
+
+    expect(run(gated()).committed).toBe(true);
+    expect(readVouched().routeGate).toEqual(kept);
+    // Another gate's pass is not this one's; a start that writes nothing
+    // keeps it.
+    run({ op: "gate-passed", id: "gate-0" });
+    run({
+      op: "start",
+      root,
+      staging: null,
+      files: [],
+      prune: [],
+      versions: {},
+      marker: {
+        path: MARKER(),
+        dirty: "dirty:start",
+        expected: "fingerprint-new",
+      },
+      commit: null,
+    });
+    expect(readVouched().routeGate).toEqual(kept);
+    run({ op: "gate-passed", id: "gate-1" });
+    expect(readVouched().routeGate).toBeUndefined();
+    expect(readVouched().committed).toBe("fingerprint-new");
+
+    // Dropped with the commit: a sync's write no longer vouches for it.
+    run(gated("fingerprint-new"));
+    expect(readVouched().routeGate).toEqual(kept);
+    run({
+      op: "write",
+      root,
+      files: [{ path: HERO, content: "hero v3", fence: 3 }],
+      marker: { path: MARKER(), content: "dirty:sync" },
+    });
+    expect(readVouched().routeGate).toBeUndefined();
+  });
+
   it("lets an equal version through: the later write wins, as for a sync", () => {
     run({
       op: "write",
