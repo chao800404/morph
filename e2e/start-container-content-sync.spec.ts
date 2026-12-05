@@ -277,6 +277,22 @@ test.describe("Start preview content sync on the container transport", () => {
     });
     // Every document the frame asked for, by the time it was answered.
     const openedAt = Date.now();
+    const navigationOrigins: unknown[] = [];
+    const session = await page.context().newCDPSession(page);
+    session.on("Network.requestWillBeSent", (event) => {
+      if (event.type !== "Document") return;
+      navigationOrigins.push({
+        at: Date.now() - openedAt,
+        path: new URL(event.request.url).pathname,
+        type: event.initiator.type,
+        stack: event.initiator.stack?.callFrames.slice(0, 3).map((frame) => ({
+          file: frame.url ? new URL(frame.url).pathname : "",
+          line: frame.lineNumber + 1,
+          fn: frame.functionName,
+        })),
+      });
+    });
+    await session.send("Network.enable");
     const frameDocuments: string[] = [];
     page.on("response", (response) => {
       const request = response.request();
@@ -336,6 +352,10 @@ test.describe("Start preview content sync on the container transport", () => {
       .toBeVisible({ timeout: 120_000 })
       .then(() => true)
       .catch(() => false);
+    await expect.poll(
+      () => phases.slice(phasesBeforeDelete).includes("ready"),
+      { timeout: 120_000, message: "the reloaded home document is ready" },
+    ).toBe(true);
     const afterDelete = await served(frame, routePath, marker);
     const keptAfterDelete = await frameIsKept().catch(() => false);
 
@@ -348,6 +368,7 @@ test.describe("Start preview content sync on the container transport", () => {
         keptAfterAdd,
         frameAfterAdd,
         frameDocuments,
+        navigationOrigins,
         phases: [
           ...phases.slice(0, phasesBeforeDelete),
           "(delete)",
@@ -370,7 +391,7 @@ test.describe("Start preview content sync on the container transport", () => {
     expect.soft(frameShowsPage, "the frame shows the added page").toBe(true);
     expect
       .soft(documentsAfterAdd, "the frame reloaded for the added route")
-      .toBeGreaterThan(0);
+      .toBe(1);
     expect.soft(keptAfterAdd, "the add kept the editor's frame").toBe(true);
     expect
       .soft(deleteStarts, "the start after the delete kept the dev server")
@@ -384,5 +405,10 @@ test.describe("Start preview content sync on the container transport", () => {
       .toBeLessThan(500);
     expect.soft(frameShowsHome, "the frame is back on the home page").toBe(true);
     expect.soft(keptAfterDelete, "the delete kept the editor's frame").toBe(true);
+    expect
+      .soft(frameDocuments.length - documentsAfterAdd, "the delete reloaded once")
+      .toBe(1);
+    expect.soft(navigationOrigins, "no reload raced the one already requested")
+      .toHaveLength(2);
   });
 });

@@ -45,6 +45,7 @@
  */
 import { PREVIEW_RUNTIME_INTERRUPTED_STATUS } from "../service/preview-runtime-interruption";
 import {
+  THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT,
   THEME_PREVIEW_HMR_FAILED_EVENT,
   THEME_PREVIEW_SERVER_BASE_PATH,
 } from "./theme-preview-dev-server";
@@ -277,9 +278,40 @@ export function themePreviewDiagnosticScriptSource(): string {
     stopProgress();
   });
   window.addEventListener("pagehide", stopProgress);
+  // Start's client router can strip these parameters from the address even
+  // though this document still has its original editor channel. Restore only
+  // that channel just before reloading the same address. If the document did
+  // not have one, the normal, verified bootstrap still owns the handoff.
+  function keepEditorChannelOnReload() {
+    try {
+      var destination = new URL(location.href);
+      var origin = destination.searchParams.get("editorOrigin");
+      var previewSession = destination.searchParams.get("previewSession");
+      if ((origin !== null && origin !== target) ||
+          (previewSession !== null && previewSession !== session) ||
+          (origin === target && previewSession === session)) return;
+      destination.searchParams.set("editorOrigin", target);
+      destination.searchParams.set("previewSession", session);
+      window.history.replaceState(window.history.state, "", destination.href);
+    } catch {}
+  }
   var reloadingAfterFailedUpdate = false;
+  var startingHmrReload = false;
+  function beginHmrReload() {
+    if (startingHmrReload) return false;
+    startingHmrReload = true;
+    // The failed-update fallback and Vite can both react to one batch.
+    // Don't cancel the first navigation by starting a second. If the page
+    // stays open (for example after a beforeunload prompt), let Vite try again.
+    setTimeout(function () { startingHmrReload = false; }, 1000);
+    keepEditorChannelOnReload();
+    return true;
+  }
+  window.addEventListener("${THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT}", function (event) {
+    if (!beginHmrReload()) event.preventDefault();
+  });
   window.addEventListener("${THEME_PREVIEW_HMR_FAILED_EVENT}", function () {
-    if (reloadingAfterFailedUpdate) return;
+    if (reloadingAfterFailedUpdate || !beginHmrReload()) return;
     reloadingAfterFailedUpdate = true;
     location.reload();
   });

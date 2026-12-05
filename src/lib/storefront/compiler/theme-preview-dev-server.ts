@@ -213,6 +213,10 @@ export const THEME_PREVIEW_DEP_OPTIMIZE_INCLUDES: readonly string[] = [
 export const THEME_PREVIEW_HMR_FAILED_EVENT =
   "morph:storefront-preview-hmr-failed";
 
+/** Lets the current document keep its editor channel across Vite's reload. */
+export const THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT =
+  "morph:storefront-preview-before-hmr-reload";
+
 /**
  * Source of the Live Preview's HTTP HMR relay, a Vite plugin object
  * expression for a generated config.
@@ -284,11 +288,12 @@ export function previewHttpHmrPluginSource(): string {
     if (!id.replace(/\\\\/g, "/").endsWith("/vite/dist/client/client.mjs")) return null;
     const connect = "transport.connect(createHMRHandler(handleMessage));";
     const failedUpdate = "warnFailedUpdate(err, path) {";
+    const reload = "timer = setTimeout(() => {\\n\\t\\t\\tlocation.reload();";
     // Each edit lands on exactly one place it was written for. A client that
-    // lost either, or grew a second, is not the one these edits fit: serving
+    // lost one, or grew a second, is not the one these edits fit: serving
     // it refuses loudly instead of editing the wrong line.
     const once = (needle) => code.split(needle).length === 2;
-    if (!once(connect) || !once(failedUpdate)) {
+    if (!once(connect) || !once(failedUpdate) || !once(reload)) {
       throw new Error("MORPH_PREVIEW_HMR_CLIENT_CONTRACT_CHANGED");
     }
     return {
@@ -296,6 +301,13 @@ export function previewHttpHmrPluginSource(): string {
         .replace(
           connect,
           "globalThis.__morphApplyViteHmrPayload = (payload) => handleMessage(payload);",
+        )
+        .replace(
+          reload,
+          reload.replace(
+            "location.reload();",
+            'if (globalThis.dispatchEvent(new Event(${JSON.stringify(THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT)}, { cancelable: true }))) location.reload();',
+          ),
         )
         .replace(
           failedUpdate,
