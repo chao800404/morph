@@ -7305,6 +7305,32 @@ export function VisualEditorShell({
     }),
     [context.storefront.id, context.theme.id],
   );
+  const [pageSourceFloor, setPageSourceFloor] = useState<{
+    scope: typeof workspaceScope;
+    generation: number;
+    addedRoute: string | null;
+  } | null>(null);
+  const requirePageSource = useCallback(
+    (generation: number, addedRoute: string | null) => {
+      setPageSourceFloor((previous) =>
+        previous?.scope === workspaceScope && previous.generation > generation
+          ? previous
+          : { scope: workspaceScope, generation, addedRoute },
+      );
+    },
+    [workspaceScope],
+  );
+  // A route mutation can start the preview from its committed workspace while
+  // the editor reads back its file list. A frame that answers first must never
+  // receive files (or a source ticket) from the editor's previous generation.
+  const [hydratedPageSource, setHydratedPageSource] =
+    useState<ThemeFilesTreeQueryData["files"] | null>(null);
+  const pageSourceGeneration =
+    pageSourceFloor?.scope === workspaceScope ? pageSourceFloor.generation : null;
+  const awaitingPageSource =
+    pageSourceGeneration !== null &&
+    ((themeFilesQuery.data?.sourceGeneration ?? -1) < pageSourceGeneration ||
+      hydratedPageSource !== themeFilesQuery.data?.files);
   const unsavedWorkspaceFileCount = useThemeWorkspaceStore(
     (state) => state.getDirtyFiles(workspaceScope).length,
   );
@@ -7352,6 +7378,10 @@ export function VisualEditorShell({
         themeFilesQuery.data.sourceGeneration,
         (themeFilesQuery.data.binaryFiles ?? []).map((file) => file.path),
       );
+      if (pageSourceGeneration !== null) {
+        // Query data may render before the workspace overlay has reconciled.
+        setHydratedPageSource(themeFilesQuery.data.files);
+      }
     }
   }, [
     context.storefront.id,
@@ -7360,6 +7390,7 @@ export function VisualEditorShell({
     themeFilesQuery.data?.sourceGeneration,
     themeFilesQuery.data?.binaryFiles,
     hydrateWorkspace,
+    pageSourceGeneration,
   ]);
 
   // A component's `.fields.ts` that a fresh read of the Theme no longer has —
@@ -7706,7 +7737,8 @@ export function VisualEditorShell({
         pendingRoutePath,
         navigatingRoutePath ?? search.routePath,
       ) ||
-      !pendingThemeRoute
+      !pendingThemeRoute ||
+      (awaitingPageSource && pendingRoutePath === pageSourceFloor?.addedRoute)
     ) {
       return;
     }
@@ -7736,9 +7768,11 @@ export function VisualEditorShell({
     onSearchChange(toEditorRouteSearch(routeTemplate, pendingRoutePath));
   }, [
     activeTemplate,
+    awaitingPageSource,
     context.templates,
     hasAnyUnsavedEdit,
     holdFrameFollow,
+    pageSourceFloor?.addedRoute,
     navigatingRoutePath,
     onSearchChange,
     pendingRoutePath,
@@ -8451,8 +8485,16 @@ export function VisualEditorShell({
           .getState()
           .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
       }
-      await refetchThemeFiles();
-      notifyPreviewOfRouteChange(result.data.routePath);
+      const generation = result.data.sourceGeneration;
+      if (typeof generation === "number") {
+        requirePageSource(generation, result.data.routePath);
+        const refreshed = refetchThemeFiles();
+        notifyPreviewOfRouteChange(result.data.routePath);
+        await refreshed;
+      } else {
+        await refetchThemeFiles();
+        notifyPreviewOfRouteChange(result.data.routePath);
+      }
       toast.success(`Added ${result.data.routePath}`);
       return { ok: true };
     },
@@ -8462,6 +8504,7 @@ export function VisualEditorShell({
       notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
+      requirePageSource,
       workspaceScope,
     ],
   );
@@ -8509,7 +8552,8 @@ export function VisualEditorShell({
       useThemeWorkspaceStore
         .getState()
         .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
-      await refetchThemeFiles();
+      requirePageSource(result.data.sourceGeneration, null);
+      const refreshed = refetchThemeFiles();
       // The routes the preview was built with no longer match the theme, and
       // the author may be standing on the page that just went. A preview
       // that keeps its frame is sent to the home page first, so the reload
@@ -8537,6 +8581,7 @@ export function VisualEditorShell({
           setPendingRoutePath("/");
         }
       }
+      await refreshed;
       toast.success(`Deleted ${result.data.routePath}`);
       return { ok: true };
     },
@@ -8546,6 +8591,7 @@ export function VisualEditorShell({
       notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
+      requirePageSource,
       search.routePath,
       themeFiles,
       workspaceScope,
@@ -9713,6 +9759,7 @@ export function VisualEditorShell({
     if (
       !previewKey ||
       previewFrameReady?.key !== previewKey ||
+      awaitingPageSource ||
       previewThemeFiles.length === 0 ||
       !shouldStartInitialPreviewSync(
         { key: previewKey, readySequence: previewFrameReady.sequence },
@@ -9734,7 +9781,13 @@ export function VisualEditorShell({
         },
       },
     );
-  }, [postPreviewThemeFiles, previewFrameReady, previewKey, previewThemeFiles]);
+  }, [
+    awaitingPageSource,
+    postPreviewThemeFiles,
+    previewFrameReady,
+    previewKey,
+    previewThemeFiles,
+  ]);
 
   useEffect(() => {
     previewHeartbeatRef.current = null;

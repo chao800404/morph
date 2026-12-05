@@ -69,6 +69,8 @@ const OWNER = { id: "user-1", name: "Owner", email: "owner@morph.test" };
 const updateSectionProps = vi.hoisted(() => vi.fn());
 const getThemeEditor = vi.hoisted(() => vi.fn());
 const saveThemeFile = vi.hoisted(() => vi.fn());
+const createThemePage = vi.hoisted(() => vi.fn());
+const deleteThemePage = vi.hoisted(() => vi.fn());
 const getThemeFile = vi.hoisted(() => vi.fn());
 const getSession = vi.hoisted(() => vi.fn());
 const readRouteBindings = vi.hoisted(() => vi.fn());
@@ -90,6 +92,8 @@ vi.mock(
     ...(await importOriginal<Record<string, unknown>>()),
     listStorefrontThemeFiles: vi.fn(),
     saveStorefrontThemeFile: saveThemeFile,
+    createStorefrontThemePage: createThemePage,
+    deleteStorefrontThemePage: deleteThemePage,
     getStorefrontThemeFile: getThemeFile,
   }),
 );
@@ -716,6 +720,122 @@ describe("Start-only page and section structure stays off on an Astro Theme", ()
     expect(
       sections.queryByText(SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE),
     ).toBeNull();
+  });
+  it("starts the Start preview while the new route's files are still being read", async () => {
+    getThemeEditor.mockResolvedValue({ success: true, data: startContext });
+    const serverData = {
+      kind: "cloudflare-sandbox",
+      previewRuntime: "start",
+      timings: { reusedProcess: true },
+    };
+    vi.mocked(startThemePreviewServer).mockResolvedValue({
+      success: true,
+      message: "Live Preview server ready",
+      data: { url: `${PREVIEW_ORIGIN}/store/1/themes/1/preview`, ...serverData },
+    } as never);
+    await settled(startContext, undefined, undefined, { serverData });
+    await flush();
+    const frameBeforeAdd = document.querySelector("iframe");
+    expect(frameBeforeAdd).not.toBeNull();
+    vi.mocked(startThemePreviewServer).mockClear();
+    createThemePage.mockResolvedValue({
+      success: true,
+      data: { routePath: "/overlap-check", sourceGeneration: 4 },
+    });
+    let finishRead: (
+      value: Awaited<ReturnType<typeof listStorefrontThemeFiles>>,
+    ) => void = () => {
+      throw new Error("The file read was not requested");
+    };
+    vi.mocked(listStorefrontThemeFiles).mockReturnValue(
+      new Promise((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: "/overlap-check" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+    try {
+      await waitFor(() => expect(startThemePreviewServer).toHaveBeenCalled());
+      expect(document.querySelector("iframe")).toBe(frameBeforeAdd);
+      expect(
+        screen.queryByRole("button", { name: "/overlap-check", hidden: true }),
+      ).toBeNull();
+    } finally {
+      await act(async () => {
+        finishRead({ success: true, message: "ok", data: treeAt(4) } as never);
+      });
+    }
+  });
+
+  it("holds initial preview sync when the frame is ready before deleted files are read", async () => {
+    modelCurrentBridge();
+    const home = {
+      template: "index" as const,
+      templateId: "template-1",
+      routePath: "/",
+    };
+    getThemeEditor.mockResolvedValue({ success: true, data: startContext });
+    await settled(startContext, home);
+    await flush();
+    vi.mocked(startThemePreviewServer).mockClear();
+    deleteThemePage.mockResolvedValue({
+      success: true,
+      data: { routePath: ROUTE_PATH, sourceGeneration: 4 },
+    });
+    let finishRead: (
+      value: Awaited<ReturnType<typeof listStorefrontThemeFiles>>,
+    ) => void = () => {
+      throw new Error("The file read was not requested");
+    };
+    vi.mocked(listStorefrontThemeFiles).mockReturnValue(
+      new Promise((resolve) => {
+        finishRead = resolve;
+      }),
+    );
+    log = [];
+
+    fireEvent.click(
+      within(panel()).getByRole("button", { name: `Delete page ${ROUTE_PATH}` }),
+    );
+    const dialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete page" }));
+    const sourceUpdates = () =>
+      log.filter(
+        (entry) => entry.type === "morph:storefront-preview-update-theme-files",
+      );
+    try {
+      await waitFor(() => expect(startThemePreviewServer).toHaveBeenCalled());
+      await flush();
+      expect(document.querySelector("iframe")).not.toBeNull();
+      reloadFrameDocument();
+      fromPreview({
+        type: "morph:storefront-preview-ready",
+        servedInstance: {
+          kind: "known",
+          instance: { session: SESSION, serial: 2 },
+        },
+      });
+      await flush();
+      expect(sourceUpdates()).toHaveLength(0);
+    } finally {
+      await act(async () => {
+        finishRead({
+          success: true,
+          message: "ok",
+          data: {
+            ...treeAt(4),
+            files: FILES.filter((entry) => entry.path !== ROUTE_FILE),
+          },
+        } as never);
+      });
+    }
+    await waitFor(() => expect(sourceUpdates()).toHaveLength(1));
+    expect(JSON.stringify(sourceUpdates()[0])).not.toContain(ROUTE_FILE);
   });
 });
 
