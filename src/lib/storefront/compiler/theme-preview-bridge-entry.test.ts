@@ -888,6 +888,235 @@ describe("confirming the Theme source the editor is waiting on", () => {
     expect(accepts({ type: "error" }, page)).toBe(false);
   });
 
+  it.each([false, true])(
+    "coalesces global CSS and content updates into one batch and overlaps route tree import (unknown update: %s)",
+    async (unknown) => {
+      const before = BRIDGE.indexOf("let pendingStyleRevision = null;");
+      const routeTree = BRIDGE.indexOf("async function applyFixedPageRouteTree(");
+      const queue = BRIDGE.indexOf("function fixedPageHmrRefusal(");
+      const end = BRIDGE.indexOf("function acknowledgePendingStyleRevision(");
+      const css = "/src/styles/global.css";
+      const content = "/src/morph/preview-content.ts";
+      const snapshot = "/src/morph/preview-content-snapshot.ts";
+      const update = (path: string, acceptedPath: string, timestamp: number) => ({
+        type: "js-update",
+        path,
+        acceptedPath,
+        timestamp,
+      });
+      const page = update("/src/routes/added.tsx", "/src/routes/added.tsx", 5);
+      const payloads = [
+        { type: "update", updates: [update(css, css, 1)] },
+        { type: "update", updates: [update(content, snapshot, 2)] },
+        { type: "update", updates: [update(content, snapshot, 3)] },
+        { type: "update", updates: [update(css, css, 4), page] },
+        ...(unknown ? [{ type: "update", updates: [update("/src/root.tsx", "/src/root.tsx", 5)] }] : []),
+        { type: "full-reload", path: "*" },
+      ];
+      const entries = payloads.map((payload, i) => ({ payload, sequence: i + 1 }));
+      const fetch = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ sequence: 0 })))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ entries })));
+      const apply = vi.fn();
+      const applyTree = vi.fn();
+      const acknowledge = vi.fn();
+      const info = vi.fn();
+      const run = new Function(
+        "fetch",
+        "globalThis",
+        "applyFixedPageRouteTree",
+        "acknowledgePendingStyleRevision",
+        "console",
+        BRIDGE.slice(before, routeTree) +
+          BRIDGE.slice(queue, end) +
+          '\npendingStyleRevision = 1; applyWrittenThemeRevision(1, { routePath: "/added", added: true }); return previewHmrApplyQueue;',
+      );
+      await run(fetch, { __morphApplyViteHmrPayload: apply }, applyTree, acknowledge, { info });
+      if (unknown) {
+        expect(apply.mock.calls.map(([payload]) => payload)).toEqual(payloads);
+        expect(applyTree).not.toHaveBeenCalled();
+        expect(acknowledge).toHaveBeenCalledWith();
+        expect(info).toHaveBeenCalledWith(expect.stringContaining("reason=unrecognised-payload"));
+      } else {
+        expect(apply.mock.calls.map(([payload]) => payload.updates)).toEqual([
+          [update(content, snapshot, 3), update(css, css, 4)],
+        ]);
+        expect(applyTree).toHaveBeenCalledOnce();
+        expect(acknowledge).toHaveBeenCalledWith(true);
+        expect(info).toHaveBeenCalledWith(expect.stringContaining("outcome=applied"));
+      }
+    },
+  );
+
+  it("preserves update order when global CSS uses explicitImportRequired", () => {
+    const source = BRIDGE.slice(
+      BRIDGE.indexOf("function fixedPageModuleUpdates("),
+      BRIDGE.indexOf("function applyWrittenThemeRevision("),
+    );
+    const collect = new Function(source + "\nreturn fixedPageModuleUpdates;")();
+    const css = "/src/styles/global.css";
+    const content = "/src/morph/preview-content.ts";
+    const snapshot = "/src/morph/preview-content-snapshot.ts";
+    const entries = [
+      {
+        sequence: 1,
+        payload: {
+          type: "update",
+          updates: [{ type: "js-update", path: css, acceptedPath: css, explicitImportRequired: true }],
+        },
+      },
+      {
+        sequence: 2,
+        payload: {
+          type: "update",
+          updates: [{ type: "js-update", path: content, acceptedPath: snapshot, timestamp: 2 }],
+        },
+      },
+      {
+        sequence: 3,
+        payload: {
+          type: "update",
+          updates: [{ type: "js-update", path: content, acceptedPath: snapshot, timestamp: 3 }],
+        },
+      },
+      {
+        sequence: 4,
+        payload: {
+          type: "update",
+          updates: [{ type: "js-update", path: css, acceptedPath: css, timestamp: 4 }],
+        },
+      },
+    ];
+    const { prunePayloads, updatePayloads } = collect(entries);
+    expect(prunePayloads).toEqual([]);
+    expect(updatePayloads).toEqual([
+      {
+        type: "update",
+        updates: [{ type: "js-update", path: css, acceptedPath: css, explicitImportRequired: true }],
+      },
+      {
+        type: "update",
+        updates: [{ type: "js-update", path: content, acceptedPath: snapshot, timestamp: 3 }],
+      },
+      {
+        type: "update",
+        updates: [{ type: "js-update", path: css, acceptedPath: css, timestamp: 4 }],
+      },
+    ]);
+  });
+
+  it("allows and runs the deferred prune of a just-deleted page on the next fixed-page change", async () => {
+    const before = BRIDGE.indexOf("let pendingStyleRevision = null;");
+    const routeTree = BRIDGE.indexOf("async function applyFixedPageRouteTree(");
+    const queue = BRIDGE.indexOf("function fixedPageHmrRefusal(");
+    const end = BRIDGE.indexOf("function acknowledgePendingStyleRevision(");
+    const css = "/src/styles/global.css";
+    const cssUpdate = (t: number) => ({
+      type: "js-update",
+      path: css,
+      acceptedPath: css,
+      timestamp: t,
+    });
+    const fetch = vi.fn()
+      // Initial cursor read
+      .mockResolvedValueOnce(new Response(JSON.stringify({ sequence: 0 })))
+      // Revision 1: delete /p1
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            entries: [
+              { sequence: 1, payload: { type: "update", updates: [cssUpdate(1)] } },
+              { sequence: 2, payload: { type: "full-reload", path: "*" } },
+            ],
+          }),
+        ),
+      )
+      // Revision 2: add /p2; receives deferred prune from importing routeTree on rev 1
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            entries: [
+              { sequence: 3, payload: { type: "prune", paths: ["/src/routes/p1.tsx"] } },
+              { sequence: 4, payload: { type: "update", updates: [cssUpdate(2)] } },
+              { sequence: 5, payload: { type: "full-reload", path: "*" } },
+            ],
+          }),
+        ),
+      )
+      // Revision 3: add /p3; a second prune for /src/routes/p1.tsx is unexpected and refused
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            entries: [
+              { sequence: 6, payload: { type: "prune", paths: ["/src/routes/p1.tsx"] } },
+              { sequence: 7, payload: { type: "full-reload", path: "*" } },
+            ],
+          }),
+        ),
+      )
+      // Revision 4: add /p4; unverified prune (/src/routes/index.tsx) is always refused
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            entries: [
+              { sequence: 8, payload: { type: "prune", paths: ["/src/routes/index.tsx"] } },
+              { sequence: 9, payload: { type: "full-reload", path: "*" } },
+            ],
+          }),
+        ),
+      );
+    const calls: string[] = [];
+    const apply = vi.fn(async (payload: { type: string }) => {
+      calls.push(`apply:${payload.type}`);
+    });
+    const applyTree = vi.fn(async () => {
+      calls.push("applyTree");
+    });
+    const acknowledge = vi.fn();
+    const info = vi.fn();
+    const run = new Function(
+      "fetch",
+      "globalThis",
+      "applyFixedPageRouteTree",
+      "acknowledgePendingStyleRevision",
+      "console",
+      BRIDGE.slice(before, routeTree) +
+        BRIDGE.slice(queue, end) +
+        "\nreturn async () => {" +
+        '  pendingStyleRevision = 1; applyWrittenThemeRevision(1, { routePath: "/p1", added: false }); await previewHmrApplyQueue;' +
+        '  pendingStyleRevision = 2; applyWrittenThemeRevision(2, { routePath: "/p2", added: true }); await previewHmrApplyQueue;' +
+        '  pendingStyleRevision = 3; applyWrittenThemeRevision(3, { routePath: "/p3", added: true }); await previewHmrApplyQueue;' +
+        '  pendingStyleRevision = 4; applyWrittenThemeRevision(4, { routePath: "/p4", added: true }); await previewHmrApplyQueue;' +
+        "};",
+    );
+    const execute = run(fetch, { __morphApplyViteHmrPayload: apply }, applyTree, acknowledge, { info });
+    await execute();
+
+    expect(applyTree).toHaveBeenCalledTimes(2);
+    expect(acknowledge).toHaveBeenNthCalledWith(1, true);
+    expect(acknowledge).toHaveBeenNthCalledWith(2, true);
+    expect(acknowledge).toHaveBeenNthCalledWith(3);
+    expect(acknowledge).toHaveBeenNthCalledWith(4);
+    expect(apply.mock.calls.map(([p]) => p)).toEqual([
+      { type: "update", updates: [cssUpdate(1)] },
+      { type: "prune", paths: ["/src/routes/p1.tsx"] },
+      { type: "update", updates: [cssUpdate(2)] },
+      { type: "prune", paths: ["/src/routes/p1.tsx"] },
+      { type: "full-reload", path: "*" },
+      { type: "prune", paths: ["/src/routes/index.tsx"] },
+      { type: "full-reload", path: "*" },
+    ]);
+    // Prune ran before applyFixedPageRouteTree in revision 2.
+    const rev2PruneIdx = calls.indexOf("apply:prune");
+    const rev2TreeIdx = calls.lastIndexOf("applyTree");
+    expect(rev2PruneIdx).toBeGreaterThan(-1);
+    expect(rev2PruneIdx).toBeLessThan(rev2TreeIdx);
+    expect(info).toHaveBeenCalledWith("[preview-fixed-route] outcome=applied revision=1");
+    expect(info).toHaveBeenCalledWith("[preview-fixed-route] outcome=applied revision=2");
+    expect(info).toHaveBeenCalledWith(expect.stringContaining("revision=3 reason=unrecognised-payload"));
+    expect(info).toHaveBeenCalledWith(expect.stringContaining("revision=4 reason=unrecognised-payload"));
+  });
+
   it("applies Vite's native HMR payload over the preview HTTP bridge", () => {
     expect(BRIDGE).toContain("/_morph/hmr?cursor=1");
     expect(BRIDGE).toContain("/_morph/hmr?after=");

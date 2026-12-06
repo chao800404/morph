@@ -413,6 +413,54 @@ test.describe("Start preview content sync on the container transport", () => {
     const afterDelete = await served(frame, routePath, marker);
     const keptAfterDelete = await frameIsKept().catch(() => false);
 
+    // ---- add 2 → delete 2 (deferred Vite prune from delete 1 must not trigger a reload) ----
+    const slug2 = `route-delta-${randomUUID().slice(0, 8)}`;
+    const routePath2 = `/${slug2}`;
+    const marker2 = `src/routes/${slug2}.tsx`;
+    const ownPage2 = `main[data-morph-source-file="${marker2}"]`;
+
+    await page.getByRole("button", { name: "Add page", exact: true }).click();
+    const dialog2 = page.getByRole("dialog");
+    await dialog2.getByLabel("Path").fill(routePath2);
+    const addedAt2 = Date.now();
+    await dialog2.getByRole("button", { name: "Add page", exact: true }).click();
+    const addStarts2 = await answeredStartsSince(addedAt2);
+    const afterAdd2 = await served(frame, routePath2, marker2);
+    const frameShowsPage2 = await expect(frame.locator(ownPage2))
+      .toBeAttached({ timeout: 120_000 })
+      .then(() => true)
+      .catch(() => false);
+    const keptAfterAdd2 = await frameIsKept().catch(() => false);
+    const documentsAfterAdd2 = frameDocuments.length;
+
+    await previewIsReady("before the second page is deleted");
+    await expect.poll(() => routeUpdates.length).toBe(3);
+    expect(routeUpdates[2]?.document).toBe(routeUpdates[0]?.document);
+    expect(routeUpdates[2]?.revision).toBeGreaterThan(routeUpdates[1]?.revision ?? -1);
+
+    await page
+      .getByRole("button", { name: `Delete page ${routePath2}`, exact: true })
+      .first()
+      .evaluate((button) => (button as HTMLButtonElement).click());
+    const confirmation2 = page.getByRole("alertdialog");
+    await expect(confirmation2).toBeVisible();
+    const deletedAt2 = Date.now();
+    await confirmation2
+      .getByRole("button", { name: "Delete page", exact: true })
+      .click();
+    const deleteStarts2 = await answeredStartsSince(deletedAt2);
+    const frameShowsHome2 = await expect(frame.locator(HERO))
+      .toBeVisible({ timeout: 120_000 })
+      .then(() => true)
+      .catch(() => false);
+    await expect
+      .poll(() => routeUpdates.length, { message: "the kept home document applied the second deletion" })
+      .toBe(4);
+    expect(routeUpdates[3]?.document).toBe(routeUpdates[0]?.document);
+    expect(routeUpdates[3]?.revision).toBeGreaterThan(routeUpdates[2]?.revision ?? -1);
+    const afterDelete2 = await served(frame, routePath2, marker2);
+    const keptAfterDelete2 = await frameIsKept().catch(() => false);
+
     test.info().annotations.push({
       type: "observed",
       description: JSON.stringify({
@@ -432,6 +480,14 @@ test.describe("Start preview content sync on the container transport", () => {
         afterDelete,
         frameShowsHome,
         keptAfterDelete,
+        addStarts2,
+        afterAdd2,
+        frameShowsPage2,
+        keptAfterAdd2,
+        deleteStarts2,
+        afterDelete2,
+        frameShowsHome2,
+        keptAfterDelete2,
         routeUpdates,
       }),
     });
@@ -462,6 +518,33 @@ test.describe("Start preview content sync on the container transport", () => {
     expect.soft(keptAfterDelete, "the delete kept the editor's frame").toBe(true);
     expect
       .soft(frameDocuments.length - documentsAfterAdd, "the delete kept its document")
+      .toBe(0);
+    expect
+      .soft(addStarts2, "the start after the second add kept the dev server")
+      .toEqual(addStarts2.map(() => ({ success: true, reusedProcess: true })));
+    expect.soft(afterAdd2, "the server renders the second added page").toEqual({
+      status: 200,
+      hasMarker: true,
+    });
+    expect.soft(frameShowsPage2, "the frame shows the second added page").toBe(true);
+    expect
+      .soft(documentsAfterAdd2, "the frame kept its document for the second added route")
+      .toBe(0);
+    expect.soft(keptAfterAdd2, "the second add kept the editor's frame").toBe(true);
+    expect
+      .soft(deleteStarts2, "the start after the second delete kept the dev server")
+      .toEqual(deleteStarts2.map(() => ({ success: true, reusedProcess: true })));
+    expect
+      .soft(afterDelete2.hasMarker, "the server no longer renders the second deleted page")
+      .toBe(false);
+    expect.soft(afterDelete2.status, "the second deleted path answers").toBeGreaterThan(0);
+    expect
+      .soft(afterDelete2.status, "the second deleted path is not a server error")
+      .toBeLessThan(500);
+    expect.soft(frameShowsHome2, "the frame is back on the home page after second delete").toBe(true);
+    expect.soft(keptAfterDelete2, "the second delete kept the editor's frame").toBe(true);
+    expect
+      .soft(frameDocuments.length, "the second delete kept its document")
       .toBe(0);
     expect.soft(navigationOrigins, "no new document was requested")
       .toHaveLength(0);

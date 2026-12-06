@@ -881,8 +881,10 @@ export async function runPreviewContentRequestInSandbox(
   const id = crypto.randomUUID();
   const scriptPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.cjs`;
   const requestPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.json`;
-  await sandbox.writeFile(scriptPath, fencedWriteScriptSource());
-  await sandbox.writeFile(requestPath, JSON.stringify(request));
+  await Promise.all([
+    sandbox.writeFile(scriptPath, fencedWriteScriptSource()),
+    sandbox.writeFile(requestPath, JSON.stringify(request)),
+  ]);
   const run = await sandbox.exec(`node ${scriptPath} ${requestPath}`);
   if (!run.success) {
     throw new Error(
@@ -910,8 +912,18 @@ export async function runFencedWriteInSandbox(
   const id = crypto.randomUUID();
   const scriptPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.cjs`;
   const requestPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.json`;
-  await sandbox.writeFile(scriptPath, fencedWriteScriptSource());
-  await sandbox.writeFile(requestPath, JSON.stringify(request));
+  if (request.op === "claim") {
+    // `claim` is the first container call for a guarded start; keep its two
+    // writes sequential so a container-start failure on the first call does
+    // not leave a sibling call in flight opening a second connection.
+    await sandbox.writeFile(scriptPath, fencedWriteScriptSource());
+    await sandbox.writeFile(requestPath, JSON.stringify(request));
+  } else {
+    await Promise.all([
+      sandbox.writeFile(scriptPath, fencedWriteScriptSource()),
+      sandbox.writeFile(requestPath, JSON.stringify(request)),
+    ]);
+  }
   const run = await sandbox.exec(`node ${scriptPath} ${requestPath}`);
   if (!run.success) {
     throw new Error(
@@ -949,11 +961,13 @@ export async function writePreviewServeGate(
   const id = crypto.randomUUID();
   const scriptPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.cjs`;
   const requestPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.json`;
-  await sandbox.writeFile(scriptPath, fencedWriteScriptSource());
-  await sandbox.writeFile(
-    requestPath,
-    JSON.stringify({ op: "serve", claim } satisfies FencedWriteRequest),
-  );
+  await Promise.all([
+    sandbox.writeFile(scriptPath, fencedWriteScriptSource()),
+    sandbox.writeFile(
+      requestPath,
+      JSON.stringify({ op: "serve", claim } satisfies FencedWriteRequest),
+    ),
+  ]);
   return `node ${scriptPath} ${requestPath}`;
 }
 

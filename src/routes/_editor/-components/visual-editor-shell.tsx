@@ -6615,6 +6615,17 @@ export function VisualEditorShell({
     const styleRevision = reused
       ? announceRouteChangeToFrameRef.current(fixedPage)
       : null;
+    if (reused && mutation && !fixedPage) {
+      const reason = !verified ? "no-verified-route" :
+        !answer?.attemptId ? "no-start-attempt" :
+        verified.sourceGeneration !== mutation.sourceGeneration
+          ? "source-generation-mismatch"
+          : "route-identity-mismatch";
+      console.info(
+        "[preview-fixed-route] outcome=editor-fallback revision=" +
+        styleRevision + " reason=" + reason,
+      );
+    }
     if (styleRevision === null) {
       // The server was replaced, and the frame with it (the event above).
       settleRouteChange(false);

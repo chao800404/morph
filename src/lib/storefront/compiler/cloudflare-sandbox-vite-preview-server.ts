@@ -1581,20 +1581,32 @@ export class CloudflareSandboxVitePreviewServer {
         };
       }
 
-      await writer.mkdir(staging, { recursive: true });
-      const files: string[] = [];
-      for (const file of workspaceFiles) {
-        if (!changedPaths.has(file.path)) continue;
-        // A content-only change touches the content data files alone,
-        // which are text; any other change takes the full write.
-        if (isBinaryWorkspaceFile(file)) continue;
-        const target = toStaging(file.path);
-        await writer.mkdir(target.slice(0, target.lastIndexOf("/")), {
-          recursive: true,
-        });
-        await stagingWriter.writeFile(file.path, file.content);
-        files.push(workspaceRelative(file.path));
-      }
+      const stagedFiles = workspaceFiles.filter(
+        (file): file is Extract<ThemeWorkspaceFile, { content: string }> =>
+          changedPaths.has(file.path) &&
+          !isBinaryWorkspaceFile(file) &&
+          "content" in file,
+      );
+      const targetDirs =
+        stagedFiles.length > 0
+          ? [
+              ...new Set(
+                stagedFiles.map((file) => {
+                  const target = toStaging(file.path);
+                  return target.slice(0, target.lastIndexOf("/"));
+                }),
+              ),
+            ]
+          : [staging];
+      await Promise.all(
+        targetDirs.map((dir) => writer.mkdir(dir, { recursive: true })),
+      );
+      await Promise.all(
+        stagedFiles.map((file) =>
+          stagingWriter.writeFile(file.path, file.content),
+        ),
+      );
+      const files = stagedFiles.map((file) => workspaceRelative(file.path));
       if (update !== "route-delta") return { staging, files, prune: [] };
       const planned = new Set(workspaceFiles.map((file) => file.path));
       return {
@@ -2055,32 +2067,15 @@ export class CloudflareSandboxVitePreviewServer {
       const unregistered = await registerClaim();
       if (unregistered) return { ok: false, ...unregistered, logs };
 
-      // Checks the container's toolchain manifest (read only). The
-      // workspace's link to it is made by the fence, by the owner only
-      // (user, 2026-11-24): a start that no longer owns the workspace never
-      // removes or replaces it.
+      // Checks the container's toolchain manifest (read only), reads the
+      // workspace marker (which also remains the measured lazy-start boundary
+      // for a sleeping container), and lists running processes in parallel.
+      // The workspace's link to the toolchain is made by the fence, by the
+      // owner only (user, 2026-11-24).
       await beforeContainerStep();
-      const toolchainReady = await prepareSandboxToolchain(
-        session,
-        toolchain,
-        (_level, message) => addLog(message),
-        { link: false },
-      );
-      if (!toolchainReady.ok) {
-        return {
-          ok: false,
-          stage: "preview-toolchain",
-          errorMessage: `${toolchainReady.code}: ${toolchainReady.message}`,
-          logs,
-        };
-      }
-
-      // The marker says whether the container holds exactly the workspace
-      // this version of Morph just planned. Reading it first also remains the
-      // measured lazy-start boundary for a sleeping container.
       const workspaceFingerprintReadStartedAt = Date.now();
-      let existingWorkspaceFingerprint: string | null = null;
-      if (session.readFile) {
+      const readFingerprint = async (): Promise<string | null> => {
+        if (!session!.readFile) return null;
         try {
           const value = await recordFilesystemCall(
             () =>
@@ -2095,11 +2090,67 @@ export class CloudflareSandboxVitePreviewServer {
               : typeof value.content === "string"
                 ? value.content
                 : null;
-          existingWorkspaceFingerprint = content?.trim() ?? null;
+          return content?.trim() ?? null;
         } catch {
-          existingWorkspaceFingerprint = null;
+          return null;
         }
+      };
+      // When unguarded (`!claim`), check the toolchain first so a
+      // container-start failure on the very first container call does not
+      // leave sibling calls in flight; when guarded, `registerClaim()` above
+      // already proved the container is reachable, so all three run in parallel.
+      const runToolchainCheck = () =>
+        prepareSandboxToolchain(
+          session!,
+          toolchain,
+          (_level, message) => addLog(message),
+          { link: false },
+        );
+      let toolchainReady: Awaited<ReturnType<typeof prepareSandboxToolchain>>;
+      let existingWorkspaceFingerprint: string | null;
+      let processLookup: {
+        list: Awaited<ReturnType<NonNullable<PreviewServerSession["listProcesses"]>>> | undefined;
+        ms: number;
+      };
+      if (claim) {
+        [toolchainReady, existingWorkspaceFingerprint, processLookup] =
+          await Promise.all([
+            runToolchainCheck(),
+            readFingerprint(),
+            (async () => {
+              const startedAt = Date.now();
+              const list = await session!.listProcesses?.().catch(() => []);
+              return { list, ms: Date.now() - startedAt };
+            })(),
+          ]);
+      } else {
+        toolchainReady = await runToolchainCheck();
+        if (!toolchainReady.ok) {
+          return {
+            ok: false,
+            stage: "preview-toolchain",
+            errorMessage: `${toolchainReady.code}: ${toolchainReady.message}`,
+            logs,
+          };
+        }
+        [existingWorkspaceFingerprint, processLookup] = await Promise.all([
+          readFingerprint(),
+          (async () => {
+            const startedAt = Date.now();
+            const list = await session!.listProcesses?.().catch(() => []);
+            return { list, ms: Date.now() - startedAt };
+          })(),
+        ]);
       }
+      if (!toolchainReady.ok) {
+        return {
+          ok: false,
+          stage: "preview-toolchain",
+          errorMessage: `${toolchainReady.code}: ${toolchainReady.message}`,
+          logs,
+        };
+      }
+
       // A committed marker is trusted only when the fence ledger vouches for
       // that very commit, with nothing written since (user, 2026-11-24).
       // Otherwise the workspace is laid out again, whatever the marker and
@@ -2108,35 +2159,73 @@ export class CloudflareSandboxVitePreviewServer {
       let markerVouched = false;
       // A route delta's check another start left pending for this marker.
       let vouchedRouteGate: PreviewRouteGate | null = null;
+      let preloadedManifest: WorkspaceManifest | null | undefined;
       if (
         existingWorkspaceFingerprint !== null &&
         !isDirtyWorkspaceMarker(existingWorkspaceFingerprint) &&
         session.readFile
       ) {
-        try {
-          const value = await recordFilesystemCall(
-            () =>
-              session!.readFile!(PREVIEW_FENCE_LEDGER_PATH, {
-                encoding: "utf-8",
-              }),
-            "read",
-          );
-          const ledgerText =
-            typeof value === "string"
-              ? value
-              : typeof value.content === "string"
-                ? value.content
-                : null;
-          markerVouched = fenceLedgerVouchesFor(
-            ledgerText,
-            existingWorkspaceFingerprint,
-          );
-          vouchedRouteGate = fenceLedgerRouteGate(
-            ledgerText,
-            existingWorkspaceFingerprint,
-          );
-        } catch {
-          markerVouched = false;
+        const committedFingerprint = existingWorkspaceFingerprint;
+        const shouldPreloadManifest =
+          committedFingerprint !== prepared.workspaceFingerprint;
+        const readLedger = async (): Promise<{
+          vouched: boolean;
+          routeGate: PreviewRouteGate | null;
+        }> => {
+          try {
+            const value = await recordFilesystemCall(
+              () =>
+                session!.readFile!(PREVIEW_FENCE_LEDGER_PATH, {
+                  encoding: "utf-8",
+                }),
+              "read",
+            );
+            const ledgerText =
+              typeof value === "string"
+                ? value
+                : typeof value.content === "string"
+                  ? value.content
+                  : null;
+            return {
+              vouched: fenceLedgerVouchesFor(ledgerText, committedFingerprint),
+              routeGate: fenceLedgerRouteGate(ledgerText, committedFingerprint),
+            };
+          } catch {
+            return { vouched: false, routeGate: null };
+          }
+        };
+        const readManifest = async (): Promise<WorkspaceManifest | null> => {
+          try {
+            const value = await recordFilesystemCall(
+              () =>
+                session!.readFile!(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH, {
+                  encoding: "utf-8",
+                }),
+              "read",
+            );
+            return parseWorkspaceManifest(
+              typeof value === "string"
+                ? value
+                : typeof value.content === "string"
+                  ? value.content
+                  : null,
+            );
+          } catch {
+            return null;
+          }
+        };
+        if (shouldPreloadManifest) {
+          const [ledger, loadedManifest] = await Promise.all([
+            readLedger(),
+            readManifest(),
+          ]);
+          markerVouched = ledger.vouched;
+          vouchedRouteGate = ledger.routeGate;
+          preloadedManifest = loadedManifest;
+        } else {
+          const ledger = await readLedger();
+          markerVouched = ledger.vouched;
+          vouchedRouteGate = ledger.routeGate;
         }
       }
       const trustedWorkspaceFingerprint = markerVouched
@@ -2161,9 +2250,8 @@ export class CloudflareSandboxVitePreviewServer {
 
       // Process state answers a separate question: whether the matching (or
       // newly materialized) files already have a Vite server watching them.
-      const processLookupStartedAt = Date.now();
-      const running = await session.listProcesses?.().catch(() => []);
-      const processLookupMs = Date.now() - processLookupStartedAt;
+      const running = processLookup.list;
+      const processLookupMs = processLookup.ms;
       const alreadyServing = (running ?? []).find(
         (process) =>
           isPreviewViteCommand(process.command) &&
@@ -2218,7 +2306,10 @@ export class CloudflareSandboxVitePreviewServer {
           knownDisk = verification.ok ? verification.onDisk : null;
         } else {
           let previousManifest: WorkspaceManifest | null = null;
-          if (trustedWorkspaceFingerprint !== null && session.readFile) {
+          if (preloadedManifest !== undefined) {
+            previousManifest =
+              trustedWorkspaceFingerprint !== null ? preloadedManifest : null;
+          } else if (trustedWorkspaceFingerprint !== null && session.readFile) {
             try {
               const value = await recordFilesystemCall(
                 () =>
@@ -2627,6 +2718,7 @@ export class CloudflareSandboxVitePreviewServer {
             : null;
       let gateCapture: RouteManifestCapture | null = null;
       let restartAfterGate = false;
+      let clearPendingGate: Promise<unknown> | null = null;
       if (alreadyServing && pendingGate) {
         const budgetMs = Math.max(
           0,
@@ -2655,10 +2747,13 @@ export class CloudflareSandboxVitePreviewServer {
           gateCapture = gate.capture;
           await beforeContainerStep();
           // Best effort: a check left in the ledger is only asked again.
-          await runFencedWriteInSandbox(session as unknown as FenceSandbox, {
-            op: "gate-passed",
-            id: pendingGate.id,
-          }).catch(() => undefined);
+          clearPendingGate = runFencedWriteInSandbox(
+            session as unknown as FenceSandbox,
+            {
+              op: "gate-passed",
+              id: pendingGate.id,
+            },
+          ).catch(() => undefined);
         } else {
           // Only the owner replaces the server. A start another one has
           // superseded leaves it, and the files, to that one.
@@ -2715,6 +2810,7 @@ export class CloudflareSandboxVitePreviewServer {
             ? await withReadyTimeout(portCheck, limits.readyTimeoutMs)
             : ("exited" as const);
           if (reusedOutcome !== "ready") {
+            if (clearPendingGate) await clearPendingGate;
             const closed = await failClosed(`vite-${reusedOutcome}`);
             if (closed === "another-owner") {
               return { ok: false, ...NOT_CURRENT_START.superseded, logs };
@@ -2728,6 +2824,7 @@ export class CloudflareSandboxVitePreviewServer {
             };
           }
         }
+        if (clearPendingGate) await clearPendingGate;
         const reusedReadyMs = reusedWaited
           ? Date.now() - reuseWaitStartedAt
           : 0;
@@ -2771,6 +2868,7 @@ export class CloudflareSandboxVitePreviewServer {
         };
       }
 
+      if (clearPendingGate) await clearPendingGate;
       if (alreadyServing) {
         if (!session.killProcess) {
           if ((await failClosed("restart-unavailable")) === "another-owner") {

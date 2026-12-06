@@ -251,7 +251,7 @@ export function previewHttpHmrPluginSource(): string {
       if (payload && typeof payload === "object" && payload.type !== "connected") {
         sequence += 1;
         entries.push({ sequence, payload });
-        if (entries.length > 100) entries.splice(0, entries.length - 100);
+        if (entries.length > 500) entries.splice(0, entries.length - 500);
         wakeAfterQuiet();
       }
       return send(payload, ...rest);
