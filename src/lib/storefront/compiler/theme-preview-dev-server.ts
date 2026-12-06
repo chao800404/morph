@@ -319,3 +319,77 @@ export function previewHttpHmrPluginSource(): string {
   },
 }`;
 }
+
+/**
+ * Source of the SSR deleted-route HMR guard for Start Live Preview configs.
+ *
+ * When a flat fixed-page route (`<root>/src/routes/<slug>.tsx`) is deleted,
+ * Vite's `moduleGraph.onFileDelete` clears the route from its split
+ * sub-modules' `importers` set before `hotUpdate` runs, leaving the split
+ * module unaccepted with zero importers so `propagateUpdate` broadcasts a
+ * `full-reload` on the `ssr` environment and wipes the entire SSR ModuleRunner
+ * cache right before `routeTree.gen.ts` is regenerated. Invalidating those
+ * isolated route modules cleanly and returning `[]` avoids that cache wipe
+ * while failing closed whenever any external code module still imports the
+ * file. File-only watch entries (`id === null`) created by CSS scanners such as
+ * `@tailwindcss/vite` are permitted when imported only by `.css` stylesheets.
+ */
+export function themePreviewSsrRouteDeletePluginSource(
+  hostWorkspaceRoot = "/workspace",
+): string {
+  const normalizedRoot =
+    hostWorkspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  const basePrefix = normalizedRoot === "/" ? "" : normalizedRoot;
+  const routesPrefix = `${basePrefix}/src/routes/`;
+  const routeTreeFile = `${basePrefix}/src/routeTree.gen.ts`;
+  return `{
+  name: "morph-preview-ssr-route-delete",
+  enforce: "post",
+  hotUpdate({ type, file, modules, timestamp }) {
+    if (
+      this.environment?.name !== "ssr" ||
+      type !== "delete" ||
+      typeof file !== "string"
+    ) {
+      return;
+    }
+    const normalizedFile = file.replace(/\\\\/g, "/");
+    const routesPrefix = ${JSON.stringify(routesPrefix)};
+    const routeTreeFile = ${JSON.stringify(routeTreeFile)};
+    if (!normalizedFile.startsWith(routesPrefix)) return;
+    const relativeRoute = normalizedFile.slice(routesPrefix.length);
+    if (
+      !/^[a-z0-9][a-z0-9-]*\\.tsx$/.test(relativeRoute) ||
+      relativeRoute === "index.tsx"
+    ) {
+      return;
+    }
+    if (!Array.isArray(modules) || modules.length === 0) return;
+    for (const mod of modules) {
+      if (
+        typeof mod?.file !== "string" ||
+        mod.file.replace(/\\\\/g, "/") !== normalizedFile
+      ) {
+        return;
+      }
+      const isFileOnlyWatchEntry = mod.id === null;
+      for (const importer of mod.importers ?? []) {
+        if (typeof importer?.file !== "string") return;
+        const importerFile = importer.file.replace(/\\\\/g, "/");
+        if (
+          importerFile !== routeTreeFile &&
+          importerFile !== normalizedFile &&
+          !(isFileOnlyWatchEntry && importerFile.endsWith(".css"))
+        ) {
+          return;
+        }
+      }
+    }
+    const invalidated = new Set();
+    for (const mod of modules) {
+      this.environment.moduleGraph.invalidateModule(mod, invalidated, timestamp, true);
+    }
+    return [];
+  },
+}`;
+}

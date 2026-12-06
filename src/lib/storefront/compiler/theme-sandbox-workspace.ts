@@ -31,6 +31,7 @@ import {
   previewHttpHmrPluginSource,
   themePreviewFsAllowRoots,
   themePreviewServerSourcePluginSource,
+  themePreviewSsrRouteDeletePluginSource,
 } from "./theme-preview-dev-server";
 import { GENERATED_SANDBOX_DEPENDENCY_VERSIONS } from "./theme-sandbox-dependencies.generated";
 import { themePackageRoot } from "./theme-dependency-policy";
@@ -950,6 +951,11 @@ const isStartRuntimeBuild =
 // origin. The browser still applies the native Vite/React Refresh payload, so
 // component state survives source edits.
 const previewHttpHmrPlugin = isLivePreview ? ${previewHttpHmrPluginSource()} : null;
+const previewSsrRouteDeletePlugin = ${
+    mode === "preview-server" && startPreview
+      ? themePreviewSsrRouteDeletePluginSource(hostWorkspaceRoot)
+      : "null"
+  };
 
 // Vite's own HMR client and Refresh runtime, which only a dev server asks for.
 // Allowed while serving the Live Preview and refused during a build, so the
@@ -1180,6 +1186,7 @@ export default defineConfig({
     ...(previewSvgIsolationPlugin ? [previewSvgIsolationPlugin] : []),
     ...(previewContentPlugin ? [previewContentPlugin] : []),
     ...(previewHttpHmrPlugin ? [previewHttpHmrPlugin] : []),
+    ...(previewSsrRouteDeletePlugin ? [previewSsrRouteDeletePlugin] : []),
     cloudflare({
       viteEnvironment: { name: "ssr" },
       inspectorPort: false,
