@@ -522,6 +522,21 @@ const routeSourceMarker = (file: string) =>
 
 type RouteGateProbe = Readonly<{ path: string; marker: string }>;
 
+type RouteProbeResponse = {
+  status: number;
+  has: boolean;
+  headersMs?: number;
+  bodyMs?: number;
+};
+
+type RouteProbeTiming = {
+  /** Worker time spent dispatching the command and receiving its result. */
+  commandMs: number;
+  /** Container time for the slowest fully read response in the batch. */
+  headersMs: number | null;
+  bodyMs: number | null;
+};
+
 const ROUTE_GATE_PROBE_FRAME = "morph-route-probe";
 /**
  * The script a start asks its own dev server for pages with, for `node -e`:
@@ -536,8 +551,9 @@ const ROUTE_GATE_PROBE_SCRIPT = [
   `const o="http://127.0.0.1:"+a.port;`,
   `Promise.all(a.routes.map(async(r)=>{try{`,
   `const u=new URL(r.path,o);if(u.origin!==o)return{status:0,has:false};`,
-  `const s=await fetch(u,{redirect:"manual",headers:{accept:"text/html"},signal:AbortSignal.timeout(a.timeoutMs)});`,
-  `return{status:s.status,has:(await s.text()).includes(r.marker)}`,
+  `const started=performance.now();const s=await fetch(u,{redirect:"manual",headers:{accept:"text/html"},signal:AbortSignal.timeout(a.timeoutMs)});`,
+  `const headersMs=performance.now()-started;const body=await s.text();`,
+  `return{status:s.status,has:body.includes(r.marker),headersMs,bodyMs:performance.now()-started-headersMs}`,
   `}catch(e){return{status:0,has:false}}}))`,
   `.then((x)=>{process.stdout.write("${ROUTE_GATE_PROBE_FRAME} "+JSON.stringify(x))});`,
 ].join("");
@@ -547,7 +563,7 @@ async function probeRoutePages(
   session: Pick<PreviewServerSession, "exec">,
   routes: readonly RouteGateProbe[],
   timeoutMs: number,
-): Promise<Array<{ status: number; has: boolean }> | null> {
+): Promise<RouteProbeResponse[] | null> {
   const request = new TextEncoder().encode(
     JSON.stringify({ port: THEME_PREVIEW_SERVER_PORT, timeoutMs, routes }),
   );
@@ -566,15 +582,30 @@ async function probeRoutePages(
       stdout.slice(ROUTE_GATE_PROBE_FRAME.length + 1),
     );
     if (!Array.isArray(parsed) || parsed.length !== routes.length) return null;
-    return parsed.map((entry: { status?: unknown; has?: unknown }) => ({
-      status: typeof entry?.status === "number" ? entry.status : 0,
-      has: entry?.has === true,
-    }));
+    return parsed.map(
+      (entry: {
+        status?: unknown;
+        has?: unknown;
+        headersMs?: unknown;
+        bodyMs?: unknown;
+      }) => ({
+        status: typeof entry?.status === "number" ? entry.status : 0,
+        has: entry?.has === true,
+        headersMs: timingMs(entry?.headersMs),
+        bodyMs: timingMs(entry?.bodyMs),
+      }),
+    );
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function timingMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
 }
 
 /** How a route delta's readiness check ended, for the start's log line. */
@@ -588,6 +619,8 @@ type RouteGateObservation = {
   recordMs?: number | null;
   /** How many times the pages were asked for. */
   probes?: number;
+  /** The most recent probe, including one that timed out. */
+  lastProbeTiming?: RouteProbeTiming;
 };
 
 /** The interrupted first attempt a retried start recovered from. */
@@ -1545,6 +1578,20 @@ export class CloudflareSandboxVitePreviewServer {
       }
       return `${staging}${path.slice(WORKSPACE_ROOT.length)}`;
     };
+    const settleStagingBatch = async (operations: Promise<unknown>[]) => {
+      // A rejected RPC does not cancel the others. Let them finish before
+      // removing their directory, or a late write can recreate it.
+      const outcomes = await Promise.allSettled(operations);
+      const failures = outcomes.filter((outcome) => outcome.status === "rejected");
+      const stoppedOrUnavailable = failures.find(
+        ({ reason }) =>
+          (reason instanceof PreviewStartNotCurrentError &&
+            reason.refusal.stage === NOT_CURRENT_START.stopped.stage) ||
+          isContainerStartFailure(reason),
+      );
+      const failure = stoppedOrUnavailable ?? failures[0];
+      if (failure) throw failure.reason;
+    };
     // Mapped writes only: without a way to list or delete, the materializer
     // leaves reconciliation to the prune list worked out below.
     const stagingWriter: ThemeWorkspaceWriter = {
@@ -1598,10 +1645,10 @@ export class CloudflareSandboxVitePreviewServer {
               ),
             ]
           : [staging];
-      await Promise.all(
+      await settleStagingBatch(
         targetDirs.map((dir) => writer.mkdir(dir, { recursive: true })),
       );
-      await Promise.all(
+      await settleStagingBatch(
         stagedFiles.map((file) =>
           stagingWriter.writeFile(file.path, file.content),
         ),
@@ -1706,6 +1753,7 @@ export class CloudflareSandboxVitePreviewServer {
       waitedMs: number;
       recordMs: number | null;
       probes: number;
+      lastProbeTiming?: RouteProbeTiming;
     }>
   > {
     const startedAt = Date.now();
@@ -1713,12 +1761,14 @@ export class CloudflareSandboxVitePreviewServer {
     let capture: RouteManifestCapture | null = null;
     let recordMs: number | null = null;
     let probes = 0;
+    let lastProbeTiming: RouteProbeTiming | undefined;
     const ended = (outcome: "passed" | "timeout" | "refused") => ({
       outcome,
       capture,
       waitedMs: Date.now() - startedAt,
       recordMs,
       probes,
+      ...(lastProbeTiming ? { lastProbeTiming } : {}),
     });
     const routes: RouteGateProbe[] = [];
     for (const file of [...gate.added, ...gate.removed]) {
@@ -1739,11 +1789,26 @@ export class CloudflareSandboxVitePreviewServer {
         const left = deadline - Date.now();
         if (left <= 0) return ended("timeout");
         probes += 1;
+        const probeStartedAt = performance.now();
         const answers = await probeRoutePages(
           session,
           routes,
           Math.min(5_000, left),
         );
+        lastProbeTiming = {
+          commandMs: Math.round(performance.now() - probeStartedAt),
+          headersMs: null,
+          bodyMs: null,
+        };
+        let slowestMs = -1;
+        for (const { headersMs, bodyMs } of answers ?? []) {
+          if (headersMs === undefined || bodyMs === undefined) continue;
+          const responseMs = headersMs + bodyMs;
+          if (responseMs <= slowestMs) continue;
+          slowestMs = responseMs;
+          lastProbeTiming.headersMs = Math.round(headersMs);
+          lastProbeTiming.bodyMs = Math.round(bodyMs);
+        }
         if (
           answers?.every((answer, index) =>
             index < gate.added.length
@@ -2742,6 +2807,9 @@ export class CloudflareSandboxVitePreviewServer {
           waitedMs: gate.waitedMs,
           recordMs: gate.recordMs,
           probes: gate.probes,
+          ...(gate.lastProbeTiming
+            ? { lastProbeTiming: gate.lastProbeTiming }
+            : {}),
         };
         if (gate.outcome === "passed") {
           gateCapture = gate.capture;

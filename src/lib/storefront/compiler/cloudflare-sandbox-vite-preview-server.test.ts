@@ -5081,13 +5081,15 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
           ).toString("utf8"),
         ) as { routes: Array<{ path: string; marker: string }> };
         probes.push(request.routes);
-        const answers = request.routes.map((route) =>
-          ssr({
+        const answers = request.routes.map((route) => ({
+          ...ssr({
             path: route.path,
             file: /"([^"]+)"/.exec(route.marker)![1]!,
             asked: request.routes.length,
           }),
-        );
+          headersMs: 25.2,
+          bodyMs: 2.8,
+        }));
         return {
           success: true,
           exitCode: 0,
@@ -5165,7 +5167,10 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(removed.ok, !removed.ok ? removed.errorMessage : "").toBe(true);
       expect(removeStart.workspace.update).toBe("route-delta");
       expect(removeStart.vite.action).toBe("reused");
-      expect(removeStart.routeGate).toMatchObject({ outcome: "passed" });
+      expect(removeStart.routeGate).toMatchObject({
+        outcome: "passed",
+        lastProbeTiming: { commandMs: expect.any(Number), headersMs: 25, bodyMs: 3 },
+      });
       expect(harness.deletedPaths).toContain(ABOUT_ON_DISK);
       expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
       if (removed.ok) {
@@ -5173,6 +5178,73 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       }
       expect(harness.killed).toEqual([]);
       expect(harness.commands).toHaveLength(1);
+    });
+
+    it("cleans a failed route delta only after sibling writes settle", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      answering(harness);
+      await startPages(harness);
+      serving(harness);
+
+      const originalWrite = harness.session.writeFile.bind(harness.session);
+      let recordSiblingStarted!: () => void;
+      const siblingStarted = new Promise<void>((resolve) => {
+        recordSiblingStarted = resolve;
+      });
+      let finishSibling!: () => void;
+      const releaseSibling = new Promise<void>((resolve) => {
+        finishSibling = resolve;
+      });
+      const ordering: string[] = [];
+      let failedStaging = "";
+      let rejectAbout = true;
+      (
+        harness.session as { writeFile: PreviewServerSession["writeFile"] }
+      ).writeFile = async (file, content, options) => {
+        if (rejectAbout && file.startsWith(PREVIEW_START_STAGING_PREFIX)) {
+          if (file.endsWith("/src/routes/about.tsx")) {
+            failedStaging = file.slice(0, -"/src/routes/about.tsx".length);
+            await siblingStarted;
+            ordering.push("rejection");
+            throw new Error("route staging write failed");
+          }
+          if (file.endsWith("/src/routes/contact.tsx")) {
+            recordSiblingStarted();
+            await releaseSibling;
+            ordering.push("sibling write");
+          }
+        }
+        return originalWrite(file, content, options);
+      };
+      const originalExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: PreviewServerSession["exec"] }).exec =
+        async (command) => {
+          if (failedStaging && command === `rm -rf ${failedStaging}`) {
+            ordering.push("cleanup");
+          }
+          return originalExec(command);
+        };
+
+      const start = startPages(harness, [ABOUT, CONTACT]);
+      await siblingStarted;
+      // Let the failed write propagate while its sibling is still pending.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      finishSibling();
+      const failed = await start;
+      expect(failed.ok).toBe(false);
+      expect(ordering).toEqual(["rejection", "sibling write", "cleanup"]);
+      expect(
+        [...harness.written.keys()].filter((path) =>
+          path.startsWith(`${failedStaging}/`),
+        ),
+      ).toEqual([]);
+      expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
+
+      rejectAbout = false;
+      const next = await startPages(harness, [ABOUT]);
+      expect(next.ok).toBe(true);
+      expect(harness.written.has(ABOUT_ON_DISK)).toBe(true);
+      expect(harness.written.has("/workspace/src/routes/contact.tsx")).toBe(false);
     });
 
     it("restarts Vite itself when the route record does not match the new plan in time", async () => {
