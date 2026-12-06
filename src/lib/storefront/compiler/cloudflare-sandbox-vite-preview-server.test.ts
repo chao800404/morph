@@ -5680,6 +5680,70 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(start.workspace.update).toBe("full");
       expect(start.vite.action).toBe("restarted");
     });
+
+    it("overlaps address/lifecycle calls with awaitRouteGate and skips redundant getProcess once a running server passes the gate", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      const events: string[] = [];
+      let releaseGate: () => void = () => {};
+      const gateHeld = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const baseExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: unknown }).exec = async (command: string) => {
+        if (command.includes("morph-route-probe")) {
+          events.push("probe:start");
+          await gateHeld;
+          events.push("probe:end");
+          return {
+            success: true,
+            exitCode: 0,
+            stdout: `morph-route-probe ${JSON.stringify([{ status: 200, has: true, headersMs: 12, bodyMs: 2 }])}`,
+            stderr: "",
+          };
+        }
+        return baseExec(command);
+      };
+      await startPages(harness);
+      serving(harness);
+
+      let getProcessCalls = 0;
+      const baseGetProcess = harness.session.getProcess?.bind(harness.session);
+      (harness.session as { getProcess: unknown }).getProcess = async (id: string) => {
+        getProcessCalls += 1;
+        return baseGetProcess ? baseGetProcess(id) : null;
+      };
+      const baseGetExposedPorts = harness.session.getExposedPorts?.bind(harness.session);
+      (harness.session as { getExposedPorts: unknown }).getExposedPorts = async (
+        host: string,
+      ) => {
+        events.push("getExposedPorts");
+        return baseGetExposedPorts ? baseGetExposedPorts(host) : [];
+      };
+      const baseSetSleepAfter = harness.session.setSleepAfter?.bind(harness.session);
+      (harness.session as { setSleepAfter: unknown }).setSleepAfter = async (
+        value: string | number,
+      ) => {
+        events.push("setSleepAfter");
+        if (baseSetSleepAfter) await baseSetSleepAfter(value);
+      };
+
+      const startPromise = startPages(harness, [ABOUT]);
+      await until(
+        () =>
+          events.includes("probe:start") &&
+          events.includes("getExposedPorts") &&
+          events.includes("setSleepAfter"),
+      );
+      expect(events.indexOf("getExposedPorts")).toBeGreaterThan(-1);
+      expect(events.indexOf("setSleepAfter")).toBeGreaterThan(-1);
+      expect(events).not.toContain("probe:end");
+
+      releaseGate();
+      const result = await startPromise;
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(getProcessCalls).toBe(0);
+      expect(result.ok && result.timings.reusedProcess).toBe(true);
+    });
   });
 });
 

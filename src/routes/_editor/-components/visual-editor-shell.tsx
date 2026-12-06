@@ -6533,6 +6533,11 @@ export function VisualEditorShell({
     sourceGeneration: number;
   };
   const routeChangeMutationRef = useRef<FixedPageChange | null>(null);
+  const routeChangeAfterLeavingRef = useRef<string | null>(null);
+  const routeChangeLeaveTimerRef = useRef<number | null>(null);
+  const pendingRouteChangeAnnounceRef = useRef<(() => void) | null>(null);
+  const searchRoutePathRef = useRef(search.routePath);
+  searchRoutePathRef.current = search.routePath;
   const routeChangeReloadRef = useRef<{
     key: string | null;
     readySequence: number;
@@ -6546,6 +6551,12 @@ export function VisualEditorShell({
     if (reload) window.clearTimeout(reload.timer);
     routeChangeReloadRef.current = null;
     routeChangeMutationRef.current = null;
+    routeChangeAfterLeavingRef.current = null;
+    if (routeChangeLeaveTimerRef.current !== null) {
+      window.clearTimeout(routeChangeLeaveTimerRef.current);
+      routeChangeLeaveTimerRef.current = null;
+    }
+    pendingRouteChangeAnnounceRef.current = null;
     const goTo = routeChangeGoToRef.current;
     routeChangeGoToRef.current = null;
     if (reconnect) dispatchPreviewLifecycle({ type: "manual-recovery" });
@@ -6612,39 +6623,53 @@ export function VisualEditorShell({
       verified.sourceGeneration === mutation.sourceGeneration
         ? mutation
         : undefined;
-    const styleRevision = reused
-      ? announceRouteChangeToFrameRef.current(fixedPage)
-      : null;
-    if (reused && mutation && !fixedPage) {
-      const reason = !verified ? "no-verified-route" :
-        !answer?.attemptId ? "no-start-attempt" :
-        verified.sourceGeneration !== mutation.sourceGeneration
-          ? "source-generation-mismatch"
-          : "route-identity-mismatch";
-      console.info(
-        "[preview-fixed-route] outcome=editor-fallback revision=" +
-        styleRevision + " reason=" + reason,
-      );
-    }
-    if (styleRevision === null) {
-      // The server was replaced, and the frame with it (the event above).
-      settleRouteChange(false);
+    const finishAnnouncement = () => {
+      const styleRevision = reused
+        ? announceRouteChangeToFrameRef.current(fixedPage)
+        : null;
+      if (reused && mutation && !fixedPage) {
+        const reason = !verified ? "no-verified-route" :
+          !answer?.attemptId ? "no-start-attempt" :
+          verified.sourceGeneration !== mutation.sourceGeneration
+            ? "source-generation-mismatch"
+            : "route-identity-mismatch";
+        console.info(
+          "[preview-fixed-route] outcome=editor-fallback revision=" +
+          styleRevision + " reason=" + reason,
+        );
+      }
+      if (styleRevision === null) {
+        // The server was replaced, and the frame with it (the event above).
+        settleRouteChange(false);
+        return;
+      }
+      const waiting = routeChangeReloadRef.current;
+      if (waiting) window.clearTimeout(waiting.timer);
+      const lifecycle = previewLifecycleRef.current;
+      routeChangeReloadRef.current = {
+        key: lifecycle.key,
+        readySequence: lifecycle.readySequence,
+        styleRevision,
+        ...(fixedPage && answer?.attemptId
+          ? { fixedPageAttempt: { id: answer.attemptId, sourceGeneration: fixedPage.sourceGeneration } }
+          : {}),
+        timer: window.setTimeout(
+          () => settleRouteChange(true),
+          ROUTE_CHANGE_RELOAD_WAIT_MS,
+        ),
+      };
+    };
+    const leavingDeleted = routeChangeAfterLeavingRef.current;
+    if (
+      reused &&
+      leavingDeleted !== null &&
+      editorRoutePathsMatch(leavingDeleted, searchRoutePathRef.current)
+    ) {
+      pendingRouteChangeAnnounceRef.current = finishAnnouncement;
       return;
     }
-    const waiting = routeChangeReloadRef.current;
-    if (waiting) window.clearTimeout(waiting.timer);
-    routeChangeReloadRef.current = {
-      key: previewLifecycle.key,
-      readySequence: previewLifecycle.readySequence,
-      styleRevision,
-      ...(fixedPage && answer?.attemptId
-        ? { fixedPageAttempt: { id: answer.attemptId, sourceGeneration: fixedPage.sourceGeneration } }
-        : {}),
-      timer: window.setTimeout(
-        () => settleRouteChange(true),
-        ROUTE_CHANGE_RELOAD_WAIT_MS,
-      ),
-    };
+    routeChangeAfterLeavingRef.current = null;
+    finishAnnouncement();
   }, [
     previewLifecycle.key,
     previewLifecycle.readySequence,
@@ -6694,6 +6719,10 @@ export function VisualEditorShell({
     () => () => {
       const reload = routeChangeReloadRef.current;
       if (reload) window.clearTimeout(reload.timer);
+      if (routeChangeLeaveTimerRef.current !== null) {
+        window.clearTimeout(routeChangeLeaveTimerRef.current);
+        routeChangeLeaveTimerRef.current = null;
+      }
     },
     [],
   );
@@ -6708,6 +6737,7 @@ export function VisualEditorShell({
     const reload = routeChangeReloadRef.current;
     if (reload) window.clearTimeout(reload.timer);
     routeChangeReloadRef.current = null;
+    pendingRouteChangeAnnounceRef.current = null;
     if (
       answer?.success === true &&
       previewKeepsFrameAcrossRouteChange(answer.data) &&
@@ -6721,17 +6751,23 @@ export function VisualEditorShell({
     dispatchPreviewLifecycle({ type: "manual-recovery" });
     if (goTo !== null) setPendingRoutePath(goTo);
   }, []);
-  // A deleted page the frame is showing: the route change waits for the
-  // editor to have left that page (below), or for this long.
-  const routeChangeAfterLeavingRef = useRef<string | null>(null);
+  // A deleted page the frame is showing: the start runs immediately in
+  // parallel with leaving the page, while the frame announcement waits until
+  // the editor has left that page (below) or this timeout fires.
   useEffect(() => {
     const leaving = routeChangeAfterLeavingRef.current;
     if (leaving === null || editorRoutePathsMatch(leaving, search.routePath)) {
       return;
     }
     routeChangeAfterLeavingRef.current = null;
-    notifyPreviewOfRouteChange(null);
-  }, [notifyPreviewOfRouteChange, search.routePath]);
+    if (routeChangeLeaveTimerRef.current !== null) {
+      window.clearTimeout(routeChangeLeaveTimerRef.current);
+      routeChangeLeaveTimerRef.current = null;
+    }
+    const pendingAnnounce = pendingRouteChangeAnnounceRef.current;
+    pendingRouteChangeAnnounceRef.current = null;
+    pendingAnnounce?.();
+  }, [search.routePath]);
   const unsupportedBridgeFailedRef = useRef(false);
 
   // Every serving report this tab gets, by the instance it named: the start
@@ -8614,11 +8650,18 @@ export function VisualEditorShell({
           : null;
       if (leaveFirst !== null) {
         routeChangeAfterLeavingRef.current = route.path;
+        if (routeChangeLeaveTimerRef.current !== null) {
+          window.clearTimeout(routeChangeLeaveTimerRef.current);
+        }
         setPendingRoutePath(leaveFirst);
-        window.setTimeout(() => {
+        notifyPreviewOfRouteChange(null);
+        routeChangeLeaveTimerRef.current = window.setTimeout(() => {
+          routeChangeLeaveTimerRef.current = null;
           if (routeChangeAfterLeavingRef.current !== route.path) return;
           routeChangeAfterLeavingRef.current = null;
-          notifyPreviewOfRouteChange(null);
+          const pendingAnnounce = pendingRouteChangeAnnounceRef.current;
+          pendingRouteChangeAnnounceRef.current = null;
+          pendingAnnounce?.();
         }, ROUTE_CHANGE_LEAVE_WAIT_MS);
       } else {
         notifyPreviewOfRouteChange(null);

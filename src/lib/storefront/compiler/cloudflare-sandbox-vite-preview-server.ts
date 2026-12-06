@@ -2139,31 +2139,28 @@ export class CloudflareSandboxVitePreviewServer {
       // owner only (user, 2026-11-24).
       await beforeContainerStep();
       const workspaceFingerprintReadStartedAt = Date.now();
-      const readFingerprint = async (): Promise<string | null> => {
+      const readUtf8File = async (filePath: string): Promise<string | null> => {
         if (!session!.readFile) return null;
         try {
           const value = await recordFilesystemCall(
             () =>
-              session!.readFile!(THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH, {
+              session!.readFile!(filePath, {
                 encoding: "utf-8",
               }),
             "read",
           );
-          const content =
-            typeof value === "string"
-              ? value
-              : typeof value.content === "string"
-                ? value.content
-                : null;
-          return content?.trim() ?? null;
+          return typeof value === "string"
+            ? value
+            : typeof value.content === "string"
+              ? value.content
+              : null;
         } catch {
           return null;
         }
       };
-      // When unguarded (`!claim`), check the toolchain first so a
-      // container-start failure on the very first container call does not
-      // leave sibling calls in flight; when guarded, `registerClaim()` above
-      // already proved the container is reachable, so all three run in parallel.
+      const readFingerprint = async (): Promise<string | null> =>
+        (await readUtf8File(THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH))?.trim() ??
+        null;
       const runToolchainCheck = () =>
         prepareSandboxToolchain(
           session!,
@@ -2177,17 +2174,29 @@ export class CloudflareSandboxVitePreviewServer {
         list: Awaited<ReturnType<NonNullable<PreviewServerSession["listProcesses"]>>> | undefined;
         ms: number;
       };
+      let preloadedLedgerText: string | null | undefined;
+      let preloadedManifestText: string | null | undefined;
+      // When guarded by a claim, `registerClaim()` above already proved the
+      // container is reachable, so overlap the ledger and manifest reads with
+      // the fingerprint/toolchain/process checks in one round-trip wave.
       if (claim) {
-        [toolchainReady, existingWorkspaceFingerprint, processLookup] =
-          await Promise.all([
-            runToolchainCheck(),
-            readFingerprint(),
-            (async () => {
-              const startedAt = Date.now();
-              const list = await session!.listProcesses?.().catch(() => []);
-              return { list, ms: Date.now() - startedAt };
-            })(),
-          ]);
+        [
+          toolchainReady,
+          existingWorkspaceFingerprint,
+          processLookup,
+          preloadedLedgerText,
+          preloadedManifestText,
+        ] = await Promise.all([
+          runToolchainCheck(),
+          readFingerprint(),
+          (async () => {
+            const startedAt = Date.now();
+            const list = await session!.listProcesses?.().catch(() => []);
+            return { list, ms: Date.now() - startedAt };
+          })(),
+          readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
+          readUtf8File(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH),
+        ]);
       } else {
         toolchainReady = await runToolchainCheck();
         if (!toolchainReady.ok) {
@@ -2233,62 +2242,35 @@ export class CloudflareSandboxVitePreviewServer {
         const committedFingerprint = existingWorkspaceFingerprint;
         const shouldPreloadManifest =
           committedFingerprint !== prepared.workspaceFingerprint;
-        const readLedger = async (): Promise<{
+        const parseLedger = (
+          ledgerText: string | null,
+        ): {
           vouched: boolean;
           routeGate: PreviewRouteGate | null;
-        }> => {
-          try {
-            const value = await recordFilesystemCall(
-              () =>
-                session!.readFile!(PREVIEW_FENCE_LEDGER_PATH, {
-                  encoding: "utf-8",
-                }),
-              "read",
-            );
-            const ledgerText =
-              typeof value === "string"
-                ? value
-                : typeof value.content === "string"
-                  ? value.content
-                  : null;
-            return {
-              vouched: fenceLedgerVouchesFor(ledgerText, committedFingerprint),
-              routeGate: fenceLedgerRouteGate(ledgerText, committedFingerprint),
-            };
-          } catch {
-            return { vouched: false, routeGate: null };
-          }
-        };
-        const readManifest = async (): Promise<WorkspaceManifest | null> => {
-          try {
-            const value = await recordFilesystemCall(
-              () =>
-                session!.readFile!(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH, {
-                  encoding: "utf-8",
-                }),
-              "read",
-            );
-            return parseWorkspaceManifest(
-              typeof value === "string"
-                ? value
-                : typeof value.content === "string"
-                  ? value.content
-                  : null,
-            );
-          } catch {
-            return null;
-          }
-        };
-        if (shouldPreloadManifest) {
-          const [ledger, loadedManifest] = await Promise.all([
-            readLedger(),
-            readManifest(),
-          ]);
+        } => ({
+          vouched: fenceLedgerVouchesFor(ledgerText, committedFingerprint),
+          routeGate: fenceLedgerRouteGate(ledgerText, committedFingerprint),
+        });
+        if (claim) {
+          const ledger = parseLedger(preloadedLedgerText ?? null);
           markerVouched = ledger.vouched;
           vouchedRouteGate = ledger.routeGate;
-          preloadedManifest = loadedManifest;
+          preloadedManifest = shouldPreloadManifest
+            ? parseWorkspaceManifest(preloadedManifestText ?? null)
+            : undefined;
+        } else if (shouldPreloadManifest) {
+          const [ledgerText, manifestText] = await Promise.all([
+            readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
+            readUtf8File(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH),
+          ]);
+          const ledger = parseLedger(ledgerText);
+          markerVouched = ledger.vouched;
+          vouchedRouteGate = ledger.routeGate;
+          preloadedManifest = parseWorkspaceManifest(manifestText);
         } else {
-          const ledger = await readLedger();
+          const ledger = parseLedger(
+            await readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
+          );
           markerVouched = ledger.vouched;
           vouchedRouteGate = ledger.routeGate;
         }
@@ -2679,55 +2661,51 @@ export class CloudflareSandboxVitePreviewServer {
         : null;
       const workspaceMs = Date.now() - workspaceStartedAt;
 
-      // Authorize the URL before the server exists, so a process that becomes
-      // ready immediately still has somewhere to be reached. Re-exposing an
-      // active port mints a new token and resets the proxy tunnel, interrupting
-      // in-flight browser requests. Re-use the existing address when active.
-      let exposePortMs = 0;
-      let exposedUrl: string;
-      const existingPorts =
-        typeof session.getExposedPorts === "function"
-          ? await session.getExposedPorts(previewHost).catch(() => [])
-          : [];
-      const activePort = existingPorts.find(
-        (entry) =>
-          entry.port === THEME_PREVIEW_SERVER_PORT && entry.status === "active",
-      );
-      if (activePort) {
-        exposedUrl = activePort.url;
-      } else {
-        await beforeContainerStep();
-        const exposePortStartedAt = Date.now();
-        const exposed = await session.exposePort(THEME_PREVIEW_SERVER_PORT, {
-          hostname: previewHost,
-          name: "live-preview",
-        });
-        exposePortMs = Date.now() - exposePortStartedAt;
-        exposedUrl = exposed.url;
-      }
-      const previewUrl = withPreviewServerBase(
-        exposedUrl,
-        framework,
-        input.previewRuntime,
-      );
-      observation.address = {
-        reused: Boolean(activePort),
-        digest: previewAddressDigest(exposedUrl),
+      const pendingGate =
+        workspaceUpdate === "route-delta"
+          ? routeGate
+          : workspaceReused &&
+              vouchedRouteGate !== null &&
+              vouchedRouteGate.processId === alreadyServing?.id
+            ? vouchedRouteGate
+            : null;
+      const resolveAddress = async () => {
+        let portMs = 0;
+        let resolvedUrl: string;
+        const existingPorts =
+          typeof session!.getExposedPorts === "function"
+            ? await session!.getExposedPorts(previewHost).catch(() => [])
+            : [];
+        const active = existingPorts.find(
+          (entry) =>
+            entry.port === THEME_PREVIEW_SERVER_PORT && entry.status === "active",
+        );
+        if (active) {
+          resolvedUrl = active.url;
+        } else {
+          await beforeContainerStep();
+          const exposePortStartedAt = Date.now();
+          const exposed = await session!.exposePort(THEME_PREVIEW_SERVER_PORT, {
+            hostname: previewHost,
+            name: "live-preview",
+          });
+          portMs = Date.now() - exposePortStartedAt;
+          resolvedUrl = exposed.url;
+        }
+        return {
+          exposePortMs: portMs,
+          exposedUrl: resolvedUrl,
+          reusedAddress: Boolean(active),
+        };
       };
-
-      if (session.setSleepAfter) await beforeContainerStep();
-      const configureLifecycleStartedAt = Date.now();
-      if (session.setSleepAfter) {
-        await session.setSleepAfter(this.sleepAfter);
-      }
-      const configureLifecycleMs = Date.now() - configureLifecycleStartedAt;
-
-      // The live Sandbox API does not guarantee that background-process
-      // output callbacks are delivered while this Worker request is waiting.
-      // The process object does provide a process-aware port check, which is
-      // also the thing we actually need to know: can this Vite process serve
-      // the page? Keep the output marker only for older providers and tests.
-      // Null when the process has no port check.
+      const configureLifecycle = async () => {
+        if (session!.setSleepAfter) await beforeContainerStep();
+        const startedAt = Date.now();
+        if (session!.setSleepAfter) {
+          await session!.setSleepAfter(this.sleepAfter);
+        }
+        return Date.now() - startedAt;
+      };
       const waitUntilServing = (
         server: PreviewServerProcess,
       ): Promise<"ready" | "exited"> | null =>
@@ -2757,6 +2735,49 @@ export class CloudflareSandboxVitePreviewServer {
           ? `PREVIEW_SERVER_TIMEOUT: Vite did not report itself ready within ${limits.readyTimeoutMs}ms.`
           : "PREVIEW_SERVER_EXITED: Vite exited before it was ready to serve.";
 
+      const gateBudgetMs =
+        alreadyServing && pendingGate
+          ? Math.max(
+              0,
+              Math.min(
+                this.routeGateTimeoutMs,
+                Math.floor(
+                  (limits.readyTimeoutMs - (Date.now() - requestStartedAt)) / 2,
+                ),
+              ),
+            )
+          : 0;
+      let addressResolution: {
+        exposePortMs: number;
+        exposedUrl: string;
+        reusedAddress: boolean;
+      };
+      let configureLifecycleMs: number;
+      let gateResult:
+        | Awaited<ReturnType<CloudflareSandboxVitePreviewServer["awaitRouteGate"]>>
+        | null = null;
+      if (alreadyServing && pendingGate) {
+        [addressResolution, configureLifecycleMs, gateResult] =
+          await Promise.all([
+            resolveAddress(),
+            configureLifecycle(),
+            this.awaitRouteGate(session, prepared, pendingGate, gateBudgetMs),
+          ]);
+      } else {
+        addressResolution = await resolveAddress();
+        configureLifecycleMs = await configureLifecycle();
+      }
+      const { exposePortMs, exposedUrl, reusedAddress } = addressResolution;
+      const previewUrl = withPreviewServerBase(
+        exposedUrl,
+        framework,
+        input.previewRuntime,
+      );
+      observation.address = {
+        reused: reusedAddress,
+        digest: previewAddressDigest(exposedUrl),
+      };
+
       // Asking twice for the exact same workspace must not start a second
       // server. A changed full plan is different: Vite can still hold the old
       // transformed route graph until its polling watcher notices the writes.
@@ -2773,37 +2794,15 @@ export class CloudflareSandboxVitePreviewServer {
       // check instead of framing a route tree that may not have caught up.
       // When the check fails, the server is replaced as before, and only by
       // the start that still owns the workspace.
-      const pendingGate =
-        workspaceUpdate === "route-delta"
-          ? routeGate
-          : workspaceReused &&
-              vouchedRouteGate !== null &&
-              vouchedRouteGate.processId === alreadyServing?.id
-            ? vouchedRouteGate
-            : null;
       let gateCapture: RouteManifestCapture | null = null;
       let restartAfterGate = false;
       let clearPendingGate: Promise<unknown> | null = null;
-      if (alreadyServing && pendingGate) {
-        const budgetMs = Math.max(
-          0,
-          Math.min(
-            this.routeGateTimeoutMs,
-            Math.floor(
-              (limits.readyTimeoutMs - (Date.now() - requestStartedAt)) / 2,
-            ),
-          ),
-        );
-        const gate = await this.awaitRouteGate(
-          session,
-          prepared,
-          pendingGate,
-          budgetMs,
-        );
+      if (alreadyServing && pendingGate && gateResult) {
+        const gate = gateResult;
         observation.routeGate = {
           outcome: gate.outcome,
           ...(workspaceUpdate === "route-delta" ? {} : { waited: true }),
-          budgetMs,
+          budgetMs: gateBudgetMs,
           waitedMs: gate.waitedMs,
           recordMs: gate.recordMs,
           probes: gate.probes,
@@ -2854,42 +2853,47 @@ export class CloudflareSandboxVitePreviewServer {
         // Listed is not serving: another start's server may still be
         // booting (two-tab race, 2026-11-24, where the frame got "Container
         // is not listening"). Wait for the launch path's own port check,
-        // within the same limit. A session that cannot hand the process
-        // back (older providers) is answered at once, as before.
+        // within the same limit. When `awaitRouteGate` just proved this
+        // running process answered HTTP on the preview port in this request,
+        // skip the redundant `getProcess` + `waitForPort` round-trip.
         const reuseWaitStartedAt = Date.now();
         let reusedWaited = false;
-        const listed =
-          alreadyServing.id && session.getProcess
-            ? await session.getProcess(alreadyServing.id).catch(
-                (error: unknown) => {
-                  addLog(
-                    error instanceof Error
-                      ? error.message
-                      : "Preview server process lookup failed.",
-                  );
-                  return null;
-                },
-              )
-            : undefined;
-        const portCheck = listed ? waitUntilServing(listed) : null;
-        if (listed === null || portCheck) {
-          reusedWaited = true;
-          const reusedOutcome = portCheck
-            ? await withReadyTimeout(portCheck, limits.readyTimeoutMs)
-            : ("exited" as const);
-          if (reusedOutcome !== "ready") {
-            if (clearPendingGate) await clearPendingGate;
-            const closed = await failClosed(`vite-${reusedOutcome}`);
-            if (closed === "another-owner") {
-              return { ok: false, ...NOT_CURRENT_START.superseded, logs };
+        const skipPortCheck =
+          gateCapture !== null && alreadyServing.status === "running";
+        if (!skipPortCheck) {
+          const listed =
+            alreadyServing.id && session.getProcess
+              ? await session.getProcess(alreadyServing.id).catch(
+                  (error: unknown) => {
+                    addLog(
+                      error instanceof Error
+                        ? error.message
+                        : "Preview server process lookup failed.",
+                    );
+                    return null;
+                  },
+                )
+              : undefined;
+          const portCheck = listed ? waitUntilServing(listed) : null;
+          if (listed === null || portCheck) {
+            reusedWaited = true;
+            const reusedOutcome = portCheck
+              ? await withReadyTimeout(portCheck, limits.readyTimeoutMs)
+              : ("exited" as const);
+            if (reusedOutcome !== "ready") {
+              if (clearPendingGate) await clearPendingGate;
+              const closed = await failClosed(`vite-${reusedOutcome}`);
+              if (closed === "another-owner") {
+                return { ok: false, ...NOT_CURRENT_START.superseded, logs };
+              }
+              // Not this start's process: it is never killed here.
+              return {
+                ok: false,
+                stage: "preview-server-start",
+                errorMessage: notReadyMessage(reusedOutcome),
+                logs,
+              };
             }
-            // Not this start's process: it is never killed here.
-            return {
-              ok: false,
-              stage: "preview-server-start",
-              errorMessage: notReadyMessage(reusedOutcome),
-              logs,
-            };
           }
         }
         if (clearPendingGate) await clearPendingGate;
