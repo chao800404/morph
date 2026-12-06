@@ -236,6 +236,7 @@ export type EditorSectionsPanelProps = {
   dynamicRoutesNotOpenable?: boolean;
   onAddPage?: (routePath: string) => Promise<AddPageResult>;
   onDeletePage?: (route: ThemeRouteRecord) => Promise<AddPageResult>;
+  pendingPageMutations?: readonly PendingPageMutation[];
   sectionOptions?: readonly ThemeRouteSectionOption[];
   onAddSection?: (option: ThemeRouteSectionOption) => Promise<unknown>;
   unboundSectionCandidates?: readonly EditorUnboundSection[];
@@ -261,6 +262,12 @@ export type EditorSectionsPanelProps = {
 export type EditorEditableNodeDeleteResult =
   { success: true } | { success: false; message: string };
 
+export type PendingPageMutation = Readonly<{
+  routePath: string;
+  sourcePath: string;
+  kind: "adding" | "deleting";
+}>;
+
 // Preview structure can arrive immediately before this panel commits. Apply
 // expansion state in a browser layout effect so the first painted tree already
 // has its expected open branches. Falling back to useEffect during SSR keeps
@@ -275,6 +282,7 @@ type EditorSection =
 const NO_SECTIONS: EditorSection[] = [];
 const NO_UNBOUND: readonly EditorUnboundSection[] = [];
 const NO_EDITABLE_NODES: readonly PreviewEditableNode[] = [];
+const NO_PENDING_PAGE_MUTATIONS: readonly PendingPageMutation[] = [];
 const NO_LAYOUT_ROOTS: Readonly<{
   before: readonly string[];
   after: readonly string[];
@@ -911,6 +919,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   dynamicRoutesNotOpenable = false,
   onAddPage: onAddPageProp,
   onDeletePage: onDeletePageProp,
+  pendingPageMutations = NO_PENDING_PAGE_MUTATIONS,
   sectionOptions = [],
   onAddSection: onAddSectionProp,
   unboundSectionCandidates: unboundSectionCandidatesProp = NO_UNBOUND,
@@ -937,6 +946,29 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
     () => themeRoutes.filter(isThemeEndpointRoute),
     [themeRoutes],
   );
+  const deletingPageSourcePaths = useMemo(
+    () =>
+      new Set(
+        pendingPageMutations
+          .filter((mutation) => mutation.kind === "deleting")
+          .map((mutation) => mutation.sourcePath),
+      ),
+    [pendingPageMutations],
+  );
+  const addingPageMutations = useMemo(
+    () =>
+      pendingPageMutations.filter(
+        (mutation) =>
+          mutation.kind === "adding" &&
+          !pageRoutes.some(
+            (route) =>
+              route.path === mutation.routePath ||
+              route.sourcePath === mutation.sourcePath,
+          ),
+      ),
+    [pageRoutes, pendingPageMutations],
+  );
+  const pageCount = pageRoutes.length + addingPageMutations.length;
   const routeOpenable = (route: ThemeRouteRecord) =>
     !(dynamicRoutesNotOpenable && route.dynamic);
   const openablePageRoutes = useMemo(
@@ -1498,7 +1530,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                     className="shrink-0 px-1 text-[10px] tabular-nums text-sidebar-foreground"
                     aria-live="polite"
                   >
-                    {pageRoutes.length}/{pageRoutes.length}
+                    {pageCount}/{pageCount}
                   </span>
                   {onAddPage ? (
                     <button
@@ -1515,68 +1547,97 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
 
                 <CollapsibleContent>
                   <SidebarMenu aria-label="Theme pages">
-                    {pageRoutes.map((route) => (
-                      <SidebarMenuItem
-                        key={`${route.sourcePath}:${route.path}`}
-                        className="group/page"
-                      >
-                        {routeOpenable(route) ? (
-                          <SidebarMenuButton
-                            type="button"
-                            size="sm"
-                            className="cursor-pointer"
-                            isActive={(search.routePath ?? "/") === route.path}
-                            onMouseEnter={() => onPrefetchThemeRoute?.(route)}
-                            onFocus={() => onPrefetchThemeRoute?.(route)}
-                            onClick={() => onOpenThemeRoute?.(route)}
-                            title={`Preview ${route.path}`}
-                          >
-                            <FileCode2 aria-hidden="true" />
-                            <span>
-                              {route.path === "/" ? "Home /" : route.path}
-                            </span>
-                          </SidebarMenuButton>
-                        ) : (
-                          // A pattern, listed for what it is: no address to
-                          // preview, and its source one click away.
-                          <SidebarMenuButton
-                            type="button"
-                            size="sm"
-                            disabled
-                            title={`${route.path} needs a concrete address to preview. Open its source instead.`}
-                          >
-                            <FileCode2 aria-hidden="true" />
-                            <span>{route.path}</span>
-                            <span className="ml-auto shrink-0 text-[10px]">
-                              Pattern
-                            </span>
-                          </SidebarMenuButton>
-                        )}
-                        {/* Opening the source is a deliberate act, not what every
-                            click on a page happens to do. */}
-                        <SidebarMenuAction
-                          type="button"
-                          aria-label={`Open ${route.sourcePath}`}
-                          title={`Open ${route.sourcePath}`}
-                          className="right-8 opacity-0 transition-opacity focus-visible:opacity-100 group-focus-within/page:opacity-100 group-hover/page:opacity-100"
-                          onClick={() => onOpenThemeRouteCode?.(route)}
+                    {pageRoutes.map((route) => {
+                      const isDeleting = deletingPageSourcePaths.has(
+                        route.sourcePath,
+                      );
+                      return (
+                        <SidebarMenuItem
+                          key={`${route.sourcePath}:${route.path}`}
+                          className={
+                            isDeleting ? "group/page opacity-60" : "group/page"
+                          }
                         >
-                          <Code2 aria-hidden="true" />
-                        </SidebarMenuAction>
-                        {onDeletePage && route.path !== "/" ? (
+                          {routeOpenable(route) ? (
+                            <SidebarMenuButton
+                              type="button"
+                              size="sm"
+                              className="cursor-pointer"
+                              disabled={isDeleting}
+                              isActive={(search.routePath ?? "/") === route.path}
+                              onMouseEnter={() => onPrefetchThemeRoute?.(route)}
+                              onFocus={() => onPrefetchThemeRoute?.(route)}
+                              onClick={() => onOpenThemeRoute?.(route)}
+                              title={`Preview ${route.path}`}
+                            >
+                              <FileCode2 aria-hidden="true" />
+                              <span>
+                                {route.path === "/" ? "Home /" : route.path}
+                              </span>
+                              {isDeleting ? (
+                                <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                                  Deleting…
+                                </span>
+                              ) : null}
+                            </SidebarMenuButton>
+                          ) : (
+                            // A pattern, listed for what it is: no address to
+                            // preview, and its source one click away.
+                            <SidebarMenuButton
+                              type="button"
+                              size="sm"
+                              disabled
+                              title={`${route.path} needs a concrete address to preview. Open its source instead.`}
+                            >
+                              <FileCode2 aria-hidden="true" />
+                              <span>{route.path}</span>
+                              <span className="ml-auto shrink-0 text-[10px]">
+                                {isDeleting ? "Deleting…" : "Pattern"}
+                              </span>
+                            </SidebarMenuButton>
+                          )}
+                          {/* Opening the source is a deliberate act, not what every
+                              click on a page happens to do. */}
                           <SidebarMenuAction
                             type="button"
-                            aria-label={`Delete page ${route.path}`}
-                            title={`Delete page ${route.path}`}
-                            className="opacity-0 transition-opacity focus-visible:opacity-100 group-focus-within/page:opacity-100 group-hover/page:opacity-100"
-                            onClick={() => {
-                              setPageDeleteError(null);
-                              setPageToDelete(route);
-                            }}
+                            disabled={isDeleting}
+                            aria-label={`Open ${route.sourcePath}`}
+                            title={`Open ${route.sourcePath}`}
+                            className="right-8 opacity-0 transition-opacity focus-visible:opacity-100 group-focus-within/page:opacity-100 group-hover/page:opacity-100"
+                            onClick={() => onOpenThemeRouteCode?.(route)}
                           >
-                            <Trash2 aria-hidden="true" />
+                            <Code2 aria-hidden="true" />
                           </SidebarMenuAction>
-                        ) : null}
+                          {onDeletePage && route.path !== "/" ? (
+                            <SidebarMenuAction
+                              type="button"
+                              disabled={isDeleting}
+                              aria-label={`Delete page ${route.path}`}
+                              title={`Delete page ${route.path}`}
+                              className="opacity-0 transition-opacity focus-visible:opacity-100 group-focus-within/page:opacity-100 group-hover/page:opacity-100"
+                              onClick={() => {
+                                setPageDeleteError(null);
+                                setPageToDelete(route);
+                              }}
+                            >
+                              <Trash2 aria-hidden="true" />
+                            </SidebarMenuAction>
+                          ) : null}
+                        </SidebarMenuItem>
+                      );
+                    })}
+                    {addingPageMutations.map((mutation) => (
+                      <SidebarMenuItem
+                        key={`pending:${mutation.sourcePath}:${mutation.routePath}`}
+                        className="opacity-70"
+                      >
+                        <SidebarMenuButton type="button" size="sm" disabled>
+                          <FileCode2 aria-hidden="true" />
+                          <span>{mutation.routePath}</span>
+                          <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                            Adding…
+                          </span>
+                        </SidebarMenuButton>
                       </SidebarMenuItem>
                     ))}
                   </SidebarMenu>

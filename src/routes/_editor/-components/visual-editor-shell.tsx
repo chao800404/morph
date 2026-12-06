@@ -587,10 +587,12 @@ import {
 } from "./editor-code-selection";
 import { EditorPathNavigator } from "./editor-path-navigator";
 import { EditorReleaseHistoryDialog } from "./editor-release-history";
+import { planNewThemePage } from "@/lib/storefront/compiler/theme-page-scaffold";
 import {
   EditorSectionsPanel,
   type EditableNodeSelectRow,
   type EditorEditableNodeDeleteResult,
+  type PendingPageMutation,
 } from "./editor-sections-panel";
 import type {
   InspectorHistoryAnswered,
@@ -8513,25 +8515,75 @@ export function VisualEditorShell({
    * what it was built with, and is reconnected so that is regenerated.
    * Either way the editor opens the new page once the preview can show it.
    */
+  const [pendingPageMutations, setPendingPageMutations] = useState<
+    readonly PendingPageMutation[]
+  >([]);
+  const addPendingPageMutation = useCallback(
+    (mutation: PendingPageMutation) => {
+      setPendingPageMutations((current) => [
+        ...current.filter(
+          (entry) =>
+            !(
+              entry.sourcePath === mutation.sourcePath &&
+              entry.kind === mutation.kind
+            ),
+        ),
+        mutation,
+      ]);
+    },
+    [],
+  );
+  const removePendingPageMutation = useCallback(
+    (sourcePath: string, kind: PendingPageMutation["kind"]) => {
+      setPendingPageMutations((current) =>
+        current.filter(
+          (entry) =>
+            !(entry.sourcePath === sourcePath && entry.kind === kind),
+        ),
+      );
+    },
+    [],
+  );
+
   const handleAddPage = useCallback(
     async (routePath: string) => {
+      const planned = planNewThemePage({
+        requestedPath: routePath,
+        existingPaths: themeFiles.map((file) => file.path),
+      });
+      const optimisticRoutePath = planned.ok ? planned.routePath : routePath;
+      const optimisticSourcePath = planned.ok
+        ? planned.sourcePath
+        : `src/routes/${routePath.replace(/^\//, "")}.tsx`;
+      addPendingPageMutation({
+        routePath: optimisticRoutePath,
+        sourcePath: optimisticSourcePath,
+        kind: "adding",
+      });
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
-      const result = await sendEditorWrite(
-        { storefrontId: context.storefront.id, themeId: context.theme.id },
-        "theme",
-        () =>
-          createStorefrontThemePage({
-            data: {
-              storefrontId: context.storefront.id,
-              themeId: context.theme.id,
-              routePath,
-              expectedSourceGeneration,
-            },
-          }),
-      );
+      let result: Awaited<ReturnType<typeof createStorefrontThemePage>> | undefined;
+      try {
+        result = await sendEditorWrite(
+          { storefrontId: context.storefront.id, themeId: context.theme.id },
+          "theme",
+          () =>
+            createStorefrontThemePage({
+              data: {
+                storefrontId: context.storefront.id,
+                themeId: context.theme.id,
+                routePath,
+                expectedSourceGeneration,
+              },
+            }),
+        );
+      } catch (error) {
+        removePendingPageMutation(optimisticSourcePath, "adding");
+        throw error;
+      }
       if (result?.success !== true) {
+        removePendingPageMutation(optimisticSourcePath, "adding");
         // A conflict is somebody else's work, not a bad path. Refreshing is
         // what lets the author see it before deciding what to do, and is the
         // one thing that must not happen quietly.
@@ -8564,23 +8616,29 @@ export function VisualEditorShell({
           sourceGeneration: generation,
         };
         requirePageSource(generation, result.data.routePath);
-        const refreshed = refetchThemeFiles();
+        void refetchThemeFiles().finally(() =>
+          removePendingPageMutation(optimisticSourcePath, "adding"),
+        );
         notifyPreviewOfRouteChange(result.data.routePath);
-        await refreshed;
       } else {
-        await refetchThemeFiles();
+        void refetchThemeFiles().finally(() =>
+          removePendingPageMutation(optimisticSourcePath, "adding"),
+        );
         notifyPreviewOfRouteChange(result.data.routePath);
       }
       toast.success(`Added ${result.data.routePath}`);
       return { ok: true };
     },
     [
+      addPendingPageMutation,
       context.storefront.id,
       context.theme.id,
       notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
+      removePendingPageMutation,
       requirePageSource,
+      themeFiles,
       workspaceScope,
     ],
   );
@@ -8593,25 +8651,37 @@ export function VisualEditorShell({
       if (!file) {
         return { ok: false, reason: "This page is no longer in the theme." };
       }
+      addPendingPageMutation({
+        routePath: route.path,
+        sourcePath: route.sourcePath,
+        kind: "deleting",
+      });
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
-      const result = await sendEditorWrite(
-        { storefrontId: context.storefront.id, themeId: context.theme.id },
-        "theme",
-        () =>
-          deleteStorefrontThemePage({
-            data: {
-              storefrontId: context.storefront.id,
-              themeId: context.theme.id,
-              sourcePath: route.sourcePath,
-              expectedFileId: file.id,
-              expectedVersion: file.version,
-              expectedSourceGeneration,
-            },
-          }),
-      );
+      let result: Awaited<ReturnType<typeof deleteStorefrontThemePage>> | undefined;
+      try {
+        result = await sendEditorWrite(
+          { storefrontId: context.storefront.id, themeId: context.theme.id },
+          "theme",
+          () =>
+            deleteStorefrontThemePage({
+              data: {
+                storefrontId: context.storefront.id,
+                themeId: context.theme.id,
+                sourcePath: route.sourcePath,
+                expectedFileId: file.id,
+                expectedVersion: file.version,
+                expectedSourceGeneration,
+              },
+            }),
+        );
+      } catch (error) {
+        removePendingPageMutation(route.sourcePath, "deleting");
+        throw error;
+      }
       if (result?.success !== true) {
+        removePendingPageMutation(route.sourcePath, "deleting");
         if (result?.error === "SOURCE_GENERATION_CONFLICT") {
           await queryClient.invalidateQueries({
             queryKey: storefrontThemeFileQueries.tree(
@@ -8634,7 +8704,9 @@ export function VisualEditorShell({
         sourceGeneration: result.data.sourceGeneration,
       };
       requirePageSource(result.data.sourceGeneration, null);
-      const refreshed = refetchThemeFiles();
+      void refetchThemeFiles().finally(() =>
+        removePendingPageMutation(route.sourcePath, "deleting"),
+      );
       // The routes the preview was built with no longer match the theme, and
       // the author may be standing on the page that just went. A preview
       // that keeps its frame is sent to the home page first, so the reload
@@ -8669,16 +8741,17 @@ export function VisualEditorShell({
           setPendingRoutePath("/");
         }
       }
-      await refreshed;
       toast.success(`Deleted ${result.data.routePath}`);
       return { ok: true };
     },
     [
+      addPendingPageMutation,
       context.storefront.id,
       context.theme.id,
       notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
+      removePendingPageMutation,
       requirePageSource,
       search.routePath,
       themeFiles,
@@ -23799,6 +23872,7 @@ export function VisualEditorShell({
           onDeletePage={
             sectionsUnavailableForFramework ? undefined : handleDeletePage
           }
+          pendingPageMutations={pendingPageMutations}
           sectionOptions={routeSectionOptions}
           onAddSection={
             activeThemeRoute && !sectionsUnavailableForFramework

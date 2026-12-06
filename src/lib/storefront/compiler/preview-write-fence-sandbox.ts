@@ -150,6 +150,8 @@ export type FencedWriteRequest =
       staging: string | null;
       /** Staged paths, relative to both `staging` and `root`. */
       files: readonly string[];
+      /** Small text files written atomically inside the lock without a staging dir. */
+      inlineFiles?: ReadonlyArray<Readonly<{ path: string; content: string }>>;
       /** Paths relative to `root` the plan no longer has. */
       prune: readonly string[];
       /** The version each Theme file was laid out from. */
@@ -562,7 +564,14 @@ export function applyFencedRequest(
       );
     }
 
-    if (request.prune.length > 0 || request.files.length > 0) {
+    const inlineFiles = Array.isArray(request.inlineFiles)
+      ? request.inlineFiles
+      : [];
+    if (
+      request.prune.length > 0 ||
+      request.files.length > 0 ||
+      inlineFiles.length > 0
+    ) {
       io.writeText(request.marker.path, request.marker.dirty);
       committedMarker = null;
     }
@@ -594,6 +603,15 @@ export function applyFencedRequest(
         io.within(request.staging!, relative),
         io.within(request.root, relative),
       );
+    }
+    for (const entry of inlineFiles) {
+      const placed = io.within(request.root, entry.path);
+      if (request.content && entry.path === request.content.path) {
+        if (ticketOf(io.readText(placed)) > ticketOf(entry.content)) {
+          continue;
+        }
+      }
+      io.writeText(placed, entry.content);
     }
     if (request.content) {
       // Whatever is in place now names the server running, if one is.
@@ -649,7 +667,10 @@ export function applyFencedRequest(
     }
     return {
       refused: [],
-      changed: [...request.files],
+      changed: [
+        ...request.files,
+        ...inlineFiles.map((entry) => entry.path),
+      ],
       unchanged: [],
       committed,
       ...(request.claim ? { ownership: "owner" as const } : {}),

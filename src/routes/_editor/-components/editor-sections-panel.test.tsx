@@ -225,6 +225,47 @@ describe("EditorSectionsPanel pages", () => {
       screen.getByText(/restored from the file history in Code mode/i),
     ).toBeTruthy();
   });
+
+  it("renders optimistic Adding… and Deleting… rows without duplicating committed routes", () => {
+    renderPanel(vi.fn(), vi.fn(), {
+      themeRoutes: routes,
+      onDeletePage: vi.fn(),
+      pendingPageMutations: [
+        {
+          routePath: "/faq",
+          sourcePath: "src/routes/faq.tsx",
+          kind: "adding",
+        },
+        {
+          // Already present in `routes` — must not duplicate `/about`.
+          routePath: "/about",
+          sourcePath: "src/routes/about.tsx",
+          kind: "adding",
+        },
+        {
+          routePath: "/products",
+          sourcePath: "src/routes/products.index.tsx",
+          kind: "deleting",
+        },
+      ],
+    });
+
+    const faqRow = screen.getByText("/faq").closest("button");
+    expect(faqRow?.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Adding…")).toBeTruthy();
+
+    expect(screen.getAllByText("/about")).toHaveLength(1);
+
+    const productsRow = screen.getByText("/products").closest("button");
+    expect(productsRow?.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Deleting…")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Delete page /products" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Open src/routes/products.index.tsx" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
 });
 
 describe("EditorSectionsPanel visibility controls", () => {

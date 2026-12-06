@@ -5333,7 +5333,11 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       // and before its fenced step runs.
       const ownExec = harness.session.exec.bind(harness.session);
       const fencedStarts: Array<{
-        request: { marker: { requireExpected?: boolean }; files: string[] };
+        request: {
+          marker: { requireExpected?: boolean };
+          files: string[];
+          inlineFiles?: Array<{ path: string }>;
+        };
         pageOnDiskAfter: boolean;
       }> = [];
       (harness.session as { exec: unknown }).exec = async (command: string) => {
@@ -5365,7 +5369,10 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(fencedStarts).toHaveLength(2);
       // The delta required the marker it read, and laid nothing out.
       expect(fencedStarts[0]!.request.marker.requireExpected).toBe(true);
-      expect(fencedStarts[0]!.request.files).toContain("src/routes/about.tsx");
+      expect([
+        ...fencedStarts[0]!.request.files,
+        ...(fencedStarts[0]!.request.inlineFiles ?? []).map((f) => f.path),
+      ]).toContain("src/routes/about.tsx");
       expect(fencedStarts[0]!.pageOnDiskAfter).toBe(false);
       // Then the whole workspace, and a new Vite, as before.
       expect(fencedStarts[1]!.request.marker.requireExpected).toBeUndefined();
@@ -5743,6 +5750,83 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
       expect(getProcessCalls).toBe(0);
       expect(result.ok && result.timings.reusedProcess).toBe(true);
+    });
+
+    it("inlines small route-delta add/delete files into op:start without staging dir RPCs and preserves newer content tickets", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      answering(harness);
+      await startPages(harness);
+      serving(harness);
+
+      // Seed a newer content snapshot on disk (ticket 99 > default 0) to
+      // prove inlineFiles still respects ticket ordering under the fence.
+      const newerSnapshot = JSON.stringify({
+        templates: {},
+        pages: {},
+        contentTicket: 99,
+      });
+      harness.written.set("/workspace/.morph-preview-content.json", newerSnapshot);
+
+      harness.writePaths.length = 0;
+      const startRequests: Array<Record<string, unknown>> = [];
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: unknown }).exec = async (command: string) => {
+        const fenced = /^node (\S+) (\S+)$/.exec(command);
+        if (fenced) {
+          const parsed = JSON.parse(
+            harness.written.get(fenced[2]!) ?? "null",
+          ) as Record<string, unknown> | null;
+          if (parsed?.op === "start") startRequests.push(parsed);
+        }
+        return ownExec(command);
+      };
+
+      const added = await startPages(harness, [ABOUT]);
+      expect(added.ok, !added.ok ? added.errorMessage : "").toBe(true);
+      expect(
+        harness.writePaths.filter((p) =>
+          p.startsWith(PREVIEW_START_STAGING_PREFIX),
+        ),
+      ).toEqual([]);
+      expect(added.ok && added.timings.mkdirCalls).toBe(0);
+      expect(added.ok && added.timings.writeCalls).toBe(0);
+      expect(added.ok && added.timings.workspaceMaterializeMs).toBe(0);
+      expect(startRequests.at(-1)).toMatchObject({
+        op: "start",
+        staging: null,
+        files: [],
+        prune: [],
+      });
+      expect(
+        (startRequests.at(-1)?.inlineFiles as Array<{ path: string }>).map(
+          (f) => f.path,
+        ),
+      ).toContain("src/routes/about.tsx");
+      expect(harness.written.get(ABOUT_ON_DISK)).toContain(
+        'createFileRoute("/about")',
+      );
+      expect(
+        JSON.parse(harness.written.get("/workspace/.morph-preview-content.json")!)
+          .contentTicket,
+      ).toBe(99);
+
+      harness.writePaths.length = 0;
+      const deleted = await startPages(harness, []);
+      expect(deleted.ok, !deleted.ok ? deleted.errorMessage : "").toBe(true);
+      expect(
+        harness.writePaths.filter((p) =>
+          p.startsWith(PREVIEW_START_STAGING_PREFIX),
+        ),
+      ).toEqual([]);
+      expect(deleted.ok && deleted.timings.mkdirCalls).toBe(0);
+      expect(deleted.ok && deleted.timings.writeCalls).toBe(0);
+      expect(startRequests.at(-1)).toMatchObject({
+        op: "start",
+        staging: null,
+        files: [],
+        prune: ["src/routes/about.tsx"],
+      });
+      expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
     });
   });
 });

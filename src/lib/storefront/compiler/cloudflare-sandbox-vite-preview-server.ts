@@ -754,6 +754,7 @@ function isContainerStartFailure(error: unknown): boolean {
 type StagedStart = {
   staging: string | null;
   files: string[];
+  inlineFiles?: ReadonlyArray<Readonly<{ path: string; content: string }>>;
   prune: string[];
 };
 
@@ -1634,6 +1635,37 @@ export class CloudflareSandboxVitePreviewServer {
           !isBinaryWorkspaceFile(file) &&
           "content" in file,
       );
+      const prune =
+        update === "route-delta"
+          ? (() => {
+              const planned = new Set(workspaceFiles.map((file) => file.path));
+              return [...changedPaths]
+                .filter((path) => !planned.has(path))
+                .map(workspaceRelative);
+            })()
+          : [];
+      const stagedRouteFiles = stagedFiles.filter((file) =>
+        file.path.startsWith(`${WORKSPACE_ROOT}/src/routes/`),
+      ).length;
+      const totalInlineBytes = stagedFiles.reduce(
+        (sum, file) => sum + file.content.length,
+        0,
+      );
+      if (
+        stagedRouteFiles <= 1 &&
+        stagedFiles.length <= 3 &&
+        totalInlineBytes <= 256 * 1024
+      ) {
+        return {
+          staging: null,
+          files: [],
+          inlineFiles: stagedFiles.map((file) => ({
+            path: workspaceRelative(file.path),
+            content: file.content,
+          })),
+          prune,
+        };
+      }
       const targetDirs =
         stagedFiles.length > 0
           ? [
@@ -1654,14 +1686,10 @@ export class CloudflareSandboxVitePreviewServer {
         ),
       );
       const files = stagedFiles.map((file) => workspaceRelative(file.path));
-      if (update !== "route-delta") return { staging, files, prune: [] };
-      const planned = new Set(workspaceFiles.map((file) => file.path));
       return {
         staging,
         files,
-        prune: [...changedPaths]
-          .filter((path) => !planned.has(path))
-          .map(workspaceRelative),
+        prune,
       };
     } catch (error) {
       // Any failure clears its own staging, and only that (user,
@@ -2527,6 +2555,9 @@ export class CloudflareSandboxVitePreviewServer {
           root: "/workspace",
           staging: staged.staging,
           files: staged.files,
+          ...(staged.inlineFiles?.length
+            ? { inlineFiles: staged.inlineFiles }
+            : {}),
           prune: staged.prune,
           versions: input.fileVersions ?? {},
           generation: input.sourceGeneration ?? null,
