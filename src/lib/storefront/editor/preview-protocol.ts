@@ -448,6 +448,7 @@ export type EditorToPreviewMessage =
       /** The sandbox finished writing this source revision. */
       type: "morph:storefront-preview-theme-files-written";
       styleRevision: number;
+      fixedPage?: { routePath: string; added: boolean };
     }
   | {
       /** Authenticated public catalog DTO returned for a preview loader. */
@@ -771,6 +772,7 @@ export type PreviewToEditorMessage =
   | {
       type: "morph:storefront-preview-theme-files-applied";
       styleRevision: number;
+      fixedPageApplied?: true;
     }
   | {
       type: "morph:storefront-preview-theme-files-failed";
@@ -1625,10 +1627,23 @@ export function parseEditorToPreviewMessage(
               : {}),
           }
         : null;
-    case "morph:storefront-preview-theme-files-written":
-      return isSafeRevision(value.styleRevision)
-        ? { type: value.type, styleRevision: value.styleRevision }
+    case "morph:storefront-preview-theme-files-written": {
+      if (!isSafeRevision(value.styleRevision)) return null;
+      const fixedPage = value.fixedPage;
+      if (fixedPage === undefined) {
+        return { type: value.type, styleRevision: value.styleRevision };
+      }
+      return isRecord(fixedPage) &&
+        isBoundedString(fixedPage.routePath, 240) &&
+        /^\/[a-z0-9][a-z0-9-]*$/.test(fixedPage.routePath) &&
+        typeof fixedPage.added === "boolean"
+        ? {
+            type: value.type,
+            styleRevision: value.styleRevision,
+            fixedPage: { routePath: fixedPage.routePath, added: fixedPage.added },
+          }
         : null;
+    }
     case "morph:storefront-preview-catalog-response":
       return isSafeRevision(value.requestId) &&
         typeof value.ok === "boolean" &&
@@ -1895,6 +1910,13 @@ export function parsePreviewToEditorMessage(
           }
         : null;
     case "morph:storefront-preview-theme-files-applied":
+      return isSafeRevision(value.styleRevision)
+        ? {
+            type: value.type,
+            styleRevision: value.styleRevision,
+            ...(value.fixedPageApplied === true ? { fixedPageApplied: true } : {}),
+          }
+        : null;
     case "morph:storefront-preview-theme-files-failed":
       return isSafeRevision(value.styleRevision)
         ? { type: value.type, styleRevision: value.styleRevision }

@@ -813,7 +813,7 @@ describe("confirming the Theme source the editor is waiting on", () => {
   it("does not acknowledge a CSS payload before the component payload finishes", async () => {
     const source = BRIDGE.slice(
       BRIDGE.indexOf("let pendingStyleRevision = null;"),
-      BRIDGE.indexOf("function acknowledgePendingStyleRevision()"),
+      BRIDGE.indexOf("function acknowledgePendingStyleRevision("),
     );
     const hotSource = BRIDGE.slice(
       BRIDGE.indexOf("if (import.meta.hot) {"),
@@ -867,6 +867,25 @@ describe("confirming the Theme source the editor is waiting on", () => {
       await done;
     }
     expect(acknowledge).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses in-place routing when the batch includes another file", () => {
+    const source = BRIDGE.slice(
+      BRIDGE.indexOf("function fixedPageHmrPayload("),
+      BRIDGE.indexOf("async function applyFixedPageRouteTree("),
+    );
+    const accepts = new Function(source + "\nreturn fixedPageHmrPayload;")();
+    const page = "/src/routes/added.tsx";
+    const update = (path: string) => ({
+      type: "update",
+      updates: [{ type: "js-update", path, acceptedPath: path }],
+    });
+    expect(accepts(update(page), page)).toBe(true);
+    expect(accepts(update(page + "?tsr-split=component"), page)).toBe(true);
+    expect(accepts(update(page + "?other"), page)).toBe(false);
+    expect(accepts(update("/src/routeTree.gen.ts"), page)).toBe(true);
+    expect(accepts(update("/src/routes/index.tsx"), page)).toBe(false);
+    expect(accepts({ type: "error" }, page)).toBe(false);
   });
 
   it("applies Vite's native HMR payload over the preview HTTP bridge", () => {
@@ -929,7 +948,7 @@ describe("confirming the Theme source the editor is waiting on", () => {
 
   it("confirms each revision once", () => {
     const acknowledgment = BRIDGE.slice(
-      BRIDGE.indexOf("function acknowledgePendingStyleRevision()"),
+      BRIDGE.indexOf("function acknowledgePendingStyleRevision("),
     );
     expect(acknowledgment).toContain("pendingStyleRevision = null;");
   });

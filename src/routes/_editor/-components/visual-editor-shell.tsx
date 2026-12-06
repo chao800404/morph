@@ -6527,10 +6527,17 @@ export function VisualEditorShell({
   // announces its new document. An added page is opened only then, since
   // the document on screen before it has no such route.
   const routeChangeGoToRef = useRef<string | null>(null);
+  type FixedPageChange = {
+    routePath: string;
+    added: boolean;
+    sourceGeneration: number;
+  };
+  const routeChangeMutationRef = useRef<FixedPageChange | null>(null);
   const routeChangeReloadRef = useRef<{
     key: string | null;
     readySequence: number;
     styleRevision: number;
+    fixedPageAttempt?: { id: string; sourceGeneration: number };
     timer: number;
   } | null>(null);
   /** Ends a route change: what it still owed is done or given up. */
@@ -6538,13 +6545,16 @@ export function VisualEditorShell({
     const reload = routeChangeReloadRef.current;
     if (reload) window.clearTimeout(reload.timer);
     routeChangeReloadRef.current = null;
+    routeChangeMutationRef.current = null;
     const goTo = routeChangeGoToRef.current;
     routeChangeGoToRef.current = null;
     if (reconnect) dispatchPreviewLifecycle({ type: "manual-recovery" });
     if (goTo !== null) setPendingRoutePath(goTo);
   }, []);
   /** Tells the kept frame its files were written; set where it can post. */
-  const announceRouteChangeToFrameRef = useRef<() => number | null>(
+  const announceRouteChangeToFrameRef = useRef<
+    (fixedPage?: FixedPageChange) => number | null
+  >(
     () => null,
   );
   const previewServerAnsweredAtRef = useRef({ data: 0, error: 0 });
@@ -6591,8 +6601,19 @@ export function VisualEditorShell({
       id: asked.id,
       reused,
     });
+    const answer = previewServer.data?.success ? previewServer.data.data : null;
+    const mutation = routeChangeMutationRef.current;
+    const verified = answer?.verifiedFixedPage;
+    const fixedPage =
+      mutation &&
+      answer?.attemptId &&
+      verified?.routePath === mutation.routePath &&
+      verified.added === mutation.added &&
+      verified.sourceGeneration === mutation.sourceGeneration
+        ? mutation
+        : undefined;
     const styleRevision = reused
-      ? announceRouteChangeToFrameRef.current()
+      ? announceRouteChangeToFrameRef.current(fixedPage)
       : null;
     if (styleRevision === null) {
       // The server was replaced, and the frame with it (the event above).
@@ -6605,6 +6626,9 @@ export function VisualEditorShell({
       key: previewLifecycle.key,
       readySequence: previewLifecycle.readySequence,
       styleRevision,
+      ...(fixedPage && answer?.attemptId
+        ? { fixedPageAttempt: { id: answer.attemptId, sourceGeneration: fixedPage.sourceGeneration } }
+        : {}),
       timer: window.setTimeout(
         () => settleRouteChange(true),
         ROUTE_CHANGE_RELOAD_WAIT_MS,
@@ -8487,6 +8511,11 @@ export function VisualEditorShell({
       }
       const generation = result.data.sourceGeneration;
       if (typeof generation === "number") {
+        routeChangeMutationRef.current = {
+          routePath: result.data.routePath,
+          added: true,
+          sourceGeneration: generation,
+        };
         requirePageSource(generation, result.data.routePath);
         const refreshed = refetchThemeFiles();
         notifyPreviewOfRouteChange(result.data.routePath);
@@ -8552,6 +8581,11 @@ export function VisualEditorShell({
       useThemeWorkspaceStore
         .getState()
         .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
+      routeChangeMutationRef.current = {
+        routePath: result.data.routePath,
+        added: false,
+        sourceGeneration: result.data.sourceGeneration,
+      };
       requirePageSource(result.data.sourceGeneration, null);
       const refreshed = refetchThemeFiles();
       // The routes the preview was built with no longer match the theme, and
@@ -9258,7 +9292,9 @@ export function VisualEditorShell({
     [],
   );
   const resyncUnackedSectionPresentationRef = useRef<() => void>(() => {});
-  const resyncReturnedPagePresentationRef = useRef<() => void>(() => {});
+  const resyncReturnedPagePresentationRef = useRef<
+    (includePreviouslyAcknowledged?: boolean) => void
+  >(() => {});
 
   // A preview that reads content on its server shows a saved edit only once
   // the drafts are synced into it and it confirms reading them (A6b-2,
@@ -9739,7 +9775,7 @@ export function VisualEditorShell({
   // files out. The page is given a revision with no files and told it was
   // written, which is what makes it pull what the dev server broadcast for
   // them (the framework's full reload).
-  announceRouteChangeToFrameRef.current = () => {
+  announceRouteChangeToFrameRef.current = (fixedPage) => {
     const frame = previewIframeRef.current?.contentWindow;
     if (!frame) return null;
     const styleRevision = latestStyleRevisionRef.current + 1;
@@ -9752,6 +9788,7 @@ export function VisualEditorShell({
     postEditorToPreviewMessage(frame, {
       type: "morph:storefront-preview-theme-files-written",
       styleRevision,
+      ...(fixedPage ? { fixedPage: { added: fixedPage.added, routePath: fixedPage.routePath } } : {}),
     });
     return styleRevision;
   };
@@ -15268,6 +15305,39 @@ export function VisualEditorShell({
         return;
       }
       if (message.type === "morph:storefront-preview-theme-files-applied") {
+        const waiting = routeChangeReloadRef.current;
+        if (
+          waiting?.fixedPageAttempt &&
+          waiting.styleRevision === message.styleRevision
+        ) {
+          if (!message.fixedPageApplied) return;
+          const answer = previewServerDataRef.current;
+          const accepted = useThemeWorkspaceStore
+            .getState()
+            .getAcceptedSourceGeneration(workspaceScope);
+          const superseded =
+            answer?.success !== true ||
+            answer.data.attemptId !== waiting.fixedPageAttempt.id ||
+            accepted !== waiting.fixedPageAttempt.sourceGeneration ||
+            message.styleRevision !== latestStyleRevisionRef.current;
+          const deleted = routeChangeMutationRef.current?.added === false;
+          if (!superseded) {
+            confirmPreviewStyleRevision({
+              previewKey,
+              styleRevision: message.styleRevision,
+            });
+          }
+          settleRouteChange(superseded);
+          if (!superseded && deleted) {
+            // The home document can report while the editor still names the
+            // deleted route. Ask again with the editor's current route and
+            // replay its saved presentation through the existing checks.
+            returnFrameToPageRef.current();
+            resyncReturnedPagePresentationRef.current(true);
+          }
+          return;
+        }
+        if (message.fixedPageApplied) return;
         confirmPreviewStyleRevision({
           previewKey,
           styleRevision: message.styleRevision,
@@ -17737,8 +17807,11 @@ export function VisualEditorShell({
       presentationPostViaRef.current = null;
     }
   };
-  resyncReturnedPagePresentationRef.current = () => {
-    replayBoundSections(undefined, "replace-pending");
+  resyncReturnedPagePresentationRef.current = (includePreviouslyAcknowledged) => {
+    if (!frameShowsEditorPageRef.current()) return;
+    // Layout slots keep the same template and section IDs across pages, but
+    // their acknowledgement still names the page it was issued for.
+    replayBoundSections(undefined, includePreviouslyAcknowledged ? false : "replace-pending");
   };
 
   useEffect(() => {

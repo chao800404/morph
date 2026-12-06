@@ -5156,6 +5156,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       if (added.ok) {
         expect(added.timings.reusedProcess).toBe(true);
         expect(added.routeManifest?.status).toBe("ok");
+        expect(added.verifiedFixedPage).toEqual({ routePath: "/about", added: true });
       }
 
       const removed = await startPages(harness);
@@ -5167,6 +5168,9 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(removeStart.routeGate).toMatchObject({ outcome: "passed" });
       expect(harness.deletedPaths).toContain(ABOUT_ON_DISK);
       expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
+      if (removed.ok) {
+        expect(removed.verifiedFixedPage).toEqual({ routePath: "/about", added: false });
+      }
       expect(harness.killed).toEqual([]);
       expect(harness.commands).toHaveLength(1);
     });

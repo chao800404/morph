@@ -386,6 +386,8 @@ export type StartPreviewServerResult =
        * transport. Shadow mode: nothing decides anything from it.
        */
       routeManifest?: RouteManifestCapture;
+      /** The fixed page whose only source change cleared the live route gate. */
+      verifiedFixedPage?: Readonly<{ routePath: string; added: boolean }>;
       /**
        * The bridge this start's plan laid out and the instance serving it.
        * Null (or absent, from an older transport) is unknown. It names what
@@ -499,6 +501,19 @@ function routeGatePagePath(file: string): string | null {
     return null;
   }
   return route.path;
+}
+
+/** Only a single flat page goes through the in-place client router update. */
+function verifiedFixedPageDelta(gate: {
+  added: readonly string[];
+  removed: readonly string[];
+}) {
+  if (gate.added.length + gate.removed.length !== 1) return undefined;
+  const file = gate.added[0] ?? gate.removed[0];
+  const match = /^src\/routes\/([a-z0-9][a-z0-9-]*)\.tsx$/.exec(file);
+  const routePath = routeGatePagePath(file);
+  if (!match || routePath !== "/" + match[1]) return undefined;
+  return { routePath, added: gate.added.length === 1 };
 }
 
 /** What a route file's own elements carry in the preview's HTML. */
@@ -2747,6 +2762,10 @@ export class CloudflareSandboxVitePreviewServer {
           warnings: prepared.previewWarnings,
           logs,
           serving,
+          verifiedFixedPage:
+            workspaceUpdate === "route-delta" && gateCapture && pendingGate
+              ? verifiedFixedPageDelta(pendingGate)
+              : undefined,
           routeManifest:
             gateCapture ?? (await readPreviewRouteManifest(session, prepared)),
         };

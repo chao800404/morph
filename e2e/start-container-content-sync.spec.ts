@@ -331,6 +331,24 @@ test.describe("Start preview content sync on the container transport", () => {
           (node as unknown as { morphKeptFrame?: true }).morphKeptFrame === true,
       ));
 
+    const routeUpdates: Array<{ document: string; revision: number }> = [];
+    await page.exposeFunction("recordFixedPageUpdate", (document: string, revision: number) => {
+      routeUpdates.push({ document, revision });
+    });
+    await element.evaluate((iframe) => {
+      window.addEventListener("message", (event) => {
+        if (
+          !(iframe instanceof HTMLIFrameElement) ||
+          event.source !== iframe.contentWindow ||
+          event.data?.type !== "morph:storefront-preview-theme-files-applied" ||
+          event.data?.fixedPageApplied !== true
+        ) return;
+        void (window as unknown as {
+          recordFixedPageUpdate: (document: string, revision: number) => Promise<void>;
+        }).recordFixedPageUpdate(event.data.previewDocument, event.data.styleRevision);
+      });
+    });
+
     const slug = `route-delta-${randomUUID().slice(0, 8)}`;
     const routePath = `/${slug}`;
     const marker = `src/routes/${slug}.tsx`;
@@ -360,9 +378,10 @@ test.describe("Start preview content sync on the container transport", () => {
     expect
       .soft(
         bridgeTimeline.splice(0),
-        "the added route preloads the bridge once",
+        "the added route uses the hydrated bridge",
       )
-      .toEqual(["request", "hydrated"]);
+      .toEqual([]);
+    await expect.poll(() => routeUpdates.length).toBe(1);
     const phasesBeforeDelete = phases.length;
     // The action sits under the page row's own button; invoke it itself.
     await page
@@ -380,16 +399,17 @@ test.describe("Start preview content sync on the container transport", () => {
       .toBeVisible({ timeout: 120_000 })
       .then(() => true)
       .catch(() => false);
-    await expect.poll(
-      () => phases.slice(phasesBeforeDelete).includes("ready"),
-      { timeout: 120_000, message: "the reloaded home document is ready" },
-    ).toBe(true);
+    await expect
+      .poll(() => routeUpdates.length, { message: "the kept home document applied the deletion" })
+      .toBe(2);
+    expect(routeUpdates[1]?.document).toBe(routeUpdates[0]?.document);
+    expect(routeUpdates[1]?.revision).toBeGreaterThan(routeUpdates[0]?.revision ?? -1);
     expect
       .soft(
         bridgeTimeline,
-        "the reloaded home document preloads the bridge once",
+        "the home page uses its existing bridge",
       )
-      .toEqual(["request", "hydrated"]);
+      .toEqual([]);
     const afterDelete = await served(frame, routePath, marker);
     const keptAfterDelete = await frameIsKept().catch(() => false);
 
@@ -412,6 +432,7 @@ test.describe("Start preview content sync on the container transport", () => {
         afterDelete,
         frameShowsHome,
         keptAfterDelete,
+        routeUpdates,
       }),
     });
 
@@ -424,8 +445,8 @@ test.describe("Start preview content sync on the container transport", () => {
     });
     expect.soft(frameShowsPage, "the frame shows the added page").toBe(true);
     expect
-      .soft(documentsAfterAdd, "the frame reloaded for the added route")
-      .toBe(1);
+      .soft(documentsAfterAdd, "the frame kept its document for the added route")
+      .toBe(0);
     expect.soft(keptAfterAdd, "the add kept the editor's frame").toBe(true);
     expect
       .soft(deleteStarts, "the start after the delete kept the dev server")
@@ -440,9 +461,17 @@ test.describe("Start preview content sync on the container transport", () => {
     expect.soft(frameShowsHome, "the frame is back on the home page").toBe(true);
     expect.soft(keptAfterDelete, "the delete kept the editor's frame").toBe(true);
     expect
-      .soft(frameDocuments.length - documentsAfterAdd, "the delete reloaded once")
-      .toBe(1);
-    expect.soft(navigationOrigins, "no reload raced the one already requested")
-      .toHaveLength(2);
+      .soft(frameDocuments.length - documentsAfterAdd, "the delete kept its document")
+      .toBe(0);
+    expect.soft(navigationOrigins, "no new document was requested")
+      .toHaveLength(0);
+
+    const scope = themeScopeFromEditorPath(EDITOR_PATH!);
+    const edited = `After route changes ${randomUUID().slice(0, 8)}`;
+    await expect(page.getByRole("button", { name: "hero", exact: true }))
+      .toBeEnabled({ timeout: 15_000 });
+    await editHero(page, edited);
+    await savedField(page, scope, edited);
+    await expect(frame.getByText(edited).first()).toBeVisible();
   });
 });

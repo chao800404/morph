@@ -434,6 +434,11 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       ...(recoveredFrom ? { recoveredFrom } : {}),
       hoistedContentFields: started.hoistedContentFields,
       workspaceFingerprint,
+      ...(started.verifiedFixedPage && started.attemptId
+        ? {
+            verifiedFixedPage: { ...started.verifiedFixedPage, sourceGeneration },
+          }
+        : {}),
       servingBridge,
       ...(servingBridge
         ? { bridgeCapabilities: [...servingBridge.bridge.capabilities] }
