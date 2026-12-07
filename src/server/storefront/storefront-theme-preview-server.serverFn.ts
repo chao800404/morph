@@ -287,8 +287,14 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       JSON.stringify({
         previewId,
         batchedSnapshot: hasBatchedSnapshot,
+        batchedContent: read.timings.batchedContent,
         ticketMs,
         contentMs,
+        contentD1Ms: read.timings.d1Ms,
+        contentD1SqlMs: read.timings.d1SqlMs,
+        contentAssembleMs: read.timings.assembleMs,
+        contentSignMediaMs: read.timings.signMediaMs,
+        contentHashMs: read.timings.hashMs,
         snapshotMs: snapshotResult.ms,
         preflightMs,
         entryCount: entries.length,
@@ -557,64 +563,131 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
  * the ticket, the hash of its content and the draft versions it was read
  * at (docs/astro-theme-plan.md 6.6).
  */
+type ReadPreviewContentSuccess = Readonly<{
+  ok: true;
+  editorContext: {
+    theme: {
+      framework: string | null;
+      previewRuntime: "client" | "start" | null;
+    };
+    templates: Parameters<typeof createThemePreviewContentSnapshot>[0]["templates"];
+  };
+  previewContent: ThemePreviewContentSnapshot;
+  timings: Readonly<{
+    batchedContent: boolean;
+    d1Ms: number;
+    d1SqlMs: number | null;
+    assembleMs: number;
+    signMediaMs: number;
+    hashMs: number;
+  }>;
+}>;
+
 async function readPreviewContent(input: {
   storefrontId: string;
   themeId: string;
   contentTicket: number;
 }): Promise<
-  | Readonly<{
-      ok: true;
-      editorContext: NonNullable<
-        Awaited<ReturnType<typeof storefrontThemeDal.findEditorContext>>
-      >;
-      previewContent: ThemePreviewContentSnapshot;
-    }>
+  | ReadPreviewContentSuccess
   | Readonly<{ ok: false; failure: ReturnType<typeof fail> }>
 > {
   const { storefrontId, themeId } = input;
-  const read = await readConsistentPreviewContent({
-    readVersions: () =>
-      storefrontPreviewContentTicketDal.readDraftVersions({
+  const batchedRead =
+    typeof storefrontPreviewContentTicketDal.readConsistentContentSnapshot ===
+    "function";
+
+  let theme: ReadPreviewContentSuccess["editorContext"]["theme"];
+  let templates: ReadPreviewContentSuccess["editorContext"]["templates"];
+  let pages: Parameters<typeof createThemePreviewContentSnapshot>[0]["pages"];
+  let versions: string;
+  let d1SqlMs: number | null = null;
+
+  const d1StartedAt = Date.now();
+  if (batchedRead) {
+    const snapshot =
+      await storefrontPreviewContentTicketDal.readConsistentContentSnapshot({
         storefrontId,
         themeId,
-      }),
-    readContent: () =>
-      Promise.all([
-        storefrontThemeDal.findEditorContext(storefrontId, themeId),
-        storefrontPageDal.listDraftDocuments(storefrontId),
-      ]),
+      });
+    if (!snapshot) {
+      return {
+        ok: false,
+        failure: fail("Storefront theme not found", { error: "NOT_FOUND" }),
+      };
+    }
+    theme = snapshot.theme;
+    templates = snapshot.templates;
+    pages = snapshot.pages;
+    versions = snapshot.versions;
+    d1SqlMs = snapshot.d1SqlMs;
+  } else {
+    const read = await readConsistentPreviewContent({
+      readVersions: () =>
+        storefrontPreviewContentTicketDal.readDraftVersions({
+          storefrontId,
+          themeId,
+        }),
+      readContent: () =>
+        Promise.all([
+          storefrontThemeDal.findEditorContext(storefrontId, themeId),
+          storefrontPageDal.listDraftDocuments(storefrontId),
+        ]),
+    });
+    if (!read.ok) {
+      return {
+        ok: false,
+        failure: fail("The drafts are being saved; try the preview again.", {
+          error: read.error,
+        }),
+      };
+    }
+    const [editorContext, draftPages] = read.content;
+    if (!editorContext) {
+      return {
+        ok: false,
+        failure: fail("Storefront theme not found", { error: "NOT_FOUND" }),
+      };
+    }
+    theme = editorContext.theme;
+    templates = editorContext.templates;
+    pages = draftPages;
+    versions = read.versions;
+  }
+  const d1Ms = Date.now() - d1StartedAt;
+
+  const assembleStartedAt = Date.now();
+  const rawSnapshot = await createThemePreviewContentSnapshot({
+    templates,
+    pages,
   });
-  if (!read.ok) {
-    return {
-      ok: false,
-      failure: fail("The drafts are being saved; try the preview again.", {
-        error: read.error,
-      }),
-    };
-  }
-  const [editorContext, pages] = read.content;
-  if (!editorContext) {
-    return {
-      ok: false,
-      failure: fail("Storefront theme not found", { error: "NOT_FOUND" }),
-    };
-  }
+  const assembleMs = Date.now() - assembleStartedAt;
+
   // Library media is readable only with a session the preview page lacks,
   // so the snapshot carries signed addresses for it instead.
-  const content = await withSignedPreviewMedia(
-    await createThemePreviewContentSnapshot({
-      templates: editorContext.templates,
-      pages,
-    }),
-  );
+  const signMediaStartedAt = Date.now();
+  const content = await withSignedPreviewMedia(rawSnapshot);
+  const signMediaMs = Date.now() - signMediaStartedAt;
+
+  const hashStartedAt = Date.now();
+  const contentHash = await previewContentDigest(JSON.stringify(content));
+  const hashMs = Date.now() - hashStartedAt;
+
   return {
     ok: true,
-    editorContext,
+    editorContext: { theme, templates },
     previewContent: {
       ...content,
       contentTicket: input.contentTicket,
-      contentHash: await previewContentDigest(JSON.stringify(content)),
-      contentVersions: read.versions,
+      contentHash,
+      contentVersions: versions,
+    },
+    timings: {
+      batchedContent: batchedRead,
+      d1Ms,
+      d1SqlMs,
+      assembleMs,
+      signMediaMs,
+      hashMs,
     },
   };
 }
