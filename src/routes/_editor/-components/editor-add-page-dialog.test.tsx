@@ -85,4 +85,58 @@ describe("asking for a page in the editor", () => {
     fireEvent.change(input, { target: { value: "/contact" } });
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("closes immediately on submit when optimisticClose is enabled and restores draft + error when reopened", async () => {
+    let resolveAdd: ((value: { ok: boolean; reason?: string }) => void) | null = null;
+    const onAddPage = vi.fn(
+      () =>
+        new Promise<{ ok: boolean; reason?: string }>((resolve) => {
+          resolveAdd = resolve;
+        }),
+    );
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <EditorAddPageDialog
+        open
+        optimisticClose
+        onOpenChange={onOpenChange}
+        existingPaths={existingPaths}
+        onAddPage={onAddPage}
+      />,
+    );
+
+    const input = screen.getByLabelText("Path") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "/about" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add page" }));
+
+    expect(onAddPage).toHaveBeenCalledWith("/about");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    resolveAdd!({ ok: false, reason: "Conflict" });
+
+    rerender(
+      <EditorAddPageDialog
+        open={false}
+        optimisticClose
+        initialValue="/about"
+        initialError="Conflict"
+        onOpenChange={onOpenChange}
+        existingPaths={existingPaths}
+        onAddPage={onAddPage}
+      />,
+    );
+    rerender(
+      <EditorAddPageDialog
+        open
+        optimisticClose
+        initialValue="/about"
+        initialError="Conflict"
+        onOpenChange={onOpenChange}
+        existingPaths={existingPaths}
+        onAddPage={onAddPage}
+      />,
+    );
+
+    expect((screen.getByLabelText("Path") as HTMLInputElement).value).toBe("/about");
+    expect(screen.getByRole("alert").textContent).toContain("Conflict");
+  });
 });

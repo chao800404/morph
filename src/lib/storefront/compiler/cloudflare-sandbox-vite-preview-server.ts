@@ -881,6 +881,8 @@ export type PreviewServerTimings = Readonly<{
   configureLifecycleMs: number;
   processLookupMs: number;
   viteReadyMs: number;
+  claimMs?: number;
+  applyStagedMs?: number;
   reusedProcess: boolean;
 }>;
 
@@ -2157,7 +2159,9 @@ export class CloudflareSandboxVitePreviewServer {
           logs,
         };
       }
+      const claimStartedAt = Date.now();
       const unregistered = await registerClaim();
+      const claimMs = Date.now() - claimStartedAt;
       if (unregistered) return { ok: false, ...unregistered, logs };
 
       // Checks the container's toolchain manifest (read only), reads the
@@ -2600,7 +2604,9 @@ export class CloudflareSandboxVitePreviewServer {
         });
       await beforeContainerStep();
       observation.step = "fence";
+      const applyStagedStartedAt = Date.now();
       let applied = await applyStaged(stagedStart, routeGate);
+      let applyStagedMs = Date.now() - applyStagedStartedAt;
       pendingStaging = null;
       // Another writer marked the workspace after this start read it: the
       // delta applied nothing. When that writer was a start of this same
@@ -2641,7 +2647,9 @@ export class CloudflareSandboxVitePreviewServer {
         pendingStaging = stagedStart.staging;
         await beforeContainerStep();
         observation.step = "fence";
+        const retryApplyStartedAt = Date.now();
         applied = await applyStaged(stagedStart, null);
+        applyStagedMs += Date.now() - retryApplyStartedAt;
         pendingStaging = null;
       }
       observation.step = undefined;
@@ -2956,6 +2964,8 @@ export class CloudflareSandboxVitePreviewServer {
             configureLifecycleMs,
             processLookupMs,
             viteReadyMs: reusedReadyMs,
+            claimMs,
+            applyStagedMs,
             reusedProcess: true,
           },
           hoistedContentFields: prepared.hoistedContentFields,
@@ -3209,6 +3219,8 @@ export class CloudflareSandboxVitePreviewServer {
           configureLifecycleMs,
           processLookupMs,
           viteReadyMs,
+          claimMs,
+          applyStagedMs,
           reusedProcess: false,
         },
         hoistedContentFields: prepared.hoistedContentFields,

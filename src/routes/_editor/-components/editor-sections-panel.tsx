@@ -1022,10 +1022,13 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   );
   const [pagesExpanded, setPagesExpanded] = useState(true);
   const [addPageOpen, setAddPageOpen] = useState(false);
+  const [addPageDraft, setAddPageDraft] = useState<{
+    value: string;
+    error: string;
+  } | null>(null);
   const [pageToDelete, setPageToDelete] = useState<ThemeRouteRecord | null>(
     null,
   );
-  const [pageDeletePending, setPageDeletePending] = useState(false);
   const [pageDeleteError, setPageDeleteError] = useState<string | null>(null);
   const [deleteCandidate, setDeleteCandidate] =
     useState<EditorDeleteCandidate | null>(null);
@@ -1538,7 +1541,10 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                       className="shrink-0 rounded-md p-1 text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring"
                       aria-label="Add page"
                       title="Add page"
-                      onClick={() => setAddPageOpen(true)}
+                      onClick={() => {
+                        setAddPageDraft(null);
+                        setAddPageOpen(true);
+                      }}
                     >
                       <Plus className="size-3.5" aria-hidden="true" />
                     </button>
@@ -2015,15 +2021,56 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
           <EditorAddPageDialog
             open={addPageOpen}
             onOpenChange={setAddPageOpen}
-            existingPaths={themeRoutes.map((route) => route.sourcePath)}
-            onAddPage={onAddPage}
+            optimisticClose
+            initialValue={addPageDraft?.value}
+            initialError={addPageDraft?.error ?? null}
+            existingPaths={[
+              ...themeRoutes.map((route) => route.sourcePath),
+              ...addingPageMutations.map((mutation) => mutation.sourcePath),
+            ]}
+            onAddPage={(routePath) =>
+              onAddPage(routePath)
+                .then((result) => {
+                  if (!result.ok) {
+                    const reason = result.reason ?? "Could not add the page.";
+                    toast.error(reason, {
+                      action: {
+                        label: "Edit path",
+                        onClick: () => {
+                          setAddPageDraft({ value: routePath, error: reason });
+                          setAddPageOpen(true);
+                        },
+                      },
+                    });
+                  } else {
+                    setAddPageDraft(null);
+                  }
+                  return result;
+                })
+                .catch((error: unknown) => {
+                  const reason =
+                    error instanceof Error
+                      ? error.message
+                      : "Could not add the page.";
+                  toast.error(reason, {
+                    action: {
+                      label: "Edit path",
+                      onClick: () => {
+                        setAddPageDraft({ value: routePath, error: reason });
+                        setAddPageOpen(true);
+                      },
+                    },
+                  });
+                  return { ok: false, reason };
+                })
+            }
           />
         ) : null}
 
         <AlertDialog
           open={pageToDelete !== null}
           onOpenChange={(open) => {
-            if (!open && !pageDeletePending) {
+            if (!open) {
               setPageToDelete(null);
               setPageDeleteError(null);
             }
@@ -2046,32 +2093,33 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
               </p>
             ) : null}
             <AlertDialogFooter>
-              <AlertDialogCancel disabled={pageDeletePending}>
-                Cancel
-              </AlertDialogCancel>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
               <AlertDialogAction
-                disabled={pageDeletePending}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 onClick={(event) => {
                   event.preventDefault();
                   const route = pageToDelete;
                   if (!route || !onDeletePage) return;
-                  setPageDeletePending(true);
+                  setPageToDelete(null);
                   setPageDeleteError(null);
                   void onDeletePage(route)
                     .then((result) => {
-                      if (result.ok) {
-                        setPageToDelete(null);
-                        return;
+                      if (!result.ok) {
+                        toast.error(
+                          result.reason ?? "Could not delete the page.",
+                        );
                       }
-                      setPageDeleteError(
-                        result.reason ?? "Could not delete the page.",
-                      );
                     })
-                    .finally(() => setPageDeletePending(false));
+                    .catch((error: unknown) => {
+                      toast.error(
+                        error instanceof Error
+                          ? error.message
+                          : "Could not delete the page.",
+                      );
+                    });
                 }}
               >
-                {pageDeletePending ? "Deleting…" : "Delete page"}
+                Delete page
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

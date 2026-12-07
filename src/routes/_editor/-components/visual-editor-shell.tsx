@@ -6535,6 +6535,14 @@ export function VisualEditorShell({
     sourceGeneration: number;
   };
   const routeChangeMutationRef = useRef<FixedPageChange | null>(null);
+  const pageOpTimingRef = useRef<{
+    op: "add" | "delete";
+    routePath: string;
+    confirmedAt: number;
+    savedAt?: number;
+    previewStartAt?: number;
+    previewReadyAt?: number;
+  } | null>(null);
   const routeChangeAfterLeavingRef = useRef<string | null>(null);
   const routeChangeLeaveTimerRef = useRef<number | null>(null);
   const pendingRouteChangeAnnounceRef = useRef<(() => void) | null>(null);
@@ -6549,6 +6557,29 @@ export function VisualEditorShell({
   } | null>(null);
   /** Ends a route change: what it still owed is done or given up. */
   const settleRouteChange = useCallback((reconnect: boolean) => {
+    const timing = pageOpTimingRef.current;
+    pageOpTimingRef.current = null;
+    if (!reconnect && timing) {
+      const now = Date.now();
+      console.info(
+        "[preview-page-timing]",
+        JSON.stringify({
+          op: timing.op,
+          routePath: timing.routePath,
+          confirmToSaveMs: timing.savedAt ? timing.savedAt - timing.confirmedAt : null,
+          saveToPreviewStartMs:
+            timing.savedAt && timing.previewStartAt
+              ? timing.previewStartAt - timing.savedAt
+              : null,
+          previewStartToReadyMs:
+            timing.previewStartAt && timing.previewReadyAt
+              ? timing.previewReadyAt - timing.previewStartAt
+              : null,
+          readyToAppliedMs: timing.previewReadyAt ? now - timing.previewReadyAt : null,
+          totalMs: now - timing.confirmedAt,
+        }),
+      );
+    }
     const reload = routeChangeReloadRef.current;
     if (reload) window.clearTimeout(reload.timer);
     routeChangeReloadRef.current = null;
@@ -6582,6 +6613,9 @@ export function VisualEditorShell({
   } | null>(null);
   useEffect(() => {
     if (!previewLifecycle.routeChangePending) return;
+    if (pageOpTimingRef.current && pageOpTimingRef.current.previewStartAt === undefined) {
+      pageOpTimingRef.current.previewStartAt = Date.now();
+    }
     routeChangeStartRef.current = {
       id: previewLifecycle.routeChangeId,
       ...previewServerAnsweredAtRef.current,
@@ -6605,6 +6639,9 @@ export function VisualEditorShell({
       return;
     }
     routeChangeStartRef.current = null;
+    if (pageOpTimingRef.current && pageOpTimingRef.current.previewReadyAt === undefined) {
+      pageOpTimingRef.current.previewReadyAt = Date.now();
+    }
     const reused =
       !previewServer.isError &&
       previewServer.data?.success === true &&
@@ -6712,6 +6749,7 @@ export function VisualEditorShell({
     if (owed === "wait") return;
     routeChangeStartRef.current = null;
     if (owed === "drop") {
+      pageOpTimingRef.current = null;
       routeChangeGoToRef.current = null;
       return;
     }
@@ -8560,6 +8598,11 @@ export function VisualEditorShell({
         sourcePath: optimisticSourcePath,
         kind: "adding",
       });
+      pageOpTimingRef.current = {
+        op: "add",
+        routePath: optimisticRoutePath,
+        confirmedAt: Date.now(),
+      };
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
@@ -8579,10 +8622,12 @@ export function VisualEditorShell({
             }),
         );
       } catch (error) {
+        pageOpTimingRef.current = null;
         removePendingPageMutation(optimisticSourcePath, "adding");
         throw error;
       }
       if (result?.success !== true) {
+        pageOpTimingRef.current = null;
         removePendingPageMutation(optimisticSourcePath, "adding");
         // A conflict is somebody else's work, not a bad path. Refreshing is
         // what lets the author see it before deciding what to do, and is the
@@ -8607,6 +8652,10 @@ export function VisualEditorShell({
         useThemeWorkspaceStore
           .getState()
           .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
+      }
+      if (pageOpTimingRef.current?.op === "add") {
+        pageOpTimingRef.current.routePath = result.data.routePath;
+        pageOpTimingRef.current.savedAt = Date.now();
       }
       const generation = result.data.sourceGeneration;
       if (typeof generation === "number") {
@@ -8656,6 +8705,11 @@ export function VisualEditorShell({
         sourcePath: route.sourcePath,
         kind: "deleting",
       });
+      pageOpTimingRef.current = {
+        op: "delete",
+        routePath: route.path,
+        confirmedAt: Date.now(),
+      };
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
@@ -8677,10 +8731,12 @@ export function VisualEditorShell({
             }),
         );
       } catch (error) {
+        pageOpTimingRef.current = null;
         removePendingPageMutation(route.sourcePath, "deleting");
         throw error;
       }
       if (result?.success !== true) {
+        pageOpTimingRef.current = null;
         removePendingPageMutation(route.sourcePath, "deleting");
         if (result?.error === "SOURCE_GENERATION_CONFLICT") {
           await queryClient.invalidateQueries({
@@ -8698,6 +8754,10 @@ export function VisualEditorShell({
       useThemeWorkspaceStore
         .getState()
         .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
+      if (pageOpTimingRef.current?.op === "delete") {
+        pageOpTimingRef.current.routePath = result.data.routePath;
+        pageOpTimingRef.current.savedAt = Date.now();
+      }
       routeChangeMutationRef.current = {
         routePath: result.data.routePath,
         added: false,

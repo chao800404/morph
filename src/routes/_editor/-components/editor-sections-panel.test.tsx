@@ -266,6 +266,21 @@ describe("EditorSectionsPanel pages", () => {
       screen.getByRole("button", { name: "Open src/routes/products.index.tsx" }).hasAttribute("disabled"),
     ).toBe(true);
   });
+
+  it("closes the delete confirmation dialog immediately while onDeletePage is still pending", () => {
+    const onDeletePage = vi.fn(() => new Promise<{ ok: boolean }>(() => {}));
+    renderPanel(vi.fn(), vi.fn(), {
+      themeRoutes: routes,
+      onDeletePage,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete page /about" }));
+    expect(screen.getByText("Delete page “/about”?")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete page" }));
+    expect(onDeletePage).toHaveBeenCalledWith(routes[1]);
+    expect(screen.queryByText("Delete page “/about”?")).toBeNull();
+  });
 });
 
 describe("EditorSectionsPanel visibility controls", () => {

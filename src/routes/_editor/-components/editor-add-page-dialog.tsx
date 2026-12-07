@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,15 +27,27 @@ export function EditorAddPageDialog({
   onOpenChange,
   existingPaths,
   onAddPage,
+  optimisticClose = false,
+  initialValue,
+  initialError = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   existingPaths: readonly string[];
   onAddPage: (routePath: string) => Promise<AddPageResult>;
+  optimisticClose?: boolean;
+  initialValue?: string;
+  initialError?: string | null;
 }) {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(initialValue ?? "");
   const [pending, setPending] = useState(false);
-  const [serverReason, setServerReason] = useState<string | null>(null);
+  const [serverReason, setServerReason] = useState<string | null>(initialError);
+
+  useEffect(() => {
+    if (!open) return;
+    if (initialValue !== undefined) setValue(initialValue);
+    if (initialError !== undefined) setServerReason(initialError);
+  }, [initialError, initialValue, open]);
 
   const plan = value.trim()
     ? planNewThemePage({ requestedPath: value, existingPaths })
@@ -55,6 +67,14 @@ export function EditorAddPageDialog({
 
   const submit = async () => {
     if (!plan?.ok || pending) return;
+    if (optimisticClose) {
+      const targetPath = plan.routePath;
+      setValue("");
+      setServerReason(null);
+      onOpenChange(false);
+      void onAddPage(targetPath);
+      return;
+    }
     setPending(true);
     setServerReason(null);
     try {
