@@ -125,6 +125,9 @@ vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
 const { startThemePreviewServer } = await import(
   "./storefront-theme-preview-server.serverFn"
 );
+const { storefrontPreviewContentTicketDal } = await import(
+  "@/lib/storefront/dal/storefront-preview-content-ticket.dal"
+);
 
 const STOREFRONT = "11111111-1111-4111-8111-111111111111";
 const THEME = "22222222-2222-4222-8222-222222222222";
@@ -317,5 +320,81 @@ describe("startThemePreviewServer preflight parallelization", () => {
 
     expect(res).toMatchObject({ success: false, error: "NOT_FOUND" });
     expect(spies.start).not.toHaveBeenCalled();
+  });
+
+  it("uses single-batch readConsistentContentSnapshot strictly after ticket issuance and logs D1/assemble/signMedia/hash breakdown", async () => {
+    type ConsistentSnapshot = Awaited<
+      ReturnType<
+        NonNullable<
+          typeof storefrontPreviewContentTicketDal.readConsistentContentSnapshot
+        >
+      >
+    >;
+    const readConsistentContentSnapshot = vi.fn<
+      () => Promise<ConsistentSnapshot>
+    >(async () => {
+      state.order.push("readConsistentContentSnapshot");
+      return {
+        theme: {
+          id: THEME,
+          framework: "tanstack-start",
+          previewRuntime: "start",
+        },
+        templates: [],
+        pages: [],
+        versions: "versions-batched",
+        d1SqlMs: 2.34,
+      };
+    });
+    const mutableTicketDal = storefrontPreviewContentTicketDal as unknown as {
+      readConsistentContentSnapshot?: typeof readConsistentContentSnapshot;
+    };
+    mutableTicketDal.readConsistentContentSnapshot =
+      readConsistentContentSnapshot;
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    try {
+      const res = await (
+        startThemePreviewServer as unknown as (args: {
+          data: typeof INPUT;
+        }) => Promise<{ success: boolean }>
+      )({ data: INPUT });
+      expect(res.success).toBe(true);
+
+      const ticketIdx = state.order.indexOf("nextTicket");
+      const contentIdx = state.order.indexOf("readConsistentContentSnapshot");
+      expect(ticketIdx).toBeGreaterThan(-1);
+      expect(contentIdx).toBeGreaterThan(ticketIdx);
+      expect(spies.findEditorContext).not.toHaveBeenCalled();
+      expect(spies.listDraftDocuments).not.toHaveBeenCalled();
+      expect(spies.readDraftVersions).not.toHaveBeenCalled();
+
+      const preflightCall = infoSpy.mock.calls.find(
+        (call) => call[0] === "[preview-observe] preview-preflight",
+      );
+      expect(preflightCall).toBeDefined();
+      const logged = JSON.parse(String(preflightCall![1]));
+      expect(logged).toMatchObject({
+        batchedSnapshot: true,
+        batchedContent: true,
+        contentD1SqlMs: 2.34,
+      });
+      expect(typeof logged.contentD1Ms).toBe("number");
+      expect(typeof logged.contentAssembleMs).toBe("number");
+      expect(typeof logged.contentSignMediaMs).toBe("number");
+      expect(typeof logged.contentHashMs).toBe("number");
+
+      readConsistentContentSnapshot.mockResolvedValueOnce(null);
+      const missingRes = await (
+        startThemePreviewServer as unknown as (args: {
+          data: typeof INPUT;
+        }) => Promise<{ success: boolean; error?: string }>
+      )({ data: INPUT });
+      expect(missingRes).toMatchObject({ success: false, error: "NOT_FOUND" });
+      expect(spies.start).toHaveBeenCalledTimes(1);
+    } finally {
+      delete mutableTicketDal.readConsistentContentSnapshot;
+      infoSpy.mockRestore();
+    }
   });
 });
