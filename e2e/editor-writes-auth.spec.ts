@@ -11,7 +11,9 @@ import {
   openHeroInCode,
   sharedEditor,
   signedInEditor,
+  isFileSave,
   isServerFn,
+  storedThemeFile,
   signOut,
   signIn,
   email,
@@ -117,7 +119,22 @@ test.describe("unsaved work when the signed-in account changes", () => {
       runSql(
         `UPDATE users SET role = 'user' WHERE email = '${email().replace(/'/g, "''")}';`,
       );
+      const deniedSave = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          isFileSave(
+            response.request().url(),
+            response.request().postData() ?? "",
+            hero,
+          ),
+        { timeout: 30_000 },
+      );
       await editAndSave(page, hero, draft);
+      const deniedSaveResponse = await deniedSave;
+      expect(deniedSaveResponse.ok()).toBe(true);
+      const deniedSaveBody = await deniedSaveResponse.text();
+      expect(deniedSaveBody).toContain("ACCESS_DENIED");
+      expect(deniedSaveBody).not.toContain("Theme file saved");
       await expect(pausedNotice(page)).toContainText(
         "Your account cannot change this Theme",
       );
@@ -156,10 +173,14 @@ test.describe("unsaved work when the signed-in account changes", () => {
         .getByRole("button", { name: "Check again" })
         .click();
       await expect(pausedNotice(page)).toContainText("Signed in again");
+      expect(await storedThemeFile(page, hero)).not.toContain(
+        `${MARKER} denied`,
+      );
       await pausedNotice(page)
         .getByRole("button", { name: "Save my changes" })
         .click();
       await expect(pausedNotice(page)).toHaveCount(0, { timeout: 30_000 });
+      expect(await storedThemeFile(page, hero)).toContain(`${MARKER} denied`);
     } finally {
       runSql(
         `UPDATE users SET role = 'admin' WHERE email = '${email().replace(/'/g, "''")}';`,

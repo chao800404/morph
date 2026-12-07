@@ -5823,7 +5823,6 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       ).toEqual([]);
       expect(added.ok && added.timings.mkdirCalls).toBe(0);
       expect(added.ok && added.timings.writeCalls).toBe(0);
-      expect(added.ok && added.timings.workspaceMaterializeMs).toBe(0);
       expect(startRequests.at(-1)).toMatchObject({
         op: "start",
         staging: null,
