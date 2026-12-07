@@ -22,6 +22,12 @@ export interface ThemeSourceBlobStore {
   getImmutable(digest: string): Promise<Uint8Array | null>;
 }
 
+export type ThemeSourceWriteTiming = Readonly<{
+  manifestMs: number;
+  dalWriteMs: number;
+  d1SqlMs: number;
+}>;
+
 export type SaveThemeSourceFileOptions = {
   expectedSourceGeneration: number;
   expectedFileId?: string;
@@ -41,6 +47,10 @@ export type SaveThemeSourceFileOptions = {
    * files need the full Start preview (`PREVIEW_RUNTIME_START_REQUIRED`).
    */
   requirePreviewRuntime?: "start";
+  /** Caller-supplied workspace snapshot to avoid re-reading all Theme rows in D1. */
+  workspaceSnapshot?: readonly StorefrontThemeWorkspaceEntryDTO[];
+  /** Optional write timing telemetry callback. */
+  onTiming?: (timing: ThemeSourceWriteTiming) => void;
 };
 
 export type SaveThemeSourceFilesBatchItem = {
@@ -90,6 +100,10 @@ export type SaveThemeSourceFilesBatchOptions = {
    * files need the full Start preview (`PREVIEW_RUNTIME_START_REQUIRED`).
    */
   requirePreviewRuntime?: "start";
+  /** Caller-supplied workspace snapshot to avoid re-reading all Theme rows in D1. */
+  workspaceSnapshot?: readonly StorefrontThemeWorkspaceEntryDTO[];
+  /** Optional write timing telemetry callback. */
+  onTiming?: (timing: ThemeSourceWriteTiming) => void;
 };
 
 export type CreateThemeRevisionOptions = {
@@ -202,6 +216,10 @@ export interface ThemeSourceStore {
       requireRevision?: boolean;
       revisionMessage?: string;
       createdBy?: string;
+      /** Caller-supplied workspace snapshot to avoid re-reading all Theme rows in D1. */
+      workspaceSnapshot?: readonly StorefrontThemeWorkspaceEntryDTO[];
+      /** Optional write timing telemetry callback. */
+      onTiming?: (timing: ThemeSourceWriteTiming) => void;
     },
   ): Promise<boolean>;
 

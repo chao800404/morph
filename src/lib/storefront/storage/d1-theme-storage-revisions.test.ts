@@ -11,6 +11,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listFiles: vi.fn(),
+  listFilesCalls: vi.fn(),
+  listWorkspaceEntries: vi.fn(),
   getLatestRevisionAt: vi.fn(),
   deleteFile: vi.fn(),
   saveFile: vi.fn(),
@@ -28,9 +30,15 @@ vi.mock("@/lib/storefront/dal/storefront-theme-build.dal", () => ({
 vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
   buildFileTree: vi.fn(() => []),
   storefrontThemeFileDal: {
-    listFiles: mocks.listFiles,
-    // These workspaces hold source only, so the whole workspace is its source.
-    listWorkspaceEntries: (...args: unknown[]) => mocks.listFiles(...args),
+    listFiles: (...args: unknown[]) => {
+      mocks.listFilesCalls(...args);
+      return mocks.listFiles(...args);
+    },
+    // These workspaces hold source only, so default to `mocks.listFiles` while tracking entry vs source reads separately.
+    listWorkspaceEntries: (...args: unknown[]) => {
+      mocks.listWorkspaceEntries(...args);
+      return mocks.listFiles(...args);
+    },
     getLatestRevisionAt: mocks.getLatestRevisionAt,
     getLatestRevisionSourceDigests: mocks.getLatestRevisionSourceDigests,
     deleteFile: mocks.deleteFile,
@@ -253,5 +261,81 @@ describe("a revision's blobs", () => {
     await deleteHeader();
 
     expect(mocks.putImmutable).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("workspace snapshot reuse and single-read deduplication", () => {
+  it("makes 0 listFiles and 0 listWorkspaceEntries calls when workspaceSnapshot is passed to saveFile and deleteFile", async () => {
+    mocks.saveFile.mockImplementation(
+      async (_sf, _th, path, _content, _mime, opts) => {
+        opts?.onD1BatchMeta?.({ sqlDurationMs: 12.5, wallMs: 40, statements: 4 });
+        return { path, sourceGeneration: 4 };
+      },
+    );
+    mocks.deleteFile.mockImplementation(async (_sf, _th, _p, _id, _v, opts) => {
+      opts?.onD1BatchMeta?.({ sqlDurationMs: 9.25, wallMs: 35, statements: 5 });
+      return true;
+    });
+
+    const saveTimings: Array<{ manifestMs: number; dalWriteMs: number; d1SqlMs: number }> = [];
+    await d1ThemeSourceStore.saveFile(
+      "s",
+      "t",
+      "src/routes/about.tsx",
+      "export default function About() { return null; }",
+      "text/tsx",
+      {
+        expectMissing: true,
+        expectedSourceGeneration: 3,
+        createRevision: true,
+        workspaceSnapshot: workspace,
+        onTiming: (timing) => saveTimings.push(timing),
+      },
+    );
+    expect(mocks.listFilesCalls).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaceEntries).not.toHaveBeenCalled();
+    expect(saveTimings).toHaveLength(1);
+    expect(saveTimings[0]!.d1SqlMs).toBe(12.5);
+    expect(mocks.saveFile.mock.calls[0]?.[5].sourceManifest.files.map((f: { path: string }) => f.path)).toEqual([
+      "src/components/Header.tsx",
+      "src/routes/about.tsx",
+    ]);
+
+    vi.clearAllMocks();
+    const deleteTimings: Array<{ manifestMs: number; dalWriteMs: number; d1SqlMs: number }> = [];
+    await d1ThemeSourceStore.deleteFile("s", "t", "src/components/Header.tsx", "f1", 1, {
+      expectedSourceGeneration: 3,
+      requireRevision: true,
+      workspaceSnapshot: workspace,
+      onTiming: (timing) => deleteTimings.push(timing),
+    });
+    expect(mocks.listFilesCalls).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaceEntries).not.toHaveBeenCalled();
+    expect(deleteTimings).toHaveLength(1);
+    expect(deleteTimings[0]!.d1SqlMs).toBe(9.25);
+    expect(mocks.deleteFile.mock.calls[0]?.[5].revisionSourceIndex.key.scope).toBe("revision");
+    expect(mocks.deleteFile.mock.calls[0]?.[5].sourceIndex.key.scope).toBe("workspace");
+  });
+
+  it("reads listWorkspaceEntries at most once and listFiles zero times when workspaceSnapshot is omitted", async () => {
+    await d1ThemeSourceStore.saveFile(
+      "s",
+      "t",
+      "src/routes/about.tsx",
+      "export default function About() { return null; }",
+      "text/tsx",
+      {
+        expectMissing: true,
+        expectedSourceGeneration: 3,
+        createRevision: true,
+      },
+    );
+    expect(mocks.listWorkspaceEntries).toHaveBeenCalledTimes(1);
+    expect(mocks.listFilesCalls).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    await deleteHeader();
+    expect(mocks.listWorkspaceEntries).toHaveBeenCalledTimes(1);
+    expect(mocks.listFilesCalls).not.toHaveBeenCalled();
   });
 });

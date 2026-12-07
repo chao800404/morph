@@ -1714,15 +1714,28 @@ describe("theme ownership against soft-deleted rows", () => {
     expect(
       await storefrontThemeFileDal.verifyOwnership("storefront-a", "theme-b"),
     ).toBe(false);
+    await expect(
+      storefrontThemeFileDal.listWorkspaceEntries("storefront-a", "theme-b"),
+    ).resolves.toEqual([]);
   });
 
   it("refuses a soft-deleted theme", async () => {
+    sqlite.exec(`
+      INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at)
+      VALUES ('file-del-theme', 'storefront-a', 'theme-a', 'src/a.ts', 'export {}', 'now', 'now');
+    `);
     sqlite.exec(
       `UPDATE storefront_themes SET deleted_at = 'deleted' WHERE id = 'theme-a'`,
     );
     expect(
       await storefrontThemeFileDal.verifyOwnership("storefront-a", "theme-a"),
     ).toBe(false);
+    await expect(
+      storefrontThemeFileDal.listFiles("storefront-a", "theme-a"),
+    ).resolves.toEqual([]);
+    await expect(
+      storefrontThemeFileDal.listWorkspaceEntries("storefront-a", "theme-a"),
+    ).resolves.toEqual([]);
   });
 
   it("refuses a live theme whose storefront is soft-deleted", async () => {
@@ -1733,6 +1746,9 @@ describe("theme ownership against soft-deleted rows", () => {
     expect(
       await storefrontThemeFileDal.listFiles("storefront-a", "theme-a"),
     ).toHaveLength(1);
+    expect(
+      await storefrontThemeFileDal.listWorkspaceEntries("storefront-a", "theme-a"),
+    ).toHaveLength(1);
     sqlite.exec(
       `UPDATE storefronts SET deleted_at = 'deleted' WHERE id = 'storefront-a'`,
     );
@@ -1741,6 +1757,9 @@ describe("theme ownership against soft-deleted rows", () => {
     ).toBe(false);
     await expect(
       storefrontThemeFileDal.listFiles("storefront-a", "theme-a"),
+    ).resolves.toEqual([]);
+    await expect(
+      storefrontThemeFileDal.listWorkspaceEntries("storefront-a", "theme-a"),
     ).resolves.toEqual([]);
     await expect(
       storefrontThemeFileDal.initStarterTheme("storefront-a", "theme-a"),
@@ -1836,6 +1855,41 @@ describe("the batch ownership guard against soft-deleted rows", () => {
     ).rejects.toThrow();
     expect(storedFile()).toMatchObject({ id: file.id, deleted_at: null });
     expect(generation()).toBe(2);
+  });
+
+  it("reports D1 batch SQL duration and statement counts via onD1BatchMeta on saveFile and deleteFile", async () => {
+    const metas: Array<{ sqlDurationMs: number; wallMs: number; statements: number }> = [];
+    const saved = await storefrontThemeFileDal.saveFile(
+      "storefront-a",
+      "theme-a",
+      "src/a.ts",
+      "export const v = 1;",
+      "text/typescript",
+      {
+        expectMissing: true,
+        expectedSourceGeneration: 1,
+        onD1BatchMeta: (meta) => metas.push(meta),
+      },
+    );
+    expect(metas).toHaveLength(1);
+    expect(metas[0]!.statements).toBeGreaterThan(0);
+    expect(metas[0]!.sqlDurationMs).toBeGreaterThanOrEqual(0);
+    expect(metas[0]!.wallMs).toBeGreaterThanOrEqual(0);
+
+    const deleted = await storefrontThemeFileDal.deleteFile(
+      "storefront-a",
+      "theme-a",
+      "src/a.ts",
+      saved.id,
+      saved.version,
+      {
+        expectedSourceGeneration: 2,
+        onD1BatchMeta: (meta) => metas.push(meta),
+      },
+    );
+    expect(deleted).toBe(true);
+    expect(metas).toHaveLength(2);
+    expect(metas[1]!.statements).toBeGreaterThan(0);
   });
 });
 

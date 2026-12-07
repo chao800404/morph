@@ -17,6 +17,7 @@ const store = vi.hoisted(() => ({
   deleteFile: vi.fn(),
   getSourceGeneration: vi.fn(),
   listFiles: vi.fn(),
+  getWorkspaceSnapshot: vi.fn(),
 }));
 const revisions = vi.hoisted(() => ({ createRevision: vi.fn() }));
 const recorded = vi.hoisted(() => ({
@@ -97,6 +98,7 @@ const remove = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   store.listFiles.mockResolvedValue(withAbout);
+  store.getWorkspaceSnapshot.mockResolvedValue(withAbout);
   store.getSourceGeneration.mockResolvedValue(4);
   store.saveFile.mockResolvedValue({ sourceGeneration: 4 });
   store.deleteFile.mockResolvedValue(true);
@@ -115,6 +117,7 @@ describe("adding and deleting a page on a Theme of another framework", () => {
       }
       expect(recorded.readThemeFramework).toHaveBeenCalledWith("sf1", "th1");
       expect(store.listFiles).not.toHaveBeenCalled();
+      expect(store.getWorkspaceSnapshot).not.toHaveBeenCalled();
       expect(store.saveFile).not.toHaveBeenCalled();
       expect(store.deleteFile).not.toHaveBeenCalled();
       expect(revisions.createRevision).not.toHaveBeenCalled();
@@ -151,12 +154,13 @@ describe("adding and deleting a page on a Start Theme", () => {
         ABOUT.sourcePath,
         fileId,
         1,
-        {
+        expect.objectContaining({
           expectedSourceGeneration: 3,
           requireRevision: true,
           revisionMessage: `Delete page ${ABOUT.routePath}`,
           createdBy: "u1",
-        },
+          workspaceSnapshot: withAbout,
+        }),
       );
     },
   );

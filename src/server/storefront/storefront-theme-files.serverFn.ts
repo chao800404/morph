@@ -14,6 +14,7 @@ import {
   themeRevisionStore,
   themeSourceStore,
 } from "@/lib/storefront/storage/theme-storage.server";
+import type { ThemeSourceWriteTiming } from "@/lib/storefront/storage/theme-storage.types";
 import {
   designWritesUnavailableReason,
   storefrontThemeDal,
@@ -1411,8 +1412,14 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     // the theme as it actually is, while the write is still held to what the
     // author was looking at.
     const listStartedAt = Date.now();
-    const files = await themeSourceStore.listFiles(storefrontId, themeId);
+    const entries = await themeSourceStore.getWorkspaceSnapshot(
+      storefrontId,
+      themeId,
+    );
     const listFilesMs = Date.now() - listStartedAt;
+    const files = entries.filter(
+      (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
+    );
     const registryStartedAt = Date.now();
     const plan = planNewThemePage({
       requestedPath: routePath,
@@ -1435,6 +1442,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     }
 
     let sourceGeneration: number | undefined;
+    let writeTiming: ThemeSourceWriteTiming | undefined;
     const writeStartedAt = Date.now();
     try {
       const saved = await themeSourceStore.saveFile(
@@ -1449,6 +1457,10 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
           createdBy: context.user?.id,
           createRevision: true,
           revisionMessage: `Add page ${plan.routePath}`,
+          workspaceSnapshot: entries,
+          onTiming: (timing) => {
+            writeTiming = timing;
+          },
         },
       );
       sourceGeneration = saved.sourceGeneration;
@@ -1479,11 +1491,14 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
       JSON.stringify({
         op: "add",
         routePath: plan.routePath,
-        fileCount: files.length,
+        fileCount: entries.length,
         unavailableMs,
         listFilesMs,
         registryMs,
         writeMs,
+        manifestMs: writeTiming?.manifestMs ?? null,
+        dalWriteMs: writeTiming?.dalWriteMs ?? null,
+        d1SqlMs: writeTiming?.d1SqlMs ?? null,
         totalMs: Date.now() - totalStartedAt,
       }),
     );
@@ -1538,8 +1553,14 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
     }
 
     const listStartedAt = Date.now();
-    const files = await themeSourceStore.listFiles(storefrontId, themeId);
+    const entries = await themeSourceStore.getWorkspaceSnapshot(
+      storefrontId,
+      themeId,
+    );
     const listFilesMs = Date.now() - listStartedAt;
+    const files = entries.filter(
+      (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
+    );
     const registryStartedAt = Date.now();
     const plan = planThemePageDeletion({
       sourcePath,
@@ -1550,6 +1571,7 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
       return fail(plan.reason, { error: "PAGE_NOT_DELETABLE" });
     }
 
+    let writeTiming: ThemeSourceWriteTiming | undefined;
     const writeStartedAt = Date.now();
     try {
       // The pre-delete revision is written in the delete's own atomic batch,
@@ -1565,6 +1587,10 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
           requireRevision: true,
           revisionMessage: `Delete page ${plan.routePath}`,
           createdBy: context.user?.id,
+          workspaceSnapshot: entries,
+          onTiming: (timing) => {
+            writeTiming = timing;
+          },
         },
       );
       if (!deleted) {
@@ -1597,11 +1623,14 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
       JSON.stringify({
         op: "delete",
         routePath: plan.routePath,
-        fileCount: files.length,
+        fileCount: entries.length,
         unavailableMs,
         listFilesMs,
         registryMs,
         writeMs,
+        manifestMs: writeTiming?.manifestMs ?? null,
+        dalWriteMs: writeTiming?.dalWriteMs ?? null,
+        d1SqlMs: writeTiming?.d1SqlMs ?? null,
         totalMs: Date.now() - totalStartedAt,
       }),
     );
