@@ -67,6 +67,55 @@ function mapRevisionRowToDTO(
   };
 }
 
+function mapWorkspaceRowToDTO(row: {
+  id: string;
+  storefrontId: string;
+  themeId: string;
+  path: string;
+  content: string;
+  mimeType: string | null;
+  isEntry: number | boolean | null;
+  version: number | null;
+  encoding?: string | null;
+  blobDigest: string | null;
+  sizeBytes: number | null;
+  lastWriteAttemptId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}): StorefrontThemeWorkspaceEntryDTO {
+  const common = {
+    id: row.id,
+    storefrontId: row.storefrontId,
+    themeId: row.themeId,
+    path: row.path,
+    mimeType: row.mimeType ?? "text/plain",
+    isEntry: Boolean(row.isEntry),
+    version: row.version ?? 1,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+  if (row.encoding === "binary") {
+    if (!row.blobDigest || row.sizeBytes === null) {
+      throw new Error(
+        `CORRUPT_BINARY_THEME_FILE: "${row.path}" is binary but has no blob reference.`,
+      );
+    }
+    return {
+      ...common,
+      encoding: "binary",
+      blobDigest: row.blobDigest,
+      sizeBytes: row.sizeBytes,
+    };
+  }
+  return {
+    ...common,
+    content: row.content,
+    ...(row.lastWriteAttemptId
+      ? { lastWriteAttemptId: row.lastWriteAttemptId }
+      : {}),
+  };
+}
+
 function detectThemeMimeType(path: string, mimeType?: string | null) {
   if (mimeType) return mimeType;
   if (path.endsWith(".tsx") || path.endsWith(".ts")) return "text/typescript";
@@ -831,39 +880,7 @@ export const storefrontThemeFileDal = {
   ): Promise<StorefrontThemeWorkspaceEntryDTO[]> {
     const rows = await listOwnedThemeFileRows(storefrontId, themeId);
 
-    return rows.map((row): StorefrontThemeWorkspaceEntryDTO => {
-      const common = {
-        id: row.id,
-        storefrontId: row.storefrontId,
-        themeId: row.themeId,
-        path: row.path,
-        mimeType: row.mimeType ?? "text/plain",
-        isEntry: Boolean(row.isEntry),
-        version: row.version ?? 1,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-      };
-      if (row.encoding === "binary") {
-        if (!row.blobDigest || row.sizeBytes === null) {
-          throw new Error(
-            `CORRUPT_BINARY_THEME_FILE: "${row.path}" is binary but has no blob reference.`,
-          );
-        }
-        return {
-          ...common,
-          encoding: "binary",
-          blobDigest: row.blobDigest,
-          sizeBytes: row.sizeBytes,
-        };
-      }
-      return {
-        ...common,
-        content: row.content,
-        ...(row.lastWriteAttemptId
-          ? { lastWriteAttemptId: row.lastWriteAttemptId }
-          : {}),
-      };
-    });
+    return rows.map(mapWorkspaceRowToDTO);
   },
 
   /**
@@ -2111,6 +2128,62 @@ export const storefrontThemeFileDal = {
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       })),
+    };
+  },
+
+  /**
+   * Returns the complete mutable workspace (UTF-8 source files and binary
+   * blob references) paired with its `sourceGeneration` in one D1 `batch()`
+   * transaction, while independently checking storefront/theme ownership and
+   * non-deleted status.
+   */
+  async getWorkspaceSnapshotWithGeneration(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{
+    sourceGeneration: number;
+    entries: StorefrontThemeWorkspaceEntryDTO[];
+  } | null> {
+    const [themeResult, filesResult] = await env.DATABASE.batch([
+      env.DATABASE.prepare(
+        `SELECT t.source_generation AS sourceGeneration
+         FROM storefront_themes t
+         JOIN storefronts s
+           ON s.id = t.storefront_id
+          AND s.deleted_at IS NULL
+         WHERE t.id = ?1 AND t.storefront_id = ?2 AND t.deleted_at IS NULL
+         LIMIT 1`,
+      ).bind(themeId, storefrontId),
+      env.DATABASE.prepare(
+        `SELECT f.id, f.storefront_id AS storefrontId, f.theme_id AS themeId,
+                f.path, f.content, f.mime_type AS mimeType,
+                f.is_entry AS isEntry, f.version, f.encoding,
+                f.blob_digest AS blobDigest, f.size_bytes AS sizeBytes,
+                f.last_write_attempt_id AS lastWriteAttemptId,
+                f.created_at AS createdAt, f.updated_at AS updatedAt
+         FROM storefront_theme_files f
+         JOIN storefront_themes t
+           ON t.id = f.theme_id
+          AND t.storefront_id = f.storefront_id
+          AND t.deleted_at IS NULL
+         JOIN storefronts s
+           ON s.id = t.storefront_id
+          AND s.deleted_at IS NULL
+         WHERE f.storefront_id = ?1 AND f.theme_id = ?2
+           AND f.deleted_at IS NULL
+         ORDER BY f.path ASC`,
+      ).bind(storefrontId, themeId),
+    ]);
+    const theme = (themeResult?.results ?? [])[0] as
+      | { sourceGeneration: number | null }
+      | undefined;
+    if (!theme || typeof theme.sourceGeneration !== "number") return null;
+    const rows = (filesResult?.results ?? []) as Array<
+      Parameters<typeof mapWorkspaceRowToDTO>[0]
+    >;
+    return {
+      sourceGeneration: theme.sourceGeneration,
+      entries: rows.map(mapWorkspaceRowToDTO),
     };
   },
 

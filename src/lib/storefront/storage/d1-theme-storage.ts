@@ -752,6 +752,8 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     storefrontThemeFileDal.getSourceGeneration(...args),
   getSourceSnapshot: (...args) =>
     storefrontThemeFileDal.getSourceSnapshot(...args),
+  getWorkspaceSnapshotWithGeneration: (...args) =>
+    storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(...args),
 };
 
 /**

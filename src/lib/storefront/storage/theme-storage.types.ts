@@ -268,6 +268,19 @@ export interface ThemeSourceStore {
     sourceGeneration: number;
     files: StorefrontThemeFileDTO[];
   } | null>;
+
+  /**
+   * Every workspace entry (source and binary references) paired with its
+   * `sourceGeneration` in one consistent read; null when ownership/soft-delete
+   * checks fail.
+   */
+  getWorkspaceSnapshotWithGeneration(
+    storefrontId: string,
+    themeId: string,
+  ): Promise<{
+    sourceGeneration: number;
+    entries: StorefrontThemeWorkspaceEntryDTO[];
+  } | null>;
 }
 
 /**
