@@ -5903,6 +5903,146 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       );
       expect(fenceScriptsWritten.length).toBeGreaterThanOrEqual(2);
     });
+
+    it("warmRouteDeltaOnly applies a single fixed-page add on a running Start preview with zero staging RPCs", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      answering(harness);
+      await startPages(harness);
+      serving(harness);
+      harness.commands.length = 0;
+      harness.killed.length = 0;
+
+      const warmAdded = await startPages(harness, [ABOUT], {}, {
+        sourceGeneration: 2,
+        warmRouteDeltaOnly: {
+          addedSourcePath: "src/routes/about.tsx",
+          addedRoutePath: "/about",
+        },
+      });
+      expect(warmAdded.ok, !warmAdded.ok ? warmAdded.errorMessage : "").toBe(true);
+      if (!warmAdded.ok) return;
+      expect(warmAdded.timings.reusedProcess).toBe(true);
+      expect(warmAdded.timings.mkdirCalls).toBe(0);
+      expect(warmAdded.timings.writeCalls).toBe(0);
+      expect(warmAdded.verifiedFixedPage).toEqual({ routePath: "/about", added: true });
+      expect(harness.killed).toEqual([]);
+      expect(harness.commands).toEqual([]);
+      expect(harness.written.get(ABOUT_ON_DISK)).toContain("/about");
+    });
+
+    it("warmRouteDeltaOnly falls back cleanly without restarting Vite when cold or route gate fails", async () => {
+      const coldHarness = recording(createSession("ready"), manifestOf);
+      const coldResult = await startPages(coldHarness, [ABOUT], {}, {
+        warmRouteDeltaOnly: {
+          addedSourcePath: "src/routes/about.tsx",
+          addedRoutePath: "/about",
+        },
+      });
+      expect(coldResult.ok).toBe(false);
+      if (!coldResult.ok) {
+        expect(coldResult.stage).toBe("preview-warm-fallback");
+      }
+      expect(coldHarness.commands).toEqual([]);
+      expect(coldHarness.killed).toEqual([]);
+
+      const gateFailHarness = recording(createSession("ready"), manifestOf);
+      answering(gateFailHarness, () => ({ status: 404, has: false }));
+      await startPages(gateFailHarness);
+      serving(gateFailHarness);
+      gateFailHarness.commands.length = 0;
+      gateFailHarness.killed.length = 0;
+
+      const gateFailed = await startPages(
+        gateFailHarness,
+        [ABOUT],
+        SHORT_GATE,
+        {
+          sourceGeneration: 2,
+          warmRouteDeltaOnly: {
+            addedSourcePath: "src/routes/about.tsx",
+            addedRoutePath: "/about",
+          },
+        },
+      );
+      expect(gateFailed.ok).toBe(false);
+      if (!gateFailed.ok) {
+        expect(gateFailed.stage).toBe("preview-warm-fallback");
+      }
+      expect(gateFailHarness.killed).toEqual([]);
+      expect(gateFailHarness.commands).toEqual([]);
+    });
+
+    it("rejects stale warmRouteDeltaOnly in a two-tab race without overwriting newer committed workspace", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      answering(harness);
+      await startPages(harness, [], {}, { sourceGeneration: 1 });
+      serving(harness);
+
+      // Simulate another tab committing generation 3 before stale tab's warm sync (gen 2) arrives.
+      const newerCommitted = await startPages(harness, [ABOUT], {}, {
+        sourceGeneration: 3,
+      });
+      expect(newerCommitted.ok).toBe(true);
+      const newerContent = harness.written.get(ABOUT_ON_DISK);
+
+      const staleAbout = {
+        path: "src/routes/stale.tsx",
+        content:
+          "import { createFileRoute } from '@tanstack/react-router';\nexport const Route = createFileRoute('/stale')({ component: () => <div>stale</div> });\n",
+      };
+      const staleWarm = await startPages(harness, [ABOUT, staleAbout], {}, {
+        sourceGeneration: 2,
+        warmRouteDeltaOnly: {
+          addedSourcePath: "src/routes/stale.tsx",
+          addedRoutePath: "/stale",
+        },
+      });
+      expect(staleWarm.ok).toBe(false);
+      if (!staleWarm.ok) {
+        expect(staleWarm.stage).toBe("preview-start-stale");
+      }
+      expect(harness.written.has("/workspace/src/routes/stale.tsx")).toBe(false);
+      expect(harness.written.get(ABOUT_ON_DISK)).toBe(newerContent);
+    });
+
+    it("recovers via container ledger when op: start commits on disk but the response disconnects", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      answering(harness);
+      await startPages(harness);
+      serving(harness);
+
+      let startExecCount = 0;
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: unknown }).exec = async (command: string) => {
+        const parsed = parseFenceCommand(command, harness.written)?.request as
+          | Record<string, unknown>
+          | undefined;
+        if (parsed?.op === "start") {
+          startExecCount += 1;
+          await ownExec(command);
+          // The write committed inside the container, then the RPC connection dropped.
+          throw new Error("Network connection lost after commit");
+        }
+        return ownExec(command);
+      };
+
+      const recovered = await startPages(harness, [ABOUT], {}, {
+        sourceGeneration: 2,
+        warmRouteDeltaOnly: {
+          addedSourcePath: "src/routes/about.tsx",
+          addedRoutePath: "/about",
+        },
+      });
+      expect(recovered.ok, !recovered.ok ? recovered.errorMessage : "").toBe(true);
+      expect(startExecCount).toBe(1);
+      if (recovered.ok) {
+        expect(recovered.timings.reusedProcess).toBe(true);
+        expect(recovered.verifiedFixedPage).toEqual({
+          routePath: "/about",
+          added: true,
+        });
+      }
+    });
   });
 });
 

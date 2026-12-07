@@ -1,0 +1,606 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
+import { postEditorToPreviewMessage } from "@/lib/storefront/editor/preview-protocol";
+import { useEditorWriteGateStore } from "@/lib/storefront/store/editor-write-gate-store";
+import { useThemeWorkspaceStore } from "@/lib/storefront/store/theme-workspace-store";
+import { livePreviewPlatformFiles } from "@/lib/test-utils/live-preview-render";
+import {
+  answerFramePings,
+  frameEnvelope,
+  modelCurrentBridge,
+} from "@/lib/test-utils/preview-frame-handshake";
+import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
+import { listStorefrontThemeFiles } from "@/server/storefront/storefront-theme-files.serverFn";
+import {
+  applyThemePreviewFiles,
+  confirmThemePreviewContent,
+  probeThemePreviewAddress,
+  startThemePreviewServer,
+  syncThemePreviewContent,
+  touchThemePreviewServer,
+} from "@/server/storefront/storefront-theme-preview-server.serverFn";
+import { storefrontThemeFileQueries } from "../-queries/storefront-theme-files.queries";
+import { themePreviewServerQueries } from "../-queries/theme-preview-server.queries";
+import { VisualEditorShell } from "./visual-editor-shell";
+
+const EDITOR_ORIGIN = "http://localhost:3000";
+const PREVIEW_ORIGIN = "https://preview.morph.test";
+const PREVIEW_SESSION = "5f0f0f6e-6c2e-4f1c-9a3e-0f9a2b7c1d4e";
+const SESSION = "aaaaaaaa-1111-4111-8111-111111111111";
+const OWNER = { id: "user-1", name: "Owner", email: "owner@morph.test" };
+
+const updateSectionProps = vi.hoisted(() => vi.fn());
+const getThemeEditor = vi.hoisted(() => vi.fn());
+const saveThemeFile = vi.hoisted(() => vi.fn());
+const createThemePage = vi.hoisted(() => vi.fn());
+const deleteThemePage = vi.hoisted(() => vi.fn());
+const getThemeFile = vi.hoisted(() => vi.fn());
+const getSession = vi.hoisted(() => vi.fn());
+const readRouteBindings = vi.hoisted(() => vi.fn());
+const ensureRouteTemplate = vi.hoisted(() => vi.fn());
+
+vi.mock(
+  "@/server/storefront/storefront-themes.serverFn",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    updateStorefrontThemeSectionProps: updateSectionProps,
+    getStorefrontThemeEditor: getThemeEditor,
+    readThemeRouteBindings: readRouteBindings,
+    ensureStorefrontThemeRouteTemplate: ensureRouteTemplate,
+  }),
+);
+vi.mock(
+  "@/server/storefront/storefront-theme-files.serverFn",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    listStorefrontThemeFiles: vi.fn(),
+    saveStorefrontThemeFile: saveThemeFile,
+    createStorefrontThemePage: createThemePage,
+    deleteStorefrontThemePage: deleteThemePage,
+    getStorefrontThemeFile: getThemeFile,
+  }),
+);
+vi.mock(
+  "@/server/storefront/storefront-theme-preview-server.serverFn",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    startThemePreviewServer: vi.fn(),
+    applyThemePreviewFiles: vi.fn(),
+    touchThemePreviewServer: vi.fn(),
+    probeThemePreviewAddress: vi.fn(),
+    syncThemePreviewContent: vi.fn(),
+    confirmThemePreviewContent: vi.fn(),
+  }),
+);
+vi.mock(
+  "@/server/storefront/storefront-preview-media.serverFn",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    signThemePreviewMedia: vi.fn(),
+  }),
+);
+vi.mock("@/server/auth/getSession", () => ({ getSession }));
+vi.mock("@/lib/storefront/editor/preview-protocol", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  postEditorToPreviewMessage: vi.fn(),
+}));
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  Link: ({
+    to,
+    children,
+    ...rest
+  }: {
+    to?: string;
+    children?: React.ReactNode;
+  }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+vi.mock("@monaco-editor/react", () => ({
+  default: () => <textarea aria-label="Code editor" readOnly value="" />,
+}));
+vi.mock("./editor-code-language-support", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./editor-code-language-support")>()),
+  configureThemeTypeScript: vi.fn(),
+  disposeThemeWorkspaceModels: vi.fn(),
+  ensureThemeWorkspaceModels: vi.fn(),
+  registerTailwindCompletionProvider: vi.fn(() => ({ dispose: vi.fn() })),
+}));
+vi.mock("./editor-code-formatter", () => ({
+  formatEditorCode: vi.fn(async (content: string) => content),
+}));
+
+const ROUTE_PATH = "/";
+const ROUTE_FILE = "src/routes/index.tsx";
+const HOME_SOURCE = `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("/")({ component: HomeRoute });
+function HomeRoute() {
+  return <main />;
+}
+`;
+
+const file = (path: string, content: string, version = 1) => ({
+  id: `file-${path}`,
+  storefrontId: "storefront-1",
+  themeId: "theme-1",
+  path,
+  content,
+  mimeType: "text/typescript",
+  isEntry: false,
+  version,
+  createdAt: "2026-10-31T00:00:00.000Z",
+  updatedAt: "2026-10-31T00:00:00.000Z",
+});
+
+const FILES = [
+  file(
+    "package.json",
+    JSON.stringify({
+      dependencies: {
+        "@tanstack/react-router": "1.0.0",
+        "@tanstack/react-start": "1.0.0",
+      },
+    }),
+  ),
+  file("src/router.tsx", "export const getRouter = () => null;\n"),
+  ...livePreviewPlatformFiles().map((entry) =>
+    file(entry.path, entry.content ?? ""),
+  ),
+  file(ROUTE_FILE, HOME_SOURCE),
+];
+
+const treeAt = (sourceGeneration: number, extraFiles: ReturnType<typeof file>[] = []) => {
+  const allFiles = [...FILES, ...extraFiles];
+  return {
+    files: allFiles,
+    tree: [
+      {
+        name: "src",
+        path: "src",
+        isDirectory: true,
+        children: allFiles
+          .filter((entry) => entry.path.startsWith("src/"))
+          .map((entry) => ({
+            name: entry.path.split("/").pop()!,
+            path: entry.path,
+            isDirectory: false,
+          })),
+      },
+    ],
+    sourceGeneration,
+    latestPublishedRevision: null,
+  };
+};
+
+const startContext = {
+  previewChannel: { editorOrigin: EDITOR_ORIGIN, sessionId: PREVIEW_SESSION },
+  storefront: {
+    id: "storefront-1",
+    name: "Store",
+    domain: null,
+    status: "active",
+  },
+  theme: {
+    id: "theme-1",
+    name: "Theme",
+    sourceGeneration: 3,
+    framework: "tanstack-start",
+  },
+  templates: [
+    {
+      id: "template-1",
+      type: "index",
+      name: "Home",
+      document: { version: 1, sections: [] },
+      draftGeneration: 1,
+      version: 1,
+    },
+  ],
+} as unknown as StorefrontThemeEditorDTO;
+
+type Posted = {
+  type: string;
+  routeRequestId?: number;
+  styleRevision?: number;
+  fixedPage?: { added: boolean; routePath: string };
+};
+
+let log: Posted[] = [];
+const scope = { storefrontId: "storefront-1", themeId: "theme-1" };
+
+const currentWindow = () =>
+  document.querySelector("iframe")?.contentWindow ?? null;
+
+function fromPreview(data: Record<string, unknown>) {
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: frameEnvelope({ ...data, previewSession: PREVIEW_SESSION }),
+        origin: PREVIEW_ORIGIN,
+        source: currentWindow(),
+      }),
+    );
+  });
+  answerFramePings({ origin: PREVIEW_ORIGIN, session: PREVIEW_SESSION });
+}
+
+const flush = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+const panel = () => {
+  const label = screen
+    .getAllByText(/^Pages$/i)
+    .find((node) => node.closest("aside") !== null);
+  if (!label) throw new Error("Pages panel not found");
+  return label.closest("aside") as HTMLElement;
+};
+
+async function mountWarmStartEditor() {
+  modelCurrentBridge();
+  const serverData = {
+    kind: "cloudflare-sandbox",
+    previewRuntime: "start",
+    attemptId: "server-attempt-1",
+    timings: { reusedProcess: true },
+  };
+  vi.mocked(startThemePreviewServer).mockResolvedValue({
+    success: true,
+    message: "Live Preview server ready",
+    data: {
+      url: `${PREVIEW_ORIGIN}/store/1/themes/1/preview`,
+      ...serverData,
+    },
+  } as never);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  client.setQueryData(
+    themePreviewServerQueries.forTheme("storefront-1", "theme-1").queryKey,
+    {
+      success: true,
+      message: "Live Preview server ready",
+      data: {
+        url: `${PREVIEW_ORIGIN}/store/1/themes/1/preview`,
+        ...serverData,
+      },
+    } as never,
+  );
+  client.setQueryData(
+    storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
+    treeAt(3) as never,
+  );
+  const onSearchChange = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <VisualEditorShell
+        context={startContext}
+        search={
+          {
+            template: "index",
+            templateId: "template-1",
+            routePath: ROUTE_PATH,
+            viewport: "desktop",
+          } as StorefrontThemeEditorSearch
+        }
+        onSearchChange={onSearchChange}
+        navigatingRoutePath={ROUTE_PATH}
+        currentUser={OWNER}
+      />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
+  fromPreview({
+    type: "morph:storefront-preview-ready",
+    servedInstance: {
+      kind: "known",
+      instance: { session: SESSION, serial: 1 },
+    },
+  });
+  await flush();
+  const routeRequest = log
+    .filter((entry) => entry.type === "morph:storefront-preview-set-route")
+    .at(-1);
+  fromPreview({
+    type: "morph:storefront-preview-route-applied",
+    routeRequestId: routeRequest?.routeRequestId,
+    routePath: ROUTE_PATH,
+  });
+  fromPreview({
+    type: "morph:storefront-preview-structure",
+    nodes: [],
+    routePath: ROUTE_PATH,
+  });
+  await flush();
+  vi.mocked(startThemePreviewServer).mockClear();
+  onSearchChange.mockClear();
+  log = [];
+  return { onSearchChange };
+}
+
+beforeEach(() => {
+  log = [];
+  useThemeWorkspaceStore.setState({
+    acceptedGenerations: {},
+    observedGenerations: {},
+    generations: {},
+    workspaces: {},
+    files: {},
+    activeWorkspaceKey: null,
+  });
+  useThemeWorkspaceStore.getState().setBaseSourceGeneration(3, scope);
+  useEditorWriteGateStore.setState({ gates: {} });
+  getThemeEditor.mockReset();
+  getThemeEditor.mockResolvedValue({
+    success: true,
+    message: "ok",
+    data: startContext,
+  });
+  getSession.mockReset();
+  getSession.mockResolvedValue({ user: { id: OWNER.id } });
+  getThemeFile.mockReset();
+  getThemeFile.mockResolvedValue({
+    success: true,
+    message: "Theme file loaded",
+    data: file(ROUTE_FILE, HOME_SOURCE, 1),
+  });
+  updateSectionProps.mockReset();
+  ensureRouteTemplate.mockReset();
+  readRouteBindings.mockReset();
+  readRouteBindings.mockResolvedValue({
+    success: false,
+    message: "not read in this test",
+    error: "ROUTE_BINDINGS_UNAVAILABLE",
+  });
+  saveThemeFile.mockReset();
+  createThemePage.mockReset();
+  deleteThemePage.mockReset();
+  vi.mocked(postEditorToPreviewMessage).mockReset();
+  vi.mocked(postEditorToPreviewMessage).mockImplementation(
+    (_target, message) => {
+      log.push(message as Posted);
+    },
+  );
+  vi.spyOn(toast, "error").mockImplementation(() => "");
+  vi.spyOn(toast, "info").mockImplementation(() => "");
+  vi.spyOn(toast, "warning").mockImplementation(() => "");
+  vi.spyOn(toast, "success").mockImplementation(() => "");
+  vi.spyOn(console, "info").mockImplementation(() => {});
+  vi.mocked(listStorefrontThemeFiles).mockReset();
+  vi.mocked(listStorefrontThemeFiles).mockImplementation(
+    async () => ({ success: true, message: "ok", data: treeAt(3) }) as never,
+  );
+  vi.mocked(startThemePreviewServer).mockReset();
+  vi.mocked(touchThemePreviewServer).mockReset();
+  vi.mocked(touchThemePreviewServer).mockResolvedValue({
+    success: true,
+    message: "Live Preview server checked",
+    data: {
+      previewId: "preview-1",
+      serving: true,
+      servedInstance: { session: SESSION, serial: 1 },
+    },
+  } as never);
+  vi.mocked(applyThemePreviewFiles).mockReset();
+  vi.mocked(syncThemePreviewContent).mockReset();
+  vi.mocked(confirmThemePreviewContent).mockReset();
+  vi.mocked(probeThemePreviewAddress).mockReset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("VisualEditorShell warm add-page delta", () => {
+  it("applies warm add in one create request without a second startThemePreviewServer call and navigates once the canvas confirms", async () => {
+    const { onSearchChange } = await mountWarmStartEditor();
+    const addedRoute = "/warm-added";
+    const addedSource = "src/routes/warm-added.tsx";
+
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
+    } as never);
+    createThemePage.mockResolvedValue({
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath: addedSource,
+        routePath: addedRoute,
+        sourceGeneration: 4,
+        pageWriteMs: 42,
+        previewSync: {
+          status: "applied",
+          attemptId: "warm-attempt-1",
+          sourceGeneration: 4,
+          verifiedFixedPage: {
+            routePath: addedRoute,
+            added: true,
+            sourceGeneration: 4,
+          },
+          timings: { reusedProcess: true },
+          syncMs: 210,
+        },
+      },
+    });
+
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: addedRoute },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+
+    await waitFor(() =>
+      expect(
+        log.some(
+          (entry) =>
+            entry.type === "morph:storefront-preview-theme-files-written" &&
+            entry.fixedPage?.added === true &&
+            entry.fixedPage?.routePath === addedRoute,
+        ),
+      ).toBe(true),
+    );
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+    expect(createThemePage.mock.calls[0]![0]).toMatchObject({
+      data: {
+        routePath: addedRoute,
+        expectedSourceGeneration: 3,
+        warmPreviewSync: true,
+      },
+    });
+    expect(startThemePreviewServer).not.toHaveBeenCalled();
+    expect(onSearchChange).not.toHaveBeenCalled();
+
+    const written = log
+      .filter(
+        (entry) => entry.type === "morph:storefront-preview-theme-files-written",
+      )
+      .at(-1)!;
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: written.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+
+    await waitFor(() =>
+      expect(onSearchChange).toHaveBeenCalledWith(
+        expect.objectContaining({ routePath: addedRoute }),
+      ),
+    );
+    expect(startThemePreviewServer).not.toHaveBeenCalled();
+  });
+
+  it("rejects late applied confirmation when a newer generation supersedes the warm add and triggers safe recovery without navigating to the stale route", async () => {
+    const { onSearchChange } = await mountWarmStartEditor();
+    const addedRoute = "/warm-raced";
+    const addedSource = "src/routes/warm-raced.tsx";
+
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
+    } as never);
+    createThemePage.mockResolvedValue({
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath: addedSource,
+        routePath: addedRoute,
+        sourceGeneration: 4,
+        pageWriteMs: 38,
+        previewSync: {
+          status: "applied",
+          attemptId: "warm-attempt-race",
+          sourceGeneration: 4,
+          verifiedFixedPage: {
+            routePath: addedRoute,
+            added: true,
+            sourceGeneration: 4,
+          },
+          timings: { reusedProcess: true },
+          syncMs: 195,
+        },
+      },
+    });
+
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: addedRoute },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+
+    await waitFor(() =>
+      expect(
+        log.some(
+          (entry) =>
+            entry.type === "morph:storefront-preview-theme-files-written" &&
+            entry.fixedPage?.routePath === addedRoute,
+        ),
+      ).toBe(true),
+    );
+    expect(startThemePreviewServer).not.toHaveBeenCalled();
+
+    // Another tab or newer write advances accepted sourceGeneration past 4 before
+    // this frame finishes applying generation 4's HMR confirmation.
+    act(() => {
+      useThemeWorkspaceStore.getState().acceptRemoteGeneration(5, scope);
+    });
+
+    const written = log
+      .filter(
+        (entry) => entry.type === "morph:storefront-preview-theme-files-written",
+      )
+      .at(-1)!;
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: written.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+
+    expect(onSearchChange).not.toHaveBeenCalled();
+    await waitFor(() => expect(startThemePreviewServer).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the committed page without re-creating it and recovers preview only when warm preview sync fails", async () => {
+    await mountWarmStartEditor();
+    const addedRoute = "/warm-failed";
+    const addedSource = "src/routes/warm-failed.tsx";
+
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
+    } as never);
+    createThemePage.mockResolvedValue({
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath: addedSource,
+        routePath: addedRoute,
+        sourceGeneration: 4,
+        pageWriteMs: 40,
+        previewSync: {
+          status: "failed",
+          reason: "SSR_VERIFY_FAILED",
+          syncMs: 300,
+        },
+      },
+    });
+
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: addedRoute },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+
+    await waitFor(() => expect(startThemePreviewServer).toHaveBeenCalledTimes(1));
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+    expect(
+      useThemeWorkspaceStore.getState().getAcceptedSourceGeneration(scope),
+    ).toBe(4);
+    expect(toast.success).toHaveBeenCalledWith(`Added ${addedRoute}`);
+    expect(toast.warning).toHaveBeenCalledWith(
+      "Page added, but Live Preview sync failed; retrying preview…",
+    );
+  });
+});

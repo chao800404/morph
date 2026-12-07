@@ -362,6 +362,8 @@ export const createThemePageInputSchema = z.object({
    * to date with source it is not holding.
    */
   expectedSourceGeneration: z.number().int().min(1),
+  /** When the editor already has a warm Full Start preview up, ask the server to push the route delta in place. */
+  warmPreviewSync: z.boolean().optional(),
 });
 
 export const deleteThemePageInputSchema = z.object({

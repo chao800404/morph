@@ -6542,6 +6542,9 @@ export function VisualEditorShell({
     savedAt?: number;
     previewStartAt?: number;
     previewReadyAt?: number;
+    serverPageWriteMs?: number;
+    serverWarmSyncMs?: number;
+    warmSyncStatus?: "applied" | "fallback" | "failed";
   } | null>(null);
   const routeChangeAfterLeavingRef = useRef<string | null>(null);
   const routeChangeLeaveTimerRef = useRef<number | null>(null);
@@ -6552,7 +6555,16 @@ export function VisualEditorShell({
     key: string | null;
     readySequence: number;
     styleRevision: number;
-    fixedPageAttempt?: { id: string; sourceGeneration: number };
+    fixedPageAttempt?: {
+      id: string;
+      sourceGeneration: number;
+      /**
+       * Baseline `previewServerDataRef.current?.data.attemptId` captured when
+       * a server-side warm route-delta sync succeeded without calling
+       * `refetchPreviewServer()`.
+       */
+      serverAttemptId?: string;
+    };
     timer: number;
   } | null>(null);
   /** Ends a route change: what it still owed is done or given up. */
@@ -6567,6 +6579,12 @@ export function VisualEditorShell({
           op: timing.op,
           routePath: timing.routePath,
           confirmToSaveMs: timing.savedAt ? timing.savedAt - timing.confirmedAt : null,
+          confirmToDialogCloseMs: timing.savedAt
+            ? timing.savedAt - timing.confirmedAt
+            : null,
+          serverPageWriteMs: timing.serverPageWriteMs ?? null,
+          serverWarmSyncMs: timing.serverWarmSyncMs ?? null,
+          warmSyncStatus: timing.warmSyncStatus ?? null,
           saveToPreviewStartMs:
             timing.savedAt && timing.previewStartAt
               ? timing.previewStartAt - timing.savedAt
@@ -8606,6 +8624,11 @@ export function VisualEditorShell({
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
+      const canWarmSync = Boolean(
+        previewServerDataRef.current?.success === true &&
+          previewKeepsFrameAcrossRouteChange(previewServerDataRef.current.data) &&
+          routeChangeKeepsFrame(previewLifecycleRef.current),
+      );
       let result: Awaited<ReturnType<typeof createStorefrontThemePage>> | undefined;
       try {
         result = await sendEditorWrite(
@@ -8618,6 +8641,7 @@ export function VisualEditorShell({
                 themeId: context.theme.id,
                 routePath,
                 expectedSourceGeneration,
+                ...(canWarmSync ? { warmPreviewSync: true } : {}),
               },
             }),
         );
@@ -8653,9 +8677,32 @@ export function VisualEditorShell({
           .getState()
           .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
       }
+      const resultData = result.data as {
+        pageWriteMs?: unknown;
+        previewSync?: {
+          status: "applied" | "fallback" | "failed";
+          attemptId?: string;
+          syncMs?: unknown;
+          verifiedFixedPage?: {
+            routePath: string;
+            added: boolean;
+            sourceGeneration: number;
+          };
+        };
+      };
+      const previewSync = resultData.previewSync;
       if (pageOpTimingRef.current?.op === "add") {
         pageOpTimingRef.current.routePath = result.data.routePath;
         pageOpTimingRef.current.savedAt = Date.now();
+        if (typeof resultData.pageWriteMs === "number") {
+          pageOpTimingRef.current.serverPageWriteMs = resultData.pageWriteMs;
+        }
+        if (typeof previewSync?.syncMs === "number") {
+          pageOpTimingRef.current.serverWarmSyncMs = previewSync.syncMs;
+        }
+        if (previewSync?.status) {
+          pageOpTimingRef.current.warmSyncStatus = previewSync.status;
+        }
       }
       const generation = result.data.sourceGeneration;
       if (typeof generation === "number") {
@@ -8668,7 +8715,57 @@ export function VisualEditorShell({
         void refetchThemeFiles().finally(() =>
           removePendingPageMutation(optimisticSourcePath, "adding"),
         );
-        notifyPreviewOfRouteChange(result.data.routePath);
+        const currentServer = previewServerDataRef.current;
+        const lifecycle = previewLifecycleRef.current;
+        const warmApplied =
+          previewSync?.status === "applied" &&
+          typeof previewSync.attemptId === "string" &&
+          previewSync.verifiedFixedPage?.routePath === result.data.routePath &&
+          previewSync.verifiedFixedPage.added === true &&
+          previewSync.verifiedFixedPage.sourceGeneration === generation &&
+          currentServer?.success === true &&
+          typeof currentServer.data.attemptId === "string" &&
+          previewKeepsFrameAcrossRouteChange(currentServer.data) &&
+          routeChangeKeepsFrame(lifecycle);
+        let announcedWarm = false;
+        if (warmApplied && previewSync.attemptId && currentServer?.success && currentServer.data.attemptId) {
+          const reload = routeChangeReloadRef.current;
+          if (reload) window.clearTimeout(reload.timer);
+          routeChangeReloadRef.current = null;
+          pendingRouteChangeAnnounceRef.current = null;
+          routeChangeAfterLeavingRef.current = null;
+          routeChangeGoToRef.current = result.data.routePath;
+          const styleRevision = announceRouteChangeToFrameRef.current(
+            routeChangeMutationRef.current,
+          );
+          if (styleRevision !== null) {
+            announcedWarm = true;
+            if (pageOpTimingRef.current) {
+              pageOpTimingRef.current.previewStartAt ??=
+                pageOpTimingRef.current.savedAt ?? Date.now();
+              pageOpTimingRef.current.previewReadyAt = Date.now();
+            }
+            routeChangeReloadRef.current = {
+              key: lifecycle.key,
+              readySequence: lifecycle.readySequence,
+              styleRevision,
+              fixedPageAttempt: {
+                id: previewSync.attemptId,
+                serverAttemptId: currentServer.data.attemptId,
+                sourceGeneration: generation,
+              },
+              timer: window.setTimeout(
+                () => settleRouteChange(true),
+                ROUTE_CHANGE_RELOAD_WAIT_MS,
+              ),
+            };
+          } else {
+            routeChangeGoToRef.current = null;
+          }
+        }
+        if (!announcedWarm) {
+          notifyPreviewOfRouteChange(result.data.routePath);
+        }
       } else {
         void refetchThemeFiles().finally(() =>
           removePendingPageMutation(optimisticSourcePath, "adding"),
@@ -8676,6 +8773,9 @@ export function VisualEditorShell({
         notifyPreviewOfRouteChange(result.data.routePath);
       }
       toast.success(`Added ${result.data.routePath}`);
+      if (previewSync?.status === "failed") {
+        toast.warning("Page added, but Live Preview sync failed; retrying preview…");
+      }
       return { ok: true };
     },
     [
@@ -8687,6 +8787,7 @@ export function VisualEditorShell({
       refetchThemeFiles,
       removePendingPageMutation,
       requirePageSource,
+      settleRouteChange,
       themeFiles,
       workspaceScope,
     ],
@@ -15502,13 +15603,17 @@ export function VisualEditorShell({
           const accepted = useThemeWorkspaceStore
             .getState()
             .getAcceptedSourceGeneration(workspaceScope);
+          const expectedServerAttemptId =
+            waiting.fixedPageAttempt.serverAttemptId ?? waiting.fixedPageAttempt.id;
           const superseded =
             answer?.success !== true ||
-            answer.data.attemptId !== waiting.fixedPageAttempt.id ||
+            answer.data.attemptId !== expectedServerAttemptId ||
             accepted !== waiting.fixedPageAttempt.sourceGeneration ||
             message.styleRevision !== latestStyleRevisionRef.current;
           const deleted = routeChangeMutationRef.current?.added === false;
-          if (!superseded) {
+          if (superseded) {
+            routeChangeGoToRef.current = null;
+          } else {
             confirmPreviewStyleRevision({
               previewKey,
               styleRevision: message.styleRevision,

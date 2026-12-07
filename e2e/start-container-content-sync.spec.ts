@@ -184,13 +184,30 @@ test.describe("Start preview content sync on the container transport", () => {
     page,
   }) => {
     type StartSeen = { at: number; body: unknown };
+    type CreateSeen = { at: number; body: unknown };
     const starts: StartSeen[] = [];
+    const creates: CreateSeen[] = [];
     page.on("request", (request) => {
-      if (!isServerFunctionCall(request.url(), "startThemePreviewServer")) {
+      if (isServerFunctionCall(request.url(), "startThemePreviewServer")) {
+        const entry: StartSeen = { at: Date.now(), body: null };
+        starts.push(entry);
+        void request
+          .response()
+          .then(async (response) => {
+            entry.body = decodeServerFnResult(
+              (await response?.text().catch(() => "")) ?? "",
+            );
+          })
+          .catch(() => {
+            entry.body = { success: false };
+          });
         return;
       }
-      const entry: StartSeen = { at: Date.now(), body: null };
-      starts.push(entry);
+      if (!isServerFunctionCall(request.url(), "createStorefrontThemePage")) {
+        return;
+      }
+      const entry: CreateSeen = { at: Date.now(), body: null };
+      creates.push(entry);
       void request
         .response()
         .then(async (response) => {
@@ -202,6 +219,41 @@ test.describe("Start preview content sync on the container transport", () => {
           entry.body = { success: false };
         });
     });
+    const mapStartEntry = (start: StartSeen) => {
+      const body = start.body as {
+        success?: boolean;
+        data?: { timings?: { reusedProcess?: boolean } };
+      } | null;
+      return {
+        success: body?.success === true,
+        reusedProcess: body?.data?.timings?.reusedProcess ?? null,
+      };
+    };
+    const startsSince = (since: number) =>
+      starts.filter((start) => start.at >= since).map(mapStartEntry);
+    const answeredCreatesSince = async (since: number) => {
+      await expect
+        .poll(
+          () => {
+            const asked = creates.filter((create) => create.at >= since);
+            return asked.length > 0 && asked.every((create) => create.body !== null);
+          },
+          { timeout: 180_000, message: "createStorefrontThemePage answered" },
+        )
+        .toBe(true);
+      return creates
+        .filter((create) => create.at >= since)
+        .map((create) => {
+          const body = create.body as {
+            success?: boolean;
+            data?: { previewSync?: { status?: string } };
+          } | null;
+          return {
+            success: body?.success === true,
+            previewSyncStatus: body?.data?.previewSync?.status ?? null,
+          };
+        });
+    };
     /** The starts asked for since `since`, once every one has answered. */
     const answeredStartsSince = async (since: number) => {
       await expect
@@ -213,18 +265,7 @@ test.describe("Start preview content sync on the container transport", () => {
           { timeout: 180_000, message: "the start after the change answered" },
         )
         .toBe(true);
-      return starts
-        .filter((start) => start.at >= since)
-        .map((start) => {
-          const body = start.body as {
-            success?: boolean;
-            data?: { timings?: { reusedProcess?: boolean } };
-          } | null;
-          return {
-            success: body?.success === true,
-            reusedProcess: body?.data?.timings?.reusedProcess ?? null,
-          };
-        });
+      return startsSince(since);
     };
     /** What the preview's server renders for `path`, through a reloading frame. */
     const served = async (frame: Frame, path: string, marker: string) => {
@@ -360,7 +401,11 @@ test.describe("Start preview content sync on the container transport", () => {
     await dialog.getByLabel("Path").fill(routePath);
     const addedAt = Date.now();
     await dialog.getByRole("button", { name: "Add page", exact: true }).click();
-    const addStarts = await answeredStartsSince(addedAt);
+    const addCreates = await answeredCreatesSince(addedAt);
+    const addWarmApplied = addCreates[0]?.previewSyncStatus === "applied";
+    if (!addWarmApplied) {
+      await answeredStartsSince(addedAt);
+    }
     const afterAdd = await served(frame, routePath, marker);
     const frameShowsPage = await expect(frame.locator(ownPage))
       .toBeAttached({ timeout: 120_000 })
@@ -382,6 +427,7 @@ test.describe("Start preview content sync on the container transport", () => {
       )
       .toEqual([]);
     await expect.poll(() => routeUpdates.length).toBe(1);
+    const addStarts = startsSince(addedAt);
     const phasesBeforeDelete = phases.length;
     // The action sits under the page row's own button; invoke it itself.
     await page
@@ -424,7 +470,11 @@ test.describe("Start preview content sync on the container transport", () => {
     await dialog2.getByLabel("Path").fill(routePath2);
     const addedAt2 = Date.now();
     await dialog2.getByRole("button", { name: "Add page", exact: true }).click();
-    const addStarts2 = await answeredStartsSince(addedAt2);
+    const addCreates2 = await answeredCreatesSince(addedAt2);
+    const addWarmApplied2 = addCreates2[0]?.previewSyncStatus === "applied";
+    if (!addWarmApplied2) {
+      await answeredStartsSince(addedAt2);
+    }
     const afterAdd2 = await served(frame, routePath2, marker2);
     const frameShowsPage2 = await expect(frame.locator(ownPage2))
       .toBeAttached({ timeout: 120_000 })
@@ -435,6 +485,7 @@ test.describe("Start preview content sync on the container transport", () => {
 
     await previewIsReady("before the second page is deleted");
     await expect.poll(() => routeUpdates.length).toBe(3);
+    const addStarts2 = startsSince(addedAt2);
     expect(routeUpdates[2]?.document).toBe(routeUpdates[0]?.document);
     expect(routeUpdates[2]?.revision).toBeGreaterThan(routeUpdates[1]?.revision ?? -1);
 
@@ -464,6 +515,7 @@ test.describe("Start preview content sync on the container transport", () => {
     test.info().annotations.push({
       type: "observed",
       description: JSON.stringify({
+        addCreates,
         addStarts,
         afterAdd,
         frameShowsPage,
@@ -480,6 +532,7 @@ test.describe("Start preview content sync on the container transport", () => {
         afterDelete,
         frameShowsHome,
         keptAfterDelete,
+        addCreates2,
         addStarts2,
         afterAdd2,
         frameShowsPage2,
@@ -492,9 +545,29 @@ test.describe("Start preview content sync on the container transport", () => {
       }),
     });
 
+    expect.soft(addCreates, "add calls createStorefrontThemePage once").toHaveLength(1);
     expect
-      .soft(addStarts, "the start after the add kept the dev server")
-      .toEqual(addStarts.map(() => ({ success: true, reusedProcess: true })));
+      .soft(addCreates[0]?.success, "createStorefrontThemePage succeeded on first add")
+      .toBe(true);
+    if (process.env.MORPH_E2E_TRANSPORT === "cloudflare-sandbox") {
+      expect
+        .soft(
+          addCreates[0]?.previewSyncStatus,
+          "container warm add applied route delta server-side",
+        )
+        .toBe("applied");
+      expect
+        .soft(addStarts, "warm page add skips follow-up startThemePreviewServer")
+        .toEqual([]);
+    } else if (addWarmApplied) {
+      expect
+        .soft(addStarts, "warm page add skips follow-up startThemePreviewServer")
+        .toEqual([]);
+    } else {
+      expect
+        .soft(addStarts, "the start after the add kept the dev server")
+        .toEqual(addStarts.map(() => ({ success: true, reusedProcess: true })));
+    }
     expect.soft(afterAdd, "the server renders the added page").toEqual({
       status: 200,
       hasMarker: true,
@@ -519,9 +592,29 @@ test.describe("Start preview content sync on the container transport", () => {
     expect
       .soft(frameDocuments.length - documentsAfterAdd, "the delete kept its document")
       .toBe(0);
+    expect.soft(addCreates2, "second add calls createStorefrontThemePage once").toHaveLength(1);
     expect
-      .soft(addStarts2, "the start after the second add kept the dev server")
-      .toEqual(addStarts2.map(() => ({ success: true, reusedProcess: true })));
+      .soft(addCreates2[0]?.success, "createStorefrontThemePage succeeded on second add")
+      .toBe(true);
+    if (process.env.MORPH_E2E_TRANSPORT === "cloudflare-sandbox") {
+      expect
+        .soft(
+          addCreates2[0]?.previewSyncStatus,
+          "container second warm add applied route delta server-side",
+        )
+        .toBe("applied");
+      expect
+        .soft(addStarts2, "second warm page add skips follow-up startThemePreviewServer")
+        .toEqual([]);
+    } else if (addWarmApplied2) {
+      expect
+        .soft(addStarts2, "second warm page add skips follow-up startThemePreviewServer")
+        .toEqual([]);
+    } else {
+      expect
+        .soft(addStarts2, "the start after the second add kept the dev server")
+        .toEqual(addStarts2.map(() => ({ success: true, reusedProcess: true })));
+    }
     expect.soft(afterAdd2, "the server renders the second added page").toEqual({
       status: 200,
       hasMarker: true,
