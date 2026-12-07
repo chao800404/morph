@@ -130,6 +130,9 @@ async function manifestForWorkspaceMutation(args: {
   files: readonly { path: string; content: string; mimeType?: string }[];
   deletions: readonly { path: string }[];
   binaryCopies?: readonly ResolvedThemeBinaryCopy[];
+  currentFiles?: readonly StorefrontThemeWorkspaceEntryDTO[];
+  knownDigests?: ReadonlySet<string>;
+  hasKnownDigests?: boolean;
 }): Promise<ThemeSourceRevisionManifest> {
   if (!runtimeThemeSourceBlobStore) {
     throw new Error(
@@ -138,10 +141,19 @@ async function manifestForWorkspaceMutation(args: {
   }
   // The whole workspace: a revision written from source files alone would
   // leave every binary file out of it.
-  const currentFiles = await storefrontThemeFileDal.listWorkspaceEntries(
-    args.storefrontId,
-    args.themeId,
-  );
+  const needFiles = args.currentFiles === undefined;
+  const needKnownDigests = !args.hasKnownDigests;
+  const [currentFiles, knownDigests] = await Promise.all([
+    needFiles
+      ? storefrontThemeFileDal.listWorkspaceEntries(
+          args.storefrontId,
+          args.themeId,
+        )
+      : Promise.resolve(args.currentFiles!),
+    needKnownDigests
+      ? knownSourceDigests(args.storefrontId, args.themeId)
+      : Promise.resolve(args.knownDigests),
+  ]);
   const nextFiles = nextWorkspaceFilesForRevision(
     args.storefrontId,
     args.themeId,
@@ -158,9 +170,7 @@ async function manifestForWorkspaceMutation(args: {
   return persistThemeSourceRevisionBlobs(
     nextFiles,
     runtimeThemeSourceBlobStore,
-    {
-      knownDigests: await knownSourceDigests(args.storefrontId, args.themeId),
-    },
+    { knownDigests },
   );
 }
 
@@ -170,11 +180,13 @@ async function sourceIndexForWorkspaceMutation(args: {
   expectedSourceGeneration: number;
   files: readonly { path: string; content: string; mimeType?: string }[];
   deletions: readonly { path: string }[];
+  currentFiles?: readonly StorefrontThemeWorkspaceEntryDTO[];
 }) {
-  const currentFiles = await storefrontThemeFileDal.listFiles(
-    args.storefrontId,
-    args.themeId,
-  );
+  const currentFiles = args.currentFiles
+    ? args.currentFiles.filter(
+        (file): file is StorefrontThemeFileDTO => !isBinaryThemeFile(file),
+      )
+    : await storefrontThemeFileDal.listFiles(args.storefrontId, args.themeId);
   const nextFiles = nextWorkspaceFilesForRevision(
     args.storefrontId,
     args.themeId,
@@ -235,18 +247,37 @@ export async function recordsForWorkspaceSave(args: {
   themeId: string;
   expectedSourceGeneration: number;
   files: readonly { path: string; content: string; mimeType?: string }[];
+  workspaceSnapshot?: readonly StorefrontThemeWorkspaceEntryDTO[];
 }) {
   const createRevision = await shouldRecordRevision({
     storefrontId: args.storefrontId,
     themeId: args.themeId,
     reason: "save",
   });
+  const [currentFiles, knownDigests] = await Promise.all([
+    args.workspaceSnapshot
+      ? Promise.resolve(args.workspaceSnapshot)
+      : storefrontThemeFileDal.listWorkspaceEntries(
+          args.storefrontId,
+          args.themeId,
+        ),
+    createRevision
+      ? knownSourceDigests(args.storefrontId, args.themeId)
+      : Promise.resolve(undefined),
+  ]);
   const sourceManifest = createRevision
-    ? await manifestForWorkspaceMutation({ ...args, deletions: [] })
+    ? await manifestForWorkspaceMutation({
+        ...args,
+        deletions: [],
+        currentFiles,
+        knownDigests,
+        hasKnownDigests: true,
+      })
     : undefined;
   const sourceIndex = await sourceIndexForWorkspaceMutation({
     ...args,
     deletions: [],
+    currentFiles,
   });
   return { createRevision, sourceManifest, sourceIndex };
 }
@@ -432,17 +463,29 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
   getBinaryFileByPath: (...args) =>
     storefrontThemeFileDal.getBinaryFileByPath(...args),
   async saveFile(storefrontId, themeId, path, content, mimeType, options) {
+    const manifestStartedAt = Date.now();
     const createRevision = await shouldRecordRevision({
       storefrontId,
       themeId,
       reason: options.createRevision ? "explicit" : "save",
     });
+    const [currentFiles, knownDigests] = await Promise.all([
+      options.workspaceSnapshot
+        ? Promise.resolve(options.workspaceSnapshot)
+        : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
+      createRevision
+        ? knownSourceDigests(storefrontId, themeId)
+        : Promise.resolve(undefined),
+    ]);
     const sourceManifest = createRevision
       ? await manifestForWorkspaceMutation({
           storefrontId,
           themeId,
           files: [{ path, content, mimeType }],
           deletions: [],
+          currentFiles,
+          knownDigests,
+          hasKnownDigests: true,
         })
       : undefined;
     const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -451,34 +494,58 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       expectedSourceGeneration: options.expectedSourceGeneration,
       files: [{ path, content, mimeType }],
       deletions: [],
+      currentFiles,
     });
-    return storefrontThemeFileDal.saveFile(
+    const manifestMs = Date.now() - manifestStartedAt;
+    let d1SqlMs = 0;
+    const dalWriteStartedAt = Date.now();
+    const { workspaceSnapshot: _ignoredSnapshot, onTiming, ...dalOptions } =
+      options;
+    const saved = await storefrontThemeFileDal.saveFile(
       storefrontId,
       themeId,
       path,
       content,
       mimeType,
-      { ...options, createRevision, sourceManifest, sourceIndex },
+      {
+        ...dalOptions,
+        createRevision,
+        sourceManifest,
+        sourceIndex,
+        onD1BatchMeta: (meta) => {
+          d1SqlMs = meta.sqlDurationMs;
+        },
+      },
     );
+    onTiming?.({
+      manifestMs,
+      dalWriteMs: Date.now() - dalWriteStartedAt,
+      d1SqlMs,
+    });
+    return saved;
   },
   async saveFilesBatch(storefrontId, themeId, files, options) {
+    const manifestStartedAt = Date.now();
     // Copies are checked against the workspace as it is and the set the
     // whole batch leaves; the DAL then holds the sources to the ids and
     // versions read here, in the same transaction as every other change.
+    let currentFiles: readonly StorefrontThemeWorkspaceEntryDTO[] | undefined =
+      options.workspaceSnapshot;
     let binaryCopies: ResolvedThemeBinaryCopy[] = [];
     if ((options.binaryCopies?.length ?? 0) > 0) {
+      const [entries, framework] = await Promise.all([
+        currentFiles
+          ? Promise.resolve(currentFiles)
+          : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
+        storefrontThemeBuildDal.readThemeFramework(storefrontId, themeId),
+      ]);
+      currentFiles = entries;
       const planned = planThemeBinaryCopies({
-        entries: await storefrontThemeFileDal.listWorkspaceEntries(
-          storefrontId,
-          themeId,
-        ),
+        entries,
         copies: options.binaryCopies ?? [],
         writes: files,
         deletions: options.deletions ?? [],
-        framework: await storefrontThemeBuildDal.readThemeFramework(
-          storefrontId,
-          themeId,
-        ),
+        framework,
       });
       if (!planned.ok) throw new Error(planned.message);
       binaryCopies = planned.copies;
@@ -500,6 +567,15 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
               ? "explicit"
               : "save",
       }));
+    const [loadedFiles, knownDigests] = await Promise.all([
+      currentFiles
+        ? Promise.resolve(currentFiles)
+        : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
+      createRevision
+        ? knownSourceDigests(storefrontId, themeId)
+        : Promise.resolve(undefined),
+    ]);
+    currentFiles = loadedFiles;
     const sourceManifest = createRevision
       ? await manifestForWorkspaceMutation({
           storefrontId,
@@ -507,6 +583,9 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
           files,
           deletions: options.deletions ?? [],
           binaryCopies,
+          currentFiles,
+          knownDigests,
+          hasKnownDigests: true,
         })
       : undefined;
     const sourceIndex = await sourceIndexForWorkspaceMutation({
@@ -515,14 +594,34 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       expectedSourceGeneration: options.expectedSourceGeneration,
       files,
       deletions: options.deletions ?? [],
+      currentFiles,
     });
-    return storefrontThemeFileDal.saveFilesBatch(storefrontId, themeId, files, {
-      ...options,
-      binaryCopies,
-      createRevision,
-      sourceManifest,
-      sourceIndex,
+    const manifestMs = Date.now() - manifestStartedAt;
+    let d1SqlMs = 0;
+    const dalWriteStartedAt = Date.now();
+    const { workspaceSnapshot: _ignoredSnapshot, onTiming, ...dalOptions } =
+      options;
+    const saved = await storefrontThemeFileDal.saveFilesBatch(
+      storefrontId,
+      themeId,
+      files,
+      {
+        ...dalOptions,
+        binaryCopies,
+        createRevision,
+        sourceManifest,
+        sourceIndex,
+        onD1BatchMeta: (meta) => {
+          d1SqlMs = meta.sqlDurationMs;
+        },
+      },
+    );
+    onTiming?.({
+      manifestMs,
+      dalWriteMs: Date.now() - dalWriteStartedAt,
+      d1SqlMs,
     });
+    return saved;
   },
   async deleteFile(
     storefrontId,
@@ -532,20 +631,41 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     expectedVersion,
     options,
   ) {
-    const { requireRevision, revisionMessage, ...deleteOptions } = options;
+    const manifestStartedAt = Date.now();
+    const {
+      requireRevision,
+      revisionMessage,
+      workspaceSnapshot,
+      onTiming,
+      ...deleteOptions
+    } = options;
     // The workspace as it stands, with the file still in it: that is the state
     // worth returning to, and the only one that can bring the file back.
+    let currentFiles: readonly StorefrontThemeWorkspaceEntryDTO[] | undefined =
+      workspaceSnapshot;
     let sourceManifest: ThemeSourceRevisionManifest | undefined;
     let revisionSourceIndex: ThemeSourceIndex | undefined;
     try {
+      const [entries, knownDigests] = await Promise.all([
+        currentFiles
+          ? Promise.resolve(currentFiles)
+          : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
+        knownSourceDigests(storefrontId, themeId),
+      ]);
+      currentFiles = entries;
       sourceManifest = await manifestForWorkspaceMutation({
         storefrontId,
         themeId,
         files: [],
         deletions: [],
+        currentFiles,
+        knownDigests,
+        hasKnownDigests: true,
       });
       revisionSourceIndex = deriveThemeSourceIndex({
-        files: await storefrontThemeFileDal.listFiles(storefrontId, themeId),
+        files: currentFiles.filter(
+          (file): file is StorefrontThemeFileDTO => !isBinaryThemeFile(file),
+        ),
         scope: "revision",
         sourceManifest,
       });
@@ -565,8 +685,12 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       expectedSourceGeneration: options.expectedSourceGeneration,
       files: [],
       deletions: [{ path }],
+      currentFiles,
     });
-    return storefrontThemeFileDal.deleteFile(
+    const manifestMs = Date.now() - manifestStartedAt;
+    let d1SqlMs = 0;
+    const dalWriteStartedAt = Date.now();
+    const deleted = await storefrontThemeFileDal.deleteFile(
       storefrontId,
       themeId,
       path,
@@ -579,8 +703,17 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
         sourceManifest,
         sourceIndex,
         revisionSourceIndex,
+        onD1BatchMeta: (meta) => {
+          d1SqlMs = meta.sqlDurationMs;
+        },
       },
     );
+    onTiming?.({
+      manifestMs,
+      dalWriteMs: Date.now() - dalWriteStartedAt,
+      d1SqlMs,
+    });
+    return deleted;
   },
   async saveBinaryFile(storefrontId, themeId, file, options) {
     if (!runtimeThemeSourceBlobStore) {

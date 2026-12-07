@@ -587,10 +587,12 @@ import {
 } from "./editor-code-selection";
 import { EditorPathNavigator } from "./editor-path-navigator";
 import { EditorReleaseHistoryDialog } from "./editor-release-history";
+import { planNewThemePage } from "@/lib/storefront/compiler/theme-page-scaffold";
 import {
   EditorSectionsPanel,
   type EditableNodeSelectRow,
   type EditorEditableNodeDeleteResult,
+  type PendingPageMutation,
 } from "./editor-sections-panel";
 import type {
   InspectorHistoryAnswered,
@@ -6527,24 +6529,76 @@ export function VisualEditorShell({
   // announces its new document. An added page is opened only then, since
   // the document on screen before it has no such route.
   const routeChangeGoToRef = useRef<string | null>(null);
+  type FixedPageChange = {
+    routePath: string;
+    added: boolean;
+    sourceGeneration: number;
+  };
+  const routeChangeMutationRef = useRef<FixedPageChange | null>(null);
+  const pageOpTimingRef = useRef<{
+    op: "add" | "delete";
+    routePath: string;
+    confirmedAt: number;
+    savedAt?: number;
+    previewStartAt?: number;
+    previewReadyAt?: number;
+  } | null>(null);
+  const routeChangeAfterLeavingRef = useRef<string | null>(null);
+  const routeChangeLeaveTimerRef = useRef<number | null>(null);
+  const pendingRouteChangeAnnounceRef = useRef<(() => void) | null>(null);
+  const searchRoutePathRef = useRef(search.routePath);
+  searchRoutePathRef.current = search.routePath;
   const routeChangeReloadRef = useRef<{
     key: string | null;
     readySequence: number;
     styleRevision: number;
+    fixedPageAttempt?: { id: string; sourceGeneration: number };
     timer: number;
   } | null>(null);
   /** Ends a route change: what it still owed is done or given up. */
   const settleRouteChange = useCallback((reconnect: boolean) => {
+    const timing = pageOpTimingRef.current;
+    pageOpTimingRef.current = null;
+    if (!reconnect && timing) {
+      const now = Date.now();
+      console.info(
+        "[preview-page-timing]",
+        JSON.stringify({
+          op: timing.op,
+          routePath: timing.routePath,
+          confirmToSaveMs: timing.savedAt ? timing.savedAt - timing.confirmedAt : null,
+          saveToPreviewStartMs:
+            timing.savedAt && timing.previewStartAt
+              ? timing.previewStartAt - timing.savedAt
+              : null,
+          previewStartToReadyMs:
+            timing.previewStartAt && timing.previewReadyAt
+              ? timing.previewReadyAt - timing.previewStartAt
+              : null,
+          readyToAppliedMs: timing.previewReadyAt ? now - timing.previewReadyAt : null,
+          totalMs: now - timing.confirmedAt,
+        }),
+      );
+    }
     const reload = routeChangeReloadRef.current;
     if (reload) window.clearTimeout(reload.timer);
     routeChangeReloadRef.current = null;
+    routeChangeMutationRef.current = null;
+    routeChangeAfterLeavingRef.current = null;
+    if (routeChangeLeaveTimerRef.current !== null) {
+      window.clearTimeout(routeChangeLeaveTimerRef.current);
+      routeChangeLeaveTimerRef.current = null;
+    }
+    pendingRouteChangeAnnounceRef.current = null;
     const goTo = routeChangeGoToRef.current;
     routeChangeGoToRef.current = null;
     if (reconnect) dispatchPreviewLifecycle({ type: "manual-recovery" });
     if (goTo !== null) setPendingRoutePath(goTo);
   }, []);
   /** Tells the kept frame its files were written; set where it can post. */
-  const announceRouteChangeToFrameRef = useRef<() => number | null>(
+  const announceRouteChangeToFrameRef = useRef<
+    (fixedPage?: FixedPageChange) => number | null
+  >(
     () => null,
   );
   const previewServerAnsweredAtRef = useRef({ data: 0, error: 0 });
@@ -6559,6 +6613,9 @@ export function VisualEditorShell({
   } | null>(null);
   useEffect(() => {
     if (!previewLifecycle.routeChangePending) return;
+    if (pageOpTimingRef.current && pageOpTimingRef.current.previewStartAt === undefined) {
+      pageOpTimingRef.current.previewStartAt = Date.now();
+    }
     routeChangeStartRef.current = {
       id: previewLifecycle.routeChangeId,
       ...previewServerAnsweredAtRef.current,
@@ -6582,6 +6639,9 @@ export function VisualEditorShell({
       return;
     }
     routeChangeStartRef.current = null;
+    if (pageOpTimingRef.current && pageOpTimingRef.current.previewReadyAt === undefined) {
+      pageOpTimingRef.current.previewReadyAt = Date.now();
+    }
     const reused =
       !previewServer.isError &&
       previewServer.data?.success === true &&
@@ -6591,25 +6651,64 @@ export function VisualEditorShell({
       id: asked.id,
       reused,
     });
-    const styleRevision = reused
-      ? announceRouteChangeToFrameRef.current()
-      : null;
-    if (styleRevision === null) {
-      // The server was replaced, and the frame with it (the event above).
-      settleRouteChange(false);
+    const answer = previewServer.data?.success ? previewServer.data.data : null;
+    const mutation = routeChangeMutationRef.current;
+    const verified = answer?.verifiedFixedPage;
+    const fixedPage =
+      mutation &&
+      answer?.attemptId &&
+      verified?.routePath === mutation.routePath &&
+      verified.added === mutation.added &&
+      verified.sourceGeneration === mutation.sourceGeneration
+        ? mutation
+        : undefined;
+    const finishAnnouncement = () => {
+      const styleRevision = reused
+        ? announceRouteChangeToFrameRef.current(fixedPage)
+        : null;
+      if (reused && mutation && !fixedPage) {
+        const reason = !verified ? "no-verified-route" :
+          !answer?.attemptId ? "no-start-attempt" :
+          verified.sourceGeneration !== mutation.sourceGeneration
+            ? "source-generation-mismatch"
+            : "route-identity-mismatch";
+        console.info(
+          "[preview-fixed-route] outcome=editor-fallback revision=" +
+          styleRevision + " reason=" + reason,
+        );
+      }
+      if (styleRevision === null) {
+        // The server was replaced, and the frame with it (the event above).
+        settleRouteChange(false);
+        return;
+      }
+      const waiting = routeChangeReloadRef.current;
+      if (waiting) window.clearTimeout(waiting.timer);
+      const lifecycle = previewLifecycleRef.current;
+      routeChangeReloadRef.current = {
+        key: lifecycle.key,
+        readySequence: lifecycle.readySequence,
+        styleRevision,
+        ...(fixedPage && answer?.attemptId
+          ? { fixedPageAttempt: { id: answer.attemptId, sourceGeneration: fixedPage.sourceGeneration } }
+          : {}),
+        timer: window.setTimeout(
+          () => settleRouteChange(true),
+          ROUTE_CHANGE_RELOAD_WAIT_MS,
+        ),
+      };
+    };
+    const leavingDeleted = routeChangeAfterLeavingRef.current;
+    if (
+      reused &&
+      leavingDeleted !== null &&
+      editorRoutePathsMatch(leavingDeleted, searchRoutePathRef.current)
+    ) {
+      pendingRouteChangeAnnounceRef.current = finishAnnouncement;
       return;
     }
-    const waiting = routeChangeReloadRef.current;
-    if (waiting) window.clearTimeout(waiting.timer);
-    routeChangeReloadRef.current = {
-      key: previewLifecycle.key,
-      readySequence: previewLifecycle.readySequence,
-      styleRevision,
-      timer: window.setTimeout(
-        () => settleRouteChange(true),
-        ROUTE_CHANGE_RELOAD_WAIT_MS,
-      ),
-    };
+    routeChangeAfterLeavingRef.current = null;
+    finishAnnouncement();
   }, [
     previewLifecycle.key,
     previewLifecycle.readySequence,
@@ -6650,6 +6749,7 @@ export function VisualEditorShell({
     if (owed === "wait") return;
     routeChangeStartRef.current = null;
     if (owed === "drop") {
+      pageOpTimingRef.current = null;
       routeChangeGoToRef.current = null;
       return;
     }
@@ -6659,6 +6759,10 @@ export function VisualEditorShell({
     () => () => {
       const reload = routeChangeReloadRef.current;
       if (reload) window.clearTimeout(reload.timer);
+      if (routeChangeLeaveTimerRef.current !== null) {
+        window.clearTimeout(routeChangeLeaveTimerRef.current);
+        routeChangeLeaveTimerRef.current = null;
+      }
     },
     [],
   );
@@ -6673,6 +6777,7 @@ export function VisualEditorShell({
     const reload = routeChangeReloadRef.current;
     if (reload) window.clearTimeout(reload.timer);
     routeChangeReloadRef.current = null;
+    pendingRouteChangeAnnounceRef.current = null;
     if (
       answer?.success === true &&
       previewKeepsFrameAcrossRouteChange(answer.data) &&
@@ -6686,17 +6791,23 @@ export function VisualEditorShell({
     dispatchPreviewLifecycle({ type: "manual-recovery" });
     if (goTo !== null) setPendingRoutePath(goTo);
   }, []);
-  // A deleted page the frame is showing: the route change waits for the
-  // editor to have left that page (below), or for this long.
-  const routeChangeAfterLeavingRef = useRef<string | null>(null);
+  // A deleted page the frame is showing: the start runs immediately in
+  // parallel with leaving the page, while the frame announcement waits until
+  // the editor has left that page (below) or this timeout fires.
   useEffect(() => {
     const leaving = routeChangeAfterLeavingRef.current;
     if (leaving === null || editorRoutePathsMatch(leaving, search.routePath)) {
       return;
     }
     routeChangeAfterLeavingRef.current = null;
-    notifyPreviewOfRouteChange(null);
-  }, [notifyPreviewOfRouteChange, search.routePath]);
+    if (routeChangeLeaveTimerRef.current !== null) {
+      window.clearTimeout(routeChangeLeaveTimerRef.current);
+      routeChangeLeaveTimerRef.current = null;
+    }
+    const pendingAnnounce = pendingRouteChangeAnnounceRef.current;
+    pendingRouteChangeAnnounceRef.current = null;
+    pendingAnnounce?.();
+  }, [search.routePath]);
   const unsupportedBridgeFailedRef = useRef(false);
 
   // Every serving report this tab gets, by the instance it named: the start
@@ -7305,6 +7416,32 @@ export function VisualEditorShell({
     }),
     [context.storefront.id, context.theme.id],
   );
+  const [pageSourceFloor, setPageSourceFloor] = useState<{
+    scope: typeof workspaceScope;
+    generation: number;
+    addedRoute: string | null;
+  } | null>(null);
+  const requirePageSource = useCallback(
+    (generation: number, addedRoute: string | null) => {
+      setPageSourceFloor((previous) =>
+        previous?.scope === workspaceScope && previous.generation > generation
+          ? previous
+          : { scope: workspaceScope, generation, addedRoute },
+      );
+    },
+    [workspaceScope],
+  );
+  // A route mutation can start the preview from its committed workspace while
+  // the editor reads back its file list. A frame that answers first must never
+  // receive files (or a source ticket) from the editor's previous generation.
+  const [hydratedPageSource, setHydratedPageSource] =
+    useState<ThemeFilesTreeQueryData["files"] | null>(null);
+  const pageSourceGeneration =
+    pageSourceFloor?.scope === workspaceScope ? pageSourceFloor.generation : null;
+  const awaitingPageSource =
+    pageSourceGeneration !== null &&
+    ((themeFilesQuery.data?.sourceGeneration ?? -1) < pageSourceGeneration ||
+      hydratedPageSource !== themeFilesQuery.data?.files);
   const unsavedWorkspaceFileCount = useThemeWorkspaceStore(
     (state) => state.getDirtyFiles(workspaceScope).length,
   );
@@ -7352,6 +7489,10 @@ export function VisualEditorShell({
         themeFilesQuery.data.sourceGeneration,
         (themeFilesQuery.data.binaryFiles ?? []).map((file) => file.path),
       );
+      if (pageSourceGeneration !== null) {
+        // Query data may render before the workspace overlay has reconciled.
+        setHydratedPageSource(themeFilesQuery.data.files);
+      }
     }
   }, [
     context.storefront.id,
@@ -7360,6 +7501,7 @@ export function VisualEditorShell({
     themeFilesQuery.data?.sourceGeneration,
     themeFilesQuery.data?.binaryFiles,
     hydrateWorkspace,
+    pageSourceGeneration,
   ]);
 
   // A component's `.fields.ts` that a fresh read of the Theme no longer has —
@@ -7706,7 +7848,8 @@ export function VisualEditorShell({
         pendingRoutePath,
         navigatingRoutePath ?? search.routePath,
       ) ||
-      !pendingThemeRoute
+      !pendingThemeRoute ||
+      (awaitingPageSource && pendingRoutePath === pageSourceFloor?.addedRoute)
     ) {
       return;
     }
@@ -7736,9 +7879,11 @@ export function VisualEditorShell({
     onSearchChange(toEditorRouteSearch(routeTemplate, pendingRoutePath));
   }, [
     activeTemplate,
+    awaitingPageSource,
     context.templates,
     hasAnyUnsavedEdit,
     holdFrameFollow,
+    pageSourceFloor?.addedRoute,
     navigatingRoutePath,
     onSearchChange,
     pendingRoutePath,
@@ -8408,25 +8553,82 @@ export function VisualEditorShell({
    * what it was built with, and is reconnected so that is regenerated.
    * Either way the editor opens the new page once the preview can show it.
    */
+  const [pendingPageMutations, setPendingPageMutations] = useState<
+    readonly PendingPageMutation[]
+  >([]);
+  const addPendingPageMutation = useCallback(
+    (mutation: PendingPageMutation) => {
+      setPendingPageMutations((current) => [
+        ...current.filter(
+          (entry) =>
+            !(
+              entry.sourcePath === mutation.sourcePath &&
+              entry.kind === mutation.kind
+            ),
+        ),
+        mutation,
+      ]);
+    },
+    [],
+  );
+  const removePendingPageMutation = useCallback(
+    (sourcePath: string, kind: PendingPageMutation["kind"]) => {
+      setPendingPageMutations((current) =>
+        current.filter(
+          (entry) =>
+            !(entry.sourcePath === sourcePath && entry.kind === kind),
+        ),
+      );
+    },
+    [],
+  );
+
   const handleAddPage = useCallback(
     async (routePath: string) => {
+      const planned = planNewThemePage({
+        requestedPath: routePath,
+        existingPaths: themeFiles.map((file) => file.path),
+      });
+      const optimisticRoutePath = planned.ok ? planned.routePath : routePath;
+      const optimisticSourcePath = planned.ok
+        ? planned.sourcePath
+        : `src/routes/${routePath.replace(/^\//, "")}.tsx`;
+      addPendingPageMutation({
+        routePath: optimisticRoutePath,
+        sourcePath: optimisticSourcePath,
+        kind: "adding",
+      });
+      pageOpTimingRef.current = {
+        op: "add",
+        routePath: optimisticRoutePath,
+        confirmedAt: Date.now(),
+      };
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
-      const result = await sendEditorWrite(
-        { storefrontId: context.storefront.id, themeId: context.theme.id },
-        "theme",
-        () =>
-          createStorefrontThemePage({
-            data: {
-              storefrontId: context.storefront.id,
-              themeId: context.theme.id,
-              routePath,
-              expectedSourceGeneration,
-            },
-          }),
-      );
+      let result: Awaited<ReturnType<typeof createStorefrontThemePage>> | undefined;
+      try {
+        result = await sendEditorWrite(
+          { storefrontId: context.storefront.id, themeId: context.theme.id },
+          "theme",
+          () =>
+            createStorefrontThemePage({
+              data: {
+                storefrontId: context.storefront.id,
+                themeId: context.theme.id,
+                routePath,
+                expectedSourceGeneration,
+              },
+            }),
+        );
+      } catch (error) {
+        pageOpTimingRef.current = null;
+        removePendingPageMutation(optimisticSourcePath, "adding");
+        throw error;
+      }
       if (result?.success !== true) {
+        pageOpTimingRef.current = null;
+        removePendingPageMutation(optimisticSourcePath, "adding");
         // A conflict is somebody else's work, not a bad path. Refreshing is
         // what lets the author see it before deciding what to do, and is the
         // one thing that must not happen quietly.
@@ -8451,17 +8653,41 @@ export function VisualEditorShell({
           .getState()
           .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
       }
-      await refetchThemeFiles();
-      notifyPreviewOfRouteChange(result.data.routePath);
+      if (pageOpTimingRef.current?.op === "add") {
+        pageOpTimingRef.current.routePath = result.data.routePath;
+        pageOpTimingRef.current.savedAt = Date.now();
+      }
+      const generation = result.data.sourceGeneration;
+      if (typeof generation === "number") {
+        routeChangeMutationRef.current = {
+          routePath: result.data.routePath,
+          added: true,
+          sourceGeneration: generation,
+        };
+        requirePageSource(generation, result.data.routePath);
+        void refetchThemeFiles().finally(() =>
+          removePendingPageMutation(optimisticSourcePath, "adding"),
+        );
+        notifyPreviewOfRouteChange(result.data.routePath);
+      } else {
+        void refetchThemeFiles().finally(() =>
+          removePendingPageMutation(optimisticSourcePath, "adding"),
+        );
+        notifyPreviewOfRouteChange(result.data.routePath);
+      }
       toast.success(`Added ${result.data.routePath}`);
       return { ok: true };
     },
     [
+      addPendingPageMutation,
       context.storefront.id,
       context.theme.id,
       notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
+      removePendingPageMutation,
+      requirePageSource,
+      themeFiles,
       workspaceScope,
     ],
   );
@@ -8474,25 +8700,44 @@ export function VisualEditorShell({
       if (!file) {
         return { ok: false, reason: "This page is no longer in the theme." };
       }
+      addPendingPageMutation({
+        routePath: route.path,
+        sourcePath: route.sourcePath,
+        kind: "deleting",
+      });
+      pageOpTimingRef.current = {
+        op: "delete",
+        routePath: route.path,
+        confirmedAt: Date.now(),
+      };
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
-      const result = await sendEditorWrite(
-        { storefrontId: context.storefront.id, themeId: context.theme.id },
-        "theme",
-        () =>
-          deleteStorefrontThemePage({
-            data: {
-              storefrontId: context.storefront.id,
-              themeId: context.theme.id,
-              sourcePath: route.sourcePath,
-              expectedFileId: file.id,
-              expectedVersion: file.version,
-              expectedSourceGeneration,
-            },
-          }),
-      );
+      let result: Awaited<ReturnType<typeof deleteStorefrontThemePage>> | undefined;
+      try {
+        result = await sendEditorWrite(
+          { storefrontId: context.storefront.id, themeId: context.theme.id },
+          "theme",
+          () =>
+            deleteStorefrontThemePage({
+              data: {
+                storefrontId: context.storefront.id,
+                themeId: context.theme.id,
+                sourcePath: route.sourcePath,
+                expectedFileId: file.id,
+                expectedVersion: file.version,
+                expectedSourceGeneration,
+              },
+            }),
+        );
+      } catch (error) {
+        pageOpTimingRef.current = null;
+        removePendingPageMutation(route.sourcePath, "deleting");
+        throw error;
+      }
       if (result?.success !== true) {
+        pageOpTimingRef.current = null;
+        removePendingPageMutation(route.sourcePath, "deleting");
         if (result?.error === "SOURCE_GENERATION_CONFLICT") {
           await queryClient.invalidateQueries({
             queryKey: storefrontThemeFileQueries.tree(
@@ -8509,7 +8754,19 @@ export function VisualEditorShell({
       useThemeWorkspaceStore
         .getState()
         .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
-      await refetchThemeFiles();
+      if (pageOpTimingRef.current?.op === "delete") {
+        pageOpTimingRef.current.routePath = result.data.routePath;
+        pageOpTimingRef.current.savedAt = Date.now();
+      }
+      routeChangeMutationRef.current = {
+        routePath: result.data.routePath,
+        added: false,
+        sourceGeneration: result.data.sourceGeneration,
+      };
+      requirePageSource(result.data.sourceGeneration, null);
+      void refetchThemeFiles().finally(() =>
+        removePendingPageMutation(route.sourcePath, "deleting"),
+      );
       // The routes the preview was built with no longer match the theme, and
       // the author may be standing on the page that just went. A preview
       // that keeps its frame is sent to the home page first, so the reload
@@ -8525,11 +8782,18 @@ export function VisualEditorShell({
           : null;
       if (leaveFirst !== null) {
         routeChangeAfterLeavingRef.current = route.path;
+        if (routeChangeLeaveTimerRef.current !== null) {
+          window.clearTimeout(routeChangeLeaveTimerRef.current);
+        }
         setPendingRoutePath(leaveFirst);
-        window.setTimeout(() => {
+        notifyPreviewOfRouteChange(null);
+        routeChangeLeaveTimerRef.current = window.setTimeout(() => {
+          routeChangeLeaveTimerRef.current = null;
           if (routeChangeAfterLeavingRef.current !== route.path) return;
           routeChangeAfterLeavingRef.current = null;
-          notifyPreviewOfRouteChange(null);
+          const pendingAnnounce = pendingRouteChangeAnnounceRef.current;
+          pendingRouteChangeAnnounceRef.current = null;
+          pendingAnnounce?.();
         }, ROUTE_CHANGE_LEAVE_WAIT_MS);
       } else {
         notifyPreviewOfRouteChange(null);
@@ -8541,11 +8805,14 @@ export function VisualEditorShell({
       return { ok: true };
     },
     [
+      addPendingPageMutation,
       context.storefront.id,
       context.theme.id,
       notifyPreviewOfRouteChange,
       queryClient,
       refetchThemeFiles,
+      removePendingPageMutation,
+      requirePageSource,
       search.routePath,
       themeFiles,
       workspaceScope,
@@ -9212,7 +9479,9 @@ export function VisualEditorShell({
     [],
   );
   const resyncUnackedSectionPresentationRef = useRef<() => void>(() => {});
-  const resyncReturnedPagePresentationRef = useRef<() => void>(() => {});
+  const resyncReturnedPagePresentationRef = useRef<
+    (includePreviouslyAcknowledged?: boolean) => void
+  >(() => {});
 
   // A preview that reads content on its server shows a saved edit only once
   // the drafts are synced into it and it confirms reading them (A6b-2,
@@ -9693,7 +9962,7 @@ export function VisualEditorShell({
   // files out. The page is given a revision with no files and told it was
   // written, which is what makes it pull what the dev server broadcast for
   // them (the framework's full reload).
-  announceRouteChangeToFrameRef.current = () => {
+  announceRouteChangeToFrameRef.current = (fixedPage) => {
     const frame = previewIframeRef.current?.contentWindow;
     if (!frame) return null;
     const styleRevision = latestStyleRevisionRef.current + 1;
@@ -9706,6 +9975,7 @@ export function VisualEditorShell({
     postEditorToPreviewMessage(frame, {
       type: "morph:storefront-preview-theme-files-written",
       styleRevision,
+      ...(fixedPage ? { fixedPage: { added: fixedPage.added, routePath: fixedPage.routePath } } : {}),
     });
     return styleRevision;
   };
@@ -9713,6 +9983,7 @@ export function VisualEditorShell({
     if (
       !previewKey ||
       previewFrameReady?.key !== previewKey ||
+      awaitingPageSource ||
       previewThemeFiles.length === 0 ||
       !shouldStartInitialPreviewSync(
         { key: previewKey, readySequence: previewFrameReady.sequence },
@@ -9734,7 +10005,13 @@ export function VisualEditorShell({
         },
       },
     );
-  }, [postPreviewThemeFiles, previewFrameReady, previewKey, previewThemeFiles]);
+  }, [
+    awaitingPageSource,
+    postPreviewThemeFiles,
+    previewFrameReady,
+    previewKey,
+    previewThemeFiles,
+  ]);
 
   useEffect(() => {
     previewHeartbeatRef.current = null;
@@ -15215,6 +15492,39 @@ export function VisualEditorShell({
         return;
       }
       if (message.type === "morph:storefront-preview-theme-files-applied") {
+        const waiting = routeChangeReloadRef.current;
+        if (
+          waiting?.fixedPageAttempt &&
+          waiting.styleRevision === message.styleRevision
+        ) {
+          if (!message.fixedPageApplied) return;
+          const answer = previewServerDataRef.current;
+          const accepted = useThemeWorkspaceStore
+            .getState()
+            .getAcceptedSourceGeneration(workspaceScope);
+          const superseded =
+            answer?.success !== true ||
+            answer.data.attemptId !== waiting.fixedPageAttempt.id ||
+            accepted !== waiting.fixedPageAttempt.sourceGeneration ||
+            message.styleRevision !== latestStyleRevisionRef.current;
+          const deleted = routeChangeMutationRef.current?.added === false;
+          if (!superseded) {
+            confirmPreviewStyleRevision({
+              previewKey,
+              styleRevision: message.styleRevision,
+            });
+          }
+          settleRouteChange(superseded);
+          if (!superseded && deleted) {
+            // The home document can report while the editor still names the
+            // deleted route. Ask again with the editor's current route and
+            // replay its saved presentation through the existing checks.
+            returnFrameToPageRef.current();
+            resyncReturnedPagePresentationRef.current(true);
+          }
+          return;
+        }
+        if (message.fixedPageApplied) return;
         confirmPreviewStyleRevision({
           previewKey,
           styleRevision: message.styleRevision,
@@ -17684,8 +17994,11 @@ export function VisualEditorShell({
       presentationPostViaRef.current = null;
     }
   };
-  resyncReturnedPagePresentationRef.current = () => {
-    replayBoundSections(undefined, "replace-pending");
+  resyncReturnedPagePresentationRef.current = (includePreviouslyAcknowledged) => {
+    if (!frameShowsEditorPageRef.current()) return;
+    // Layout slots keep the same template and section IDs across pages, but
+    // their acknowledgement still names the page it was issued for.
+    replayBoundSections(undefined, includePreviouslyAcknowledged ? false : "replace-pending");
   };
 
   useEffect(() => {
@@ -23619,6 +23932,7 @@ export function VisualEditorShell({
           onDeletePage={
             sectionsUnavailableForFramework ? undefined : handleDeletePage
           }
+          pendingPageMutations={pendingPageMutations}
           sectionOptions={routeSectionOptions}
           onAddSection={
             activeThemeRoute && !sectionsUnavailableForFramework

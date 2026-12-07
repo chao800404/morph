@@ -14,6 +14,7 @@ import {
   themeRevisionStore,
   themeSourceStore,
 } from "@/lib/storefront/storage/theme-storage.server";
+import type { ThemeSourceWriteTiming } from "@/lib/storefront/storage/theme-storage.types";
 import {
   designWritesUnavailableReason,
   storefrontThemeDal,
@@ -1396,10 +1397,13 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     const { storefrontId, themeId, routePath, expectedSourceGeneration } =
       input.data;
 
+    const totalStartedAt = Date.now();
+    const unavailableStartedAt = Date.now();
     const unavailable = await pageWritesUnavailableReason(
       storefrontId,
       themeId,
     );
+    const unavailableMs = Date.now() - unavailableStartedAt;
     if (unavailable) {
       return fail(unavailable, { error: "THEME_FRAMEWORK_UNAVAILABLE" });
     }
@@ -1407,7 +1411,16 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     // Read for planning, not for the write: the page has to be checked against
     // the theme as it actually is, while the write is still held to what the
     // author was looking at.
-    const files = await themeSourceStore.listFiles(storefrontId, themeId);
+    const listStartedAt = Date.now();
+    const entries = await themeSourceStore.getWorkspaceSnapshot(
+      storefrontId,
+      themeId,
+    );
+    const listFilesMs = Date.now() - listStartedAt;
+    const files = entries.filter(
+      (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
+    );
+    const registryStartedAt = Date.now();
     const plan = planNewThemePage({
       requestedPath: routePath,
       existingPaths: files.map((file) => file.path),
@@ -1420,6 +1433,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
       ...files.map((file) => ({ path: file.path, content: file.content })),
       { path: plan.sourcePath, content: plan.content },
     ]);
+    const registryMs = Date.now() - registryStartedAt;
     if (!registry.valid) {
       return fail(
         `Adding ${plan.routePath} would leave this theme's routes invalid.`,
@@ -1428,6 +1442,8 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     }
 
     let sourceGeneration: number | undefined;
+    let writeTiming: ThemeSourceWriteTiming | undefined;
+    const writeStartedAt = Date.now();
     try {
       const saved = await themeSourceStore.saveFile(
         storefrontId,
@@ -1441,6 +1457,10 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
           createdBy: context.user?.id,
           createRevision: true,
           revisionMessage: `Add page ${plan.routePath}`,
+          workspaceSnapshot: entries,
+          onTiming: (timing) => {
+            writeTiming = timing;
+          },
         },
       );
       sourceGeneration = saved.sourceGeneration;
@@ -1465,6 +1485,23 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
         "Could not add the page.",
       );
     }
+    const writeMs = Date.now() - writeStartedAt;
+    console.info(
+      "[preview-observe] page-write",
+      JSON.stringify({
+        op: "add",
+        routePath: plan.routePath,
+        fileCount: entries.length,
+        unavailableMs,
+        listFilesMs,
+        registryMs,
+        writeMs,
+        manifestMs: writeTiming?.manifestMs ?? null,
+        dalWriteMs: writeTiming?.dalWriteMs ?? null,
+        d1SqlMs: writeTiming?.d1SqlMs ?? null,
+        totalMs: Date.now() - totalStartedAt,
+      }),
+    );
 
     // The generation this write produced, so the editor can adopt exactly the
     // change it caused. Adopting whatever is current instead would silently
@@ -1504,23 +1541,38 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
       expectedSourceGeneration,
     } = input.data;
 
+    const totalStartedAt = Date.now();
+    const unavailableStartedAt = Date.now();
     const unavailable = await pageWritesUnavailableReason(
       storefrontId,
       themeId,
     );
+    const unavailableMs = Date.now() - unavailableStartedAt;
     if (unavailable) {
       return fail(unavailable, { error: "THEME_FRAMEWORK_UNAVAILABLE" });
     }
 
-    const files = await themeSourceStore.listFiles(storefrontId, themeId);
+    const listStartedAt = Date.now();
+    const entries = await themeSourceStore.getWorkspaceSnapshot(
+      storefrontId,
+      themeId,
+    );
+    const listFilesMs = Date.now() - listStartedAt;
+    const files = entries.filter(
+      (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
+    );
+    const registryStartedAt = Date.now();
     const plan = planThemePageDeletion({
       sourcePath,
       files: files.map((file) => ({ path: file.path, content: file.content })),
     });
+    const registryMs = Date.now() - registryStartedAt;
     if (!plan.ok) {
       return fail(plan.reason, { error: "PAGE_NOT_DELETABLE" });
     }
 
+    let writeTiming: ThemeSourceWriteTiming | undefined;
+    const writeStartedAt = Date.now();
     try {
       // The pre-delete revision is written in the delete's own atomic batch,
       // and a delete whose revision cannot be written is refused.
@@ -1535,6 +1587,10 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
           requireRevision: true,
           revisionMessage: `Delete page ${plan.routePath}`,
           createdBy: context.user?.id,
+          workspaceSnapshot: entries,
+          onTiming: (timing) => {
+            writeTiming = timing;
+          },
         },
       );
       if (!deleted) {
@@ -1561,6 +1617,23 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
         "Could not delete the page.",
       );
     }
+    const writeMs = Date.now() - writeStartedAt;
+    console.info(
+      "[preview-observe] page-write",
+      JSON.stringify({
+        op: "delete",
+        routePath: plan.routePath,
+        fileCount: entries.length,
+        unavailableMs,
+        listFilesMs,
+        registryMs,
+        writeMs,
+        manifestMs: writeTiming?.manifestMs ?? null,
+        dalWriteMs: writeTiming?.dalWriteMs ?? null,
+        d1SqlMs: writeTiming?.d1SqlMs ?? null,
+        totalMs: Date.now() - totalStartedAt,
+      }),
+    );
 
     // The delete committed only at expectedSourceGeneration and advanced it
     // by one. A read now could return a later writer's generation.

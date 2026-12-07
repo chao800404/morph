@@ -23,6 +23,7 @@ import { THEME_PREVIEW_BRIDGE_CAPABILITIES } from "./theme-preview-bridge-entry"
 import { planFencedStart, planFencedWrite } from "./preview-write-fence";
 import {
   applyPreviewFenceRequest,
+  extractInlineFenceRequest,
   type PreviewContentRequest,
   PREVIEW_FENCE_LEDGER_PATH,
   PREVIEW_START_STAGING_PREFIX,
@@ -78,6 +79,37 @@ type Harness = {
   emit: (line: string) => void;
   exit: () => void;
 };
+
+function parseFenceCommand(
+  command: string,
+  written: ReadonlyMap<string, string>,
+): {
+  scriptPath: string;
+  requestPath: string | null;
+  request: FencedWriteRequest | PreviewContentRequest;
+} | null {
+  const withRequestFile = /^node (\S+) (\S+)$/.exec(command);
+  if (withRequestFile) {
+    const raw = written.get(withRequestFile[2]!);
+    if (raw === undefined) return null;
+    return {
+      scriptPath: withRequestFile[1]!,
+      requestPath: withRequestFile[2]!,
+      request: JSON.parse(raw) as FencedWriteRequest | PreviewContentRequest,
+    };
+  }
+  const inlineOnly = /^node (\S+)$/.exec(command);
+  if (!inlineOnly) return null;
+  const scriptSource = written.get(inlineOnly[1]!);
+  if (!scriptSource) return null;
+  const request = extractInlineFenceRequest(scriptSource);
+  if (!request) return null;
+  return {
+    scriptPath: inlineOnly[1]!,
+    requestPath: null,
+    request,
+  };
+}
 
 const createSession = (
   behaviour: "ready" | "log-ready" | "silent" | "exit" = "ready",
@@ -143,12 +175,14 @@ const createSession = (
    * the same dispatch the script runs (`applyPreviewFenceRequest`), and the
    * script and request files removed, as the script removes them.
    */
-  const runFenceScript = (scriptPath: string, requestPath: string) => {
-    const request = JSON.parse(written.get(requestPath)!) as
-      | FencedWriteRequest
-      | PreviewContentRequest;
+  const runFenceScript = (scriptPath: string, requestPath: string | null) => {
+    const request = requestPath
+      ? (JSON.parse(written.get(requestPath)!) as
+          | FencedWriteRequest
+          | PreviewContentRequest)
+      : extractInlineFenceRequest(written.get(scriptPath)!)!;
     written.delete(scriptPath);
-    written.delete(requestPath);
+    if (requestPath) written.delete(requestPath);
     return applyPreviewFenceRequest(
       { ...io, renameInto: (from, to) => io.moveFile(from, to) },
       PREVIEW_FENCE_LEDGER_PATH,
@@ -259,9 +293,9 @@ const createSession = (
         io.removeTree(removal[1]!);
         return { success: true, exitCode: 0, stdout: "", stderr: "" };
       }
-      const fenced = /^node (\S+) (\S+)$/.exec(command);
+      const fenced = parseFenceCommand(command, written);
       if (!fenced) throw new Error(`Unexpected command: ${command}`);
-      const result = runFenceScript(fenced[1]!, fenced[2]!);
+      const result = runFenceScript(fenced.scriptPath, fenced.requestPath);
       return {
         success: true,
         exitCode: 0,
@@ -3911,10 +3945,7 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       const linkCommandsAfterB: string[] = [];
       override(s.harness, "exec", async (command: string) => {
         if (bDone && command.includes(LINK)) linkCommandsAfterB.push(command);
-        const fenced = /^node (\S+) (\S+)$/.exec(command);
-        const op = fenced
-          ? (JSON.parse(s.harness.written.get(fenced[2]!) ?? "{}") as { op?: string }).op
-          : undefined;
+        const op = parseFenceCommand(command, s.harness.written)?.request.op;
         const answer = await exec(command);
         if (op === "claim" && ++claims === 1) {
           b = await otherTab(s).start({ ...startInput(), files: THEME_B });
@@ -4202,10 +4233,8 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       (harness: Harness, op: string) =>
       (name: ContainerCall, args: unknown[]) => {
         if (name !== "exec") return false;
-        const fenced = /^node (\S+) (\S+)$/.exec(String(args[0]));
-        if (!fenced) return false;
-        const request = harness.written.get(fenced[2]!);
-        return request !== undefined && JSON.parse(request).op === op;
+        const fenced = parseFenceCommand(String(args[0]), harness.written);
+        return fenced?.request.op === op;
       };
 
     it.each([
@@ -5081,13 +5110,15 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
           ).toString("utf8"),
         ) as { routes: Array<{ path: string; marker: string }> };
         probes.push(request.routes);
-        const answers = request.routes.map((route) =>
-          ssr({
+        const answers = request.routes.map((route) => ({
+          ...ssr({
             path: route.path,
             file: /"([^"]+)"/.exec(route.marker)![1]!,
             asked: request.routes.length,
           }),
-        );
+          headersMs: 25.2,
+          bodyMs: 2.8,
+        }));
         return {
           success: true,
           exitCode: 0,
@@ -5156,6 +5187,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       if (added.ok) {
         expect(added.timings.reusedProcess).toBe(true);
         expect(added.routeManifest?.status).toBe("ok");
+        expect(added.verifiedFixedPage).toEqual({ routePath: "/about", added: true });
       }
 
       const removed = await startPages(harness);
@@ -5164,11 +5196,84 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(removed.ok, !removed.ok ? removed.errorMessage : "").toBe(true);
       expect(removeStart.workspace.update).toBe("route-delta");
       expect(removeStart.vite.action).toBe("reused");
-      expect(removeStart.routeGate).toMatchObject({ outcome: "passed" });
+      expect(removeStart.routeGate).toMatchObject({
+        outcome: "passed",
+        lastProbeTiming: { commandMs: expect.any(Number), headersMs: 25, bodyMs: 3 },
+      });
       expect(harness.deletedPaths).toContain(ABOUT_ON_DISK);
       expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
+      if (removed.ok) {
+        expect(removed.verifiedFixedPage).toEqual({ routePath: "/about", added: false });
+      }
       expect(harness.killed).toEqual([]);
       expect(harness.commands).toHaveLength(1);
+    });
+
+    it("cleans a failed route delta only after sibling writes settle", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      answering(harness);
+      await startPages(harness);
+      serving(harness);
+
+      const originalWrite = harness.session.writeFile.bind(harness.session);
+      let recordSiblingStarted!: () => void;
+      const siblingStarted = new Promise<void>((resolve) => {
+        recordSiblingStarted = resolve;
+      });
+      let finishSibling!: () => void;
+      const releaseSibling = new Promise<void>((resolve) => {
+        finishSibling = resolve;
+      });
+      const ordering: string[] = [];
+      let failedStaging = "";
+      let rejectAbout = true;
+      (
+        harness.session as { writeFile: PreviewServerSession["writeFile"] }
+      ).writeFile = async (file, content, options) => {
+        if (rejectAbout && file.startsWith(PREVIEW_START_STAGING_PREFIX)) {
+          if (file.endsWith("/src/routes/about.tsx")) {
+            failedStaging = file.slice(0, -"/src/routes/about.tsx".length);
+            await siblingStarted;
+            ordering.push("rejection");
+            throw new Error("route staging write failed");
+          }
+          if (file.endsWith("/src/routes/contact.tsx")) {
+            recordSiblingStarted();
+            await releaseSibling;
+            ordering.push("sibling write");
+          }
+        }
+        return originalWrite(file, content, options);
+      };
+      const originalExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: PreviewServerSession["exec"] }).exec =
+        async (command) => {
+          if (failedStaging && command === `rm -rf ${failedStaging}`) {
+            ordering.push("cleanup");
+          }
+          return originalExec(command);
+        };
+
+      const start = startPages(harness, [ABOUT, CONTACT]);
+      await siblingStarted;
+      // Let the failed write propagate while its sibling is still pending.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      finishSibling();
+      const failed = await start;
+      expect(failed.ok).toBe(false);
+      expect(ordering).toEqual(["rejection", "sibling write", "cleanup"]);
+      expect(
+        [...harness.written.keys()].filter((path) =>
+          path.startsWith(`${failedStaging}/`),
+        ),
+      ).toEqual([]);
+      expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
+
+      rejectAbout = false;
+      const next = await startPages(harness, [ABOUT]);
+      expect(next.ok).toBe(true);
+      expect(harness.written.has(ABOUT_ON_DISK)).toBe(true);
+      expect(harness.written.has("/workspace/src/routes/contact.tsx")).toBe(false);
     });
 
     it("restarts Vite itself when the route record does not match the new plan in time", async () => {
@@ -5257,14 +5362,22 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       // and before its fenced step runs.
       const ownExec = harness.session.exec.bind(harness.session);
       const fencedStarts: Array<{
-        request: { marker: { requireExpected?: boolean }; files: string[] };
+        request: {
+          marker: { requireExpected?: boolean };
+          files: string[];
+          inlineFiles?: Array<{ path: string }>;
+        };
         pageOnDiskAfter: boolean;
       }> = [];
       (harness.session as { exec: unknown }).exec = async (command: string) => {
-        const fenced = /^node (\S+) (\S+)$/.exec(command);
-        const request = fenced
-          ? JSON.parse(harness.written.get(fenced[2]!) ?? "null")
-          : null;
+        const request = parseFenceCommand(command, harness.written)?.request as
+          | {
+              op?: string;
+              marker: { requireExpected?: boolean };
+              files: string[];
+              inlineFiles?: Array<{ path: string }>;
+            }
+          | undefined;
         if (request?.op !== "start") return ownExec(command);
         if (fencedStarts.length === 0) {
           harness.written.set(
@@ -5289,7 +5402,10 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(fencedStarts).toHaveLength(2);
       // The delta required the marker it read, and laid nothing out.
       expect(fencedStarts[0]!.request.marker.requireExpected).toBe(true);
-      expect(fencedStarts[0]!.request.files).toContain("src/routes/about.tsx");
+      expect([
+        ...fencedStarts[0]!.request.files,
+        ...(fencedStarts[0]!.request.inlineFiles ?? []).map((f) => f.path),
+      ]).toContain("src/routes/about.tsx");
       expect(fencedStarts[0]!.pageOnDiskAfter).toBe(false);
       // Then the whole workspace, and a new Vite, as before.
       expect(fencedStarts[1]!.request.marker.requireExpected).toBeUndefined();
@@ -5369,10 +5485,13 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       const fencedStarts: Array<{ requireExpected: boolean; files: string[] }> =
         [];
       (harness.session as { exec: unknown }).exec = async (command: string) => {
-        const fenced = /^node (\S+) (\S+)$/.exec(command);
-        const request = fenced
-          ? JSON.parse(harness.written.get(fenced[2]!) ?? "null")
-          : null;
+        const request = parseFenceCommand(command, harness.written)?.request as
+          | {
+              op?: string;
+              marker: { requireExpected?: boolean };
+              files: string[];
+            }
+          | undefined;
         if (request?.op !== "start") return ownExec(command);
         fencedStarts.push({
           requireExpected: request.marker.requireExpected === true,
@@ -5603,6 +5722,187 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
 
       expect(start.workspace.update).toBe("full");
       expect(start.vite.action).toBe("restarted");
+    });
+
+    it("overlaps address/lifecycle calls with awaitRouteGate and skips redundant getProcess once a running server passes the gate", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      const events: string[] = [];
+      let releaseGate: () => void = () => {};
+      const gateHeld = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      const baseExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: unknown }).exec = async (command: string) => {
+        if (command.includes("morph-route-probe")) {
+          events.push("probe:start");
+          await gateHeld;
+          events.push("probe:end");
+          return {
+            success: true,
+            exitCode: 0,
+            stdout: `morph-route-probe ${JSON.stringify([{ status: 200, has: true, headersMs: 12, bodyMs: 2 }])}`,
+            stderr: "",
+          };
+        }
+        return baseExec(command);
+      };
+      await startPages(harness);
+      serving(harness);
+
+      let getProcessCalls = 0;
+      const baseGetProcess = harness.session.getProcess?.bind(harness.session);
+      (harness.session as { getProcess: unknown }).getProcess = async (id: string) => {
+        getProcessCalls += 1;
+        return baseGetProcess ? baseGetProcess(id) : null;
+      };
+      const baseGetExposedPorts = harness.session.getExposedPorts?.bind(harness.session);
+      (harness.session as { getExposedPorts: unknown }).getExposedPorts = async (
+        host: string,
+      ) => {
+        events.push("getExposedPorts");
+        return baseGetExposedPorts ? baseGetExposedPorts(host) : [];
+      };
+      const baseSetSleepAfter = harness.session.setSleepAfter?.bind(harness.session);
+      (harness.session as { setSleepAfter: unknown }).setSleepAfter = async (
+        value: string | number,
+      ) => {
+        events.push("setSleepAfter");
+        if (baseSetSleepAfter) await baseSetSleepAfter(value);
+      };
+
+      const startPromise = startPages(harness, [ABOUT]);
+      await until(
+        () =>
+          events.includes("probe:start") &&
+          events.includes("getExposedPorts") &&
+          events.includes("setSleepAfter"),
+      );
+      expect(events.indexOf("getExposedPorts")).toBeGreaterThan(-1);
+      expect(events.indexOf("setSleepAfter")).toBeGreaterThan(-1);
+      expect(events).not.toContain("probe:end");
+
+      releaseGate();
+      const result = await startPromise;
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(getProcessCalls).toBe(0);
+      expect(result.ok && result.timings.reusedProcess).toBe(true);
+    });
+
+    it("inlines small route-delta add/delete files into op:start without staging dir RPCs and preserves newer content tickets", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      answering(harness);
+      await startPages(harness);
+      serving(harness);
+
+      // Seed a newer content snapshot on disk (ticket 99 > default 0) to
+      // prove inlineFiles still respects ticket ordering under the fence.
+      const newerSnapshot = JSON.stringify({
+        templates: {},
+        pages: {},
+        contentTicket: 99,
+      });
+      harness.written.set("/workspace/.morph-preview-content.json", newerSnapshot);
+
+      harness.writePaths.length = 0;
+      const startRequests: Array<Record<string, unknown>> = [];
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: unknown }).exec = async (command: string) => {
+        const parsed = parseFenceCommand(command, harness.written)?.request as
+          | Record<string, unknown>
+          | undefined;
+        if (parsed?.op === "start") startRequests.push(parsed);
+        return ownExec(command);
+      };
+
+      const added = await startPages(harness, [ABOUT]);
+      expect(added.ok, !added.ok ? added.errorMessage : "").toBe(true);
+      expect(
+        harness.writePaths.filter((p) =>
+          p.startsWith(PREVIEW_START_STAGING_PREFIX),
+        ),
+      ).toEqual([]);
+      expect(added.ok && added.timings.mkdirCalls).toBe(0);
+      expect(added.ok && added.timings.writeCalls).toBe(0);
+      expect(added.ok && added.timings.workspaceMaterializeMs).toBe(0);
+      expect(startRequests.at(-1)).toMatchObject({
+        op: "start",
+        staging: null,
+        files: [],
+        prune: [],
+      });
+      expect(
+        (startRequests.at(-1)?.inlineFiles as Array<{ path: string }>).map(
+          (f) => f.path,
+        ),
+      ).toContain("src/routes/about.tsx");
+      expect(harness.written.get(ABOUT_ON_DISK)).toContain(
+        'createFileRoute("/about")',
+      );
+      expect(
+        JSON.parse(harness.written.get("/workspace/.morph-preview-content.json")!)
+          .contentTicket,
+      ).toBe(99);
+
+      harness.writePaths.length = 0;
+      const deleted = await startPages(harness, []);
+      expect(deleted.ok, !deleted.ok ? deleted.errorMessage : "").toBe(true);
+      expect(
+        harness.writePaths.filter((p) =>
+          p.startsWith(PREVIEW_START_STAGING_PREFIX),
+        ),
+      ).toEqual([]);
+      expect(deleted.ok && deleted.timings.mkdirCalls).toBe(0);
+      expect(deleted.ok && deleted.timings.writeCalls).toBe(0);
+      expect(startRequests.at(-1)).toMatchObject({
+        op: "start",
+        staging: null,
+        files: [],
+        prune: ["src/routes/about.tsx"],
+      });
+      expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
+    });
+
+    it("reads fingerprint, ledger, and manifest in op: claim and runs each fence call in one writeFile", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      const stored = new Map<string, unknown>();
+      const storage = {
+        get: async (key: string) => stored.get(key),
+        put: async (key: string, value: unknown) => {
+          stored.set(key, value);
+        },
+      };
+      const guardSession = harness.session as {
+        -readonly [K in keyof PreviewServerSession]: PreviewServerSession[K];
+      };
+      guardSession.claimPreviewStart = (input) =>
+        claimPreviewStartAttempt(storage, input);
+      guardSession.checkPreviewStart = (input) =>
+        checkPreviewStartAttempt(storage, input, Date.now());
+      guardSession.endPreviewStarts = () =>
+        endPreviewStartAttempts(storage);
+      answering(harness);
+
+      const first = await startPages(harness);
+      expect(first.ok, !first.ok ? first.errorMessage : "").toBe(true);
+      if (!first.ok) return;
+      expect(first.timings.readCalls).toBe(0);
+      serving(harness);
+
+      harness.writePaths.length = 0;
+      const added = await startPages(harness, [ABOUT]);
+      expect(added.ok, !added.ok ? added.errorMessage : "").toBe(true);
+      if (!added.ok) return;
+      expect(added.timings.readCalls).toBe(0);
+      expect(
+        harness.writePaths.filter(
+          (p) =>
+            p.startsWith("/tmp/morph-preview-fence-") && p.endsWith(".json"),
+        ),
+      ).toEqual([]);
+      const fenceScriptsWritten = harness.writePaths.filter(
+        (p) => p.startsWith("/tmp/morph-preview-fence-") && p.endsWith(".cjs"),
+      );
+      expect(fenceScriptsWritten.length).toBeGreaterThanOrEqual(2);
     });
   });
 });

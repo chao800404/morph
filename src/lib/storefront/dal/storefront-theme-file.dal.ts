@@ -75,6 +75,66 @@ function detectThemeMimeType(path: string, mimeType?: string | null) {
   return "text/plain";
 }
 
+type D1BatchMetaSummary = {
+  sqlDurationMs: number;
+  wallMs: number;
+  statements: number;
+};
+
+function sumD1BatchSqlDurationMs(results: readonly unknown[]): number {
+  let total = 0;
+  for (const entry of results) {
+    const duration = Number(
+      (entry as { meta?: { duration?: unknown } } | null | undefined)?.meta
+        ?.duration ?? 0,
+    );
+    if (Number.isFinite(duration) && duration > 0) total += duration;
+  }
+  return Math.round(total * 100) / 100;
+}
+
+/**
+ * Lists active files for a theme while enforcing storefront+theme ownership and
+ * non-deleted predicates in the same SQL query, avoiding an extra D1 round-trip.
+ */
+async function listOwnedThemeFileRows(
+  storefrontId: string,
+  themeId: string,
+  options?: { encoding?: "utf8" },
+) {
+  const db = await getDb();
+  const rows = await db
+    .select({ file: storefrontThemeFiles })
+    .from(storefrontThemeFiles)
+    .innerJoin(
+      storefrontThemes,
+      and(
+        eq(storefrontThemes.id, storefrontThemeFiles.themeId),
+        eq(storefrontThemes.storefrontId, storefrontThemeFiles.storefrontId),
+        isNull(storefrontThemes.deletedAt),
+      ),
+    )
+    .innerJoin(
+      storefronts,
+      and(
+        eq(storefronts.id, storefrontThemes.storefrontId),
+        isNull(storefronts.deletedAt),
+      ),
+    )
+    .where(
+      and(
+        eq(storefrontThemeFiles.storefrontId, storefrontId),
+        eq(storefrontThemeFiles.themeId, themeId),
+        isNull(storefrontThemeFiles.deletedAt),
+        ...(options?.encoding
+          ? [eq(storefrontThemeFiles.encoding, options.encoding)]
+          : []),
+      ),
+    )
+    .orderBy(asc(storefrontThemeFiles.path));
+  return rows.map((row) => row.file);
+}
+
 /**
  * Raises inside a batch unless the theme belongs to the storefront and
  * neither is soft-deleted (the same rule as `verifyOwnership`).
@@ -736,23 +796,10 @@ export const storefrontThemeFileDal = {
     storefrontId: string,
     themeId: string,
   ): Promise<StorefrontThemeFileDTO[]> {
-    const isOwner = await this.verifyOwnership(storefrontId, themeId);
-    if (!isOwner) return [];
-
-    const db = await getDb();
-    const rows = await db
-      .select()
-      .from(storefrontThemeFiles)
-      .where(
-        and(
-          eq(storefrontThemeFiles.storefrontId, storefrontId),
-          eq(storefrontThemeFiles.themeId, themeId),
-          isNull(storefrontThemeFiles.deletedAt),
-          // Source readers; binary files are listed by `listWorkspaceEntries`.
-          eq(storefrontThemeFiles.encoding, "utf8"),
-        ),
-      )
-      .orderBy(asc(storefrontThemeFiles.path));
+    // Source readers; binary files are listed by `listWorkspaceEntries`.
+    const rows = await listOwnedThemeFileRows(storefrontId, themeId, {
+      encoding: "utf8",
+    });
 
     return rows.map((row) => ({
       id: row.id,
@@ -782,21 +829,7 @@ export const storefrontThemeFileDal = {
     storefrontId: string,
     themeId: string,
   ): Promise<StorefrontThemeWorkspaceEntryDTO[]> {
-    const isOwner = await this.verifyOwnership(storefrontId, themeId);
-    if (!isOwner) return [];
-
-    const db = await getDb();
-    const rows = await db
-      .select()
-      .from(storefrontThemeFiles)
-      .where(
-        and(
-          eq(storefrontThemeFiles.storefrontId, storefrontId),
-          eq(storefrontThemeFiles.themeId, themeId),
-          isNull(storefrontThemeFiles.deletedAt),
-        ),
-      )
-      .orderBy(asc(storefrontThemeFiles.path));
+    const rows = await listOwnedThemeFileRows(storefrontId, themeId);
 
     return rows.map((row): StorefrontThemeWorkspaceEntryDTO => {
       const common = {
@@ -1113,6 +1146,7 @@ export const storefrontThemeFileDal = {
       sourceManifest?: ThemeSourceRevisionManifest;
       sourceIndex?: ThemeSourceIndex;
       requirePreviewRuntime?: "start";
+      onD1BatchMeta?: (meta: D1BatchMetaSummary) => void;
     },
   ): Promise<StorefrontThemeFileDTO & { sourceGeneration?: number }> {
     if (!options || typeof options.expectedSourceGeneration !== "number") {
@@ -1142,6 +1176,7 @@ export const storefrontThemeFileDal = {
         sourceManifest: options.sourceManifest,
         sourceIndex: options.sourceIndex,
         requirePreviewRuntime: options.requirePreviewRuntime,
+        onD1BatchMeta: options.onD1BatchMeta,
       },
     );
     const first = saved[0];
@@ -1181,6 +1216,7 @@ export const storefrontThemeFileDal = {
       sourceIndex?: ThemeSourceIndex;
       /** See `prepareThemePreviewRuntimeGuard`. */
       requirePreviewRuntime?: "start";
+      onD1BatchMeta?: (meta: D1BatchMetaSummary) => void;
     },
   ): Promise<StorefrontThemeFileDTO[] & { sourceGeneration?: number }> {
     if (!options || typeof options.expectedSourceGeneration !== "number") {
@@ -1570,8 +1606,14 @@ export const storefrontThemeFileDal = {
     );
 
     let batchResults: unknown[] = [];
+    const batchStartedAt = Date.now();
     try {
       batchResults = (await env.DATABASE.batch(statements)) as unknown[];
+      options.onD1BatchMeta?.({
+        sqlDurationMs: sumD1BatchSqlDurationMs(batchResults),
+        wallMs: Date.now() - batchStartedAt,
+        statements: statements.length,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (
@@ -1770,6 +1812,7 @@ export const storefrontThemeFileDal = {
        * falls back to it only when this is absent.
        */
       revisionSourceIndex?: ThemeSourceIndex;
+      onD1BatchMeta?: (meta: D1BatchMetaSummary) => void;
     },
   ): Promise<boolean> {
     if (!options || typeof options.expectedSourceGeneration !== "number") {
@@ -1836,8 +1879,14 @@ export const storefrontThemeFileDal = {
       ),
     ];
 
+    const batchStartedAt = Date.now();
     try {
-      await env.DATABASE.batch(statements);
+      const batchResults = (await env.DATABASE.batch(statements)) as unknown[];
+      options.onD1BatchMeta?.({
+        sqlDurationMs: sumD1BatchSqlDurationMs(batchResults),
+        wallMs: Date.now() - batchStartedAt,
+        statements: statements.length,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (

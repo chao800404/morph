@@ -386,6 +386,8 @@ export type StartPreviewServerResult =
        * transport. Shadow mode: nothing decides anything from it.
        */
       routeManifest?: RouteManifestCapture;
+      /** The fixed page whose only source change cleared the live route gate. */
+      verifiedFixedPage?: Readonly<{ routePath: string; added: boolean }>;
       /**
        * The bridge this start's plan laid out and the instance serving it.
        * Null (or absent, from an older transport) is unknown. It names what
@@ -501,11 +503,39 @@ function routeGatePagePath(file: string): string | null {
   return route.path;
 }
 
+/** Only a single flat page goes through the in-place client router update. */
+function verifiedFixedPageDelta(gate: {
+  added: readonly string[];
+  removed: readonly string[];
+}) {
+  if (gate.added.length + gate.removed.length !== 1) return undefined;
+  const file = gate.added[0] ?? gate.removed[0];
+  const match = /^src\/routes\/([a-z0-9][a-z0-9-]*)\.tsx$/.exec(file);
+  const routePath = routeGatePagePath(file);
+  if (!match || routePath !== "/" + match[1]) return undefined;
+  return { routePath, added: gate.added.length === 1 };
+}
+
 /** What a route file's own elements carry in the preview's HTML. */
 const routeSourceMarker = (file: string) =>
   `data-morph-source-file="${file}"`;
 
 type RouteGateProbe = Readonly<{ path: string; marker: string }>;
+
+type RouteProbeResponse = {
+  status: number;
+  has: boolean;
+  headersMs?: number;
+  bodyMs?: number;
+};
+
+type RouteProbeTiming = {
+  /** Worker time spent dispatching the command and receiving its result. */
+  commandMs: number;
+  /** Container time for the slowest fully read response in the batch. */
+  headersMs: number | null;
+  bodyMs: number | null;
+};
 
 const ROUTE_GATE_PROBE_FRAME = "morph-route-probe";
 /**
@@ -521,8 +551,9 @@ const ROUTE_GATE_PROBE_SCRIPT = [
   `const o="http://127.0.0.1:"+a.port;`,
   `Promise.all(a.routes.map(async(r)=>{try{`,
   `const u=new URL(r.path,o);if(u.origin!==o)return{status:0,has:false};`,
-  `const s=await fetch(u,{redirect:"manual",headers:{accept:"text/html"},signal:AbortSignal.timeout(a.timeoutMs)});`,
-  `return{status:s.status,has:(await s.text()).includes(r.marker)}`,
+  `const started=performance.now();const s=await fetch(u,{redirect:"manual",headers:{accept:"text/html"},signal:AbortSignal.timeout(a.timeoutMs)});`,
+  `const headersMs=performance.now()-started;const body=await s.text();`,
+  `return{status:s.status,has:body.includes(r.marker),headersMs,bodyMs:performance.now()-started-headersMs}`,
   `}catch(e){return{status:0,has:false}}}))`,
   `.then((x)=>{process.stdout.write("${ROUTE_GATE_PROBE_FRAME} "+JSON.stringify(x))});`,
 ].join("");
@@ -532,7 +563,7 @@ async function probeRoutePages(
   session: Pick<PreviewServerSession, "exec">,
   routes: readonly RouteGateProbe[],
   timeoutMs: number,
-): Promise<Array<{ status: number; has: boolean }> | null> {
+): Promise<RouteProbeResponse[] | null> {
   const request = new TextEncoder().encode(
     JSON.stringify({ port: THEME_PREVIEW_SERVER_PORT, timeoutMs, routes }),
   );
@@ -551,15 +582,30 @@ async function probeRoutePages(
       stdout.slice(ROUTE_GATE_PROBE_FRAME.length + 1),
     );
     if (!Array.isArray(parsed) || parsed.length !== routes.length) return null;
-    return parsed.map((entry: { status?: unknown; has?: unknown }) => ({
-      status: typeof entry?.status === "number" ? entry.status : 0,
-      has: entry?.has === true,
-    }));
+    return parsed.map(
+      (entry: {
+        status?: unknown;
+        has?: unknown;
+        headersMs?: unknown;
+        bodyMs?: unknown;
+      }) => ({
+        status: typeof entry?.status === "number" ? entry.status : 0,
+        has: entry?.has === true,
+        headersMs: timingMs(entry?.headersMs),
+        bodyMs: timingMs(entry?.bodyMs),
+      }),
+    );
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function timingMs(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
 }
 
 /** How a route delta's readiness check ended, for the start's log line. */
@@ -573,6 +619,8 @@ type RouteGateObservation = {
   recordMs?: number | null;
   /** How many times the pages were asked for. */
   probes?: number;
+  /** The most recent probe, including one that timed out. */
+  lastProbeTiming?: RouteProbeTiming;
 };
 
 /** The interrupted first attempt a retried start recovered from. */
@@ -706,6 +754,7 @@ function isContainerStartFailure(error: unknown): boolean {
 type StagedStart = {
   staging: string | null;
   files: string[];
+  inlineFiles?: ReadonlyArray<Readonly<{ path: string; content: string }>>;
   prune: string[];
 };
 
@@ -832,6 +881,8 @@ export type PreviewServerTimings = Readonly<{
   configureLifecycleMs: number;
   processLookupMs: number;
   viteReadyMs: number;
+  claimMs?: number;
+  applyStagedMs?: number;
   reusedProcess: boolean;
 }>;
 
@@ -1530,6 +1581,20 @@ export class CloudflareSandboxVitePreviewServer {
       }
       return `${staging}${path.slice(WORKSPACE_ROOT.length)}`;
     };
+    const settleStagingBatch = async (operations: Promise<unknown>[]) => {
+      // A rejected RPC does not cancel the others. Let them finish before
+      // removing their directory, or a late write can recreate it.
+      const outcomes = await Promise.allSettled(operations);
+      const failures = outcomes.filter((outcome) => outcome.status === "rejected");
+      const stoppedOrUnavailable = failures.find(
+        ({ reason }) =>
+          (reason instanceof PreviewStartNotCurrentError &&
+            reason.refusal.stage === NOT_CURRENT_START.stopped.stage) ||
+          isContainerStartFailure(reason),
+      );
+      const failure = stoppedOrUnavailable ?? failures[0];
+      if (failure) throw failure.reason;
+    };
     // Mapped writes only: without a way to list or delete, the materializer
     // leaves reconciliation to the prune list worked out below.
     const stagingWriter: ThemeWorkspaceWriter = {
@@ -1566,28 +1631,67 @@ export class CloudflareSandboxVitePreviewServer {
         };
       }
 
-      await writer.mkdir(staging, { recursive: true });
-      const files: string[] = [];
-      for (const file of workspaceFiles) {
-        if (!changedPaths.has(file.path)) continue;
-        // A content-only change touches the content data files alone,
-        // which are text; any other change takes the full write.
-        if (isBinaryWorkspaceFile(file)) continue;
-        const target = toStaging(file.path);
-        await writer.mkdir(target.slice(0, target.lastIndexOf("/")), {
-          recursive: true,
-        });
-        await stagingWriter.writeFile(file.path, file.content);
-        files.push(workspaceRelative(file.path));
+      const stagedFiles = workspaceFiles.filter(
+        (file): file is Extract<ThemeWorkspaceFile, { content: string }> =>
+          changedPaths.has(file.path) &&
+          !isBinaryWorkspaceFile(file) &&
+          "content" in file,
+      );
+      const prune =
+        update === "route-delta"
+          ? (() => {
+              const planned = new Set(workspaceFiles.map((file) => file.path));
+              return [...changedPaths]
+                .filter((path) => !planned.has(path))
+                .map(workspaceRelative);
+            })()
+          : [];
+      const stagedRouteFiles = stagedFiles.filter((file) =>
+        file.path.startsWith(`${WORKSPACE_ROOT}/src/routes/`),
+      ).length;
+      const totalInlineBytes = stagedFiles.reduce(
+        (sum, file) => sum + file.content.length,
+        0,
+      );
+      if (
+        stagedRouteFiles <= 1 &&
+        stagedFiles.length <= 3 &&
+        totalInlineBytes <= 256 * 1024
+      ) {
+        return {
+          staging: null,
+          files: [],
+          inlineFiles: stagedFiles.map((file) => ({
+            path: workspaceRelative(file.path),
+            content: file.content,
+          })),
+          prune,
+        };
       }
-      if (update !== "route-delta") return { staging, files, prune: [] };
-      const planned = new Set(workspaceFiles.map((file) => file.path));
+      const targetDirs =
+        stagedFiles.length > 0
+          ? [
+              ...new Set(
+                stagedFiles.map((file) => {
+                  const target = toStaging(file.path);
+                  return target.slice(0, target.lastIndexOf("/"));
+                }),
+              ),
+            ]
+          : [staging];
+      await settleStagingBatch(
+        targetDirs.map((dir) => writer.mkdir(dir, { recursive: true })),
+      );
+      await settleStagingBatch(
+        stagedFiles.map((file) =>
+          stagingWriter.writeFile(file.path, file.content),
+        ),
+      );
+      const files = stagedFiles.map((file) => workspaceRelative(file.path));
       return {
         staging,
         files,
-        prune: [...changedPaths]
-          .filter((path) => !planned.has(path))
-          .map(workspaceRelative),
+        prune,
       };
     } catch (error) {
       // Any failure clears its own staging, and only that (user,
@@ -1679,6 +1783,7 @@ export class CloudflareSandboxVitePreviewServer {
       waitedMs: number;
       recordMs: number | null;
       probes: number;
+      lastProbeTiming?: RouteProbeTiming;
     }>
   > {
     const startedAt = Date.now();
@@ -1686,12 +1791,14 @@ export class CloudflareSandboxVitePreviewServer {
     let capture: RouteManifestCapture | null = null;
     let recordMs: number | null = null;
     let probes = 0;
+    let lastProbeTiming: RouteProbeTiming | undefined;
     const ended = (outcome: "passed" | "timeout" | "refused") => ({
       outcome,
       capture,
       waitedMs: Date.now() - startedAt,
       recordMs,
       probes,
+      ...(lastProbeTiming ? { lastProbeTiming } : {}),
     });
     const routes: RouteGateProbe[] = [];
     for (const file of [...gate.added, ...gate.removed]) {
@@ -1712,11 +1819,26 @@ export class CloudflareSandboxVitePreviewServer {
         const left = deadline - Date.now();
         if (left <= 0) return ended("timeout");
         probes += 1;
+        const probeStartedAt = performance.now();
         const answers = await probeRoutePages(
           session,
           routes,
           Math.min(5_000, left),
         );
+        lastProbeTiming = {
+          commandMs: Math.round(performance.now() - probeStartedAt),
+          headersMs: null,
+          bodyMs: null,
+        };
+        let slowestMs = -1;
+        for (const { headersMs, bodyMs } of answers ?? []) {
+          if (headersMs === undefined || bodyMs === undefined) continue;
+          const responseMs = headersMs + bodyMs;
+          if (responseMs <= slowestMs) continue;
+          slowestMs = responseMs;
+          lastProbeTiming.headersMs = Math.round(headersMs);
+          lastProbeTiming.bodyMs = Math.round(bodyMs);
+        }
         if (
           answers?.every((answer, index) =>
             index < gate.added.length
@@ -2009,12 +2131,20 @@ export class CloudflareSandboxVitePreviewServer {
         observation.step = "fence";
         const registered = await runFencedWriteInSandbox(
           session as unknown as FenceSandbox,
-          { op: "claim", claim },
+          {
+            op: "claim",
+            claim,
+            read: {
+              fingerprintPath: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
+              manifestPath: THEME_PREVIEW_WORKSPACE_MANIFEST_PATH,
+            },
+          },
         );
         observation.step = undefined;
-        return registered.ownership && registered.ownership !== "owner"
-          ? notOwner(registered.ownership)
-          : null;
+        if (registered.ownership && registered.ownership !== "owner") {
+          return { refusal: notOwner(registered.ownership), snapshot: null };
+        }
+        return { refusal: null, snapshot: registered.snapshot ?? null };
       };
 
       const prepared = framework.planWorkspace({
@@ -2037,20 +2167,111 @@ export class CloudflareSandboxVitePreviewServer {
           logs,
         };
       }
-      const unregistered = await registerClaim();
-      if (unregistered) return { ok: false, ...unregistered, logs };
+      const claimStartedAt = Date.now();
+      const claimed = await registerClaim();
+      const claimMs = Date.now() - claimStartedAt;
+      if (claimed?.refusal) return { ok: false, ...claimed.refusal, logs };
+      const claimSnapshot = claimed?.snapshot ?? null;
 
-      // Checks the container's toolchain manifest (read only). The
-      // workspace's link to it is made by the fence, by the owner only
-      // (user, 2026-11-24): a start that no longer owns the workspace never
-      // removes or replaces it.
+      // Checks the container's toolchain manifest (read only), reads the
+      // workspace marker (which also remains the measured lazy-start boundary
+      // for a sleeping container), and lists running processes in parallel.
+      // The workspace's link to the toolchain is made by the fence, by the
+      // owner only (user, 2026-11-24).
       await beforeContainerStep();
-      const toolchainReady = await prepareSandboxToolchain(
-        session,
-        toolchain,
-        (_level, message) => addLog(message),
-        { link: false },
-      );
+      const workspaceFingerprintReadStartedAt = Date.now();
+      const readUtf8File = async (filePath: string): Promise<string | null> => {
+        if (!session!.readFile) return null;
+        try {
+          const value = await recordFilesystemCall(
+            () =>
+              session!.readFile!(filePath, {
+                encoding: "utf-8",
+              }),
+            "read",
+          );
+          return typeof value === "string"
+            ? value
+            : typeof value.content === "string"
+              ? value.content
+              : null;
+        } catch {
+          return null;
+        }
+      };
+      const readFingerprint = async (): Promise<string | null> =>
+        (await readUtf8File(THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH))?.trim() ??
+        null;
+      const runToolchainCheck = () =>
+        prepareSandboxToolchain(
+          session!,
+          toolchain,
+          (_level, message) => addLog(message),
+          { link: false },
+        );
+      let toolchainReady: Awaited<ReturnType<typeof prepareSandboxToolchain>>;
+      let existingWorkspaceFingerprint: string | null;
+      let processLookup: {
+        list: Awaited<ReturnType<NonNullable<PreviewServerSession["listProcesses"]>>> | undefined;
+        ms: number;
+      };
+      let preloadedLedgerText: string | null | undefined;
+      let preloadedManifestText: string | null | undefined;
+      // When guarded by a claim, `registerClaim()` above already proved the
+      // container is reachable and returned the fingerprint, ledger, and
+      // manifest under the same lock, so only toolchain check and process list
+      // remain.
+      if (claim) {
+        if (claimSnapshot) {
+          existingWorkspaceFingerprint = claimSnapshot.fingerprint;
+          preloadedLedgerText = claimSnapshot.ledger;
+          preloadedManifestText = claimSnapshot.manifest;
+          [toolchainReady, processLookup] = await Promise.all([
+            runToolchainCheck(),
+            (async () => {
+              const startedAt = Date.now();
+              const list = await session!.listProcesses?.().catch(() => []);
+              return { list, ms: Date.now() - startedAt };
+            })(),
+          ]);
+        } else {
+          [
+            toolchainReady,
+            existingWorkspaceFingerprint,
+            processLookup,
+            preloadedLedgerText,
+            preloadedManifestText,
+          ] = await Promise.all([
+            runToolchainCheck(),
+            readFingerprint(),
+            (async () => {
+              const startedAt = Date.now();
+              const list = await session!.listProcesses?.().catch(() => []);
+              return { list, ms: Date.now() - startedAt };
+            })(),
+            readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
+            readUtf8File(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH),
+          ]);
+        }
+      } else {
+        toolchainReady = await runToolchainCheck();
+        if (!toolchainReady.ok) {
+          return {
+            ok: false,
+            stage: "preview-toolchain",
+            errorMessage: `${toolchainReady.code}: ${toolchainReady.message}`,
+            logs,
+          };
+        }
+        [existingWorkspaceFingerprint, processLookup] = await Promise.all([
+          readFingerprint(),
+          (async () => {
+            const startedAt = Date.now();
+            const list = await session!.listProcesses?.().catch(() => []);
+            return { list, ms: Date.now() - startedAt };
+          })(),
+        ]);
+      }
       if (!toolchainReady.ok) {
         return {
           ok: false,
@@ -2060,31 +2281,6 @@ export class CloudflareSandboxVitePreviewServer {
         };
       }
 
-      // The marker says whether the container holds exactly the workspace
-      // this version of Morph just planned. Reading it first also remains the
-      // measured lazy-start boundary for a sleeping container.
-      const workspaceFingerprintReadStartedAt = Date.now();
-      let existingWorkspaceFingerprint: string | null = null;
-      if (session.readFile) {
-        try {
-          const value = await recordFilesystemCall(
-            () =>
-              session!.readFile!(THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH, {
-                encoding: "utf-8",
-              }),
-            "read",
-          );
-          const content =
-            typeof value === "string"
-              ? value
-              : typeof value.content === "string"
-                ? value.content
-                : null;
-          existingWorkspaceFingerprint = content?.trim() ?? null;
-        } catch {
-          existingWorkspaceFingerprint = null;
-        }
-      }
       // A committed marker is trusted only when the fence ledger vouches for
       // that very commit, with nothing written since (user, 2026-11-24).
       // Otherwise the workspace is laid out again, whatever the marker and
@@ -2093,35 +2289,46 @@ export class CloudflareSandboxVitePreviewServer {
       let markerVouched = false;
       // A route delta's check another start left pending for this marker.
       let vouchedRouteGate: PreviewRouteGate | null = null;
+      let preloadedManifest: WorkspaceManifest | null | undefined;
       if (
         existingWorkspaceFingerprint !== null &&
         !isDirtyWorkspaceMarker(existingWorkspaceFingerprint) &&
         session.readFile
       ) {
-        try {
-          const value = await recordFilesystemCall(
-            () =>
-              session!.readFile!(PREVIEW_FENCE_LEDGER_PATH, {
-                encoding: "utf-8",
-              }),
-            "read",
+        const committedFingerprint = existingWorkspaceFingerprint;
+        const shouldPreloadManifest =
+          committedFingerprint !== prepared.workspaceFingerprint;
+        const parseLedger = (
+          ledgerText: string | null,
+        ): {
+          vouched: boolean;
+          routeGate: PreviewRouteGate | null;
+        } => ({
+          vouched: fenceLedgerVouchesFor(ledgerText, committedFingerprint),
+          routeGate: fenceLedgerRouteGate(ledgerText, committedFingerprint),
+        });
+        if (claim) {
+          const ledger = parseLedger(preloadedLedgerText ?? null);
+          markerVouched = ledger.vouched;
+          vouchedRouteGate = ledger.routeGate;
+          preloadedManifest = shouldPreloadManifest
+            ? parseWorkspaceManifest(preloadedManifestText ?? null)
+            : undefined;
+        } else if (shouldPreloadManifest) {
+          const [ledgerText, manifestText] = await Promise.all([
+            readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
+            readUtf8File(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH),
+          ]);
+          const ledger = parseLedger(ledgerText);
+          markerVouched = ledger.vouched;
+          vouchedRouteGate = ledger.routeGate;
+          preloadedManifest = parseWorkspaceManifest(manifestText);
+        } else {
+          const ledger = parseLedger(
+            await readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
           );
-          const ledgerText =
-            typeof value === "string"
-              ? value
-              : typeof value.content === "string"
-                ? value.content
-                : null;
-          markerVouched = fenceLedgerVouchesFor(
-            ledgerText,
-            existingWorkspaceFingerprint,
-          );
-          vouchedRouteGate = fenceLedgerRouteGate(
-            ledgerText,
-            existingWorkspaceFingerprint,
-          );
-        } catch {
-          markerVouched = false;
+          markerVouched = ledger.vouched;
+          vouchedRouteGate = ledger.routeGate;
         }
       }
       const trustedWorkspaceFingerprint = markerVouched
@@ -2146,9 +2353,8 @@ export class CloudflareSandboxVitePreviewServer {
 
       // Process state answers a separate question: whether the matching (or
       // newly materialized) files already have a Vite server watching them.
-      const processLookupStartedAt = Date.now();
-      const running = await session.listProcesses?.().catch(() => []);
-      const processLookupMs = Date.now() - processLookupStartedAt;
+      const running = processLookup.list;
+      const processLookupMs = processLookup.ms;
       const alreadyServing = (running ?? []).find(
         (process) =>
           isPreviewViteCommand(process.command) &&
@@ -2203,7 +2409,10 @@ export class CloudflareSandboxVitePreviewServer {
           knownDisk = verification.ok ? verification.onDisk : null;
         } else {
           let previousManifest: WorkspaceManifest | null = null;
-          if (trustedWorkspaceFingerprint !== null && session.readFile) {
+          if (preloadedManifest !== undefined) {
+            previousManifest =
+              trustedWorkspaceFingerprint !== null ? preloadedManifest : null;
+          } else if (trustedWorkspaceFingerprint !== null && session.readFile) {
             try {
               const value = await recordFilesystemCall(
                 () =>
@@ -2374,6 +2583,9 @@ export class CloudflareSandboxVitePreviewServer {
           root: "/workspace",
           staging: staged.staging,
           files: staged.files,
+          ...(staged.inlineFiles?.length
+            ? { inlineFiles: staged.inlineFiles }
+            : {}),
           prune: staged.prune,
           versions: input.fileVersions ?? {},
           generation: input.sourceGeneration ?? null,
@@ -2416,7 +2628,9 @@ export class CloudflareSandboxVitePreviewServer {
         });
       await beforeContainerStep();
       observation.step = "fence";
+      const applyStagedStartedAt = Date.now();
       let applied = await applyStaged(stagedStart, routeGate);
+      let applyStagedMs = Date.now() - applyStagedStartedAt;
       pendingStaging = null;
       // Another writer marked the workspace after this start read it: the
       // delta applied nothing. When that writer was a start of this same
@@ -2457,7 +2671,9 @@ export class CloudflareSandboxVitePreviewServer {
         pendingStaging = stagedStart.staging;
         await beforeContainerStep();
         observation.step = "fence";
+        const retryApplyStartedAt = Date.now();
         applied = await applyStaged(stagedStart, null);
+        applyStagedMs += Date.now() - retryApplyStartedAt;
         pendingStaging = null;
       }
       observation.step = undefined;
@@ -2508,55 +2724,51 @@ export class CloudflareSandboxVitePreviewServer {
         : null;
       const workspaceMs = Date.now() - workspaceStartedAt;
 
-      // Authorize the URL before the server exists, so a process that becomes
-      // ready immediately still has somewhere to be reached. Re-exposing an
-      // active port mints a new token and resets the proxy tunnel, interrupting
-      // in-flight browser requests. Re-use the existing address when active.
-      let exposePortMs = 0;
-      let exposedUrl: string;
-      const existingPorts =
-        typeof session.getExposedPorts === "function"
-          ? await session.getExposedPorts(previewHost).catch(() => [])
-          : [];
-      const activePort = existingPorts.find(
-        (entry) =>
-          entry.port === THEME_PREVIEW_SERVER_PORT && entry.status === "active",
-      );
-      if (activePort) {
-        exposedUrl = activePort.url;
-      } else {
-        await beforeContainerStep();
-        const exposePortStartedAt = Date.now();
-        const exposed = await session.exposePort(THEME_PREVIEW_SERVER_PORT, {
-          hostname: previewHost,
-          name: "live-preview",
-        });
-        exposePortMs = Date.now() - exposePortStartedAt;
-        exposedUrl = exposed.url;
-      }
-      const previewUrl = withPreviewServerBase(
-        exposedUrl,
-        framework,
-        input.previewRuntime,
-      );
-      observation.address = {
-        reused: Boolean(activePort),
-        digest: previewAddressDigest(exposedUrl),
+      const pendingGate =
+        workspaceUpdate === "route-delta"
+          ? routeGate
+          : workspaceReused &&
+              vouchedRouteGate !== null &&
+              vouchedRouteGate.processId === alreadyServing?.id
+            ? vouchedRouteGate
+            : null;
+      const resolveAddress = async () => {
+        let portMs = 0;
+        let resolvedUrl: string;
+        const existingPorts =
+          typeof session!.getExposedPorts === "function"
+            ? await session!.getExposedPorts(previewHost).catch(() => [])
+            : [];
+        const active = existingPorts.find(
+          (entry) =>
+            entry.port === THEME_PREVIEW_SERVER_PORT && entry.status === "active",
+        );
+        if (active) {
+          resolvedUrl = active.url;
+        } else {
+          await beforeContainerStep();
+          const exposePortStartedAt = Date.now();
+          const exposed = await session!.exposePort(THEME_PREVIEW_SERVER_PORT, {
+            hostname: previewHost,
+            name: "live-preview",
+          });
+          portMs = Date.now() - exposePortStartedAt;
+          resolvedUrl = exposed.url;
+        }
+        return {
+          exposePortMs: portMs,
+          exposedUrl: resolvedUrl,
+          reusedAddress: Boolean(active),
+        };
       };
-
-      if (session.setSleepAfter) await beforeContainerStep();
-      const configureLifecycleStartedAt = Date.now();
-      if (session.setSleepAfter) {
-        await session.setSleepAfter(this.sleepAfter);
-      }
-      const configureLifecycleMs = Date.now() - configureLifecycleStartedAt;
-
-      // The live Sandbox API does not guarantee that background-process
-      // output callbacks are delivered while this Worker request is waiting.
-      // The process object does provide a process-aware port check, which is
-      // also the thing we actually need to know: can this Vite process serve
-      // the page? Keep the output marker only for older providers and tests.
-      // Null when the process has no port check.
+      const configureLifecycle = async () => {
+        if (session!.setSleepAfter) await beforeContainerStep();
+        const startedAt = Date.now();
+        if (session!.setSleepAfter) {
+          await session!.setSleepAfter(this.sleepAfter);
+        }
+        return Date.now() - startedAt;
+      };
       const waitUntilServing = (
         server: PreviewServerProcess,
       ): Promise<"ready" | "exited"> | null =>
@@ -2586,6 +2798,49 @@ export class CloudflareSandboxVitePreviewServer {
           ? `PREVIEW_SERVER_TIMEOUT: Vite did not report itself ready within ${limits.readyTimeoutMs}ms.`
           : "PREVIEW_SERVER_EXITED: Vite exited before it was ready to serve.";
 
+      const gateBudgetMs =
+        alreadyServing && pendingGate
+          ? Math.max(
+              0,
+              Math.min(
+                this.routeGateTimeoutMs,
+                Math.floor(
+                  (limits.readyTimeoutMs - (Date.now() - requestStartedAt)) / 2,
+                ),
+              ),
+            )
+          : 0;
+      let addressResolution: {
+        exposePortMs: number;
+        exposedUrl: string;
+        reusedAddress: boolean;
+      };
+      let configureLifecycleMs: number;
+      let gateResult:
+        | Awaited<ReturnType<CloudflareSandboxVitePreviewServer["awaitRouteGate"]>>
+        | null = null;
+      if (alreadyServing && pendingGate) {
+        [addressResolution, configureLifecycleMs, gateResult] =
+          await Promise.all([
+            resolveAddress(),
+            configureLifecycle(),
+            this.awaitRouteGate(session, prepared, pendingGate, gateBudgetMs),
+          ]);
+      } else {
+        addressResolution = await resolveAddress();
+        configureLifecycleMs = await configureLifecycle();
+      }
+      const { exposePortMs, exposedUrl, reusedAddress } = addressResolution;
+      const previewUrl = withPreviewServerBase(
+        exposedUrl,
+        framework,
+        input.previewRuntime,
+      );
+      observation.address = {
+        reused: reusedAddress,
+        digest: previewAddressDigest(exposedUrl),
+      };
+
       // Asking twice for the exact same workspace must not start a second
       // server. A changed full plan is different: Vite can still hold the old
       // transformed route graph until its polling watcher notices the writes.
@@ -2602,48 +2857,33 @@ export class CloudflareSandboxVitePreviewServer {
       // check instead of framing a route tree that may not have caught up.
       // When the check fails, the server is replaced as before, and only by
       // the start that still owns the workspace.
-      const pendingGate =
-        workspaceUpdate === "route-delta"
-          ? routeGate
-          : workspaceReused &&
-              vouchedRouteGate !== null &&
-              vouchedRouteGate.processId === alreadyServing?.id
-            ? vouchedRouteGate
-            : null;
       let gateCapture: RouteManifestCapture | null = null;
       let restartAfterGate = false;
-      if (alreadyServing && pendingGate) {
-        const budgetMs = Math.max(
-          0,
-          Math.min(
-            this.routeGateTimeoutMs,
-            Math.floor(
-              (limits.readyTimeoutMs - (Date.now() - requestStartedAt)) / 2,
-            ),
-          ),
-        );
-        const gate = await this.awaitRouteGate(
-          session,
-          prepared,
-          pendingGate,
-          budgetMs,
-        );
+      let clearPendingGate: Promise<unknown> | null = null;
+      if (alreadyServing && pendingGate && gateResult) {
+        const gate = gateResult;
         observation.routeGate = {
           outcome: gate.outcome,
           ...(workspaceUpdate === "route-delta" ? {} : { waited: true }),
-          budgetMs,
+          budgetMs: gateBudgetMs,
           waitedMs: gate.waitedMs,
           recordMs: gate.recordMs,
           probes: gate.probes,
+          ...(gate.lastProbeTiming
+            ? { lastProbeTiming: gate.lastProbeTiming }
+            : {}),
         };
         if (gate.outcome === "passed") {
           gateCapture = gate.capture;
           await beforeContainerStep();
           // Best effort: a check left in the ledger is only asked again.
-          await runFencedWriteInSandbox(session as unknown as FenceSandbox, {
-            op: "gate-passed",
-            id: pendingGate.id,
-          }).catch(() => undefined);
+          clearPendingGate = runFencedWriteInSandbox(
+            session as unknown as FenceSandbox,
+            {
+              op: "gate-passed",
+              id: pendingGate.id,
+            },
+          ).catch(() => undefined);
         } else {
           // Only the owner replaces the server. A start another one has
           // superseded leaves it, and the files, to that one.
@@ -2676,43 +2916,50 @@ export class CloudflareSandboxVitePreviewServer {
         // Listed is not serving: another start's server may still be
         // booting (two-tab race, 2026-11-24, where the frame got "Container
         // is not listening"). Wait for the launch path's own port check,
-        // within the same limit. A session that cannot hand the process
-        // back (older providers) is answered at once, as before.
+        // within the same limit. When `awaitRouteGate` just proved this
+        // running process answered HTTP on the preview port in this request,
+        // skip the redundant `getProcess` + `waitForPort` round-trip.
         const reuseWaitStartedAt = Date.now();
         let reusedWaited = false;
-        const listed =
-          alreadyServing.id && session.getProcess
-            ? await session.getProcess(alreadyServing.id).catch(
-                (error: unknown) => {
-                  addLog(
-                    error instanceof Error
-                      ? error.message
-                      : "Preview server process lookup failed.",
-                  );
-                  return null;
-                },
-              )
-            : undefined;
-        const portCheck = listed ? waitUntilServing(listed) : null;
-        if (listed === null || portCheck) {
-          reusedWaited = true;
-          const reusedOutcome = portCheck
-            ? await withReadyTimeout(portCheck, limits.readyTimeoutMs)
-            : ("exited" as const);
-          if (reusedOutcome !== "ready") {
-            const closed = await failClosed(`vite-${reusedOutcome}`);
-            if (closed === "another-owner") {
-              return { ok: false, ...NOT_CURRENT_START.superseded, logs };
+        const skipPortCheck =
+          gateCapture !== null && alreadyServing.status === "running";
+        if (!skipPortCheck) {
+          const listed =
+            alreadyServing.id && session.getProcess
+              ? await session.getProcess(alreadyServing.id).catch(
+                  (error: unknown) => {
+                    addLog(
+                      error instanceof Error
+                        ? error.message
+                        : "Preview server process lookup failed.",
+                    );
+                    return null;
+                  },
+                )
+              : undefined;
+          const portCheck = listed ? waitUntilServing(listed) : null;
+          if (listed === null || portCheck) {
+            reusedWaited = true;
+            const reusedOutcome = portCheck
+              ? await withReadyTimeout(portCheck, limits.readyTimeoutMs)
+              : ("exited" as const);
+            if (reusedOutcome !== "ready") {
+              if (clearPendingGate) await clearPendingGate;
+              const closed = await failClosed(`vite-${reusedOutcome}`);
+              if (closed === "another-owner") {
+                return { ok: false, ...NOT_CURRENT_START.superseded, logs };
+              }
+              // Not this start's process: it is never killed here.
+              return {
+                ok: false,
+                stage: "preview-server-start",
+                errorMessage: notReadyMessage(reusedOutcome),
+                logs,
+              };
             }
-            // Not this start's process: it is never killed here.
-            return {
-              ok: false,
-              stage: "preview-server-start",
-              errorMessage: notReadyMessage(reusedOutcome),
-              logs,
-            };
           }
         }
+        if (clearPendingGate) await clearPendingGate;
         const reusedReadyMs = reusedWaited
           ? Date.now() - reuseWaitStartedAt
           : 0;
@@ -2741,17 +2988,24 @@ export class CloudflareSandboxVitePreviewServer {
             configureLifecycleMs,
             processLookupMs,
             viteReadyMs: reusedReadyMs,
+            claimMs,
+            applyStagedMs,
             reusedProcess: true,
           },
           hoistedContentFields: prepared.hoistedContentFields,
           warnings: prepared.previewWarnings,
           logs,
           serving,
+          verifiedFixedPage:
+            workspaceUpdate === "route-delta" && gateCapture && pendingGate
+              ? verifiedFixedPageDelta(pendingGate)
+              : undefined,
           routeManifest:
             gateCapture ?? (await readPreviewRouteManifest(session, prepared)),
         };
       }
 
+      if (clearPendingGate) await clearPendingGate;
       if (alreadyServing) {
         if (!session.killProcess) {
           if ((await failClosed("restart-unavailable")) === "another-owner") {
@@ -2989,6 +3243,8 @@ export class CloudflareSandboxVitePreviewServer {
           configureLifecycleMs,
           processLookupMs,
           viteReadyMs,
+          claimMs,
+          applyStagedMs,
           reusedProcess: false,
         },
         hoistedContentFields: prepared.hoistedContentFields,

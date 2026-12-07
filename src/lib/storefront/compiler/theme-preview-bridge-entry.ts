@@ -1706,6 +1706,7 @@ let pendingStyleRevision = null;
 let latestBridgeStyleRevision = 0;
 let previewHmrCursor = 0;
 let previewHmrApplyQueue = Promise.resolve();
+const prunedFixedPagePaths = new Set();
 const previewHmrCursorReady = fetch(
   "/__morph-theme-preview__/_morph/hmr?cursor=1",
   { cache: "no-store" },
@@ -1718,7 +1719,127 @@ const previewHmrCursorReady = fetch(
   })
   .catch(() => {});
 
-function applyWrittenThemeRevision(styleRevision) {
+function fixedPageHmrPayload(payload, routeFile, prunedPaths) {
+  if (payload.type === "full-reload") return payload.path === "*";
+  const routeTree = "/src/routeTree.gen.ts";
+  const allowed = (path) =>
+    path === routeFile ||
+    path === routeFile + "?tsr-split=component" ||
+    path === routeTree;
+  if (payload.type === "prune") {
+    return (
+      Array.isArray(payload.paths) &&
+      payload.paths.every((path) => allowed(path) || Boolean(prunedPaths?.has(path)))
+    );
+  }
+  return payload.type === "update" && Array.isArray(payload.updates) &&
+    payload.updates.every((update) =>
+      (update.type === "js-update" || update.type === "css-update") &&
+      ((allowed(update.path) && allowed(update.acceptedPath)) ||
+        (update.path === "/src/styles/global.css" &&
+          update.acceptedPath === "/src/styles/global.css") ||
+        (update.path === "/src/morph/preview-content.ts" &&
+          update.acceptedPath === "/src/morph/preview-content-snapshot.ts"))
+    );
+}
+
+async function applyFixedPageRouteTree(fixedPage, styleRevision) {
+  const router = window.__morphPreviewRouter;
+  if (
+    documentNavigation ||
+    !router ||
+    typeof router.update !== "function" ||
+    !router.routesByPath ||
+    inlineEditor.editingElement() ||
+    location.pathname === fixedPage.routePath
+  ) {
+    throw new Error("PREVIEW_ROUTE_TREE_UNAVAILABLE");
+  }
+  const before = Object.keys(router.routesByPath).sort();
+  const exists = before.includes(fixedPage.routePath);
+  if (exists === fixedPage.added) throw new Error("PREVIEW_ROUTE_TREE_ALREADY_CHANGED");
+  const expected = fixedPage.added
+    ? [...before, fixedPage.routePath].sort()
+    : before.filter((path) => path !== fixedPage.routePath);
+  const path = "/src/routeTree.gen.ts?t=" + Date.now();
+  const { routeTree } = await import(/* @vite-ignore */ path);
+  if (pendingStyleRevision !== styleRevision || !routeTree) {
+    throw new Error("PREVIEW_ROUTE_TREE_SUPERSEDED");
+  }
+  router.update({ routeTree });
+  const actual = Object.keys(router.routesByPath).sort();
+  if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+    throw new Error("PREVIEW_ROUTE_TREE_MISMATCH");
+  }
+}
+
+function fixedPageHmrRefusal(entries, fixedPage, styleRevision) {
+  if (pendingStyleRevision !== styleRevision) return "superseded-revision";
+  const routeFile = "/src/routes" + fixedPage.routePath + ".tsx";
+  for (const [index, entry] of entries.entries()) {
+    if (entry?.sequence !== previewHmrCursor + index + 1) return "sequence-gap";
+    if (!entry.payload || !fixedPageHmrPayload(entry.payload, routeFile, prunedFixedPagePaths)) {
+      return "unrecognised-payload";
+    }
+  }
+  return entries.some((entry) => entry.payload.type === "full-reload")
+    ? null
+    : "no-reload-marker";
+}
+
+function fixedPageModuleUpdates(entries) {
+  const cssPath = "/src/styles/global.css";
+  const contentPath = "/src/morph/preview-content.ts";
+  const snapshotPath = "/src/morph/preview-content-snapshot.ts";
+  const prunePayloads = entries
+    .filter(({ payload }) => payload.type === "prune")
+    .map(({ payload }) => payload);
+  const payloads = entries.filter(({ payload }) => payload.type === "update");
+  const css = payloads.flatMap(({ payload }) =>
+    payload.updates.filter((update) => update.path === cssPath),
+  );
+  const content = payloads.flatMap(({ payload }) =>
+    payload.updates.filter((update) => update.path === contentPath),
+  );
+  // A generated CSS module or content snapshot replaces the entire module.
+  // Earlier versions in this verified route batch add only round trips.
+  // Preserve unusual Vite update modes and combine standard updates when safe.
+  const canCoalesceCss = css.every((update) =>
+    update.type === "js-update" &&
+    update.acceptedPath === cssPath &&
+    !update.explicitImportRequired &&
+    !update.isWithinCircularImport
+  );
+  const canCoalesceContent = content.every((update) =>
+    update.type === "js-update" &&
+    update.acceptedPath === snapshotPath &&
+    !update.explicitImportRequired &&
+    !update.isWithinCircularImport
+  );
+  const finalCss = canCoalesceCss ? css.at(-1) : null;
+  const finalContent = canCoalesceContent ? content.at(-1) : null;
+  if (canCoalesceCss && canCoalesceContent) {
+    const updates = [
+      ...(finalContent ? [finalContent] : []),
+      ...(finalCss ? [finalCss] : []),
+    ];
+    return {
+      prunePayloads,
+      updatePayloads: updates.length ? [{ type: "update", updates }] : [],
+    };
+  }
+  const updatePayloads = payloads.flatMap(({ payload }) => {
+    const updates = payload.updates.filter((update) =>
+      (update.path === contentPath && (!canCoalesceContent || update === finalContent)) ||
+      (update.path === cssPath && (!canCoalesceCss || update === finalCss))
+    );
+    return updates.length ? [{ ...payload, updates }] : [];
+  });
+  return { prunePayloads, updatePayloads };
+}
+
+function applyWrittenThemeRevision(styleRevision, fixedPage) {
+  let stage = "read-hmr";
   previewHmrApplyQueue = previewHmrApplyQueue.then(async () => {
     await previewHmrCursorReady;
     let response = null;
@@ -1739,6 +1860,48 @@ function applyWrittenThemeRevision(styleRevision) {
     if (typeof applyPayload !== "function" || entries.length === 0) {
       throw new Error("PREVIEW_HMR_PAYLOAD_MISSING");
     }
+    const refusal = fixedPage && fixedPageHmrRefusal(entries, fixedPage, styleRevision);
+    if (fixedPage && !refusal) {
+      const { prunePayloads, updatePayloads } = fixedPageModuleUpdates(entries);
+      stage = "apply-modules";
+      for (const payload of prunePayloads) {
+        await applyPayload(payload);
+      }
+      stage = "apply-route-tree";
+      await Promise.all([
+        applyFixedPageRouteTree(fixedPage, styleRevision),
+        (async () => {
+          for (const payload of updatePayloads) {
+            await applyPayload(payload);
+          }
+        })().catch((err) => {
+          stage = "apply-modules";
+          throw err;
+        }),
+      ]);
+      for (const payload of prunePayloads) {
+        for (const path of payload.paths) prunedFixedPagePaths.delete(path);
+      }
+      const ownRouteFile = "/src/routes" + fixedPage.routePath + ".tsx";
+      if (fixedPage.added) {
+        prunedFixedPagePaths.delete(ownRouteFile);
+        prunedFixedPagePaths.delete(ownRouteFile + "?tsr-split=component");
+      } else {
+        prunedFixedPagePaths.add(ownRouteFile);
+        prunedFixedPagePaths.add(ownRouteFile + "?tsr-split=component");
+      }
+      previewHmrCursor = entries.at(-1).sequence;
+      console.info("[preview-fixed-route] outcome=applied revision=" + styleRevision);
+      acknowledgePendingStyleRevision(true);
+      return;
+    }
+    if (refusal) {
+      console.info(
+        "[preview-fixed-route] outcome=fallback revision=" + styleRevision +
+        " reason=" + refusal + " entries=" + entries.length,
+      );
+    }
+    stage = "apply-native-hmr";
     for (const entry of entries) {
       if (
         !Number.isSafeInteger(entry?.sequence) ||
@@ -1749,12 +1912,21 @@ function applyWrittenThemeRevision(styleRevision) {
         continue;
       }
       previewHmrCursor = entry.sequence;
+      if (entry.payload.type === "prune" && Array.isArray(entry.payload.paths)) {
+        for (const path of entry.payload.paths) prunedFixedPagePaths.delete(path);
+      }
       await applyPayload(entry.payload);
     }
     if (pendingStyleRevision === styleRevision) {
       acknowledgePendingStyleRevision();
     }
   }).catch(() => {
+    if (fixedPage) {
+      console.info(
+        "[preview-fixed-route] outcome=failed revision=" + styleRevision +
+        " stage=" + stage,
+      );
+    }
     if (pendingStyleRevision !== styleRevision || !channel) return;
     pendingStyleRevision = null;
     postPreviewToEditorMessage(
@@ -1764,12 +1936,16 @@ function applyWrittenThemeRevision(styleRevision) {
   });
 }
 
-function acknowledgePendingStyleRevision() {
+function acknowledgePendingStyleRevision(fixedPageApplied = false) {
   if (pendingStyleRevision === null || !channel) return;
   const styleRevision = pendingStyleRevision;
   pendingStyleRevision = null;
   postPreviewToEditorMessage(
-    { type: "morph:storefront-preview-theme-files-applied", styleRevision },
+    {
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision,
+      ...(fixedPageApplied === true ? { fixedPageApplied: true } : {}),
+    },
     channel,
   );
   reportStructure();
@@ -1837,6 +2013,11 @@ if (import.meta.hot) {
   // CSS-only payload can finish while its following component is importing.
   // The HTTP application queue above acknowledges only after every payload
   // in its response has completed, and only for the still-pending revision.
+  import.meta.hot.on("vite:beforeFullReload", () => {
+    if (pendingStyleRevision !== null) {
+      console.info("[preview-hmr] outcome=native-reload revision=" + pendingStyleRevision);
+    }
+  });
   import.meta.hot.on("vite:error", () => {
     if (pendingStyleRevision === null || !channel) return;
     const styleRevision = pendingStyleRevision;
@@ -2460,7 +2641,7 @@ if (channel) {
       );
     }
     if (message?.type === "morph:storefront-preview-theme-files-written") {
-      applyWrittenThemeRevision(message.styleRevision);
+      applyWrittenThemeRevision(message.styleRevision, message.fixedPage);
     }
     if (message?.type === "morph:storefront-preview-set-route") {
       applyEditorRoute(message);

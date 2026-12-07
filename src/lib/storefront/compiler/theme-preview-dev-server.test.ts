@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Connect, ViteDevServer } from "vite";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -16,6 +16,7 @@ import {
   THEME_PREVIEW_SERVER_HMR_PATH,
   themePreviewServerSourcePlugin,
   themePreviewServerSourcePluginSource,
+  themePreviewSsrRouteDeletePluginSource,
 } from "./theme-preview-dev-server";
 import { START_TOOLCHAIN } from "./sandbox-toolchain.test-support";
 
@@ -221,5 +222,242 @@ class Other { warnFailedUpdate(err, path) {} }`,
     expect(
       relayPlugin().transform("warnFailedUpdate(err, path) {}", "/src/x.ts"),
     ).toBeNull();
+  });
+});
+
+describe("SSR deleted fixed-page route HMR guard", () => {
+  type ModuleNode = {
+    id?: string | null;
+    file: string;
+    importers: Set<{ file: string }>;
+  };
+  type HotUpdateContext = {
+    environment: {
+      name: string;
+      moduleGraph: { invalidateModule: ReturnType<typeof vi.fn> };
+    };
+  };
+  const routeDeletePlugin = (hostWorkspaceRoot?: string) =>
+    new Function(
+      `return ${themePreviewSsrRouteDeletePluginSource(hostWorkspaceRoot)};`,
+    )() as {
+      name: string;
+      enforce: string;
+      hotUpdate: (
+        this: HotUpdateContext,
+        opts: {
+          type: "create" | "update" | "delete";
+          file: string;
+          modules: ModuleNode[];
+          timestamp: number;
+        },
+      ) => unknown[] | undefined;
+    };
+
+  const makeContext = (name = "ssr"): HotUpdateContext => ({
+    environment: {
+      name,
+      moduleGraph: { invalidateModule: vi.fn() },
+    },
+  });
+
+  it("invalidates isolated deleted fixed-page SSR modules and returns []", () => {
+    const plugin = routeDeletePlugin();
+    expect(plugin.name).toBe("morph-preview-ssr-route-delete");
+    expect(plugin.enforce).toBe("post");
+
+    const file = "/workspace/src/routes/about.tsx";
+    const routeMod: ModuleNode = {
+      id: file,
+      file,
+      importers: new Set([{ file: "/workspace/src/routeTree.gen.ts" }]),
+    };
+    const cssWatchMod: ModuleNode = {
+      id: null,
+      file,
+      importers: new Set([{ file: "/workspace/src/styles/global.css" }]),
+    };
+    const splitMod: ModuleNode = {
+      id: `${file}?tsr-split=component`,
+      file,
+      importers: new Set(),
+    };
+    const ctx = makeContext("ssr");
+
+    const result = plugin.hotUpdate.call(ctx, {
+      type: "delete",
+      file,
+      modules: [routeMod, cssWatchMod, splitMod],
+      timestamp: 12345,
+    });
+
+    expect(result).toEqual([]);
+    expect(ctx.environment.moduleGraph.invalidateModule).toHaveBeenCalledTimes(3);
+    expect(
+      ctx.environment.moduleGraph.invalidateModule,
+    ).toHaveBeenNthCalledWith(1, routeMod, expect.any(Set), 12345, true);
+    expect(
+      ctx.environment.moduleGraph.invalidateModule,
+    ).toHaveBeenNthCalledWith(2, cssWatchMod, expect.any(Set), 12345, true);
+    expect(
+      ctx.environment.moduleGraph.invalidateModule,
+    ).toHaveBeenNthCalledWith(3, splitMod, expect.any(Set), 12345, true);
+  });
+
+  it("supports a custom hostWorkspaceRoot with trailing slash", () => {
+    const plugin = routeDeletePlugin("/tmp/morph-local-preview/");
+    const file = "/tmp/morph-local-preview/src/routes/promo.tsx";
+    const routeMod: ModuleNode = {
+      file,
+      importers: new Set([
+        { file: "/tmp/morph-local-preview/src/routeTree.gen.ts" },
+        { file },
+      ]),
+    };
+    const ctx = makeContext("ssr");
+
+    const result = plugin.hotUpdate.call(ctx, {
+      type: "delete",
+      file,
+      modules: [routeMod],
+      timestamp: 99,
+    });
+
+    expect(result).toEqual([]);
+    expect(ctx.environment.moduleGraph.invalidateModule).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to Vite default HMR when an external module imports the deleted route", () => {
+    const plugin = routeDeletePlugin();
+    const file = "/workspace/src/routes/about.tsx";
+    const ctx = makeContext("ssr");
+
+    const result = plugin.hotUpdate.call(ctx, {
+      type: "delete",
+      file,
+      modules: [
+        {
+          id: file,
+          file,
+          importers: new Set([
+            { file: "/workspace/src/routeTree.gen.ts" },
+            { file: "/workspace/src/components/Nav.tsx" },
+          ]),
+        },
+      ],
+      timestamp: 123,
+    });
+
+    expect(result).toBeUndefined();
+    expect(ctx.environment.moduleGraph.invalidateModule).not.toHaveBeenCalled();
+  });
+
+  it("falls back for a file-only entry imported by JS or a code module imported by CSS", () => {
+    const plugin = routeDeletePlugin();
+    const file = "/workspace/src/routes/about.tsx";
+
+    for (const badMod of [
+      {
+        id: null,
+        file,
+        importers: new Set([{ file: "/workspace/src/components/Nav.tsx" }]),
+      },
+      {
+        id: file,
+        file,
+        importers: new Set([{ file: "/workspace/src/styles/global.css" }]),
+      },
+    ] satisfies ModuleNode[]) {
+      const ctx = makeContext("ssr");
+      const result = plugin.hotUpdate.call(ctx, {
+        type: "delete",
+        file,
+        modules: [badMod],
+        timestamp: 123,
+      });
+
+      expect(result).toBeUndefined();
+      expect(ctx.environment.moduleGraph.invalidateModule).not.toHaveBeenCalled();
+    }
+  });
+
+  it("falls back when an earlier plugin adds a non-matching module (e.g. import-glob)", () => {
+    const plugin = routeDeletePlugin();
+    const file = "/workspace/src/routes/about.tsx";
+    const ctx = makeContext("ssr");
+
+    const result = plugin.hotUpdate.call(ctx, {
+      type: "delete",
+      file,
+      modules: [
+        {
+          file,
+          importers: new Set([{ file: "/workspace/src/routeTree.gen.ts" }]),
+        },
+        {
+          file: "/workspace/src/components/Glob.tsx",
+          importers: new Set<{ file: string }>(),
+        },
+      ],
+      timestamp: 123,
+    });
+
+    expect(result).toBeUndefined();
+    expect(ctx.environment.moduleGraph.invalidateModule).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "/workspace/src/routes/__root.tsx",
+    "/workspace/src/routes/index.tsx",
+    "/workspace/src/routes/_layout.tsx",
+    "/workspace/src/routes/$slug.tsx",
+    "/workspace/src/routes/products.$slug.tsx",
+    "/workspace/src/routes/nested/page.tsx",
+  ])("leaves special or non-flat route %s to Vite", (file) => {
+    const plugin = routeDeletePlugin();
+    const ctx = makeContext("ssr");
+
+    const result = plugin.hotUpdate.call(ctx, {
+      type: "delete",
+      file,
+      modules: [
+        {
+          file,
+          importers: new Set([{ file: "/workspace/src/routeTree.gen.ts" }]),
+        },
+      ],
+      timestamp: 123,
+    });
+
+    expect(result).toBeUndefined();
+    expect(ctx.environment.moduleGraph.invalidateModule).not.toHaveBeenCalled();
+  });
+
+  it("leaves non-delete events, non-ssr environments, and empty module lists alone", () => {
+    const plugin = routeDeletePlugin();
+    const file = "/workspace/src/routes/about.tsx";
+    const mod: ModuleNode = {
+      file,
+      importers: new Set([{ file: "/workspace/src/routeTree.gen.ts" }]),
+    };
+
+    for (const [envName, type, modules] of [
+      ["ssr", "update", [mod]],
+      ["ssr", "create", [mod]],
+      ["client", "delete", [mod]],
+      ["ssr", "delete", []],
+    ] as const) {
+      const ctx = makeContext(envName);
+      const result = plugin.hotUpdate.call(ctx, {
+        type,
+        file,
+        modules: [...modules],
+        timestamp: 123,
+      });
+      expect(result).toBeUndefined();
+      expect(
+        ctx.environment.moduleGraph.invalidateModule,
+      ).not.toHaveBeenCalled();
+    }
   });
 });

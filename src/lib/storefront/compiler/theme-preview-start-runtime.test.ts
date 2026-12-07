@@ -80,6 +80,7 @@ describe("a Start Live Preview workspace (prototype)", () => {
       themePreviewStartWorkerSource("start-preview-test", "./src/server.ts", {
         pinRequestSnapshot: true,
         stampServedContent: false,
+        preloadBridge: true,
       }),
     );
     expect(preview.has(`/workspace/${THEME_PREVIEW_START_CLIENT_PATH}`)).toBe(
@@ -285,6 +286,7 @@ describe("a Start Live Preview workspace (prototype)", () => {
       themePreviewStartWorkerSource("start-preview-test", undefined, {
         pinRequestSnapshot: true,
         stampServedContent: false,
+        preloadBridge: true,
       }),
     );
     expect(files.get(`/workspace/${THEME_PREVIEW_START_CLIENT_PATH}`)).toBe(
@@ -496,7 +498,11 @@ describe("a stale platform file in Theme source", () => {
       themePreviewStartWorkerSource(
         "start-preview-test",
         "@tanstack/react-start/server-entry",
-        { pinRequestSnapshot: true, stampServedContent: false },
+        {
+          pinRequestSnapshot: true,
+          stampServedContent: false,
+          preloadBridge: true,
+        },
       ),
     );
     expect(files.get(`/workspace/${THEME_PREVIEW_START_CLIENT_PATH}`)).toBe(

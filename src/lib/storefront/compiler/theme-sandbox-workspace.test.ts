@@ -737,13 +737,34 @@ export const Route = createFileRoute("/about")({ component: () => <main></main> 
     it("is the same bytes in the full Start preview", () => {
       const before = viteConfigFor("start", []);
       expect(before).toContain("tanstackStart()");
+      expect(before).toContain('name: "morph-preview-ssr-route-delete"');
       expect(viteConfigFor("start", [PAGE])).toBe(before);
     });
 
     it("still lists the route for the client-only preview, which excludes it from Fast Refresh", () => {
-      expect(viteConfigFor("client", [PAGE])).toContain(
-        '"/workspace/src/routes/about.tsx"',
+      const clientConfig = viteConfigFor("client", [PAGE]);
+      expect(clientConfig).toContain('"/workspace/src/routes/about.tsx"');
+      expect(clientConfig).toContain("const previewSsrRouteDeletePlugin = null;");
+      expect(clientConfig).not.toContain('name: "morph-preview-ssr-route-delete"');
+    });
+
+    it("never includes the SSR deleted-route HMR guard in a build", () => {
+      const plan = planThemeSandboxWorkspace({
+        files: [...STARTER_THEME_FILES],
+        entry: "src/routes/index.tsx",
+        buildId: "route-set-build",
+        approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+        mode: "build",
+        previewRuntime: "start",
+      });
+      if (!plan.ok) throw new Error(`plan refused at ${plan.stage}`);
+      const config = plan.workspaceFiles.find(
+        (file) => file.path === "/workspace/vite.config.ts",
       );
+      const viteConfig =
+        config && "content" in config ? String(config.content) : "";
+      expect(viteConfig).toContain("const previewSsrRouteDeletePlugin = null;");
+      expect(viteConfig).not.toContain('name: "morph-preview-ssr-route-delete"');
     });
   });
 });

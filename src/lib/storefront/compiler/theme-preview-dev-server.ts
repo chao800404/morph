@@ -213,6 +213,10 @@ export const THEME_PREVIEW_DEP_OPTIMIZE_INCLUDES: readonly string[] = [
 export const THEME_PREVIEW_HMR_FAILED_EVENT =
   "morph:storefront-preview-hmr-failed";
 
+/** Lets the current document keep its editor channel across Vite's reload. */
+export const THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT =
+  "morph:storefront-preview-before-hmr-reload";
+
 /**
  * Source of the Live Preview's HTTP HMR relay, a Vite plugin object
  * expression for a generated config.
@@ -247,7 +251,7 @@ export function previewHttpHmrPluginSource(): string {
       if (payload && typeof payload === "object" && payload.type !== "connected") {
         sequence += 1;
         entries.push({ sequence, payload });
-        if (entries.length > 100) entries.splice(0, entries.length - 100);
+        if (entries.length > 500) entries.splice(0, entries.length - 500);
         wakeAfterQuiet();
       }
       return send(payload, ...rest);
@@ -284,11 +288,12 @@ export function previewHttpHmrPluginSource(): string {
     if (!id.replace(/\\\\/g, "/").endsWith("/vite/dist/client/client.mjs")) return null;
     const connect = "transport.connect(createHMRHandler(handleMessage));";
     const failedUpdate = "warnFailedUpdate(err, path) {";
+    const reload = "timer = setTimeout(() => {\\n\\t\\t\\tlocation.reload();";
     // Each edit lands on exactly one place it was written for. A client that
-    // lost either, or grew a second, is not the one these edits fit: serving
+    // lost one, or grew a second, is not the one these edits fit: serving
     // it refuses loudly instead of editing the wrong line.
     const once = (needle) => code.split(needle).length === 2;
-    if (!once(connect) || !once(failedUpdate)) {
+    if (!once(connect) || !once(failedUpdate) || !once(reload)) {
       throw new Error("MORPH_PREVIEW_HMR_CLIENT_CONTRACT_CHANGED");
     }
     return {
@@ -298,12 +303,93 @@ export function previewHttpHmrPluginSource(): string {
           "globalThis.__morphApplyViteHmrPayload = (payload) => handleMessage(payload);",
         )
         .replace(
+          reload,
+          reload.replace(
+            "location.reload();",
+            'if (globalThis.dispatchEvent(new Event(${JSON.stringify(THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT)}, { cancelable: true }))) location.reload();',
+          ),
+        )
+        .replace(
           failedUpdate,
           failedUpdate +
             ' try { globalThis.dispatchEvent(new Event(${JSON.stringify(THEME_PREVIEW_HMR_FAILED_EVENT)})); } catch {}',
         ),
       map: null,
     };
+  },
+}`;
+}
+
+/**
+ * Source of the SSR deleted-route HMR guard for Start Live Preview configs.
+ *
+ * When a flat fixed-page route (`<root>/src/routes/<slug>.tsx`) is deleted,
+ * Vite's `moduleGraph.onFileDelete` clears the route from its split
+ * sub-modules' `importers` set before `hotUpdate` runs, leaving the split
+ * module unaccepted with zero importers so `propagateUpdate` broadcasts a
+ * `full-reload` on the `ssr` environment and wipes the entire SSR ModuleRunner
+ * cache right before `routeTree.gen.ts` is regenerated. Invalidating those
+ * isolated route modules cleanly and returning `[]` avoids that cache wipe
+ * while failing closed whenever any external code module still imports the
+ * file. File-only watch entries (`id === null`) created by CSS scanners such as
+ * `@tailwindcss/vite` are permitted when imported only by `.css` stylesheets.
+ */
+export function themePreviewSsrRouteDeletePluginSource(
+  hostWorkspaceRoot = "/workspace",
+): string {
+  const normalizedRoot =
+    hostWorkspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  const basePrefix = normalizedRoot === "/" ? "" : normalizedRoot;
+  const routesPrefix = `${basePrefix}/src/routes/`;
+  const routeTreeFile = `${basePrefix}/src/routeTree.gen.ts`;
+  return `{
+  name: "morph-preview-ssr-route-delete",
+  enforce: "post",
+  hotUpdate({ type, file, modules, timestamp }) {
+    if (
+      this.environment?.name !== "ssr" ||
+      type !== "delete" ||
+      typeof file !== "string"
+    ) {
+      return;
+    }
+    const normalizedFile = file.replace(/\\\\/g, "/");
+    const routesPrefix = ${JSON.stringify(routesPrefix)};
+    const routeTreeFile = ${JSON.stringify(routeTreeFile)};
+    if (!normalizedFile.startsWith(routesPrefix)) return;
+    const relativeRoute = normalizedFile.slice(routesPrefix.length);
+    if (
+      !/^[a-z0-9][a-z0-9-]*\\.tsx$/.test(relativeRoute) ||
+      relativeRoute === "index.tsx"
+    ) {
+      return;
+    }
+    if (!Array.isArray(modules) || modules.length === 0) return;
+    for (const mod of modules) {
+      if (
+        typeof mod?.file !== "string" ||
+        mod.file.replace(/\\\\/g, "/") !== normalizedFile
+      ) {
+        return;
+      }
+      const isFileOnlyWatchEntry = mod.id === null;
+      for (const importer of mod.importers ?? []) {
+        if (typeof importer?.file !== "string") return;
+        const importerFile = importer.file.replace(/\\\\/g, "/");
+        if (
+          importerFile !== routeTreeFile &&
+          importerFile !== normalizedFile &&
+          !(isFileOnlyWatchEntry && importerFile.endsWith(".css"))
+        ) {
+          return;
+        }
+      }
+    }
+    const invalidated = new Set();
+    for (const mod of modules) {
+      this.environment.moduleGraph.invalidateModule(mod, invalidated, timestamp, true);
+    }
+    return [];
   },
 }`;
 }

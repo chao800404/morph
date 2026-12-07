@@ -190,28 +190,27 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
     if (contentTicket === null) {
       return fail("Storefront theme not found", { error: "NOT_FOUND" });
     }
-    const read = await readPreviewContent({
-      storefrontId,
-      themeId,
-      contentTicket,
-    });
+    const [read, snapshotResult] = await Promise.all([
+      readPreviewContent({
+        storefrontId,
+        themeId,
+        contentTicket,
+      }),
+      readAtSourceGeneration(
+        () => themeSourceStore.getSourceGeneration(storefrontId, themeId),
+        () => themeSourceStore.getWorkspaceSnapshot(storefrontId, themeId),
+      ).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+    ]);
     if (!read.ok) return read.failure;
     const { editorContext, previewContent } = read;
     // The files together with the generation they are: the preview refuses
     // a start read before a save it has already laid out, which only works
     // if the generation named here is the one these files were read at.
-    let entries: Awaited<
-      ReturnType<typeof themeSourceStore.getWorkspaceSnapshot>
-    >;
-    let sourceGeneration: number;
-    try {
-      const snapshot = await readAtSourceGeneration(
-        () => themeSourceStore.getSourceGeneration(storefrontId, themeId),
-        () => themeSourceStore.getWorkspaceSnapshot(storefrontId, themeId),
-      );
-      entries = snapshot.value;
-      sourceGeneration = snapshot.generation;
-    } catch (error) {
+    if (!snapshotResult.ok) {
+      const error = snapshotResult.error;
       const message = error instanceof Error ? error.message : String(error);
       if (message.startsWith("SOURCE_GENERATION_UNSTABLE")) {
         return fail("The theme is being saved; try the preview again.", {
@@ -220,6 +219,8 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       }
       throw error;
     }
+    const entries = snapshotResult.value.value;
+    const sourceGeneration = snapshotResult.value.generation;
     if (entries.length === 0) {
       return fail("This theme has no files to preview.", {
         error: "THEME_EMPTY",
@@ -434,6 +435,11 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       ...(recoveredFrom ? { recoveredFrom } : {}),
       hoistedContentFields: started.hoistedContentFields,
       workspaceFingerprint,
+      ...(started.verifiedFixedPage && started.attemptId
+        ? {
+            verifiedFixedPage: { ...started.verifiedFixedPage, sourceGeneration },
+          }
+        : {}),
       servingBridge,
       ...(servingBridge
         ? { bridgeCapabilities: [...servingBridge.bridge.capabilities] }

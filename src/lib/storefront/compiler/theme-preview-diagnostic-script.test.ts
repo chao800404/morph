@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePreviewToEditorMessage } from "@/lib/storefront/editor/preview-protocol";
 import {
   previewHttpHmrPluginSource,
+  THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT,
   THEME_PREVIEW_HMR_FAILED_EVENT,
 } from "./theme-preview-dev-server";
 import {
@@ -22,7 +23,7 @@ import {
   themePreviewDiagnosticScriptSource,
 } from "./theme-preview-diagnostic-script";
 
-type Listener = (event: { target?: unknown; detail?: unknown }) => void;
+type Listener = (event: { target?: unknown; detail?: unknown; preventDefault?: () => void }) => void;
 
 function runInPage(options: {
   search?: string;
@@ -61,6 +62,13 @@ function runInPage(options: {
       "?editorOrigin=http%3A%2F%2Flocalhost%3A3000&previewSession=session-1",
     href: "https://5173-sbx-secret.preview.example.com/__morph-theme-preview__/",
   };
+  const history = {
+    state: { marker: "router-state" },
+    replaceState: vi.fn((_state: unknown, _title: string, href: string) => {
+      location.href = href;
+    }),
+  };
+  window.history = history;
   const performance = {
     now: () => 1_000,
     getEntriesByType: () => options.entries ?? [],
@@ -85,6 +93,7 @@ function runInPage(options: {
     listeners,
     posted,
     location,
+    history,
     /** Resources finishing, as the page's observer would be told. */
     finish: (count: number) =>
       observed?.({ getEntries: () => Array.from({ length: count }) }),
@@ -530,6 +539,58 @@ describe("a page whose module Vite would not compile", () => {
   });
 });
 
+describe("reloading a preview document after client navigation", () => {
+  it.each([
+    THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT,
+    THEME_PREVIEW_HMR_FAILED_EVENT,
+  ])("keeps its original channel on %s without navigating a second time", (event) => {
+    const page = runInPage({});
+    const original = new URL(page.location.href);
+    page.location.href = new URL("/next?filter=all#main", original).href;
+    page.listeners.get(event)!({});
+
+    const destination = new URL(page.location.href);
+    expect(destination.origin).toBe(original.origin);
+    expect(destination.pathname).toBe("/next");
+    expect(destination.hash).toBe("#main");
+    expect(destination.searchParams.get("filter")).toBe("all");
+    expect(destination.searchParams.get("editorOrigin")).toBe("http://localhost:3000");
+    expect(destination.searchParams.get("previewSession")).toBe("session-1");
+    expect(page.history.replaceState).toHaveBeenCalledWith(
+      page.history.state,
+      "",
+      destination.href,
+    );
+    expect(page.location.reloads).toBe(event === THEME_PREVIEW_HMR_FAILED_EVENT ? 1 : 0);
+  });
+
+  it("does not start a second reload when recovery and Vite both react", () => {
+    const page = runInPage({});
+    const failed = page.listeners.get(THEME_PREVIEW_HMR_FAILED_EVENT)!;
+    const beforeReload = page.listeners.get(THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT)!;
+    const preventDefault = vi.fn();
+    failed({});
+    beforeReload({ preventDefault });
+    expect(page.location.reloads).toBe(1);
+    expect(preventDefault).toHaveBeenCalledOnce();
+
+    // A reload the user cancelled must not block later native HMR.
+    preventDefault.mockClear();
+    vi.advanceTimersByTime(1000);
+    beforeReload({ preventDefault });
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
+  it("leaves another channel intact and never restores one to an unbound document", () => {
+    const bound = runInPage({});
+    bound.location.href += "?previewSession=other";
+    bound.listeners.get(THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT)!({});
+    expect(bound.history.replaceState).not.toHaveBeenCalled();
+
+    const unbound = runInPage({ search: "?filter=all" });
+    expect(unbound.listeners.has(THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT)).toBe(false);
+    expect(unbound.history.replaceState).not.toHaveBeenCalled();
+  });
+});
 describe("a hot update the page could not apply", () => {
   it("reloads the page, once, so the failure is told like a page that cannot load", () => {
     const page = runInPage({});
