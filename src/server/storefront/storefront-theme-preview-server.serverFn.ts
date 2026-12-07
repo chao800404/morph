@@ -180,30 +180,88 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       themeId,
       userId: context.user.id,
     });
+    const preflightStartedAt = Date.now();
+    const hasBatchedSnapshot =
+      typeof themeSourceStore.getWorkspaceSnapshotWithGeneration === "function";
     // Taken before the drafts are read, so this start's snapshot is ordered
-    // against every content sync into the same preview (6.5).
-    const contentTicket = await takePreviewContentTicket({
-      storefrontId,
-      themeId,
-      previewId,
-    });
-    if (contentTicket === null) {
-      return fail("Storefront theme not found", { error: "NOT_FOUND" });
-    }
-    const [read, snapshotResult] = await Promise.all([
-      readPreviewContent({
+    // against every content sync into the same preview (6.5). Meanwhile the
+    // workspace snapshot is independent of the ticket and enforces storefront /
+    // theme ownership on its own, so both can run in parallel.
+    const ticketPromise = (async () => {
+      const startedAt = Date.now();
+      const ticket = await takePreviewContentTicket({
         storefrontId,
         themeId,
-        contentTicket,
-      }),
-      readAtSourceGeneration(
-        () => themeSourceStore.getSourceGeneration(storefrontId, themeId),
-        () => themeSourceStore.getWorkspaceSnapshot(storefrontId, themeId),
-      ).then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
+        previewId,
+      });
+      return { ticket, ms: Date.now() - startedAt };
+    })();
+    const batchedSnapshotPromise = hasBatchedSnapshot
+      ? (async () => {
+          const startedAt = Date.now();
+          try {
+            const snapshot =
+              await themeSourceStore.getWorkspaceSnapshotWithGeneration(
+                storefrontId,
+                themeId,
+              );
+            return {
+              ok: true as const,
+              snapshot,
+              ms: Date.now() - startedAt,
+            };
+          } catch (error) {
+            return {
+              ok: false as const,
+              error,
+              ms: Date.now() - startedAt,
+            };
+          }
+        })()
+      : null;
+
+    const { ticket: contentTicket, ms: ticketMs } = await ticketPromise;
+    if (contentTicket === null) {
+      await batchedSnapshotPromise?.catch(() => null);
+      return fail("Storefront theme not found", { error: "NOT_FOUND" });
+    }
+    const [contentResult, snapshotResult] = await Promise.all([
+      (async () => {
+        const startedAt = Date.now();
+        const read = await readPreviewContent({
+          storefrontId,
+          themeId,
+          contentTicket,
+        });
+        return { read, ms: Date.now() - startedAt };
+      })(),
+      batchedSnapshotPromise ??
+        (async () => {
+          const startedAt = Date.now();
+          try {
+            const value = await readAtSourceGeneration(
+              () => themeSourceStore.getSourceGeneration(storefrontId, themeId),
+              () => themeSourceStore.getWorkspaceSnapshot(storefrontId, themeId),
+            );
+            return {
+              ok: true as const,
+              snapshot: {
+                sourceGeneration: value.generation,
+                entries: value.value,
+              },
+              ms: Date.now() - startedAt,
+            };
+          } catch (error) {
+            return {
+              ok: false as const,
+              error,
+              ms: Date.now() - startedAt,
+            };
+          }
+        })(),
     ]);
+    const preflightMs = Date.now() - preflightStartedAt;
+    const { read, ms: contentMs } = contentResult;
     if (!read.ok) return read.failure;
     const { editorContext, previewContent } = read;
     // The files together with the generation they are: the preview refuses
@@ -219,8 +277,24 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       }
       throw error;
     }
-    const entries = snapshotResult.value.value;
-    const sourceGeneration = snapshotResult.value.generation;
+    if (!snapshotResult.snapshot) {
+      return fail("Storefront theme not found", { error: "NOT_FOUND" });
+    }
+    const entries = snapshotResult.snapshot.entries;
+    const sourceGeneration = snapshotResult.snapshot.sourceGeneration;
+    console.info(
+      "[preview-observe] preview-preflight",
+      JSON.stringify({
+        previewId,
+        batchedSnapshot: hasBatchedSnapshot,
+        ticketMs,
+        contentMs,
+        snapshotMs: snapshotResult.ms,
+        preflightMs,
+        entryCount: entries.length,
+        sourceGeneration,
+      }),
+    );
     if (entries.length === 0) {
       return fail("This theme has no files to preview.", {
         error: "THEME_EMPTY",

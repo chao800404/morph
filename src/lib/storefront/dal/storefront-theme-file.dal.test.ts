@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import Database from "better-sqlite3";
 import { readdirSync, readFileSync } from "node:fs";
 import { getDb } from "@/db";
@@ -2332,4 +2333,123 @@ export const readPage = createServerFn({ method: "GET" }).handler(async () => nu
       expect(stored()).toEqual(before);
     },
   );
+});
+
+describe("getWorkspaceSnapshotWithGeneration", () => {
+  it("returns paired sourceGeneration plus UTF-8 and binary entries in a single batch and rejects non-owned or soft-deleted themes", async () => {
+    const saved = await storefrontThemeFileDal.saveFile(
+      "storefront-a",
+      "theme-a",
+      "src/routes/index.tsx",
+      "export default function Home() { return null; }",
+      "text/tsx",
+      { expectMissing: true, expectedSourceGeneration: 1 },
+    );
+    const bin = await storefrontThemeFileDal.saveBinaryFile(
+      "storefront-a",
+      "theme-a",
+      {
+        path: "public/logo.png",
+        blobDigest: "b".repeat(64),
+        sizeBytes: 128,
+        mimeType: "image/png",
+        expectMissing: true,
+      },
+      { expectedSourceGeneration: saved.sourceGeneration! },
+    );
+
+    const batchSpy = vi.spyOn(env.DATABASE, "batch");
+    const snap = await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+      "storefront-a",
+      "theme-a",
+    );
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(snap).not.toBeNull();
+    expect(snap!.sourceGeneration).toBe(bin.sourceGeneration);
+    expect(snap!.entries).toEqual([
+      expect.objectContaining({
+        path: "public/logo.png",
+        encoding: "binary",
+        blobDigest: "b".repeat(64),
+        sizeBytes: 128,
+        version: 1,
+      }),
+      expect.objectContaining({
+        path: "src/routes/index.tsx",
+        content: "export default function Home() { return null; }",
+        version: 1,
+      }),
+    ]);
+
+    // Wrong storefront
+    expect(
+      await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+        "other-store",
+        "theme-a",
+      ),
+    ).toBeNull();
+
+    // Soft-deleted theme
+    sqlite.exec(
+      "UPDATE storefront_themes SET deleted_at = 'deleted' WHERE id = 'theme-a'",
+    );
+    expect(
+      await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+        "storefront-a",
+        "theme-a",
+      ),
+    ).toBeNull();
+
+    // Soft-deleted storefront
+    sqlite.exec(
+      "UPDATE storefront_themes SET deleted_at = NULL WHERE id = 'theme-a'",
+    );
+    sqlite.exec(
+      "UPDATE storefronts SET deleted_at = 'deleted' WHERE id = 'storefront-a'",
+    );
+    expect(
+      await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+        "storefront-a",
+        "theme-a",
+      ),
+    ).toBeNull();
+    batchSpy.mockRestore();
+  });
+
+  it("returns a self-consistent (sourceGeneration, entries) pair across a concurrent save", async () => {
+    const first = await storefrontThemeFileDal.saveFile(
+      "storefront-a",
+      "theme-a",
+      "src/routes/index.tsx",
+      "v1",
+      "text/tsx",
+      { expectMissing: true, expectedSourceGeneration: 1 },
+    );
+    const snapBefore =
+      await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+        "storefront-a",
+        "theme-a",
+      );
+    await storefrontThemeFileDal.saveFile(
+      "storefront-a",
+      "theme-a",
+      "src/routes/index.tsx",
+      "v2",
+      "text/tsx",
+      {
+        expectedFileId: first.id,
+        expectedVersion: first.version,
+        expectedSourceGeneration: first.sourceGeneration!,
+      },
+    );
+    const snapAfter =
+      await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+        "storefront-a",
+        "theme-a",
+      );
+    expect(snapBefore!.sourceGeneration).toBe(2);
+    expect(snapBefore!.entries[0]).toMatchObject({ content: "v1", version: 1 });
+    expect(snapAfter!.sourceGeneration).toBe(3);
+    expect(snapAfter!.entries[0]).toMatchObject({ content: "v2", version: 2 });
+  });
 });
