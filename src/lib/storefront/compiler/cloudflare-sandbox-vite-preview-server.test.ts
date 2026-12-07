@@ -23,6 +23,7 @@ import { THEME_PREVIEW_BRIDGE_CAPABILITIES } from "./theme-preview-bridge-entry"
 import { planFencedStart, planFencedWrite } from "./preview-write-fence";
 import {
   applyPreviewFenceRequest,
+  extractInlineFenceRequest,
   type PreviewContentRequest,
   PREVIEW_FENCE_LEDGER_PATH,
   PREVIEW_START_STAGING_PREFIX,
@@ -78,6 +79,37 @@ type Harness = {
   emit: (line: string) => void;
   exit: () => void;
 };
+
+function parseFenceCommand(
+  command: string,
+  written: ReadonlyMap<string, string>,
+): {
+  scriptPath: string;
+  requestPath: string | null;
+  request: FencedWriteRequest | PreviewContentRequest;
+} | null {
+  const withRequestFile = /^node (\S+) (\S+)$/.exec(command);
+  if (withRequestFile) {
+    const raw = written.get(withRequestFile[2]!);
+    if (raw === undefined) return null;
+    return {
+      scriptPath: withRequestFile[1]!,
+      requestPath: withRequestFile[2]!,
+      request: JSON.parse(raw) as FencedWriteRequest | PreviewContentRequest,
+    };
+  }
+  const inlineOnly = /^node (\S+)$/.exec(command);
+  if (!inlineOnly) return null;
+  const scriptSource = written.get(inlineOnly[1]!);
+  if (!scriptSource) return null;
+  const request = extractInlineFenceRequest(scriptSource);
+  if (!request) return null;
+  return {
+    scriptPath: inlineOnly[1]!,
+    requestPath: null,
+    request,
+  };
+}
 
 const createSession = (
   behaviour: "ready" | "log-ready" | "silent" | "exit" = "ready",
@@ -143,12 +175,14 @@ const createSession = (
    * the same dispatch the script runs (`applyPreviewFenceRequest`), and the
    * script and request files removed, as the script removes them.
    */
-  const runFenceScript = (scriptPath: string, requestPath: string) => {
-    const request = JSON.parse(written.get(requestPath)!) as
-      | FencedWriteRequest
-      | PreviewContentRequest;
+  const runFenceScript = (scriptPath: string, requestPath: string | null) => {
+    const request = requestPath
+      ? (JSON.parse(written.get(requestPath)!) as
+          | FencedWriteRequest
+          | PreviewContentRequest)
+      : extractInlineFenceRequest(written.get(scriptPath)!)!;
     written.delete(scriptPath);
-    written.delete(requestPath);
+    if (requestPath) written.delete(requestPath);
     return applyPreviewFenceRequest(
       { ...io, renameInto: (from, to) => io.moveFile(from, to) },
       PREVIEW_FENCE_LEDGER_PATH,
@@ -259,9 +293,9 @@ const createSession = (
         io.removeTree(removal[1]!);
         return { success: true, exitCode: 0, stdout: "", stderr: "" };
       }
-      const fenced = /^node (\S+) (\S+)$/.exec(command);
+      const fenced = parseFenceCommand(command, written);
       if (!fenced) throw new Error(`Unexpected command: ${command}`);
-      const result = runFenceScript(fenced[1]!, fenced[2]!);
+      const result = runFenceScript(fenced.scriptPath, fenced.requestPath);
       return {
         success: true,
         exitCode: 0,
@@ -3911,10 +3945,7 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       const linkCommandsAfterB: string[] = [];
       override(s.harness, "exec", async (command: string) => {
         if (bDone && command.includes(LINK)) linkCommandsAfterB.push(command);
-        const fenced = /^node (\S+) (\S+)$/.exec(command);
-        const op = fenced
-          ? (JSON.parse(s.harness.written.get(fenced[2]!) ?? "{}") as { op?: string }).op
-          : undefined;
+        const op = parseFenceCommand(command, s.harness.written)?.request.op;
         const answer = await exec(command);
         if (op === "claim" && ++claims === 1) {
           b = await otherTab(s).start({ ...startInput(), files: THEME_B });
@@ -4202,10 +4233,8 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       (harness: Harness, op: string) =>
       (name: ContainerCall, args: unknown[]) => {
         if (name !== "exec") return false;
-        const fenced = /^node (\S+) (\S+)$/.exec(String(args[0]));
-        if (!fenced) return false;
-        const request = harness.written.get(fenced[2]!);
-        return request !== undefined && JSON.parse(request).op === op;
+        const fenced = parseFenceCommand(String(args[0]), harness.written);
+        return fenced?.request.op === op;
       };
 
     it.each([
@@ -5341,10 +5370,14 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
         pageOnDiskAfter: boolean;
       }> = [];
       (harness.session as { exec: unknown }).exec = async (command: string) => {
-        const fenced = /^node (\S+) (\S+)$/.exec(command);
-        const request = fenced
-          ? JSON.parse(harness.written.get(fenced[2]!) ?? "null")
-          : null;
+        const request = parseFenceCommand(command, harness.written)?.request as
+          | {
+              op?: string;
+              marker: { requireExpected?: boolean };
+              files: string[];
+              inlineFiles?: Array<{ path: string }>;
+            }
+          | undefined;
         if (request?.op !== "start") return ownExec(command);
         if (fencedStarts.length === 0) {
           harness.written.set(
@@ -5452,10 +5485,13 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       const fencedStarts: Array<{ requireExpected: boolean; files: string[] }> =
         [];
       (harness.session as { exec: unknown }).exec = async (command: string) => {
-        const fenced = /^node (\S+) (\S+)$/.exec(command);
-        const request = fenced
-          ? JSON.parse(harness.written.get(fenced[2]!) ?? "null")
-          : null;
+        const request = parseFenceCommand(command, harness.written)?.request as
+          | {
+              op?: string;
+              marker: { requireExpected?: boolean };
+              files: string[];
+            }
+          | undefined;
         if (request?.op !== "start") return ownExec(command);
         fencedStarts.push({
           requireExpected: request.marker.requireExpected === true,
@@ -5771,13 +5807,10 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       const startRequests: Array<Record<string, unknown>> = [];
       const ownExec = harness.session.exec.bind(harness.session);
       (harness.session as { exec: unknown }).exec = async (command: string) => {
-        const fenced = /^node (\S+) (\S+)$/.exec(command);
-        if (fenced) {
-          const parsed = JSON.parse(
-            harness.written.get(fenced[2]!) ?? "null",
-          ) as Record<string, unknown> | null;
-          if (parsed?.op === "start") startRequests.push(parsed);
-        }
+        const parsed = parseFenceCommand(command, harness.written)?.request as
+          | Record<string, unknown>
+          | undefined;
+        if (parsed?.op === "start") startRequests.push(parsed);
         return ownExec(command);
       };
 
@@ -5827,6 +5860,49 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
         prune: ["src/routes/about.tsx"],
       });
       expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
+    });
+
+    it("reads fingerprint, ledger, and manifest in op: claim and runs each fence call in one writeFile", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      const stored = new Map<string, unknown>();
+      const storage = {
+        get: async (key: string) => stored.get(key),
+        put: async (key: string, value: unknown) => {
+          stored.set(key, value);
+        },
+      };
+      const guardSession = harness.session as {
+        -readonly [K in keyof PreviewServerSession]: PreviewServerSession[K];
+      };
+      guardSession.claimPreviewStart = (input) =>
+        claimPreviewStartAttempt(storage, input);
+      guardSession.checkPreviewStart = (input) =>
+        checkPreviewStartAttempt(storage, input, Date.now());
+      guardSession.endPreviewStarts = () =>
+        endPreviewStartAttempts(storage);
+      answering(harness);
+
+      const first = await startPages(harness);
+      expect(first.ok, !first.ok ? first.errorMessage : "").toBe(true);
+      if (!first.ok) return;
+      expect(first.timings.readCalls).toBe(0);
+      serving(harness);
+
+      harness.writePaths.length = 0;
+      const added = await startPages(harness, [ABOUT]);
+      expect(added.ok, !added.ok ? added.errorMessage : "").toBe(true);
+      if (!added.ok) return;
+      expect(added.timings.readCalls).toBe(0);
+      expect(
+        harness.writePaths.filter(
+          (p) =>
+            p.startsWith("/tmp/morph-preview-fence-") && p.endsWith(".json"),
+        ),
+      ).toEqual([]);
+      const fenceScriptsWritten = harness.writePaths.filter(
+        (p) => p.startsWith("/tmp/morph-preview-fence-") && p.endsWith(".cjs"),
+      );
+      expect(fenceScriptsWritten.length).toBeGreaterThanOrEqual(2);
     });
   });
 });

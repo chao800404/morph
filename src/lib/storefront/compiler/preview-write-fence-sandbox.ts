@@ -95,6 +95,11 @@ export type FencedWriteRequest =
       /** Registers `claim` as the owner unless a higher one is registered. */
       op: "claim";
       claim: PreviewStartClaim;
+      /** Optional read-only workspace snapshot taken under the same lock when ownership is granted. */
+      read?: Readonly<{
+        fingerprintPath: string;
+        manifestPath: string;
+      }>;
     }>
   | Readonly<{
       /**
@@ -282,6 +287,15 @@ export type FencedWriteResult = Readonly<{
    * marker had changed, and nothing was applied.
    */
   markerMismatch?: boolean;
+  /**
+   * For `op: "claim"` with `read` when ownership is granted: workspace
+   * fingerprint, ledger, and manifest read under the same container lock.
+   */
+  snapshot?: Readonly<{
+    fingerprint: string | null;
+    ledger: string | null;
+    manifest: string | null;
+  }>;
 }>;
 
 /** The container's disk, as `applyFencedRequest` uses it. */
@@ -433,7 +447,22 @@ export function applyFencedRequest(
     const ownership = mayRegister(request.claim);
     if (ownership === "owner") {
       owner = { ...request.claim };
-      io.writeText(ledgerPath, ledgerText(ledger));
+      const nextLedger = ledgerText(ledger);
+      io.writeText(ledgerPath, nextLedger);
+      if (request.read) {
+        return {
+          refused: [],
+          changed: [],
+          unchanged: [],
+          ownership,
+          snapshot: {
+            fingerprint:
+              io.readText(request.read.fingerprintPath)?.trim() ?? null,
+            ledger: nextLedger,
+            manifest: io.readText(request.read.manifestPath),
+          },
+        };
+      }
     }
     return { refused: [], changed: [], unchanged: [], ownership };
   }
@@ -786,6 +815,18 @@ export function applyPreviewFenceRequest(
   return appliers.applyFencedRequest(io, ledgerPath, request, planners);
 }
 
+/** Extracts the embedded inline request from a generated fence script, if any. */
+export function extractInlineFenceRequest(
+  scriptSource: string,
+): FencedWriteRequest | PreviewContentRequest | null {
+  const match = /^const INLINE_REQUEST_JSON = (null|"(?:[^"\\]|\\.)*");$/m.exec(
+    scriptSource,
+  );
+  if (!match || match[1] === "null") return null;
+  const jsonText = JSON.parse(match[1]!) as string;
+  return JSON.parse(jsonText) as FencedWriteRequest | PreviewContentRequest;
+}
+
 /**
  * The script the container runs. Self-contained; Node's stdlib only. The
  * ledger and lock paths are fixed in production and only moved by tests.
@@ -795,7 +836,14 @@ export function fencedWriteScriptSource(
     ledger: PREVIEW_FENCE_LEDGER_PATH,
     lock: PREVIEW_FENCE_LOCK_PATH,
   },
+  inlineRequest?: FencedWriteRequest | PreviewContentRequest,
 ): string {
+  const inlineRequestLiteral =
+    inlineRequest === undefined
+      ? "null"
+      : JSON.stringify(JSON.stringify(inlineRequest))
+          .replace(/\u2028/g, "\\u2028")
+          .replace(/\u2029/g, "\\u2029");
   return `"use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -806,8 +854,11 @@ const applyPreviewContentRequest = ${applyPreviewContentRequest.toString()};
 const applyPreviewFenceRequest = ${applyPreviewFenceRequest.toString()};
 const LEDGER = ${JSON.stringify(paths.ledger)};
 const LOCK = ${JSON.stringify(paths.lock)};
-const requestPath = process.argv[2];
-const request = JSON.parse(fs.readFileSync(requestPath, "utf8"));
+const INLINE_REQUEST_JSON = ${inlineRequestLiteral};
+const requestPath = process.argv[2] || null;
+const request = requestPath
+  ? JSON.parse(fs.readFileSync(requestPath, "utf8"))
+  : JSON.parse(INLINE_REQUEST_JSON);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 const deadline = Date.now() + 15000;
@@ -872,7 +923,7 @@ try {
   );
 } finally {
   fs.rmdirSync(LOCK);
-  try { fs.unlinkSync(requestPath); } catch {}
+  if (requestPath) { try { fs.unlinkSync(requestPath); } catch {} }
   try { fs.unlinkSync(__filename); } catch {}
 }
 process.stdout.write(JSON.stringify(result));
@@ -929,23 +980,16 @@ export async function runFencedWriteInSandbox(
   request: FencedWriteRequest,
 ): Promise<FencedWriteResult> {
   // One script per request, not one shared path: a request rewriting the
-  // shared file could hand a concurrent one half a script to run.
+  // shared file could hand a concurrent one half a script to run. Embedding
+  // the request JSON in the script halves the container writeFile RPCs and
+  // keeps `claim`'s first container call strictly sequential.
   const id = crypto.randomUUID();
   const scriptPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.cjs`;
-  const requestPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.json`;
-  if (request.op === "claim") {
-    // `claim` is the first container call for a guarded start; keep its two
-    // writes sequential so a container-start failure on the first call does
-    // not leave a sibling call in flight opening a second connection.
-    await sandbox.writeFile(scriptPath, fencedWriteScriptSource());
-    await sandbox.writeFile(requestPath, JSON.stringify(request));
-  } else {
-    await Promise.all([
-      sandbox.writeFile(scriptPath, fencedWriteScriptSource()),
-      sandbox.writeFile(requestPath, JSON.stringify(request)),
-    ]);
-  }
-  const run = await sandbox.exec(`node ${scriptPath} ${requestPath}`);
+  await sandbox.writeFile(
+    scriptPath,
+    fencedWriteScriptSource(undefined, request),
+  );
+  const run = await sandbox.exec(`node ${scriptPath}`);
   if (!run.success) {
     throw new Error(
       `PREVIEW_FENCE_FAILED: ${run.stderr.trim().slice(0, 300) || `exit ${run.exitCode}`}`,
@@ -965,6 +1009,7 @@ export async function runFencedWriteInSandbox(
     ...(parsed.ownership ? { ownership: parsed.ownership } : {}),
     ...(typeof parsed.marked === "boolean" ? { marked: parsed.marked } : {}),
     ...(parsed.markerMismatch === true ? { markerMismatch: true } : {}),
+    ...(parsed.snapshot ? { snapshot: { ...parsed.snapshot } } : {}),
   };
 }
 

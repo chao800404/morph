@@ -1016,4 +1016,81 @@ describe("the container's start ownership", () => {
     expect(result.ownership).toBe("superseded");
     expect(existsSync(path.join(root, HERO))).toBe(false);
   });
+
+  it("returns fingerprint, ledger, and manifest snapshot for op: claim only when ownership is granted", () => {
+    writeFileSync(MARKER(), "fingerprint-initial");
+    writeFileSync(MANIFEST(), JSON.stringify({ files: { [HERO]: 1 } }));
+
+    const ownerResult = run({
+      op: "claim",
+      claim: claim(2, "b"),
+      read: {
+        fingerprintPath: MARKER(),
+        manifestPath: MANIFEST(),
+      },
+    });
+    expect(ownerResult.ownership).toBe("owner");
+    expect(ownerResult.snapshot).toEqual({
+      fingerprint: "fingerprint-initial\n".trim(),
+      ledger: ledgerText(),
+      manifest: JSON.stringify({ files: { [HERO]: 1 } }),
+    });
+
+    const supersededResult = run({
+      op: "claim",
+      claim: claim(1, "a"),
+      read: {
+        fingerprintPath: MARKER(),
+        manifestPath: MANIFEST(),
+      },
+    });
+    expect(supersededResult.ownership).toBe("superseded");
+    expect(supersededResult.snapshot).toBeUndefined();
+
+    // Corrupted/unreadable ledger produces "unknown" ownership and no snapshot.
+    writeFileSync(ledger, "{not-valid-json");
+    const unknownResult = run({
+      op: "claim",
+      claim: claim(3, "c"),
+      read: {
+        fingerprintPath: MARKER(),
+        manifestPath: MANIFEST(),
+      },
+    });
+    expect(unknownResult.ownership).toBe("unknown");
+    expect(unknownResult.snapshot).toBeUndefined();
+  });
+
+  it("executes an embedded inline request without a requestPath argv and removes the script file", () => {
+    writeFileSync(MARKER(), "fingerprint-inline");
+    const request: FencedWriteRequest = {
+      op: "claim",
+      claim: claim(5, "inline"),
+      read: {
+        fingerprintPath: MARKER(),
+        manifestPath: MANIFEST(),
+      },
+    };
+    const inlineScriptPath = path.join(dir, "inline-fence.cjs");
+    writeFileSync(
+      inlineScriptPath,
+      fencedWriteScriptSource(
+        { ledger, lock: path.join(dir, "fences.lock") },
+        request,
+      ),
+    );
+
+    const execResult = spawnSync("node", [inlineScriptPath], {
+      encoding: "utf8",
+    });
+    expect(execResult.status).toBe(0);
+    expect(existsSync(inlineScriptPath)).toBe(false);
+    const parsed = JSON.parse(execResult.stdout) as FencedWriteResult;
+    expect(parsed.ownership).toBe("owner");
+    expect(parsed.snapshot).toEqual({
+      fingerprint: "fingerprint-inline",
+      ledger: ledgerText(),
+      manifest: null,
+    });
+  });
 });

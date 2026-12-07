@@ -2131,12 +2131,20 @@ export class CloudflareSandboxVitePreviewServer {
         observation.step = "fence";
         const registered = await runFencedWriteInSandbox(
           session as unknown as FenceSandbox,
-          { op: "claim", claim },
+          {
+            op: "claim",
+            claim,
+            read: {
+              fingerprintPath: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
+              manifestPath: THEME_PREVIEW_WORKSPACE_MANIFEST_PATH,
+            },
+          },
         );
         observation.step = undefined;
-        return registered.ownership && registered.ownership !== "owner"
-          ? notOwner(registered.ownership)
-          : null;
+        if (registered.ownership && registered.ownership !== "owner") {
+          return { refusal: notOwner(registered.ownership), snapshot: null };
+        }
+        return { refusal: null, snapshot: registered.snapshot ?? null };
       };
 
       const prepared = framework.planWorkspace({
@@ -2160,9 +2168,10 @@ export class CloudflareSandboxVitePreviewServer {
         };
       }
       const claimStartedAt = Date.now();
-      const unregistered = await registerClaim();
+      const claimed = await registerClaim();
       const claimMs = Date.now() - claimStartedAt;
-      if (unregistered) return { ok: false, ...unregistered, logs };
+      if (claimed?.refusal) return { ok: false, ...claimed.refusal, logs };
+      const claimSnapshot = claimed?.snapshot ?? null;
 
       // Checks the container's toolchain manifest (read only), reads the
       // workspace marker (which also remains the measured lazy-start boundary
@@ -2209,26 +2218,41 @@ export class CloudflareSandboxVitePreviewServer {
       let preloadedLedgerText: string | null | undefined;
       let preloadedManifestText: string | null | undefined;
       // When guarded by a claim, `registerClaim()` above already proved the
-      // container is reachable, so overlap the ledger and manifest reads with
-      // the fingerprint/toolchain/process checks in one round-trip wave.
+      // container is reachable and returned the fingerprint, ledger, and
+      // manifest under the same lock, so only toolchain check and process list
+      // remain.
       if (claim) {
-        [
-          toolchainReady,
-          existingWorkspaceFingerprint,
-          processLookup,
-          preloadedLedgerText,
-          preloadedManifestText,
-        ] = await Promise.all([
-          runToolchainCheck(),
-          readFingerprint(),
-          (async () => {
-            const startedAt = Date.now();
-            const list = await session!.listProcesses?.().catch(() => []);
-            return { list, ms: Date.now() - startedAt };
-          })(),
-          readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
-          readUtf8File(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH),
-        ]);
+        if (claimSnapshot) {
+          existingWorkspaceFingerprint = claimSnapshot.fingerprint;
+          preloadedLedgerText = claimSnapshot.ledger;
+          preloadedManifestText = claimSnapshot.manifest;
+          [toolchainReady, processLookup] = await Promise.all([
+            runToolchainCheck(),
+            (async () => {
+              const startedAt = Date.now();
+              const list = await session!.listProcesses?.().catch(() => []);
+              return { list, ms: Date.now() - startedAt };
+            })(),
+          ]);
+        } else {
+          [
+            toolchainReady,
+            existingWorkspaceFingerprint,
+            processLookup,
+            preloadedLedgerText,
+            preloadedManifestText,
+          ] = await Promise.all([
+            runToolchainCheck(),
+            readFingerprint(),
+            (async () => {
+              const startedAt = Date.now();
+              const list = await session!.listProcesses?.().catch(() => []);
+              return { list, ms: Date.now() - startedAt };
+            })(),
+            readUtf8File(PREVIEW_FENCE_LEDGER_PATH),
+            readUtf8File(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH),
+          ]);
+        }
       } else {
         toolchainReady = await runToolchainCheck();
         if (!toolchainReady.ok) {
