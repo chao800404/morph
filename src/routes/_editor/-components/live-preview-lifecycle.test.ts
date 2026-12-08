@@ -8,6 +8,8 @@ import {
   routeChangeFrameDestination,
   routeChangeKeepsFrame,
   interruptedRouteChangeGoTo,
+  routeChangeReloadTimeout,
+  trackAutomaticFailure,
   type LivePreviewLifecycleEvent,
   type LivePreviewLifecycleState,
 } from "./live-preview-lifecycle";
@@ -1065,5 +1067,147 @@ describe("a page added or deleted under a serving preview", () => {
         deletedRoutePath: "/",
       }),
     ).toBeNull();
+  });
+});
+
+describe("when a route change's wait for the kept frame's reload runs out", () => {
+  const ready: LivePreviewLifecycleState = {
+    ...initialLivePreviewLifecycleState,
+    phase: "ready",
+    key: "preview-1",
+    readySequence: 2,
+    automaticRecoveryAttempts: 1,
+    readySince: 0,
+  };
+  const wait = { key: "preview-1", readySequence: 2 };
+  const decide = (
+    lifecycle: LivePreviewLifecycleState,
+    overrides: Partial<{
+      frameKey: string | null;
+      automaticFailure: { key: string; readySequence: number } | null;
+    }> = {},
+  ) =>
+    routeChangeReloadTimeout({
+      wait,
+      lifecycle,
+      frameKey: "preview-1",
+      automaticFailure: null,
+      ...overrides,
+    });
+  /** Runs events the way the shell's one dispatch does, tracking the failure. */
+  const run = (events: LivePreviewLifecycleEvent[]) => {
+    let state = ready;
+    let automaticFailure: { key: string; readySequence: number } | null = null;
+    for (const event of events) {
+      const next = reduceLivePreviewLifecycle(state, event);
+      automaticFailure = trackAutomaticFailure(automaticFailure, event, state, next);
+      state = next;
+    }
+    return { state, automaticFailure };
+  };
+  const automaticFailureEvent: LivePreviewLifecycleEvent = {
+    type: "automatic-recovery",
+    key: "preview-1",
+    message: "stopped responding",
+    at: 1,
+  };
+  const compileFailed: LivePreviewLifecycleEvent = {
+    type: "frame-compile-failed",
+    key: "preview-1",
+    failure: { files: ["src/routes/index.tsx"], source: {}, paths: [] },
+  };
+
+  it("reconnects the frame that never announced its new document", () => {
+    expect(decide(ready)).toBe("reconnect");
+    expect(decide({ ...ready, phase: "syncing-source" })).toBe("reconnect");
+  });
+
+  it("only settles once a new document's ready was dispatched, rendered or not", () => {
+    const confirmed = reduceLivePreviewLifecycle(ready, {
+      type: "frame-ready",
+      key: "preview-1",
+    });
+    expect(decide(confirmed)).toBe("settle");
+    expect(
+      decide(
+        reduceLivePreviewLifecycle(confirmed, {
+          type: "source-confirmed",
+          key: "preview-1",
+          at: 1,
+        }),
+      ),
+    ).toBe("settle");
+  });
+
+  it("only settles while a recovery is under way, or another frame is on screen", () => {
+    const recovering = reduceLivePreviewLifecycle(
+      { ...ready, automaticRecoveryAttempts: 0 },
+      { type: "automatic-recovery", key: "preview-1", message: "gone", at: 1 },
+    );
+    expect(recovering.phase).toBe("reconnecting");
+    expect(decide(recovering)).toBe("settle");
+    expect(decide(ready, { frameKey: "preview-2" })).toBe("settle");
+  });
+
+  it("does not override an automatic failure, which would reset its retry budget", () => {
+    const { state, automaticFailure } = run([automaticFailureEvent]);
+    expect(state.phase).toBe("failed");
+    expect(automaticFailure).toEqual({ key: "preview-1", readySequence: 2 });
+    expect(decide(state, { automaticFailure })).toBe("give-up");
+  });
+
+  it("keeps giving up for that frame and round after a later diagnostic changes the phase", () => {
+    const { state, automaticFailure } = run([automaticFailureEvent, compileFailed]);
+    expect(state.phase).toBe("theme-error");
+    expect(decide(state, { automaticFailure })).toBe("give-up");
+    // An interruption reported after it fails the same way again.
+    const interrupted = run([
+      automaticFailureEvent,
+      compileFailed,
+      { type: "frame-interrupted", key: "preview-1", message: "cut", at: 2 },
+    ]);
+    expect(decide(interrupted.state, interrupted)).toBe("give-up");
+  });
+
+  it("forgets the automatic failure once the frame or its round moves on", () => {
+    expect(
+      run([automaticFailureEvent, { type: "manual-recovery" }]).automaticFailure,
+    ).toBeNull();
+    expect(
+      decide(ready, { automaticFailure: { key: "preview-1", readySequence: 1 } }),
+    ).toBe("reconnect");
+    expect(
+      decide(ready, { automaticFailure: { key: "preview-0", readySequence: 2 } }),
+    ).toBe("reconnect");
+  });
+
+  it("still reconnects a same-frame failure or compile error of another cause, as before", () => {
+    const sourceFailed = run([
+      { type: "source-failed", key: "preview-1", message: "source failed" },
+    ]);
+    expect(sourceFailed.automaticFailure).toBeNull();
+    expect(decide(sourceFailed.state, sourceFailed)).toBe("reconnect");
+    const compileError = run([compileFailed]);
+    expect(decide(compileError.state, compileError)).toBe("reconnect");
+  });
+
+  it("records no give-up for a recovery event that arrives once the preview has already failed of another cause", () => {
+    // A Theme source read fails during the wait; then the page reports an
+    // interruption, which the reducer ignores while failed.
+    const interruptedAfter = run([
+      { type: "source-failed", key: "preview-1", message: "source failed" },
+      { type: "frame-interrupted", key: "preview-1", message: "cut", at: 2 },
+    ]);
+    expect(interruptedAfter.state.phase).toBe("failed");
+    expect(interruptedAfter.automaticFailure).toBeNull();
+    expect(decide(interruptedAfter.state, interruptedAfter)).toBe("reconnect");
+    // Nor for an automatic recovery that only rewrites an existing failure.
+    const recoveredAfter = run([
+      { type: "source-failed", key: "preview-1", message: "source failed" },
+      { ...automaticFailureEvent, at: 3 },
+    ]);
+    expect(recoveredAfter.state.phase).toBe("failed");
+    expect(recoveredAfter.automaticFailure).toBeNull();
+    expect(decide(recoveredAfter.state, recoveredAfter)).toBe("reconnect");
   });
 });

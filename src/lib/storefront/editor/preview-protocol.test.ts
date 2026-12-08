@@ -72,6 +72,28 @@ const sectionPresentationToken = {
 } as const;
 
 describe("preview protocol", () => {
+  it("keeps a pong's reloading mark only when it is exactly true", () => {
+    const pong = {
+      type: "morph:storefront-preview-pong",
+      heartbeatId: 7,
+    } as const;
+
+    expect(parsePreviewToEditorMessage({ ...pong, reloading: true })).toEqual({
+      ...pong,
+      reloading: true,
+    });
+    // Anything else is dropped; the pong is still taken as a pong.
+    for (const reloading of [false, "yes", 1, null, {}]) {
+      expect(parsePreviewToEditorMessage({ ...pong, reloading })).toEqual(pong);
+    }
+    expect(parsePreviewToEditorMessage(pong)).toEqual(pong);
+    expect(
+      Object.keys(
+        parsePreviewToEditorMessage({ ...pong, reloading: false }) ?? {},
+      ),
+    ).not.toContain("reloading");
+  });
+
   it("accepts bounded preview liveness probes and responses", () => {
     const ping = {
       type: "morph:storefront-preview-ping",

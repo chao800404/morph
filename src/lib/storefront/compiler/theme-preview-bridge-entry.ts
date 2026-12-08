@@ -2077,6 +2077,19 @@ window.addEventListener("${THEME_PREVIEW_HMR_FAILED_EVENT}", () => {
   reloadingAfterFailedHotUpdate = true;
 });
 
+/**
+ * The answer to the editor's liveness ping. While this document is waiting
+ * on the reload a failed hot import began, it says so: the document still
+ * answers but confirms nothing, and if the reload never commits only the
+ * editor can tell, by how long the mark lasts. Otherwise the answer is what
+ * it always was, with no field added.
+ */
+function previewPong(heartbeatId) {
+  return reloadingAfterFailedHotUpdate
+    ? { type: "morph:storefront-preview-pong", heartbeatId, reloading: true }
+    : { type: "morph:storefront-preview-pong", heartbeatId };
+}
+
 if (import.meta.hot) {
   // afterUpdate names one Vite payload, not the whole written revision. A
   // CSS-only payload can finish while its following component is importing.
@@ -2669,13 +2682,7 @@ if (channel) {
     // that fails any of them is not a message as far as this page cares.
     const message = parseEditorToPreviewWindowEvent(event);
     if (message?.type === "morph:storefront-preview-ping") {
-      postPreviewToEditorMessage(
-        {
-          type: "morph:storefront-preview-pong",
-          heartbeatId: message.heartbeatId,
-        },
-        channel,
-      );
+      postPreviewToEditorMessage(previewPong(message.heartbeatId), channel);
       return;
     }
     if (message?.type === "morph:storefront-preview-request-structure") {

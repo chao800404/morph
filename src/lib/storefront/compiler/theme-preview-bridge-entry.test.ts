@@ -23,7 +23,7 @@ describe("the script a Live Preview page runs for the editor", () => {
   it("answers liveness probes from the editor", () => {
     expect(BRIDGE).toContain('"morph:storefront-preview-ping"');
     expect(BRIDGE).toContain('"morph:storefront-preview-pong"');
-    expect(BRIDGE).toContain("heartbeatId: message.heartbeatId");
+    expect(BRIDGE).toContain("previewPong(message.heartbeatId)");
   });
 
   it("counts selection moves so its answer is not read as the oldest one", () => {
@@ -1409,12 +1409,13 @@ describe("a hot update whose module import failed", () => {
         BRIDGE.slice(queue, end) +
         "\n" +
         hotSource +
-        "\nreturn (revision, fixedPage) => {" +
+        "\nreturn { write: (revision, fixedPage) => {" +
         " pendingStyleRevision = revision;" +
         " applyWrittenThemeRevision(revision, fixedPage);" +
-        " return previewHmrApplyQueue; };",
+        " return previewHmrApplyQueue; }," +
+        " pong: (heartbeatId) => previewPong(heartbeatId) };",
     );
-    const write = run(
+    const document = run(
       fetch,
       { __morphApplyViteHmrPayload: apply },
       page,
@@ -1430,8 +1431,11 @@ describe("a hot update whose module import failed", () => {
       }),
       null,
       { info: (line: string) => logs.push(line) },
-    ) as (revision: number, fixedPage?: unknown) => Promise<void>;
-    return { write, posted, apply, logs };
+    ) as {
+      write: (revision: number, fixedPage?: unknown) => Promise<void>;
+      pong: (heartbeatId: number) => unknown;
+    };
+    return { write: document.write, pong: document.pong, posted, apply, logs };
   }
 
   const cases = [
@@ -1476,6 +1480,39 @@ describe("a hot update whose module import failed", () => {
       ]);
     },
   );
+
+  it.each(cases)(
+    "answers every later ping saying the document is reloading (%s)",
+    async (_name, entries, page) => {
+      // The reload may never commit; the editor learns of it only from the
+      // answers this document keeps sending.
+      const document = openDocument([...entries], true);
+      await document.write(7, page);
+      expect(document.pong(3)).toEqual({
+        type: "morph:storefront-preview-pong",
+        heartbeatId: 3,
+        reloading: true,
+      });
+      expect(document.pong(4)).toEqual({
+        type: "morph:storefront-preview-pong",
+        heartbeatId: 4,
+        reloading: true,
+      });
+    },
+  );
+
+  it("answers a ping as before while no import has failed", async () => {
+    const document = openDocument([...ordinaryEntries], false);
+    expect(document.pong(1)).toEqual({
+      type: "morph:storefront-preview-pong",
+      heartbeatId: 1,
+    });
+    await document.write(7);
+    expect(document.pong(2)).toEqual({
+      type: "morph:storefront-preview-pong",
+      heartbeatId: 2,
+    });
+  });
 
   it("acknowledges a later revision in the document that loads next", async () => {
     const failed = openDocument([...ordinaryEntries], true);
@@ -1815,9 +1852,10 @@ describe("the ping a ready is confirmed with (C5 option A)", () => {
       listener.indexOf('"morph:storefront-preview-ping"'),
     );
     // The answer goes out through the one poster, which stamps this
-    // document's id on it (`postPreviewToEditorMessage`).
+    // document's id on it (`postPreviewToEditorMessage`). The answer itself
+    // is `previewPong`'s, which says when the document is reloading.
     expect(pong).toMatch(
-      /postPreviewToEditorMessage\(\s*\{\s*type: "morph:storefront-preview-pong",\s*heartbeatId: message\.heartbeatId,\s*\},\s*channel,\s*\)/,
+      /postPreviewToEditorMessage\(\s*previewPong\(message\.heartbeatId\),\s*channel,?\s*\)/,
     );
   });
 });

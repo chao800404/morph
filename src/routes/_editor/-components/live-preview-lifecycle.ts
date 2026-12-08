@@ -185,6 +185,86 @@ export function interruptedRouteChangeGoTo(
 }
 
 /**
+ * What a route change's wait for the kept frame's reload does when its time
+ * runs out, judged when the timer fires rather than from the last render:
+ *
+ * - `settle`: a new document's ready was dispatched for the frame, or the
+ *   frame is no longer the one waited on (replaced, or a recovery is under
+ *   way). Nothing is owed any more.
+ * - `give-up`: the automatic recovery failed this frame in this ready round,
+ *   whatever was reported after (a late compile diagnostic, say). Reconnecting
+ *   here would reset that recovery's budget and undo its decision.
+ * - `reconnect`: still the frame and round waited on, and no new document
+ *   came up. As before, including for a failure of another cause or a
+ *   compile error on that frame.
+ *
+ * `lifecycle` is the state as dispatched so far, `frameKey` the key of the
+ * frame mounted on screen, and `automaticFailure` the frame and round the
+ * automatic recovery last failed (`trackAutomaticFailure`). The same answer
+ * applies when the frame replies that it could not take the change.
+ */
+export function routeChangeReloadTimeout(input: {
+  wait: Readonly<{ key: string | null; readySequence: number }>;
+  lifecycle: LivePreviewLifecycleState;
+  frameKey: string | null;
+  automaticFailure: LivePreviewAutomaticFailure | null;
+}): "settle" | "give-up" | "reconnect" {
+  const { wait, lifecycle, automaticFailure } = input;
+  if (
+    lifecycle.key !== wait.key ||
+    input.frameKey !== wait.key ||
+    lifecycle.readySequence !== wait.readySequence
+  ) {
+    return "settle";
+  }
+  if (
+    automaticFailure !== null &&
+    automaticFailure.key === wait.key &&
+    automaticFailure.readySequence === wait.readySequence
+  ) {
+    return "give-up";
+  }
+  return "reconnect";
+}
+
+/** A frame, and its ready round, that the automatic recovery failed. */
+export type LivePreviewAutomaticFailure = Readonly<{
+  key: string;
+  readySequence: number;
+}>;
+
+/**
+ * Which frame and round the automatic recovery has failed, carried from one
+ * event to the next: set when an automatic recovery (or an interruption,
+ * which takes the same recovery) is what moved the preview into `failed`,
+ * kept while the frame and its round stay the same whatever else is
+ * reported, and dropped once either moves on. Such an event arriving once
+ * the preview has already failed of another cause spent no attempt, so it
+ * records nothing.
+ */
+export function trackAutomaticFailure(
+  previous: LivePreviewAutomaticFailure | null,
+  event: LivePreviewLifecycleEvent,
+  before: LivePreviewLifecycleState,
+  state: LivePreviewLifecycleState,
+): LivePreviewAutomaticFailure | null {
+  if (
+    (event.type === "automatic-recovery" ||
+      event.type === "frame-interrupted") &&
+    before.phase !== "failed" &&
+    state.phase === "failed" &&
+    state.key !== null
+  ) {
+    return { key: state.key, readySequence: state.readySequence };
+  }
+  return previous !== null &&
+    previous.key === state.key &&
+    previous.readySequence === state.readySequence
+    ? previous
+    : null;
+}
+
+/**
  * Where the frame is sent before a deleted page's files leave the preview:
  * the home page when the frame is showing the page being deleted, so the
  * framework's reload does not land on an address that no longer exists.
