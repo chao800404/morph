@@ -1816,6 +1816,14 @@ export class CloudflareSandboxVitePreviewServer {
       if (path === null) return ended("refused");
       routes.push({ path, marker: routeSourceMarker(file) });
     }
+    // A missing marker alone does not say a deleted page left the running
+    // route tree: a route with `ssr: false` or `ssr: "data-only"` is
+    // server-rendered as its pending fallback (TanStack Router's Match wraps
+    // it in ClientOnly), so its marker is never in the HTML, mounted or not.
+    // A deleted page is gone once the server answers 404, Start's answer for
+    // a path no route matches, or once a page that served its marker in this
+    // check is answered without it (another route, a splat, now serves it).
+    const servedMarker = routes.map(() => false);
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) return ended("timeout");
@@ -1849,11 +1857,17 @@ export class CloudflareSandboxVitePreviewServer {
           lastProbeTiming.headersMs = Math.round(headersMs);
           lastProbeTiming.bodyMs = Math.round(bodyMs);
         }
+        answers?.forEach((answer, index) => {
+          if (answer.has) servedMarker[index] = true;
+        });
         if (
           answers?.every((answer, index) =>
             index < gate.added.length
               ? answer.status === 200 && answer.has
-              : answer.status !== 0 && answer.status < 500 && !answer.has,
+              : answer.status !== 0 &&
+                answer.status < 500 &&
+                !answer.has &&
+                (answer.status === 404 || servedMarker[index]),
           )
         ) {
           return ended("passed");

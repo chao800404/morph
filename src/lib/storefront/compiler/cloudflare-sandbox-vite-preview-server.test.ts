@@ -5353,6 +5353,85 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(harness.killed).toEqual([]);
     });
 
+    // A route with `ssr: false` or `ssr: "data-only"` is server-rendered as
+    // its pending fallback (TanStack Router's Match wraps it in ClientOnly),
+    // so its HTML never carries the file's marker, mounted or not. Only the
+    // not-found answer says the server stopped routing the page there.
+    it("does not answer a delete of a page whose SSR never carried its marker until the server answers 404", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      const answers = [
+        { status: 200, has: false },
+        { status: 200, has: false },
+        { status: 404, has: false },
+      ];
+      const probes = answering(harness, () =>
+        answers.length > 1 ? answers.shift()! : answers[0]!,
+      );
+      await startPages(harness, [ABOUT]);
+      serving(harness);
+
+      const log = observe();
+      const result = await startPages(harness, [], {
+        routeGateTimeoutMs: 2_000,
+        routeGatePollMs: 5,
+      });
+      const start = startsOf(log.events()).at(-1)!;
+      log.restore();
+
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(start.workspace.update).toBe("route-delta");
+      expect(start.routeGate).toMatchObject({ outcome: "passed", probes: 3 });
+      expect(start.vite.action).toBe("reused");
+      expect(probes).toHaveLength(3);
+      expect(harness.killed).toEqual([]);
+    });
+
+    it("restarts Vite itself when a deleted page keeps answering 200 without ever having served its marker", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      const probes = answering(harness, () => ({ status: 200, has: false }));
+      await startPages(harness, [ABOUT]);
+      serving(harness);
+
+      const log = observe();
+      const result = await startPages(harness, [], SHORT_GATE);
+      const start = startsOf(log.events()).at(-1)!;
+      log.restore();
+
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(start.routeGate).toMatchObject({ outcome: "timeout" });
+      expect(start.vite.action).toBe("restarted-after-gate");
+      expect(probes.length).toBeGreaterThan(1);
+      expect(harness.killed).toEqual(["already-running"]);
+    });
+
+    it("answers a delete once another route serves the path without the marker the page served", async () => {
+      const harness = recording(createSession("ready"), manifestOf);
+      // A splat route takes the path over once the page is gone.
+      const answers = [
+        { status: 200, has: true },
+        { status: 200, has: false },
+      ];
+      const probes = answering(harness, () =>
+        answers.length > 1 ? answers.shift()! : answers[0]!,
+      );
+      await startPages(harness, [ABOUT]);
+      serving(harness);
+
+      const log = observe();
+      const result = await startPages(harness, [], {
+        routeGateTimeoutMs: 2_000,
+        routeGatePollMs: 5,
+      });
+      const start = startsOf(log.events()).at(-1)!;
+      log.restore();
+
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(start.routeGate).toMatchObject({ outcome: "passed", probes: 2 });
+      expect(start.vite.action).toBe("reused");
+      expect(probes).toHaveLength(2);
+      expect(harness.killed).toEqual([]);
+    });
+
     it("applies nothing when the marker changed before the lock, and takes the full path", async () => {
       const harness = recording(createSession("ready"), manifestOf);
       answering(harness);
