@@ -613,8 +613,29 @@ test.describe("TanStack Start in the Live Preview", () => {
       (await page.locator("iframe").first().getAttribute("src"))!,
     );
     // The preview's own origin, top level, as a shopper meets the storefront.
-    const own = await page.context().newPage();
-    await own.goto(new URL("/compat", framed.origin).href);
+    // A container lane serves the preview from a gated `pv-` host: a bare tab
+    // has no grant and is refused (401 GRANT_UNKNOWN), so open it the way an
+    // author does, through the editor's own control, which establishes the
+    // tab's grant. The local sidecar origin is ungated and loads directly.
+    const gated = framed.hostname.startsWith("pv-");
+    let own: Page;
+    if (gated) {
+      [own] = await Promise.all([
+        page.context().waitForEvent("page"),
+        page.getByRole("button", { name: "Open preview in new tab" }).click(),
+      ]);
+      await own.waitForURL(
+        (url) =>
+          url.origin === framed.origin &&
+          !url.pathname.startsWith("/__morph/preview-auth/"),
+        { timeout: 90_000 },
+      );
+    } else {
+      own = await page.context().newPage();
+    }
+    if (new URL(own.url()).pathname !== "/compat") {
+      await own.goto(new URL("/compat", framed.origin).href);
+    }
     await expect(own.locator('[data-compat="loader"]')).toContainText(
       "hello loader",
     );
