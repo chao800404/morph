@@ -27,6 +27,7 @@ import {
   onTestFinished,
 } from "vitest";
 import {
+  fenceLedgerRouteGate,
   fencedWriteScriptSource,
   type FencedWriteRequest,
   type FencedWriteResult,
@@ -490,6 +491,51 @@ describe("the container's fenced start", () => {
       marker: { path: MARKER(), content: "dirty:sync" },
     });
     expect(readVouched().routeGate).toBeUndefined();
+  });
+
+  it("keeps the ids a gate's removed files had, and reads them back only as file-to-id text", () => {
+    const gate = {
+      id: "gate-ids",
+      processId: "proc-1",
+      added: [],
+      removed: ["src/routes/about.tsx"],
+      removedIds: { "src/routes/about.tsx": "/about" },
+    };
+    run({
+      ...(startRequest(
+        { [HERO]: "hero v2" },
+        { [HERO]: 2 },
+        { expected: null },
+      ) as StartRequest),
+      gate,
+    });
+    const ledgerText = readFileSync(ledger, "utf8");
+    expect(fenceLedgerRouteGate(ledgerText, "fingerprint-new")).toEqual({
+      ...gate,
+      marker: "fingerprint-new",
+    });
+
+    // Anything that is not a file-to-id map is dropped, never guessed at;
+    // the gate itself still stands.
+    const stored = JSON.parse(ledgerText) as {
+      routeGate: Record<string, unknown>;
+    };
+    for (const removedIds of [["/about"], { "src/routes/about.tsx": 4 }, "x"]) {
+      const read = fenceLedgerRouteGate(
+        JSON.stringify({
+          ...stored,
+          routeGate: { ...stored.routeGate, removedIds },
+        }),
+        "fingerprint-new",
+      );
+      expect(read).toEqual({
+        id: "gate-ids",
+        marker: "fingerprint-new",
+        processId: "proc-1",
+        added: [],
+        removed: ["src/routes/about.tsx"],
+      });
+    }
   });
 
   it("lets an equal version through: the later write wins, as for a sync", () => {

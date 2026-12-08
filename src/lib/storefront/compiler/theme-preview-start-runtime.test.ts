@@ -81,6 +81,7 @@ describe("a Start Live Preview workspace (prototype)", () => {
         pinRequestSnapshot: true,
         stampServedContent: false,
         preloadBridge: true,
+        routeEvidence: true,
       }),
     );
     expect(preview.has(`/workspace/${THEME_PREVIEW_START_CLIENT_PATH}`)).toBe(
@@ -287,6 +288,7 @@ describe("a Start Live Preview workspace (prototype)", () => {
         pinRequestSnapshot: true,
         stampServedContent: false,
         preloadBridge: true,
+        routeEvidence: true,
       }),
     );
     expect(files.get(`/workspace/${THEME_PREVIEW_START_CLIENT_PATH}`)).toBe(
@@ -502,6 +504,7 @@ describe("a stale platform file in Theme source", () => {
           pinRequestSnapshot: true,
           stampServedContent: false,
           preloadBridge: true,
+          routeEvidence: true,
         },
       ),
     );

@@ -5061,8 +5061,58 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     const ABOUT_ON_DISK = "/workspace/src/routes/about.tsx";
     const markerOf = (file: string) => `data-morph-source-file="${file}"`;
 
+    /** The record as the generator writes it: every flat page is a node. */
+    const manifestWithPages = (written: Map<string, string>) => {
+      const names = [...written.keys()]
+        .flatMap((file) => {
+          const name = /^\/workspace\/src\/routes\/([a-z0-9-]+)\.tsx$/.exec(
+            file,
+          )?.[1];
+          return name && name !== "index" ? [name] : [];
+        })
+        .sort();
+      return manifestOf(written, {
+        nodes: [
+          {
+            id: "__root__",
+            fullPath: "/",
+            filePath: "src/routes/__root.tsx",
+            parentId: null,
+            kind: "root",
+            virtual: false,
+          },
+          {
+            id: "/",
+            fullPath: "/",
+            filePath: "src/routes/index.tsx",
+            parentId: "__root__",
+            kind: "index",
+            virtual: false,
+          },
+          ...names.map((name) => ({
+            id: `/${name}`,
+            fullPath: `/${name}`,
+            filePath: `src/routes/${name}.tsx`,
+            parentId: "__root__",
+            kind: "route",
+            virtual: false,
+          })),
+        ],
+        pages: [
+          { path: "/", routeId: "/", dynamic: false },
+          ...names.map((name) => ({
+            path: `/${name}`,
+            routeId: `/${name}`,
+            dynamic: false,
+          })),
+        ],
+      });
+    };
     /** A Vite process the container already lists, until it is killed. */
-    const serving = (harness: Harness) => {
+    const serving = (
+      harness: Harness,
+      status: "running" | "starting" = "running",
+    ) => {
       let running = true;
       (harness.session as { listProcesses?: unknown }).listProcesses =
         async () =>
@@ -5071,7 +5121,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
                 {
                   id: "already-running",
                   command: `${START_TOOLCHAIN.root}/node_modules/.bin/vite --config /workspace/vite.config.ts`,
-                  status: "running",
+                  status,
                 },
               ]
             : [];
@@ -5097,7 +5147,13 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
         harness.written.has(`/workspace/${file}`)
           ? { status: 200, has: true }
           : { status: 404, has: false };
-    /** The container answers the start's own GETs of its pages; counted. */
+    /**
+     * The container answers the start's own GETs of its pages; counted. Its
+     * router agrees with what its pages show: a file on disk is mounted once
+     * its page is a 200 with the marker, and a file that is gone has left
+     * the router once its path answers 404. (What the router says when the
+     * pages cannot tell is `answeringWithEvidence`, below.)
+     */
     const answering = (harness: Harness, ssr: Ssr = fromDisk(harness)) => {
       const probes: Array<Array<{ path: string; marker: string }>> = [];
       const ownExec = harness.session.exec.bind(harness.session);
@@ -5108,21 +5164,47 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
             /'([A-Za-z0-9+/=]+)'$/.exec(command)![1]!,
             "base64",
           ).toString("utf8"),
-        ) as { routes: Array<{ path: string; marker: string }> };
+        ) as {
+          routes: Array<{ path: string; marker: string }>;
+          evidence?: { items: Array<{ path: string; routeId: string }> };
+        };
         probes.push(request.routes);
-        const answers = request.routes.map((route) => ({
+        const files = request.routes.map(
+          (route) => /"([^"]+)"/.exec(route.marker)![1]!,
+        );
+        const answers = request.routes.map((route, index) => ({
           ...ssr({
             path: route.path,
-            file: /"([^"]+)"/.exec(route.marker)![1]!,
+            file: files[index]!,
             asked: request.routes.length,
           }),
           headersMs: 25.2,
           bodyMs: 2.8,
         }));
+        const items = request.evidence?.items ?? [];
+        const evidence =
+          items.length === 0
+            ? "nothing-asked"
+            : JSON.stringify({
+                v: 1,
+                available: true,
+                items: items.map((item, index) => {
+                  const answer = answers[index]!;
+                  const mounted = harness.written.has(`/workspace/${files[index]}`)
+                    ? answer.status === 200 && answer.has
+                    : answer.status !== 404;
+                  return {
+                    ...item,
+                    inRouter: mounted,
+                    matchedId: mounted ? item.routeId : null,
+                    fuzzy: false,
+                  };
+                }),
+              });
         return {
           success: true,
           exitCode: 0,
-          stdout: `morph-route-probe ${JSON.stringify(answers)}`,
+          stdout: `morph-route-probe ${JSON.stringify(answers)}\nmorph-route-evidence ${evidence}`,
           stderr: "",
         };
       };
@@ -5156,7 +5238,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     };
 
     it("lays an added page out through the fence and keeps Vite; a deleted page is pruned by name", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       const probes = answering(harness);
       await startPages(harness);
       serving(harness);
@@ -5210,7 +5292,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("cleans a failed route delta only after sibling writes settle", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       answering(harness);
       await startPages(harness);
       serving(harness);
@@ -5281,11 +5363,11 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       let frozen: string | null = null;
       const harness = recording(
         createSession("ready"),
-        (written) => frozen ?? manifestOf(written),
+        (written) => frozen ?? manifestWithPages(written),
       );
       const probes = answering(harness);
       await startPages(harness);
-      frozen = manifestOf(harness.written);
+      frozen = manifestWithPages(harness.written);
       serving(harness);
 
       const log = observe();
@@ -5306,7 +5388,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("restarts Vite itself when the server never serves the new page in time", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       const probes = answering(harness, () => ({ status: 404, has: false }));
       await startPages(harness);
       serving(harness);
@@ -5325,7 +5407,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("answers a delete only once the page is gone without a server error", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       // What the spike saw: the page, then a 500, then 404.
       const answers = [
         { status: 200, has: true },
@@ -5353,87 +5435,8 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(harness.killed).toEqual([]);
     });
 
-    // A route with `ssr: false` or `ssr: "data-only"` is server-rendered as
-    // its pending fallback (TanStack Router's Match wraps it in ClientOnly),
-    // so its HTML never carries the file's marker, mounted or not. Only the
-    // not-found answer says the server stopped routing the page there.
-    it("does not answer a delete of a page whose SSR never carried its marker until the server answers 404", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
-      const answers = [
-        { status: 200, has: false },
-        { status: 200, has: false },
-        { status: 404, has: false },
-      ];
-      const probes = answering(harness, () =>
-        answers.length > 1 ? answers.shift()! : answers[0]!,
-      );
-      await startPages(harness, [ABOUT]);
-      serving(harness);
-
-      const log = observe();
-      const result = await startPages(harness, [], {
-        routeGateTimeoutMs: 2_000,
-        routeGatePollMs: 5,
-      });
-      const start = startsOf(log.events()).at(-1)!;
-      log.restore();
-
-      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
-      expect(start.workspace.update).toBe("route-delta");
-      expect(start.routeGate).toMatchObject({ outcome: "passed", probes: 3 });
-      expect(start.vite.action).toBe("reused");
-      expect(probes).toHaveLength(3);
-      expect(harness.killed).toEqual([]);
-    });
-
-    it("restarts Vite itself when a deleted page keeps answering 200 without ever having served its marker", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
-      const probes = answering(harness, () => ({ status: 200, has: false }));
-      await startPages(harness, [ABOUT]);
-      serving(harness);
-
-      const log = observe();
-      const result = await startPages(harness, [], SHORT_GATE);
-      const start = startsOf(log.events()).at(-1)!;
-      log.restore();
-
-      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
-      expect(start.routeGate).toMatchObject({ outcome: "timeout" });
-      expect(start.vite.action).toBe("restarted-after-gate");
-      expect(probes.length).toBeGreaterThan(1);
-      expect(harness.killed).toEqual(["already-running"]);
-    });
-
-    it("answers a delete once another route serves the path without the marker the page served", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
-      // A splat route takes the path over once the page is gone.
-      const answers = [
-        { status: 200, has: true },
-        { status: 200, has: false },
-      ];
-      const probes = answering(harness, () =>
-        answers.length > 1 ? answers.shift()! : answers[0]!,
-      );
-      await startPages(harness, [ABOUT]);
-      serving(harness);
-
-      const log = observe();
-      const result = await startPages(harness, [], {
-        routeGateTimeoutMs: 2_000,
-        routeGatePollMs: 5,
-      });
-      const start = startsOf(log.events()).at(-1)!;
-      log.restore();
-
-      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
-      expect(start.routeGate).toMatchObject({ outcome: "passed", probes: 2 });
-      expect(start.vite.action).toBe("reused");
-      expect(probes).toHaveLength(2);
-      expect(harness.killed).toEqual([]);
-    });
-
     it("applies nothing when the marker changed before the lock, and takes the full path", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       answering(harness);
       await startPages(harness);
       serving(harness);
@@ -5497,7 +5500,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("makes a second start of the same plan wait for the first one's check: one apply, one process", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       let served = false;
       const probes = answering(harness, (route) =>
         served ? fromDisk(harness)(route) : { status: 404, has: false },
@@ -5545,7 +5548,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("joins the same plan when another start committed it between this one's read and its lock: one apply, no restart", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       let served = false;
       const probes = answering(harness, (route) =>
         served ? fromDisk(harness)(route) : { status: 404, has: false },
@@ -5638,11 +5641,11 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       let frozen: string | null = null;
       const harness = recording(
         createSession("ready"),
-        (written) => frozen ?? manifestOf(written),
+        (written) => frozen ?? manifestWithPages(written),
       );
       answering(harness);
       await startPages(harness);
-      frozen = manifestOf(harness.written);
+      frozen = manifestWithPages(harness.written);
       serving(harness);
       const ownStart = harness.session.startProcess.bind(harness.session);
       (harness.session as { startProcess: unknown }).startProcess = async (
@@ -5677,7 +5680,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("lets a superseded start leave without restarting; the newer start's files and process stay", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       // The first start asks for its page alone and is never served it.
       // The newer start asks for that page too, with its own (the first
       // one's check was still owed), and is served both.
@@ -5740,7 +5743,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("still restarts a client-only preview that gained a page", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       const probes = answering(harness);
       const clientOnly = { previewRuntime: undefined };
       await startPages(harness, [], {}, clientOnly);
@@ -5758,8 +5761,825 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(probes).toEqual([]);
     });
 
+    // The running Start handler's own router says whether it serves the
+    // plan (handoff/2026-12-08/route-match-evidence-gate-design.md, as
+    // corrected by codex-routematch-answer.md): the route's id is in the
+    // router and the page's path matches that id. Status codes say neither.
+    describe("with the running router's own evidence", () => {
+      type Asked = { path: string; routeId: string };
+      type Router = (
+        asked: Asked,
+      ) => { inRouter: boolean; matchedId: string | null; fuzzy?: boolean } | null;
+      /**
+       * The container answers the pages as `ssr` says and, when asked for
+       * evidence, as `router` says: null is a request that failed this
+       * time; `"no-key"` is a container with no key file to ask with.
+       */
+      const answeringWithEvidence = (
+        harness: Harness,
+        ssr: Ssr,
+        router: Router | "no-key",
+      ) => {
+        const asked: Array<{
+          tokenPath: string;
+          probePath: string;
+          queryHeader: string;
+          nonceHeader: string;
+          macHeader: string;
+          items: Asked[];
+        } | null> = [];
+        const ownExec = harness.session.exec.bind(harness.session);
+        (harness.session as { exec: unknown }).exec = async (command: string) => {
+          if (!command.includes("morph-route-probe")) return ownExec(command);
+          const request = JSON.parse(
+            Buffer.from(
+              /'([A-Za-z0-9+/=]+)'$/.exec(command)![1]!,
+              "base64",
+            ).toString("utf8"),
+          ) as {
+            routes: Array<{ path: string; marker: string }>;
+            evidence?: {
+              tokenPath: string;
+              probePath: string;
+              queryHeader: string;
+              nonceHeader: string;
+              macHeader: string;
+              items: Asked[];
+            };
+          };
+          asked.push(request.evidence ?? null);
+          const pages = request.routes.map((route) => ({
+            ...ssr({
+              path: route.path,
+              file: /"([^"]+)"/.exec(route.marker)![1]!,
+              asked: request.routes.length,
+            }),
+            headersMs: 25.2,
+            bodyMs: 2.8,
+          }));
+          const items =
+            router === "no-key"
+              ? undefined
+              : request.evidence?.items.map((item) => router(item));
+          const evidence =
+            router === "no-key"
+              ? "no-key"
+              : !items || items.length === 0
+                ? "nothing-asked"
+                : items.some((item) => item === null)
+                  ? "request-failed"
+                  : JSON.stringify({
+                  v: 1,
+                  available: true,
+                  items: request.evidence!.items.map((item, index) => ({
+                    ...item,
+                    fuzzy: false,
+                    ...items[index]!,
+                  })),
+                });
+          return {
+            success: true,
+            exitCode: 0,
+            stdout: `morph-route-probe ${JSON.stringify(pages)}\nmorph-route-evidence ${evidence}`,
+            stderr: "",
+          };
+        };
+        return asked;
+      };
+      const LONG_GATE = { routeGateTimeoutMs: 2_000, routeGatePollMs: 5 };
+      const mounted: Router = (asked) => ({
+        inRouter: true,
+        matchedId: asked.routeId,
+      });
+
+      it("passes the add of a page whose SSR never carries its marker, on the first probe that is already 200", async () => {
+        const harness = recording(createSession("ready"), manifestWithPages);
+        // `ssr: false`: the server renders the pending fallback, so the HTML
+        // is a 200 without the marker from the first request on.
+        const asked = answeringWithEvidence(
+          harness,
+          () => ({ status: 200, has: false }),
+          mounted,
+        );
+        await startPages(harness);
+        serving(harness);
+
+        const log = observe();
+        const result = await startPages(harness, [ABOUT], LONG_GATE);
+        const start = startsOf(log.events()).at(-1)!;
+        log.restore();
+
+        expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+        expect(start.workspace.update).toBe("route-delta");
+        expect(start.routeGate).toMatchObject({
+          outcome: "passed",
+          probes: 1,
+          evidence: "router",
+        });
+        expect(start.vite.action).toBe("reused");
+        expect(harness.killed).toEqual([]);
+        // Asked of the page's own path, for the id the record gives its file,
+        // with the token read from outside the workspace and sent nowhere:
+        // the probe names a header for its nonce and one for the MAC.
+        expect(asked).toEqual([
+          {
+            tokenPath: "/tmp/morph-preview-route-evidence/%2Fworkspace.token",
+            probePath: "/_morph/route-evidence",
+            queryHeader: "x-morph-route-evidence",
+            nonceHeader: "x-morph-route-evidence-nonce",
+            macHeader: "x-morph-route-evidence-mac",
+            items: [{ path: "/about", routeId: "/about" }],
+          },
+        ]);
+      });
+
+      it("does not pass an add because an old splat's answer went from 404 to 200", async () => {
+        const harness = recording(createSession("ready"), manifestWithPages);
+        // The unchanged tree: `/$` throws notFound(), then renders.
+        const answers = [
+          { status: 404, has: false },
+          { status: 200, has: false },
+        ];
+        answeringWithEvidence(
+          harness,
+          () => (answers.length > 1 ? answers.shift()! : answers[0]!),
+          () => ({ inRouter: false, matchedId: "/$" }),
+        );
+        await startPages(harness);
+        serving(harness);
+
+        const log = observe();
+        const result = await startPages(harness, [ABOUT], SHORT_GATE);
+        const start = startsOf(log.events()).at(-1)!;
+        log.restore();
+
+        expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+        expect(start.routeGate).toMatchObject({
+          outcome: "timeout",
+          evidence: "router",
+        });
+        expect(start.routeGate.probes).toBeGreaterThan(1);
+        expect(start.vite.action).toBe("restarted-after-gate");
+        expect(harness.killed).toEqual(["already-running"]);
+      });
+
+      it("does not pass an add the page's marker vouches for while the router does not hold the route", async () => {
+        const harness = recording(createSession("ready"), manifestWithPages);
+        answeringWithEvidence(
+          harness,
+          () => ({ status: 200, has: true }),
+          () => ({ inRouter: false, matchedId: "/$" }),
+        );
+        await startPages(harness);
+        serving(harness);
+
+        const log = observe();
+        const result = await startPages(harness, [ABOUT], SHORT_GATE);
+        const start = startsOf(log.events()).at(-1)!;
+        log.restore();
+
+        expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+        expect(start.routeGate).toMatchObject({
+          outcome: "timeout",
+          evidence: "router",
+        });
+      });
+
+      it("does not pass the delete of a page that is still mounted while its loader answers 404", async () => {
+        const harness = recording(createSession("ready"), manifestWithPages);
+        const asked = answeringWithEvidence(
+          harness,
+          () => ({ status: 404, has: false }),
+          mounted,
+        );
+        await startPages(harness, [ABOUT]);
+        serving(harness);
+
+        const log = observe();
+        const result = await startPages(harness, [], SHORT_GATE);
+        const start = startsOf(log.events()).at(-1)!;
+        log.restore();
+
+        expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+        expect(start.workspace.update).toBe("route-delta");
+        expect(start.routeGate).toMatchObject({
+          outcome: "timeout",
+          evidence: "router",
+        });
+        expect(start.vite.action).toBe("restarted-after-gate");
+        expect(harness.killed).toEqual(["already-running"]);
+        // The id the file had in the record read before the delete landed.
+        expect(asked.at(-1)!.items).toEqual([
+          { path: "/about", routeId: "/about" },
+        ]);
+      });
+
+      it("passes a delete once the router no longer holds the id, whatever the page then answers", async () => {
+        const harness = recording(createSession("ready"), manifestWithPages);
+        // `ssr: false`, then a splat: a 200 without the marker throughout.
+        let polls = 0;
+        const asked = answeringWithEvidence(
+          harness,
+          () => ({ status: 200, has: false }),
+          (item) =>
+            (polls += 1) < 3
+              ? mounted(item)
+              : { inRouter: false, matchedId: "/$" },
+        );
+        await startPages(harness, [ABOUT]);
+        serving(harness);
+
+        const log = observe();
+        const result = await startPages(harness, [], LONG_GATE);
+        const start = startsOf(log.events()).at(-1)!;
+        log.restore();
+
+        expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+        expect(start.routeGate).toMatchObject({
+          outcome: "passed",
+          probes: 3,
+          evidence: "router",
+        });
+        expect(start.vite.action).toBe("reused");
+        expect(asked).toHaveLength(3);
+        expect(harness.killed).toEqual([]);
+      });
+
+      it("keeps a delete's old id in the ledger with the check, for the start that waits on it", async () => {
+        const harness = recording(createSession("ready"), manifestWithPages);
+        answeringWithEvidence(
+          harness,
+          () => ({ status: 404, has: false }),
+          mounted,
+        );
+        await startPages(harness, [ABOUT]);
+        serving(harness);
+        const ownExec = harness.session.exec.bind(harness.session);
+        const gates: unknown[] = [];
+        (harness.session as { exec: unknown }).exec = async (command: string) => {
+          const request = parseFenceCommand(command, harness.written)
+            ?.request as { op?: string; gate?: unknown } | undefined;
+          if (request?.op === "start" && request.gate) gates.push(request.gate);
+          return ownExec(command);
+        };
+
+        await startPages(harness, [], SHORT_GATE);
+
+        expect(gates).toEqual([
+          expect.objectContaining({
+            added: [],
+            removed: ["src/routes/about.tsx"],
+            removedIds: { "src/routes/about.tsx": "/about" },
+          }),
+        ]);
+      });
+
+      it("never falls back to the pages' answers in a check that has had the router's evidence", async () => {
+        const harness = recording(createSession("ready"), manifestWithPages);
+        // Mounted, then no evidence at all while the page answers 404.
+        let polls = 0;
+        answeringWithEvidence(
+          harness,
+          () => ({ status: 404, has: false }),
+          (item) => ((polls += 1) === 1 ? mounted(item) : null),
+        );
+        await startPages(harness, [ABOUT]);
+        serving(harness);
+
+        const log = observe();
+        const result = await startPages(harness, [], SHORT_GATE);
+        const start = startsOf(log.events()).at(-1)!;
+        log.restore();
+
+        expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+        expect(start.routeGate).toMatchObject({ outcome: "timeout" });
+        expect(start.routeGate.probes).toBeGreaterThan(1);
+        expect(start.vite.action).toBe("restarted-after-gate");
+      });
+
+      describe("a server that has the evidence and does not give it", () => {
+        const gone: Router = () => ({ inRouter: false, matchedId: "/$" });
+
+        it("does not fall back to the pages' answers when the very first answer has no evidence", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          // Still mounted; its loader answers 404, and the evidence fails.
+          const asked = answeringWithEvidence(
+            harness,
+            () => ({ status: 404, has: false }),
+            () => null,
+          );
+          await startPages(harness, [ABOUT]);
+          serving(harness);
+
+          const log = observe();
+          const result = await startPages(harness, [], SHORT_GATE);
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(start.workspace.update).toBe("route-delta");
+          expect(start.routeGate).toMatchObject({
+            outcome: "timeout",
+            evidence: "unavailable",
+            evidenceReason: "request-failed",
+          });
+          expect(start.routeGate.probes).toBeGreaterThan(1);
+          expect(asked.length).toBeGreaterThan(1);
+          expect(start.vite.action).toBe("restarted-after-gate");
+          expect(harness.killed).toEqual(["already-running"]);
+        });
+
+        it("does not let a joining start pass on the pages' answers when its first answer has no evidence", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          let phase: "not-mounted" | "failing" | "mounted" = "not-mounted";
+          const asked = answeringWithEvidence(
+            harness,
+            (route) =>
+              phase === "not-mounted"
+                ? { status: 404, has: false }
+                : fromDisk(harness)(route),
+            (item) =>
+              phase === "mounted"
+                ? mounted(item)
+                : phase === "failing"
+                  ? null
+                  : gone(item),
+          );
+          await startPages(harness);
+          serving(harness);
+          const gate = { routeGateTimeoutMs: 8_000, routeGatePollMs: 5 };
+
+          const log = observe();
+          const first = startPages(harness, [ABOUT], gate);
+          await until(() => asked.length > 0);
+          // From here the page looks served (200, with its marker) while
+          // the evidence fails: what the joining start meets first.
+          phase = "failing";
+          let secondAnswered = false;
+          const second = startPages(harness, [ABOUT], gate).then((result) => {
+            secondAnswered = true;
+            return result;
+          });
+          const askedWhenSecondArrived = asked.length;
+          await until(() => asked.length > askedWhenSecondArrived + 40);
+          expect(secondAnswered).toBe(false);
+
+          phase = "mounted";
+          const [a, b] = await Promise.all([first, second]);
+          const starts = startsOf(log.events());
+          log.restore();
+
+          expect(a.ok, !a.ok ? a.errorMessage : "").toBe(true);
+          expect(b.ok, !b.ok ? b.errorMessage : "").toBe(true);
+          const bStart = starts.find((start) => start.attemptId === b.attemptId)!;
+          expect(bStart.workspace.update).toBe("none");
+          expect(bStart.routeGate).toMatchObject({
+            outcome: "passed",
+            waited: true,
+            evidence: "router",
+          });
+          expect(harness.killed).toEqual([]);
+        });
+
+        it("stops and replaces the server when the record names no id to ask the router about", async () => {
+          // A record without the page's node: nothing a later look would
+          // change, so the router is not asked and nothing is waited for.
+          const harness = recording(createSession("ready"), manifestOf);
+          const asked = answeringWithEvidence(harness, fromDisk(harness), mounted);
+          await startPages(harness);
+          serving(harness);
+
+          const log = observe();
+          const result = await startPages(harness, [ABOUT], LONG_GATE);
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(asked).toEqual([]);
+          expect(start.routeGate).toMatchObject({
+            outcome: "refused",
+            probes: 0,
+            evidence: "unavailable",
+            evidenceReason: "no-id",
+          });
+          expect(start.routeGate.waitedMs).toBeLessThan(1_500);
+          expect(start.vite.action).toBe("restarted-after-gate");
+        });
+      });
+
+      describe("a container with no key file to ask with", () => {
+        it("does not pass on the pages' answers, whatever they are: the server is replaced at once", async () => {
+          for (const [pages, ssr] of [
+            // A delete whose path answers 404 while the route is mounted.
+            [[ABOUT], () => ({ status: 404, has: false })],
+            // An add whose page is a 200 with its marker.
+            [[], () => ({ status: 200, has: true })],
+          ] as Array<[Array<{ path: string; content: string }>, Ssr]>) {
+            const harness = recording(createSession("ready"), manifestWithPages);
+            const asked = answeringWithEvidence(harness, ssr, "no-key");
+            await startPages(harness, pages);
+            serving(harness);
+
+            const log = observe();
+            const result = await startPages(
+              harness,
+              pages.length > 0 ? [] : [ABOUT],
+              LONG_GATE,
+            );
+            const start = startsOf(log.events()).at(-1)!;
+            log.restore();
+
+            expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+            expect(start.workspace.update).toBe("route-delta");
+            expect(start.routeGate).toMatchObject({
+              outcome: "refused",
+              probes: 1,
+              evidence: "unavailable",
+              evidenceReason: "no-key",
+            });
+            expect(asked).toHaveLength(1);
+            expect(start.vite.action).toBe("restarted-after-gate");
+            expect(harness.killed).toEqual(["already-running"]);
+          }
+        });
+
+        it("keeps asking a server that is still starting, which has not published its key yet, instead of replacing it", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          let polls = 0;
+          const asked = answeringWithEvidence(
+            harness,
+            () => ({ status: 200, has: false }),
+            mounted,
+          );
+          // No key file for the first polls; then the server has booted.
+          const withKey = harness.session.exec.bind(harness.session);
+          (harness.session as { exec: unknown }).exec = async (command: string) => {
+            const answered = await withKey(command);
+            return command.includes("morph-route-probe") && (polls += 1) <= 3
+              ? {
+                  ...answered,
+                  stdout: `${String(answered.stdout).split("\n")[0]}\nmorph-route-evidence no-key`,
+                }
+              : answered;
+          };
+          await startPages(harness);
+          serving(harness, "starting");
+
+          const log = observe();
+          const result = await startPages(harness, [ABOUT], LONG_GATE);
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(start.workspace.update).toBe("route-delta");
+          expect(start.routeGate).toMatchObject({
+            outcome: "passed",
+            probes: 4,
+            evidence: "router",
+          });
+          expect(asked).toHaveLength(4);
+          expect(harness.killed).toEqual([]);
+        });
+
+        it("does not let a joining start pass either", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          let keyGone = false;
+          const asked = answeringWithEvidence(
+            harness,
+            (route) =>
+              keyGone ? fromDisk(harness)(route) : { status: 404, has: false },
+            () => ({ inRouter: false, matchedId: "/$" }),
+          );
+          // From `keyGone` on, the same container has no key file.
+          const withKey = harness.session.exec.bind(harness.session);
+          (harness.session as { exec: unknown }).exec = async (command: string) => {
+            const answered = await withKey(command);
+            return keyGone && command.includes("morph-route-probe")
+              ? {
+                  ...answered,
+                  stdout: `${String(answered.stdout).split("\n")[0]}\nmorph-route-evidence no-key`,
+                }
+              : answered;
+          };
+          await startPages(harness);
+          serving(harness);
+          const gate = { routeGateTimeoutMs: 8_000, routeGatePollMs: 5 };
+
+          const log = observe();
+          const first = startPages(harness, [ABOUT], gate);
+          await until(() => asked.length > 0);
+          // The pages now look served, and there is no key to ask with.
+          keyGone = true;
+          const second = startPages(harness, [ABOUT], gate);
+          const [a, b] = await Promise.all([first, second]);
+          const starts = startsOf(log.events());
+          log.restore();
+
+          expect(a.ok, !a.ok ? a.errorMessage : "").toBe(true);
+          expect(b.ok, !b.ok ? b.errorMessage : "").toBe(true);
+          const gates = starts
+            .filter((start) =>
+              [a.attemptId, b.attemptId].includes(start.attemptId),
+            )
+            .flatMap((start) => (start.routeGate ? [start.routeGate] : []));
+          expect(gates.length).toBeGreaterThan(0);
+          for (const gate of gates) {
+            expect(gate.outcome).not.toBe("passed");
+            // The first had the router's word before the key went; neither
+            // has it now, and that is what ends both.
+            expect(gate).toMatchObject({ evidenceReason: "no-key" });
+          }
+          expect(harness.killed).toContain("already-running");
+        });
+      });
+
+      describe("a page that answers a server error", () => {
+        const gone: Router = () => ({ inRouter: false, matchedId: "/$" });
+
+        it("does not pass an add the router vouches for while its page answers 500, or is not answered", async () => {
+          for (const status of [500, 503, 0]) {
+            const harness = recording(createSession("ready"), manifestWithPages);
+            answeringWithEvidence(harness, () => ({ status, has: false }), mounted);
+            await startPages(harness);
+            serving(harness);
+
+            const log = observe();
+            const result = await startPages(harness, [ABOUT], SHORT_GATE);
+            const start = startsOf(log.events()).at(-1)!;
+            log.restore();
+
+            expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+            expect(start.routeGate, String(status)).toMatchObject({
+              outcome: "timeout",
+              evidence: "router",
+            });
+            expect(start.vite.action).toBe("restarted-after-gate");
+          }
+        });
+
+        it("does not pass a delete the router vouches for while the path answers 500", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          answeringWithEvidence(harness, () => ({ status: 500, has: false }), gone);
+          await startPages(harness, [ABOUT]);
+          serving(harness);
+
+          const log = observe();
+          const result = await startPages(harness, [], SHORT_GATE);
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(start.routeGate).toMatchObject({
+            outcome: "timeout",
+            evidence: "router",
+          });
+          expect(start.routeGate.probes).toBeGreaterThan(1);
+          expect(start.vite.action).toBe("restarted-after-gate");
+        });
+
+        it("passes once the path is answered below 500, whatever the answer is", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          const answers = [
+            { status: 500, has: false },
+            { status: 500, has: false },
+            { status: 404, has: false },
+          ];
+          answeringWithEvidence(
+            harness,
+            () => (answers.length > 1 ? answers.shift()! : answers[0]!),
+            gone,
+          );
+          await startPages(harness, [ABOUT]);
+          serving(harness);
+
+          const log = observe();
+          const result = await startPages(harness, [], LONG_GATE);
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(start.routeGate).toMatchObject({
+            outcome: "passed",
+            probes: 3,
+            evidence: "router",
+          });
+          expect(start.vite.action).toBe("reused");
+        });
+      });
+
+      describe("the id a deleted file had", () => {
+        /** The real id is still mounted; any other id is, truthfully, not held. */
+        const stillMounted: Router = (item) =>
+          item.routeId === "/about"
+            ? mounted(item)
+            : { inRouter: false, matchedId: "/about" };
+
+        it("is not taken from a record that is not the previous plan's, so the delete does not pass on it", async () => {
+          let stale = false;
+          const harness = recording(createSession("ready"), (written) => {
+            if (!stale || !written.has(ABOUT_ON_DISK)) {
+              return manifestWithPages(written);
+            }
+            // An older plan's record, still on disk: the file had other
+            // content then, and another id.
+            const older = new Map(written);
+            older.set(ABOUT_ON_DISK, `${written.get(ABOUT_ON_DISK)}// older\n`);
+            return manifestWithPages(older).replaceAll('"/about"', '"/old-about"');
+          });
+          const asked = answeringWithEvidence(
+            harness,
+            () => ({ status: 200, has: false }),
+            stillMounted,
+          );
+          await startPages(harness, [ABOUT]);
+          serving(harness);
+          stale = true;
+
+          const log = observe();
+          const result = await startPages(harness, [], SHORT_GATE);
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(start.workspace.update).toBe("route-delta");
+          expect(start.routeGate.outcome).not.toBe("passed");
+          expect(start.vite.action).toBe("restarted-after-gate");
+          expect(harness.killed).toEqual(["already-running"]);
+          // The router was never asked about an id nothing vouches for.
+          expect(asked.flatMap((entry) => entry?.items ?? [])).toEqual([]);
+        });
+
+        it("is not taken when the file on disk is not the one the previous plan laid out", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          const asked = answeringWithEvidence(
+            harness,
+            () => ({ status: 200, has: false }),
+            () => ({ inRouter: false, matchedId: "/$" }),
+          );
+          await startPages(harness, [ABOUT]);
+          serving(harness);
+          // Something else wrote the file since; the record on disk is of
+          // that disk, not of the plan the workspace's manifest describes.
+          harness.written.set(
+            ABOUT_ON_DISK,
+            `${harness.written.get(ABOUT_ON_DISK)}// not the plan's\n`,
+          );
+
+          const log = observe();
+          const result = await startPages(harness, [], SHORT_GATE);
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(start.workspace.update).toBe("route-delta");
+          expect(start.routeGate.outcome).not.toBe("passed");
+          expect(start.vite.action).toBe("restarted-after-gate");
+          expect(asked.flatMap((entry) => entry?.items ?? [])).toEqual([]);
+        });
+
+        it("is taken from the record that is the previous plan's, with the file as that plan laid it out", async () => {
+          const harness = recording(createSession("ready"), manifestWithPages);
+          const asked = answeringWithEvidence(
+            harness,
+            () => ({ status: 404, has: false }),
+            () => ({ inRouter: false, matchedId: null }),
+          );
+          // Another page changes in the same delta: its earlier content is
+          // read from the disk too, to know the record is that plan's.
+          await startPages(harness, [ABOUT, CONTACT]);
+          serving(harness);
+
+          const log = observe();
+          const result = await startPages(
+            harness,
+            [{ ...CONTACT, content: `${CONTACT.content}// edited\n` }],
+            LONG_GATE,
+          );
+          const start = startsOf(log.events()).at(-1)!;
+          log.restore();
+
+          expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+          expect(start.routeGate).toMatchObject({
+            outcome: "passed",
+            evidence: "router",
+          });
+          expect(asked.at(-1)!.items).toEqual([
+            { path: "/about", routeId: "/about" },
+          ]);
+        });
+      });
+
+      it("never asks the old server, nor passes on its pages, when two starts overlap across the release that adds the evidence", async () => {
+        const EVIDENCE_ON_DISK = "/workspace/__morph_preview_route_evidence.ts";
+        const harness = recording(createSession("ready"), manifestWithPages);
+        // The old server's pages would pass the pages' own rule; it has no
+        // key file, as a server of the release before has none.
+        const asked = answeringWithEvidence(
+          harness,
+          () => ({ status: 200, has: true }),
+          "no-key",
+        );
+        await startPages(harness);
+        serving(harness);
+        const manifest = JSON.parse(
+          harness.written.get(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH)!,
+        ) as { files: Record<string, string> };
+        delete manifest.files[EVIDENCE_ON_DISK];
+        manifest.files["/workspace/vite.config.ts"] = "0".repeat(64);
+        manifest.files["/workspace/__morph_preview_worker.ts"] = "0".repeat(64);
+        harness.written.set(
+          THEME_PREVIEW_WORKSPACE_MANIFEST_PATH,
+          JSON.stringify(manifest),
+        );
+        harness.written.delete(EVIDENCE_ON_DISK);
+
+        const log = observe();
+        const [a, b] = await Promise.all([
+          startPages(harness, [ABOUT], LONG_GATE),
+          startPages(harness, [ABOUT], LONG_GATE),
+        ]);
+        const starts = startsOf(log.events()).filter((start) =>
+          [a.attemptId, b.attemptId].includes(start.attemptId),
+        );
+        log.restore();
+
+        expect(a.ok, !a.ok ? a.errorMessage : "").toBe(true);
+        expect(b.ok, !b.ok ? b.errorMessage : "").toBe(true);
+        expect(starts).toHaveLength(2);
+        // One of them laid the new plan out whole and replaced the server.
+        expect(starts.map((start) => start.workspace.update)).toContain("full");
+        expect(harness.killed).toContain("already-running");
+        expect(harness.written.has(EVIDENCE_ON_DISK)).toBe(true);
+        // Neither took the route-delta path, so neither answered ready on a
+        // check of the old server.
+        for (const start of starts) {
+          expect(start.workspace.update).not.toBe("route-delta");
+          expect(start.routeGate?.outcome).not.toBe("passed");
+        }
+        expect(asked).toEqual([]);
+      });
+
+      it("replaces the server once on the first start after the release that adds the evidence, then judges by the router", async () => {
+        const EVIDENCE_ON_DISK = "/workspace/__morph_preview_route_evidence.ts";
+        const harness = recording(createSession("ready"), manifestWithPages);
+        const asked = answeringWithEvidence(
+          harness,
+          () => ({ status: 200, has: false }),
+          mounted,
+        );
+        await startPages(harness);
+        serving(harness);
+        // The workspace as the release before laid it out: no evidence
+        // module, and another generated config and Worker entry.
+        const manifest = JSON.parse(
+          harness.written.get(THEME_PREVIEW_WORKSPACE_MANIFEST_PATH)!,
+        ) as { files: Record<string, string> };
+        expect(manifest.files[EVIDENCE_ON_DISK]).toBeTruthy();
+        delete manifest.files[EVIDENCE_ON_DISK];
+        manifest.files["/workspace/vite.config.ts"] = "0".repeat(64);
+        manifest.files["/workspace/__morph_preview_worker.ts"] = "0".repeat(64);
+        harness.written.set(
+          THEME_PREVIEW_WORKSPACE_MANIFEST_PATH,
+          JSON.stringify(manifest),
+        );
+        harness.written.delete(EVIDENCE_ON_DISK);
+
+        const log = observe();
+        const first = await startPages(harness, [ABOUT], LONG_GATE);
+        const one = startsOf(log.events()).at(-1)!;
+        expect(first.ok, !first.ok ? first.errorMessage : "").toBe(true);
+        // Not a route delta: the generated files differ, so the old server,
+        // which has no evidence to give, is replaced and never asked.
+        expect(one.workspace.update).toBe("full");
+        expect(one.vite.action).toBe("restarted");
+        expect(one.routeGate).toBeUndefined();
+        expect(asked).toEqual([]);
+        expect(harness.killed).toEqual(["already-running"]);
+        expect(harness.written.has(EVIDENCE_ON_DISK)).toBe(true);
+
+        // The server that start launched is the one the next start finds.
+        serving(harness);
+        const second = await startPages(harness, [ABOUT, CONTACT], LONG_GATE);
+        const two = startsOf(log.events()).at(-1)!;
+        log.restore();
+
+        expect(second.ok, !second.ok ? second.errorMessage : "").toBe(true);
+        expect(two.workspace.update).toBe("route-delta");
+        expect(two.routeGate).toMatchObject({
+          outcome: "passed",
+          probes: 1,
+          evidence: "router",
+        });
+        expect(two.vite.action).toBe("reused");
+        expect(asked.at(-1)!.items).toEqual([
+          { path: "/contact", routeId: "/contact" },
+        ]);
+        expect(harness.killed).toEqual(["already-running"]);
+      });
+    });
+
     it("still restarts when the change is a binary file under src/routes", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       const probes = answering(harness);
       await startPages(harness);
       serving(harness);
@@ -5786,7 +6606,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("still restarts when a file outside src/routes changed with the page", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       answering(harness);
       await startPages(harness);
       serving(harness);
@@ -5804,7 +6624,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("overlaps address/lifecycle calls with awaitRouteGate and skips redundant getProcess once a running server passes the gate", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       const events: string[] = [];
       let releaseGate: () => void = () => {};
       const gateHeld = new Promise<void>((resolve) => {
@@ -5819,7 +6639,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
           return {
             success: true,
             exitCode: 0,
-            stdout: `morph-route-probe ${JSON.stringify([{ status: 200, has: true, headersMs: 12, bodyMs: 2 }])}`,
+            stdout: `morph-route-probe ${JSON.stringify([{ status: 200, has: true, headersMs: 12, bodyMs: 2 }])}\nmorph-route-evidence ${JSON.stringify({ v: 1, available: true, items: [{ path: "/about", routeId: "/about", inRouter: true, matchedId: "/about", fuzzy: false }] })}`,
             stderr: "",
           };
         }
@@ -5868,7 +6688,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("inlines small route-delta add/delete files into op:start without staging dir RPCs and preserves newer content tickets", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       answering(harness);
       await startPages(harness);
       serving(harness);
@@ -5941,7 +6761,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("reads fingerprint, ledger, and manifest in op: claim and runs each fence call in one writeFile", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       const stored = new Map<string, unknown>();
       const storage = {
         get: async (key: string) => stored.get(key),
@@ -5984,7 +6804,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("warmRouteDeltaOnly applies a single fixed-page add on a running Start preview with zero staging RPCs", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       answering(harness);
       await startPages(harness);
       serving(harness);
@@ -6010,7 +6830,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("warmRouteDeltaOnly falls back cleanly without restarting Vite when cold or route gate fails", async () => {
-      const coldHarness = recording(createSession("ready"), manifestOf);
+      const coldHarness = recording(createSession("ready"), manifestWithPages);
       const coldResult = await startPages(coldHarness, [ABOUT], {}, {
         warmRouteDeltaOnly: {
           addedSourcePath: "src/routes/about.tsx",
@@ -6024,7 +6844,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(coldHarness.commands).toEqual([]);
       expect(coldHarness.killed).toEqual([]);
 
-      const gateFailHarness = recording(createSession("ready"), manifestOf);
+      const gateFailHarness = recording(createSession("ready"), manifestWithPages);
       answering(gateFailHarness, () => ({ status: 404, has: false }));
       await startPages(gateFailHarness);
       serving(gateFailHarness);
@@ -6052,7 +6872,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("rejects stale warmRouteDeltaOnly in a two-tab race without overwriting newer committed workspace", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       answering(harness);
       await startPages(harness, [], {}, { sourceGeneration: 1 });
       serving(harness);
@@ -6085,7 +6905,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     });
 
     it("recovers via container ledger when op: start commits on disk but the response disconnects", async () => {
-      const harness = recording(createSession("ready"), manifestOf);
+      const harness = recording(createSession("ready"), manifestWithPages);
       answering(harness);
       await startPages(harness);
       serving(harness);
