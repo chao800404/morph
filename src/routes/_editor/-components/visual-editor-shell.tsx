@@ -8672,6 +8672,10 @@ export function VisualEditorShell({
           previewKeepsFrameAcrossRouteChange(previewServerDataRef.current.data) &&
           routeChangeKeepsFrame(previewLifecycleRef.current),
       );
+      // This add's receipt. The server stores it on the row it creates, so a
+      // read-back after a lost response can tell this tab's page from the
+      // same path added by another tab.
+      const writeAttemptId = crypto.randomUUID();
       let result: Awaited<ReturnType<typeof createStorefrontThemePage>> | undefined;
       try {
         result = await sendEditorWrite(
@@ -8684,6 +8688,7 @@ export function VisualEditorShell({
                 themeId: context.theme.id,
                 routePath,
                 expectedSourceGeneration,
+                writeAttemptId,
                 ...(canWarmSync ? { warmPreviewSync: true } : {}),
               },
             }),
@@ -8700,7 +8705,7 @@ export function VisualEditorShell({
         // nothing about whether the page was written. The workspace is read
         // back before the page is called added or not added.
         const readBack = await readBackThemeFiles();
-        const landed = readBack?.files.some(
+        const landed = readBack?.files.find(
           (entry) => entry.path === optimisticSourcePath,
         );
         removePendingPageMutation(optimisticSourcePath, "adding");
@@ -8713,7 +8718,17 @@ export function VisualEditorShell({
             { cause: error },
           );
         }
-        // It is there. This tab can take the generation only if that is
+        // It is there, but the path alone does not say whose add it was:
+        // another tab can have added the same page. Only the row carrying
+        // this add's receipt is this tab's write; anything else is left for
+        // the author to check, and its generation is not taken.
+        if (landed.lastWriteAttemptId !== writeAttemptId) {
+          throw new Error(
+            `${optimisticRoutePath} exists, but it may have been added elsewhere, possibly from ${POSSIBLE_SAVE_SOURCES}. Check the Pages list before trying again.`,
+            { cause: error },
+          );
+        }
+        // It is this tab's. This tab can take the generation only if that is
         // exactly the one its own write produces; anything further along holds
         // changes this tab has not seen.
         if (

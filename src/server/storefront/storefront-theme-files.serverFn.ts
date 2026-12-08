@@ -399,18 +399,24 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      const [entries, sourceGeneration, latestPublishedRevision] =
-        await Promise.all([
-          themeSourceStore.getWorkspaceSnapshot(
-            data.storefrontId,
-            data.themeId,
-          ),
-          themeSourceStore.getSourceGeneration(data.storefrontId, data.themeId),
-          themeRevisionStore.getLatestPublishedRevision(
-            data.storefrontId,
-            data.themeId,
-          ),
-        ]);
+      // Files and generation come from one consistent read. Two separate
+      // reads can straddle a write and return the files from before it
+      // labelled with the generation after it; the editor would then take
+      // that list over a page it has just added, and drop the page.
+      const [snapshot, latestPublishedRevision] = await Promise.all([
+        themeSourceStore.getWorkspaceSnapshotWithGeneration(
+          data.storefrontId,
+          data.themeId,
+        ),
+        themeRevisionStore.getLatestPublishedRevision(
+          data.storefrontId,
+          data.themeId,
+        ),
+      ]);
+      // A Theme that is not this storefront's lists as empty, as it did when
+      // the files and the generation were read apart.
+      const entries = snapshot?.entries ?? [];
+      const sourceGeneration = snapshot?.sourceGeneration;
       // One read of the whole workspace, split by kind, so the two lists
       // and the tree always describe the same moment. `files` stays source
       // only — everything that edits, previews or saves reads it as text —
@@ -1470,6 +1476,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
         {
           expectMissing: true,
           expectedSourceGeneration,
+          writeAttemptId: input.data.writeAttemptId,
           createdBy: context.user?.id,
           createRevision: true,
           revisionMessage: `Add page ${plan.routePath}`,

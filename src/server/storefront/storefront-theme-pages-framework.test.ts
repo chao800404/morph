@@ -18,8 +18,12 @@ const store = vi.hoisted(() => ({
   getSourceGeneration: vi.fn(),
   listFiles: vi.fn(),
   getWorkspaceSnapshot: vi.fn(),
+  getWorkspaceSnapshotWithGeneration: vi.fn(),
 }));
-const revisions = vi.hoisted(() => ({ createRevision: vi.fn() }));
+const revisions = vi.hoisted(() => ({
+  createRevision: vi.fn(),
+  getLatestPublishedRevision: vi.fn(),
+}));
 const recorded = vi.hoisted(() => ({
   readThemeFramework: vi.fn<() => Promise<string | null | undefined>>(),
 }));
@@ -60,6 +64,7 @@ const {
   createStorefrontThemePage,
   deleteStorefrontThemePage,
   deleteStorefrontThemeFile,
+  listStorefrontThemeFiles,
 } = await import("./storefront-theme-files.serverFn");
 
 type Result = { success: boolean; error?: string; message: string };
@@ -100,9 +105,60 @@ beforeEach(() => {
   store.listFiles.mockResolvedValue(withAbout);
   store.getWorkspaceSnapshot.mockResolvedValue(withAbout);
   store.getSourceGeneration.mockResolvedValue(4);
+  store.getWorkspaceSnapshotWithGeneration.mockResolvedValue({
+    sourceGeneration: 3,
+    entries: withAbout,
+  });
   store.saveFile.mockResolvedValue({ sourceGeneration: 4 });
   store.deleteFile.mockResolvedValue(true);
   revisions.createRevision.mockResolvedValue({});
+  revisions.getLatestPublishedRevision.mockResolvedValue(null);
+});
+
+// The editor lists an added page from the create response and then reads the
+// full list in the background. A list whose files predate the write but whose
+// generation is the write's would take the page back out of the editor, so the
+// files and the generation must describe one moment.
+describe("listing the Theme's files while a page is being added", () => {
+  it("returns files and generation from one read when a page write lands between them", async () => {
+    const before = { sourceGeneration: 3, entries: withAbout };
+    const journal = {
+      id: "id-src/routes/journal.tsx",
+      path: "src/routes/journal.tsx",
+      content: "export {};",
+      version: 1,
+    };
+    const after = { sourceGeneration: 4, entries: [...withAbout, journal] };
+    let state: typeof before = before;
+    // Each read sees the Theme as it is when it runs; the add commits right
+    // after the first read of the workspace.
+    store.getWorkspaceSnapshot.mockImplementation(async () => {
+      const entries = state.entries;
+      state = after;
+      return entries;
+    });
+    store.getSourceGeneration.mockImplementation(
+      async () => state.sourceGeneration,
+    );
+    store.getWorkspaceSnapshotWithGeneration.mockImplementation(async () => {
+      const snapshot = state;
+      state = after;
+      return snapshot;
+    });
+
+    const listed = (await call(listStorefrontThemeFiles, {
+      storefrontId: "sf1",
+      themeId: "th1",
+    })) as Result & {
+      data?: { files: Array<{ path: string }>; sourceGeneration: number };
+    };
+
+    expect(listed.success).toBe(true);
+    const hasJournal = listed.data!.files.some(
+      (entry) => entry.path === journal.path,
+    );
+    expect(listed.data!.sourceGeneration).toBe(hasJournal ? 4 : 3);
+  });
 });
 
 describe("adding and deleting a page on a Theme of another framework", () => {
@@ -194,6 +250,29 @@ describe("adding and deleting a page on a Start Theme", () => {
     expect(created.data?.sourcePath).toBe("src/routes/journal.tsx");
     expect(created.data?.sourceGeneration).toBe(4);
     expect(created.data?.file).toEqual(savedFile);
+  });
+
+  // An add whose response is lost is recognised by the editor only through
+  // the receipt it sent, stored on the row the add created.
+  it("stores the editor's write attempt id on the page row it creates", async () => {
+    recorded.readThemeFramework.mockResolvedValue(null);
+    const writeAttemptId = "00000000-0000-4000-8000-0000000000aa";
+
+    const created = await call(createStorefrontThemePage, {
+      ...theme,
+      routePath: "/journal",
+      writeAttemptId,
+    });
+
+    expect(created).toMatchObject({ success: true });
+    expect(store.saveFile).toHaveBeenCalledWith(
+      "sf1",
+      "th1",
+      "src/routes/journal.tsx",
+      expect.any(String),
+      "text/tsx",
+      expect.objectContaining({ expectMissing: true, writeAttemptId }),
+    );
   });
 
   // The delete's batch commits only at the generation it expected, and

@@ -833,13 +833,32 @@ describe("VisualEditorShell warm add-page delta", () => {
       expect(listStorefrontThemeFiles).toHaveBeenCalled();
     });
 
+    const sentWriteAttemptId = () =>
+      (
+        createThemePage.mock.calls[0]?.[0] as
+          | { data?: { writeAttemptId?: unknown } }
+          | undefined
+      )?.data?.writeAttemptId;
+
+    /** The read-back after a lost create: the page row as `receipt` left it. */
+    const readBackWithPage = (receipt: () => string | undefined) =>
+      vi.mocked(listStorefrontThemeFiles).mockImplementation((async () => {
+        const lastWriteAttemptId = receipt();
+        return {
+          success: true,
+          message: "ok",
+          data: treeAt(4, [
+            {
+              ...file(addedSource, HOME_SOURCE, 1),
+              ...(lastWriteAttemptId ? { lastWriteAttemptId } : {}),
+            },
+          ]),
+        };
+      }) as never);
+
     it("reads the workspace back when the response is lost and adopts the page that did land", async () => {
       await mountWarmStartEditor();
-      vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
-        success: true,
-        message: "ok",
-        data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
-      } as never);
+      readBackWithPage(() => sentWriteAttemptId() as string | undefined);
       createThemePage.mockRejectedValue(new Error("Worker exceeded CPU limit"));
 
       submitAdd();
@@ -847,6 +866,11 @@ describe("VisualEditorShell warm add-page delta", () => {
         expect(toast.success).toHaveBeenCalledWith(`Added ${addedRoute}`),
       );
       expect(createThemePage).toHaveBeenCalledTimes(1);
+      expect(sentWriteAttemptId()).toEqual(
+        expect.stringMatching(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+        ),
+      );
       expect(
         useThemeWorkspaceStore.getState().getAcceptedSourceGeneration(scope),
       ).toBe(4);
@@ -855,6 +879,41 @@ describe("VisualEditorShell warm add-page delta", () => {
         expect(within(panel()).queryByText("Adding…")).toBeNull(),
       );
     });
+
+    // Another tab can add the same path while this tab's answer is lost. The
+    // row then carries that tab's receipt (or none), and its generation is not
+    // this tab's to take.
+    it.each([
+      ["another attempt's receipt", () => "00000000-0000-4000-8000-0000000000bb"],
+      ["no receipt", () => undefined],
+    ])(
+      "does not adopt the generation or call the page added when the landed row has %s",
+      async (_label, receipt) => {
+        await mountWarmStartEditor();
+        readBackWithPage(receipt);
+        createThemePage.mockRejectedValue(
+          new Error("Worker exceeded CPU limit"),
+        );
+
+        submitAdd();
+        await waitFor(() =>
+          expect(toast.error).toHaveBeenCalledWith(
+            expect.stringContaining(
+              `${addedRoute} exists, but it may have been added elsewhere`,
+            ),
+            expect.anything(),
+          ),
+        );
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(createThemePage).toHaveBeenCalledTimes(1);
+        expect(
+          useThemeWorkspaceStore.getState().getAcceptedSourceGeneration(scope),
+        ).toBe(3);
+        await waitFor(() =>
+          expect(within(panel()).queryByText("Adding…")).toBeNull(),
+        );
+      },
+    );
 
     it("does not call a lost write added or resend it when the read-back does not show the page", async () => {
       await mountWarmStartEditor();
