@@ -18,6 +18,7 @@ import {
   answerFramePings,
   frameEnvelope,
   modelCurrentBridge,
+  reloadFrameDocument,
 } from "@/lib/test-utils/preview-frame-handshake";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { listStorefrontThemeFiles } from "@/server/storefront/storefront-theme-files.serverFn";
@@ -485,6 +486,151 @@ describe("VisualEditorShell warm add-page delta", () => {
       ),
     );
     expect(startThemePreviewServer).not.toHaveBeenCalled();
+  });
+
+  /** A warm add taken as far as the canvas confirming it and the switch being asked for. */
+  async function warmAddConfirmed() {
+    const { onSearchChange } = await mountWarmStartEditor();
+    const addedRoute = "/warm-added";
+    const addedSource = "src/routes/warm-added.tsx";
+    const pageTimings = () =>
+      vi
+        .mocked(console.info)
+        .mock.calls.filter(([label]) => label === "[preview-page-timing]")
+        .map(([, json]) => JSON.parse(String(json)) as Record<string, unknown>);
+
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
+    } as never);
+    createThemePage.mockResolvedValue({
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath: addedSource,
+        routePath: addedRoute,
+        sourceGeneration: 4,
+        pageWriteMs: 42,
+        previewSync: {
+          status: "applied",
+          attemptId: "warm-attempt-1",
+          sourceGeneration: 4,
+          verifiedFixedPage: {
+            routePath: addedRoute,
+            added: true,
+            sourceGeneration: 4,
+          },
+          timings: { reusedProcess: true },
+          syncMs: 210,
+        },
+      },
+    });
+
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: addedRoute },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+    await waitFor(() =>
+      expect(
+        log.some(
+          (entry) =>
+            entry.type === "morph:storefront-preview-theme-files-written",
+        ),
+      ).toBe(true),
+    );
+    const written = log
+      .filter(
+        (entry) => entry.type === "morph:storefront-preview-theme-files-written",
+      )
+      .at(-1)!;
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: written.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+    await waitFor(() =>
+      expect(onSearchChange).toHaveBeenCalledWith(
+        expect.objectContaining({ routePath: addedRoute }),
+      ),
+    );
+
+    return { addedRoute, pageTimings };
+  }
+
+  it("logs when the frame first reports the added page, after the switch", async () => {
+    const { addedRoute, pageTimings } = await warmAddConfirmed();
+
+    // The route change is settled and the switch asked for; the frame has
+    // not reported the page yet, so nothing claims it has.
+    expect(pageTimings()).toHaveLength(1);
+    expect(pageTimings()[0]).toMatchObject({ op: "add", routePath: addedRoute });
+    expect(pageTimings()[0]).not.toHaveProperty("structureReportedMs");
+
+    // A report from the page the frame is still on is not the added page.
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: ROUTE_PATH,
+    });
+    await flush();
+    expect(pageTimings()).toHaveLength(1);
+
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: addedRoute,
+    });
+    await flush();
+    expect(pageTimings()).toHaveLength(2);
+    const reported = pageTimings()[1]!;
+    expect(reported).toMatchObject({
+      op: "add",
+      routePath: addedRoute,
+      phase: "structure-reported",
+    });
+    expect(reported.appliedToStructureReportedMs).toEqual(expect.any(Number));
+    expect(reported.structureReportedMs).toEqual(expect.any(Number));
+    expect(reported.structureReportedMs as number).toBeGreaterThanOrEqual(
+      reported.appliedToStructureReportedMs as number,
+    );
+
+    // Said once: a later report of the same page adds no line.
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: addedRoute,
+    });
+    await flush();
+    expect(pageTimings()).toHaveLength(2);
+  });
+
+  it("does not count the added page reported by a document loaded after the add", async () => {
+    const { addedRoute, pageTimings } = await warmAddConfirmed();
+    expect(pageTimings()).toHaveLength(1);
+
+    // The frame loads a new document: its report is that document coming
+    // up, not the kept one reaching the added page.
+    reloadFrameDocument();
+    fromPreview({
+      type: "morph:storefront-preview-ready",
+      servedInstance: {
+        kind: "known",
+        instance: { session: SESSION, serial: 1 },
+      },
+    });
+    await flush();
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: addedRoute,
+    });
+    await flush();
+
+    expect(pageTimings()).toHaveLength(1);
   });
 
   it("rejects late applied confirmation when a newer generation supersedes the warm add and triggers safe recovery without navigating to the stale route", async () => {

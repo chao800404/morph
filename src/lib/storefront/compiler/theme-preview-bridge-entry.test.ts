@@ -1125,6 +1125,151 @@ describe("confirming the Theme source the editor is waiting on", () => {
     expect(info).toHaveBeenCalledWith(expect.stringContaining("revision=4 reason=unrecognised-payload"));
   });
 
+  describe("a fixed-page change answered for its own revision only", () => {
+    const RELOAD = { type: "full-reload", path: "*" };
+    const css = "/src/styles/global.css";
+    const cssUpdate = {
+      type: "update",
+      updates: [{ type: "js-update", path: css, acceptedPath: css, timestamp: 1 }],
+    };
+
+    /**
+     * The fixed-page apply over a journal that answers one batch per
+     * revision, with the route-tree step and Vite's handler the test's own.
+     */
+    function fixedPageApply(
+      batches: Array<Array<Record<string, unknown>>>,
+      apply: (payload: { type: string }) => unknown,
+    ) {
+      const before = BRIDGE.indexOf("let pendingStyleRevision = null;");
+      const routeTree = BRIDGE.indexOf("async function applyFixedPageRouteTree(");
+      const queue = BRIDGE.indexOf("function fixedPageHmrRefusal(");
+      const end = BRIDGE.indexOf("function acknowledgePendingStyleRevision(");
+      let sequence = 0;
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ sequence: 0 })));
+      for (const batch of batches) {
+        const entries = batch.map((payload) => ({
+          payload,
+          sequence: (sequence += 1),
+        }));
+        fetch.mockResolvedValueOnce(new Response(JSON.stringify({ entries })));
+      }
+      const applyPayload = vi.fn(apply);
+      const applyTree = vi.fn(async () => {});
+      // What the page's own acknowledgement does: answers for, and clears,
+      // whichever revision is pending when it is called.
+      const acknowledged: unknown[] = [];
+      const info = vi.fn();
+      const run = new Function(
+        "fetch",
+        "globalThis",
+        "applyFixedPageRouteTree",
+        "acknowledged",
+        "channel",
+        "console",
+        BRIDGE.slice(before, routeTree) +
+          BRIDGE.slice(queue, end) +
+          "\nfunction acknowledgePendingStyleRevision() {" +
+          "  acknowledged.push(pendingStyleRevision); pendingStyleRevision = null;" +
+          "}" +
+          "\nreturn {" +
+          "  written(revision, fixedPage) { pendingStyleRevision = revision; applyWrittenThemeRevision(revision, fixedPage); return previewHmrApplyQueue; }," +
+          "  editorAsksFor(revision) { pendingStyleRevision = revision; }," +
+          "  pending() { return pendingStyleRevision; }," +
+          "};",
+      );
+      const page = run(
+        fetch,
+        { __morphApplyViteHmrPayload: applyPayload },
+        applyTree,
+        acknowledged,
+        // No editor is listening: a failed apply ends at its log line.
+        null,
+        { info },
+      ) as {
+        written: (
+          revision: number,
+          fixedPage: { routePath: string; added: boolean },
+        ) => Promise<void>;
+        editorAsksFor: (revision: number) => void;
+        pending: () => number | null;
+      };
+      return { page, applyPayload, applyTree, acknowledged, info };
+    }
+
+    it("does not answer for a newer revision that arrived while its module updates were pending", async () => {
+      let finishCss!: () => void;
+      const cssApplied = new Promise<void>((resolve) => {
+        finishCss = resolve;
+      });
+      const preview = fixedPageApply([[cssUpdate, RELOAD]], (payload) =>
+        payload.type === "update" ? cssApplied : undefined,
+      );
+      const done = preview.page.written(1, { routePath: "/added", added: true });
+      // The route tree is in; the CSS update is still on its way.
+      await vi.waitFor(() => {
+        expect(preview.applyTree).toHaveBeenCalledOnce();
+        expect(preview.applyPayload).toHaveBeenCalledOnce();
+      });
+      preview.page.editorAsksFor(2);
+      finishCss();
+      await done;
+
+      // Revision 2 is still owed its own answer.
+      expect(preview.acknowledged).toEqual([]);
+      expect(preview.page.pending()).toBe(2);
+    });
+
+    it("does not start the route tree for a revision replaced while its prunes were applied", async () => {
+      let finishPrune!: () => void;
+      const pruned = new Promise<void>((resolve) => {
+        finishPrune = resolve;
+      });
+      const prune = { type: "prune", paths: ["/src/routes/added.tsx"] };
+      const preview = fixedPageApply([[prune, RELOAD]], (payload) =>
+        payload.type === "prune" ? pruned : undefined,
+      );
+      const done = preview.page.written(1, { routePath: "/added", added: true });
+      await vi.waitFor(() =>
+        expect(preview.applyPayload).toHaveBeenCalledOnce(),
+      );
+      preview.page.editorAsksFor(2);
+      finishPrune();
+      await done;
+
+      expect(preview.applyTree).not.toHaveBeenCalled();
+      expect(preview.acknowledged).toEqual([]);
+      expect(preview.page.pending()).toBe(2);
+    });
+
+    it("does not keep a prune allowance the same batch already used", async () => {
+      // Vite prunes a deleted page's module when it builds the tree without
+      // it, which can be before this batch is read as well as after.
+      const prune = { type: "prune", paths: ["/src/routes/p1.tsx"] };
+      const preview = fixedPageApply(
+        [
+          [prune, RELOAD],
+          [prune, RELOAD],
+        ],
+        () => undefined,
+      );
+      await preview.page.written(1, { routePath: "/p1", added: false });
+      expect(preview.acknowledged).toEqual([1]);
+      expect(preview.applyTree).toHaveBeenCalledTimes(1);
+
+      await preview.page.written(2, { routePath: "/p2", added: true });
+
+      // That page's prune was taken with its delete; a second one is no
+      // part of adding another page.
+      expect(preview.applyTree).toHaveBeenCalledTimes(1);
+      expect(preview.info).toHaveBeenCalledWith(
+        expect.stringContaining("revision=2 reason=unrecognised-payload"),
+      );
+    });
+  });
+
   it("applies Vite's native HMR payload over the preview HTTP bridge", () => {
     expect(BRIDGE).toContain("/_morph/hmr?cursor=1");
     expect(BRIDGE).toContain("/_morph/hmr?after=");

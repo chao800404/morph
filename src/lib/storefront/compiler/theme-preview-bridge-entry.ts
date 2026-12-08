@@ -1869,6 +1869,13 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
       for (const payload of prunePayloads) {
         await applyPayload(payload);
       }
+      // The editor can ask for a newer revision while a prune is awaited.
+      // This one's route tree is then no longer wanted; the newer revision
+      // reads the same journal entries again and decides for itself.
+      if (pendingStyleRevision !== styleRevision) {
+        stage = "superseded";
+        throw new Error("PREVIEW_ROUTE_TREE_SUPERSEDED");
+      }
       stage = "apply-route-tree";
       let routeTreeMs = 0;
       let moduleUpdatesMs = 0;
@@ -1889,18 +1896,36 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
           throw err;
         }),
       ]);
+      const prunedHere = new Set();
       for (const payload of prunePayloads) {
-        for (const path of payload.paths) prunedFixedPagePaths.delete(path);
+        for (const path of payload.paths) {
+          prunedFixedPagePaths.delete(path);
+          prunedHere.add(path);
+        }
       }
       const ownRouteFile = "/src/routes" + fixedPage.routePath + ".tsx";
-      if (fixedPage.added) {
-        prunedFixedPagePaths.delete(ownRouteFile);
-        prunedFixedPagePaths.delete(ownRouteFile + "?tsr-split=component");
-      } else {
-        prunedFixedPagePaths.add(ownRouteFile);
-        prunedFixedPagePaths.add(ownRouteFile + "?tsr-split=component");
+      for (const path of [ownRouteFile, ownRouteFile + "?tsr-split=component"]) {
+        // A deleted page's module is pruned when Vite builds the tree
+        // without it, which can already be in this batch. One taken here is
+        // not owed again; the other is still let through once, later.
+        if (fixedPage.added || prunedHere.has(path)) {
+          prunedFixedPagePaths.delete(path);
+        } else {
+          prunedFixedPagePaths.add(path);
+        }
       }
       previewHmrCursor = entries.at(-1).sequence;
+      // The tree and the modules are in, so the journal position moves on.
+      // But the acknowledgement below answers for whichever revision is
+      // pending: one that arrived while the module updates were awaited has
+      // its own apply queued, and is not answered from here.
+      if (pendingStyleRevision !== styleRevision) {
+        console.info(
+          "[preview-fixed-route] outcome=superseded revision=" + styleRevision +
+          " stage=acknowledge",
+        );
+        return;
+      }
       const totalApplyMs = Math.round(performance.now() - applyStartedAt);
       console.info(
         "[preview-fixed-route] outcome=applied revision=" + styleRevision +
