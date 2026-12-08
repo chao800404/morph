@@ -388,6 +388,32 @@ function publicThemeManifestMigrationPlan(plan: ThemeManifestMigrationPlan) {
   };
 }
 
+/**
+ * The source files (what `listFiles` returns) and the generation they belong
+ * to, from one consistent read; null when the Theme is not this storefront's.
+ * Two separate reads can straddle a write and pair the files from before it
+ * with the generation after it: a plan or a files list carrying that number
+ * would be taken as describing a workspace it never saw.
+ */
+async function readSourceFilesWithGeneration(
+  storefrontId: string,
+  themeId: string,
+): Promise<{
+  sourceGeneration: number;
+  files: StorefrontThemeFileDTO[];
+} | null> {
+  const snapshot = await themeSourceStore.getWorkspaceSnapshotWithGeneration(
+    storefrontId,
+    themeId,
+  );
+  if (!snapshot) return null;
+  const files: StorefrontThemeFileDTO[] = [];
+  for (const entry of snapshot.entries) {
+    if (!isBinaryThemeFile(entry)) files.push(entry);
+  }
+  return { sourceGeneration: snapshot.sourceGeneration, files };
+}
+
 export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(listThemeFilesInputSchema, data))
   .middleware([commerceAdminMiddleware])
@@ -458,23 +484,25 @@ export const auditStorefrontThemeContent = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      const [files, sourceGenerationBefore, refs] = await Promise.all([
-        themeSourceStore.listFiles(data.storefrontId, data.themeId),
-        themeSourceStore.getSourceGeneration(data.storefrontId, data.themeId),
+      // The files and the generation are one read: the check below alone
+      // cannot pair them, since the files may be read before a write that
+      // both generation reads then see.
+      const [source, refs] = await Promise.all([
+        readSourceFilesWithGeneration(data.storefrontId, data.themeId),
         storefrontThemeDal.listComponentRefsForCapabilityAudit(
           data.storefrontId,
           data.themeId,
         ),
       ]);
-      if (!refs || sourceGenerationBefore === null) {
+      if (!refs || !source) {
         return fail("Theme not found or does not belong to storefront.", {
           error: "THEME_NOT_FOUND",
         });
       }
-      // The current storage contract returns files and generation through
-      // separate reads. Refuse to produce a migration report if the workspace
-      // moved while the files/documents were being sampled; otherwise the
-      // report could describe a generation that never existed as a whole.
+      const { files, sourceGeneration: sourceGenerationBefore } = source;
+      // Refuse to produce a migration report if the workspace moved while
+      // the documents were being sampled; otherwise the report could
+      // describe a generation that never existed as a whole.
       const sourceGenerationAfter = await themeSourceStore.getSourceGeneration(
         data.storefrontId,
         data.themeId,
@@ -768,20 +796,24 @@ export const initStorefrontStarterTheme = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      const files = await themeSourceStore.initStarterTheme(
+      const initialised = await themeSourceStore.initStarterTheme(
         data.storefrontId,
         data.themeId,
         context.user?.id,
       );
-      const sourceGeneration = await themeSourceStore.getSourceGeneration(
+      // The init does not report the generation it committed, and the editor
+      // adopts the one answered here. Read it with the files, in one read, so
+      // a write landing after the init is either in both or in neither.
+      const source = await readSourceFilesWithGeneration(
         data.storefrontId,
         data.themeId,
       );
+      const files = source?.files ?? initialised;
       const tree = buildFileTree(files);
       return ok("Starter theme initialized", {
         files,
         tree,
-        sourceGeneration: sourceGeneration ?? 1,
+        sourceGeneration: source?.sourceGeneration ?? 1,
       });
     } catch (error) {
       if (isPreviewRuntimeStartRequired(error)) {
@@ -814,13 +846,18 @@ export const previewStarterThemeWorkspace = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      const [files, sourceGeneration] = await Promise.all([
-        themeSourceStore.listFiles(data.storefrontId, data.themeId),
-        themeSourceStore.getSourceGeneration(data.storefrontId, data.themeId),
-      ]);
-      if (sourceGeneration === null) {
+      // The apply is guarded on the generation answered here and plans
+      // again from the files it finds, so a plan shown from files older
+      // than this generation would be agreed to and then not be the one
+      // written: both come from one read.
+      const source = await readSourceFilesWithGeneration(
+        data.storefrontId,
+        data.themeId,
+      );
+      if (!source) {
         throw new Error("Theme not found or does not belong to storefront");
       }
+      const { files, sourceGeneration } = source;
 
       const plan = createStarterThemeWorkspaceBootstrapPlan(files);
       return ok("Starter theme bootstrap plan ready", {
@@ -858,17 +895,16 @@ export const applyStarterThemeWorkspace = createServerFn({ method: "POST" })
     if (!input.success) return input;
     const data = input.data;
     try {
-      const files = await themeSourceStore.listFiles(
+      // One read: the up-to-date answer hands these files and this
+      // generation to the editor, which marks the files saved at it.
+      const source = await readSourceFilesWithGeneration(
         data.storefrontId,
         data.themeId,
       );
-      const sourceGeneration = await themeSourceStore.getSourceGeneration(
-        data.storefrontId,
-        data.themeId,
-      );
-      if (sourceGeneration === null) {
+      if (!source) {
         throw new Error("Theme not found or does not belong to storefront");
       }
+      const { files, sourceGeneration } = source;
       const plan = createStarterThemeWorkspaceBootstrapPlan(files);
       if (plan.files.length === 0 && plan.deletions.length === 0) {
         return ok("Starter theme is already up to date", {
@@ -1808,18 +1844,23 @@ export const previewStorefrontThemeRollback = createServerFn({ method: "POST" })
     if (!input.success) return input;
     const data = input.data;
     try {
-      const [current, sourceGeneration, target] = await Promise.all([
-        themeSourceStore.getWorkspaceSnapshot(data.storefrontId, data.themeId),
-        themeSourceStore.getSourceGeneration(data.storefrontId, data.themeId),
+      // The workspace and its generation are one read: the rollback is
+      // accepted at this generation, so the plan must describe its files.
+      const [workspace, target] = await Promise.all([
+        themeSourceStore.getWorkspaceSnapshotWithGeneration(
+          data.storefrontId,
+          data.themeId,
+        ),
         themeRevisionStore.materializeRevisionByNumber(
           data.storefrontId,
           data.themeId,
           data.revisionNumber,
         ),
       ]);
-      if (sourceGeneration === null) {
+      if (!workspace) {
         throw new Error("Theme not found or does not belong to storefront");
       }
+      const { entries: current, sourceGeneration } = workspace;
       // The whole workspace against the whole revision: source by its text,
       // binary files by digest. Rollback replaces both, so the plan an
       // author agrees to names the images it restores, replaces or deletes.
