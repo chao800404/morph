@@ -3,8 +3,12 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
 import { decodeServerFnResult, isServerFunctionCall } from "./helpers";
-import { editHero, openEditor, savedField } from "./native-acceptance";
-import { themeScopeFromEditorPath } from "./native-compat";
+import { editHero, openEditor, savedField, serverFn } from "./native-acceptance";
+import {
+  removeThemeFiles,
+  themeScopeFromEditorPath,
+  writeThemeFiles,
+} from "./native-compat";
 
 /**
  * A saved edit reaches a running full Start preview on the container
@@ -24,7 +28,10 @@ import { themeScopeFromEditorPath } from "./native-compat";
  * A new tab is #214 P3's to prove (preview-access-container.spec.ts).
  *
  * The second case is the same promise for the Theme's routes: a page added
- * or deleted reaches the running preview's server without a new one.
+ * or deleted reaches the running preview's server without a new one. The
+ * third holds it for pages whose HTML never carries their own marker
+ * (`ssr: false`, `ssr: "data-only"`): the start judges those on the running
+ * router's signed answer, not on the page's HTML.
  */
 
 const STATE_DIR = process.env.MORPH_E2E_STATE_DIR;
@@ -83,6 +90,29 @@ function probe(frame: Frame) {
     },
     { path: PROBE_PATH, ticketHeader: TICKET_HEADER, instanceHeader: INSTANCE_HEADER },
   );
+}
+
+const PREVIEW_SERVER =
+  "/src/server/storefront/storefront-theme-preview-server.serverFn.ts";
+
+/**
+ * A route file whose component renders only in the browser: its server HTML
+ * holds no element of its own. `option` is the route's `ssr` option.
+ */
+function clientRenderedRoute(slug: string, option: string) {
+  return `import { createFileRoute } from "@tanstack/react-router";
+
+export const Route = createFileRoute("/${slug}")({
+  ${option}
+  loader: () => ({ slug: ${JSON.stringify(slug)} }),
+  component: RouteDeltaPage,
+});
+
+function RouteDeltaPage() {
+  const data = Route.useLoaderData();
+  return <main data-route-delta-page={data.slug}>route delta {data.slug}</main>;
+}
+`;
 }
 
 /** The document the preview's server renders for `path`, fetched from the frame. */
@@ -649,5 +679,290 @@ test.describe("Start preview content sync on the container transport", () => {
     await editHero(page, edited);
     await savedField(page, scope, edited);
     await expect(frame.getByText(edited).first()).toBeVisible();
+  });
+
+  /**
+   * The same add and delete for pages whose HTML never carries their marker.
+   * Before the start asked the running router, adding one waited out the
+   * whole 10 s check and then replaced Vite. Each file is written the way
+   * Code mode saves it, then the start the editor would ask for is asked for
+   * directly, so its answer is this case's own: a reused process
+   * (`timings.reusedProcess`, false whenever Vite was replaced, the failed
+   * check included) and the route delta the check verified
+   * (`verifiedFixedPage`, present only when the check passed, which it does
+   * only on the router's signed answer). The routeGate observation itself
+   * (`evidence`, `waitedMs`, `vite.action`) is logged on the server's
+   * `[preview-observe] start` line and not sent to the browser; what the
+   * browser sees is recorded as timings.
+   */
+  test("a page with ssr: false or data-only, added then deleted, is served by the same dev server", async ({
+    page,
+  }) => {
+    const scope = themeScopeFromEditorPath(EDITOR_PATH!);
+    type StartSeen = { at: number; body: unknown };
+    const starts: StartSeen[] = [];
+    page.on("request", (request) => {
+      if (!isServerFunctionCall(request.url(), "startThemePreviewServer")) return;
+      const entry: StartSeen = { at: Date.now(), body: null };
+      starts.push(entry);
+      void request
+        .response()
+        .then(async (response) => {
+          entry.body = decodeServerFnResult(
+            (await response?.text().catch(() => "")) ?? "",
+          );
+        })
+        .catch(() => {
+          entry.body = { success: false };
+        });
+    });
+    type StartAnswer = {
+      success?: boolean;
+      message?: string;
+      error?: string;
+      data?: {
+        attemptId?: string;
+        readyMs?: number;
+        timings?: { reusedProcess?: boolean; totalMs?: number; workspaceMs?: number };
+        verifiedFixedPage?: { routePath?: string; added?: boolean };
+      };
+    } | null;
+    const summary = (answer: StartAnswer) => ({
+      success: answer?.success === true,
+      reusedProcess: answer?.data?.timings?.reusedProcess ?? null,
+      verifiedFixedPage: answer?.data?.verifiedFixedPage
+        ? {
+            routePath: answer.data.verifiedFixedPage.routePath ?? null,
+            added: answer.data.verifiedFixedPage.added ?? null,
+          }
+        : null,
+      totalMs: answer?.data?.timings?.totalMs ?? null,
+      workspaceMs: answer?.data?.timings?.workspaceMs ?? null,
+      readyMs: answer?.data?.readyMs ?? null,
+      error: answer?.success === true ? null : (answer?.error ?? answer?.message ?? null),
+    });
+    /** Every start asked for since `since`, ours and the editor's, once answered. */
+    const answeredStartsSince = async (since: number) => {
+      await expect
+        .poll(
+          () => {
+            const asked = starts.filter((start) => start.at >= since);
+            return asked.every((start) => start.body !== null);
+          },
+          { timeout: 180_000, message: "every start since the change answered" },
+        )
+        .toBe(true);
+      return starts
+        .filter((start) => start.at >= since)
+        .map((start) => summary(start.body as StartAnswer));
+    };
+    /** Asks for the start the editor would, and times its answer. */
+    const startNow = async () => {
+      const askedAt = Date.now();
+      const answer = (await serverFn(
+        page,
+        PREVIEW_SERVER,
+        "startThemePreviewServer",
+        scope,
+      )) as StartAnswer;
+      return { ...summary(answer), wallMs: Date.now() - askedAt };
+    };
+    /** Loads `path` as the frame's document; whether `selector` showed, and when. */
+    const loadInFrame = async (frame: Frame, url: string, selector: string) => {
+      const loadStartedAt = Date.now();
+      const response = await frame
+        .goto(url, { waitUntil: "commit", timeout: 60_000 })
+        .catch(() => null);
+      const shown = await expect(frame.locator(selector).first())
+        .toBeVisible({ timeout: 60_000 })
+        .then(() => true)
+        .catch(() => false);
+      return {
+        status: response?.status() ?? 0,
+        shown,
+        shownMs: shown ? Date.now() - loadStartedAt : null,
+      };
+    };
+    /** Loads `path` and, once Start's client has booted, counts `selector`. */
+    const absentInFrame = async (frame: Frame, url: string, selector: string) => {
+      const response = await frame
+        .goto(url, { waitUntil: "commit", timeout: 60_000 })
+        .catch(() => null);
+      const booted = await expect
+        .poll(
+          () =>
+            frame
+              .evaluate(
+                () =>
+                  document.readyState === "complete" &&
+                  Boolean((window as unknown as { __TSR_ROUTER__?: unknown }).__TSR_ROUTER__),
+              )
+              .catch(() => false),
+          { timeout: 60_000, message: "Start's client router is running" },
+        )
+        .toBe(true)
+        .then(() => true)
+        .catch(() => false);
+      // The page, were it still served, renders in the browser: give the
+      // client the same time it had to show it after the add.
+      const appeared = await expect(frame.locator(selector).first())
+        .toBeVisible({ timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+      return { status: response?.status() ?? 0, booted, appeared };
+    };
+
+    const phases: string[] = [];
+    page.on("console", (message) => {
+      const phase = /^\[preview-lifecycle\] (\S+)/.exec(message.text())?.[1];
+      if (phase) phases.push(phase);
+    });
+
+    await openEditor(page);
+    const frame = await previewDocument(page);
+    await expect(frame.locator(HERO)).toBeVisible({ timeout: 90_000 });
+    // Not while the editor's own start is still in flight: this case's start
+    // would race it for the workspace.
+    await expect
+      .poll(() => phases.at(-1), {
+        timeout: 120_000,
+        message: "the editor's preview is ready before the page is added",
+      })
+      .toBe("ready");
+    const homeUrl = frame.url();
+    const before = await probe(frame);
+
+    const cases = [
+      { label: "ssr: false", option: "ssr: false," },
+      { label: 'ssr: "data-only"', option: 'ssr: "data-only",' },
+    ] as const;
+    const observed: Record<string, unknown>[] = [];
+    const leftover = new Set<string>();
+    try {
+      for (const routeCase of cases) {
+        const slug = `route-delta-csr-${randomUUID().slice(0, 8)}`;
+        const routePath = `/${slug}`;
+        const file = `src/routes/${slug}.tsx`;
+        const ownPage = `main[data-route-delta-page="${slug}"]`;
+        const routeUrl = new URL(routePath, homeUrl).href;
+
+        // ---- add ----
+        const addedAt = Date.now();
+        const written = await writeThemeFiles(page, scope, [
+          { path: file, content: clientRenderedRoute(slug, routeCase.option) },
+        ]);
+        leftover.add(file);
+        expect(written.success, `${routeCase.label}: ${JSON.stringify(written)}`).toBe(true);
+        const writeMs = Date.now() - addedAt;
+        const addStart = await startNow();
+        const addStarts = await answeredStartsSince(addedAt);
+        const addServed = await renderedDocument(frame, routePath).catch(() => ({
+          status: 0,
+          body: "",
+        }));
+        const addShown = await loadInFrame(frame, routeUrl, ownPage);
+        const addToShownMs = addShown.shown ? Date.now() - addedAt : null;
+        const homeAfterAdd = await loadInFrame(frame, homeUrl, HERO);
+
+        // ---- delete ----
+        const deletedAt = Date.now();
+        const removed = await removeThemeFiles(page, scope, [file]);
+        expect(removed.success, `${routeCase.label}: ${JSON.stringify(removed)}`).toBe(true);
+        leftover.delete(file);
+        const deleteStart = await startNow();
+        const deleteStarts = await answeredStartsSince(deletedAt);
+        const deleteServed = await renderedDocument(frame, routePath).catch(() => ({
+          status: 0,
+          body: "",
+        }));
+        const afterDelete = await absentInFrame(frame, routeUrl, ownPage);
+        const deleteToCheckedMs = Date.now() - deletedAt;
+        const homeAfterDelete = await loadInFrame(frame, homeUrl, HERO);
+
+        const entry = {
+          label: routeCase.label,
+          routePath,
+          writeMs,
+          addStart,
+          addStarts,
+          addServedStatus: addServed.status,
+          addShown,
+          addToShownMs,
+          homeAfterAdd,
+          deleteStart,
+          deleteStarts,
+          deleteServedStatus: deleteServed.status,
+          afterDelete,
+          deleteToCheckedMs,
+          homeAfterDelete,
+        };
+        observed.push(entry);
+        console.log(`[route-delta-csr] ${JSON.stringify(entry)}`);
+
+        const where = routeCase.label;
+        expect.soft(addStart.success, `${where}: the start after the add succeeded`).toBe(true);
+        expect
+          .soft(addStart.reusedProcess, `${where}: the add kept the running dev server`)
+          .toBe(true);
+        expect
+          .soft(
+            addStart.verifiedFixedPage,
+            `${where}: the start verified the added route on the running router`,
+          )
+          .toEqual({ routePath, added: true });
+        expect
+          .soft(addStarts, `${where}: every start after the add kept the dev server`)
+          .toEqual(addStarts.map((start) => ({ ...start, success: true, reusedProcess: true })));
+        expect
+          .soft(addServed.status, `${where}: the server answers the added path`)
+          .toBe(200);
+        expect.soft(addShown.shown, `${where}: the frame shows the added page`).toBe(true);
+        expect.soft(homeAfterAdd.shown, `${where}: the frame is back home`).toBe(true);
+        expect
+          .soft(deleteStart.success, `${where}: the start after the delete succeeded`)
+          .toBe(true);
+        expect
+          .soft(deleteStart.reusedProcess, `${where}: the delete kept the running dev server`)
+          .toBe(true);
+        expect
+          .soft(
+            deleteStart.verifiedFixedPage,
+            `${where}: the start verified the deleted route on the running router`,
+          )
+          .toEqual({ routePath, added: false });
+        expect
+          .soft(deleteStarts, `${where}: every start after the delete kept the dev server`)
+          .toEqual(
+            deleteStarts.map((start) => ({ ...start, success: true, reusedProcess: true })),
+          );
+        expect
+          .soft(deleteServed.status, `${where}: the deleted path answers`)
+          .toBeGreaterThan(0);
+        expect
+          .soft(deleteServed.status, `${where}: the deleted path is not a server error`)
+          .toBeLessThan(500);
+        expect
+          .soft(afterDelete.booted, `${where}: the deleted path's document booted`)
+          .toBe(true);
+        expect
+          .soft(afterDelete.appeared, `${where}: the frame no longer shows the deleted page`)
+          .toBe(false);
+        expect.soft(homeAfterDelete.shown, `${where}: the frame is back home`).toBe(true);
+      }
+    } finally {
+      // A case that stopped between its add and its delete leaves no route
+      // file behind for the next run on this Theme.
+      if (leftover.size > 0) {
+        await removeThemeFiles(page, scope, [...leftover]).catch(() => undefined);
+      }
+      test.info().annotations.push({
+        type: "observed",
+        description: JSON.stringify({
+          before,
+          after: await probe(frame).catch(() => null),
+          cases: observed,
+        }),
+      });
+    }
   });
 });

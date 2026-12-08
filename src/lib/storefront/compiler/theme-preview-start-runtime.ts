@@ -16,6 +16,17 @@ import {
   THEME_PREVIEW_CONTENT_UNREADABLE_BODY,
   THEME_PREVIEW_CONTENT_UNREADABLE_STATUS,
 } from "./theme-preview-content";
+import {
+  PREVIEW_ROUTE_EVIDENCE_MAC_HEADER,
+  PREVIEW_ROUTE_EVIDENCE_NONCE_HEADER,
+  PREVIEW_ROUTE_EVIDENCE_PROBE_PATH,
+  PREVIEW_ROUTE_EVIDENCE_QUERY_HEADER,
+  PREVIEW_ROUTE_EVIDENCE_TOKEN_MODULE,
+  THEME_PREVIEW_ROUTE_EVIDENCE_PATH,
+  previewRouteEvidenceHandOver,
+  previewRouteEvidenceMac,
+  previewRouteEvidenceRefusal,
+} from "./theme-preview-route-evidence";
 
 /** The address probe's header naming the content snapshot the Worker reads. */
 export const PREVIEW_CONTENT_TICKET_HEADER = "x-morph-content-ticket";
@@ -301,7 +312,59 @@ export type ThemePreviewWorkerOptions = Readonly<{
   stampServedContent?: boolean;
   /** Start can download its bridge before hydration without executing it. */
   preloadBridge?: boolean;
+  /**
+   * Hand a start's route-evidence probe to Start's own handler
+   * (theme-preview-route-evidence.ts). A Start Live Preview only: the module
+   * it names is a Start server function, laid out with that workspace.
+   */
+  routeEvidence?: boolean;
 }>;
+
+/**
+ * The Worker's hand-over of a route-evidence probe
+ * (`previewRouteEvidenceHandOver`): a GET of the probe path that carries a
+ * MAC is judged here, with the dev server's token, before Start is entered,
+ * and only then passed to Start's own `fetch` at the server function's own
+ * URL, without the token. Start runs the Theme's request middleware around
+ * that function, so nothing the Theme is given may be the secret.
+ *
+ * A request without the MAC's header is not the probe's: it is the Theme's,
+ * and takes the page path below exactly as before. The token is imported
+ * here, in the branch: a token module that cannot be loaded refuses the
+ * probe and leaves every page as it was.
+ */
+const ROUTE_EVIDENCE_BLOCK = `    if (
+      request.method === "GET" &&
+      new URL(request.url).pathname === ${JSON.stringify(PREVIEW_ROUTE_EVIDENCE_PROBE_PATH)} &&
+      request.headers.has(${JSON.stringify(PREVIEW_ROUTE_EVIDENCE_MAC_HEADER)})
+    ) {
+      const previewRouteEvidenceRefusal = ${previewRouteEvidenceRefusal.toString()};
+      const previewRouteEvidenceMac = ${previewRouteEvidenceMac.toString()};
+      const previewRouteEvidenceHandOver = ${previewRouteEvidenceHandOver.toString()};
+      let token = "";
+      try {
+        token = (await import(${JSON.stringify(PREVIEW_ROUTE_EVIDENCE_TOKEN_MODULE)})).default;
+      } catch {
+        token = "";
+      }
+      return previewRouteEvidenceHandOver({
+        request,
+        token,
+        headers: {
+          query: ${JSON.stringify(PREVIEW_ROUTE_EVIDENCE_QUERY_HEADER)},
+          nonce: ${JSON.stringify(PREVIEW_ROUTE_EVIDENCE_NONCE_HEADER)},
+          mac: ${JSON.stringify(PREVIEW_ROUTE_EVIDENCE_MAC_HEADER)},
+        },
+        mac: previewRouteEvidenceMac,
+        refusal: previewRouteEvidenceRefusal,
+        target: async () => {
+          const { morphPreviewRouteEvidence } = await import("./${THEME_PREVIEW_ROUTE_EVIDENCE_PATH}");
+          return morphPreviewRouteEvidence ? morphPreviewRouteEvidence.url : null;
+        },
+        start: (probe) => startEntry.fetch(probe, env, ctx),
+      });
+    }
+`;
 
 /** The page path of a Start preview, exactly as it was before the option. */
 const START_PAGE_BLOCK = `    const headers = new Headers(request.headers);
@@ -647,7 +710,7 @@ export default {
         },
       });
     }
-${pin ? pinnedPageBlock(options.stampServedContent !== false) : START_PAGE_BLOCK}  },
+${options.routeEvidence === true ? ROUTE_EVIDENCE_BLOCK : ""}${pin ? pinnedPageBlock(options.stampServedContent !== false) : START_PAGE_BLOCK}  },
 };
 `;
 }

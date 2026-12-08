@@ -89,6 +89,15 @@ export type PreviewRouteGate = Readonly<{
   /** Route files added and removed, relative to the workspace root. */
   added: readonly string[];
   removed: readonly string[];
+  /**
+   * The route id each removed file had, from the workspace's route record
+   * as it stood before the delta was laid out: once the files are gone, no
+   * record names it. What the running router is asked about
+   * (theme-preview-route-evidence.ts). A file without an entry has no known
+   * id: the router cannot be asked about it, so its check does not pass and
+   * the server is replaced.
+   */
+  removedIds?: Readonly<Record<string, string>>;
 }>;
 
 export type FencedWriteRequest =
@@ -365,6 +374,7 @@ export function applyFencedRequest(
     processId: string;
     added: string[];
     removed: string[];
+    removedIds?: Record<string, string>;
   } | null = null;
   // Unreadable proves no ownership: a claim judged against it writes nothing.
   let ownershipReadable = true;
@@ -680,6 +690,9 @@ export function applyFencedRequest(
           processId: request.gate.processId,
           added: [...request.gate.added],
           removed: [...request.gate.removed],
+          ...(request.gate.removedIds
+            ? { removedIds: { ...request.gate.removedIds } }
+            : {}),
         };
       }
     }
@@ -1117,12 +1130,21 @@ export function fenceLedgerRouteGate(
     ) {
       return null;
     }
+    const ids = gate.removedIds;
+    const removedIds =
+      ids !== null &&
+      typeof ids === "object" &&
+      !Array.isArray(ids) &&
+      Object.values(ids).every((id) => typeof id === "string")
+        ? (ids as Record<string, string>)
+        : null;
     return {
       id: gate.id,
       marker,
       processId: gate.processId,
       added: gate.added,
       removed: gate.removed,
+      ...(removedIds ? { removedIds } : {}),
     };
   } catch {
     return null;

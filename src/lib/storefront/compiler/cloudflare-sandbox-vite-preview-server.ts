@@ -12,6 +12,7 @@ import {
   type RouteManifestCapture,
   type RouteRecordRead,
 } from "../theme-framework/route-manifest-container";
+import { ROUTE_MANIFEST_SCHEMA } from "../theme-framework/route-manifest-key";
 import {
   resolveThemeFramework,
   type ThemeFrameworkAdapter,
@@ -70,6 +71,17 @@ import {
   type PreviewRouteGate,
   type PreviewStartClaim,
 } from "./preview-write-fence-sandbox";
+import {
+  PREVIEW_ROUTE_EVIDENCE_MAC_HEADER,
+  PREVIEW_ROUTE_EVIDENCE_MAX_ITEMS,
+  PREVIEW_ROUTE_EVIDENCE_NONCE_HEADER,
+  PREVIEW_ROUTE_EVIDENCE_PROBE_PATH,
+  PREVIEW_ROUTE_EVIDENCE_QUERY_HEADER,
+  parsePreviewRouteEvidence,
+  previewRouteEvidenceTokenPath,
+  routeEvidencePasses,
+  type PreviewRouteEvidenceAsk,
+} from "./theme-preview-route-evidence";
 import type { ThemePreviewContentSnapshot } from "./theme-preview-content";
 import type { PlatformHostnameEnv } from "@/lib/storefront/service/storefront-request-routing";
 import {
@@ -548,6 +560,31 @@ type RouteProbeTiming = {
 };
 
 const ROUTE_GATE_PROBE_FRAME = "morph-route-probe";
+const ROUTE_GATE_EVIDENCE_FRAME = "morph-route-evidence";
+/** The most of one evidence answer a start reads. */
+const ROUTE_GATE_EVIDENCE_MAX_CHARS = 65_536;
+/**
+ * The most of one request's question, as its header carries it (URI-encoded
+ * JSON): well under the 16 KiB Node allows a request's headers in all, so
+ * long paths never cost a 431. A single pair longer than this goes alone.
+ */
+const ROUTE_GATE_EVIDENCE_QUERY_MAX_CHARS = 6_000;
+/** The most of the evidence line, every answer of a large delta together. */
+const ROUTE_GATE_EVIDENCE_LINE_MAX_CHARS = 1_048_576;
+
+/** What a start's probe asks the running router, and how it may ask. */
+type RouteGateEvidenceRequest = Readonly<{
+  /** The dev server's token, outside the workspace; read in the container. */
+  tokenPath: string;
+  probePath: string;
+  queryHeader: string;
+  /** The probe's own nonce for the request, which the answer is signed for. */
+  nonceHeader: string;
+  /** The MAC of the nonce and the question; on the answer, of its bytes. */
+  macHeader: string;
+  items: readonly PreviewRouteEvidenceAsk[];
+}>;
+
 /**
  * The script a start asks its own dev server for pages with, for `node -e`:
  * one GET per page on the container's loopback, where the server listens and
@@ -555,27 +592,78 @@ const ROUTE_GATE_PROBE_FRAME = "morph-route-probe";
  * whether the HTML carries the route file's marker. A path that would leave
  * the loopback origin is not requested. Written without a single quote; the
  * request travels as base64.
+ *
+ * With `evidence`, the running router's own answer for the delta is asked
+ * for first, on the same loopback (theme-preview-route-evidence.ts), and the
+ * pages only once it has answered or failed: a page asked beside it could
+ * be answered by the tree before the one the router's answer is of (an old
+ * splat's 404 for a new route that answers 500), and the pages' statuses
+ * are what says the new tree can be served.
+ * The dev server's token is read here, in the container, and is never sent:
+ * the request carries a nonce made here and the MAC of the nonce and the
+ * question, and an answer is taken only when its own MAC, of the same nonce
+ * and its very bytes, is the one the token makes. Whatever served the
+ * request (a Theme's request middleware can) cannot make that. A delta of
+ * more pairs than one request may ask about, or of a longer question than
+ * one header should carry, is asked in as many requests, each with a nonce
+ * and MACs of its own, and is answered only if every one is. The second line is the answer as one line of JSON, or one word for
+ * why there is none: `no-key` (no token file), `key-unreadable`,
+ * `nothing-asked`, `request-failed`, `refused` (no 200), `too-long`,
+ * `bad-mac` (not the token's), `unreadable` (not JSON), `unavailable` (the
+ * function had no answer). The pages are asked either way.
+ *
+ * Exported for the test that runs it against a real Start dev server
+ * (local-vite-preview-server.route-evidence.test.ts).
  */
-const ROUTE_GATE_PROBE_SCRIPT = [
+export const ROUTE_GATE_PROBE_SCRIPT = [
   `const a=JSON.parse(Buffer.from(process.argv[1],"base64").toString("utf8"));`,
   `const o="http://127.0.0.1:"+a.port;`,
-  `Promise.all(a.routes.map(async(r)=>{try{`,
+  `const pages=()=>Promise.all(a.routes.map(async(r)=>{try{`,
   `const u=new URL(r.path,o);if(u.origin!==o)return{status:0,has:false};`,
   `const started=performance.now();const s=await fetch(u,{redirect:"manual",headers:{accept:"text/html"},signal:AbortSignal.timeout(a.timeoutMs)});`,
   `const headersMs=performance.now()-started;const body=await s.text();`,
   `return{status:s.status,has:body.includes(r.marker),headersMs,bodyMs:performance.now()-started-headersMs}`,
-  `}catch(e){return{status:0,has:false}}}))`,
-  `.then((x)=>{process.stdout.write("${ROUTE_GATE_PROBE_FRAME} "+JSON.stringify(x))});`,
+  `}catch(e){return{status:0,has:false}}}));`,
+  `const evidence=(async()=>{const e=a.evidence;if(!e)return"nothing-asked";let token;`,
+  `try{token=require("fs").readFileSync(e.tokenPath,"utf8")}catch(x){return x&&x.code==="ENOENT"?"no-key":"key-unreadable"}`,
+  `if(!e.items.length)return"nothing-asked";`,
+  `const c=require("crypto");const mac=(purpose,nonce,text)=>c.createHmac("sha256",token).update(purpose+"\\n"+nonce+"\\n"+text).digest("hex");`,
+  `const parts=[];let part=[];for(const item of e.items){const next=part.concat([item]);`,
+  `if(part.length&&(next.length>${PREVIEW_ROUTE_EVIDENCE_MAX_ITEMS}||encodeURIComponent(JSON.stringify(next)).length>${ROUTE_GATE_EVIDENCE_QUERY_MAX_CHARS})){parts.push(part);part=[item]}else part=next}`,
+  `if(part.length)parts.push(part);`,
+  `const got=await Promise.all(parts.map(async(part)=>{let s,body;const nonce=c.randomUUID();const query=encodeURIComponent(JSON.stringify(part));`,
+  `try{s=await fetch(o+e.probePath,{redirect:"manual",headers:{accept:"application/json",[e.queryHeader]:query,[e.nonceHeader]:nonce,[e.macHeader]:mac("ask",nonce,query)},signal:AbortSignal.timeout(a.timeoutMs)});`,
+  `body=await s.text()}catch(x){return"request-failed"}`,
+  `if(s.status!==200)return"refused";if(body.length>${ROUTE_GATE_EVIDENCE_MAX_CHARS})return"too-long";`,
+  `const given=Buffer.from(String(s.headers.get(e.macHeader)||""));const expected=Buffer.from(mac("answer",nonce,body));`,
+  `if(given.length!==expected.length||!c.timingSafeEqual(given,expected))return"bad-mac";`,
+  `try{const j=JSON.parse(body);if(!j||j.v!==1||j.available!==true||!Array.isArray(j.items)||j.items.length!==part.length)return"unavailable";return j.items}catch(x){return"unreadable"}}));`,
+  `const none=got.find((g)=>typeof g==="string");return none||JSON.stringify({v:1,available:true,items:got.flat()})})();`,
+  `evidence.then((e)=>pages().then((x)=>[x,e])).then(([x,e])=>{process.stdout.write("${ROUTE_GATE_PROBE_FRAME} "+JSON.stringify(x)+"\\n${ROUTE_GATE_EVIDENCE_FRAME} "+e)});`,
 ].join("");
 
-/** Each page's status and whether its marker was served; null when unanswered. */
+/**
+ * Each page's status and whether its marker was served, and the evidence
+ * line: the answer as text, or the probe's word for why there is none;
+ * null when unanswered.
+ */
 async function probeRoutePages(
   session: Pick<PreviewServerSession, "exec">,
   routes: readonly RouteGateProbe[],
   timeoutMs: number,
-): Promise<RouteProbeResponse[] | null> {
+  evidence: RouteGateEvidenceRequest | null = null,
+): Promise<{
+  pages: RouteProbeResponse[];
+  evidence: string | null;
+  reason: string | null;
+} | null> {
   const request = new TextEncoder().encode(
-    JSON.stringify({ port: THEME_PREVIEW_SERVER_PORT, timeoutMs, routes }),
+    JSON.stringify({
+      port: THEME_PREVIEW_SERVER_PORT,
+      timeoutMs,
+      routes,
+      ...(evidence ? { evidence } : {}),
+    }),
   );
   const command = `node -e '${ROUTE_GATE_PROBE_SCRIPT}' '${btoa(String.fromCharCode(...request))}'`;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -588,28 +676,213 @@ async function probeRoutePages(
     ]);
     const stdout = typeof answered?.stdout === "string" ? answered.stdout : "";
     if (!stdout.startsWith(`${ROUTE_GATE_PROBE_FRAME} `)) return null;
+    const [pagesLine = "", evidenceLine = ""] = stdout.split("\n");
     const parsed: unknown = JSON.parse(
-      stdout.slice(ROUTE_GATE_PROBE_FRAME.length + 1),
+      pagesLine.slice(ROUTE_GATE_PROBE_FRAME.length + 1),
     );
     if (!Array.isArray(parsed) || parsed.length !== routes.length) return null;
-    return parsed.map(
-      (entry: {
-        status?: unknown;
-        has?: unknown;
-        headersMs?: unknown;
-        bodyMs?: unknown;
-      }) => ({
-        status: typeof entry?.status === "number" ? entry.status : 0,
-        has: entry?.has === true,
-        headersMs: timingMs(entry?.headersMs),
-        bodyMs: timingMs(entry?.bodyMs),
-      }),
-    );
+    const framed = evidenceLine.startsWith(`${ROUTE_GATE_EVIDENCE_FRAME} `);
+    const evidenceText = framed
+      ? evidenceLine.slice(ROUTE_GATE_EVIDENCE_FRAME.length + 1)
+      : "";
+    const answer =
+      evidenceText.startsWith("{") &&
+      evidenceText.length <= ROUTE_GATE_EVIDENCE_LINE_MAX_CHARS;
+    return {
+      reason: answer
+        ? null
+        : !framed
+          ? "unanswered"
+          : /^[a-z-]{1,32}$/.test(evidenceText)
+            ? evidenceText
+            : evidenceText.startsWith("{")
+              ? "too-long"
+              : "unreadable",
+      pages: parsed.map(
+        (entry: {
+          status?: unknown;
+          has?: unknown;
+          headersMs?: unknown;
+          bodyMs?: unknown;
+        }) => ({
+          status: typeof entry?.status === "number" ? entry.status : 0,
+          has: entry?.has === true,
+          headersMs: timingMs(entry?.headersMs),
+          bodyMs: timingMs(entry?.bodyMs),
+        }),
+      ),
+      evidence: answer ? evidenceText : null,
+    };
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * The route id a Start route record gives each of its files, or none for a
+ * text that does not read as such a record. Only what the record says: the
+ * caller decides whether the record is one to trust.
+ */
+function recordedRouteIdsByFile(recordText: string): Map<string, string> {
+  const ids = new Map<string, string>();
+  try {
+    const record = JSON.parse(recordText) as {
+      schema?: unknown;
+      framework?: unknown;
+      nodes?: unknown;
+    } | null;
+    if (
+      !record ||
+      record.schema !== ROUTE_MANIFEST_SCHEMA ||
+      record.framework !== "tanstack-start" ||
+      !Array.isArray(record.nodes)
+    ) {
+      return ids;
+    }
+    for (const node of record.nodes as Array<{
+      id?: unknown;
+      filePath?: unknown;
+    } | null>) {
+      if (
+        node &&
+        typeof node.id === "string" &&
+        node.id.length > 0 &&
+        typeof node.filePath === "string"
+      ) {
+        ids.set(node.filePath, node.id);
+      }
+    }
+  } catch {
+    ids.clear();
+  }
+  return ids;
+}
+
+/**
+ * The id each file a delta removes had, from the previous plan's record, or
+ * none of them.
+ *
+ * A removed file's id is asked of the running router once the file is gone,
+ * and "the router does not hold it" passes the check: an id that was never
+ * the file's would pass while the real one is still mounted. So the id is
+ * taken only from a record that is judged to be the previous plan's, the
+ * way every record is judged (`judgeRouteRecordRead`: Core's own digest of
+ * the route files, the generator and its config), not from whatever record
+ * is on disk:
+ *
+ * - The previous plan's route files are this plan's, without the files the
+ *   delta adds, with the files it removes or changes as they were. Those
+ *   are read from the disk, before anything is laid out, and each must be
+ *   the file the known disk describes (its digest in `knownDisk`, the
+ *   committed manifest or a verified read).
+ * - The record on disk must be that plan's: a stale one (an older plan's,
+ *   which the server has not caught up from), one of a disk something else
+ *   wrote, or one that does not read as a record gives no ids.
+ *
+ * Without ids the router is not asked about the delta and the check does
+ * not pass on it: the server is replaced, as for any failed check.
+ */
+async function readPreviousPlanRouteIds(
+  session: Pick<PreviewServerSession, "exec" | "readFile">,
+  prepared: Readonly<{
+    workspaceRoot: string;
+    workspaceFiles: Parameters<typeof workspaceRouteSource>[0];
+  }>,
+  knownDisk: WorkspaceFileDigests,
+  delta: Readonly<{
+    added: readonly string[];
+    removed: readonly string[];
+    changed: readonly string[];
+  }>,
+): Promise<Record<string, string>> {
+  const found: Record<string, string> = {};
+  if (!session.readFile) return found;
+  const root = prepared.workspaceRoot;
+  const earlier = new Map<string, string>();
+  try {
+    for (const file of [...delta.removed, ...delta.changed]) {
+      const path = `${root}/${file}`;
+      const value = await session.readFile(path, { encoding: "utf-8" });
+      const content =
+        typeof value === "string"
+          ? value
+          : typeof value.content === "string"
+            ? value.content
+            : null;
+      if (
+        content === null ||
+        knownDisk[path] === undefined ||
+        workspaceFileDigests([{ path, content }])[path] !== knownDisk[path]
+      ) {
+        return found;
+      }
+      earlier.set(path, content);
+    }
+  } catch {
+    return found;
+  }
+  const added = new Set(delta.added.map((file) => `${root}/${file}`));
+  const previous = [
+    ...prepared.workspaceFiles.flatMap((file) => {
+      if (added.has(file.path)) return [];
+      const content = earlier.get(file.path);
+      return content === undefined ? [file] : [{ path: file.path, content }];
+    }),
+    ...delta.removed.map((file) => ({
+      path: `${root}/${file}`,
+      content: earlier.get(`${root}/${file}`)!,
+    })),
+  ];
+  const judged = judgeRouteRecordRead(
+    await readSandboxRouteRecord(
+      session,
+      `${root}/${ROUTE_MANIFEST_RECORD_PATH}`,
+      ROUTE_MANIFEST_READ_TIMEOUT_MS,
+    ),
+    workspaceRouteSource(previous, root),
+    "tanstack-start",
+  );
+  if (judged.status !== "ok") return found;
+  const ids = recordedRouteIdsByFile(judged.manifestJson);
+  for (const file of delta.removed) {
+    const id = ids.get(file);
+    if (id !== undefined) found[file] = id;
+  }
+  return found;
+}
+
+/**
+ * What to ask the running router for a delta: each added file's id from the
+ * record that matches the plan, each removed file's from the previous
+ * plan's record (`readPreviousPlanRouteIds`), against the page's own path.
+ * Null when any file has no such id: the router is then not asked at all,
+ * and nothing it could say passes the check.
+ */
+function routeEvidenceAsks(
+  gate: Readonly<{
+    added: readonly string[];
+    removed: readonly string[];
+    removedIds?: Readonly<Record<string, string>>;
+  }>,
+  routes: readonly RouteGateProbe[],
+  planRecord: string,
+): PreviewRouteEvidenceAsk[] | null {
+  const addedIds = recordedRouteIdsByFile(planRecord);
+  const asks: PreviewRouteEvidenceAsk[] = [];
+  for (const [index, file] of [...gate.added, ...gate.removed].entries()) {
+    const routeId =
+      index < gate.added.length
+        ? addedIds.get(file)
+        : gate.removedIds &&
+            Object.prototype.hasOwnProperty.call(gate.removedIds, file)
+          ? gate.removedIds[file]
+          : undefined;
+    if (typeof routeId !== "string" || routeId.length === 0) return null;
+    asks.push({ path: routes[index]!.path, routeId });
+  }
+  return asks;
 }
 
 function timingMs(value: unknown): number | undefined {
@@ -631,6 +904,22 @@ type RouteGateObservation = {
   probes?: number;
   /** The most recent probe, including one that timed out. */
   lastProbeTiming?: RouteProbeTiming;
+  /**
+   * What the check was judged on: `router`, the running router's own
+   * answer (with every page answered below 500), which is the only thing a
+   * check passes on; `unavailable`, nothing, because the start never got
+   * one it could take. There is no other rule: without the router's signed
+   * answer the check does not pass and the server is replaced.
+   */
+  evidence?: "router" | "unavailable";
+  /**
+   * Why the latest probe brought no answer: the probe's own word (`no-key`,
+   * `bad-mac`, `request-failed`, `refused`, ...; `ROUTE_GATE_PROBE_SCRIPT`),
+   * `no-id` (a file of the delta has no id to ask about), `unanswered` (the
+   * probe itself did not answer), `unreadable` (not an answer to what was
+   * asked). Absent when the latest probe brought one.
+   */
+  evidenceReason?: string;
 };
 
 /** The interrupted first attempt a retried start recovered from. */
@@ -1734,10 +2023,20 @@ export class CloudflareSandboxVitePreviewServer {
   /**
    * Waits, within `budgetMs`, for the running dev server to serve a route
    * delta: first the generator's record must match the files laid out (it
-   * ran again, on this plan), then the server itself must answer each added
-   * page with that route file's HTML, and each removed page without it and
-   * without a server error. The record alone proves the generator ran, not
-   * that the server renders from the new route tree.
+   * ran again, on this plan), then the server itself must say it serves the
+   * plan. The record alone proves the generator ran, not that the server
+   * renders from the new route tree.
+   *
+   * The server says so through its own router (`routeEvidencePasses`): an
+   * added file's id is in the router and its page's path matches that id; a
+   * removed file's id is gone and the path no longer matches it. And it
+   * must be able to serve that tree: every page of the delta, asked for
+   * after the router answered, is answered below 500.
+   *
+   * Nothing else passes the check. A server whose signed answer the start
+   * cannot get (no key file, a failed or refused request, a MAC that is not
+   * the key's, a file with no id to ask about) is replaced, as for any
+   * failed check; the observation says why (`evidence`, `evidenceReason`).
    */
   /**
    * Whether the workspace now stands committed for `fingerprint`, by a start
@@ -1784,8 +2083,14 @@ export class CloudflareSandboxVitePreviewServer {
   private async awaitRouteGate(
     session: PreviewServerSession,
     prepared: Parameters<typeof readPreviewRouteManifest>[1],
-    gate: Readonly<{ added: readonly string[]; removed: readonly string[] }>,
+    gate: Readonly<{
+      added: readonly string[];
+      removed: readonly string[];
+      removedIds?: Readonly<Record<string, string>>;
+    }>,
     budgetMs: number,
+    /** The container lists the server as still starting, not yet running. */
+    serverStarting = false,
   ): Promise<
     Readonly<{
       outcome: "passed" | "timeout" | "refused";
@@ -1794,6 +2099,8 @@ export class CloudflareSandboxVitePreviewServer {
       recordMs: number | null;
       probes: number;
       lastProbeTiming?: RouteProbeTiming;
+      evidence?: "router" | "unavailable";
+      evidenceReason?: string;
     }>
   > {
     const startedAt = Date.now();
@@ -1802,6 +2109,11 @@ export class CloudflareSandboxVitePreviewServer {
     let recordMs: number | null = null;
     let probes = 0;
     let lastProbeTiming: RouteProbeTiming | undefined;
+    // Whether the running router has answered in this check. Only its
+    // signed answer passes one; there is no rule for a check without it.
+    let routerAnswered = false;
+    // Why the latest probe brought none.
+    let evidenceReason: string | null = null;
     const ended = (outcome: "passed" | "timeout" | "refused") => ({
       outcome,
       capture,
@@ -1809,6 +2121,14 @@ export class CloudflareSandboxVitePreviewServer {
       recordMs,
       probes,
       ...(lastProbeTiming ? { lastProbeTiming } : {}),
+      ...(probes > 0 || evidenceReason
+        ? {
+            evidence: routerAnswered
+              ? ("router" as const)
+              : ("unavailable" as const),
+          }
+        : {}),
+      ...(evidenceReason ? { evidenceReason } : {}),
     });
     const routes: RouteGateProbe[] = [];
     for (const file of [...gate.added, ...gate.removed]) {
@@ -1816,14 +2136,6 @@ export class CloudflareSandboxVitePreviewServer {
       if (path === null) return ended("refused");
       routes.push({ path, marker: routeSourceMarker(file) });
     }
-    // A missing marker alone does not say a deleted page left the running
-    // route tree: a route with `ssr: false` or `ssr: "data-only"` is
-    // server-rendered as its pending fallback (TanStack Router's Match wraps
-    // it in ClientOnly), so its marker is never in the HTML, mounted or not.
-    // A deleted page is gone once the server answers 404, Start's answer for
-    // a path no route matches, or once a page that served its marker in this
-    // check is answered without it (another route, a splat, now serves it).
-    const servedMarker = routes.map(() => false);
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) return ended("timeout");
@@ -1836,13 +2148,30 @@ export class CloudflareSandboxVitePreviewServer {
         recordMs ??= Date.now() - startedAt;
         const left = deadline - Date.now();
         if (left <= 0) return ended("timeout");
+        const asks = routeEvidenceAsks(gate, routes, capture.manifestJson);
+        if (asks === null) {
+          // A file with no id to ask the router about: the record matches
+          // the plan and the ids of removed files were settled before the
+          // delta, so no later look changes this.
+          evidenceReason = "no-id";
+          return ended("refused");
+        }
         probes += 1;
         const probeStartedAt = performance.now();
-        const answers = await probeRoutePages(
+        const answered = await probeRoutePages(
           session,
           routes,
           Math.min(5_000, left),
+          {
+            tokenPath: previewRouteEvidenceTokenPath(prepared.workspaceRoot),
+            probePath: PREVIEW_ROUTE_EVIDENCE_PROBE_PATH,
+            queryHeader: PREVIEW_ROUTE_EVIDENCE_QUERY_HEADER,
+            nonceHeader: PREVIEW_ROUTE_EVIDENCE_NONCE_HEADER,
+            macHeader: PREVIEW_ROUTE_EVIDENCE_MAC_HEADER,
+            items: asks,
+          },
         );
+        const answers = answered?.pages;
         lastProbeTiming = {
           commandMs: Math.round(performance.now() - probeStartedAt),
           headersMs: null,
@@ -1857,20 +2186,41 @@ export class CloudflareSandboxVitePreviewServer {
           lastProbeTiming.headersMs = Math.round(headersMs);
           lastProbeTiming.bodyMs = Math.round(bodyMs);
         }
-        answers?.forEach((answer, index) => {
-          if (answer.has) servedMarker[index] = true;
-        });
-        if (
-          answers?.every((answer, index) =>
-            index < gate.added.length
-              ? answer.status === 200 && answer.has
-              : answer.status !== 0 &&
-                answer.status < 500 &&
-                !answer.has &&
-                (answer.status === 404 || servedMarker[index]),
-          )
-        ) {
-          return ended("passed");
+        const evidence = answered
+          ? parsePreviewRouteEvidence(answered.evidence, asks)
+          : null;
+        evidenceReason = evidence
+          ? null
+          : !answered
+            ? "unanswered"
+            : (answered.reason ?? "unreadable");
+        if (evidence) {
+          routerAnswered = true;
+          // The router holding (or no longer holding) a route says the
+          // tree is the plan's, not that the server can serve it: a page
+          // that is not answered, or answers a server error, is not ready
+          // whatever the router says.
+          if (
+            answers?.every(
+              (answer) => answer.status !== 0 && answer.status < 500,
+            ) &&
+            evidence.every((item, index) =>
+              routeEvidencePasses(
+                index < gate.added.length ? "added" : "removed",
+                item,
+              ),
+            )
+          ) {
+            return ended("passed");
+          }
+        } else if (evidenceReason === "no-key" && !serverStarting) {
+          // No key file to ask with. A running dev server published one
+          // before it listened and keeps it for its life, so this one never
+          // did, or could not: waiting changes nothing. The pages' answers
+          // are not a substitute (a mounted route's loader can answer 404).
+          // A server still starting may not have got that far: it is asked
+          // again, within the budget, rather than replaced while it boots.
+          return ended("refused");
         }
       } else if (
         capture.status === "refused"
@@ -2542,9 +2892,28 @@ export class CloudflareSandboxVitePreviewServer {
               ),
             );
             workspaceUpdate = "route-delta";
+            // The id each file about to be removed has in the previous
+            // plan's record, read while the disk is still that plan's: the
+            // running router is asked about that id once the file is gone.
+            const removedIds = {
+              ...Object.fromEntries(
+                Object.entries(owed?.removedIds ?? {}).filter(
+                  ([file]) => owed!.removed.includes(file) && !planned.has(file),
+                ),
+              ),
+              ...(delta.removed.length > 0
+                ? await readPreviousPlanRouteIds(
+                    session,
+                    prepared,
+                    knownDisk,
+                    delta,
+                  )
+                : {}),
+            };
             routeGate = {
               id: crypto.randomUUID(),
               processId: alreadyServing.id,
+              ...(Object.keys(removedIds).length > 0 ? { removedIds } : {}),
               added: [
                 ...new Set([
                   ...delta.added,
@@ -2923,7 +3292,13 @@ export class CloudflareSandboxVitePreviewServer {
           await Promise.all([
             resolveAddress(),
             configureLifecycle(),
-            this.awaitRouteGate(session, prepared, pendingGate, gateBudgetMs),
+            this.awaitRouteGate(
+              session,
+              prepared,
+              pendingGate,
+              gateBudgetMs,
+              alreadyServing.status === "starting",
+            ),
           ]);
       } else {
         addressResolution = await resolveAddress();
@@ -2970,6 +3345,10 @@ export class CloudflareSandboxVitePreviewServer {
           probes: gate.probes,
           ...(gate.lastProbeTiming
             ? { lastProbeTiming: gate.lastProbeTiming }
+            : {}),
+          ...(gate.evidence ? { evidence: gate.evidence } : {}),
+          ...(gate.evidenceReason
+            ? { evidenceReason: gate.evidenceReason }
             : {}),
         };
         if (gate.outcome === "passed") {

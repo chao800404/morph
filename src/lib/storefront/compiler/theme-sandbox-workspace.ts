@@ -70,6 +70,11 @@ import {
   themePreviewStartClientSource,
   themePreviewStartWorkerSource,
 } from "./theme-preview-start-runtime";
+import {
+  THEME_PREVIEW_ROUTE_EVIDENCE_PATH,
+  previewRouteEvidenceTokenPluginSource,
+  themePreviewRouteEvidenceSource,
+} from "./theme-preview-route-evidence";
 import { resolveThemeStartServerEntry } from "./theme-start-toolchain";
 import { themePrerenderOptions } from "./theme-prerender";
 import {
@@ -713,8 +718,15 @@ export function planThemeSandboxWorkspace({
           pinRequestSnapshot: true,
           stampServedContent: false,
           preloadBridge: true,
+          routeEvidence: true,
         },
       ),
+    );
+    // What the running server's own router says about a route delta, for
+    // the start that laid it out (theme-preview-route-evidence.ts).
+    queueWorkspaceFile(
+      `${workspaceRoot}/${THEME_PREVIEW_ROUTE_EVIDENCE_PATH}`,
+      themePreviewRouteEvidenceSource(),
     );
     queueWorkspaceFile(
       `${workspaceRoot}/${THEME_PREVIEW_START_CLIENT_PATH}`,
@@ -957,6 +969,11 @@ const previewSsrRouteDeletePlugin = ${
       ? themePreviewSsrRouteDeletePluginSource(hostWorkspaceRoot)
       : "null"
   };
+// The dev server's token for its route evidence, kept outside this workspace
+// and handed to the server graph only; see theme-preview-route-evidence.ts.
+const previewRouteEvidenceTokenPlugin = ${
+    startPreview ? previewRouteEvidenceTokenPluginSource(hostWorkspaceRoot) : "null"
+  };
 
 // Vite's own HMR client and Refresh runtime, which only a dev server asks for.
 // Allowed while serving the Live Preview and refused during a build, so the
@@ -1188,6 +1205,7 @@ export default defineConfig({
     ...(previewContentPlugin ? [previewContentPlugin] : []),
     ...(previewHttpHmrPlugin ? [previewHttpHmrPlugin] : []),
     ...(previewSsrRouteDeletePlugin ? [previewSsrRouteDeletePlugin] : []),
+    ...(previewRouteEvidenceTokenPlugin ? [previewRouteEvidenceTokenPlugin] : []),
     cloudflare({
       viteEnvironment: { name: "ssr" },
       inspectorPort: false,
