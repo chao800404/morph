@@ -15,5 +15,6 @@ export const TARGET = Object.freeze({
   titles: Object.freeze([
     "Start preview content sync on the container transport › a saved edit reaches the running preview's server without a restart",
     "Start preview content sync on the container transport › a page added, then deleted, is served by the same dev server in the same frame",
+    "Start preview content sync on the container transport › a page with ssr: false or data-only, added then deleted, is served by the same dev server",
   ]),
 });
