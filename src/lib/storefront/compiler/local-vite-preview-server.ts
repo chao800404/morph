@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createLogger, createServer, type ViteDevServer } from "vite";
+import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
   LocalThemeWorkspaceWriter,
   writeFileAtomically,
@@ -1173,12 +1174,16 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               // and it is harmful: a restart drops every connection, and a
               // frame loading its first modules at that moment never comes up
               // (see holdsSameContent for how a stale event reaches it).
+              // A save's temporary file is none of the Theme's either:
+              // chokidar's own "~" filter holds only for inotify with
+              // `atomic`, never for macOS FSEvents (ATOMIC_WRITE_TEMP_PATTERN).
               watch: {
                 usePolling: false,
                 ignored: [
                   (watched: string) =>
                     path.resolve(watched) ===
                     path.resolve(root, "vite.config.ts"),
+                  ATOMIC_WRITE_TEMP_PATTERN,
                 ],
               },
             },

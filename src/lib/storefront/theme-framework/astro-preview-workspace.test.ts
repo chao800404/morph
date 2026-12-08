@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { ATOMIC_WRITE_TEMP_PATTERN } from "../compiler/atomic-write-temp";
 import { THEME_PREVIEW_BRIDGE_PATH } from "../compiler/theme-preview-bridge-entry";
 import {
   THEME_PREVIEW_START_CLIENT_PATH,
@@ -128,6 +129,11 @@ describe("an Astro Live Preview workspace", () => {
     expect(integration).toContain('name: "morph-preview-http-hmr"');
     expect(integration).toContain("fs: { strict: true, allow: [");
     expect(integration).toContain('"astro"');
+    // Polling sees every file; a save's temporary file is none of the
+    // Theme's (atomicWriteTempPath).
+    expect(integration).toContain(
+      `watch: { usePolling: true, interval: 100, ignored: [${ATOMIC_WRITE_TEMP_PATTERN}] },`,
+    );
     // Never the shared toolchain's own cache.
     expect(integration).toContain(
       'const depsCacheDir = path.join(workspaceRoot, ".vite");',

@@ -151,9 +151,11 @@ describe("the two Live Preview transports", () => {
     expect(local).toContain("so an origin is");
     // The local transport takes every serving decision from the config except
     // the watcher, which it overrides for the reason above.
+    // Both ignore a save's temporary file (ATOMIC_WRITE_TEMP_PATTERN).
     expect(sandboxConfig).toContain(
-      "watch: isLivePreview\n  ? { usePolling: true, interval: 100 }",
+      "watch: isLivePreview\n  ? { usePolling: true, interval: 100, ignored: [${ATOMIC_WRITE_TEMP_PATTERN}] }",
     );
     expect(local).toContain("watch: { usePolling: false }");
+    expect(local).toContain("                  ATOMIC_WRITE_TEMP_PATTERN,\n");
   });
 });

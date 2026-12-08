@@ -182,6 +182,48 @@ describe("replacing a file a dev server may be reading", () => {
     expect((await fs.stat(target)).mode & 0o777).toBe(0o755);
   });
 
+  it("creates its temporary file with the mode of the file it replaces, never broader", async () => {
+    const { root, writer } = await workspace();
+    const target = path.join(root, "private.json");
+    await writer.writeFile("/workspace/private.json", "{}");
+    await fs.chmod(target, 0o600);
+
+    // The temporary file's mode as it is the moment it exists, before
+    // anything could chmod it.
+    const created: number[] = [];
+    const realWriteFile = fs.writeFile.bind(fs);
+    const spy = vi.spyOn(fs, "writeFile").mockImplementation((async (
+      file: string,
+      ...rest: unknown[]
+    ) => {
+      await (realWriteFile as (...args: unknown[]) => Promise<void>)(file, ...rest);
+      if (String(file).endsWith(".morph-write~")) {
+        created.push((await fs.stat(String(file))).mode & 0o777);
+      }
+    }) as never);
+    try {
+      await writer.writeFile("/workspace/private.json", '{"secret":1}');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(created).toEqual([0o600]);
+    expect((await fs.stat(target)).mode & 0o777).toBe(0o600);
+  });
+
+  it("replaces a file whose name is as long as a filesystem allows", async () => {
+    const { root, writer } = await workspace();
+    // 255 bytes, the one-name limit of ext4, APFS and overlayfs, and within
+    // the Theme path schema's 255 characters.
+    const name = `${"a".repeat(251)}.tsx`;
+    await writer.writeFile(`/workspace/${name}`, "first");
+
+    await writer.writeFile(`/workspace/${name}`, "second");
+
+    await expect(fs.readFile(path.join(root, name), "utf8")).resolves.toBe("second");
+    expect(await fs.readdir(root)).toEqual([name]);
+  });
+
   it("removes its temporary file when the replacement fails", async () => {
     const { root, writer } = await workspace();
     // A directory where the file would go: the rename cannot replace it.

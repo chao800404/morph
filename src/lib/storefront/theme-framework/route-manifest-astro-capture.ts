@@ -21,6 +21,7 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { isAtomicWriteTempPath } from "../compiler/atomic-write-temp";
 import type {
   AstroRouteManifest,
   AstroRouteManifestNode,
@@ -117,7 +118,9 @@ export function astroRouteManifest(input: {
 /**
  * The key's inputs as they are on disk, by workspace-relative POSIX path:
  * every file under the pages directory, and the Theme's Astro config files
- * at the root (`isAstroRouteManifestInput`).
+ * at the root (`isAstroRouteManifestInput`). Never a save's temporary file
+ * (ATOMIC_WRITE_TEMP_PATTERN): live or left by a crash, it is none of the
+ * files Core laid out and keys.
  */
 function readKeyFiles(root: string): Array<{ path: string; content: string }> {
   const files: Array<{ path: string; content: string }> = [];
@@ -139,7 +142,7 @@ function readKeyFiles(root: string): Array<{ path: string; content: string }> {
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(absolute);
-      else if (entry.isFile()) {
+      else if (entry.isFile() && !isAtomicWriteTempPath(entry.name)) {
         files.push({
           path: posix(path.relative(root, absolute)),
           content: fs.readFileSync(absolute, "utf8"),

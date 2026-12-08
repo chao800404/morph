@@ -1,3 +1,4 @@
+import { isAtomicWriteTempPath } from "./atomic-write-temp";
 import {
   isBinaryWorkspaceFile,
   runWithConcurrency,
@@ -79,8 +80,18 @@ export async function verifyWorkspaceOnDisk(
   }
   if (!listed.success) return { ok: false, reason: "unlistable" };
   // A file the plan does not know about can still be imported, and only a
-  // full write removes it.
-  if (unplannedWorkspaceFiles(listed.files, plannedFiles).length > 0) {
+  // full write removes it. A save's temporary file is not such a file
+  // (ATOMIC_WRITE_TEMP_PATTERN): no Theme path can name it, no module graph,
+  // route generator or preview watcher takes it, and the route manifest's
+  // capture skips it, so a live one or one a crash left cannot change what
+  // is served. It is left out here rather than removed: a live one belongs
+  // to a write still running, which a removal would fail. A stranded one is
+  // removed by the next full write, like any file the plan does not hold.
+  if (
+    unplannedWorkspaceFiles(listed.files, plannedFiles).some(
+      (filePath) => !isAtomicWriteTempPath(filePath),
+    )
+  ) {
     return { ok: false, reason: "unplanned-files" };
   }
 

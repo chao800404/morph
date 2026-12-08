@@ -164,6 +164,67 @@ describe("the container's fenced write", () => {
     expect(readdirSync(path.join(root, "src"))).toEqual(["Hero.tsx"]);
   });
 
+  it("creates the temporary file with the mode of the file it replaces, never broader", () => {
+    const target = path.join(root, HERO);
+    writeFileSync(target, "hero v1");
+    chmodSync(target, 0o600);
+    // Records each temporary file's mode the moment its write returns,
+    // before the script could chmod it.
+    const log = path.join(dir, "created-modes.log");
+    const preload = path.join(dir, "record-created-modes.cjs");
+    writeFileSync(
+      preload,
+      `const fs = require("node:fs");
+const write = fs.writeFileSync;
+fs.writeFileSync = function (file, ...rest) {
+  const result = write.call(this, file, ...rest);
+  if (String(file).endsWith(".morph-write~")) {
+    fs.appendFileSync(${JSON.stringify(log)}, require("node:path").basename(String(file)) + " " + (fs.statSync(file).mode & 0o777).toString(8) + "\\n");
+  }
+  return result;
+};
+`,
+    );
+
+    const result = spawnSync(
+      "node",
+      [
+        "--require",
+        preload,
+        ...prepare({
+          op: "write",
+          root,
+          files: [{ path: HERO, content: "hero v2, private", fence: 2 }],
+        }),
+      ],
+      { encoding: "utf8" },
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(read(HERO)).toBe("hero v2, private");
+    const heroTemps = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => line.startsWith(".Hero.tsx."));
+    expect(heroTemps.map((line) => line.split(" ")[1])).toEqual(["600"]);
+    expect(statSync(target).mode & 0o777).toBe(0o600);
+  });
+
+  it("replaces a file whose name is as long as a filesystem allows", () => {
+    // 255 bytes, the one-name limit of ext4 and overlayfs, and within the
+    // Theme path schema's 255 characters.
+    const name = `${"a".repeat(251)}.tsx`;
+    writeFileSync(path.join(root, name), "first");
+
+    run({
+      op: "write",
+      root,
+      files: [{ path: name, content: "second", fence: 1 }],
+    });
+
+    expect(read(name)).toBe("second");
+  });
+
   it("ends on the newest version however concurrent writes interleave", async () => {
     // Ten processes race to write versions 1..10 in shuffled order. Whatever
     // order they take the lock in, a lower version can never land after a

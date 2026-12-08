@@ -49,6 +49,7 @@ import {
   astroPreviewMarkerNonce,
 } from "./astro-preview-locate";
 import { isRouteManifestRecordsPath } from "../compiler/theme-workspace-path";
+import { ATOMIC_WRITE_TEMP_PATTERN } from "../compiler/atomic-write-temp";
 import {
   astroRouteManifestHookSource,
   astroRouteManifestWorkspaceFiles,
@@ -307,7 +308,9 @@ export function morphAstroPreview() {
               fs: { strict: true, allow: ${JSON.stringify(options.fsAllow)} },
               // A container's writes arrive through the Sandbox API, not as
               // filesystem events; the local transport overrides this.
-              watch: { usePolling: true, interval: 100 },
+              // Polling sees a save's temporary file too: ignored, as none of
+              // the Theme's (ATOMIC_WRITE_TEMP_PATTERN).
+              watch: { usePolling: true, interval: 100, ignored: [${ATOMIC_WRITE_TEMP_PATTERN}] },
               hmr: { path: ${JSON.stringify(THEME_PREVIEW_SERVER_HMR_PATH)} },
             },
           },
