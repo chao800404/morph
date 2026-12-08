@@ -1492,6 +1492,12 @@ const ROUTE_CHANGE_LEAVE_WAIT_MS = 3_000;
  * a route change, before it is reconnected instead.
  */
 const ROUTE_CHANGE_RELOAD_WAIT_MS = 15_000;
+/**
+ * How long after a page add settles the frame's structure report of that
+ * page still belongs to the add. A later one is the author coming back to
+ * the page, and is not logged against the add.
+ */
+const PAGE_STRUCTURE_TIMING_WAIT_MS = 60_000;
 /** The origin of a URL, or null when it is not one this can read. */
 function safeOrigin(url: string): string | null {
   try {
@@ -6551,6 +6557,20 @@ export function VisualEditorShell({
     serverWarmSyncMs?: number;
     warmSyncStatus?: "applied" | "fallback" | "failed";
   } | null>(null);
+  /**
+   * An added page the editor has asked the frame to open and the frame has
+   * not yet reported. `[preview-page-timing]` above ends when the route
+   * change settles, which is before that switch; this carries the same
+   * operation on to the first structure report naming the page, from the
+   * document that was in the frame when the add settled.
+   */
+  const pageStructureTimingRef = useRef<{
+    routePath: string;
+    confirmedAt: number;
+    appliedAt: number;
+    previewKey: string | null;
+    readyRound: number;
+  } | null>(null);
   const routeChangeAfterLeavingRef = useRef<string | null>(null);
   const routeChangeLeaveTimerRef = useRef<number | null>(null);
   const pendingRouteChangeAnnounceRef = useRef<(() => void) | null>(null);
@@ -6576,8 +6596,18 @@ export function VisualEditorShell({
   const settleRouteChange = useCallback((reconnect: boolean) => {
     const timing = pageOpTimingRef.current;
     pageOpTimingRef.current = null;
+    if (reconnect || timing) pageStructureTimingRef.current = null;
     if (!reconnect && timing) {
       const now = Date.now();
+      if (timing.op === "add" && routeChangeGoToRef.current !== null) {
+        pageStructureTimingRef.current = {
+          routePath: routeChangeGoToRef.current,
+          confirmedAt: timing.confirmedAt,
+          appliedAt: now,
+          previewKey: previewKeyRef.current,
+          readyRound: previewReadyRoundRef.current,
+        };
+      }
       console.info(
         "[preview-page-timing]",
         JSON.stringify({
@@ -8659,6 +8689,7 @@ export function VisualEditorShell({
         sourcePath: optimisticSourcePath,
         kind: "adding",
       });
+      pageStructureTimingRef.current = null;
       pageOpTimingRef.current = {
         op: "add",
         routePath: optimisticRoutePath,
@@ -8933,6 +8964,7 @@ export function VisualEditorShell({
         sourcePath: route.sourcePath,
         kind: "deleting",
       });
+      pageStructureTimingRef.current = null;
       pageOpTimingRef.current = {
         op: "delete",
         routePath: route.path,
@@ -15511,6 +15543,44 @@ export function VisualEditorShell({
           previewReadyRoundRef.current,
           message.routePath,
         );
+        const structureTiming = pageStructureTimingRef.current;
+        if (
+          structureTiming !== null &&
+          (structureTiming.previewKey !== previewKey ||
+            structureTiming.readyRound !== previewReadyRoundRef.current)
+        ) {
+          // Another frame, or this one with a new document: whatever it
+          // reports is that document coming up, not the add's switch.
+          pageStructureTimingRef.current = null;
+        } else if (
+          structureTiming !== null &&
+          message.routePath !== undefined &&
+          previewStructureMatchesRoute(
+            message.routePath,
+            structureTiming.routePath,
+          )
+        ) {
+          // The first report naming the added page. It is when the report
+          // was received, which is not a measure of the page being painted.
+          pageStructureTimingRef.current = null;
+          const now = Date.now();
+          if (
+            now - structureTiming.appliedAt <=
+            PAGE_STRUCTURE_TIMING_WAIT_MS
+          ) {
+            console.info(
+              "[preview-page-timing]",
+              JSON.stringify({
+                op: "add",
+                routePath: structureTiming.routePath,
+                phase: "structure-reported",
+                appliedToStructureReportedMs: now - structureTiming.appliedAt,
+                // Confirm to that report being received.
+                structureReportedMs: now - structureTiming.confirmedAt,
+              }),
+            );
+          }
+        }
         const previousFrameRoute = frameRouteRef.current;
         const frameRecord = previewFrameRecordRef.current;
         const returnedToEditorPage =
