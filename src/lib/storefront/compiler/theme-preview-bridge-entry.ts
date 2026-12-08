@@ -3,6 +3,7 @@ import {
   THEME_PREVIEW_BRIDGE_READY_EVENT,
   THEME_PREVIEW_BRIDGE_STARTED_EVENT,
 } from "./theme-preview-diagnostic-script";
+import { THEME_PREVIEW_HMR_FAILED_EVENT } from "./theme-preview-dev-server";
 
 /**
  * The script a Live Preview page runs so the editor can find content in it.
@@ -1706,6 +1707,12 @@ let pendingStyleRevision = null;
 let latestBridgeStyleRevision = 0;
 let previewHmrCursor = 0;
 let previewHmrApplyQueue = Promise.resolve();
+/**
+ * Set once Vite's client reports a hot update it could not import. The page's
+ * first script reloads the document on the same event, so from then on this
+ * document confirms no revision as applied.
+ */
+let reloadingAfterFailedHotUpdate = false;
 const prunedFixedPagePaths = new Set();
 const previewHmrCursorReady = fetch(
   "/__morph-theme-preview__/_morph/hmr?cursor=1",
@@ -1980,6 +1987,15 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
 
 function acknowledgePendingStyleRevision(fixedPageApplied = false) {
   if (pendingStyleRevision === null || !channel) return;
+  // A module of this update failed to import: Vite gave up on it but still
+  // finished the update, and the page is reloading. Nothing here was applied;
+  // the document that loads next answers through its own handshake.
+  if (reloadingAfterFailedHotUpdate) {
+    console.info(
+      "[preview-hmr] outcome=failed-hot-import revision=" + pendingStyleRevision,
+    );
+    return;
+  }
   const styleRevision = pendingStyleRevision;
   pendingStyleRevision = null;
   postPreviewToEditorMessage(
@@ -2049,6 +2065,13 @@ function scheduleSelectedTargetReport() {
  * selected nothing at all until this was echoed back.
  */
 let selectionRevision = 0;
+
+// Fired synchronously from the patched Vite client's warnFailedUpdate, before
+// Vite resolves the update it gave up on, for circular and ordinary imports
+// alike (theme-preview-dev-server). The page's first script reloads on it.
+window.addEventListener("${THEME_PREVIEW_HMR_FAILED_EVENT}", () => {
+  reloadingAfterFailedHotUpdate = true;
+});
 
 if (import.meta.hot) {
   // afterUpdate names one Vite payload, not the whole written revision. A

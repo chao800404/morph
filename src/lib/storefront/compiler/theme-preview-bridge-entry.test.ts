@@ -6,6 +6,7 @@ import {
   THEME_PREVIEW_BRIDGE_PATH,
 } from "./theme-preview-bridge-entry";
 import { GENERATED_PREVIEW_BRIDGE_SOURCES } from "./preview-bridge-sources.generated";
+import { THEME_PREVIEW_HMR_FAILED_EVENT } from "./theme-preview-dev-server";
 import { themePreviewContentModuleSource } from "./theme-preview-content";
 import { selectionFieldRefusal } from "@/lib/storefront/editor/preview-dom";
 import { parsePreviewToEditorEnvelope } from "@/lib/storefront/editor/preview-protocol";
@@ -1333,6 +1334,144 @@ describe("confirming the Theme source the editor is waiting on", () => {
       BRIDGE.indexOf("function acknowledgePendingStyleRevision("),
     );
     expect(acknowledgment).toContain("pendingStyleRevision = null;");
+  });
+});
+
+describe("a hot update whose module import failed", () => {
+  // Vite runs dispose, swallows the rejected import and completes the update;
+  // its patched client fires the HMR-failed event and the page's first script
+  // reloads the document. Until that navigation commits, the bridge must not
+  // tell the editor the revision it was waiting on was applied.
+  const fixedPage = { routePath: "/added", added: true };
+  const ordinaryEntries = [
+    {
+      sequence: 1,
+      payload: {
+        type: "update",
+        updates: [{ type: "js-update", path: "/src/root.tsx", acceptedPath: "/src/root.tsx" }],
+      },
+    },
+  ];
+  const fixedPageEntries = [
+    {
+      sequence: 1,
+      payload: {
+        type: "update",
+        updates: [
+          { type: "js-update", path: "/src/routes/added.tsx", acceptedPath: "/src/routes/added.tsx" },
+        ],
+      },
+    },
+  ];
+
+  /** One preview document: the bridge's apply queue and its hot listeners. */
+  function openDocument(entries: unknown[], importFails: boolean) {
+    const before = BRIDGE.indexOf("let pendingStyleRevision = null;");
+    const routeTree = BRIDGE.indexOf("async function applyFixedPageRouteTree(");
+    const queue = BRIDGE.indexOf("function fixedPageHmrRefusal(");
+    const end = BRIDGE.indexOf("/** Coalesces a React commit");
+    const hotSource = BRIDGE.slice(
+      BRIDGE.indexOf("let selectionRevision = 0;"),
+      BRIDGE.indexOf("/** The sibling of the dragged element"),
+    ).replaceAll("import.meta.hot", "hot");
+    const listeners = new Map<string, Array<(event: Event) => void>>();
+    const page = {
+      addEventListener: (name: string, listener: (event: Event) => void) => {
+        listeners.set(name, [...(listeners.get(name) ?? []), listener]);
+      },
+      dispatchEvent: (event: Event) => {
+        for (const listener of listeners.get(event.type) ?? []) listener(event);
+        return true;
+      },
+    };
+    const apply = vi.fn(async () => {
+      // What the patched client's warnFailedUpdate does, before Vite resolves
+      // the update it has given up on.
+      if (importFails) page.dispatchEvent(new Event(THEME_PREVIEW_HMR_FAILED_EVENT));
+    });
+    const fetch = vi.fn(async () =>
+      new Response(JSON.stringify({ sequence: 0, entries })),
+    );
+    const posted: Array<{ type: string; styleRevision?: number }> = [];
+    const run = new Function(
+      "fetch",
+      "globalThis",
+      "window",
+      "hot",
+      "channel",
+      "postPreviewToEditorMessage",
+      "reportStructure",
+      "applyFixedPageRouteTree",
+      "lastRestoreTarget",
+      "console",
+      BRIDGE.slice(before, routeTree) +
+        BRIDGE.slice(queue, end) +
+        "\n" +
+        hotSource +
+        "\nreturn (revision, fixedPage) => {" +
+        " pendingStyleRevision = revision;" +
+        " applyWrittenThemeRevision(revision, fixedPage);" +
+        " return previewHmrApplyQueue; };",
+    );
+    const write = run(
+      fetch,
+      { __morphApplyViteHmrPayload: apply },
+      page,
+      { on: () => {} },
+      {},
+      (message: { type: string; styleRevision?: number }) => posted.push(message),
+      () => {},
+      vi.fn(async () => {}),
+      null,
+      { info: () => {} },
+    ) as (revision: number, fixedPage?: unknown) => Promise<void>;
+    return { write, posted, apply };
+  }
+
+  const cases = [
+    ["an ordinary file update", ordinaryEntries, undefined],
+    ["a fixed-page update", fixedPageEntries, fixedPage],
+  ] as const;
+
+  it.each(cases)(
+    "sends no applied acknowledgement for that revision (%s)",
+    async (_name, entries, page) => {
+      const document = openDocument([...entries], true);
+      await document.write(7, page);
+      expect(document.apply).toHaveBeenCalled();
+      expect(document.posted.map((message) => message.type)).not.toContain(
+        "morph:storefront-preview-theme-files-applied",
+      );
+    },
+  );
+
+  it.each(cases)(
+    "still acknowledges an update that succeeded (%s)",
+    async (_name, entries, page) => {
+      const document = openDocument([...entries], false);
+      await document.write(7, page);
+      expect(document.posted).toEqual([
+        expect.objectContaining({
+          type: "morph:storefront-preview-theme-files-applied",
+          styleRevision: 7,
+        }),
+      ]);
+    },
+  );
+
+  it("acknowledges a later revision in the document that loads next", async () => {
+    const failed = openDocument([...ordinaryEntries], true);
+    await failed.write(7);
+    expect(failed.posted).toEqual([]);
+
+    const next = openDocument([...ordinaryEntries], false);
+    await next.write(8);
+    expect(next.posted).toEqual([
+      expect.objectContaining({
+        type: "morph:storefront-preview-theme-files-applied",
+        styleRevision: 8,
+      }),
+    ]);
   });
 });
 
