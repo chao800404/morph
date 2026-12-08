@@ -1547,10 +1547,14 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     // The generation this write produced, so the editor can adopt exactly the
     // change it caused. Adopting whatever is current instead would silently
     // swallow a change someone else made in between.
+    //
+    // `file` is the row this write created, id and version included, so the
+    // editor can list the page without a second read of the whole workspace.
     return ok("Page added", {
       sourcePath: plan.sourcePath,
       routePath: plan.routePath,
       sourceGeneration,
+      file: savedFile,
       pageWriteMs,
       ...(previewSync ? { previewSync } : {}),
     });

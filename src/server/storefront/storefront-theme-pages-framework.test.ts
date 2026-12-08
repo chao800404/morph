@@ -165,6 +165,37 @@ describe("adding and deleting a page on a Start Theme", () => {
     },
   );
 
+  // The editor lists a new page from this response alone, so the response
+  // must carry the row the write created (id and version included) and the
+  // generation that write produced, not a later one.
+  it("returns the file its own add created, with the generation that write produced", async () => {
+    recorded.readThemeFramework.mockResolvedValue(null);
+    const savedFile = {
+      id: "file-new",
+      storefrontId: "sf1",
+      themeId: "th1",
+      path: "src/routes/journal.tsx",
+      content: "export {};",
+      mimeType: "text/tsx",
+      isEntry: false,
+      version: 1,
+      createdAt: "2026-10-31T00:00:00.000Z",
+      updatedAt: "2026-10-31T00:00:00.000Z",
+      sourceGeneration: 4,
+    };
+    store.saveFile.mockResolvedValue(savedFile);
+    store.getSourceGeneration.mockResolvedValue(9);
+
+    const created = (await create()) as Result & {
+      data?: { file?: unknown; sourceGeneration?: number; sourcePath?: string };
+    };
+
+    expect(created).toMatchObject({ success: true });
+    expect(created.data?.sourcePath).toBe("src/routes/journal.tsx");
+    expect(created.data?.sourceGeneration).toBe(4);
+    expect(created.data?.file).toEqual(savedFile);
+  });
+
   // The delete's batch commits only at the generation it expected, and
   // advances it by one. Reading the generation again afterwards can return
   // a later writer's: an editor that adopted it would then save over that

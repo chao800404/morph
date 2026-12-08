@@ -329,7 +329,7 @@ async function mountWarmStartEditor() {
   vi.mocked(startThemePreviewServer).mockClear();
   onSearchChange.mockClear();
   log = [];
-  return { onSearchChange };
+  return { onSearchChange, client };
 }
 
 beforeEach(() => {
@@ -602,5 +602,293 @@ describe("VisualEditorShell warm add-page delta", () => {
     expect(toast.warning).toHaveBeenCalledWith(
       "Page added, but Live Preview sync failed; retrying preview…",
     );
+  });
+
+  describe("commit-first page switch", () => {
+    const addedRoute = "/commit-first";
+    const addedSource = "src/routes/commit-first.tsx";
+    const treeKey = () =>
+      storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey;
+
+    const appliedResponse = (generation = 4) => ({
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath: addedSource,
+        routePath: addedRoute,
+        sourceGeneration: generation,
+        file: file(addedSource, HOME_SOURCE, 1),
+        pageWriteMs: 40,
+        previewSync: {
+          status: "applied",
+          attemptId: "warm-attempt-commit-first",
+          sourceGeneration: generation,
+          verifiedFixedPage: {
+            routePath: addedRoute,
+            added: true,
+            sourceGeneration: generation,
+          },
+          timings: { reusedProcess: true },
+          syncMs: 200,
+        },
+      },
+    });
+
+    const submitAdd = () => {
+      fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+      const dialog = screen.getByRole("dialog", { name: "Add page" });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+        target: { value: addedRoute },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+    };
+
+    const confirmCanvas = async () => {
+      await waitFor(() =>
+        expect(
+          log.some(
+            (entry) =>
+              entry.type === "morph:storefront-preview-theme-files-written" &&
+              entry.fixedPage?.routePath === addedRoute,
+          ),
+        ).toBe(true),
+      );
+      const written = log
+        .filter(
+          (entry) =>
+            entry.type === "morph:storefront-preview-theme-files-written",
+        )
+        .at(-1)!;
+      fromPreview({
+        type: "morph:storefront-preview-theme-files-applied",
+        styleRevision: written.styleRevision,
+        fixedPageApplied: true,
+      });
+      await flush();
+    };
+
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const heldPaths = (client: QueryClient) =>
+      (
+        client.getQueryData(treeKey()) as
+          | ReturnType<typeof treeAt>
+          | undefined
+      )?.files.map((entry) => entry.path) ?? [];
+    const heldGeneration = (client: QueryClient) =>
+      (client.getQueryData(treeKey()) as ReturnType<typeof treeAt> | undefined)
+        ?.sourceGeneration;
+
+    it("closes the dialog on submit, lists the page from the response and switches once the canvas confirms, while the full file list is still unread", async () => {
+      const { onSearchChange, client } = await mountWarmStartEditor();
+      vi.mocked(listStorefrontThemeFiles).mockImplementation(
+        () => new Promise(() => {}) as never,
+      );
+      const create = deferred<ReturnType<typeof appliedResponse>>();
+      createThemePage.mockReturnValue(create.promise);
+
+      submitAdd();
+      // The dialog is gone and the sidebar says so before the server answers.
+      expect(screen.queryByRole("dialog", { name: "Add page" })).toBeNull();
+      expect(within(panel()).getByText("Adding…")).toBeTruthy();
+      expect(heldPaths(client)).not.toContain(addedSource);
+
+      create.resolve(appliedResponse());
+      await confirmCanvas();
+
+      expect(heldPaths(client)).toContain(addedSource);
+      expect(heldGeneration(client)).toBe(4);
+      await waitFor(() =>
+        expect(onSearchChange).toHaveBeenCalledWith(
+          expect.objectContaining({ routePath: addedRoute }),
+        ),
+      );
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+      expect(startThemePreviewServer).not.toHaveBeenCalled();
+    });
+
+    it("does not switch before the canvas confirms the same operation", async () => {
+      const { onSearchChange } = await mountWarmStartEditor();
+      vi.mocked(listStorefrontThemeFiles).mockImplementation(
+        () => new Promise(() => {}) as never,
+      );
+      createThemePage.mockResolvedValue(appliedResponse());
+
+      submitAdd();
+      await waitFor(() =>
+        expect(
+          log.some(
+            (entry) =>
+              entry.type === "morph:storefront-preview-theme-files-written",
+          ),
+        ).toBe(true),
+      );
+      await flush();
+      expect(onSearchChange).not.toHaveBeenCalled();
+    });
+
+    it("keeps the committed page when the background list arrives late from before the write", async () => {
+      const { onSearchChange, client } = await mountWarmStartEditor();
+      const late = deferred<unknown>();
+      vi.mocked(listStorefrontThemeFiles).mockImplementation(
+        () => late.promise as never,
+      );
+      createThemePage.mockResolvedValue(appliedResponse());
+
+      submitAdd();
+      await confirmCanvas();
+      await waitFor(() =>
+        expect(onSearchChange).toHaveBeenCalledWith(
+          expect.objectContaining({ routePath: addedRoute }),
+        ),
+      );
+
+      // A list read at generation 3 (before the write) answers last.
+      late.resolve({ success: true, message: "ok", data: treeAt(3) });
+      await flush();
+      await flush();
+
+      expect(heldPaths(client)).toContain(addedSource);
+      expect(heldGeneration(client)).toBe(4);
+      expect(startThemePreviewServer).not.toHaveBeenCalled();
+    });
+
+    it("keeps the committed page and does not fail the preview when the background refresh fails", async () => {
+      const { onSearchChange, client } = await mountWarmStartEditor();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+        success: false,
+        message: "boom",
+        error: "LIST_FAILED",
+      } as never);
+      createThemePage.mockResolvedValue(appliedResponse());
+
+      submitAdd();
+      await confirmCanvas();
+      await waitFor(() =>
+        expect(onSearchChange).toHaveBeenCalledWith(
+          expect.objectContaining({ routePath: addedRoute }),
+        ),
+      );
+      await flush();
+
+      expect(heldPaths(client)).toContain(addedSource);
+      expect(heldGeneration(client)).toBe(4);
+      expect(startThemePreviewServer).not.toHaveBeenCalled();
+    });
+
+    it("does not overwrite a newer list another tab has already put in the cache, and still lets the full list decide", async () => {
+      const { client } = await mountWarmStartEditor();
+      const otherTabSource = "src/routes/other-tab.tsx";
+      const bothPages = treeAt(5, [
+        file(addedSource, HOME_SOURCE, 1),
+        file(otherTabSource, HOME_SOURCE, 1),
+      ]);
+      vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: bothPages,
+      } as never);
+      const create = deferred<ReturnType<typeof appliedResponse>>();
+      createThemePage.mockReturnValue(create.promise);
+
+      submitAdd();
+      // Another tab's later write was read back into this tab first.
+      act(() => {
+        client.setQueryData(treeKey(), bothPages as never);
+      });
+      create.resolve(appliedResponse(4));
+      await flush();
+      await flush();
+
+      expect(heldGeneration(client)).toBe(5);
+      expect(heldPaths(client)).toEqual(
+        expect.arrayContaining([addedSource, otherTabSource]),
+      );
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+    });
+
+    it("falls back to the full list when the response does not carry the file", async () => {
+      const { client } = await mountWarmStartEditor();
+      vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
+      } as never);
+      const response = appliedResponse();
+      createThemePage.mockResolvedValue({
+        ...response,
+        data: { ...response.data, file: undefined },
+      });
+
+      submitAdd();
+      await confirmCanvas();
+      await waitFor(() => expect(heldPaths(client)).toContain(addedSource));
+      expect(listStorefrontThemeFiles).toHaveBeenCalled();
+    });
+
+    it("reads the workspace back when the response is lost and adopts the page that did land", async () => {
+      await mountWarmStartEditor();
+      vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
+      } as never);
+      createThemePage.mockRejectedValue(new Error("Worker exceeded CPU limit"));
+
+      submitAdd();
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith(`Added ${addedRoute}`),
+      );
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+      expect(
+        useThemeWorkspaceStore.getState().getAcceptedSourceGeneration(scope),
+      ).toBe(4);
+      expect(toast.error).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(within(panel()).queryByText("Adding…")).toBeNull(),
+      );
+    });
+
+    it("does not call a lost write added or resend it when the read-back does not show the page", async () => {
+      await mountWarmStartEditor();
+      createThemePage.mockRejectedValue(new Error("Worker exceeded CPU limit"));
+
+      submitAdd();
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(
+          expect.stringContaining(`Could not confirm that ${addedRoute} was added`),
+          expect.anything(),
+        ),
+      );
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+      await waitFor(() =>
+        expect(within(panel()).queryByText("Adding…")).toBeNull(),
+      );
+    });
+
+    it("says it could not confirm when the read-back itself fails", async () => {
+      await mountWarmStartEditor();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(listStorefrontThemeFiles).mockRejectedValue(new Error("offline"));
+      createThemePage.mockRejectedValue(new Error("offline"));
+
+      submitAdd();
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(
+          expect.stringContaining("Could not confirm"),
+          expect.anything(),
+        ),
+      );
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+    });
   });
 });

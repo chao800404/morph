@@ -574,6 +574,11 @@ import {
 } from "@/lib/storefront/store/theme-workspace-store";
 import { storefrontCommentQueries } from "../-queries/storefront-comment.queries";
 import { storefrontThemeFileQueries } from "../-queries/storefront-theme-files.queries";
+import {
+  committedPageFromResponse,
+  mergeRefreshedThemeFiles,
+  withCommittedPage,
+} from "./editor-committed-page";
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
 import {
   EditorAssistantPanel,
@@ -6578,10 +6583,10 @@ export function VisualEditorShell({
         JSON.stringify({
           op: timing.op,
           routePath: timing.routePath,
+          // Confirm to the create response. The dialog itself closes on
+          // submit (`optimisticClose`), long before this; its close time is
+          // read from the DOM, not from this log.
           confirmToSaveMs: timing.savedAt ? timing.savedAt - timing.confirmedAt : null,
-          confirmToDialogCloseMs: timing.savedAt
-            ? timing.savedAt - timing.confirmedAt
-            : null,
           serverPageWriteMs: timing.serverPageWriteMs ?? null,
           serverWarmSyncMs: timing.serverWarmSyncMs ?? null,
           warmSyncStatus: timing.warmSyncStatus ?? null,
@@ -8601,6 +8606,44 @@ export function VisualEditorShell({
     [],
   );
 
+  /**
+   * Reads the whole file list without going through the list query's own
+   * state, so a failed read cannot turn a committed page into a "Live Preview
+   * could not load the Theme source" error. A list older than what the editor
+   * already holds (or than `committedGeneration`) is dropped, never applied
+   * over it. Returns the list the editor now holds, or null if it could not
+   * be read.
+   */
+  const readBackThemeFiles = useCallback(
+    async (committedGeneration = 0) => {
+      const treeQueryKey = storefrontThemeFileQueries.tree(
+        context.storefront.id,
+        context.theme.id,
+      ).queryKey;
+      try {
+        const read = await listStorefrontThemeFiles({
+          data: { storefrontId: context.storefront.id, themeId: context.theme.id },
+        });
+        if (!read.success) throw new Error(read.message);
+        queryClient.setQueryData(treeQueryKey, (current) =>
+          mergeRefreshedThemeFiles<ThemeFilesTreeQueryData>(
+            current,
+            read.data,
+            committedGeneration,
+          ),
+        );
+        return queryClient.getQueryData(treeQueryKey) ?? null;
+      } catch (error) {
+        console.warn(
+          "[page-add] could not read the file list back; keeping what the editor holds",
+          error,
+        );
+        return null;
+      }
+    },
+    [context.storefront.id, context.theme.id, queryClient],
+  );
+
   const handleAddPage = useCallback(
     async (routePath: string) => {
       const planned = planNewThemePage({
@@ -8647,8 +8690,44 @@ export function VisualEditorShell({
         );
       } catch (error) {
         pageOpTimingRef.current = null;
+        if (isEditorWritePaused(error) || isEditorWriteRefusedEarlier(error)) {
+          // Refused before it was sent, or by the server for who is asking:
+          // nothing was written.
+          removePendingPageMutation(optimisticSourcePath, "adding");
+          throw error;
+        }
+        // Anything else (a dropped connection, a Worker that was cut off) says
+        // nothing about whether the page was written. The workspace is read
+        // back before the page is called added or not added.
+        const readBack = await readBackThemeFiles();
+        const landed = readBack?.files.some(
+          (entry) => entry.path === optimisticSourcePath,
+        );
         removePendingPageMutation(optimisticSourcePath, "adding");
-        throw error;
+        if (!readBack || !landed) {
+          // Not seeing it yet is not proof it was not written (a write that
+          // was cut off from this tab can still finish), so the author is
+          // told to look before sending it again.
+          throw new Error(
+            `Could not confirm that ${optimisticRoutePath} was added. Check the Pages list before trying again.`,
+            { cause: error },
+          );
+        }
+        // It is there. This tab can take the generation only if that is
+        // exactly the one its own write produces; anything further along holds
+        // changes this tab has not seen.
+        if (
+          typeof expectedSourceGeneration === "number" &&
+          readBack.sourceGeneration === expectedSourceGeneration + 1
+        ) {
+          useThemeWorkspaceStore
+            .getState()
+            .acceptRemoteGeneration(readBack.sourceGeneration, workspaceScope);
+        }
+        requirePageSource(readBack.sourceGeneration, optimisticRoutePath);
+        notifyPreviewOfRouteChange(optimisticRoutePath);
+        toast.success(`Added ${optimisticRoutePath}`);
+        return { ok: true };
       }
       if (result?.success !== true) {
         pageOpTimingRef.current = null;
@@ -8712,9 +8791,41 @@ export function VisualEditorShell({
           sourceGeneration: generation,
         };
         requirePageSource(generation, result.data.routePath);
-        void refetchThemeFiles().finally(() =>
-          removePendingPageMutation(optimisticSourcePath, "adding"),
+        // The server has committed this page and says which file it wrote:
+        // list it now, from the response, and read the full file list back in
+        // the background. Only a list at exactly the generation the write was
+        // held to takes the page this way (`withCommittedPage`); otherwise the
+        // full list decides, as before.
+        const committedPage = committedPageFromResponse(
+          result.data,
+          expectedSourceGeneration,
         );
+        const treeQueryKey = storefrontThemeFileQueries.tree(
+          context.storefront.id,
+          context.theme.id,
+        ).queryKey;
+        let listedFromResponse = false;
+        if (committedPage) {
+          // A read that began before the write would otherwise land after it
+          // and take the page back out of the list.
+          await queryClient.cancelQueries({ queryKey: treeQueryKey });
+          const withPage = withCommittedPage<ThemeFilesTreeQueryData>(
+            queryClient.getQueryData(treeQueryKey),
+            committedPage,
+          );
+          if (withPage) {
+            queryClient.setQueryData(treeQueryKey, withPage);
+            listedFromResponse = true;
+          }
+        }
+        if (committedPage && listedFromResponse) {
+          removePendingPageMutation(optimisticSourcePath, "adding");
+          void readBackThemeFiles(committedPage.sourceGeneration);
+        } else {
+          void refetchThemeFiles().finally(() =>
+            removePendingPageMutation(optimisticSourcePath, "adding"),
+          );
+        }
         const currentServer = previewServerDataRef.current;
         const lifecycle = previewLifecycleRef.current;
         const warmApplied =
@@ -8784,6 +8895,7 @@ export function VisualEditorShell({
       context.theme.id,
       notifyPreviewOfRouteChange,
       queryClient,
+      readBackThemeFiles,
       refetchThemeFiles,
       removePendingPageMutation,
       requirePageSource,
