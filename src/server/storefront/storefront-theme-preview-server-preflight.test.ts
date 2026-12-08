@@ -225,8 +225,16 @@ describe("startThemePreviewServer preflight parallelization", () => {
       }) => Promise<{ success: boolean }>
     )({ data: INPUT });
 
-    // Wait one microtask turn: snapshot must have started even before ticket resolves,
-    // while content reads must NOT have started yet.
+    // The snapshot read must start even though the ticket is still held. Wait
+    // for that signal (bounded) instead of a fixed sleep, which flaked under
+    // CI load. Then give the event loop a few turns so the "content reads must
+    // NOT have started" assertions below can still catch an early start.
+    await vi.waitFor(
+      () => {
+        expect(spies.getWorkspaceSnapshotWithGeneration).toHaveBeenCalled();
+      },
+      { timeout: 5000, interval: 5 },
+    );
     await new Promise((r) => setTimeout(r, 10));
     expect(spies.getWorkspaceSnapshotWithGeneration).toHaveBeenCalledWith(
       STOREFRONT,
