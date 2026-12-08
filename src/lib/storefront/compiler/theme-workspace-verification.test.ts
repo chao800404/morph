@@ -74,6 +74,26 @@ describe("verifyWorkspaceOnDisk", () => {
     ).toEqual({ ok: false, reason: "unplanned-files" });
   });
 
+  it("is not refused for a save's temporary file, live or left by a crash", async () => {
+    // What an atomic write leaves beside its target between its write and
+    // its rename (atomicWriteTempPath). No plan can hold one, and no module
+    // graph or route generator takes it.
+    const result = await verifyWorkspaceOnDisk(
+      disk(
+        {
+          "/workspace/src/routes/index.tsx": "export default 1;",
+          "/workspace/vite.config.ts": "export default {};",
+        },
+        [
+          "/workspace/src/routes/.index.tsx.0f1e2d3c4b5a.morph-write~",
+          "/workspace/.vite.config.ts.a1b2c3d4e5f6.morph-write~",
+        ],
+      ),
+      PLAN,
+    );
+    expect(result).toMatchObject({ ok: true, read: 2 });
+  });
+
   it("ignores the toolchain, caches and its own markers when listing", async () => {
     const result = await verifyWorkspaceOnDisk(
       disk(

@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { atomicWriteTempName } from "./atomic-write-temp";
 import type { ThemeWorkspaceWriter } from "./theme-sandbox-workspace";
 
 /**
@@ -24,6 +26,71 @@ export type LocalThemeWorkspaceWriterOptions = Readonly<{
 
 /** The container path prefix the materializer speaks in. */
 const WORKSPACE_ROOT = "/workspace";
+
+/**
+ * Where a file is written before it is renamed over `target`.
+ *
+ * Beside the target, so the rename never crosses a filesystem. Named by
+ * `atomicWriteTempName`: dot-first and without a module extension, so
+ * TanStack's route generator (which skips dotfiles and takes only
+ * `.tsx|.ts|.jsx|.js|.vue`) never sees a route in it and no module graph
+ * holds it, and short enough beside any valid name. Whatever must not take
+ * it for a Theme file skips it by `ATOMIC_WRITE_TEMP_PATTERN`: the preview's
+ * Vite watcher (`server.watch.ignored`; chokidar's own `~` filter applies
+ * only to its native watcher with `atomic`, never when polling), the route
+ * manifest's capture and the dirty-workspace check. The container's fence
+ * script names its temporary files with the same function
+ * (`fencedWriteScriptSource`).
+ */
+export function atomicWriteTempPath(target: string): string {
+  return path.join(
+    path.dirname(target),
+    atomicWriteTempName(path.basename(target), randomBytes(6).toString("hex")),
+  );
+}
+
+/**
+ * Replaces a file by one rename, so a watcher (Vite's) never reads it
+ * truncated or half written: a reader opens the old file or the new one.
+ *
+ * Chokidar reports the rename over a watched file as `change`, as a write in
+ * place was: its native watcher stats the path and re-watches the new inode,
+ * and a polling one sees the path's size or mtime move. The mode of the file
+ * replaced is kept, as a write in place kept it: the temporary file is
+ * created with it (`wx`, so never through a name that already exists), so a
+ * private file's content is never readable more widely, even for a moment.
+ * The umask can only take bits away at creation; those are then given back,
+ * up to the replaced file's mode and never past it. The temporary file is
+ * removed when anything fails.
+ *
+ * A rename replaces the name: a symlink at `target` is replaced by a regular
+ * file rather than written through, and another hard link to the replaced
+ * file keeps the old content.
+ */
+export async function writeFileAtomically(
+  target: string,
+  content: string | Uint8Array,
+): Promise<void> {
+  const next = atomicWriteTempPath(target);
+  const replaced = await fs.stat(target).catch(() => null);
+  const mode = replaced ? replaced.mode & 0o7777 : undefined;
+  try {
+    await fs.writeFile(next, content, {
+      flag: "wx",
+      ...(mode === undefined ? {} : { mode }),
+    });
+    if (mode !== undefined && ((await fs.stat(next)).mode & 0o7777) !== mode) {
+      await fs.chmod(next, mode);
+    }
+    await fs.rename(next, target);
+  } catch (error) {
+    // `EEXIST`: the name was another's, and nothing of this write is there.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      await fs.rm(next, { force: true }).catch(() => {});
+    }
+    throw error;
+  }
+}
 
 export class LocalThemeWorkspaceWriter implements ThemeWorkspaceWriter {
   private readonly root: string;
@@ -73,9 +140,10 @@ export class LocalThemeWorkspaceWriter implements ThemeWorkspaceWriter {
     await this.prepared;
   }
 
+  /** By one rename: the dev server may be reading the file it replaces. */
   async writeFile(filePath: string, content: string | Uint8Array): Promise<void> {
     await this.ready();
-    await fs.writeFile(this.resolveInRoot(filePath), content);
+    await writeFileAtomically(this.resolveInRoot(filePath), content);
   }
 
   async mkdir(

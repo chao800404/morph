@@ -25,6 +25,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isAtomicWriteTempPath } from "../compiler/atomic-write-temp";
 import type {
   StartRouteManifest,
   StartRouteManifestConfig,
@@ -80,7 +81,12 @@ export type RouteManifestCaptureOptions = Readonly<{
 
 const posix = (value: string) => value.split(path.sep).join("/");
 
-/** Every file under the routes directory, by workspace-relative POSIX path. */
+/**
+ * Every file under the routes directory, by workspace-relative POSIX path,
+ * but a save's temporary file (ATOMIC_WRITE_TEMP_PATTERN): live or left by a
+ * crash, it is none of the files Core laid out and keys, and the generator,
+ * which skips dotfiles, never crawls it.
+ */
 function readRouteFiles(
   root: string,
   routesDirectory: string,
@@ -96,7 +102,7 @@ function readRouteFiles(
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(absolute);
-      else if (entry.isFile()) {
+      else if (entry.isFile() && !isAtomicWriteTempPath(entry.name)) {
         files.push({
           path: posix(path.relative(root, absolute)),
           content: fs.readFileSync(absolute, "utf8"),

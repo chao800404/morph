@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
   materializeThemeSandboxWorkspace,
   planThemeSandboxWorkspace,
@@ -395,7 +396,11 @@ export const Route = createFileRoute('/helper')({ loader: () => fn() });`,
     expect(viteConfig).toContain("const isLivePreview = true");
     expect(viteConfig).toContain('"/__morph-theme-preview__/"');
     expect(viteConfig).toContain('? { path: "hmr" }');
-    expect(viteConfig).toContain("? { usePolling: true, interval: 100 }");
+    // Polling sees every file; a save's temporary file is none of the
+    // Theme's (atomicWriteTempPath).
+    expect(viteConfig).toContain(
+      `? { usePolling: true, interval: 100, ignored: [${ATOMIC_WRITE_TEMP_PATTERN}] }`,
+    );
     expect(viteConfig).toContain('name: "morph-preview-http-hmr"');
     expect(viteConfig).toContain('name: "morph-preview-svg-isolation"');
     expect(viteConfig).toContain('name: "morph-preview-root-public"');

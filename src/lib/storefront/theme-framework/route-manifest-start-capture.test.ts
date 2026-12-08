@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { atomicWriteTempPath } from "../compiler/local-theme-workspace-writer";
 import { readRouteManifest, routeManifestInputDigest } from "./route-manifest";
 import {
   ROUTE_MANIFEST_RECORD_PATH,
@@ -148,6 +149,39 @@ describe("the wrapped generator records the manifest after each run", () => {
         "/shop",
       ]);
     }
+  });
+
+  it("keys the routes without a save's temporary file, live or left by a crash", async () => {
+    const root = workspace();
+    // A save caught between its write and its rename (atomicWriteTempPath).
+    fs.writeFileSync(
+      atomicWriteTempPath(path.join(root, "src/routes/shop.tsx")),
+      route("/shop-edited"),
+    );
+    await (await wrapped(root, "build")).run();
+
+    // Core keys the files it laid out, which never include one.
+    const source = sourceOf(root).filter(
+      (file) => !file.path.endsWith(".morph-write~"),
+    );
+    const config = {
+      routesDirectory: "src/routes",
+      routeFilePrefix: null,
+      routeFileIgnorePrefix: "-",
+      routeFileIgnorePattern: null,
+      routeToken: "route",
+      indexToken: "index",
+      target: "react" as const,
+      customScaffoldingDigest: null,
+    };
+    expect(JSON.parse(readRecord(root)!).inputDigest).toBe(
+      routeManifestInputDigest({
+        framework: "tanstack-start",
+        generatorVersion: PIN.version,
+        config,
+        files: source,
+      }),
+    );
   });
 
   it("never changes what the generator writes", async () => {

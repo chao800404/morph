@@ -4,6 +4,7 @@ import {
   routeManifestWorkspaceFiles,
 } from "../theme-framework/route-manifest-container";
 import { isRouteManifestRecordsPath } from "./theme-workspace-path";
+import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import { svgIsolationVitePluginSource } from "../theme-svg-isolation";
 import {
   PREVIEW_ADDRESS_PROBE_BODY,
@@ -1267,8 +1268,11 @@ fs: {
 // Sandbox writes arrive through the container API rather than a local inotify
 // stream. Polling is required for Vite to observe those writes and deliver HMR
 // updates to the real React preview; it is enabled only for the dev server.
+// Polling sees every file, a save's temporary file too (chokidar's own "~"
+// filter is its native watcher's, with "atomic"): ignored, as none of the
+// Theme's (ATOMIC_WRITE_TEMP_PATTERN).
 watch: isLivePreview
-  ? { usePolling: true, interval: 100 }
+  ? { usePolling: true, interval: 100, ignored: [${ATOMIC_WRITE_TEMP_PATTERN}] }
   : undefined,
 hmr: isLivePreview
   ? { path: ${JSON.stringify(THEME_PREVIEW_SERVER_HMR_PATH)} }

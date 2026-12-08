@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { atomicWriteTempPath } from "../compiler/local-theme-workspace-writer";
 import { unplannedWorkspaceFiles } from "../compiler/theme-sandbox-workspace";
 import {
   ASTRO_PREVIEW_INTEGRATION_PATH,
@@ -239,6 +240,44 @@ describe("recordAstroRouteManifest, where the capture cannot be made", () => {
         recordAstroRouteManifest(ROUTES, { root }),
       ).not.toThrow();
       expect(fs.existsSync(record)).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("recordAstroRouteManifest beside a save's temporary file", () => {
+  it("keys the pages without it, live or left by a crash", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "morph-astro-capture-"));
+    try {
+      for (const file of FILES) {
+        fs.mkdirSync(path.dirname(path.join(root, file.path)), { recursive: true });
+        fs.writeFileSync(path.join(root, file.path), file.content);
+      }
+      // The workspace's astro, as far as its version goes.
+      fs.writeFileSync(path.join(root, "package.json"), "{}");
+      fs.mkdirSync(path.join(root, "node_modules/astro"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, "node_modules/astro/package.json"),
+        JSON.stringify({ name: "astro", version: version() }),
+      );
+      // Saves caught between their write and their rename
+      // (atomicWriteTempPath): a page, and the Astro config at the root.
+      fs.writeFileSync(
+        atomicWriteTempPath(path.join(root, "src/pages/about.astro")),
+        "<h1>about, edited</h1>",
+      );
+      fs.writeFileSync(
+        atomicWriteTempPath(path.join(root, "astro.config.mjs")),
+        "export default { site: 'x' };",
+      );
+
+      recordAstroRouteManifest(ROUTES, { root });
+
+      const record = JSON.parse(
+        fs.readFileSync(path.join(root, ROUTE_MANIFEST_RECORD_PATH), "utf8"),
+      ) as { inputDigest: string };
+      expect(record.inputDigest).toBe(digest(FILES));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

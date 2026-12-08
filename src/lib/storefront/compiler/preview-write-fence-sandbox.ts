@@ -1,3 +1,4 @@
+import { atomicWriteTempName } from "./atomic-write-temp";
 import {
   planFencedStart,
   planFencedWrite,
@@ -845,8 +846,10 @@ export function fencedWriteScriptSource(
           .replace(/\u2028/g, "\\u2028")
           .replace(/\u2029/g, "\\u2029");
   return `"use strict";
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const atomicWriteTempName = ${atomicWriteTempName.toString()};
 const planFencedWrite = ${planFencedWrite.toString()};
 const planFencedStart = ${planFencedStart.toString()};
 const applyFencedRequest = ${applyFencedRequest.toString()};
@@ -874,22 +877,49 @@ for (;;) {
   }
 }
 
+// Every file by one rename from a sibling: the preview's Vite may be
+// compiling the file replaced, and reads the old one or the new one, never one
+// half written; a write cut short never leaves the ledger unreadable either.
+// The temporary name is the local writer's (atomicWriteTempName): dot-first,
+// no module extension, ".morph-write~" last, so no route generator or module
+// graph takes it, and the preview's watcher, the route manifest's capture and
+// the dirty-workspace check skip it (ATOMIC_WRITE_TEMP_PATTERN). Polling
+// chokidar sees the target's size or mtime move and reports "change", as for
+// a write in place. Created with the replaced file's mode ("wx", never through
+// a name that exists), so a private file is never readable more widely, even
+// for a moment; bits the umask took are given back up to that mode, never past
+// it. A rename replaces the name: a symlink there is replaced, not written
+// through, and another hard link keeps the old content.
+const replaceFile = (file, content) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const next = path.join(path.dirname(file),
+    atomicWriteTempName(path.basename(file), crypto.randomBytes(6).toString("hex")));
+  let mode;
+  try { mode = fs.statSync(file).mode & 0o7777; } catch {}
+  try {
+    fs.writeFileSync(next, content, mode === undefined ? { flag: "wx" } : { flag: "wx", mode });
+    if (mode !== undefined && (fs.statSync(next).mode & 0o7777) !== mode) fs.chmodSync(next, mode);
+    fs.renameSync(next, file);
+  } catch (error) {
+    // EEXIST: the name was another's, and nothing of this write is there.
+    if (error.code !== "EEXIST") { try { fs.unlinkSync(next); } catch {} }
+    throw error;
+  }
+};
+
 const io = {
   readText(file) { try { return fs.readFileSync(file, "utf8"); } catch { return null; } },
   writeText(file, content) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (file !== LEDGER) { fs.writeFileSync(file, content); return; }
-    // The ledger by one rename: a write cut short never leaves it unreadable,
-    // and an unreadable ledger proves no ownership.
-    const next = file + "." + process.pid + ".next";
-    fs.writeFileSync(next, content);
-    fs.renameSync(next, file);
+    replaceFile(file, content);
   },
   moveFile(from, to) {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     try { fs.renameSync(from, to); } catch (error) {
       if (error.code !== "EXDEV") throw error;
-      fs.copyFileSync(from, to); fs.unlinkSync(from);
+      // Another disk: written beside the target first, then one rename. Read
+      // and written rather than copied: a copy takes the source's mode.
+      replaceFile(to, fs.readFileSync(from));
+      fs.unlinkSync(from);
     }
   },
   removeFile(file) { try { fs.unlinkSync(file); } catch (error) { if (error.code !== "ENOENT") throw error; } },
