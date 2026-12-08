@@ -51,6 +51,9 @@ const monacoTestState = vi.hoisted(() => ({
     ) => boolean | Promise<boolean>;
   } | null,
   lastPosition: null as { lineNumber: number; column: number } | null,
+  // When set, the mock swaps its model to the new file's only after the
+  // render that changed `path`, as Monaco does.
+  swapModelAfterRender: false,
 }));
 
 vi.mock(
@@ -91,6 +94,7 @@ vi.mock("./editor-code-formatter", () => ({
 vi.mock("@monaco-editor/react", () => ({
   default: ({
     defaultValue,
+    path,
     onChange,
     onMount,
     beforeMount,
@@ -98,6 +102,7 @@ vi.mock("@monaco-editor/react", () => ({
     options,
   }: {
     defaultValue?: string;
+    path?: string;
     onChange?: (value?: string) => void;
     beforeMount?: (monaco: unknown) => void;
     onMount?: (editor: unknown, monaco: unknown) => void;
@@ -107,10 +112,25 @@ vi.mock("@monaco-editor/react", () => ({
     const [value, setValue] = useState(defaultValue ?? "");
     const valueRef = useRef(value);
     valueRef.current = value;
+    // The path of the model Monaco shows: it follows `path` only after the
+    // render that changed it.
+    const modelPathRef = useRef(path ?? "");
+    const lastPathRef = useRef(path);
+    useEffect(() => {
+      if (lastPathRef.current === path) return;
+      lastPathRef.current = path;
+      modelPathRef.current = path ?? "";
+      if (monacoTestState.swapModelAfterRender) {
+        valueRef.current = defaultValue ?? "";
+        setValue(defaultValue ?? "");
+      }
+    });
 
     useEffect(() => {
       const model = {
-        uri: { path: "src/components/Hero.tsx" },
+        uri: {
+          toString: () => modelPathRef.current,
+        },
         getValue: () => valueRef.current,
         onDidChangeContent: () => ({ dispose: vi.fn() }),
         setValue: (next: string) => {
@@ -120,6 +140,7 @@ vi.mock("@monaco-editor/react", () => ({
         },
       };
       const monaco = {
+        Uri: { parse: (value: string) => ({ toString: () => value }) },
         editor: {
           getModels: () => [model],
           registerEditorOpener: (
@@ -279,6 +300,7 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
     monacoTestState.editorOptions = null;
     monacoTestState.editorOpener = null;
     monacoTestState.lastPosition = null;
+    monacoTestState.swapModelAfterRender = false;
   });
 
   it("uses Monaco's built-in dark theme without defining a custom theme", () => {
@@ -310,6 +332,74 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
     await waitFor(() => expect(onSaveFile).toHaveBeenCalledWith(publicFile.path, "User-agent: *\nDisallow: /private\n", { confirmed: true, codeEdit: true }));
     expect(formatEditorCode).not.toHaveBeenCalled();
     await waitFor(() => expect(useThemeWorkspaceStore.getState().files[publicFile.path].serverVersion).toBe(2));
+  });
+
+  it("searches the file just opened by its own text, not the previous file's", async () => {
+    // Monaco swaps models after the render that opens a file, so the model
+    // still shows the previous file in that render. The workspace search
+    // reads each file's content in that render.
+    monacoTestState.swapModelAfterRender = true;
+    const fileA = { ...file, id: "file-a", path: "src/a.tsx", content: "alpha-text" };
+    const fileB = { ...file, id: "file-b", path: "src/b.tsx", content: "beta-text" };
+    renderWorkspace({
+      files: [fileA, fileB],
+      tree: [
+        { name: "a.tsx", path: fileA.path, isDirectory: false },
+        { name: "b.tsx", path: fileB.path, isDirectory: false },
+      ],
+    });
+
+    fireEvent.click(screen.getAllByText("a.tsx")[0]!);
+    await screen.findByLabelText("Code editor");
+    fireEvent.click(screen.getAllByText("b.tsx")[0]!);
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("Code editor") as HTMLTextAreaElement).value,
+      ).toBe("beta-text"),
+    );
+
+    fireEvent.click(screen.getByLabelText("Search"));
+    fireEvent.change(await screen.findByLabelText("Search files"), {
+      target: { value: "beta" },
+    });
+    expect(await screen.findByText("1 result in 1 file")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Search files"), {
+      target: { value: "alpha" },
+    });
+    expect(await screen.findByText("1 result in 1 file")).toBeTruthy();
+  });
+
+  it("opens and searches a file whose name has a literal percent sign", async () => {
+    monacoTestState.swapModelAfterRender = true;
+    const fileA = { ...file, id: "file-a", path: "src/a.tsx", content: "alpha-text" };
+    const fileP = {
+      ...file,
+      id: "file-p",
+      path: "src/100%.tsx",
+      content: "percent-text",
+    };
+    renderWorkspace({
+      files: [fileA, fileP],
+      tree: [
+        { name: "a.tsx", path: fileA.path, isDirectory: false },
+        { name: "100%.tsx", path: fileP.path, isDirectory: false },
+      ],
+    });
+
+    fireEvent.click(screen.getAllByText("a.tsx")[0]!);
+    await screen.findByLabelText("Code editor");
+    fireEvent.click(screen.getAllByText("100%.tsx")[0]!);
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("Code editor") as HTMLTextAreaElement).value,
+      ).toBe("percent-text"),
+    );
+
+    fireEvent.click(screen.getByLabelText("Search"));
+    fireEvent.change(await screen.findByLabelText("Search files"), {
+      target: { value: "percent" },
+    });
+    expect(await screen.findByText("1 result in 1 file")).toBeTruthy();
   });
 
   it("keeps the Explorer scroll area shrinkable when its tree is long", () => {
