@@ -1393,6 +1393,7 @@ describe("a hot update whose module import failed", () => {
       new Response(JSON.stringify({ sequence: 0, entries })),
     );
     const posted: Array<{ type: string; styleRevision?: number }> = [];
+    const logs: string[] = [];
     const run = new Function(
       "fetch",
       "globalThis",
@@ -1421,11 +1422,16 @@ describe("a hot update whose module import failed", () => {
       {},
       (message: { type: string; styleRevision?: number }) => posted.push(message),
       () => {},
-      vi.fn(async () => {}),
+      // The fixed-page path imports the new route tree itself; a failed import
+      // there fires the same event.
+      vi.fn(async () => {
+        if (importFails) page.dispatchEvent(new Event(THEME_PREVIEW_HMR_FAILED_EVENT));
+        return true;
+      }),
       null,
-      { info: () => {} },
+      { info: (line: string) => logs.push(line) },
     ) as (revision: number, fixedPage?: unknown) => Promise<void>;
-    return { write, posted, apply };
+    return { write, posted, apply, logs };
   }
 
   const cases = [
@@ -1444,6 +1450,18 @@ describe("a hot update whose module import failed", () => {
       );
     },
   );
+
+  it("logs a failed fixed-page import as failed, never as applied", async () => {
+    // With its reload marker the batch takes the fixed-page path, not the
+    // native fallback.
+    const document = openDocument(
+      [...fixedPageEntries, { sequence: 2, payload: { type: "full-reload", path: "*" } }],
+      true,
+    );
+    await document.write(7, fixedPage);
+    expect(document.logs).toContain("[preview-hmr] outcome=failed-hot-import revision=7");
+    expect(document.logs.some((line) => line.includes("outcome=applied"))).toBe(false);
+  });
 
   it.each(cases)(
     "still acknowledges an update that succeeded (%s)",

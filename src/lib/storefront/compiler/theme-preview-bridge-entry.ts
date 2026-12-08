@@ -1933,14 +1933,18 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
         );
         return;
       }
-      const totalApplyMs = Math.round(performance.now() - applyStartedAt);
-      console.info(
-        "[preview-fixed-route] outcome=applied revision=" + styleRevision +
-        " hmrFetchMs=" + hmrFetchMs +
-        " routeTreeMs=" + routeTreeMs +
-        " moduleUpdatesMs=" + moduleUpdatesMs +
-        " totalApplyMs=" + totalApplyMs,
-      );
+      // After a failed module import nothing was applied: the acknowledgement
+      // logs that outcome instead.
+      if (!reloadingAfterFailedHotUpdate) {
+        const totalApplyMs = Math.round(performance.now() - applyStartedAt);
+        console.info(
+          "[preview-fixed-route] outcome=applied revision=" + styleRevision +
+          " hmrFetchMs=" + hmrFetchMs +
+          " routeTreeMs=" + routeTreeMs +
+          " moduleUpdatesMs=" + moduleUpdatesMs +
+          " totalApplyMs=" + totalApplyMs,
+        );
+      }
       acknowledgePendingStyleRevision(true);
       return;
     }
