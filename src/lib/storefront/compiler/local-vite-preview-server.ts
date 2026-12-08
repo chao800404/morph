@@ -5,7 +5,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createLogger, createServer, type ViteDevServer } from "vite";
-import { LocalThemeWorkspaceWriter } from "./local-theme-workspace-writer";
+import {
+  LocalThemeWorkspaceWriter,
+  writeFileAtomically,
+} from "./local-theme-workspace-writer";
 import { boundedPreviewLogAppender } from "./bounded-preview-log";
 import {
   PREVIEW_SERVED_INSTANCE_TIMING,
@@ -319,16 +322,6 @@ async function linkToolchainModules(root: string, modules: string): Promise<void
 }
 
 /**
- * Replaces a file by one rename, so a watcher (Vite's) never reads it
- * truncated or half written.
- */
-async function writeFileAtomically(target: string, text: string): Promise<void> {
-  const next = `${target}.next-${randomUUID()}`;
-  await fs.writeFile(next, text);
-  await fs.rename(next, target);
-}
-
-/**
  * Stamps the content file a workspace holds with the dev server about to
  * serve it, by one rename. A workspace without one has nothing to stamp.
  */
@@ -336,9 +329,7 @@ async function stampPreviewInstance(root: string, instance: string): Promise<voi
   const target = path.join(root, THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH);
   const text = await fs.readFile(target, "utf8").catch(() => null);
   if (text === null) return;
-  const next = `${target}.next-${randomUUID()}`;
-  await fs.writeFile(next, withPreviewInstance(text, instance));
-  await fs.rename(next, target);
+  await writeFileAtomically(target, withPreviewInstance(text, instance));
 }
 
 /**
@@ -1684,12 +1675,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         ticket: current,
       };
     }
-    const next = `${target}.next-${randomUUID()}`;
-    await fs.writeFile(
-      next,
+    await writeFileAtomically(
+      target,
       running.instance ? withPreviewInstance(content, running.instance) : content,
     );
-    await fs.rename(next, target);
     return { outcome: "written", ticket };
   }
 

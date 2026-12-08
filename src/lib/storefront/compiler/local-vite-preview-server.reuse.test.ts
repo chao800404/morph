@@ -458,7 +458,7 @@ describe("a Start start on the local transport, content against source", () => {
     expect(renames).toContain(SNAPSHOT_MODULE);
     expect(await moduleOnDisk()).toContain('"headline":"B"');
     const left = (await fs.readdir(path.dirname(SNAPSHOT_MODULE))).filter(
-      (name) => name.includes(".next-"),
+      (name) => name.endsWith(".morph-write~"),
     );
     expect(left).toEqual([]);
   });

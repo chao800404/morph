@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  readdirSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -136,6 +138,32 @@ describe("the container's fenced write", () => {
     ).toThrow(/PREVIEW_FENCE_PATH_ESCAPE/);
   });
 
+  /**
+   * The preview's Vite may be compiling the file this write replaces (CI run
+   * 47825403903: a route read cut at byte 277 of 304 failed its hot import
+   * and reloaded the frame). A rename leaves a reader the old file or the
+   * new one; the replaced file is a new inode, where a write in place keeps
+   * the inode and is read while it is being rewritten.
+   */
+  it("replaces a Theme file by one rename, keeping its mode and leaving nothing behind", () => {
+    const target = path.join(root, HERO);
+    writeFileSync(target, "hero v1");
+    chmodSync(target, 0o640);
+    const before = statSync(target);
+
+    run({
+      op: "write",
+      root,
+      files: [{ path: HERO, content: "hero v2, longer", fence: 2 }],
+    });
+
+    const after = statSync(target);
+    expect(read(HERO)).toBe("hero v2, longer");
+    expect(after.ino).not.toBe(before.ino);
+    expect(after.mode & 0o777).toBe(0o640);
+    expect(readdirSync(path.join(root, "src"))).toEqual(["Hero.tsx"]);
+  });
+
   it("ends on the newest version however concurrent writes interleave", async () => {
     // Ten processes race to write versions 1..10 in shuffled order. Whatever
     // order they take the lock in, a lower version can never land after a
@@ -224,6 +252,32 @@ describe("the container's fenced start", () => {
     expect(read(".morph-preview-workspace")).toBe("fingerprint-new");
     expect(read(".morph-preview-manifest.json")).toBe("manifest-new");
     expect(existsSync((request as { staging: string }).staging)).toBe(false);
+  });
+
+  it("replaces an inline file by one rename, leaving nothing behind", () => {
+    const target = path.join(root, HERO);
+    writeFileSync(target, "hero v1");
+    const before = statSync(target);
+
+    const result = run({
+      op: "start",
+      root,
+      staging: null,
+      files: [],
+      inlineFiles: [{ path: HERO, content: "hero v2, inline" }],
+      prune: [],
+      versions: { [HERO]: 2 },
+      marker: { path: MARKER(), dirty: "dirty:start", expected: null },
+      commit: {
+        marker: "fingerprint-new",
+        manifest: { path: MANIFEST(), content: "manifest-new" },
+      },
+    } as unknown as FencedWriteRequest);
+
+    expect(result.changed).toEqual([HERO]);
+    expect(read(HERO)).toBe("hero v2, inline");
+    expect(statSync(target).ino).not.toBe(before.ino);
+    expect(readdirSync(path.join(root, "src"))).toEqual(["Hero.tsx"]);
   });
 
   it("is refused whole when a newer sync has already landed, and changes nothing", () => {

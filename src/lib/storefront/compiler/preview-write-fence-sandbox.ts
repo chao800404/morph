@@ -845,6 +845,7 @@ export function fencedWriteScriptSource(
           .replace(/\u2028/g, "\\u2028")
           .replace(/\u2029/g, "\\u2029");
   return `"use strict";
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const planFencedWrite = ${planFencedWrite.toString()};
@@ -874,22 +875,41 @@ for (;;) {
   }
 }
 
+// Every file by one rename from a sibling: the preview's Vite may be
+// compiling the file replaced, and reads the old one or the new one, never one
+// half written; a write cut short never leaves the ledger unreadable either.
+// The temporary name is the local writer's (atomicWriteTempPath): dot-first,
+// no module extension, "~" last, so no route generator, module graph or
+// native watcher takes it. Polling chokidar sees the target's size or mtime
+// move and reports "change", as for a write in place.
+const replaceFile = (file, fill) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const next = path.join(path.dirname(file),
+    "." + path.basename(file) + "." + crypto.randomUUID() + ".morph-write~");
+  let mode = null;
+  try { mode = fs.statSync(file).mode & 0o7777; } catch {}
+  try {
+    fill(next);
+    if (mode !== null) fs.chmodSync(next, mode);
+    fs.renameSync(next, file);
+  } catch (error) {
+    try { fs.unlinkSync(next); } catch {}
+    throw error;
+  }
+};
+
 const io = {
   readText(file) { try { return fs.readFileSync(file, "utf8"); } catch { return null; } },
   writeText(file, content) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (file !== LEDGER) { fs.writeFileSync(file, content); return; }
-    // The ledger by one rename: a write cut short never leaves it unreadable,
-    // and an unreadable ledger proves no ownership.
-    const next = file + "." + process.pid + ".next";
-    fs.writeFileSync(next, content);
-    fs.renameSync(next, file);
+    replaceFile(file, (next) => fs.writeFileSync(next, content));
   },
   moveFile(from, to) {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     try { fs.renameSync(from, to); } catch (error) {
       if (error.code !== "EXDEV") throw error;
-      fs.copyFileSync(from, to); fs.unlinkSync(from);
+      // Another disk: copied beside the target first, then one rename.
+      replaceFile(to, (next) => fs.copyFileSync(from, next));
+      fs.unlinkSync(from);
     }
   },
   removeFile(file) { try { fs.unlinkSync(file); } catch (error) { if (error.code !== "ENOENT") throw error; } },
