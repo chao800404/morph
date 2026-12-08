@@ -70,7 +70,9 @@ import {
   isBinaryThemeFile,
   type StorefrontThemeBinaryFileDTO,
   type StorefrontThemeFileDTO,
+  type StorefrontThemeWorkspaceEntryDTO,
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import type { WarmPageAddPreviewSyncResult } from "./storefront-theme-preview-sync.server";
 import { planConfirmedPublicUrlRewrite } from "@/lib/storefront/service/public-url-rewrite-batch";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { isEditablePublicTextPath, projectPublicTextFile } from "@/lib/storefront/editor/public-text-file";
@@ -397,18 +399,24 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
     const data = input.data;
 
     try {
-      const [entries, sourceGeneration, latestPublishedRevision] =
-        await Promise.all([
-          themeSourceStore.getWorkspaceSnapshot(
-            data.storefrontId,
-            data.themeId,
-          ),
-          themeSourceStore.getSourceGeneration(data.storefrontId, data.themeId),
-          themeRevisionStore.getLatestPublishedRevision(
-            data.storefrontId,
-            data.themeId,
-          ),
-        ]);
+      // Files and generation come from one consistent read. Two separate
+      // reads can straddle a write and return the files from before it
+      // labelled with the generation after it; the editor would then take
+      // that list over a page it has just added, and drop the page.
+      const [snapshot, latestPublishedRevision] = await Promise.all([
+        themeSourceStore.getWorkspaceSnapshotWithGeneration(
+          data.storefrontId,
+          data.themeId,
+        ),
+        themeRevisionStore.getLatestPublishedRevision(
+          data.storefrontId,
+          data.themeId,
+        ),
+      ]);
+      // A Theme that is not this storefront's lists as empty, as it did when
+      // the files and the generation were read apart.
+      const entries = snapshot?.entries ?? [];
+      const sourceGeneration = snapshot?.sourceGeneration;
       // One read of the whole workspace, split by kind, so the two lists
       // and the tree always describe the same moment. `files` stays source
       // only — everything that edits, previews or saves reads it as text —
@@ -1412,10 +1420,23 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     // the theme as it actually is, while the write is still held to what the
     // author was looking at.
     const listStartedAt = Date.now();
-    const entries = await themeSourceStore.getWorkspaceSnapshot(
-      storefrontId,
-      themeId,
-    );
+    let entries: readonly StorefrontThemeWorkspaceEntryDTO[];
+    let snapshotGeneration: number | undefined;
+    if (
+      typeof themeSourceStore.getWorkspaceSnapshotWithGeneration === "function"
+    ) {
+      const snapshot = await themeSourceStore.getWorkspaceSnapshotWithGeneration(
+        storefrontId,
+        themeId,
+      );
+      entries = snapshot?.entries ?? [];
+      snapshotGeneration = snapshot?.sourceGeneration;
+    } else {
+      entries = await themeSourceStore.getWorkspaceSnapshot(
+        storefrontId,
+        themeId,
+      );
+    }
     const listFilesMs = Date.now() - listStartedAt;
     const files = entries.filter(
       (entry): entry is StorefrontThemeFileDTO => !isBinaryThemeFile(entry),
@@ -1442,6 +1463,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     }
 
     let sourceGeneration: number | undefined;
+    let savedFile: StorefrontThemeFileDTO | undefined;
     let writeTiming: ThemeSourceWriteTiming | undefined;
     const writeStartedAt = Date.now();
     try {
@@ -1454,6 +1476,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
         {
           expectMissing: true,
           expectedSourceGeneration,
+          writeAttemptId: input.data.writeAttemptId,
           createdBy: context.user?.id,
           createRevision: true,
           revisionMessage: `Add page ${plan.routePath}`,
@@ -1463,6 +1486,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
           },
         },
       );
+      savedFile = saved;
       sourceGeneration = saved.sourceGeneration;
     } catch (error) {
       if (
@@ -1486,6 +1510,7 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
       );
     }
     const writeMs = Date.now() - writeStartedAt;
+    const pageWriteMs = Date.now() - totalStartedAt;
     console.info(
       "[preview-observe] page-write",
       JSON.stringify({
@@ -1499,17 +1524,46 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
         manifestMs: writeTiming?.manifestMs ?? null,
         dalWriteMs: writeTiming?.dalWriteMs ?? null,
         d1SqlMs: writeTiming?.d1SqlMs ?? null,
-        totalMs: Date.now() - totalStartedAt,
+        totalMs: pageWriteMs,
       }),
     );
+
+    let previewSync: WarmPageAddPreviewSyncResult | undefined;
+    if (
+      input.data.warmPreviewSync === true &&
+      savedFile &&
+      typeof context.user?.id === "string" &&
+      typeof sourceGeneration === "number" &&
+      (snapshotGeneration === undefined ||
+        snapshotGeneration === expectedSourceGeneration)
+    ) {
+      const { tryWarmAddPagePreviewSync } = await import(
+        "./storefront-theme-preview-sync.server"
+      );
+      previewSync = await tryWarmAddPagePreviewSync({
+        storefrontId,
+        themeId,
+        userId: context.user.id,
+        entries: [...entries, savedFile],
+        sourceGeneration,
+        addedSourcePath: plan.sourcePath,
+        addedRoutePath: plan.routePath,
+      });
+    }
 
     // The generation this write produced, so the editor can adopt exactly the
     // change it caused. Adopting whatever is current instead would silently
     // swallow a change someone else made in between.
+    //
+    // `file` is the row this write created, id and version included, so the
+    // editor can list the page without a second read of the whole workspace.
     return ok("Page added", {
       sourcePath: plan.sourcePath,
       routePath: plan.routePath,
       sourceGeneration,
+      file: savedFile,
+      pageWriteMs,
+      ...(previewSync ? { previewSync } : {}),
     });
   });
 

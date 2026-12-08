@@ -1111,8 +1111,16 @@ describe("confirming the Theme source the editor is waiting on", () => {
     const rev2TreeIdx = calls.lastIndexOf("applyTree");
     expect(rev2PruneIdx).toBeGreaterThan(-1);
     expect(rev2PruneIdx).toBeLessThan(rev2TreeIdx);
-    expect(info).toHaveBeenCalledWith("[preview-fixed-route] outcome=applied revision=1");
-    expect(info).toHaveBeenCalledWith("[preview-fixed-route] outcome=applied revision=2");
+    expect(info).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\[preview-fixed-route\] outcome=applied revision=1 hmrFetchMs=\d+ routeTreeMs=\d+ moduleUpdatesMs=\d+ totalApplyMs=\d+$/,
+      ),
+    );
+    expect(info).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\[preview-fixed-route\] outcome=applied revision=2 hmrFetchMs=\d+ routeTreeMs=\d+ moduleUpdatesMs=\d+ totalApplyMs=\d+$/,
+      ),
+    );
     expect(info).toHaveBeenCalledWith(expect.stringContaining("revision=3 reason=unrecognised-payload"));
     expect(info).toHaveBeenCalledWith(expect.stringContaining("revision=4 reason=unrecognised-payload"));
   });

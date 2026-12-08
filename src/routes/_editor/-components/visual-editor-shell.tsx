@@ -574,6 +574,11 @@ import {
 } from "@/lib/storefront/store/theme-workspace-store";
 import { storefrontCommentQueries } from "../-queries/storefront-comment.queries";
 import { storefrontThemeFileQueries } from "../-queries/storefront-theme-files.queries";
+import {
+  committedPageFromResponse,
+  mergeRefreshedThemeFiles,
+  withCommittedPage,
+} from "./editor-committed-page";
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
 import {
   EditorAssistantPanel,
@@ -6542,6 +6547,9 @@ export function VisualEditorShell({
     savedAt?: number;
     previewStartAt?: number;
     previewReadyAt?: number;
+    serverPageWriteMs?: number;
+    serverWarmSyncMs?: number;
+    warmSyncStatus?: "applied" | "fallback" | "failed";
   } | null>(null);
   const routeChangeAfterLeavingRef = useRef<string | null>(null);
   const routeChangeLeaveTimerRef = useRef<number | null>(null);
@@ -6552,7 +6560,16 @@ export function VisualEditorShell({
     key: string | null;
     readySequence: number;
     styleRevision: number;
-    fixedPageAttempt?: { id: string; sourceGeneration: number };
+    fixedPageAttempt?: {
+      id: string;
+      sourceGeneration: number;
+      /**
+       * Baseline `previewServerDataRef.current?.data.attemptId` captured when
+       * a server-side warm route-delta sync succeeded without calling
+       * `refetchPreviewServer()`.
+       */
+      serverAttemptId?: string;
+    };
     timer: number;
   } | null>(null);
   /** Ends a route change: what it still owed is done or given up. */
@@ -6566,7 +6583,13 @@ export function VisualEditorShell({
         JSON.stringify({
           op: timing.op,
           routePath: timing.routePath,
+          // Confirm to the create response. The dialog itself closes on
+          // submit (`optimisticClose`), long before this; its close time is
+          // read from the DOM, not from this log.
           confirmToSaveMs: timing.savedAt ? timing.savedAt - timing.confirmedAt : null,
+          serverPageWriteMs: timing.serverPageWriteMs ?? null,
+          serverWarmSyncMs: timing.serverWarmSyncMs ?? null,
+          warmSyncStatus: timing.warmSyncStatus ?? null,
           saveToPreviewStartMs:
             timing.savedAt && timing.previewStartAt
               ? timing.previewStartAt - timing.savedAt
@@ -8583,6 +8606,44 @@ export function VisualEditorShell({
     [],
   );
 
+  /**
+   * Reads the whole file list without going through the list query's own
+   * state, so a failed read cannot turn a committed page into a "Live Preview
+   * could not load the Theme source" error. A list older than what the editor
+   * already holds (or than `committedGeneration`) is dropped, never applied
+   * over it. Returns the list the editor now holds, or null if it could not
+   * be read.
+   */
+  const readBackThemeFiles = useCallback(
+    async (committedGeneration = 0) => {
+      const treeQueryKey = storefrontThemeFileQueries.tree(
+        context.storefront.id,
+        context.theme.id,
+      ).queryKey;
+      try {
+        const read = await listStorefrontThemeFiles({
+          data: { storefrontId: context.storefront.id, themeId: context.theme.id },
+        });
+        if (!read.success) throw new Error(read.message);
+        queryClient.setQueryData(treeQueryKey, (current) =>
+          mergeRefreshedThemeFiles<ThemeFilesTreeQueryData>(
+            current,
+            read.data,
+            committedGeneration,
+          ),
+        );
+        return queryClient.getQueryData(treeQueryKey) ?? null;
+      } catch (error) {
+        console.warn(
+          "[page-add] could not read the file list back; keeping what the editor holds",
+          error,
+        );
+        return null;
+      }
+    },
+    [context.storefront.id, context.theme.id, queryClient],
+  );
+
   const handleAddPage = useCallback(
     async (routePath: string) => {
       const planned = planNewThemePage({
@@ -8606,6 +8667,15 @@ export function VisualEditorShell({
       const expectedSourceGeneration = useThemeWorkspaceStore
         .getState()
         .getAcceptedSourceGeneration(workspaceScope);
+      const canWarmSync = Boolean(
+        previewServerDataRef.current?.success === true &&
+          previewKeepsFrameAcrossRouteChange(previewServerDataRef.current.data) &&
+          routeChangeKeepsFrame(previewLifecycleRef.current),
+      );
+      // This add's receipt. The server stores it on the row it creates, so a
+      // read-back after a lost response can tell this tab's page from the
+      // same path added by another tab.
+      const writeAttemptId = crypto.randomUUID();
       let result: Awaited<ReturnType<typeof createStorefrontThemePage>> | undefined;
       try {
         result = await sendEditorWrite(
@@ -8618,13 +8688,61 @@ export function VisualEditorShell({
                 themeId: context.theme.id,
                 routePath,
                 expectedSourceGeneration,
+                writeAttemptId,
+                ...(canWarmSync ? { warmPreviewSync: true } : {}),
               },
             }),
         );
       } catch (error) {
         pageOpTimingRef.current = null;
+        if (isEditorWritePaused(error) || isEditorWriteRefusedEarlier(error)) {
+          // Refused before it was sent, or by the server for who is asking:
+          // nothing was written.
+          removePendingPageMutation(optimisticSourcePath, "adding");
+          throw error;
+        }
+        // Anything else (a dropped connection, a Worker that was cut off) says
+        // nothing about whether the page was written. The workspace is read
+        // back before the page is called added or not added.
+        const readBack = await readBackThemeFiles();
+        const landed = readBack?.files.find(
+          (entry) => entry.path === optimisticSourcePath,
+        );
         removePendingPageMutation(optimisticSourcePath, "adding");
-        throw error;
+        if (!readBack || !landed) {
+          // Not seeing it yet is not proof it was not written (a write that
+          // was cut off from this tab can still finish), so the author is
+          // told to look before sending it again.
+          throw new Error(
+            `Could not confirm that ${optimisticRoutePath} was added. Check the Pages list before trying again.`,
+            { cause: error },
+          );
+        }
+        // It is there, but the path alone does not say whose add it was:
+        // another tab can have added the same page. Only the row carrying
+        // this add's receipt is this tab's write; anything else is left for
+        // the author to check, and its generation is not taken.
+        if (landed.lastWriteAttemptId !== writeAttemptId) {
+          throw new Error(
+            `${optimisticRoutePath} exists, but it may have been added elsewhere, possibly from ${POSSIBLE_SAVE_SOURCES}. Check the Pages list before trying again.`,
+            { cause: error },
+          );
+        }
+        // It is this tab's. This tab can take the generation only if that is
+        // exactly the one its own write produces; anything further along holds
+        // changes this tab has not seen.
+        if (
+          typeof expectedSourceGeneration === "number" &&
+          readBack.sourceGeneration === expectedSourceGeneration + 1
+        ) {
+          useThemeWorkspaceStore
+            .getState()
+            .acceptRemoteGeneration(readBack.sourceGeneration, workspaceScope);
+        }
+        requirePageSource(readBack.sourceGeneration, optimisticRoutePath);
+        notifyPreviewOfRouteChange(optimisticRoutePath);
+        toast.success(`Added ${optimisticRoutePath}`);
+        return { ok: true };
       }
       if (result?.success !== true) {
         pageOpTimingRef.current = null;
@@ -8653,9 +8771,32 @@ export function VisualEditorShell({
           .getState()
           .acceptRemoteGeneration(result.data.sourceGeneration, workspaceScope);
       }
+      const resultData = result.data as {
+        pageWriteMs?: unknown;
+        previewSync?: {
+          status: "applied" | "fallback" | "failed";
+          attemptId?: string;
+          syncMs?: unknown;
+          verifiedFixedPage?: {
+            routePath: string;
+            added: boolean;
+            sourceGeneration: number;
+          };
+        };
+      };
+      const previewSync = resultData.previewSync;
       if (pageOpTimingRef.current?.op === "add") {
         pageOpTimingRef.current.routePath = result.data.routePath;
         pageOpTimingRef.current.savedAt = Date.now();
+        if (typeof resultData.pageWriteMs === "number") {
+          pageOpTimingRef.current.serverPageWriteMs = resultData.pageWriteMs;
+        }
+        if (typeof previewSync?.syncMs === "number") {
+          pageOpTimingRef.current.serverWarmSyncMs = previewSync.syncMs;
+        }
+        if (previewSync?.status) {
+          pageOpTimingRef.current.warmSyncStatus = previewSync.status;
+        }
       }
       const generation = result.data.sourceGeneration;
       if (typeof generation === "number") {
@@ -8665,10 +8806,92 @@ export function VisualEditorShell({
           sourceGeneration: generation,
         };
         requirePageSource(generation, result.data.routePath);
-        void refetchThemeFiles().finally(() =>
-          removePendingPageMutation(optimisticSourcePath, "adding"),
+        // The server has committed this page and says which file it wrote:
+        // list it now, from the response, and read the full file list back in
+        // the background. Only a list at exactly the generation the write was
+        // held to takes the page this way (`withCommittedPage`); otherwise the
+        // full list decides, as before.
+        const committedPage = committedPageFromResponse(
+          result.data,
+          expectedSourceGeneration,
         );
-        notifyPreviewOfRouteChange(result.data.routePath);
+        const treeQueryKey = storefrontThemeFileQueries.tree(
+          context.storefront.id,
+          context.theme.id,
+        ).queryKey;
+        let listedFromResponse = false;
+        if (committedPage) {
+          // A read that began before the write would otherwise land after it
+          // and take the page back out of the list.
+          await queryClient.cancelQueries({ queryKey: treeQueryKey });
+          const withPage = withCommittedPage<ThemeFilesTreeQueryData>(
+            queryClient.getQueryData(treeQueryKey),
+            committedPage,
+          );
+          if (withPage) {
+            queryClient.setQueryData(treeQueryKey, withPage);
+            listedFromResponse = true;
+          }
+        }
+        if (committedPage && listedFromResponse) {
+          removePendingPageMutation(optimisticSourcePath, "adding");
+          void readBackThemeFiles(committedPage.sourceGeneration);
+        } else {
+          void refetchThemeFiles().finally(() =>
+            removePendingPageMutation(optimisticSourcePath, "adding"),
+          );
+        }
+        const currentServer = previewServerDataRef.current;
+        const lifecycle = previewLifecycleRef.current;
+        const warmApplied =
+          previewSync?.status === "applied" &&
+          typeof previewSync.attemptId === "string" &&
+          previewSync.verifiedFixedPage?.routePath === result.data.routePath &&
+          previewSync.verifiedFixedPage.added === true &&
+          previewSync.verifiedFixedPage.sourceGeneration === generation &&
+          currentServer?.success === true &&
+          typeof currentServer.data.attemptId === "string" &&
+          previewKeepsFrameAcrossRouteChange(currentServer.data) &&
+          routeChangeKeepsFrame(lifecycle);
+        let announcedWarm = false;
+        if (warmApplied && previewSync.attemptId && currentServer?.success && currentServer.data.attemptId) {
+          const reload = routeChangeReloadRef.current;
+          if (reload) window.clearTimeout(reload.timer);
+          routeChangeReloadRef.current = null;
+          pendingRouteChangeAnnounceRef.current = null;
+          routeChangeAfterLeavingRef.current = null;
+          routeChangeGoToRef.current = result.data.routePath;
+          const styleRevision = announceRouteChangeToFrameRef.current(
+            routeChangeMutationRef.current,
+          );
+          if (styleRevision !== null) {
+            announcedWarm = true;
+            if (pageOpTimingRef.current) {
+              pageOpTimingRef.current.previewStartAt ??=
+                pageOpTimingRef.current.savedAt ?? Date.now();
+              pageOpTimingRef.current.previewReadyAt = Date.now();
+            }
+            routeChangeReloadRef.current = {
+              key: lifecycle.key,
+              readySequence: lifecycle.readySequence,
+              styleRevision,
+              fixedPageAttempt: {
+                id: previewSync.attemptId,
+                serverAttemptId: currentServer.data.attemptId,
+                sourceGeneration: generation,
+              },
+              timer: window.setTimeout(
+                () => settleRouteChange(true),
+                ROUTE_CHANGE_RELOAD_WAIT_MS,
+              ),
+            };
+          } else {
+            routeChangeGoToRef.current = null;
+          }
+        }
+        if (!announcedWarm) {
+          notifyPreviewOfRouteChange(result.data.routePath);
+        }
       } else {
         void refetchThemeFiles().finally(() =>
           removePendingPageMutation(optimisticSourcePath, "adding"),
@@ -8676,6 +8899,9 @@ export function VisualEditorShell({
         notifyPreviewOfRouteChange(result.data.routePath);
       }
       toast.success(`Added ${result.data.routePath}`);
+      if (previewSync?.status === "failed") {
+        toast.warning("Page added, but Live Preview sync failed; retrying preview…");
+      }
       return { ok: true };
     },
     [
@@ -8684,9 +8910,11 @@ export function VisualEditorShell({
       context.theme.id,
       notifyPreviewOfRouteChange,
       queryClient,
+      readBackThemeFiles,
       refetchThemeFiles,
       removePendingPageMutation,
       requirePageSource,
+      settleRouteChange,
       themeFiles,
       workspaceScope,
     ],
@@ -15502,13 +15730,17 @@ export function VisualEditorShell({
           const accepted = useThemeWorkspaceStore
             .getState()
             .getAcceptedSourceGeneration(workspaceScope);
+          const expectedServerAttemptId =
+            waiting.fixedPageAttempt.serverAttemptId ?? waiting.fixedPageAttempt.id;
           const superseded =
             answer?.success !== true ||
-            answer.data.attemptId !== waiting.fixedPageAttempt.id ||
+            answer.data.attemptId !== expectedServerAttemptId ||
             accepted !== waiting.fixedPageAttempt.sourceGeneration ||
             message.styleRevision !== latestStyleRevisionRef.current;
           const deleted = routeChangeMutationRef.current?.added === false;
-          if (!superseded) {
+          if (superseded) {
+            routeChangeGoToRef.current = null;
+          } else {
             confirmPreviewStyleRevision({
               previewKey,
               styleRevision: message.styleRevision,

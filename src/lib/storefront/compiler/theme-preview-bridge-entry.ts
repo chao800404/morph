@@ -1842,6 +1842,7 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
   let stage = "read-hmr";
   previewHmrApplyQueue = previewHmrApplyQueue.then(async () => {
     await previewHmrCursorReady;
+    const applyStartedAt = performance.now();
     let response = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
@@ -1855,6 +1856,7 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
     }
     if (!response || !response.ok) throw new Error("PREVIEW_HMR_FETCH_FAILED");
     const value = await response.json();
+    const hmrFetchMs = Math.round(performance.now() - applyStartedAt);
     const entries = Array.isArray(value?.entries) ? value.entries : [];
     const applyPayload = globalThis.__morphApplyViteHmrPayload;
     if (typeof applyPayload !== "function" || entries.length === 0) {
@@ -1868,12 +1870,20 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
         await applyPayload(payload);
       }
       stage = "apply-route-tree";
+      let routeTreeMs = 0;
+      let moduleUpdatesMs = 0;
       await Promise.all([
-        applyFixedPageRouteTree(fixedPage, styleRevision),
         (async () => {
+          const startedAt = performance.now();
+          await applyFixedPageRouteTree(fixedPage, styleRevision);
+          routeTreeMs = Math.round(performance.now() - startedAt);
+        })(),
+        (async () => {
+          const startedAt = performance.now();
           for (const payload of updatePayloads) {
             await applyPayload(payload);
           }
+          moduleUpdatesMs = Math.round(performance.now() - startedAt);
         })().catch((err) => {
           stage = "apply-modules";
           throw err;
@@ -1891,7 +1901,14 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
         prunedFixedPagePaths.add(ownRouteFile + "?tsr-split=component");
       }
       previewHmrCursor = entries.at(-1).sequence;
-      console.info("[preview-fixed-route] outcome=applied revision=" + styleRevision);
+      const totalApplyMs = Math.round(performance.now() - applyStartedAt);
+      console.info(
+        "[preview-fixed-route] outcome=applied revision=" + styleRevision +
+        " hmrFetchMs=" + hmrFetchMs +
+        " routeTreeMs=" + routeTreeMs +
+        " moduleUpdatesMs=" + moduleUpdatesMs +
+        " totalApplyMs=" + totalApplyMs,
+      );
       acknowledgePendingStyleRevision(true);
       return;
     }

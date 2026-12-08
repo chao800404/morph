@@ -355,6 +355,16 @@ export type StartPreviewServerInput = Readonly<{
    * as before (`THEME_FRAMEWORK_UNAVAILABLE`).
    */
   astroThemes?: boolean;
+  /**
+   * When set, apply only a single added fixed page directly onto a warm running
+   * Full Start preview without staging RPCs or restarting Vite; falls back with
+   * `stage: "preview-warm-fallback"` whenever the preview is cold, stale, or
+   * ineligible.
+   */
+  warmRouteDeltaOnly?: Readonly<{
+    addedSourcePath: string;
+    addedRoutePath: string;
+  }>;
 }>;
 
 /** Where a preview of this framework and runtime is framed, on the exposed origin. */
@@ -2362,6 +2372,7 @@ export class CloudflareSandboxVitePreviewServer {
       );
 
       let workspaceMaterializeMs = 0;
+      let recoveredFromLostResponse = false;
       let workspaceUpdate: "none" | "content-only" | "route-delta" | "full" =
         workspaceReused ? "none" : "full";
       // The check a route delta of this start leaves pending until it passes.
@@ -2371,6 +2382,14 @@ export class CloudflareSandboxVitePreviewServer {
         marker: string;
         manifest: { path: string; content: string };
       } | null = null;
+      if (workspaceReused && input.warmRouteDeltaOnly) {
+        return {
+          ok: false,
+          stage: "preview-warm-fallback",
+          errorMessage: "Warm route-delta ineligible (workspace-already-reused)",
+          logs,
+        };
+      }
       if (!workspaceReused) {
         const nextDigests = workspaceFileDigests(prepared.workspaceFiles);
         const themeSourcePaths = new Set(input.files.map((file) => file.path));
@@ -2529,6 +2548,29 @@ export class CloudflareSandboxVitePreviewServer {
           }
         }
 
+        if (input.warmRouteDeltaOnly) {
+          const eligible =
+            input.previewRuntime === "start" &&
+            !devServer &&
+            alreadyServing?.status === "running" &&
+            Boolean(alreadyServing.id) &&
+            diskIsKnown &&
+            Boolean(knownDisk) &&
+            workspaceUpdate === "route-delta" &&
+            routeGate !== null &&
+            routeGate.added.length === 1 &&
+            routeGate.removed.length === 0 &&
+            routeGate.added[0] === input.warmRouteDeltaOnly.addedSourcePath;
+          if (!eligible) {
+            return {
+              ok: false,
+              stage: "preview-warm-fallback",
+              errorMessage: `Warm route-delta ineligible (runtime=${input.previewRuntime ?? "client"}, serving=${alreadyServing?.status ?? "none"}, disk=${diskIsKnown}, update=${workspaceUpdate})`,
+              logs,
+            };
+          }
+        }
+
         // The files are staged, not written: where they land, and whether
         // they land at all, is decided in the container under the lock every
         // sync takes, together with the version check (below).
@@ -2629,7 +2671,43 @@ export class CloudflareSandboxVitePreviewServer {
       await beforeContainerStep();
       observation.step = "fence";
       const applyStagedStartedAt = Date.now();
-      let applied = await applyStaged(stagedStart, routeGate);
+      let applied: Awaited<ReturnType<typeof applyStaged>>;
+      try {
+        applied = await applyStaged(stagedStart, routeGate);
+      } catch (error) {
+        if (
+          workspaceUpdate === "route-delta" &&
+          !isContainerStartFailure(error)
+        ) {
+          const recovered = await this.readSamePlanCommit(
+            session,
+            prepared.workspaceFingerprint,
+            alreadyServing?.id,
+          ).catch(() => null);
+          if (recovered) {
+            recoveredFromLostResponse = true;
+            routeGate = null;
+            vouchedRouteGate = recovered.gate;
+            workspaceReused = true;
+            workspaceUpdate = "none";
+            observation.workspace.reused = true;
+            observation.workspace.update = workspaceUpdate;
+            observation.workspace.joined = true;
+            observation.workspace.committed = true;
+            applied = {
+              committed: true,
+              ownership: "owner",
+              refused: [],
+              changed: [],
+              unchanged: [],
+            };
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
+        }
+      }
       let applyStagedMs = Date.now() - applyStagedStartedAt;
       pendingStaging = null;
       // Another writer marked the workspace after this start read it: the
@@ -2652,6 +2730,13 @@ export class CloudflareSandboxVitePreviewServer {
         observation.workspace.reused = true;
         observation.workspace.update = workspaceUpdate;
         observation.workspace.joined = true;
+      } else if (applied.markerMismatch && input.warmRouteDeltaOnly) {
+        return {
+          ok: false,
+          stage: "preview-warm-fallback",
+          errorMessage: "Warm route-delta ineligible (marker-mismatch)",
+          logs,
+        };
       } else if (applied.markerMismatch) {
         // Any other marker: the whole workspace is laid out instead, and
         // Vite replaced, as for any disk that is not known.
@@ -2885,6 +2970,14 @@ export class CloudflareSandboxVitePreviewServer {
             },
           ).catch(() => undefined);
         } else {
+          if (input.warmRouteDeltaOnly) {
+            return {
+              ok: false,
+              stage: "preview-warm-fallback",
+              errorMessage: `Warm route-delta gate failed (${gate.outcome})`,
+              logs,
+            };
+          }
           // Only the owner replaces the server. A start another one has
           // superseded leaves it, and the files, to that one.
           if (claim) {
@@ -2997,7 +3090,9 @@ export class CloudflareSandboxVitePreviewServer {
           logs,
           serving,
           verifiedFixedPage:
-            workspaceUpdate === "route-delta" && gateCapture && pendingGate
+            (workspaceUpdate === "route-delta" || recoveredFromLostResponse) &&
+            gateCapture &&
+            pendingGate
               ? verifiedFixedPageDelta(pendingGate)
               : undefined,
           routeManifest:

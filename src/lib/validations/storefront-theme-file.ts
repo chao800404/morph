@@ -362,6 +362,13 @@ export const createThemePageInputSchema = z.object({
    * to date with source it is not holding.
    */
   expectedSourceGeneration: z.number().int().min(1),
+  /**
+   * This add's receipt, stored on the row it creates. If the response is
+   * lost, the editor takes the page as its own only when the row carries it.
+   */
+  writeAttemptId: z.string().uuid().optional(),
+  /** When the editor already has a warm Full Start preview up, ask the server to push the route delta in place. */
+  warmPreviewSync: z.boolean().optional(),
 });
 
 export const deleteThemePageInputSchema = z.object({
