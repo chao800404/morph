@@ -1085,7 +1085,21 @@ test.describe("Start preview content sync on the container transport", () => {
   test("an added page is listed before its preview answers, and a reload recovers the preview only", async ({
     page,
   }) => {
+    // The editor's own account of its preview: the first add waits for a
+    // preview the editor calls ready, so it takes the warm path rather than
+    // a reconnect of a frame still loading.
+    const phases: string[] = [];
+    page.on("console", (message) => {
+      const phase = /^\[preview-lifecycle\] (\S+)/.exec(message.text())?.[1];
+      if (phase) phases.push(phase);
+    });
     await openEditor(page);
+    await expect
+      .poll(() => phases.at(-1), {
+        timeout: 120_000,
+        message: "the editor's preview is ready before the first page is added",
+      })
+      .toBe("ready");
     // The canvas, whichever frame element holds it after a reload.
     const canvas = () => page.frameLocator("iframe");
 

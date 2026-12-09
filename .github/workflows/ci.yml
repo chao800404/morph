@@ -2487,7 +2487,7 @@ jobs:
   editor-e2e-container-preview:
     name: Editor E2E container socket, content sync and case E acceptance
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 58
     steps:
       - name: Checkout
         uses: actions/checkout@v4
