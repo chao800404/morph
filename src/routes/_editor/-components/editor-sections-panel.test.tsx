@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
@@ -265,6 +265,44 @@ describe("EditorSectionsPanel pages", () => {
     expect(
       screen.getByRole("button", { name: "Open src/routes/products.index.tsx" }).hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  it("badges a committed page with its preview status and keeps it openable", () => {
+    const onOpenThemeRoute = vi.fn();
+    renderPanel(vi.fn(), vi.fn(), {
+      themeRoutes: routes,
+      onOpenThemeRoute,
+      pagePreviewStatuses: new Map([
+        ["/about", "preparing"],
+        ["/products", "failed"],
+      ]),
+    });
+    const about = screen.getByText("/about").closest("button")!;
+    expect(within(about).getByText("Preparing preview")).toBeTruthy();
+    expect(about.getAttribute("title")).toBe("Page added · Preparing preview");
+    expect(about.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(about);
+    expect(onOpenThemeRoute).toHaveBeenCalledWith(routes[1]);
+    const products = screen.getByText("/products").closest("button")!;
+    expect(within(products).getByText("Preview failed")).toBeTruthy();
+    expect(products.getAttribute("title")).toBe("Page added · Preview failed");
+  });
+
+  it("pauses the structure, not the pages, while the page's preview is being prepared", () => {
+    const onOpenThemeRoute = vi.fn();
+    renderPanel(vi.fn(), vi.fn(), {
+      themeRoutes: routes,
+      onOpenThemeRoute,
+      designPausedReason: "Preparing preview…",
+    });
+    expect(
+      document.querySelector("[aria-label=\"Theme structure\"]")?.hasAttribute("inert"),
+    ).toBe(true);
+    expect(screen.getAllByText("Preparing preview…").length).toBeGreaterThan(0);
+    const about = screen.getByRole("button", { name: "/about" });
+    expect(about.closest("[inert]")).toBeNull();
+    fireEvent.click(about);
+    expect(onOpenThemeRoute).toHaveBeenCalledWith(routes[1]);
   });
 
   it("closes the delete confirmation dialog immediately while onDeletePage is still pending", () => {
