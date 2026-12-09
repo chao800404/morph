@@ -291,6 +291,14 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { useEditorHistory } from "./use-editor-history";
+import {
+  pageAddPreviewShown,
+  withPageAddRouteAnswer,
+  withPageAddStructureReport,
+  type PageAddPreview,
+  type PageAddPreviewFrame,
+  type PageAddPreviewRouteRequest,
+} from "./page-add-preview";
 import type { EditorCodeWorkspaceHandle } from "./editor-code-workspace";
 
 import {
@@ -595,6 +603,7 @@ import { EditorReleaseHistoryDialog } from "./editor-release-history";
 import { planNewThemePage } from "@/lib/storefront/compiler/theme-page-scaffold";
 import {
   EditorSectionsPanel,
+  PAGE_PREVIEW_STATUS_TEXT,
   type EditableNodeSelectRow,
   type EditorEditableNodeDeleteResult,
   type PendingPageMutation,
@@ -1516,6 +1525,28 @@ const ROUTE_CHANGE_RELOAD_WAIT_MS = 15_000;
  * the page, and is not logged against the add.
  */
 const PAGE_STRUCTURE_TIMING_WAIT_MS = 60_000;
+/**
+ * How long an added page's preview has to show it before the page is said to
+ * have a failed preview: a start's own bound and a source confirmation's.
+ * The lifecycle's own recovery budget usually decides first.
+ */
+const PAGE_ADD_PREVIEW_TIMEOUT_MS =
+  PREVIEW_SERVER_TIMEOUT_MS + PREVIEW_SOURCE_TIMEOUT_MS;
+const PAGE_ADD_PREVIEW_SHIELD_MESSAGE =
+  "This page's preview is still being prepared. Editing it is paused until the preview shows it.";
+/**
+ * What a frame sends that selects, edits or opens source from the canvas:
+ * dropped while the page is shielded, including one queued before the
+ * shield or arriving late. A selection is dropped quietly.
+ */
+const PAGE_ADD_SHIELDED_FRAME_MESSAGES: ReadonlySet<string> = new Set([
+  "morph:storefront-preview-select-section",
+  "morph:storefront-preview-commit-inline-text",
+  "morph:storefront-preview-commit-array-item-reorder",
+  "morph:storefront-preview-commit-section-reorder",
+  "morph:storefront-preview-commit-sibling-reorder",
+  "morph:storefront-preview-open-file-history",
+]);
 /** The origin of a URL, or null when it is not one this can read. */
 function safeOrigin(url: string): string | null {
   try {
@@ -3041,7 +3072,11 @@ export function VisualEditorShell({
     });
   }, []);
 
-  const { actions: history, state: historyState } = useEditorHistory();
+  /** Why Design undo/redo is paused now, if it is (an added page's shield). */
+  const designHistoryPausedRef = useRef<string | null>(null);
+  const { actions: history, state: historyState } = useEditorHistory({
+    pausedReason: () => designHistoryPausedRef.current,
+  });
 
   /** Route documents created in this session, by the placeholder they replaced. */
   const routeTemplateIdsRef = useRef<Map<string, string>>(new Map());
@@ -8725,6 +8760,49 @@ export function VisualEditorShell({
     },
     [],
   );
+  /**
+   * The added page whose preview has not shown it yet (`PageAddPreview`).
+   * One at a time, as the page a route change opens is: a later add takes
+   * its place. The ref is what message handlers and timers read.
+   */
+  const [pageAddPreview, setPageAddPreviewState] =
+    useState<PageAddPreview | null>(null);
+  const pageAddPreviewRef = useRef<PageAddPreview | null>(null);
+  const pageAddPreviewIdRef = useRef(0);
+  /**
+   * The editor is on that page and its preview has not shown it: Design
+   * editing of the page is paused (the canvas shield). Other pages keep
+   * their own guards.
+   */
+  const pageAddShielded =
+    pageAddPreview !== null &&
+    editorRoutePathsMatch(search.routePath, pageAddPreview.routePath);
+  const pageAddShieldedRef = useRef(pageAddShielded);
+  pageAddShieldedRef.current = pageAddShielded;
+  designHistoryPausedRef.current = pageAddShielded
+    ? PAGE_ADD_PREVIEW_SHIELD_MESSAGE
+    : null;
+  const setPageAddPreview = useCallback((next: PageAddPreview | null) => {
+    pageAddPreviewRef.current = next;
+    setPageAddPreviewState(next);
+  }, []);
+  /** A new attempt for `routePath`, its proofs owed from requests sent now on. */
+  const beginPageAddPreview = useCallback(
+    (routePath: string, sourceGeneration: number | null) => {
+      pageAddPreviewIdRef.current += 1;
+      setPageAddPreview({
+        id: pageAddPreviewIdRef.current,
+        routePath,
+        sourceGeneration,
+        status: "preparing",
+        requestFloor: routeRequestIdRef.current,
+        startedAt: Date.now(),
+        routeAnswered: null,
+        structureReported: null,
+      });
+    },
+    [setPageAddPreview],
+  );
 
   /**
    * Reads the whole file list without going through the list query's own
@@ -8861,6 +8939,7 @@ export function VisualEditorShell({
             .acceptRemoteGeneration(readBack.sourceGeneration, workspaceScope);
         }
         requirePageSource(readBack.sourceGeneration, optimisticRoutePath);
+        beginPageAddPreview(optimisticRoutePath, readBack.sourceGeneration);
         notifyPreviewOfRouteChange(optimisticRoutePath);
         toast.success(`Added ${optimisticRoutePath}`);
         return { ok: true };
@@ -8962,6 +9041,8 @@ export function VisualEditorShell({
             removePendingPageMutation(optimisticSourcePath, "adding"),
           );
         }
+        // Committed: listed with its preview status until the frame shows it.
+        beginPageAddPreview(result.data.routePath, generation);
         const currentServer = previewServerDataRef.current;
         const lifecycle = previewLifecycleRef.current;
         const warmApplied =
@@ -9013,6 +9094,7 @@ export function VisualEditorShell({
         void refetchThemeFiles().finally(() =>
           removePendingPageMutation(optimisticSourcePath, "adding"),
         );
+        beginPageAddPreview(result.data.routePath, null);
         notifyPreviewOfRouteChange(result.data.routePath);
       }
       toast.success(`Added ${result.data.routePath}`);
@@ -9024,6 +9106,7 @@ export function VisualEditorShell({
     [
       addPendingPageMutation,
       armRouteChangeReloadWait,
+      beginPageAddPreview,
       context.storefront.id,
       context.theme.id,
       notifyPreviewOfRouteChange,
@@ -9111,6 +9194,11 @@ export function VisualEditorShell({
         sourceGeneration: result.data.sourceGeneration,
       };
       requirePageSource(result.data.sourceGeneration, null);
+      // An added page deleted before its preview showed it owes nothing more.
+      const owed = pageAddPreviewRef.current;
+      if (owed && editorRoutePathsMatch(owed.routePath, result.data.routePath)) {
+        setPageAddPreview(null);
+      }
       void refetchThemeFiles().finally(() =>
         removePendingPageMutation(route.sourcePath, "deleting"),
       );
@@ -9161,10 +9249,33 @@ export function VisualEditorShell({
       removePendingPageMutation,
       requirePageSource,
       search.routePath,
+      setPageAddPreview,
       themeFiles,
       workspaceScope,
     ],
   );
+
+  /**
+   * Tries an added page's preview again, and only its preview: the start, or
+   * the route change, for the page and generation it was added at. The page
+   * itself was committed; it is never created again.
+   */
+  const retryPageAddPreview = useCallback(() => {
+    const owed = pageAddPreviewRef.current;
+    if (!owed || owed.status !== "failed") return;
+    beginPageAddPreview(owed.routePath, owed.sourceGeneration);
+    pageOpTimingRef.current = null;
+    pageStructureTimingRef.current = null;
+    routeChangeMutationRef.current =
+      owed.sourceGeneration === null
+        ? null
+        : {
+            routePath: owed.routePath,
+            added: true,
+            sourceGeneration: owed.sourceGeneration,
+          };
+    notifyPreviewOfRouteChange(owed.routePath);
+  }, [beginPageAddPreview, notifyPreviewOfRouteChange]);
 
   const handleOpenThemeRoute = useCallback(
     (route: ThemeRouteRecord) => {
@@ -9474,6 +9585,50 @@ export function VisualEditorShell({
     previewKey,
     latestStyleRevision: readLatestStyleRevision,
   });
+
+  // A selection made before the shield went up is on a page the canvas does
+  // not show: it is not kept for the shielded one.
+  useEffect(() => {
+    if (!pageAddShielded) return;
+    previewSelection.forget();
+    setActiveSelection(null);
+  }, [pageAddShielded, previewSelection]);
+  // The bounded end of an added page's preview: the preview failed (its own
+  // recovery budget is spent, or the Theme does not compile), or the attempt
+  // ran out of time. The page stays; Retry tries its preview again.
+  useEffect(() => {
+    if (
+      pageAddPreview?.status === "preparing" &&
+      (previewLifecycle.phase === "failed" ||
+        previewLifecycle.phase === "theme-error")
+    ) {
+      setPageAddPreview({ ...pageAddPreview, status: "failed" });
+    }
+  }, [pageAddPreview, previewLifecycle.phase, setPageAddPreview]);
+  const pageAddPreviewAttempt =
+    pageAddPreview?.status === "preparing" ? pageAddPreview.id : null;
+  useEffect(() => {
+    if (pageAddPreviewAttempt === null) return;
+    const owed = pageAddPreviewRef.current;
+    if (!owed) return;
+    const timer = window.setTimeout(
+      () => {
+        const current = pageAddPreviewRef.current;
+        if (current?.id !== pageAddPreviewAttempt) return;
+        if (current.status !== "preparing") return;
+        setPageAddPreview({ ...current, status: "failed" });
+      },
+      Math.max(0, owed.startedAt + PAGE_ADD_PREVIEW_TIMEOUT_MS - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [pageAddPreviewAttempt, setPageAddPreview]);
+  const pagePreviewStatuses = useMemo(
+    () =>
+      pageAddPreview
+        ? new Map([[pageAddPreview.routePath, pageAddPreview.status]])
+        : undefined,
+    [pageAddPreview],
+  );
   const previewSizeMeasurementRevisionRef = useRef(0);
   const beginPreviewSizeMeasurement = useCallback(() => {
     previewSizeMeasurementRevisionRef.current += 1;
@@ -15047,6 +15202,27 @@ export function VisualEditorShell({
         frame.routePath !== null;
       return !named;
     };
+    /**
+     * Takes an added page's proof from this frame's message, and lifts its
+     * shield once the frame has given both (`pageAddPreviewShown`).
+     */
+    const notePageAddPreview = (
+      take: (
+        owed: PageAddPreview,
+        request: PageAddPreviewRouteRequest | null,
+        frame: PageAddPreviewFrame,
+      ) => PageAddPreview,
+    ) => {
+      const owed = pageAddPreviewRef.current;
+      if (!owed) return;
+      const frame = { key: previewKey, round: previewReadyRoundRef.current };
+      const next = take(owed, lastRouteRequestRef.current, frame);
+      if (pageAddPreviewShown(next, frame)) {
+        setPageAddPreview(null);
+      } else if (next !== owed) {
+        setPageAddPreview(next);
+      }
+    };
     /** Refuses an edit from a frame not on the editor's page, and says so. */
     const refuseOtherPageEdit = () => {
       if (frameShowsEditorPage()) return false;
@@ -15092,6 +15268,18 @@ export function VisualEditorShell({
           previewKeyRef.current,
           Date.now(),
         );
+        return;
+      }
+
+      if (
+        pageAddShieldedRef.current &&
+        PAGE_ADD_SHIELDED_FRAME_MESSAGES.has(message.type)
+      ) {
+        if (message.type !== "morph:storefront-preview-select-section") {
+          toast.info(PAGE_ADD_PREVIEW_SHIELD_MESSAGE, {
+            id: "page-add-preview-shield",
+          });
+        }
         return;
       }
 
@@ -15748,6 +15936,9 @@ export function VisualEditorShell({
             }
           }
         }
+        notePageAddPreview((owed, request, frame) =>
+          withPageAddStructureReport(owed, request, frame, message.routePath),
+        );
         const structureSummary = `${previewStructureCounts(message.nodes)} route=${message.routePath ?? "none"} epoch=${message.frameNavigationEpoch ?? "none"}`;
         // A report sent while the preview was still on another route — it
         // boots on `/` — describes that route, not the selected one.
@@ -15882,6 +16073,13 @@ export function VisualEditorShell({
             });
           }
         }
+        notePageAddPreview((owed, request, frame) =>
+          withPageAddRouteAnswer(owed, request, frame, {
+            routeRequestId: message.routeRequestId,
+            routePath: message.routePath,
+            superseded,
+          }),
+        );
         if (
           previewReadyRoundRef.current === 1 &&
           previewStructureMatchesRoute(
@@ -15930,6 +16128,20 @@ export function VisualEditorShell({
             // replay its saved presentation through the existing checks.
             returnFrameToPageRef.current();
             resyncReturnedPagePresentationRef.current(true);
+          }
+          const owedPage = pageAddPreviewRef.current;
+          if (
+            !superseded &&
+            !deleted &&
+            owedPage !== null &&
+            editorRoutePathsMatch(
+              currentSearchRoutePathRef.current,
+              owedPage.routePath,
+            )
+          ) {
+            // The author opened the added page before its tree was applied:
+            // that request went to a tree without it. Ask again now.
+            returnFrameToPageRef.current();
           }
           return;
         }
@@ -16302,6 +16514,7 @@ export function VisualEditorShell({
     previewSelection,
     search.section,
     search.viewport,
+    setPageAddPreview,
     settleRouteChange,
     stepCanvasDeferral,
   ]);
@@ -23579,9 +23792,10 @@ export function VisualEditorShell({
           <Button
             variant="ghost"
             size="icon"
-            disabled={!historyState.canUndo}
+            disabled={!historyState.canUndo || pageAddShielded}
             onClick={history.undo}
             aria-label="Undo"
+            data-design-history-paused={pageAddShielded ? "true" : undefined}
             // How many writes have landed, which `disabled` cannot express: it
             // is already false from the first edit. The end-to-end suite waits
             // for this count instead of guessing at a settled panel.
@@ -23595,9 +23809,10 @@ export function VisualEditorShell({
           <Button
             variant="ghost"
             size="icon"
-            disabled={!historyState.canRedo}
+            disabled={!historyState.canRedo || pageAddShielded}
             onClick={history.redo}
             aria-label="Redo"
+            data-design-history-paused={pageAddShielded ? "true" : undefined}
             title={
               historyState.redoLabel ? `Redo ${historyState.redoLabel}` : "Redo"
             }
@@ -24343,6 +24558,10 @@ export function VisualEditorShell({
             sectionsUnavailableForFramework ? undefined : handleDeletePage
           }
           pendingPageMutations={pendingPageMutations}
+          pagePreviewStatuses={pagePreviewStatuses}
+          designPausedReason={
+            pageAddShielded ? PAGE_ADD_PREVIEW_SHIELD_MESSAGE : null
+          }
           sectionOptions={routeSectionOptions}
           onAddSection={
             activeThemeRoute && !sectionsUnavailableForFramework
@@ -24425,6 +24644,9 @@ export function VisualEditorShell({
               or use the arrow keys to pan. Press zero to reset the canvas.
             </span>
             <div
+              // Kept mounted for the bridge, out of reach while an added
+              // page's preview has not shown it (the panel below says so).
+              inert={pageAddShielded}
               className={cn(
                 "absolute left-1/2 top-12 will-change-transform transition-opacity duration-200 z-30",
                 isPreviewLoading && previewUrl
@@ -24597,6 +24819,43 @@ export function VisualEditorShell({
               ) : null}
             </div>
 
+            {pageAddShielded && pageAddPreview ? (
+              <div
+                data-page-add-preview-shield={pageAddPreview.status}
+                // Not a canvas pan: Retry must stay a plain click.
+                onPointerDown={(event) => event.stopPropagation()}
+                className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-muted/90 p-6 text-center text-sm"
+              >
+                <div
+                  role="status"
+                  className="flex flex-col items-center gap-2"
+                >
+                  {pageAddPreview.status === "preparing" ? (
+                    <LoaderCircle
+                      className="size-6 animate-spin text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <span className="font-medium">
+                    {PAGE_PREVIEW_STATUS_TEXT[pageAddPreview.status].title}
+                  </span>
+                  <span className="max-w-sm text-xs text-muted-foreground">
+                    {pageAddPreview.status === "preparing"
+                      ? "Preparing preview…"
+                      : "The page was added and is saved. Its preview could not be shown."}
+                  </span>
+                </div>
+                {pageAddPreview.status === "failed" ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={retryPageAddPreview}
+                  >
+                    Retry preview
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             {isPreviewLoading ? (
               <div
                 className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center gap-2 text-sm text-muted-foreground"
@@ -24944,6 +25203,8 @@ export function VisualEditorShell({
 
         <div
           className="contents"
+          // No Inspector edit of an added page its preview has not shown.
+          inert={pageAddShielded}
           onCompositionStart={() => {
             inspectorComposingRef.current = true;
             setInspectorComposing(true);
