@@ -2384,3 +2384,50 @@ describe("Start and container bridge presentation ack", () => {
     expect(flushed).toEqual(["hero:op-2"]);
   });
 });
+
+describe("the bridge's ready says when its document began loading", () => {
+  function cutFunction(name: string) {
+    const start = BRIDGE.indexOf(`function ${name}(`);
+    expect(start, name).toBeGreaterThan(-1);
+    const end = BRIDGE.indexOf("\n}\n", start);
+    return BRIDGE.slice(start, end + 2);
+  }
+  function readyPosted(performance: unknown) {
+    const posted: Array<Record<string, unknown>> = [];
+    new Function(
+      "channel",
+      "servedInstanceReport",
+      "postPreviewToEditorMessage",
+      "reportStructure",
+      "window",
+      "BRIDGE_CAPABILITIES",
+      "performance",
+      `let bootstrapNonce = null; ${cutFunction("readyDocumentStartedAt")}\n${cutFunction("reportReady")}\nreportReady();`,
+    )(
+      { targetOrigin: "http://localhost:3000", previewSession: "s" },
+      () => null,
+      (message: Record<string, unknown>) => posted.push(message),
+      () => {},
+      { dispatchEvent: () => true },
+      [],
+      performance,
+    );
+    return posted[0]!;
+  }
+
+  it("carries the document's navigation start, as the browser's clock gives it", () => {
+    expect(readyPosted({ timeOrigin: 1_796_800_000_123.4 })).toMatchObject({
+      type: "morph:storefront-preview-ready",
+      documentStartedAt: 1_796_800_000_123.4,
+    });
+  });
+
+  it.each([
+    ["no clock", undefined],
+    ["no navigation start", {}],
+    ["one that is not a time", { timeOrigin: Number.NaN }],
+    ["one that is not positive", { timeOrigin: 0 }],
+  ])("names none where the page has %s", (_label, performance) => {
+    expect(readyPosted(performance)).not.toHaveProperty("documentStartedAt");
+  });
+});

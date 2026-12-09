@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  PAGE_ADD_LAUNCH_CLOCK_SLACK_MS,
+  pageAddLaunchCredits,
   pageAddPreviewShown,
   pageAddShieldLiftTiming,
   pageAddSyncAnswerCounts,
@@ -268,7 +270,7 @@ describe("an added page's proofs count only once the frame is known to have its 
     expect(pageAddPreviewShown(shown, frame)).toBe(true);
   });
 
-  it("keeps an earlier floor that is higher, and what it already holds once armed for this frame", () => {
+  it("keeps an earlier floor that is higher, and what it already holds once armed for this document", () => {
     const armed = withPageAddPreviewArmed(
       preview({ requestFloor: 12 }),
       treeApplied(7),
@@ -279,16 +281,23 @@ describe("an added page's proofs count only once the frame is known to have its 
     const marked = withPageAddStructureReport(armed, request(13), frame, "/journal");
     expect(marked.structureReported).not.toBeNull();
     expect(withPageAddPreviewArmed(marked, start(8, 9_000), frame, 20)).toBe(marked);
-    // A later document of the same frame is not a reason to arm again.
-    expect(
-      withPageAddPreviewArmed(marked, start(8, 9_000), { ...frame, round: 2 }, 20),
-    ).toBe(marked);
   });
 
-  it("stays armed for a later document of the frame it was armed in", () => {
+  it("takes nothing from a later document of the same frame until that document gives its own signal", () => {
     const armed = withPageAddPreviewArmed(preview(), treeApplied(7), frame, 5);
     const later = { key: "frame-1", round: 2 };
-    expect(pageAddPreviewShown(proven(armed, 6, later), later)).toBe(true);
+    // The frame loaded another document: nothing says what tree it has.
+    expect(proven(armed, 6, later)).toBe(armed);
+    expect(pageAddPreviewShown(proven(armed, 6, later), later)).toBe(false);
+    // Evidence that does not qualify leaves it as it was.
+    expect(withPageAddPreviewArmed(armed, start(6, 9_000), later, 6)).toBe(armed);
+
+    const rearmed = withPageAddPreviewArmed(armed, start(7, 9_000), later, 6);
+    expect(rearmed.armed).toEqual(later);
+    expect(rearmed.requestFloor).toBe(6);
+    expect(pageAddPreviewShown(proven(rearmed, 7, later), later)).toBe(true);
+    // And what the first document still sends counts no more.
+    expect(proven(rearmed, 8, frame)).toBe(rearmed);
   });
 
   it("takes nothing from another frame until that frame gives its own signal", () => {
@@ -311,5 +320,58 @@ describe("an added page's proofs count only once the frame is known to have its 
     const later = { key: "frame-1", round: 2 };
     const armed = withPageAddPreviewArmed(preview(), treeApplied(7), later, 5);
     expect(proven(armed, 6, frame)).toBe(armed);
+  });
+});
+
+describe("whether a frame document is credited with the start the editor launched from", () => {
+  const launch = { key: "frame-1", at: 50_000 };
+
+  it("credits a document that began loading at or after the launch", () => {
+    expect(
+      pageAddLaunchCredits(launch, { key: "frame-1", documentStartedAt: 50_000 }),
+    ).toBe(true);
+    expect(
+      pageAddLaunchCredits(launch, { key: "frame-1", documentStartedAt: 50_340.2 }),
+    ).toBe(true);
+  });
+
+  it("does not credit a document that was already loading when the editor launched", () => {
+    expect(
+      pageAddLaunchCredits(launch, { key: "frame-1", documentStartedAt: 49_200 }),
+    ).toBe(false);
+  });
+
+  it("allows only the clocks' rounding below the launch", () => {
+    expect(PAGE_ADD_LAUNCH_CLOCK_SLACK_MS).toBeLessThanOrEqual(2);
+    expect(
+      pageAddLaunchCredits(launch, {
+        key: "frame-1",
+        documentStartedAt: 50_000 - PAGE_ADD_LAUNCH_CLOCK_SLACK_MS,
+      }),
+    ).toBe(true);
+    expect(
+      pageAddLaunchCredits(launch, {
+        key: "frame-1",
+        documentStartedAt: 50_000 - PAGE_ADD_LAUNCH_CLOCK_SLACK_MS - 1,
+      }),
+    ).toBe(false);
+  });
+
+  it("credits nothing without a launch, for another frame, or for a ready that names no start", () => {
+    expect(
+      pageAddLaunchCredits(null, { key: "frame-1", documentStartedAt: 60_000 }),
+    ).toBe(false);
+    expect(
+      pageAddLaunchCredits(launch, { key: "frame-2", documentStartedAt: 60_000 }),
+    ).toBe(false);
+    expect(
+      pageAddLaunchCredits(launch, { key: "frame-1", documentStartedAt: null }),
+    ).toBe(false);
+    expect(
+      pageAddLaunchCredits(
+        { key: null, at: 50_000 },
+        { key: null, documentStartedAt: 60_000 },
+      ),
+    ).toBe(false);
   });
 });
