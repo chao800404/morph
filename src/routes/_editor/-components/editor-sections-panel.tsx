@@ -237,6 +237,17 @@ export type EditorSectionsPanelProps = {
   onAddPage?: (routePath: string) => Promise<AddPageResult>;
   onDeletePage?: (route: ThemeRouteRecord) => Promise<AddPageResult>;
   pendingPageMutations?: readonly PendingPageMutation[];
+  /**
+   * Added pages whose preview has not shown them yet, by route path: the
+   * page is committed and listed, and its row says where its preview is.
+   */
+  pagePreviewStatuses?: ReadonlyMap<string, PagePreviewStatus>;
+  /**
+   * The page on screen cannot be edited in Design yet (its preview is still
+   * being prepared). The structure below the pages is shown but paused; the
+   * pages themselves, and their source, stay available.
+   */
+  designPausedReason?: string | null;
   sectionOptions?: readonly ThemeRouteSectionOption[];
   onAddSection?: (option: ThemeRouteSectionOption) => Promise<unknown>;
   unboundSectionCandidates?: readonly EditorUnboundSection[];
@@ -267,6 +278,18 @@ export type PendingPageMutation = Readonly<{
   sourcePath: string;
   kind: "adding" | "deleting";
 }>;
+
+export type PagePreviewStatus = "preparing" | "failed";
+
+export const PAGE_PREVIEW_STATUS_TEXT: Readonly<
+  Record<PagePreviewStatus, { badge: string; title: string }>
+> = {
+  preparing: {
+    badge: "Preparing preview",
+    title: "Page added · Preparing preview",
+  },
+  failed: { badge: "Preview failed", title: "Page added · Preview failed" },
+};
 
 // Preview structure can arrive immediately before this panel commits. Apply
 // expansion state in a browser layout effect so the first painted tree already
@@ -920,6 +943,8 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   onAddPage: onAddPageProp,
   onDeletePage: onDeletePageProp,
   pendingPageMutations = NO_PENDING_PAGE_MUTATIONS,
+  pagePreviewStatuses,
+  designPausedReason = null,
   sectionOptions = [],
   onAddSection: onAddSectionProp,
   unboundSectionCandidates: unboundSectionCandidatesProp = NO_UNBOUND,
@@ -1557,6 +1582,12 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                       const isDeleting = deletingPageSourcePaths.has(
                         route.sourcePath,
                       );
+                      const previewStatus = pagePreviewStatuses?.get(
+                        route.path,
+                      );
+                      const previewStatusText = previewStatus
+                        ? PAGE_PREVIEW_STATUS_TEXT[previewStatus]
+                        : null;
                       return (
                         <SidebarMenuItem
                           key={`${route.sourcePath}:${route.path}`}
@@ -1574,7 +1605,10 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                               onMouseEnter={() => onPrefetchThemeRoute?.(route)}
                               onFocus={() => onPrefetchThemeRoute?.(route)}
                               onClick={() => onOpenThemeRoute?.(route)}
-                              title={`Preview ${route.path}`}
+                              title={
+                                previewStatusText?.title ??
+                                `Preview ${route.path}`
+                              }
                             >
                               <FileCode2 aria-hidden="true" />
                               <span>
@@ -1583,6 +1617,18 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                               {isDeleting ? (
                                 <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
                                   Deleting…
+                                </span>
+                              ) : previewStatusText ? (
+                                <span
+                                  className={cn(
+                                    "ml-auto shrink-0 text-[10px]",
+                                    previewStatus === "failed"
+                                      ? "text-destructive"
+                                      : "text-muted-foreground",
+                                  )}
+                                  data-page-preview-status={previewStatus}
+                                >
+                                  {previewStatusText.badge}
                                 </span>
                               ) : null}
                             </SidebarMenuButton>
@@ -1679,10 +1725,19 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                 </SidebarMenu>
               </SidebarGroup>
             ) : null}
+            {designPausedReason ? (
+              <div
+                role="status"
+                className="border-b px-3 py-2 text-xs text-muted-foreground"
+              >
+                {designPausedReason}
+              </div>
+            ) : null}
             {unboundSectionCandidates.length > 0 ? (
               <SidebarGroup
                 className="border-b border-dashed p-2"
                 aria-label="Unbound section candidates"
+                inert={Boolean(designPausedReason)}
               >
                 <div className="px-1 pb-1 text-xs font-medium text-muted-foreground">
                   Sections needing binding
@@ -1743,7 +1798,11 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                 </p>
               </SidebarGroup>
             ) : null}
-            <SidebarGroup className="border-0 p-2" aria-label="Theme structure">
+            <SidebarGroup
+              className="border-0 p-2"
+              aria-label="Theme structure"
+              inert={Boolean(designPausedReason)}
+            >
               {structureOff ? (
                 <>
                   <div
@@ -1985,6 +2044,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                     className="w-full"
                     disabled={
                       !onAddSection ||
+                      Boolean(designPausedReason) ||
                       sectionOptions.length === 0 ||
                       addMutation.isPending ||
                       bindMutation.isPending ||

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import {
   createEditorHistory,
@@ -12,9 +18,18 @@ import {
  * One stack per open editor, never persisted: a stack restored after a reload,
  * or shared with another tab, would offer to reverse edits the person is no
  * longer looking at.
+ *
+ * `pausedReason`, read on every undo or redo, pauses Design history: while it
+ * names a reason, neither the shortcut nor the actions run an entry, and the
+ * entries stay where they are. A text editor's own undo is untouched: the
+ * shortcut is left to it before this is asked.
  */
-export function useEditorHistory() {
+export function useEditorHistory(
+  options: Readonly<{ pausedReason?: () => string | null }> = {},
+) {
   const history = useMemo(() => createEditorHistory(), []);
+  const pausedReasonRef = useRef(options.pausedReason);
+  pausedReasonRef.current = options.pausedReason;
   const snapshot = useSyncExternalStore(
     history.subscribe,
     history.getSnapshot,
@@ -23,6 +38,11 @@ export function useEditorHistory() {
 
   const run = useCallback(
     async (direction: "undo" | "redo") => {
+      const paused = pausedReasonRef.current?.() ?? null;
+      if (paused !== null) {
+        toast.info(paused, { id: "editor-history-paused" });
+        return;
+      }
       try {
         await (direction === "undo" ? history.undo() : history.redo());
       } catch (error) {

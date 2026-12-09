@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
 import { useEditorHistory } from "./use-editor-history";
 
 describe("useEditorHistory", () => {
@@ -57,5 +58,73 @@ describe("useEditorHistory", () => {
 
     expect(log).toEqual(["undo"]);
     expect(result.current.state.canRedo).toBe(true);
+  });
+
+  it("runs no undo or redo while Design history is paused, by shortcut or action, and keeps the entry", async () => {
+    vi.spyOn(toast, "info").mockImplementation(() => "");
+    const log: string[] = [];
+    let paused: string | null = "Paused for this page";
+    const { result } = renderHook(() =>
+      useEditorHistory({ pausedReason: () => paused }),
+    );
+    act(() => {
+      result.current.actions.record({
+        label: "padding",
+        undo: () => log.push("undo"),
+        redo: () => log.push("redo"),
+      });
+    });
+
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", ctrlKey: true }),
+      );
+      result.current.actions.undo();
+      result.current.actions.redo();
+    });
+    expect(log).toEqual([]);
+    expect(result.current.state.canUndo).toBe(true);
+    expect(toast.info).toHaveBeenCalledWith("Paused for this page", expect.anything());
+
+    paused = null;
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", ctrlKey: true }),
+      );
+    });
+    expect(log).toEqual(["undo"]);
+    vi.restoreAllMocks();
+  });
+
+  it("leaves Code's own undo alone while paused", async () => {
+    const log: string[] = [];
+    const { result } = renderHook(() =>
+      useEditorHistory({ pausedReason: () => "Paused" }),
+    );
+    act(() => {
+      result.current.actions.record({
+        label: "padding",
+        undo: () => log.push("undo"),
+        redo: () => log.push("redo"),
+      });
+    });
+    // Monaco's own text area, inside its container.
+    const monaco = document.createElement("div");
+    monaco.className = "monaco-editor";
+    const textarea = document.createElement("textarea");
+    monaco.appendChild(textarea);
+    document.body.appendChild(monaco);
+    const event = new KeyboardEvent("keydown", {
+      key: "z",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      textarea.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(log).toEqual([]);
+    monaco.remove();
   });
 });

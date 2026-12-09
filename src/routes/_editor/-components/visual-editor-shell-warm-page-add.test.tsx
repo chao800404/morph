@@ -286,7 +286,7 @@ async function mountWarmStartEditor() {
     treeAt(3) as never,
   );
   const onSearchChange = vi.fn();
-  render(
+  const shellAt = (routePath: string) => (
     <QueryClientProvider client={client}>
       <VisualEditorShell
         context={startContext}
@@ -294,16 +294,22 @@ async function mountWarmStartEditor() {
           {
             template: "index",
             templateId: "template-1",
-            routePath: ROUTE_PATH,
+            routePath,
             viewport: "desktop",
           } as StorefrontThemeEditorSearch
         }
         onSearchChange={onSearchChange}
-        navigatingRoutePath={ROUTE_PATH}
+        navigatingRoutePath={routePath}
         currentUser={OWNER}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const { rerender } = render(shellAt(ROUTE_PATH));
+  /** The router landed the editor on `routePath`, as the route would. */
+  const openRoute = async (routePath: string) => {
+    rerender(shellAt(routePath));
+    await flush();
+  };
   await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
   fromPreview({
     type: "morph:storefront-preview-ready",
@@ -330,7 +336,7 @@ async function mountWarmStartEditor() {
   vi.mocked(startThemePreviewServer).mockClear();
   onSearchChange.mockClear();
   log = [];
-  return { onSearchChange, client };
+  return { onSearchChange, client, openRoute };
 }
 
 beforeEach(() => {
@@ -1095,6 +1101,335 @@ describe("VisualEditorShell warm add-page delta", () => {
       expect(toast.success).not.toHaveBeenCalled();
       expect(createThemePage).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe("page add status and canvas shield", () => {
+  const SHIELD_NOTICE =
+    "This page's preview is still being prepared. Editing it is paused until the preview shows it.";
+
+  const appliedResponse = (routePath: string, generation = 4) => {
+    const sourcePath = `src/routes${routePath}.tsx`;
+    return {
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath,
+        routePath,
+        sourceGeneration: generation,
+        file: file(sourcePath, HOME_SOURCE, 1),
+        pageWriteMs: 40,
+        previewSync: {
+          status: "applied",
+          attemptId: `warm-attempt-${routePath}`,
+          sourceGeneration: generation,
+          verifiedFixedPage: { routePath, added: true, sourceGeneration: generation },
+          timings: { reusedProcess: true },
+          syncMs: 200,
+        },
+      },
+    };
+  };
+
+  const submitAdd = (routePath: string) => {
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: routePath },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+  };
+
+  const writtenFor = (routePath: string) =>
+    log
+      .filter(
+        (entry) =>
+          entry.type === "morph:storefront-preview-theme-files-written" &&
+          entry.fixedPage?.routePath === routePath,
+      )
+      .at(-1);
+
+  const routeRequests = () =>
+    log.filter((entry) => entry.type === "morph:storefront-preview-set-route");
+
+  const shield = () => document.querySelector("[data-page-add-preview-shield]");
+  const frameInert = () =>
+    document.querySelector("iframe")?.closest("[inert]") !== null &&
+    document.querySelector("iframe")?.closest("[inert]") !== undefined;
+  const pageRow = (routePath: string) =>
+    within(panel())
+      .getAllByRole("listitem")
+      .find((item) => within(item).queryByText(routePath) !== null) ?? null;
+
+  /** Added on the warm path, the tree applied, and the editor on the page. */
+  async function addedAndOpened(routePath = "/shielded") {
+    const mounted = await mountWarmStartEditor();
+    vi.mocked(listStorefrontThemeFiles).mockImplementation(
+      () => new Promise(() => {}) as never,
+    );
+    createThemePage.mockResolvedValue(appliedResponse(routePath));
+    submitAdd(routePath);
+    await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+    return { ...mounted, routePath };
+  }
+
+  async function confirmTree(routePath: string) {
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: writtenFor(routePath)!.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+  }
+
+  it("lists the committed page with its preview status while the canvas holds", async () => {
+    const { routePath } = await addedAndOpened();
+    expect(toast.success).toHaveBeenCalledWith(`Added ${routePath}`);
+    await waitFor(() =>
+      expect(within(pageRow(routePath)!).getByText("Preparing preview")).toBeTruthy(),
+    );
+    expect(within(panel()).queryByText("Adding…")).toBeNull();
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the shield up through load, a stale answer, a generic ready and the tree ack alone, and lifts it on the matching route answer and report", async () => {
+    const { routePath, onSearchChange, openRoute } = await addedAndOpened();
+    const requestBefore = routeRequests().at(-1)?.routeRequestId;
+
+    // The route tree is applied: that alone proves nothing is displayed.
+    await confirmTree(routePath);
+    await waitFor(() =>
+      expect(onSearchChange).toHaveBeenCalledWith(
+        expect.objectContaining({ routePath }),
+      ),
+    );
+    await openRoute(routePath);
+    expect(shield()).toBeTruthy();
+    expect(within(shield() as HTMLElement).getByText("Page added · Preparing preview")).toBeTruthy();
+    expect(frameInert()).toBe(true);
+
+    // An iframe load event.
+    fireEvent.load(document.querySelector("iframe")!);
+    await flush();
+    expect(shield()).toBeTruthy();
+
+    // An answer to a request sent before this add, naming the page.
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: requestBefore ?? 0,
+      routePath,
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+
+    // The answer to the request for the page, from the round a generic ready
+    // then ended, and that round's report.
+    const sentForPage = routeRequests().at(-1)!;
+    reloadFrameDocument();
+    fromPreview({
+      type: "morph:storefront-preview-ready",
+      servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+    const afterReady = routeRequests().at(-1)!;
+    expect(afterReady.routeRequestId).not.toBe(sentForPage.routeRequestId);
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: sentForPage.routeRequestId,
+      routePath,
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+
+    // A structure report alone.
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath,
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+
+    // The current frame answers the latest request for the page.
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: afterReady.routeRequestId,
+      routePath,
+    });
+    await flush();
+    await waitFor(() => expect(shield()).toBeNull());
+    expect(frameInert()).toBe(false);
+    expect(within(panel()).queryByText("Preparing preview")).toBeNull();
+  });
+
+  it("does not lift the shield on a route answer without the page's structure report", async () => {
+    const { routePath, openRoute } = await addedAndOpened();
+    await confirmTree(routePath);
+    await openRoute(routePath);
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: routeRequests().at(-1)!.routeRequestId,
+      routePath,
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: ROUTE_PATH,
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+  });
+
+  it("drops a frame edit sent while the page is shielded and writes nothing", async () => {
+    const { routePath, openRoute } = await addedAndOpened();
+    await confirmTree(routePath);
+    await openRoute(routePath);
+    // The frame is on the page (its report), but has not answered for it.
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath,
+    });
+    await flush();
+    fromPreview({
+      type: "morph:storefront-preview-commit-section-reorder",
+      draggedSectionId: "hero",
+      targetSectionId: "footer",
+    });
+    await flush();
+    expect(toast.info).toHaveBeenCalledWith(SHIELD_NOTICE, expect.anything());
+    expect(saveThemeFile).not.toHaveBeenCalled();
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    expect(shield()).toBeTruthy();
+  });
+
+  it("disables Design undo and redo in the toolbar while shielded", async () => {
+    const { routePath, openRoute } = await addedAndOpened();
+    await confirmTree(routePath);
+    await openRoute(routePath);
+    expect(
+      screen.getByRole("button", { name: "Undo" }).getAttribute("data-design-history-paused"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Redo" }).getAttribute("data-design-history-paused"),
+    ).toBe("true");
+  });
+
+  it("ends in Preview failed when the preview cannot start, keeps the row, and retries preview without creating again", async () => {
+    const { openRoute } = await mountWarmStartEditor();
+    const routePath = "/failed-preview";
+    vi.mocked(listStorefrontThemeFiles).mockImplementation(
+      () => new Promise(() => {}) as never,
+    );
+    const response = appliedResponse(routePath);
+    createThemePage.mockResolvedValue({
+      ...response,
+      data: {
+        ...response.data,
+        previewSync: { status: "failed", reason: "SSR_VERIFY_FAILED", syncMs: 300 },
+      },
+    });
+    vi.mocked(startThemePreviewServer).mockResolvedValue({
+      success: false,
+      message: "Container did not start",
+    } as never);
+
+    submitAdd(routePath);
+    await waitFor(() =>
+      expect(within(pageRow(routePath)!).getByText("Preview failed")).toBeTruthy(),
+    );
+    await openRoute(routePath);
+    expect(within(shield() as HTMLElement).getByText("Page added · Preview failed")).toBeTruthy();
+    const startsBefore = vi.mocked(startThemePreviewServer).mock.calls.length;
+
+    fireEvent.click(
+      within(shield() as HTMLElement).getByRole("button", { name: "Retry preview" }),
+    );
+    await flush();
+    await waitFor(() =>
+      expect(vi.mocked(startThemePreviewServer).mock.calls.length).toBeGreaterThan(
+        startsBefore,
+      ),
+    );
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+    expect(pageRow(routePath)).toBeTruthy();
+  });
+
+  it("retires the attempt when the author leaves the shielded page", async () => {
+    const { routePath, openRoute } = await addedAndOpened();
+    await confirmTree(routePath);
+    await openRoute(routePath);
+    expect(shield()).toBeTruthy();
+
+    await openRoute(ROUTE_PATH);
+    expect(shield()).toBeNull();
+    // Coming back is an ordinary visit: nothing is owed for an old attempt,
+    // and the row does not turn to Preview failed later.
+    await openRoute(routePath);
+    expect(shield()).toBeNull();
+    expect(within(panel()).queryByText("Preparing preview")).toBeNull();
+  });
+
+  it("retires the attempt when the page leaves the source, as a delete in Code does", async () => {
+    const { client, openRoute } = await mountWarmStartEditor();
+    const routePath = "/code-deleted";
+    const sourcePath = "src/routes/code-deleted.tsx";
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(4, [file(sourcePath, HOME_SOURCE, 1)]),
+    } as never);
+    createThemePage.mockResolvedValue(appliedResponse(routePath));
+    submitAdd(routePath);
+    await waitFor(() =>
+      expect(within(pageRow(routePath)!).getByText("Preparing preview")).toBeTruthy(),
+    );
+
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(5),
+    } as never);
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(pageRow(routePath)).toBeNull());
+    await openRoute(routePath);
+    expect(shield()).toBeNull();
+  });
+
+  it("retires the first add when a second one supersedes it", async () => {
+    const { onSearchChange } = await mountWarmStartEditor();
+    vi.mocked(listStorefrontThemeFiles).mockImplementation(
+      () => new Promise(() => {}) as never,
+    );
+    createThemePage.mockResolvedValueOnce(appliedResponse("/first", 4));
+    submitAdd("/first");
+    await waitFor(() => expect(writtenFor("/first")).toBeTruthy());
+    const firstWritten = writtenFor("/first")!;
+
+    createThemePage.mockResolvedValueOnce(appliedResponse("/second", 5));
+    submitAdd("/second");
+    await waitFor(() => expect(writtenFor("/second")).toBeTruthy());
+    await waitFor(() =>
+      expect(within(pageRow("/second")!).getByText("Preparing preview")).toBeTruthy(),
+    );
+
+    // The first add's tree ack arrives late.
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: firstWritten.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+    expect(onSearchChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ routePath: "/first" }),
+    );
+    expect(within(pageRow("/first")!).queryByText("Preparing preview")).toBeNull();
+    expect(within(pageRow("/second")!).getByText("Preparing preview")).toBeTruthy();
   });
 });
 
