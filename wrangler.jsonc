@@ -148,11 +148,14 @@
     // Live Preview: sized by CPU, not memory (peaks under 520 MiB). On
     // staging (2026-12-04) a dev-server restart took a median 154 s on `basic`
     // (¼ vCPU), with Vite alone 73-96 s; `standard-1` (½ vCPU) brought Vite to
-    // ~17 s and the restart to a median ~91 s.
+    // ~17 s and the restart to a median ~91 s. On staging (2026-12-09, same
+    // code) `standard-2` (1 vCPU) cut a warm add-page from a median 5.4 s to
+    // 4.8 s: the in-container route probe ~0.8 -> ~0.5 s, the Worker's warm
+    // start 2.8 -> 2.4 s; plain sandbox calls did not change.
     {
       "class_name": "PreviewSandbox",
       "image": "./Dockerfile.sandbox",
-      "instance_type": "standard-1",
+      "instance_type": "standard-2",
     },
     // Build Preview: under 460 MiB.
     {
