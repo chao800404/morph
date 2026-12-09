@@ -1114,12 +1114,12 @@ describe("confirming the Theme source the editor is waiting on", () => {
     expect(rev2PruneIdx).toBeLessThan(rev2TreeIdx);
     expect(info).toHaveBeenCalledWith(
       expect.stringMatching(
-        /^\[preview-fixed-route\] outcome=applied revision=1 hmrFetchMs=\d+ routeTreeMs=\d+ moduleUpdatesMs=\d+ totalApplyMs=\d+$/,
+        /^\[preview-fixed-route\] outcome=applied revision=1 hmrFetchMs=\d+ routeTreeMs=\d+ moduleUpdatesMs=\d+ totalApplyMs=\d+ appliedAt=\d{13}$/,
       ),
     );
     expect(info).toHaveBeenCalledWith(
       expect.stringMatching(
-        /^\[preview-fixed-route\] outcome=applied revision=2 hmrFetchMs=\d+ routeTreeMs=\d+ moduleUpdatesMs=\d+ totalApplyMs=\d+$/,
+        /^\[preview-fixed-route\] outcome=applied revision=2 hmrFetchMs=\d+ routeTreeMs=\d+ moduleUpdatesMs=\d+ totalApplyMs=\d+ appliedAt=\d{13}$/,
       ),
     );
     expect(info).toHaveBeenCalledWith(expect.stringContaining("revision=3 reason=unrecognised-payload"));

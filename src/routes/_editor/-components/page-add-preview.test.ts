@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  pageAddShieldLiftTiming,
   pageAddSyncAnswerCounts,
   parseStoredPageAddPreview,
   storedPageAddPreview,
@@ -129,5 +130,45 @@ describe("an added page's owed preview, kept across a reload", () => {
     ],
   ])("restores nothing from %s", (_label, raw) => {
     expect(parseStoredPageAddPreview(raw, 5_500, 60_000)).toBeNull();
+  });
+});
+
+const liftPreview: PageAddPreview = {
+  id: 7,
+  opId: OP,
+  routePath: "/about",
+  sourceGeneration: 12,
+  status: "preparing",
+  requestFloor: 3,
+  startedAt: 1_000,
+  routeAnswered: { key: "k", round: 2, requestId: 5 },
+  structureReported: { key: "k", round: 2, requestId: 5 },
+};
+
+describe("the shield-lift trace point", () => {
+  it("names the attempt, its generation and the request that proved it, with the absolute time", () => {
+    expect(pageAddShieldLiftTiming(liftPreview, 4_250)).toEqual({
+      op: "add",
+      phase: "shield-lifted",
+      opId: 7,
+      routePath: "/about",
+      sourceGeneration: 12,
+      requestId: 5,
+      at: 4_250,
+      startedToLiftedMs: 3_250,
+    });
+  });
+
+  it("carries only what the attempt holds, never a secret", () => {
+    expect(Object.keys(pageAddShieldLiftTiming(liftPreview, 2_000)).sort()).toEqual([
+      "at",
+      "op",
+      "opId",
+      "phase",
+      "requestId",
+      "routePath",
+      "sourceGeneration",
+      "startedToLiftedMs",
+    ]);
   });
 });

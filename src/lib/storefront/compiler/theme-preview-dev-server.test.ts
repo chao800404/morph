@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Connect, ViteDevServer } from "vite";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -222,6 +222,165 @@ class Other { warnFailedUpdate(err, path) {} }`,
     expect(
       relayPlugin().transform("warnFailedUpdate(err, path) {}", "/src/x.ts"),
     ).toBeNull();
+  });
+});
+
+describe("the HTTP HMR relay's route-tree prewarm", () => {
+  type Payload = Record<string, unknown>;
+  type ModuleNode = {
+    url: string;
+    transformResult: { code: string } | null;
+    importedModules: Set<ModuleNode>;
+  };
+  const node = (url: string, code: string | null = null): ModuleNode => ({
+    url,
+    transformResult: code === null ? null : { code },
+    importedModules: new Set(),
+  });
+
+  function setup(options: {
+    routes?: ModuleNode[];
+    warmup?: (url: string) => Promise<void>;
+  }) {
+    const tree = node("/src/routeTree.gen.ts", "tree");
+    for (const route of options.routes ?? []) tree.importedModules.add(route);
+    const warmed: string[] = [];
+    const sent: Payload[] = [];
+    const environment = {
+      hot: { send: (payload: Payload) => void sent.push(payload) },
+      moduleGraph: {
+        getModuleByUrl: async (url: string) =>
+          url === "/src/routeTree.gen.ts" ? tree : undefined,
+      },
+      warmupRequest: async (url: string) => {
+        warmed.push(url);
+        await options.warmup?.(url);
+        // Warming a module transforms it, as Vite's own pre-transform does.
+        const found = (options.routes ?? []).find((route) => route.url === url);
+        if (found && found.transformResult === null) {
+          found.transformResult = { code: `export {} // ${url}` };
+        }
+      },
+    };
+    const plugin = new Function(`return ${previewHttpHmrPluginSource()};`)() as {
+      configureServer(server: unknown): void;
+    };
+    plugin.configureServer({
+      environments: { client: environment },
+      middlewares: { use: () => undefined },
+    });
+    return { warmed, sent, send: environment.hot.send, routes: options.routes ?? [] };
+  }
+
+  const treeUpdate = {
+    type: "update",
+    updates: [
+      {
+        type: "js-update",
+        path: "/src/routeTree.gen.ts",
+        acceptedPath: "/src/routeTree.gen.ts",
+        timestamp: 5,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("warms the tree, then only the routes it imports that have no transform yet", async () => {
+    const about = node("/src/routes/about.tsx");
+    const home = node("/src/routes/index.tsx", "already transformed");
+    const ctx = setup({ routes: [home, about] });
+
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+
+    expect(ctx.warmed).toEqual(["/src/routeTree.gen.ts", "/src/routes/about.tsx"]);
+    // The payload still reaches the relay's own send, unchanged.
+    expect(ctx.sent).toEqual([treeUpdate]);
+  });
+
+  it("recognizes a tree change that arrives as a full-reload naming the file", async () => {
+    const ctx = setup({});
+    ctx.send({
+      type: "full-reload",
+      path: "*",
+      triggeredBy: "/workspace/src/routeTree.gen.ts",
+    });
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.warmed).toEqual(["/src/routeTree.gen.ts"]);
+  });
+
+  it("warms the split component of a route TanStack split", async () => {
+    const about = node("/src/routes/about.tsx");
+    const ctx = setup({
+      routes: [about],
+      warmup: async (url) => {
+        if (url === "/src/routes/about.tsx") {
+          about.transformResult = {
+            code: 'import("/src/routes/about.tsx?tsr-split=component")',
+          };
+        }
+      },
+    });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.warmed).toEqual([
+      "/src/routeTree.gen.ts",
+      "/src/routes/about.tsx",
+      "/src/routes/about.tsx?tsr-split=component",
+    ]);
+  });
+
+  it("does nothing for payloads that are not the route tree", async () => {
+    const ctx = setup({});
+    ctx.send({
+      type: "update",
+      updates: [{ type: "js-update", path: "/src/routes/about.tsx", timestamp: 1 }],
+    });
+    ctx.send({ type: "full-reload", triggeredBy: "/workspace/src/other.ts" });
+    ctx.send({ type: "prune", paths: ["/src/routeTree.gen.ts"] });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ctx.warmed).toEqual([]);
+  });
+
+  it("coalesces tree payloads that arrive together into one warm", async () => {
+    const ctx = setup({});
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(10);
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ctx.warmed.filter((url) => url === "/src/routeTree.gen.ts")).toHaveLength(1);
+  });
+
+  it("never throws into the HMR path, adds no journal entry, and logs a failure once", async () => {
+    const ctx = setup({
+      warmup: async () => {
+        throw new Error("transform exploded");
+      },
+    });
+    expect(() => ctx.send(treeUpdate)).not.toThrow();
+    await vi.advanceTimersByTimeAsync(30);
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.sent).toEqual([treeUpdate, treeUpdate]);
+    const failures = vi
+      .mocked(console.warn)
+      .mock.calls.filter((call) => String(call[0]).includes("prewarm"));
+    expect(failures).toHaveLength(1);
+  });
+
+  it("does not wait for the warm: the payload goes on before it settles", async () => {
+    const ctx = setup({ warmup: () => new Promise(() => undefined) });
+    ctx.send(treeUpdate);
+    expect(ctx.sent).toEqual([treeUpdate]);
   });
 });
 
