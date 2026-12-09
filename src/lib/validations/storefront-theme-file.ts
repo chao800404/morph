@@ -367,8 +367,38 @@ export const createThemePageInputSchema = z.object({
    * lost, the editor takes the page as its own only when the row carries it.
    */
   writeAttemptId: z.string().uuid().optional(),
-  /** When the editor already has a warm Full Start preview up, ask the server to push the route delta in place. */
-  warmPreviewSync: z.boolean().optional(),
+  /**
+   * When the editor already has a warm Full Start preview up: `"separate"`
+   * says it will ask for the route delta itself once this has answered
+   * (`syncAddedPagePreview`), so the add answers as soon as the page is
+   * committed. `true` is the earlier form, where the add pushes the delta
+   * before it answers; an editor loaded before the change still sends it.
+   */
+  warmPreviewSync: z.union([z.boolean(), z.literal("separate")]).optional(),
+});
+
+/**
+ * The preview of a page an add has already committed, asked for apart from
+ * the add. Nothing here writes the Theme.
+ */
+export const syncAddedPagePreviewInputSchema = z.object({
+  storefrontId: z.string().min(1),
+  themeId: z.string().min(1),
+  /** The file the add wrote, and the address it answers on. */
+  sourcePath: safeThemeFilePathSchema,
+  routePath: z.string().min(1).max(512),
+  /**
+   * The generation the add produced. A Theme at any other generation is not
+   * the one this page was added to, and is answered as superseded.
+   */
+  sourceGeneration: z.number().int().min(1),
+  /**
+   * Which add, and which attempt at its preview, this is asked for. Both
+   * come back in the answer: the editor takes an answer only for the add and
+   * attempt it still owes.
+   */
+  opId: z.string().uuid(),
+  attempt: z.number().int().min(1),
 });
 
 export const deleteThemePageInputSchema = z.object({

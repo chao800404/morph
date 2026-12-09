@@ -45,7 +45,11 @@ import {
   planNewThemePage,
   planThemePageDeletion,
 } from "@/lib/storefront/compiler/theme-page-scaffold";
-import { buildThemeRouteRegistry } from "@/lib/storefront/compiler/theme-route-registry";
+import {
+  buildThemeRouteRegistry,
+  isThemeRouteSourcePath,
+  parseThemeRouteSourcePath,
+} from "@/lib/storefront/compiler/theme-route-registry";
 import {
   applyStarterThemeWorkspaceInputSchema,
   auditThemeContentInputSchema,
@@ -62,6 +66,7 @@ import {
   rollbackThemeRevisionInputSchema,
   saveThemeFileInputSchema,
   saveThemeFilesBatchInputSchema,
+  syncAddedPagePreviewInputSchema,
   applyThemeManifestMigrationInputSchema,
   previewThemeManifestMigrationInputSchema,
 } from "@/lib/validations/storefront-theme-file";
@@ -1593,14 +1598,144 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
     //
     // `file` is the row this write created, id and version included, so the
     // editor can list the page without a second read of the whole workspace.
+    //
+    // `previewOpId` names this add to the preview sync the editor asks for
+    // next (`syncAddedPagePreview`): the receipt it sent, or one made here.
+    // Nothing of the preview has been touched when this answers.
     return ok("Page added", {
       sourcePath: plan.sourcePath,
       routePath: plan.routePath,
       sourceGeneration,
       file: savedFile,
       pageWriteMs,
+      ...(input.data.warmPreviewSync === "separate"
+        ? { previewOpId: input.data.writeAttemptId ?? crypto.randomUUID() }
+        : {}),
       ...(previewSync ? { previewSync } : {}),
     });
+  });
+
+/**
+ * Shows a page an add has already committed on the caller's warm full Start
+ * preview: the second half of an add, asked for by the editor once the add
+ * has answered, so the author is told "Added" as soon as the page is
+ * durable instead of after the preview has caught up.
+ *
+ * It writes nothing to the Theme. Who may ask is decided as for the add
+ * (the same middleware, the same record read): a Theme this storefront does
+ * not have, or one of another framework, is refused. The page is then read
+ * from the Theme as it is now, never taken from the request: a Theme at any
+ * generation but the one the add produced is answered as superseded, and a
+ * file and address that do not belong together are refused.
+ *
+ * What it then does is `tryWarmAddPagePreviewSync`, unchanged: the preview
+ * start, with its claim, fence, router-signed evidence gate and currentness
+ * checks. That never throws back, and every outcome but `applied` leaves the
+ * editor to start the preview itself, from storage. So does a lost answer.
+ *
+ * The answer names the add and attempt it was asked for; the editor takes it
+ * only for the add and attempt it still owes.
+ */
+export const syncAddedPagePreview = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(syncAddedPagePreviewInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    const {
+      storefrontId,
+      themeId,
+      sourcePath,
+      routePath,
+      sourceGeneration,
+      opId,
+      attempt,
+    } = input.data;
+    const syncStartedAt = Date.now();
+
+    const framework = await storefrontThemeBuildDal.readThemeFramework(
+      storefrontId,
+      themeId,
+    );
+    if (framework === undefined) {
+      return fail("Storefront theme not found", { error: "NOT_FOUND" });
+    }
+    const unavailable = designWritesUnavailableReason(framework);
+    if (unavailable) {
+      return fail(unavailable, { error: "THEME_FRAMEWORK_UNAVAILABLE" });
+    }
+    if (typeof context.user?.id !== "string") {
+      return fail("Sign in to preview this theme.", { error: "UNAUTHORIZED" });
+    }
+    if (
+      !isThemeRouteSourcePath(sourcePath) ||
+      parseThemeRouteSourcePath(sourcePath)?.fullPath !== routePath
+    ) {
+      return fail(`${sourcePath} is not the page ${routePath}.`, {
+        error: "INVALID_PAGE_PATH",
+      });
+    }
+
+    const answer = (previewSync: WarmPageAddPreviewSyncResult) =>
+      ok("Preview sync answered", {
+        opId,
+        attempt,
+        sourcePath,
+        routePath,
+        sourceGeneration,
+        previewSync,
+      });
+    const fallback = (reason: string) =>
+      answer({ status: "fallback", reason, syncMs: Date.now() - syncStartedAt });
+
+    let entries: readonly StorefrontThemeWorkspaceEntryDTO[];
+    let currentGeneration: number | null | undefined;
+    if (
+      typeof themeSourceStore.getWorkspaceSnapshotWithGeneration === "function"
+    ) {
+      const snapshot = await themeSourceStore.getWorkspaceSnapshotWithGeneration(
+        storefrontId,
+        themeId,
+      );
+      entries = snapshot?.entries ?? [];
+      currentGeneration = snapshot?.sourceGeneration;
+    } else {
+      // Generation first: files read after a later write then carry an older
+      // number and are refused below, never the other way round.
+      currentGeneration = await themeSourceStore.getSourceGeneration(
+        storefrontId,
+        themeId,
+      );
+      entries = await themeSourceStore.getWorkspaceSnapshot(
+        storefrontId,
+        themeId,
+      );
+    }
+    // The Theme moved on (or this reader is behind the add): these files are
+    // not the ones the page was added to, and a start from them would not be
+    // this add's.
+    if (currentGeneration !== sourceGeneration) return fallback("superseded");
+    if (
+      !entries.some(
+        (entry) => !isBinaryThemeFile(entry) && entry.path === sourcePath,
+      )
+    ) {
+      return fallback("page-missing");
+    }
+
+    const { tryWarmAddPagePreviewSync } = await import(
+      "./storefront-theme-preview-sync.server"
+    );
+    return answer(
+      await tryWarmAddPagePreviewSync({
+        storefrontId,
+        themeId,
+        userId: context.user.id,
+        entries,
+        sourceGeneration,
+        addedSourcePath: sourcePath,
+        addedRoutePath: routePath,
+      }),
+    );
   });
 
 /**

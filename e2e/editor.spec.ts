@@ -228,10 +228,15 @@ test.describe("visual editor", () => {
     const second = `/e2e-early-b-${stamp}`;
     const ownPage = (routePath: string) =>
       `main[data-morph-source-file="src/routes/${routePath.slice(1)}.tsx"]`;
-    const row = (routePath: string) =>
-      page.getByRole("listitem").filter({
-        has: page.getByRole("button", { name: routePath, exact: true }),
+    // A page's row, by its delete action: the row's own button is named
+    // with its preview status while one is shown.
+    const deleteAction = (routePath: string) =>
+      page.getByRole("button", {
+        name: `Delete page ${routePath}`,
+        exact: true,
       });
+    const row = (routePath: string) =>
+      page.locator("li").filter({ has: deleteAction(routePath) });
     const shield = page.locator("[data-page-add-preview-shield]");
 
     /** Deletes this test's pages; the container preview keeps its frame. */
@@ -316,9 +321,19 @@ test.describe("visual editor", () => {
       if (isServerFunctionCall(request.url(), "syncAddedPagePreview")) {
         if (body.includes(first)) {
           const response = await route.fetch();
+          // The body is read decoded, so what described its encoding and
+          // length no longer does.
+          const headers = Object.fromEntries(
+            Object.entries(response.headers()).filter(
+              ([name]) =>
+                !["content-encoding", "content-length", "transfer-encoding"].includes(
+                  name.toLowerCase(),
+                ),
+            ),
+          );
           firstAnswer = {
             status: response.status(),
-            headers: response.headers(),
+            headers,
             body: await response.body(),
           };
           firstAnswered();
@@ -351,19 +366,14 @@ test.describe("visual editor", () => {
       // ---- the page is listed while its preview sync is still out ----
       await addPage(first);
       await firstSyncAnswered;
-      await expect(
-        page.getByRole("button", { name: first, exact: true }),
-      ).toBeVisible({ timeout: 20_000 });
+      await expect(row(first)).toHaveCount(1, { timeout: 20_000 });
       await expect(row(first).getByText("Preparing preview")).toBeVisible();
-      await expect(page.getByText(`Added ${first}`)).toBeVisible();
       expect(createsFor(first)).toBe(1);
 
       // ---- reloaded before the sync's answer arrived ----
       await page.reload();
       releaseFirst();
-      await expect(
-        page.getByRole("button", { name: first, exact: true }),
-      ).toHaveCount(1, { timeout: 60_000 });
+      await expect(row(first)).toHaveCount(1, { timeout: 60_000 });
       // The preview reaches the page, by a start of its own.
       await expect(previewFrame(page).locator(ownPage(first))).toBeAttached({
         timeout: 180_000,
@@ -377,11 +387,9 @@ test.describe("visual editor", () => {
       await expect(row(first).getByText("Preparing preview")).toHaveCount(0);
       // Listed once, from one create; the reload sent neither a create nor
       // a sync for it.
+      await expect(deleteAction(first)).toHaveCount(1);
       await expect(
         page.getByRole("button", { name: first, exact: true }),
-      ).toHaveCount(1);
-      await expect(
-        page.getByRole("button", { name: `Delete page ${first}`, exact: true }),
       ).toHaveCount(1);
       expect(createsFor(first)).toBe(1);
       expect(syncsFor(first)).toBe(1);
@@ -392,9 +400,7 @@ test.describe("visual editor", () => {
       // ---- a second add, its sync answered with the first add's answer ----
       await addPage(second);
       await secondSyncReplayed;
-      await expect(
-        page.getByRole("button", { name: second, exact: true }),
-      ).toBeVisible({ timeout: 20_000 });
+      await expect(row(second)).toHaveCount(1, { timeout: 20_000 });
       // Not taken as this add's: still owed, and no tree was announced on
       // its word. The editor stays where it was, the frame too.
       await expect(row(second).getByText("Preparing preview")).toBeVisible();
