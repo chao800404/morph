@@ -9598,13 +9598,46 @@ export function VisualEditorShell({
   // ran out of time. The page stays; Retry tries its preview again.
   useEffect(() => {
     if (
-      pageAddPreview?.status === "preparing" &&
-      (previewLifecycle.phase === "failed" ||
-        previewLifecycle.phase === "theme-error")
+      previewLifecycle.phase !== "failed" &&
+      previewLifecycle.phase !== "theme-error"
     ) {
-      setPageAddPreview({ ...pageAddPreview, status: "failed" });
+      return;
     }
+    // The attempt as it is now, not as this render saw it: a proof taken
+    // since may already have retired it, and must not be undone here.
+    const current = pageAddPreviewRef.current;
+    if (current?.status !== "preparing") return;
+    setPageAddPreview({ ...current, status: "failed" });
   }, [pageAddPreview, previewLifecycle.phase, setPageAddPreview]);
+  // An attempt the author was shown and then left is retired: coming back is
+  // an ordinary visit, under the guards any page has. Left owed, it would
+  // shield the page again and later call a working preview failed.
+  const pageAddShieldedAttempt = pageAddShielded
+    ? (pageAddPreview?.id ?? null)
+    : null;
+  const pageAddShieldedAttemptRef = useRef<number | null>(null);
+  useEffect(() => {
+    const before = pageAddShieldedAttemptRef.current;
+    pageAddShieldedAttemptRef.current = pageAddShieldedAttempt;
+    if (before === null || pageAddShieldedAttempt !== null) return;
+    if (pageAddPreviewRef.current?.id === before) setPageAddPreview(null);
+  }, [pageAddShieldedAttempt, setPageAddPreview]);
+  // An attempt whose page left the source (deleted in Code, or replaced) is
+  // retired once the source that listed it no longer does. Not before it was
+  // listed: the add's own refresh may still be on its way.
+  const pageAddListedAttemptRef = useRef<number | null>(null);
+  useEffect(() => {
+    const current = pageAddPreviewRef.current;
+    if (!current) return;
+    const listed = themeRouteRegistry.routes.some((route) =>
+      editorRoutePathsMatch(route.path, current.routePath),
+    );
+    if (listed) {
+      pageAddListedAttemptRef.current = current.id;
+    } else if (pageAddListedAttemptRef.current === current.id) {
+      setPageAddPreview(null);
+    }
+  }, [pageAddPreview, themeRouteRegistry.routes, setPageAddPreview]);
   const pageAddPreviewAttempt =
     pageAddPreview?.status === "preparing" ? pageAddPreview.id : null;
   useEffect(() => {

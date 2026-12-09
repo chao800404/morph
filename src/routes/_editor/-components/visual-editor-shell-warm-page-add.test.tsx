@@ -1358,6 +1358,49 @@ describe("page add status and canvas shield", () => {
     expect(pageRow(routePath)).toBeTruthy();
   });
 
+  it("retires the attempt when the author leaves the shielded page", async () => {
+    const { routePath, openRoute } = await addedAndOpened();
+    await confirmTree(routePath);
+    await openRoute(routePath);
+    expect(shield()).toBeTruthy();
+
+    await openRoute(ROUTE_PATH);
+    expect(shield()).toBeNull();
+    // Coming back is an ordinary visit: nothing is owed for an old attempt,
+    // and the row does not turn to Preview failed later.
+    await openRoute(routePath);
+    expect(shield()).toBeNull();
+    expect(within(panel()).queryByText("Preparing preview")).toBeNull();
+  });
+
+  it("retires the attempt when the page leaves the source, as a delete in Code does", async () => {
+    const { client, openRoute } = await mountWarmStartEditor();
+    const routePath = "/code-deleted";
+    const sourcePath = "src/routes/code-deleted.tsx";
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(4, [file(sourcePath, HOME_SOURCE, 1)]),
+    } as never);
+    createThemePage.mockResolvedValue(appliedResponse(routePath));
+    submitAdd(routePath);
+    await waitFor(() =>
+      expect(within(pageRow(routePath)!).getByText("Preparing preview")).toBeTruthy(),
+    );
+
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(5),
+    } as never);
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(pageRow(routePath)).toBeNull());
+    await openRoute(routePath);
+    expect(shield()).toBeNull();
+  });
+
   it("retires the first add when a second one supersedes it", async () => {
     const { onSearchChange } = await mountWarmStartEditor();
     vi.mocked(listStorefrontThemeFiles).mockImplementation(
