@@ -351,6 +351,13 @@ export type InstanceContentReplay = {
     requestId: number,
     routePath: string | null,
   ): void;
+  /**
+   * Whether the replay is still owed to frame `key` in ready round `round`:
+   * that frame came up for it, the editor is still on the route it was armed
+   * on, and it has neither replayed, been dropped nor given up. Until then
+   * what the new document is sent is this replay's to send, after its read.
+   */
+  owes(key: string, round: number): boolean;
   dispose(): void;
 };
 
@@ -544,6 +551,17 @@ export function createInstanceContentReplay(
       }
       state.onRoute = true;
       tryReplay(state);
+    },
+    owes(key, round) {
+      const state = awaiting(key, round);
+      return (
+        state !== null &&
+        sameFrame(options.current(), {
+          key: state.key,
+          round,
+          routePath: state.routePath,
+        })
+      );
     },
     dispose() {
       disposed = true;

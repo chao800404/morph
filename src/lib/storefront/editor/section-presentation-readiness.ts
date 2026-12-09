@@ -67,6 +67,37 @@ export function isSectionPresentationPagePresented(args: {
 }
 
 /**
+ * The page's sections to present again: never sent, sent and not answered
+ * yet, or answered for another page. A layout section keeps its template and
+ * section id on every page, so its acknowledgement from the page before
+ * names that page's route, not this one's: it is presented again here.
+ *
+ * Only the route is compared. A token answered on this page whose basis or
+ * overlay the page has since moved past keeps the page from being ready
+ * (`isSectionPresentationPageReady`) and is not named here: presenting the
+ * section again is not what renews it. An Astro basis is renewed by the
+ * snapshot reload and its confirmation; a Start section's newer copy is
+ * posted, with a new token, by the write or read that made it.
+ */
+export function sectionPresentationsToResend(args: {
+  page: readonly ExpectedSectionPresentation[];
+  latest: ReadonlyMap<string, SectionPresentationToken>;
+  acknowledged: ReadonlyMap<string, SectionPresentationToken>;
+}): ExpectedSectionPresentation[] {
+  return args.page.filter((expected) => {
+    const key = sectionPresentationKey(expected.templateId, expected.sectionId);
+    const latest = args.latest.get(key);
+    const acknowledged = args.acknowledged.get(key);
+    return !(
+      latest &&
+      acknowledged &&
+      sameSectionPresentationToken(latest, acknowledged) &&
+      latest.routePath === expected.routePath
+    );
+  });
+}
+
+/**
  * Whether the presentation a proof acknowledged shows the copy a write says
  * it was made on. `bases` are the copies the write's
  * fields were first made on (`basisDraftGeneration`); the newest decides.

@@ -8,15 +8,27 @@ import {
   within,
 } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
+import { INSTANCE_REPLAY_CONFIRM_TIMEOUT_MS } from "@/lib/storefront/editor/preview-instance-content";
 import { postEditorToPreviewMessage } from "@/lib/storefront/editor/preview-protocol";
 import { useEditorWriteGateStore } from "@/lib/storefront/store/editor-write-gate-store";
 import { useThemeWorkspaceStore } from "@/lib/storefront/store/theme-workspace-store";
 import { livePreviewPlatformFiles } from "@/lib/test-utils/live-preview-render";
 import {
   answerFramePings,
+  disablePresentationAcks,
+  enablePresentationAcks,
   frameEnvelope,
+  LIVE_FRAME_CAPABILITIES,
   modelCurrentBridge,
   reloadFrameDocument,
 } from "@/lib/test-utils/preview-frame-handshake";
@@ -315,6 +327,13 @@ async function mountWarmStartEditor(
     nextStartGeneration?: number;
     /** The running preview's start states no generation (an older Worker). */
     withoutStartGeneration?: boolean;
+    /** What the editor loads, when not a Theme with a home page alone. */
+    context?: StorefrontThemeEditorDTO;
+    /**
+     * The frame names what it can do on ready, as a current bridge does, and
+     * answers each section presentation it is sent.
+     */
+    liveFrame?: boolean;
   } = {},
 ) {
   modelCurrentBridge();
@@ -366,7 +385,7 @@ async function mountWarmStartEditor(
   const shellAt = (routePath: string) => (
     <QueryClientProvider client={client}>
       <VisualEditorShell
-        context={startContext}
+        context={options.context ?? startContext}
         search={
           {
             template: "index",
@@ -389,8 +408,12 @@ async function mountWarmStartEditor(
     await flush();
   };
   await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
+  if (options.liveFrame) {
+    enablePresentationAcks({ origin: PREVIEW_ORIGIN, session: PREVIEW_SESSION });
+  }
   fromPreview({
     type: "morph:storefront-preview-ready",
+    ...(options.liveFrame ? { capabilities: [...LIVE_FRAME_CAPABILITIES] } : {}),
     servedInstance: {
       kind: "known",
       instance: { session: SESSION, serial: 1 },
@@ -1539,6 +1562,509 @@ describe("page add status and canvas shield", () => {
     );
     expect(within(pageRow("/first")!).queryByText("Preparing preview")).toBeNull();
     expect(within(pageRow("/second")!).getByText("Preparing preview")).toBeTruthy();
+  });
+
+  /**
+   * The shared layout's Header and Footer are the only sections an added
+   * page has. The frame confirmed them for the page the editor was on, and a
+   * confirmation names the page it was given for.
+   */
+  describe("layout sections the frame confirmed for the page the editor was on", () => {
+    const LAYOUT_PATH = "src/layouts/StorefrontLayout.tsx";
+    /** The Theme at generation 3, its layout rendering a header and a footer. */
+    const layoutTree = (extraFiles: ReturnType<typeof file>[] = []) => {
+      const tree = treeAt(3, [
+        ...extraFiles,
+        file(
+          "src/hero/Hero.tsx",
+          `type HeroProps = { heading?: string };
+export default function Hero({ heading = "Hero default" }: HeroProps) {
+  return <section><h2>{heading}</h2></section>;
+}
+`,
+        ),
+        file(
+          "src/hero/Hero.fields.ts",
+          `export const contentFields = {
+  heading: { type: "text", label: "Hero heading" },
+} as const;
+`,
+        ),
+      ]);
+      return {
+        ...tree,
+        files: tree.files.map((entry) =>
+          entry.path === LAYOUT_PATH
+            ? file(
+                LAYOUT_PATH,
+                `import type { ReactNode } from "react";
+import { content } from "../morph/content";
+import Hero from "../hero/Hero";
+export default function StorefrontLayout({ children }: { children?: ReactNode }) {
+  return (
+    <div>
+      <Hero {...content("header")} />
+      {children}
+      <Hero {...content("footer")} />
+    </div>
+  );
+}`,
+              )
+            : entry,
+        ),
+      };
+    };
+    const layoutContext = {
+      ...startContext,
+      templates: [
+        ...startContext.templates,
+        {
+          id: "template-layout",
+          type: "layout",
+          name: "Layout",
+          document: {
+            version: 1,
+            sections: ["header", "footer"].map((id) => ({
+              id,
+              type: "Hero",
+              enabled: true,
+              props: { heading: `Stored ${id}` },
+            })),
+          },
+          draftGeneration: 1,
+          version: 1,
+        },
+      ],
+    } as unknown as StorefrontThemeEditorDTO;
+
+    const SYNCING = /Preview syncing\. Content writes are paused/;
+    const syncing = () => screen.queryAllByText(SYNCING).length > 0;
+    const liveReady = () =>
+      fromPreview({
+        type: "morph:storefront-preview-ready",
+        capabilities: [...LIVE_FRAME_CAPABILITIES],
+        servedInstance: {
+          kind: "known",
+          instance: { session: SESSION, serial: 1 },
+        },
+      });
+    /** The sections sent a token naming `routePath`, since `from`. */
+    const presentedFor = (routePath: string, from: number) =>
+      (
+        log.slice(from) as Array<
+          Posted & {
+            sectionId?: string;
+            presentationToken?: { routePath?: string };
+          }
+        >
+      )
+        .filter(
+          (entry) =>
+            entry.type === "morph:storefront-preview-update-section-props" &&
+            entry.presentationToken?.routePath === routePath,
+        )
+        .map((entry) => entry.sectionId)
+        .sort();
+
+    /**
+     * The frame's second document is up and every section of the home page
+     * is confirmed there; then the page is added on the warm path, its tree
+     * is applied and the editor is on it. Returns where the log stood.
+     */
+    async function addedInRoundTwo(routePath: string) {
+      getThemeEditor.mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: layoutContext,
+      });
+      vi.mocked(listStorefrontThemeFiles).mockImplementation(
+        async () =>
+          ({ success: true, message: "ok", data: layoutTree() }) as never,
+      );
+      const { onSearchChange, openRoute } = await mountWarmStartEditor({
+        tree: layoutTree(),
+        context: layoutContext,
+        liveFrame: true,
+      });
+      await waitFor(() => expect(syncing()).toBe(false));
+
+      // The frame's document reloads: ready round 2, on the home page.
+      reloadFrameDocument();
+      liveReady();
+      await flush();
+      fromPreview({
+        type: "morph:storefront-preview-route-applied",
+        routeRequestId: routeRequests().at(-1)?.routeRequestId,
+        routePath: ROUTE_PATH,
+      });
+      fromPreview({
+        type: "morph:storefront-preview-structure",
+        nodes: [],
+        routePath: ROUTE_PATH,
+      });
+      await flush();
+      await waitFor(() =>
+        expect(presentedFor(ROUTE_PATH, 0)).toEqual(["footer", "header"]),
+      );
+      await waitFor(() => expect(syncing()).toBe(false));
+
+      vi.mocked(listStorefrontThemeFiles).mockImplementation(
+        () => new Promise(() => {}) as never,
+      );
+      createThemePage.mockResolvedValue(appliedResponse(routePath));
+      submitAdd(routePath);
+      await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+      await confirmTree(routePath);
+      await waitFor(() =>
+        expect(onSearchChange).toHaveBeenCalledWith(
+          expect.objectContaining({ routePath }),
+        ),
+      );
+      await openRoute(routePath);
+      return log.length;
+    }
+
+    const reportsPage = async (routePath: string) => {
+      fromPreview({
+        type: "morph:storefront-preview-structure",
+        nodes: [],
+        routePath,
+      });
+      await flush();
+    };
+    const answersRoute = async (routePath: string) => {
+      fromPreview({
+        type: "morph:storefront-preview-route-applied",
+        routeRequestId: routeRequests().at(-1)!.routeRequestId,
+        routePath,
+      });
+      await flush();
+    };
+
+    const ABOUT_FILE = file(
+      "src/routes/about.tsx",
+      `import { createFileRoute } from "@tanstack/react-router";
+export const Route = createFileRoute("/about")({ component: AboutRoute });
+function AboutRoute() {
+  return <main />;
+}
+`,
+    );
+    /** Every section sent a token since `from`, one entry per post. */
+    const tokenPosts = (from: number) =>
+      (
+        log.slice(from) as Array<
+          Posted & { sectionId?: string; presentationToken?: unknown }
+        >
+      )
+        .filter(
+          (entry) =>
+            entry.type === "morph:storefront-preview-update-section-props" &&
+            entry.presentationToken !== undefined,
+        )
+        .map((entry) => entry.sectionId)
+        .sort();
+    const aboutTheme = () => {
+      getThemeEditor.mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: layoutContext,
+      });
+      vi.mocked(listStorefrontThemeFiles).mockImplementation(
+        async () =>
+          ({
+            success: true,
+            message: "ok",
+            data: layoutTree([ABOUT_FILE]),
+          }) as never,
+      );
+    };
+
+    /**
+     * A document that replaces the frame's (ready round 2) while the editor
+     * is on `/about`. It boots on `/`, as every frame does, and then comes to
+     * the editor's page: the one replay armed for it (read first, then every
+     * bound section once) is what brings it up to date, whichever of its
+     * route answer and its report of the page arrives first.
+     */
+    describe("a replacement document's content replay owns its round", () => {
+      type Order = "route answer first" | "page report first";
+      async function replacementDocument(read: "delayed" | "completed") {
+        aboutTheme();
+        const mounted = await mountWarmStartEditor({
+          tree: layoutTree([ABOUT_FILE]),
+          context: layoutContext,
+          liveFrame: true,
+          routePath: "/about",
+        });
+        await waitFor(() => expect(syncing()).toBe(false));
+
+        let finishRead = () => {};
+        if (read === "delayed") {
+          getThemeEditor.mockImplementation(
+            () =>
+              new Promise((resolve) => {
+                finishRead = () =>
+                  resolve({ success: true, message: "ok", data: layoutContext });
+              }),
+          );
+        }
+        const reads = getThemeEditor.mock.calls.length;
+        const from = log.length;
+        reloadFrameDocument();
+        liveReady();
+        await flush();
+        await waitFor(() =>
+          expect(getThemeEditor.mock.calls.length).toBeGreaterThan(reads),
+        );
+        // A completed read has answered before the frame says where it is.
+        await flush();
+        await flush();
+        await reportsPage(ROUTE_PATH);
+        return { ...mounted, from, finishRead };
+      }
+      const arrives = async (order: Order) => {
+        if (order === "route answer first") {
+          await answersRoute("/about");
+          await reportsPage("/about");
+        } else {
+          await reportsPage("/about");
+          await answersRoute("/about");
+        }
+        await flush();
+      };
+
+      it("the route answer posts nothing before the read answers, then every section once", async () => {
+        const { from, finishRead } = await replacementDocument("delayed");
+        await arrives("route answer first");
+        expect(tokenPosts(from)).toEqual([]);
+
+        await act(async () => {
+          finishRead();
+        });
+        await waitFor(() =>
+          expect(tokenPosts(from)).toEqual(["footer", "header"]),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+        await flush();
+        expect(tokenPosts(from)).toEqual(["footer", "header"]);
+      });
+
+      it("the route answer posts every section once when the read has already answered", async () => {
+        const { from } = await replacementDocument("completed");
+        expect(tokenPosts(from)).toEqual([]);
+        await arrives("route answer first");
+        await waitFor(() =>
+          expect(tokenPosts(from)).toEqual(["footer", "header"]),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+        await flush();
+        expect(tokenPosts(from)).toEqual(["footer", "header"]);
+      });
+
+      // The report of the page is not the replay's word for "on the route",
+      // and what it re-sends is as before this replay had a say: the page
+      // becomes ready, and the route answer adds only the replay's batch.
+      for (const read of ["delayed", "completed"] as const) {
+        it(`becomes ready when the page is reported before the route is answered (read ${read})`, async () => {
+          const { from, finishRead } = await replacementDocument(read);
+          await arrives("page report first");
+          await act(async () => {
+            finishRead();
+          });
+          await waitFor(() => expect(syncing()).toBe(false));
+          await flush();
+          const sent = tokenPosts(from);
+          expect(new Set(sent)).toEqual(new Set(["footer", "header"]));
+          await flush();
+          expect(tokenPosts(from)).toEqual(sent);
+        });
+      }
+
+      /** The shell's timers on a faked clock that also moves with real time. */
+      const fakeClock = () => {
+        vi.useFakeTimers({
+          toFake: [
+            "setTimeout",
+            "clearTimeout",
+            "setInterval",
+            "clearInterval",
+            "Date",
+          ],
+          shouldAdvanceTime: true,
+        });
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+      };
+      const replayWaitRunsOut = () =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(
+            INSTANCE_REPLAY_CONFIRM_TIMEOUT_MS + 500,
+          );
+        });
+
+      it("a route answer that comes after the replay's wait ran out still makes the page ready, the page reported first", async () => {
+        fakeClock();
+        const { from } = await replacementDocument("completed");
+        await reportsPage("/about");
+        await replayWaitRunsOut();
+        await answersRoute("/about");
+        await waitFor(() =>
+          expect(new Set(tokenPosts(from))).toEqual(
+            new Set(["footer", "header"]),
+          ),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+      });
+
+      it("a route answer that comes after the replay gave up, the read still out, sends no copy the replay held back", async () => {
+        fakeClock();
+        const { from, finishRead } = await replacementDocument("delayed");
+        await replayWaitRunsOut();
+        expect(toast.warning).toHaveBeenCalled();
+        await answersRoute("/about");
+        await reportsPage("/about");
+        await flush();
+        expect(tokenPosts(from)).toEqual([]);
+
+        // Given up is final, as it was: the read answering sends nothing.
+        await act(async () => {
+          finishRead();
+        });
+        await flush();
+        await flush();
+        expect(tokenPosts(from)).toEqual([]);
+      });
+
+      it("a replay that gave up holds back only its own page: a page added later in the round, its route answered first, gets the layout sections and becomes ready", async () => {
+        fakeClock();
+        const { onSearchChange, openRoute } =
+          await replacementDocument("completed");
+        await reportsPage("/about");
+        await replayWaitRunsOut();
+        expect(toast.warning).toHaveBeenCalled();
+        await waitFor(() => expect(syncing()).toBe(false));
+
+        vi.mocked(listStorefrontThemeFiles).mockImplementation(
+          () => new Promise(() => {}) as never,
+        );
+        createThemePage.mockResolvedValue(appliedResponse("/new"));
+        submitAdd("/new");
+        await waitFor(() => expect(writtenFor("/new")).toBeTruthy());
+        await confirmTree("/new");
+        await waitFor(() =>
+          expect(onSearchChange).toHaveBeenCalledWith(
+            expect.objectContaining({ routePath: "/new" }),
+          ),
+        );
+        await openRoute("/new");
+        const from = log.length;
+        await answersRoute("/new");
+        await reportsPage("/new");
+        await waitFor(() => expect(shield()).toBeNull());
+        await waitFor(() =>
+          expect(presentedFor("/new", from)).toEqual(["footer", "header"]),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+      });
+    });
+
+    it("in the first ready round, a page the frame reports and never answers for still gets its layout sections", async () => {
+      aboutTheme();
+      const { openRoute } = await mountWarmStartEditor({
+        tree: layoutTree([ABOUT_FILE]),
+        context: layoutContext,
+        liveFrame: true,
+      });
+      await waitFor(() => expect(syncing()).toBe(false));
+
+      const from = log.length;
+      await openRoute("/about");
+      await reportsPage("/about");
+      await waitFor(() =>
+        expect(presentedFor("/about", from)).toEqual(["footer", "header"]),
+      );
+      await waitFor(() => expect(syncing()).toBe(false));
+
+      // A late answer replays the page, as it always has, and it stays ready.
+      await answersRoute("/about");
+      await flush();
+      await waitFor(() => expect(syncing()).toBe(false));
+    });
+
+    it("in the first ready round, what the frame refuses of the page report's re-send is sent again by the route answer's replay", async () => {
+      aboutTheme();
+      const { openRoute } = await mountWarmStartEditor({
+        tree: layoutTree([ABOUT_FILE]),
+        context: layoutContext,
+        liveFrame: true,
+      });
+      await waitFor(() => expect(syncing()).toBe(false));
+
+      // The frame answers these itself: not applied.
+      disablePresentationAcks();
+      const from = log.length;
+      await openRoute("/about");
+      await reportsPage("/about");
+      await waitFor(() =>
+        expect(presentedFor("/about", from)).toEqual(["footer", "header"]),
+      );
+      const refused = (
+        log.slice(from) as Array<
+          Posted & { presentationToken?: { operationId: string } }
+        >
+      ).filter(
+        (entry) =>
+          entry.type === "morph:storefront-preview-update-section-props" &&
+          entry.presentationToken !== undefined,
+      );
+      for (const post of refused) {
+        fromPreview({
+          type: "morph:storefront-preview-section-presentation-ack",
+          operationId: post.presentationToken!.operationId,
+          token: post.presentationToken,
+          status: "not-applied",
+          reason: "section-missing",
+        });
+      }
+      await flush();
+      expect(syncing()).toBe(true);
+
+      // The route answer's whole-page replay is the recovery, as on main.
+      enablePresentationAcks({ origin: PREVIEW_ORIGIN, session: PREVIEW_SESSION });
+      const beforeAnswer = log.length;
+      await answersRoute("/about");
+      await waitFor(() =>
+        expect(presentedFor("/about", beforeAnswer)).toEqual([
+          "footer",
+          "header",
+        ]),
+      );
+      await waitFor(() => expect(syncing()).toBe(false));
+    });
+
+    it("an added page with only layout sections, in a later ready round: they are presented for it and it becomes ready once they are confirmed", async () => {
+      const from = await addedInRoundTwo("/new");
+      await reportsPage("/new");
+      await answersRoute("/new");
+      await waitFor(() => expect(shield()).toBeNull());
+      await waitFor(() =>
+        expect(presentedFor("/new", from)).toEqual(["footer", "header"]),
+      );
+      await waitFor(() => expect(syncing()).toBe(false));
+    });
+
+    it("does the same when the frame answers the route before it reports the page", async () => {
+      const from = await addedInRoundTwo("/new");
+      await answersRoute("/new");
+      await reportsPage("/new");
+      await waitFor(() => expect(shield()).toBeNull());
+      await waitFor(() =>
+        expect(presentedFor("/new", from)).toEqual(["footer", "header"]),
+      );
+      await waitFor(() => expect(syncing()).toBe(false));
+    });
   });
 });
 

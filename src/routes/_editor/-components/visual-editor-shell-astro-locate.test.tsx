@@ -1925,6 +1925,58 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
         });
       });
 
+      it("an answered basis is not waited on again once the write moves the generation: no re-send and no cannot-confirm notice", async () => {
+        // Every timer the shell starts is on the faked clock, which also
+        // moves with real time, so the frame's message pump and waits run.
+        vi.useFakeTimers({
+          toFake: [
+            "setTimeout",
+            "clearTimeout",
+            "setInterval",
+            "clearInterval",
+            "Date",
+          ],
+          shouldAdvanceTime: true,
+        });
+        updateSectionProps.mockResolvedValue(answered(5, "New title"));
+        const token = await writeSelected();
+        await ackBasis(token);
+        fireEvent.change(await heroTitleField(), {
+          target: { value: "New title" },
+        });
+        await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+        await flush();
+
+        // The section is clicked again before the page has reloaded onto the
+        // write: the frame answers for the snapshot it still shows, which
+        // the editor's copy is now ahead of. Answered, and not ready.
+        const issued = basisPosts().length;
+        boundaryClick(1);
+        await waitFor(() => expect(basisPosts().length).toBe(issued + 1));
+        const again = basisPosts().at(-1)!.presentationToken;
+        await ackBasis(again);
+        expect(acceptedLine(again.operationId)).toBe(true);
+        const posted = log.length;
+
+        // Both of the ack watch's waits (8 s to the re-send, 8 s more to the
+        // notice) pass. The basis is renewed by the reloaded page's own
+        // confirmation, which this frame has not sent: nothing is owed here.
+        for (const wait of [8_500, 8_500, 1_000]) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(wait);
+          });
+        }
+        expect(consoleSaid(/ack wait expired/)).toBe(false);
+        expect(
+          screen.queryByTestId("preview-presentation-unconfirmable"),
+        ).toBeNull();
+        expect(
+          log
+            .slice(posted)
+            .filter((message) => /section-props|section-basis/.test(message.type)),
+        ).toEqual([]);
+      });
+
       it("Core writing a newer snapshot after the ack holds the input, and the draft is kept", async () => {
         updateSectionProps.mockResolvedValue(answered(5, "New title"));
         const client = await settledThenAcked();

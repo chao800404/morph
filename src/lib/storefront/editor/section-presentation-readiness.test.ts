@@ -4,6 +4,7 @@ import {
   isSectionPresentationPageReady,
   presentationShowsWriteBasis,
   sectionPresentationKey,
+  sectionPresentationsToResend,
   type ExpectedSectionPresentation,
 } from "./section-presentation-readiness";
 import type { SectionPresentationToken } from "./preview-protocol";
@@ -139,5 +140,70 @@ describe("whether an acknowledged presentation shows a write's basis", () => {
     const created = { kind: "new-document", createEpoch: "route:/about" } as const;
     expect(presentationShowsWriteBasis(created, [undefined])).toBe(true);
     expect(presentationShowsWriteBasis(created, [1])).toBe(false);
+  });
+});
+
+describe("sections to present again", () => {
+  const sectionIds = (args: Parameters<typeof sectionPresentationsToResend>[0]) =>
+    sectionPresentationsToResend(args).map((entry) => entry.sectionId);
+
+  it("a layout section acknowledged on another page is to be presented again on this one", () => {
+    const onHome = { ...expected("layout", "header"), routePath: "/" };
+    const onNew = { ...onHome, routePath: "/new" };
+    const key = sectionPresentationKey("layout", "header");
+    const latest = new Map([[key, token(onHome, 1)]]);
+    const acknowledged = new Map(latest);
+
+    expect(sectionIds({ page: [onHome], latest, acknowledged })).toEqual([]);
+    expect(sectionIds({ page: [onNew], latest, acknowledged })).toEqual([
+      "header",
+    ]);
+  });
+
+  it("names a section never sent, one not answered yet and one answered for an older token; not one answered for what the page expects", () => {
+    const page = [
+      expected("page", "never-sent"),
+      expected("page", "waiting"),
+      expected("page", "older"),
+      expected("page", "current"),
+    ];
+    const keyOf = (sectionId: string) => sectionPresentationKey("page", sectionId);
+    const latest = new Map([
+      [keyOf("waiting"), token(page[1]!, 1)],
+      [keyOf("older"), token(page[2]!, 2)],
+      [keyOf("current"), token(page[3]!, 1)],
+    ]);
+    const acknowledged = new Map([
+      [keyOf("older"), token(page[2]!, 1)],
+      [keyOf("current"), token(page[3]!, 1)],
+    ]);
+
+    expect(sectionIds({ page, latest, acknowledged })).toEqual([
+      "never-sent",
+      "waiting",
+      "older",
+    ]);
+  });
+
+  it("leaves a token answered on this page whose basis or overlay the page has moved past to the path that renews it", () => {
+    // An Astro basis is renewed by the snapshot reload and its confirmation,
+    // never by presenting the section again; a Start section's newer copy is
+    // posted by the write or read that made it.
+    const answered = expected("page", "hero");
+    const key = sectionPresentationKey("page", "hero");
+    const latest = new Map([[key, token(answered, 1)]]);
+    const acknowledged = new Map(latest);
+    const newerBasis = {
+      ...answered,
+      documentBasis: { kind: "existing", draftGeneration: 4 },
+    } as const;
+    const newerOverlay = { ...answered, overlayRevision: 5 };
+
+    for (const page of [[newerBasis], [newerOverlay]]) {
+      expect(isSectionPresentationPageReady({ page, latest, acknowledged })).toBe(
+        false,
+      );
+      expect(sectionIds({ page, latest, acknowledged })).toEqual([]);
+    }
   });
 });
