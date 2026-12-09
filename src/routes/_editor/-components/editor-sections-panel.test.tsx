@@ -1530,3 +1530,80 @@ describe("EditorSectionsPanel on a Theme of another framework", () => {
     expect(document.querySelector("[data-astro-section-status]")).toBeNull();
   });
 });
+
+describe("EditorSectionsPanel preview sync status slot", () => {
+  const route: ThemeRouteRecord = {
+    id: "/",
+    path: "/",
+    sourcePath: "src/routes/index.tsx",
+    kind: "route",
+    dynamic: false,
+    componentName: "Page",
+    isServerOnly: false,
+  };
+  const DEFAULT_TEXT = "Preview syncing. Content writes are paused.";
+  const SHIELD_TEXT =
+    "This page's preview is still being prepared. Editing it is paused until the preview shows it.";
+
+  function flowBelowHeader(header: HTMLElement) {
+    const siblings: Element[] = [];
+    for (
+      let el = header.nextElementSibling;
+      el;
+      el = el.nextElementSibling
+    ) {
+      siblings.push(el);
+    }
+    return siblings.map((el) => el.tagName + ":" + (el.getAttribute("class") ?? ""));
+  }
+
+  it("shows the sync status inside a fixed header slot instead of adding flow below it", () => {
+    const view = renderPanel(vi.fn(), vi.fn(), {
+      themeRoutes: [route],
+      documentPresentationReady: true,
+    });
+    const header = view.container.querySelector<HTMLElement>(
+      "[data-sidebar=header]",
+    )!;
+    const slot = view.container.querySelector<HTMLElement>(
+      "[data-preview-sync-status-slot]",
+    );
+    // The slot exists even when there is nothing to say.
+    expect(slot).not.toBeNull();
+    expect(header.contains(slot)).toBe(true);
+    expect(within(slot!).queryByRole("status")).toBeNull();
+    const readyFlow = flowBelowHeader(header);
+    const slotClass = slot!.getAttribute("class");
+
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorSectionsPanel
+          context={context}
+          search={search}
+          onSearchChange={vi.fn()}
+          onSectionOrderChange={vi.fn()}
+          onSaveStateChange={vi.fn()}
+          onToggleSectionEnabled={vi.fn()}
+          themeRoutes={[route]}
+          documentPresentationReady={false}
+          designPausedReason={SHIELD_TEXT}
+        />
+      </QueryClientProvider>,
+    );
+    const pausedSlot = view.container.querySelector<HTMLElement>(
+      "[data-preview-sync-status-slot]",
+    )!;
+    expect(pausedSlot).toBe(slot);
+    expect(pausedSlot.getAttribute("class")).toBe(slotClass);
+    const statuses = within(pausedSlot).getAllByRole("status");
+    expect(statuses.map((s) => s.textContent)).toEqual([
+      DEFAULT_TEXT,
+      SHIELD_TEXT,
+    ]);
+    // Nothing between the header and the Search button gained or lost a node.
+    expect(flowBelowHeader(header)).toEqual(readyFlow);
+    // One visible line: truncated, full text on hover.
+    expect(statuses[0]!.getAttribute("title")).toBe(DEFAULT_TEXT);
+    expect(statuses[0]!.className).toContain("truncate");
+  });
+});

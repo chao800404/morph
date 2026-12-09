@@ -1497,6 +1497,16 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
     );
   };
 
+  // Same conditions and wording as before; only where they are shown moved.
+  const syncStatusMessages: string[] = [];
+  if (!documentPresentationReady) {
+    syncStatusMessages.push(
+      documentPresentationPausedReason ??
+        "Preview syncing. Content writes are paused.",
+    );
+  }
+  if (designPausedReason) syncStatusMessages.push(designPausedReason);
+
   return (
     <aside
       style={style}
@@ -1511,18 +1521,38 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
           className="h-full min-h-0 w-full bg-component"
         >
           <SidebarHeader className="h-[3.25rem] flex-row items-center gap-2 border-b px-3 py-0">
-            <Layers3 className="size-4 text-muted-foreground" />
-            <h2 className="text-sm font-medium">Pages &amp; Sections</h2>
-          </SidebarHeader>
-          {!documentPresentationReady ? (
-            <div
-              role="status"
-              className="border-b px-3 py-2 text-xs text-muted-foreground"
-            >
-              {documentPresentationPausedReason ??
-                "Preview syncing. Content writes are paused."}
+            <Layers3 className="size-4 shrink-0 text-muted-foreground" />
+            <div className="flex min-w-0 flex-1 flex-col justify-center">
+              <h2 className="text-sm font-medium">Pages &amp; Sections</h2>
+              {/*
+               * Routine preview-sync status lives here, in a slot that is
+               * always present at a fixed height, so a status appearing,
+               * changing or clearing never moves the Search box, the page
+               * list or the Theme structure below. One visible line (full
+               * text on hover); any further message stays announced for
+               * assistive tech without taking space.
+               */}
+              <div
+                data-preview-sync-status-slot=""
+                className="h-4 min-w-0 overflow-hidden"
+              >
+                {syncStatusMessages.map((message, index) => (
+                  <div
+                    key={index}
+                    role="status"
+                    title={message}
+                    className={
+                      index === 0
+                        ? "truncate text-[11px] leading-4 text-muted-foreground"
+                        : "sr-only"
+                    }
+                  >
+                    {message}
+                  </div>
+                ))}
+              </div>
             </div>
-          ) : null}
+          </SidebarHeader>
 
           {themeRoutes.length > 0 ? (
             <EditorPagesSearch
@@ -1724,14 +1754,6 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                   ))}
                 </SidebarMenu>
               </SidebarGroup>
-            ) : null}
-            {designPausedReason ? (
-              <div
-                role="status"
-                className="border-b px-3 py-2 text-xs text-muted-foreground"
-              >
-                {designPausedReason}
-              </div>
             ) : null}
             {unboundSectionCandidates.length > 0 ? (
               <SidebarGroup
