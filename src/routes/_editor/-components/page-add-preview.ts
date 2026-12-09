@@ -19,8 +19,9 @@ import { previewStructureMatchesRoute } from "@/lib/storefront/editor/preview-st
  * page's URL: a page deleted and added again, in a frame that was kept. So
  * the proofs are taken only once the attempt is armed (`armed`): the frame is
  * known to have a tree at least as new as the page
- * (`withPageAddPreviewArmed`). That is known of one frame, from one of its
- * documents on: another frame has to give its own signal.
+ * (`withPageAddPreviewArmed`). That is known of one document: another
+ * frame, or another document of the same frame, has to give its own
+ * evidence.
  */
 export type PageAddPreview = Readonly<{
   /** Counts attempts: a retry is a new one. */
@@ -34,10 +35,9 @@ export type PageAddPreview = Readonly<{
   sourceGeneration: number | null;
   status: "preparing" | "failed";
   /**
-   * The frame, and its first document, known to have a route tree at least
-   * as new as the page; null while none is. A route answer or structure
-   * report is taken only from that frame, in that document or a later one
-   * of it (a document a frame loads later is served a tree no older).
+   * The frame document (frame key and ready round) known to have a route
+   * tree at least as new as the page; null while none is. A route answer or
+   * structure report is taken only from that document.
    */
   armed: PageAddPreviewArmedFor | null;
   /**
@@ -77,9 +77,10 @@ export type PageAddPreviewRouteRequest = Readonly<{
  * written at `sourceGeneration` (the latch-guarded `theme-files-applied`
  * with `fixedPageApplied`, accepted for the write it was sent for).
  *
- * `start`: the document on screen was launched by the editor from a preview
- * start that served `sourceGeneration` (null when the start stated none),
- * answered at `answeredAt`, or follows such a document in the same frame.
+ * `start`: the document on screen began loading after the editor launched
+ * one in its frame (`pageAddLaunchCredits`) from a preview start that served
+ * `sourceGeneration` (null when the start stated none), answered at
+ * `answeredAt`.
  */
 export type PageAddPreviewArming =
   | Readonly<{ kind: "tree-applied"; sourceGeneration: number }>
@@ -106,6 +107,48 @@ function armingCounts(
 }
 
 /**
+ * How far below the editor's launch time a document's reported start may
+ * fall and still be taken as after it. The launch is stamped with
+ * `Date.now()` before the navigation begins, so a document it caused starts
+ * later on the same machine's clock; the only way its reported start reads
+ * earlier is rounding: `Date.now()` is whole milliseconds and browsers
+ * coarsen `performance.timeOrigin` to at most a millisecond by default. One
+ * millisecond for each side.
+ */
+export const PAGE_ADD_LAUNCH_CLOCK_SLACK_MS = 2;
+
+/**
+ * Whether the document a ready announced is credited with the start the
+ * editor launched from: it is in the frame the editor launched in, and says
+ * it began loading at or after the launch. A document that was already
+ * loading then, or says nothing of when it began, is not.
+ */
+export function pageAddLaunchCredits(
+  launch: Readonly<{ key: string | null; at: number }> | null,
+  ready: Readonly<{ key: string | null; documentStartedAt: number | null }>,
+): boolean {
+  return (
+    launch !== null &&
+    launch.key !== null &&
+    launch.key === ready.key &&
+    typeof ready.documentStartedAt === "number" &&
+    ready.documentStartedAt >= launch.at - PAGE_ADD_LAUNCH_CLOCK_SLACK_MS
+  );
+}
+
+/** Whether `preview` is armed for the frame document on screen. */
+export function pageAddPreviewArmedFor(
+  preview: PageAddPreview,
+  frame: PageAddPreviewFrame,
+): boolean {
+  return (
+    preview.armed !== null &&
+    preview.armed.key === frame.key &&
+    preview.armed.round === frame.round
+  );
+}
+
+/**
  * Arms `preview` for `frame` when `signal`, given by that frame's document
  * on screen, says it has a tree at least as new as the page.
  * `lastRequestId` is the last route request sent so far: a request sent
@@ -113,7 +156,7 @@ function armingCounts(
  * counts, whenever its answer arrives.
  *
  * Returns `preview` itself when there is no frame, the signal does not arm
- * it, or it is armed for this frame already.
+ * it, or it is armed for this document already.
  */
 export function withPageAddPreviewArmed(
   preview: PageAddPreview,
@@ -123,7 +166,7 @@ export function withPageAddPreviewArmed(
 ): PageAddPreview {
   if (
     frame.key === null ||
-    preview.armed?.key === frame.key ||
+    pageAddPreviewArmedFor(preview, frame) ||
     !armingCounts(preview, signal)
   ) {
     return preview;
@@ -153,7 +196,7 @@ function namesPage(reported: string | null | undefined, routePath: string) {
 /**
  * The latest route request, when it counts for `preview`: sent for its page,
  * after it began and was armed, to the frame and ready round on screen, that
- * frame being the one it was armed for.
+ * document being the one it was armed for.
  */
 function countedRequest(
   preview: PageAddPreview,
@@ -161,9 +204,7 @@ function countedRequest(
   frame: PageAddPreviewFrame,
 ): PageAddPreviewRouteRequest | null {
   if (
-    preview.armed === null ||
-    frame.key !== preview.armed.key ||
-    frame.round < preview.armed.round ||
+    !pageAddPreviewArmedFor(preview, frame) ||
     request === null ||
     frame.key === null ||
     request.key !== frame.key ||

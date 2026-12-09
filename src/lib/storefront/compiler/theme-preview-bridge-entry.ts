@@ -2199,6 +2199,20 @@ function readyServedContent() {
   return documentNavigation ? servedContentReport() : null;
 }
 
+// When this document began loading: its navigation start on the wall clock
+// (performance.timeOrigin, epoch ms). The editor compares it with the moment
+// it launched a document in this frame, to tell a document that began after
+// from one that was already loading. Null where the page has no such clock.
+function readyDocumentStartedAt() {
+  const started =
+    typeof performance === "object" && performance !== null
+      ? performance.timeOrigin
+      : null;
+  return typeof started === "number" && Number.isFinite(started) && started > 0
+    ? started
+    : null;
+}
+
 function reportReady() {
   if (!channel) return;
   // A capability belongs to the ready that carried it: a new document starts
@@ -2214,6 +2228,10 @@ function reportReady() {
       : BRIDGE_CAPABILITIES;
   const servedContent =
     typeof readyServedContent === "function" ? readyServedContent() : null;
+  const documentStartedAt =
+    typeof readyDocumentStartedAt === "function"
+      ? readyDocumentStartedAt()
+      : null;
   const readyNonce = bootstrapNonce;
   bootstrapNonce = null;
   // The capabilities say what this bridge reads: an editor posts a
@@ -2226,12 +2244,14 @@ function reportReady() {
           capabilities: [...capabilities],
           ...(servedContent ? { servedContent } : {}),
           ...(readyNonce ? { bootstrapNonce: readyNonce } : {}),
+          ...(documentStartedAt !== null ? { documentStartedAt } : {}),
         }
       : {
           type: "morph:storefront-preview-ready",
           capabilities: [...capabilities],
           ...(servedContent ? { servedContent } : {}),
           ...(readyNonce ? { bootstrapNonce: readyNonce } : {}),
+          ...(documentStartedAt !== null ? { documentStartedAt } : {}),
         },
     channel,
   );
