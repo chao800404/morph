@@ -19,7 +19,8 @@ import { previewStructureMatchesRoute } from "@/lib/storefront/editor/preview-st
  * page's URL: a page deleted and added again, in a frame that was kept. So
  * the proofs are taken only once the attempt is armed (`armed`): the frame is
  * known to have a tree at least as new as the page
- * (`withPageAddPreviewArmed`).
+ * (`withPageAddPreviewArmed`). That is known of one frame, from one of its
+ * documents on: another frame has to give its own signal.
  */
 export type PageAddPreview = Readonly<{
   /** Counts attempts: a retry is a new one. */
@@ -33,10 +34,12 @@ export type PageAddPreview = Readonly<{
   sourceGeneration: number | null;
   status: "preparing" | "failed";
   /**
-   * Whether the frame is known to have a route tree at least as new as the
-   * page. Until then no route answer and no structure report is taken.
+   * The frame, and its first document, known to have a route tree at least
+   * as new as the page; null while none is. A route answer or structure
+   * report is taken only from that frame, in that document or a later one
+   * of it (a document a frame loads later is served a tree no older).
    */
-  armed: boolean;
+  armed: PageAddPreviewArmedFor | null;
   /**
    * The last route request id sent before this attempt began, or before it
    * was armed if that was later. A request at or below it was sent for an
@@ -48,6 +51,9 @@ export type PageAddPreview = Readonly<{
   routeAnswered: PageAddPreviewProof | null;
   structureReported: PageAddPreviewProof | null;
 }>;
+
+/** The frame and ready round an attempt was armed in. */
+export type PageAddPreviewArmedFor = Readonly<{ key: string; round: number }>;
 
 /** One frame, ready round and route request a proof was given for. */
 export type PageAddPreviewProof = Readonly<{
@@ -71,9 +77,9 @@ export type PageAddPreviewRouteRequest = Readonly<{
  * written at `sourceGeneration` (the latch-guarded `theme-files-applied`
  * with `fixedPageApplied`, accepted for the write it was sent for).
  *
- * `start`: the frame on screen loaded a document of a preview start that
- * served `sourceGeneration` (null when the start stated none), answered at
- * `answeredAt`.
+ * `start`: the document on screen was launched by the editor from a preview
+ * start that served `sourceGeneration` (null when the start stated none),
+ * answered at `answeredAt`, or follows such a document in the same frame.
  */
 export type PageAddPreviewArming =
   | Readonly<{ kind: "tree-applied"; sourceGeneration: number }>
@@ -100,23 +106,31 @@ function armingCounts(
 }
 
 /**
- * Arms `preview` when `signal` says the frame has a tree at least as new as
- * the page. `lastRequestId` is the last route request sent so far: a request
- * sent before arming went to a tree that may not have had the page, and
- * never counts, whenever its answer arrives.
+ * Arms `preview` for `frame` when `signal`, given by that frame's document
+ * on screen, says it has a tree at least as new as the page.
+ * `lastRequestId` is the last route request sent so far: a request sent
+ * before arming went to a tree that may not have had the page, and never
+ * counts, whenever its answer arrives.
  *
- * Returns `preview` itself when the signal does not arm it, or it is armed
- * already.
+ * Returns `preview` itself when there is no frame, the signal does not arm
+ * it, or it is armed for this frame already.
  */
 export function withPageAddPreviewArmed(
   preview: PageAddPreview,
   signal: PageAddPreviewArming,
+  frame: PageAddPreviewFrame,
   lastRequestId: number,
 ): PageAddPreview {
-  if (preview.armed || !armingCounts(preview, signal)) return preview;
+  if (
+    frame.key === null ||
+    preview.armed?.key === frame.key ||
+    !armingCounts(preview, signal)
+  ) {
+    return preview;
+  }
   return {
     ...preview,
-    armed: true,
+    armed: { key: frame.key, round: frame.round },
     requestFloor: Math.max(preview.requestFloor, lastRequestId),
     routeAnswered: null,
     structureReported: null,
@@ -138,7 +152,8 @@ function namesPage(reported: string | null | undefined, routePath: string) {
 
 /**
  * The latest route request, when it counts for `preview`: sent for its page,
- * after it began and was armed, to the frame and ready round on screen.
+ * after it began and was armed, to the frame and ready round on screen, that
+ * frame being the one it was armed for.
  */
 function countedRequest(
   preview: PageAddPreview,
@@ -146,7 +161,9 @@ function countedRequest(
   frame: PageAddPreviewFrame,
 ): PageAddPreviewRouteRequest | null {
   if (
-    !preview.armed ||
+    preview.armed === null ||
+    frame.key !== preview.armed.key ||
+    frame.round < preview.armed.round ||
     request === null ||
     frame.key === null ||
     request.key !== frame.key ||
@@ -209,7 +226,8 @@ export function withPageAddStructureReport(
 /**
  * The trace line for the moment an added page's shield lifts: which attempt,
  * for which generation and request, and when (absolute ms, so it lines up
- * with the server's and the frame's stamps).
+ * with the server's and the frame's stamps). The add is named by its id,
+ * not by the page's path, which is the author's text.
  */
 export function pageAddShieldLiftTiming(preview: PageAddPreview, now: number) {
   return {
@@ -217,7 +235,6 @@ export function pageAddShieldLiftTiming(preview: PageAddPreview, now: number) {
     phase: "shield-lifted" as const,
     opId: preview.opId,
     attempt: preview.id,
-    routePath: preview.routePath,
     sourceGeneration: preview.sourceGeneration,
     requestId: preview.routeAnswered?.requestId ?? null,
     at: now,

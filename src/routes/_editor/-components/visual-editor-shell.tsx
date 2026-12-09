@@ -8844,12 +8844,12 @@ export function VisualEditorShell({
   const pageAddTraceRef = useRef<{ opId: string; confirmedAt: number } | null>(
     null,
   );
-  // A trace line names the add, its attempt and page, the point reached and
-  // timings, and nothing else: no outcome text from a server answer and no
-  // error message.
+  // A trace line names the add and its attempt by their ids, the point
+  // reached and timings, and nothing else: no page path (the author's
+  // text), no outcome text from a server answer and no error message.
   const tracePageAdd = useCallback(
     (
-      owed: Readonly<{ opId: string; attempt: number; routePath: string }>,
+      owed: Readonly<{ opId: string; attempt: number }>,
       phase: "created" | "sync-sent" | "sync-answered" | "shown",
       timings: Readonly<{ serverSyncMs?: number | null }> = {},
     ) => {
@@ -8859,7 +8859,6 @@ export function VisualEditorShell({
         JSON.stringify({
           opId: owed.opId,
           attempt: owed.attempt,
-          routePath: owed.routePath,
           phase,
           // From the author's confirm; null for an add this document did
           // not make (restored after a reload).
@@ -8874,15 +8873,37 @@ export function VisualEditorShell({
     [],
   );
   /**
-   * The preview start each frame document was served from, as of that
-   * document's ready: the source generation the start served and when it
-   * answered. It is what arms an added page's proofs for a document
-   * (`withPageAddPreviewArmed`): a document of a start that read the source
-   * before the page was added can still have an older route at its URL.
+   * The last frame document the editor itself launched, and the preview
+   * start that was current when it did: the iframe it mounted for a frame
+   * key, or the reload it asked a kept frame to take (a route change's
+   * announcement). `round` is the ready round on screen at that moment, so
+   * a document that becomes ready in a later round of that frame began
+   * loading after the launch, and so after that start's answer.
+   *
+   * The start current when a document merely becomes ready says less: the
+   * document can have begun loading before that answer, on an older tree.
    */
-  const frameServedStartRef = useRef<{
+  const frameLaunchRef = useRef<{
     key: string | null;
     round: number;
+    sourceGeneration: number | null;
+    answeredAt: number;
+  } | null>(null);
+  /**
+   * What the frame on screen is known to have: a route tree at least as new
+   * as `sourceGeneration` (null: nothing known), from the start answered at
+   * `answeredAt`. Set at each document's ready from the launch it follows,
+   * raised by an accepted fixed-page apply ack, and kept across the frame's
+   * later documents, which are served a tree no older. It is what arms an
+   * added page's proofs (`withPageAddPreviewArmed`).
+   *
+   * A document the editor did not launch, in a frame nothing is known of,
+   * adds nothing here: the editor cannot date its load against any start.
+   * Such a frame is armed by its fixed-page ack, or replaced by one the
+   * editor launches (a route change's own reconnect, or Retry).
+   */
+  const frameTreeRef = useRef<{
+    key: string;
     sourceGeneration: number | null;
     answeredAt: number;
   } | null>(null);
@@ -8913,9 +8934,18 @@ export function VisualEditorShell({
       answeredAt: previewServerAnsweredAtRef.current.data,
     };
   }, []);
+  /** Records that the editor launches a document in the frame now. */
+  const noteFrameLaunch = useCallback(() => {
+    frameLaunchRef.current = {
+      key: previewKeyRef.current,
+      round: previewReadyRoundRef.current,
+      ...previewServedStart(),
+    };
+  }, [previewServedStart]);
   /**
-   * Arms the added page now owed, when `signal` says the frame has a tree
-   * at least as new as the page. Requests sent up to now never count.
+   * Arms the added page now owed for the frame document on screen, when
+   * `signal` says it has a tree at least as new as the page. Requests sent
+   * up to now never count.
    */
   const armPageAddPreview = useCallback(
     (signal: PageAddPreviewArming) => {
@@ -8924,6 +8954,7 @@ export function VisualEditorShell({
       const next = withPageAddPreviewArmed(
         owed,
         signal,
+        { key: previewKeyRef.current, round: previewReadyRoundRef.current },
         routeRequestIdRef.current,
       );
       if (next !== owed) setPageAddPreview(next);
@@ -8945,33 +8976,40 @@ export function VisualEditorShell({
         routePath,
         sourceGeneration,
         status: "preparing",
-        armed: false,
+        armed: null,
         requestFloor: routeRequestIdRef.current,
         startedAt: Date.now(),
         routeAnswered: null,
         structureReported: null,
       };
-      // The document on screen may already be of a start that served the
-      // page's generation (an attempt restored after a reload, or tried
-      // again): then it is armed from the outset. A page just added never
-      // is: the start on screen read the source before it.
-      const frameStart = frameServedStartRef.current;
-      setPageAddPreview(
-        frameStart !== null &&
-          frameStart.key !== null &&
-          frameStart.key === previewKeyRef.current &&
-          frameStart.round === previewReadyRoundRef.current
+      // The frame on screen may already be known to have the page's tree
+      // (an attempt restored after a reload, or tried again): then it is
+      // armed from the outset. A page just added never is: what the frame
+      // is known to have is older than it.
+      const frameTree = frameTreeRef.current;
+      const next =
+        frameTree !== null && frameTree.key === previewKeyRef.current
           ? withPageAddPreviewArmed(
               begun,
               {
                 kind: "start",
-                sourceGeneration: frameStart.sourceGeneration,
-                answeredAt: frameStart.answeredAt,
+                sourceGeneration: frameTree.sourceGeneration,
+                answeredAt: frameTree.answeredAt,
               },
+              { key: frameTree.key, round: previewReadyRoundRef.current },
               routeRequestIdRef.current,
             )
-          : begun,
-      );
+          : begun;
+      setPageAddPreview(next);
+      if (
+        next.armed !== null &&
+        editorRoutePathsMatch(currentSearchRoutePathRef.current, routePath)
+      ) {
+        // The editor is already on the page, so no route request is on its
+        // way, and the one this frame was sent is at or below the floor:
+        // the page is asked for again, and that request can count.
+        returnFrameToPageRef.current();
+      }
       return pageAddPreviewIdRef.current;
     },
     [setPageAddPreview],
@@ -9007,7 +9045,7 @@ export function VisualEditorShell({
       } catch (error) {
         console.warn(
           "[page-add] could not read the file list back; keeping what the editor holds",
-          error,
+          pageAddLogLabel(error instanceof Error ? error.name : null),
         );
         return null;
       }
@@ -9868,8 +9906,11 @@ export function VisualEditorShell({
     (element: HTMLIFrameElement | null) => {
       previewIframeRef.current = element;
       mountedPreviewFrameKeyRef.current = element ? previewKey : null;
+      // The editor frames the preview: the document this iframe loads is
+      // launched from the start answer current now.
+      if (element) noteFrameLaunch();
     },
-    [previewKey],
+    [noteFrameLaunch, previewKey],
   );
   const previewHeartbeatRef = useRef<PreviewHeartbeat | null>(null);
   /** The watchdog for the frame still loading, if one is, and whose it is. */
@@ -10918,6 +10959,10 @@ export function VisualEditorShell({
       styleRevision,
       ...(fixedPage ? { fixedPage: { added: fixedPage.added, routePath: fixedPage.routePath } } : {}),
     });
+    // The frame is asked to take the route change, by the framework's
+    // reload if not in place: a document it loads from here on is launched
+    // from the start (or warm sync) answer current now.
+    noteFrameLaunch();
     return styleRevision;
   };
   useEffect(() => {
@@ -15660,10 +15705,7 @@ export function VisualEditorShell({
         if (pageAddSyncRef.current?.opId === owed.opId) {
           pageAddSyncRef.current = null;
         }
-        tracePageAdd(
-          { opId: owed.opId, attempt: owed.id, routePath: owed.routePath },
-          "shown",
-        );
+        tracePageAdd({ opId: owed.opId, attempt: owed.id }, "shown");
         console.info(
           "[preview-page-timing]",
           JSON.stringify(pageAddShieldLiftTiming(next, Date.now())),
@@ -16126,16 +16168,38 @@ export function VisualEditorShell({
         sectionPresentationReadyRef.current = false;
         setSectionPresentationReady(false);
         previewReadyRoundRef.current += 1;
-        // What this document was served from. An added page still owed is
-        // armed by it when that start served the page's generation; the
-        // route request for this round is sent after this.
-        const servedStart = previewServedStart();
-        frameServedStartRef.current = {
+        // What this document is known to have: what the frame's earlier
+        // documents had, and, when it follows a launch by the editor, what
+        // the start it was launched from served. An added page still owed
+        // is armed by it when that covers the page's generation; the route
+        // request for this round is sent after this.
+        const launch = frameLaunchRef.current;
+        const launched =
+          launch !== null &&
+          launch.key === previewKey &&
+          launch.round < previewReadyRoundRef.current
+            ? launch
+            : null;
+        const earlier =
+          frameTreeRef.current?.key === previewKey
+            ? frameTreeRef.current
+            : null;
+        const knownGenerations = [
+          earlier?.sourceGeneration ?? null,
+          launched?.sourceGeneration ?? null,
+        ].filter((generation): generation is number => generation !== null);
+        const frameTree = {
           key: previewKey,
-          round: previewReadyRoundRef.current,
-          ...servedStart,
+          sourceGeneration:
+            knownGenerations.length > 0 ? Math.max(...knownGenerations) : null,
+          answeredAt: launched?.answeredAt ?? earlier?.answeredAt ?? 0,
         };
-        armPageAddPreview({ kind: "start", ...servedStart });
+        frameTreeRef.current = frameTree;
+        armPageAddPreview({
+          kind: "start",
+          sourceGeneration: frameTree.sourceGeneration,
+          answeredAt: frameTree.answeredAt,
+        });
         // This round's record replaces the last one: a capability counts only
         // for the ready that named it.
         previewFrameRecordRef.current = {
@@ -16585,9 +16649,22 @@ export function VisualEditorShell({
             // The frame applied the tree written at this generation: an
             // added page at or before it can now be asked for. Armed before
             // the request below is sent, so only that one counts.
+            const appliedGeneration = waiting.fixedPageAttempt.sourceGeneration;
+            const known =
+              frameTreeRef.current?.key === previewKey
+                ? frameTreeRef.current
+                : null;
+            frameTreeRef.current = {
+              key: previewKey,
+              sourceGeneration: Math.max(
+                known?.sourceGeneration ?? appliedGeneration,
+                appliedGeneration,
+              ),
+              answeredAt: known?.answeredAt ?? 0,
+            };
             armPageAddPreview({
               kind: "tree-applied",
-              sourceGeneration: waiting.fixedPageAttempt.sourceGeneration,
+              sourceGeneration: appliedGeneration,
             });
           }
           settleRouteChange(superseded);
@@ -16982,7 +17059,6 @@ export function VisualEditorShell({
     previewDocumentOf,
     previewKey,
     previewSelection,
-    previewServedStart,
     search.section,
     search.viewport,
     setPageAddPreview,

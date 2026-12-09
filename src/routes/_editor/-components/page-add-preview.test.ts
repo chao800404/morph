@@ -176,7 +176,6 @@ describe("the shield-lift trace point", () => {
       "opId",
       "phase",
       "requestId",
-      "routePath",
       "sourceGeneration",
       "startedToLiftedMs",
     ]);
