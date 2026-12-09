@@ -249,8 +249,25 @@ export function previewHttpHmrPluginSource(): string {
     const send = hot.send.bind(hot);
     // Prewarm of a regenerated route tree (best effort, never on the path of
     // a payload or of the gate): the browser's imports of the new page then
-    // find Vite's transforms already made. Not awaited by anything; a newer
-    // tree change restarts it; any failure is logged once and dropped.
+    // find Vite's transforms already made. Not awaited by anything; any
+    // failure is logged once and dropped.
+    //
+    // A warm transform is real work in Vite, beside the SSR gate's own, so
+    // it is bounded:
+    // - one run at a time, with only the newest tree change waiting behind
+    //   it (a run that is no longer the newest stops before its next module);
+    // - one module asked of Vite at a time;
+    // - only the routes this change added to the tree, at most
+    //   MAX_NEW_ROUTES, and their split component;
+    // - not at all while the dependency optimizer has a scan running or a
+    //   discovered dependency to process (checked before every module).
+    // What that leaves: a new page importing a package Vite has not
+    // optimized yet. The optimizer learns of it only from the transform, so
+    // this warm can be what registers it; the optimizer's re-run then
+    // reloads the page, as the browser's own request for the page would
+    // have a moment later. Vite also pre-transforms the static imports of a
+    // warmed module on its own (server.preTransformRequests), outside these
+    // bounds, exactly as it does for a module the browser asks for.
     const TREE_URL = "/src/routeTree.gen.ts";
     const isTreePath = (value) =>
       typeof value === "string" &&
@@ -268,77 +285,143 @@ export function previewHttpHmrPluginSource(): string {
       // module update with a timestamp.
       return payload.type === "full-reload" && isTreePath(payload.triggeredBy);
     };
+    const MAX_NEW_ROUTES = 4;
+    const ROUTE_URL = /^\\/src\\/routes\\/[^?#]+$/;
     let warmTimer = null;
+    let warmRunning = false;
+    let warmQueued = false;
     let warmGeneration = 0;
     let warmLogged = false;
+    const say = (fields) => {
+      console.info("[preview-observe] prewarm " + JSON.stringify(fields));
+    };
+    // An error is logged by its name and code, and only when those are plain
+    // identifiers: a transform error's message and stack quote the Theme's
+    // source and its paths.
+    const plainLabel = (value) =>
+      typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value)
+        ? value
+        : null;
     const warmFailed = (error) => {
       if (warmLogged) return;
       warmLogged = true;
       try {
+        let name = null;
+        let code = null;
+        try {
+          name = plainLabel(error && error.name);
+          code = plainLabel(error && error.code);
+        } catch {}
         console.warn(
           "[preview-observe] prewarm " +
             JSON.stringify({
               at: new Date().toISOString(),
               outcome: "failed",
-              error: String((error && error.message) || error).slice(0, 200),
+              name: name || "Error",
+              code,
             }),
         );
       } catch {}
+    };
+    // Vite's own record of its dependency optimizer (DevEnvironment's
+    // depsOptimizer): a first scan still running, or dependencies found
+    // since the last optimize run and not yet processed.
+    const depsPending = (env) => {
+      const optimizer = env.depsOptimizer;
+      if (!optimizer) return false;
+      if (optimizer.scanProcessing) return true;
+      const discovered = optimizer.metadata && optimizer.metadata.discovered;
+      return Boolean(discovered) && Object.keys(discovered).length > 0;
+    };
+    // The route modules the tree imports as Vite last transformed it; null
+    // when Vite has never loaded the tree.
+    const treeRoutes = async (env) => {
+      const tree = await env.moduleGraph.getModuleByUrl(TREE_URL);
+      if (!tree) return null;
+      return [...(tree.importedModules ?? [])].filter(
+        (mod) => typeof mod?.url === "string" && ROUTE_URL.test(mod.url),
+      );
     };
     const runWarm = async (generation) => {
       const env = server.environments.client;
       if (!env || typeof env.warmupRequest !== "function") return;
       const startedAt = Date.now();
-      const stale = () => generation !== warmGeneration;
       let warmed = 0;
+      let stopped = null;
+      // Asked before every module.
+      const goOn = () => {
+        if (stopped !== null) return false;
+        if (generation !== warmGeneration) stopped = "superseded";
+        else if (depsPending(env)) stopped = "deps-pending";
+        return stopped === null;
+      };
       const warm = async (url) => {
         warmed += 1;
         await env.warmupRequest(url);
       };
       try {
-        console.info(
-          "[preview-observe] prewarm " +
-            JSON.stringify({ at: new Date(startedAt).toISOString(), outcome: "start" }),
-        );
-        await warm(TREE_URL);
-        if (stale()) return;
-        const tree = await env.moduleGraph.getModuleByUrl(TREE_URL);
-        const routes = [...(tree?.importedModules ?? [])].filter(
-          (mod) =>
-            typeof mod?.url === "string" &&
-            /^\\/src\\/routes\\/[^?#]+$/.test(mod.url) &&
-            !mod.transformResult,
-        );
-        await Promise.all(routes.map((mod) => warm(mod.url)));
-        if (stale()) return;
-        // Only a route TanStack split has a component module to fetch.
-        await Promise.all(
-          routes
-            .filter((mod) =>
-              String(mod.transformResult?.code ?? "").includes("tsr-split=component"),
-            )
-            .map((mod) => warm(mod.url + "?tsr-split=component")),
-        );
-        console.info(
-          "[preview-observe] prewarm " +
-            JSON.stringify({
-              at: new Date().toISOString(),
-              outcome: stale() ? "superseded" : "done",
-              ms: Date.now() - startedAt,
-              requests: warmed,
-            }),
-        );
+        if (!goOn()) {
+          say({ at: new Date(startedAt).toISOString(), outcome: "skipped", reason: stopped });
+          return;
+        }
+        say({ at: new Date(startedAt).toISOString(), outcome: "start" });
+        // What the tree imported before this change: its module keeps those
+        // until it is transformed again. A tree Vite never loaded has none
+        // to compare with, so none of its routes can be told new.
+        const before = await treeRoutes(env);
+        const known = before === null ? null : new Set(before.map((mod) => mod.url));
+        if (goOn()) await warm(TREE_URL);
+        let routes = [];
+        if (goOn() && known !== null) {
+          routes = ((await treeRoutes(env)) ?? [])
+            .filter((mod) => !known.has(mod.url) && !mod.transformResult)
+            .slice(0, MAX_NEW_ROUTES);
+        }
+        for (const mod of routes) {
+          if (!goOn()) break;
+          await warm(mod.url);
+        }
+        for (const mod of routes) {
+          if (!goOn()) break;
+          // Only a route TanStack split has a component module to fetch.
+          if (String(mod.transformResult?.code ?? "").includes("tsr-split=component")) {
+            await warm(mod.url + "?tsr-split=component");
+          }
+        }
+        say({
+          at: new Date().toISOString(),
+          outcome: stopped ?? "done",
+          ms: Date.now() - startedAt,
+          requests: warmed,
+        });
       } catch (error) {
         warmFailed(error);
       }
     };
+    // Single flight: a tree change that arrives during a run waits, and only
+    // one waits, so however many arrive there is one more run after this one.
+    const startWarm = () => {
+      if (warmRunning) {
+        warmQueued = true;
+        return;
+      }
+      warmRunning = true;
+      void runWarm(warmGeneration)
+        .catch(warmFailed)
+        .then(() => {
+          warmRunning = false;
+          if (warmQueued) {
+            warmQueued = false;
+            startWarm();
+          }
+        });
+    };
     const scheduleWarm = () => {
       warmGeneration += 1;
-      const generation = warmGeneration;
       if (warmTimer !== null) clearTimeout(warmTimer);
       warmTimer = setTimeout(() => {
         warmTimer = null;
-        void runWarm(generation).catch(warmFailed);
+        startWarm();
       }, 20);
     };
     hot.send = (payload, ...rest) => {
