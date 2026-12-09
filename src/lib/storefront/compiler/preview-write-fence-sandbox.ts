@@ -851,9 +851,15 @@ export function fencedWriteScriptSource(
     lock: PREVIEW_FENCE_LOCK_PATH,
   },
   inlineRequest?: FencedWriteRequest | PreviewContentRequest,
+  /**
+   * "argv": run as `node -e <script> <base64 request>`, the request read
+   * from `process.argv[1]` (base64 of its JSON); no file is the script's own
+   * to remove (`fencedWriteInlineExecCommand`).
+   */
+  requestFrom: "file" | "argv" = "file",
 ): string {
   const inlineRequestLiteral =
-    inlineRequest === undefined
+    inlineRequest === undefined || requestFrom === "argv"
       ? "null"
       : JSON.stringify(JSON.stringify(inlineRequest))
           .replace(/\u2028/g, "\\u2028")
@@ -871,8 +877,11 @@ const applyPreviewFenceRequest = ${applyPreviewFenceRequest.toString()};
 const LEDGER = ${JSON.stringify(paths.ledger)};
 const LOCK = ${JSON.stringify(paths.lock)};
 const INLINE_REQUEST_JSON = ${inlineRequestLiteral};
-const requestPath = process.argv[2] || null;
-const request = requestPath
+const REQUEST_FROM_ARGV = ${requestFrom === "argv" ? "true" : "false"};
+const requestPath = REQUEST_FROM_ARGV ? null : process.argv[2] || null;
+const request = REQUEST_FROM_ARGV
+  ? JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8"))
+  : requestPath
   ? JSON.parse(fs.readFileSync(requestPath, "utf8"))
   : JSON.parse(INLINE_REQUEST_JSON);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -967,7 +976,8 @@ try {
 } finally {
   fs.rmdirSync(LOCK);
   if (requestPath) { try { fs.unlinkSync(requestPath); } catch {} }
-  try { fs.unlinkSync(__filename); } catch {}
+  // Under node -e, __filename is "[eval]", a name that is not this script's.
+  if (!REQUEST_FROM_ARGV) { try { fs.unlinkSync(__filename); } catch {} }
 }
 process.stdout.write(JSON.stringify(result));
 // The serve gate: a dev server chained after it with && runs only for the owner.
@@ -1017,22 +1027,79 @@ export async function runPreviewContentRequestInSandbox(
 /** Where a preview container keeps its running dev server's instance. */
 export const PREVIEW_INSTANCE_PATH = "/tmp/morph-preview-instance";
 
+/**
+ * The longest command a fence run is sent as one `node -e` exec, in UTF-8
+ * bytes. Linux takes at most 128 KiB (MAX_ARG_STRLEN, 32 pages) for any one
+ * argv string: the `-e` script is one, and so is the whole command where a
+ * shell is started as `bash -c <command>`. Half of that leaves neither near
+ * E2BIG; ARG_MAX (2 MiB and more) is further still. The script with a
+ * claim's request is ~18-19 KB today. Anything longer is sent as a file.
+ */
+export const PREVIEW_FENCE_INLINE_EXEC_MAX_BYTES = 64 * 1024;
+
+/**
+ * The ops sent in one exec (the script in the command) instead of a script
+ * file and then an exec: small fixed-shape requests on the warm path. A
+ * start's inline files have no bound, and the serve gate is chained into
+ * `sh -c '…'` (`gatedServeCommand`), so both keep the file.
+ */
+const INLINE_EXEC_OPS: ReadonlySet<FencedWriteRequest["op"]> = new Set([
+  "claim",
+  "gate-passed",
+]);
+
+/** POSIX single-quoted: nothing inside is expanded; each `'` closes, is escaped, reopens. */
+const shellSingleQuoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The fence script and `request` as one command,
+ * `node -e '<script>' '<base64 of the request's JSON>'`, or null when it
+ * would be longer than `PREVIEW_FENCE_INLINE_EXEC_MAX_BYTES` (or hold a NUL,
+ * which no argv can). The request reaches the shell only as base64, and the
+ * script only inside single quotes.
+ */
+export function fencedWriteInlineExecCommand(
+  request: FencedWriteRequest,
+  paths?: Readonly<{ ledger: string; lock: string }>,
+): string | null {
+  const script = fencedWriteScriptSource(paths, undefined, "argv");
+  if (script.includes("\0")) return null;
+  const json = new TextEncoder().encode(JSON.stringify(request));
+  if (json.length > PREVIEW_FENCE_INLINE_EXEC_MAX_BYTES) return null;
+  let binary = "";
+  for (const byte of json) binary += String.fromCharCode(byte);
+  const command = `node -e ${shellSingleQuoted(script)} '${btoa(binary)}'`;
+  return new TextEncoder().encode(command).length <=
+    PREVIEW_FENCE_INLINE_EXEC_MAX_BYTES
+    ? command
+    : null;
+}
+
 /** Runs one fenced request in the container and reads back what it did. */
 export async function runFencedWriteInSandbox(
   sandbox: FenceSandbox,
   request: FencedWriteRequest,
+  /** Moved by tests only, as for `fencedWriteScriptSource`. */
+  paths?: Readonly<{ ledger: string; lock: string }>,
 ): Promise<FencedWriteResult> {
-  // One script per request, not one shared path: a request rewriting the
-  // shared file could hand a concurrent one half a script to run. Embedding
-  // the request JSON in the script halves the container writeFile RPCs and
-  // keeps `claim`'s first container call strictly sequential.
-  const id = crypto.randomUUID();
-  const scriptPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.cjs`;
-  await sandbox.writeFile(
-    scriptPath,
-    fencedWriteScriptSource(undefined, request),
-  );
-  const run = await sandbox.exec(`node ${scriptPath}`);
+  // `claim` and `gate-passed`: one exec carries the script and the request,
+  // no file is written first (one container round trip, not two).
+  const inline = INLINE_EXEC_OPS.has(request.op)
+    ? fencedWriteInlineExecCommand(request, paths)
+    : null;
+  let run: Awaited<ReturnType<FenceSandbox["exec"]>>;
+  if (inline !== null) {
+    run = await sandbox.exec(inline);
+  } else {
+    // One script per request, not one shared path: a request rewriting the
+    // shared file could hand a concurrent one half a script to run.
+    // Embedding the request JSON in the script halves the container
+    // writeFile RPCs.
+    const id = crypto.randomUUID();
+    const scriptPath = `${PREVIEW_FENCE_SCRIPT_PREFIX}${id}.cjs`;
+    await sandbox.writeFile(scriptPath, fencedWriteScriptSource(paths, request));
+    run = await sandbox.exec(`node ${scriptPath}`);
+  }
   if (!run.success) {
     throw new Error(
       `PREVIEW_FENCE_FAILED: ${run.stderr.trim().slice(0, 300) || `exit ${run.exitCode}`}`,
