@@ -14,6 +14,12 @@ import { previewStructureMatchesRoute } from "@/lib/storefront/editor/preview-st
  * its structure naming the page while that request was the latest one. Both
  * name only a route the frame's router matched, so a document whose route
  * tree lacks the page cannot give either.
+ *
+ * A document whose tree is older than the page can still have a route at the
+ * page's URL: a page deleted and added again, in a frame that was kept. So
+ * the proofs are taken only once the attempt is armed (`armed`): the frame is
+ * known to have a tree at least as new as the page
+ * (`withPageAddPreviewArmed`).
  */
 export type PageAddPreview = Readonly<{
   /** Counts attempts: a retry is a new one. */
@@ -27,9 +33,14 @@ export type PageAddPreview = Readonly<{
   sourceGeneration: number | null;
   status: "preparing" | "failed";
   /**
-   * The last route request id sent before this attempt began. A request at
-   * or below it was sent for an earlier tree, frame or attempt, and its
-   * answer proves nothing here.
+   * Whether the frame is known to have a route tree at least as new as the
+   * page. Until then no route answer and no structure report is taken.
+   */
+  armed: boolean;
+  /**
+   * The last route request id sent before this attempt began, or before it
+   * was armed if that was later. A request at or below it was sent for an
+   * earlier tree, frame or attempt, and its answer proves nothing here.
    */
   requestFloor: number;
   /** When this attempt began, for its time bound. */
@@ -53,6 +64,65 @@ export type PageAddPreviewRouteRequest = Readonly<{
   routePath: string;
 }>;
 
+/**
+ * What says the frame has a route tree at a known source generation.
+ *
+ * `tree-applied`: the frame on screen acknowledged applying the route tree
+ * written at `sourceGeneration` (the latch-guarded `theme-files-applied`
+ * with `fixedPageApplied`, accepted for the write it was sent for).
+ *
+ * `start`: the frame on screen loaded a document of a preview start that
+ * served `sourceGeneration` (null when the start stated none), answered at
+ * `answeredAt`.
+ */
+export type PageAddPreviewArming =
+  | Readonly<{ kind: "tree-applied"; sourceGeneration: number }>
+  | Readonly<{
+      kind: "start";
+      sourceGeneration: number | null;
+      answeredAt: number;
+    }>;
+
+function armingCounts(
+  preview: PageAddPreview,
+  signal: PageAddPreviewArming,
+): boolean {
+  if (preview.sourceGeneration === null) {
+    // A page added at no stated generation has none to compare: only a
+    // start answered after the attempt began read the source after the add.
+    return signal.kind === "start" && signal.answeredAt > preview.startedAt;
+  }
+  return (
+    typeof signal.sourceGeneration === "number" &&
+    Number.isInteger(signal.sourceGeneration) &&
+    signal.sourceGeneration >= preview.sourceGeneration
+  );
+}
+
+/**
+ * Arms `preview` when `signal` says the frame has a tree at least as new as
+ * the page. `lastRequestId` is the last route request sent so far: a request
+ * sent before arming went to a tree that may not have had the page, and
+ * never counts, whenever its answer arrives.
+ *
+ * Returns `preview` itself when the signal does not arm it, or it is armed
+ * already.
+ */
+export function withPageAddPreviewArmed(
+  preview: PageAddPreview,
+  signal: PageAddPreviewArming,
+  lastRequestId: number,
+): PageAddPreview {
+  if (preview.armed || !armingCounts(preview, signal)) return preview;
+  return {
+    ...preview,
+    armed: true,
+    requestFloor: Math.max(preview.requestFloor, lastRequestId),
+    routeAnswered: null,
+    structureReported: null,
+  };
+}
+
 /** The frame and ready round on screen now. */
 export type PageAddPreviewFrame = Readonly<{
   key: string | null;
@@ -68,7 +138,7 @@ function namesPage(reported: string | null | undefined, routePath: string) {
 
 /**
  * The latest route request, when it counts for `preview`: sent for its page,
- * after it began, to the frame and ready round on screen.
+ * after it began and was armed, to the frame and ready round on screen.
  */
 function countedRequest(
   preview: PageAddPreview,
@@ -76,6 +146,7 @@ function countedRequest(
   frame: PageAddPreviewFrame,
 ): PageAddPreviewRouteRequest | null {
   if (
+    !preview.armed ||
     request === null ||
     frame.key === null ||
     request.key !== frame.key ||

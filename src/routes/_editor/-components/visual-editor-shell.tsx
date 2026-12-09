@@ -300,7 +300,9 @@ import {
   storedPageAddPreview,
   withPageAddRouteAnswer,
   withPageAddStructureReport,
+  withPageAddPreviewArmed,
   type PageAddPreview,
+  type PageAddPreviewArming,
   type PageAddPreviewFrame,
   type PageAddPreviewRouteRequest,
 } from "./page-add-preview";
@@ -1553,6 +1555,16 @@ function keepPageAddPreview(key: string, preview: PageAddPreview | null) {
   } catch {
     // Nothing kept.
   }
+}
+/**
+ * What an add-path log line says of an error: its name or code when that is
+ * a plain identifier, never its message (which can quote a URL, a path or
+ * source text).
+ */
+function pageAddLogLabel(value: unknown): string {
+  return typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value)
+    ? value
+    : "unknown";
 }
 const PAGE_ADD_PREVIEW_SHIELD_MESSAGE =
   "This page's preview is still being prepared. Editing it is paused until the preview shows it.";
@@ -8832,11 +8844,14 @@ export function VisualEditorShell({
   const pageAddTraceRef = useRef<{ opId: string; confirmedAt: number } | null>(
     null,
   );
+  // A trace line names the add, its attempt and page, the point reached and
+  // timings, and nothing else: no outcome text from a server answer and no
+  // error message.
   const tracePageAdd = useCallback(
     (
       owed: Readonly<{ opId: string; attempt: number; routePath: string }>,
       phase: "created" | "sync-sent" | "sync-answered" | "shown",
-      detail: Record<string, unknown> = {},
+      timings: Readonly<{ serverSyncMs?: number | null }> = {},
     ) => {
       const trace = pageAddTraceRef.current;
       console.info(
@@ -8850,11 +8865,70 @@ export function VisualEditorShell({
           // not make (restored after a reload).
           sinceConfirmMs:
             trace?.opId === owed.opId ? Date.now() - trace.confirmedAt : null,
-          ...detail,
+          ...(timings.serverSyncMs !== undefined
+            ? { serverSyncMs: timings.serverSyncMs }
+            : {}),
         }),
       );
     },
     [],
+  );
+  /**
+   * The preview start each frame document was served from, as of that
+   * document's ready: the source generation the start served and when it
+   * answered. It is what arms an added page's proofs for a document
+   * (`withPageAddPreviewArmed`): a document of a start that read the source
+   * before the page was added can still have an older route at its URL.
+   */
+  const frameServedStartRef = useRef<{
+    key: string | null;
+    round: number;
+    sourceGeneration: number | null;
+    answeredAt: number;
+  } | null>(null);
+  /**
+   * The generation a warm page sync brought the running preview server to,
+   * by the start attempt it was applied under. That start's own answer is
+   * not asked again, so it still states the generation it began at.
+   */
+  const warmSyncedGenerationRef = useRef<{
+    serverAttemptId: string;
+    sourceGeneration: number;
+  } | null>(null);
+  /** What a document loaded from the preview server now is served from. */
+  const previewServedStart = useCallback(() => {
+    const answer = previewServerDataRef.current;
+    const data = answer?.success === true ? answer.data : null;
+    const stated: unknown = data?.sourceGeneration;
+    const warm = warmSyncedGenerationRef.current;
+    const generations = [
+      typeof stated === "number" ? stated : null,
+      warm !== null && data?.attemptId === warm.serverAttemptId
+        ? warm.sourceGeneration
+        : null,
+    ].filter((generation): generation is number => generation !== null);
+    return {
+      sourceGeneration:
+        generations.length > 0 ? Math.max(...generations) : null,
+      answeredAt: previewServerAnsweredAtRef.current.data,
+    };
+  }, []);
+  /**
+   * Arms the added page now owed, when `signal` says the frame has a tree
+   * at least as new as the page. Requests sent up to now never count.
+   */
+  const armPageAddPreview = useCallback(
+    (signal: PageAddPreviewArming) => {
+      const owed = pageAddPreviewRef.current;
+      if (!owed) return;
+      const next = withPageAddPreviewArmed(
+        owed,
+        signal,
+        routeRequestIdRef.current,
+      );
+      if (next !== owed) setPageAddPreview(next);
+    },
+    [setPageAddPreview],
   );
   /**
    * A new attempt for `routePath`, its proofs owed from requests sent now
@@ -8865,17 +8939,39 @@ export function VisualEditorShell({
       pageAddPreviewIdRef.current += 1;
       // An earlier attempt's sync answers nothing from here on.
       pageAddSyncRef.current = null;
-      setPageAddPreview({
+      const begun: PageAddPreview = {
         id: pageAddPreviewIdRef.current,
         opId,
         routePath,
         sourceGeneration,
         status: "preparing",
+        armed: false,
         requestFloor: routeRequestIdRef.current,
         startedAt: Date.now(),
         routeAnswered: null,
         structureReported: null,
-      });
+      };
+      // The document on screen may already be of a start that served the
+      // page's generation (an attempt restored after a reload, or tried
+      // again): then it is armed from the outset. A page just added never
+      // is: the start on screen read the source before it.
+      const frameStart = frameServedStartRef.current;
+      setPageAddPreview(
+        frameStart !== null &&
+          frameStart.key !== null &&
+          frameStart.key === previewKeyRef.current &&
+          frameStart.round === previewReadyRoundRef.current
+          ? withPageAddPreviewArmed(
+              begun,
+              {
+                kind: "start",
+                sourceGeneration: frameStart.sourceGeneration,
+                answeredAt: frameStart.answeredAt,
+              },
+              routeRequestIdRef.current,
+            )
+          : begun,
+      );
       return pageAddPreviewIdRef.current;
     },
     [setPageAddPreview],
@@ -8988,13 +9084,13 @@ export function VisualEditorShell({
         } else {
           console.warn(
             "[page-add] the preview sync was refused; starting the preview instead",
-            result?.message,
+            pageAddLogLabel(result?.error),
           );
         }
       } catch (error) {
         console.warn(
           "[page-add] the preview sync's answer was lost; starting the preview instead",
-          error,
+          pageAddLogLabel(error instanceof Error ? error.name : null),
         );
       }
       // Still the sync whose answer is waited for? A newer add, a retry, a
@@ -9020,10 +9116,6 @@ export function VisualEditorShell({
         answered !== null && pageAddSyncAnswerCounts(owed, asked, answered);
       const previewSync = counted ? (answered?.previewSync ?? null) : null;
       tracePageAdd(asked, "sync-answered", {
-        answered: answered !== null,
-        counted,
-        status: previewSync?.status ?? null,
-        reason: previewSync?.reason ?? null,
         serverSyncMs:
           typeof previewSync?.syncMs === "number" ? previewSync.syncMs : null,
       });
@@ -9067,6 +9159,12 @@ export function VisualEditorShell({
         currentServer?.success &&
         currentServer.data.attemptId
       ) {
+        // The server running under the frame now has this generation: a
+        // document it serves from here on has the page's tree.
+        warmSyncedGenerationRef.current = {
+          serverAttemptId: currentServer.data.attemptId,
+          sourceGeneration: asked.sourceGeneration,
+        };
         const reload = routeChangeReloadRef.current;
         if (reload) window.clearTimeout(reload.timer);
         routeChangeReloadRef.current = null;
@@ -15565,7 +15663,6 @@ export function VisualEditorShell({
         tracePageAdd(
           { opId: owed.opId, attempt: owed.id, routePath: owed.routePath },
           "shown",
-          { requestId: next.routeAnswered?.requestId ?? null },
         );
         console.info(
           "[preview-page-timing]",
@@ -16029,6 +16126,16 @@ export function VisualEditorShell({
         sectionPresentationReadyRef.current = false;
         setSectionPresentationReady(false);
         previewReadyRoundRef.current += 1;
+        // What this document was served from. An added page still owed is
+        // armed by it when that start served the page's generation; the
+        // route request for this round is sent after this.
+        const servedStart = previewServedStart();
+        frameServedStartRef.current = {
+          key: previewKey,
+          round: previewReadyRoundRef.current,
+          ...servedStart,
+        };
+        armPageAddPreview({ kind: "start", ...servedStart });
         // This round's record replaces the last one: a capability counts only
         // for the ready that named it.
         previewFrameRecordRef.current = {
@@ -16474,6 +16581,15 @@ export function VisualEditorShell({
               styleRevision: message.styleRevision,
             });
           }
+          if (!superseded) {
+            // The frame applied the tree written at this generation: an
+            // added page at or before it can now be asked for. Armed before
+            // the request below is sent, so only that one counts.
+            armPageAddPreview({
+              kind: "tree-applied",
+              sourceGeneration: waiting.fixedPageAttempt.sourceGeneration,
+            });
+          }
           settleRouteChange(superseded);
           if (!superseded && deleted) {
             // The home document can report while the editor still names the
@@ -16853,6 +16969,7 @@ export function VisualEditorShell({
     activeTemplate,
     activeRouteSections,
     activeThemeRoute,
+    armPageAddPreview,
     confirmPreviewStyleRevision,
     context.storefront.id,
     context.theme.id,
@@ -16865,6 +16982,7 @@ export function VisualEditorShell({
     previewDocumentOf,
     previewKey,
     previewSelection,
+    previewServedStart,
     search.section,
     search.viewport,
     setPageAddPreview,
