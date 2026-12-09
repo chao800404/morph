@@ -150,7 +150,8 @@ describe("the shield-lift trace point", () => {
     expect(pageAddShieldLiftTiming(liftPreview, 4_250)).toEqual({
       op: "add",
       phase: "shield-lifted",
-      opId: 7,
+      opId: OP,
+      attempt: 7,
       routePath: "/about",
       sourceGeneration: 12,
       requestId: 5,
@@ -162,6 +163,7 @@ describe("the shield-lift trace point", () => {
   it("carries only what the attempt holds, never a secret", () => {
     expect(Object.keys(pageAddShieldLiftTiming(liftPreview, 2_000)).sort()).toEqual([
       "at",
+      "attempt",
       "op",
       "opId",
       "phase",

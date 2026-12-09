@@ -294,6 +294,7 @@ import { useEditorHistory } from "./use-editor-history";
 import {
   pageAddPreviewShown,
   pageAddPreviewStorageKey,
+  pageAddShieldLiftTiming,
   pageAddSyncAnswerCounts,
   parseStoredPageAddPreview,
   storedPageAddPreview,
@@ -15565,6 +15566,10 @@ export function VisualEditorShell({
           { opId: owed.opId, attempt: owed.id, routePath: owed.routePath },
           "shown",
           { requestId: next.routeAnswered?.requestId ?? null },
+        );
+        console.info(
+          "[preview-page-timing]",
+          JSON.stringify(pageAddShieldLiftTiming(next, Date.now())),
         );
         setPageAddPreview(null);
       } else if (next !== owed) {

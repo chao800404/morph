@@ -900,6 +900,16 @@ type RouteGateObservation = {
   waitedMs?: number;
   /** When the route record first matched the plan, from the check's start. */
   recordMs?: number | null;
+  /**
+   * Trace points of the add (absolute ms since epoch, or offsets from the
+   * check's start): when the fenced apply returned, when the check began
+   * and ended, and when the last probe, the one that passed, began. A gap
+   * between `recordMs` and `passingProbeStartMs` is time spent waiting.
+   */
+  appliedAtMs?: number;
+  startedAtMs?: number;
+  endedAtMs?: number;
+  passingProbeStartMs?: number | null;
   /** How many times the pages were asked for. */
   probes?: number;
   /** The most recent probe, including one that timed out. */
@@ -2097,6 +2107,9 @@ export class CloudflareSandboxVitePreviewServer {
       capture: RouteManifestCapture | null;
       waitedMs: number;
       recordMs: number | null;
+      startedAtMs: number;
+      endedAtMs: number;
+      passingProbeStartMs: number | null;
       probes: number;
       lastProbeTiming?: RouteProbeTiming;
       evidence?: "router" | "unavailable";
@@ -2107,6 +2120,8 @@ export class CloudflareSandboxVitePreviewServer {
     const deadline = startedAt + budgetMs;
     let capture: RouteManifestCapture | null = null;
     let recordMs: number | null = null;
+    // When the latest probe began, from the check's start.
+    let probeStartMs: number | null = null;
     let probes = 0;
     let lastProbeTiming: RouteProbeTiming | undefined;
     // Whether the running router has answered in this check. Only its
@@ -2114,22 +2129,28 @@ export class CloudflareSandboxVitePreviewServer {
     let routerAnswered = false;
     // Why the latest probe brought none.
     let evidenceReason: string | null = null;
-    const ended = (outcome: "passed" | "timeout" | "refused") => ({
-      outcome,
-      capture,
-      waitedMs: Date.now() - startedAt,
-      recordMs,
-      probes,
-      ...(lastProbeTiming ? { lastProbeTiming } : {}),
-      ...(probes > 0 || evidenceReason
-        ? {
-            evidence: routerAnswered
-              ? ("router" as const)
-              : ("unavailable" as const),
-          }
-        : {}),
-      ...(evidenceReason ? { evidenceReason } : {}),
-    });
+    const ended = (outcome: "passed" | "timeout" | "refused") => {
+      const waitedMs = Date.now() - startedAt;
+      return {
+        outcome,
+        capture,
+        waitedMs,
+        recordMs,
+        startedAtMs: startedAt,
+        endedAtMs: startedAt + waitedMs,
+        passingProbeStartMs: probeStartMs,
+        probes,
+        ...(lastProbeTiming ? { lastProbeTiming } : {}),
+        ...(probes > 0 || evidenceReason
+          ? {
+              evidence: routerAnswered
+                ? ("router" as const)
+                : ("unavailable" as const),
+            }
+          : {}),
+        ...(evidenceReason ? { evidenceReason } : {}),
+      };
+    };
     const routes: RouteGateProbe[] = [];
     for (const file of [...gate.added, ...gate.removed]) {
       const path = routeGatePagePath(file);
@@ -2157,6 +2178,7 @@ export class CloudflareSandboxVitePreviewServer {
           return ended("refused");
         }
         probes += 1;
+        probeStartMs = Date.now() - startedAt;
         const probeStartedAt = performance.now();
         const answered = await probeRoutePages(
           session,
@@ -3092,6 +3114,8 @@ export class CloudflareSandboxVitePreviewServer {
         }
       }
       let applyStagedMs = Date.now() - applyStagedStartedAt;
+      // Trace point: the files are applied in the container from here.
+      const appliedAtMs = Date.now();
       pendingStaging = null;
       // Another writer marked the workspace after this start read it: the
       // delta applied nothing. When that writer was a start of this same
@@ -3342,6 +3366,10 @@ export class CloudflareSandboxVitePreviewServer {
           budgetMs: gateBudgetMs,
           waitedMs: gate.waitedMs,
           recordMs: gate.recordMs,
+          appliedAtMs,
+          startedAtMs: gate.startedAtMs,
+          endedAtMs: gate.endedAtMs,
+          passingProbeStartMs: gate.passingProbeStartMs,
           probes: gate.probes,
           ...(gate.lastProbeTiming
             ? { lastProbeTiming: gate.lastProbeTiming }

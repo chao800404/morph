@@ -135,6 +135,25 @@ export function withPageAddStructureReport(
   };
 }
 
+/**
+ * The trace line for the moment an added page's shield lifts: which attempt,
+ * for which generation and request, and when (absolute ms, so it lines up
+ * with the server's and the frame's stamps).
+ */
+export function pageAddShieldLiftTiming(preview: PageAddPreview, now: number) {
+  return {
+    op: "add" as const,
+    phase: "shield-lifted" as const,
+    opId: preview.opId,
+    attempt: preview.id,
+    routePath: preview.routePath,
+    sourceGeneration: preview.sourceGeneration,
+    requestId: preview.routeAnswered?.requestId ?? null,
+    at: now,
+    startedToLiftedMs: now - preview.startedAt,
+  };
+}
+
 /** Whether the frame on screen has shown the page, by both proofs. */
 export function pageAddPreviewShown(
   preview: PageAddPreview,

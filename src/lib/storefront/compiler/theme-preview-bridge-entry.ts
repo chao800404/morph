@@ -1942,7 +1942,9 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
           " hmrFetchMs=" + hmrFetchMs +
           " routeTreeMs=" + routeTreeMs +
           " moduleUpdatesMs=" + moduleUpdatesMs +
-          " totalApplyMs=" + totalApplyMs,
+          " totalApplyMs=" + totalApplyMs +
+          // Trace point: the frame's router has the new tree and can navigate.
+          " appliedAt=" + Date.now(),
         );
       }
       acknowledgePendingStyleRevision(true);

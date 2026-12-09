@@ -247,12 +247,111 @@ export function previewHttpHmrPluginSource(): string {
     };
     const hot = server.environments.client.hot;
     const send = hot.send.bind(hot);
+    // Prewarm of a regenerated route tree (best effort, never on the path of
+    // a payload or of the gate): the browser's imports of the new page then
+    // find Vite's transforms already made. Not awaited by anything; a newer
+    // tree change restarts it; any failure is logged once and dropped.
+    const TREE_URL = "/src/routeTree.gen.ts";
+    const isTreePath = (value) =>
+      typeof value === "string" &&
+      value.replace(/\\\\/g, "/").split("?")[0].endsWith(TREE_URL);
+    const changesRouteTree = (payload) => {
+      if (payload.type === "update") {
+        return (
+          Array.isArray(payload.updates) &&
+          payload.updates.some(
+            (update) => isTreePath(update?.path) || isTreePath(update?.acceptedPath),
+          )
+        );
+      }
+      // A tree change often arrives as a reload naming the file, not as a
+      // module update with a timestamp.
+      return payload.type === "full-reload" && isTreePath(payload.triggeredBy);
+    };
+    let warmTimer = null;
+    let warmGeneration = 0;
+    let warmLogged = false;
+    const warmFailed = (error) => {
+      if (warmLogged) return;
+      warmLogged = true;
+      try {
+        console.warn(
+          "[preview-observe] prewarm " +
+            JSON.stringify({
+              at: new Date().toISOString(),
+              outcome: "failed",
+              error: String((error && error.message) || error).slice(0, 200),
+            }),
+        );
+      } catch {}
+    };
+    const runWarm = async (generation) => {
+      const env = server.environments.client;
+      if (!env || typeof env.warmupRequest !== "function") return;
+      const startedAt = Date.now();
+      const stale = () => generation !== warmGeneration;
+      let warmed = 0;
+      const warm = async (url) => {
+        warmed += 1;
+        await env.warmupRequest(url);
+      };
+      try {
+        console.info(
+          "[preview-observe] prewarm " +
+            JSON.stringify({ at: new Date(startedAt).toISOString(), outcome: "start" }),
+        );
+        await warm(TREE_URL);
+        if (stale()) return;
+        const tree = await env.moduleGraph.getModuleByUrl(TREE_URL);
+        const routes = [...(tree?.importedModules ?? [])].filter(
+          (mod) =>
+            typeof mod?.url === "string" &&
+            /^\\/src\\/routes\\/[^?#]+$/.test(mod.url) &&
+            !mod.transformResult,
+        );
+        await Promise.all(routes.map((mod) => warm(mod.url)));
+        if (stale()) return;
+        // Only a route TanStack split has a component module to fetch.
+        await Promise.all(
+          routes
+            .filter((mod) =>
+              String(mod.transformResult?.code ?? "").includes("tsr-split=component"),
+            )
+            .map((mod) => warm(mod.url + "?tsr-split=component")),
+        );
+        console.info(
+          "[preview-observe] prewarm " +
+            JSON.stringify({
+              at: new Date().toISOString(),
+              outcome: stale() ? "superseded" : "done",
+              ms: Date.now() - startedAt,
+              requests: warmed,
+            }),
+        );
+      } catch (error) {
+        warmFailed(error);
+      }
+    };
+    const scheduleWarm = () => {
+      warmGeneration += 1;
+      const generation = warmGeneration;
+      if (warmTimer !== null) clearTimeout(warmTimer);
+      warmTimer = setTimeout(() => {
+        warmTimer = null;
+        void runWarm(generation).catch(warmFailed);
+      }, 20);
+    };
     hot.send = (payload, ...rest) => {
       if (payload && typeof payload === "object" && payload.type !== "connected") {
         sequence += 1;
         entries.push({ sequence, payload });
         if (entries.length > 500) entries.splice(0, entries.length - 500);
         wakeAfterQuiet();
+        try {
+          if (changesRouteTree(payload)) scheduleWarm();
+        } catch (error) {
+          warmFailed(error);
+        }
       }
       return send(payload, ...rest);
     };
