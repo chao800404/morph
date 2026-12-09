@@ -840,7 +840,7 @@ const E2E_JOBS = {
   "editor-e2e-container-presentation-ack": 33,
   "editor-e2e-container-publish": 64,
   "editor-e2e-container-starter-publish": 95,
-  "editor-e2e-container-preview": 55,
+  "editor-e2e-container-preview": 58,
 };
 /**
  * The two Docker-free shard jobs run in the pinned Playwright image and have

@@ -1655,3 +1655,26 @@ describe("frame-follow navigation epoch protocol fields", () => {
     ).toBeNull();
   });
 });
+
+describe("a ready's document start", () => {
+  const ready = { type: "morph:storefront-preview-ready" } as const;
+
+  it("is kept when it is a positive finite time", () => {
+    expect(
+      parsePreviewToEditorMessage({ ...ready, documentStartedAt: 1_796_800_000_123.4 }),
+    ).toEqual({ ...ready, documentStartedAt: 1_796_800_000_123.4 });
+  });
+
+  it.each([
+    ["a string", "1796800000123"],
+    ["not a number", Number.NaN],
+    ["infinite", Number.POSITIVE_INFINITY],
+    ["zero", 0],
+    ["negative", -5],
+    ["null", null],
+  ])("is dropped, and the ready still taken, when it is %s", (_label, documentStartedAt) => {
+    expect(parsePreviewToEditorMessage({ ...ready, documentStartedAt })).toEqual(
+      ready,
+    );
+  });
+});

@@ -5268,6 +5268,16 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(addStart.vite.action).toBe("reused");
       expect(addStart.routeGate).toMatchObject({ outcome: "passed" });
       expect(addStart.routeGate.waitedMs).toEqual(expect.any(Number));
+      // The trace points of the add (absolute ms): files applied in the
+      // container, the check's start and end, when the record first matched
+      // and when the probe that passed began.
+      const trace = addStart.routeGate;
+      expect(trace.appliedAtMs).toEqual(expect.any(Number));
+      expect(trace.startedAtMs).toBeGreaterThanOrEqual(trace.appliedAtMs);
+      expect(trace.endedAtMs).toBe(trace.startedAtMs + trace.waitedMs);
+      expect(trace.recordMs).toEqual(expect.any(Number));
+      expect(trace.passingProbeStartMs).toBeGreaterThanOrEqual(trace.recordMs);
+      expect(trace.passingProbeStartMs).toBeLessThanOrEqual(trace.waitedMs);
       expect(harness.killed).toEqual([]);
       expect(harness.commands).toHaveLength(1);
       expect(harness.written.get(ABOUT_ON_DISK)).toContain("/about");

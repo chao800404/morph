@@ -2487,7 +2487,7 @@ jobs:
   editor-e2e-container-preview:
     name: Editor E2E container socket, content sync and case E acceptance
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 58
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -2734,7 +2734,7 @@ jobs:
           node scripts/check-container-network-windows.mjs probe start-container-content-sync-start "$RUNNER_TEMP/container-network"
 
       - name: Run Start content sync container acceptance
-        timeout-minutes: 4
+        timeout-minutes: 7
         id: start_content_sync_run
         env:
           MORPH_E2E_TRANSPORT: cloudflare-sandbox

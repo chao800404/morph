@@ -510,6 +510,10 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       ...(recoveredFrom ? { recoveredFrom } : {}),
       hoistedContentFields: started.hoistedContentFields,
       workspaceFingerprint,
+      // The source generation this start read and laid out. The editor
+      // holds an added page's preview proofs until a document of a start
+      // at the page's generation is on screen.
+      sourceGeneration,
       ...(started.verifiedFixedPage && started.attemptId
         ? {
             verifiedFixedPage: { ...started.verifiedFixedPage, sourceGeneration },

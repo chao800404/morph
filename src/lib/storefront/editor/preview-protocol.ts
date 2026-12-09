@@ -648,6 +648,13 @@ export type PreviewToEditorMessage =
   | {
       type: "morph:storefront-preview-ready";
       /**
+       * When this document began loading: its navigation start on the wall
+       * clock (`performance.timeOrigin`, epoch ms). Absent from a bridge
+       * that names none; such a document is credited with no start the
+       * editor launched from.
+       */
+      documentStartedAt?: number;
+      /**
        * Which dev server instance served this page, as the page itself saw
        * it (`previewServedInstanceFromEntries`). Absent where the transport
        * names none.
@@ -1814,6 +1821,11 @@ export function parsePreviewToEditorMessage(
         ...(servedContent ? { servedContent } : {}),
         ...(value.bootstrapNonce !== undefined
           ? { bootstrapNonce: value.bootstrapNonce }
+          : {}),
+        ...(typeof value.documentStartedAt === "number" &&
+        Number.isFinite(value.documentStartedAt) &&
+        value.documentStartedAt > 0
+          ? { documentStartedAt: value.documentStartedAt }
           : {}),
       };
     }

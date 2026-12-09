@@ -293,9 +293,18 @@ import { toast } from "sonner";
 import { useEditorHistory } from "./use-editor-history";
 import {
   pageAddPreviewShown,
+  pageAddPreviewStorageKey,
+  pageAddShieldLiftTiming,
+  pageAddSyncAnswerCounts,
+  parseStoredPageAddPreview,
+  storedPageAddPreview,
   withPageAddRouteAnswer,
   withPageAddStructureReport,
+  withPageAddPreviewArmed,
+  pageAddLaunchCredits,
+  pageAddPreviewArmedFor,
   type PageAddPreview,
+  type PageAddPreviewArming,
   type PageAddPreviewFrame,
   type PageAddPreviewRouteRequest,
 } from "./page-add-preview";
@@ -317,6 +326,7 @@ import {
 } from "@/server/storefront/build-preview.serverFn";
 import {
   createStorefrontThemePage,
+  syncAddedPagePreview,
   createStorefrontThemeRevision,
   deleteStorefrontThemePage,
   getStorefrontThemeFile,
@@ -1532,6 +1542,32 @@ const PAGE_STRUCTURE_TIMING_WAIT_MS = 60_000;
  */
 const PAGE_ADD_PREVIEW_TIMEOUT_MS =
   PREVIEW_SERVER_TIMEOUT_MS + PREVIEW_SOURCE_TIMEOUT_MS;
+/**
+ * Keeps, for the tab, the added page whose preview is still owed, or drops
+ * what was kept once nothing is. Storage that cannot be used keeps nothing:
+ * a reload then finds the page in the list and owes it no status.
+ */
+function keepPageAddPreview(key: string, preview: PageAddPreview | null) {
+  try {
+    const record = preview
+      ? storedPageAddPreview(preview, preview.startedAt)
+      : null;
+    if (record === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, record);
+  } catch {
+    // Nothing kept.
+  }
+}
+/**
+ * What an add-path log line says of an error: its name or code when that is
+ * a plain identifier, never its message (which can quote a URL, a path or
+ * source text).
+ */
+function pageAddLogLabel(value: unknown): string {
+  return typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value)
+    ? value
+    : "unknown";
+}
 const PAGE_ADD_PREVIEW_SHIELD_MESSAGE =
   "This page's preview is still being prepared. Editing it is paused until the preview shows it.";
 /**
@@ -6699,7 +6735,6 @@ export function VisualEditorShell({
         "[preview-page-timing]",
         JSON.stringify({
           op: timing.op,
-          routePath: timing.routePath,
           // Confirm to the create response. The dialog itself closes on
           // submit (`optimisticClose`), long before this; its close time is
           // read from the DOM, not from this log.
@@ -6748,18 +6783,34 @@ export function VisualEditorShell({
   const endRouteChangeReloadWait = useCallback(
     (wait: Readonly<{ key: string | null; readySequence: number }>) => {
       const dispatched = previewLifecycleDispatchedRef.current;
-      const action = routeChangeReloadTimeout({
+      const decided = routeChangeReloadTimeout({
         wait,
         lifecycle: dispatched.state,
         frameKey: mountedPreviewFrameKeyRef.current,
         automaticFailure: dispatched.automaticFailure,
       });
+      // The kept frame came up in a new document, but an added page is
+      // still owed and that document gave no evidence of its tree: nothing
+      // more is coming from it. The preview is framed anew, from a start
+      // asked now, and that frame's document carries the evidence.
+      const action =
+        decided === "settle" &&
+        dispatched.state.key === wait.key &&
+        mountedPreviewFrameKeyRef.current === wait.key &&
+        pageAddOwedUnarmedRef.current()
+          ? "reconnect"
+          : decided;
       // The preview gave up: no document is coming to open the page in.
       if (action === "give-up") routeChangeGoToRef.current = null;
       settleRouteChange(action === "reconnect");
     },
     [settleRouteChange],
   );
+  /**
+   * Whether an added page's preview is still being prepared and not armed
+   * for the frame document on screen. Set where the attempt is held.
+   */
+  const pageAddOwedUnarmedRef = useRef<() => boolean>(() => false);
   /**
    * Waits for the kept frame to announce the document a route change reloads
    * it into, and ends the wait when none does in time. The timer acts only
@@ -6907,6 +6958,14 @@ export function VisualEditorShell({
       (previewLifecycle.key === reload.key &&
         previewLifecycle.readySequence === reload.readySequence)
     ) {
+      return;
+    }
+    // A new document of the kept frame that gave no evidence of the added
+    // page's tree (it was already loading when the frame was told, or does
+    // not say when it began) does not end the wait: the page would be
+    // opened in a document whose proofs can never count. The wait goes on
+    // for one that does, or runs out and reconnects.
+    if (previewLifecycle.key === reload.key && pageAddOwedUnarmedRef.current()) {
       return;
     }
     settleRouteChange(false);
@@ -8782,24 +8841,225 @@ export function VisualEditorShell({
   designHistoryPausedRef.current = pageAddShielded
     ? PAGE_ADD_PREVIEW_SHIELD_MESSAGE
     : null;
-  const setPageAddPreview = useCallback((next: PageAddPreview | null) => {
-    pageAddPreviewRef.current = next;
-    setPageAddPreviewState(next);
+  const pageAddPreviewKey = pageAddPreviewStorageKey(
+    context.storefront.id,
+    context.theme.id,
+  );
+  const setPageAddPreview = useCallback(
+    (next: PageAddPreview | null) => {
+      pageAddPreviewRef.current = next;
+      setPageAddPreviewState(next);
+      // Kept for the tab, so a reload still knows what it owes.
+      keepPageAddPreview(pageAddPreviewKey, next);
+    },
+    [pageAddPreviewKey],
+  );
+  /**
+   * The preview sync (`syncAddedPagePreview`) whose answer is still out, by
+   * the add and attempt it was sent for. Its answer is acted on only while
+   * it is still this one: a new attempt of any kind, a delete of the page or
+   * the frame showing the page ends it first.
+   */
+  const pageAddSyncRef = useRef<{
+    opId: string;
+    attempt: number;
+    routePath: string;
+  } | null>(null);
+  /** When the add now owed was confirmed, for its `[preview-page-add]` lines. */
+  const pageAddTraceRef = useRef<{ opId: string; confirmedAt: number } | null>(
+    null,
+  );
+  // A trace line names the add and its attempt by their ids, the point
+  // reached and timings, and nothing else: no page path (the author's
+  // text), no outcome text from a server answer and no error message.
+  const tracePageAdd = useCallback(
+    (
+      owed: Readonly<{ opId: string; attempt: number }>,
+      phase: "created" | "sync-sent" | "sync-answered" | "shown",
+      timings: Readonly<{ serverSyncMs?: number | null }> = {},
+    ) => {
+      const trace = pageAddTraceRef.current;
+      console.info(
+        "[preview-page-add]",
+        JSON.stringify({
+          opId: owed.opId,
+          attempt: owed.attempt,
+          phase,
+          // From the author's confirm; null for an add this document did
+          // not make (restored after a reload).
+          sinceConfirmMs:
+            trace?.opId === owed.opId ? Date.now() - trace.confirmedAt : null,
+          ...(timings.serverSyncMs !== undefined
+            ? { serverSyncMs: timings.serverSyncMs }
+            : {}),
+        }),
+      );
+    },
+    [],
+  );
+  /**
+   * The last time the editor itself launched a document in the frame, and
+   * the preview start that was current then: when it framed the preview
+   * under a frame key, or asked a kept frame to take a route change (which
+   * reloads it if it cannot apply in place). `at` is stamped before the
+   * navigation can begin, so a document that says it began loading at or
+   * after it (`pageAddLaunchCredits`) was served after that start's answer.
+   *
+   * The start current when a document merely becomes ready says less: the
+   * document can have begun loading before that answer, on an older tree.
+   */
+  const frameLaunchRef = useRef<{
+    key: string | null;
+    at: number;
+    sourceGeneration: number | null;
+    answeredAt: number;
+  } | null>(null);
+  /**
+   * What the frame document on screen (frame key and ready round) is known
+   * to have: a route tree at least as new as `sourceGeneration` (null:
+   * nothing known), from the start answered at `answeredAt`. Set at the
+   * document's ready from the launch it is credited with, and raised by a
+   * fixed-page apply ack accepted from it. Nothing is carried to the next
+   * document. It is what arms an added page's proofs
+   * (`withPageAddPreviewArmed`).
+   */
+  const frameTreeRef = useRef<{
+    key: string;
+    round: number;
+    sourceGeneration: number | null;
+    answeredAt: number;
+  } | null>(null);
+  /**
+   * The generation a warm page sync brought the running preview server to,
+   * by the start attempt it was applied under. That start's own answer is
+   * not asked again, so it still states the generation it began at.
+   */
+  const warmSyncedGenerationRef = useRef<{
+    serverAttemptId: string;
+    sourceGeneration: number;
+  } | null>(null);
+  /** What a document loaded from the preview server now is served from. */
+  const previewServedStart = useCallback(() => {
+    const answer = previewServerDataRef.current;
+    const data = answer?.success === true ? answer.data : null;
+    const stated: unknown = data?.sourceGeneration;
+    const warm = warmSyncedGenerationRef.current;
+    const generations = [
+      typeof stated === "number" ? stated : null,
+      warm !== null && data?.attemptId === warm.serverAttemptId
+        ? warm.sourceGeneration
+        : null,
+    ].filter((generation): generation is number => generation !== null);
+    return {
+      sourceGeneration:
+        generations.length > 0 ? Math.max(...generations) : null,
+      answeredAt: previewServerAnsweredAtRef.current.data,
+    };
   }, []);
-  /** A new attempt for `routePath`, its proofs owed from requests sent now on. */
+  /** Records that the editor launches a document in the frame now. */
+  const noteFrameLaunch = useCallback(() => {
+    frameLaunchRef.current = {
+      key: previewKeyRef.current,
+      // On the same clock as the frame's `documentStartedAt`
+      // (`performance.timeOrigin`): time origin plus monotonic time, so a
+      // wall-clock correction between the two cannot credit a document
+      // that began loading before this launch.
+      at: performance.timeOrigin + performance.now(),
+      ...previewServedStart(),
+    };
+  }, [previewServedStart]);
+  // The editor frames the preview under a key it has not framed before (or
+  // frames it again after taking it down): the iframe is mounted by this
+  // render's commit and loads its document then. Stamped here, in the
+  // render, because the navigation begins when the iframe is inserted,
+  // before any ref or effect of that commit runs.
+  const launchedFrameKeyRef = useRef<string | null>(null);
+  if (launchedFrameKeyRef.current !== previewKey) {
+    launchedFrameKeyRef.current = previewKey;
+    if (previewKey !== null) noteFrameLaunch();
+  }
+  /**
+   * Arms the added page now owed for the frame document on screen, when
+   * `signal` says it has a tree at least as new as the page. Requests sent
+   * up to now never count.
+   */
+  const armPageAddPreview = useCallback(
+    (signal: PageAddPreviewArming) => {
+      const owed = pageAddPreviewRef.current;
+      if (!owed) return;
+      const next = withPageAddPreviewArmed(
+        owed,
+        signal,
+        { key: previewKeyRef.current, round: previewReadyRoundRef.current },
+        routeRequestIdRef.current,
+      );
+      if (next !== owed) setPageAddPreview(next);
+    },
+    [setPageAddPreview],
+  );
+  pageAddOwedUnarmedRef.current = () => {
+    const owed = pageAddPreviewRef.current;
+    return (
+      owed !== null &&
+      owed.status === "preparing" &&
+      !pageAddPreviewArmedFor(owed, {
+        key: previewKeyRef.current,
+        round: previewReadyRoundRef.current,
+      })
+    );
+  };
+  /**
+   * A new attempt for `routePath`, its proofs owed from requests sent now
+   * on. Returns its id. `opId` is the add it belongs to.
+   */
   const beginPageAddPreview = useCallback(
-    (routePath: string, sourceGeneration: number | null) => {
+    (routePath: string, sourceGeneration: number | null, opId: string) => {
       pageAddPreviewIdRef.current += 1;
-      setPageAddPreview({
+      // An earlier attempt's sync answers nothing from here on.
+      pageAddSyncRef.current = null;
+      const begun: PageAddPreview = {
         id: pageAddPreviewIdRef.current,
+        opId,
         routePath,
         sourceGeneration,
         status: "preparing",
+        armed: null,
         requestFloor: routeRequestIdRef.current,
         startedAt: Date.now(),
         routeAnswered: null,
         structureReported: null,
-      });
+      };
+      // The document on screen may already be known to have the page's tree
+      // (an attempt restored after a reload, or tried again): then it is
+      // armed from the outset. A page just added never is: what the
+      // document is known to have is older than it.
+      const frameTree = frameTreeRef.current;
+      const next =
+        frameTree !== null &&
+        frameTree.key === previewKeyRef.current &&
+        frameTree.round === previewReadyRoundRef.current
+          ? withPageAddPreviewArmed(
+              begun,
+              {
+                kind: "start",
+                sourceGeneration: frameTree.sourceGeneration,
+                answeredAt: frameTree.answeredAt,
+              },
+              { key: frameTree.key, round: frameTree.round },
+              routeRequestIdRef.current,
+            )
+          : begun;
+      setPageAddPreview(next);
+      if (
+        next.armed !== null &&
+        editorRoutePathsMatch(currentSearchRoutePathRef.current, routePath)
+      ) {
+        // The editor is already on the page, so no route request is on its
+        // way, and the one this frame was sent is at or below the floor:
+        // the page is asked for again, and that request can count.
+        returnFrameToPageRef.current();
+      }
+      return pageAddPreviewIdRef.current;
     },
     [setPageAddPreview],
   );
@@ -8834,12 +9094,206 @@ export function VisualEditorShell({
       } catch (error) {
         console.warn(
           "[page-add] could not read the file list back; keeping what the editor holds",
-          error,
+          pageAddLogLabel(error instanceof Error ? error.name : null),
         );
         return null;
       }
     },
     [context.storefront.id, context.theme.id, queryClient],
+  );
+
+  /**
+   * Asks the warm preview to take a page an add has already committed, and
+   * acts on the answer: the second half of an add, apart from it so the
+   * author is told "Added" as soon as the page is durable.
+   *
+   * It never adds anything. An `applied` answer announces the route tree to
+   * the kept frame, as the add's own answer used to; any other outcome, a
+   * lost answer, or an answer that does not count for the attempt still
+   * owed (`pageAddSyncAnswerCounts`) leaves the preview to an ordinary
+   * start from storage. None of them lifts the shield: only the frame's
+   * proofs do.
+   */
+  const syncPageAddPreview = useCallback(
+    async (
+      asked: Readonly<{
+        opId: string;
+        attempt: number;
+        routePath: string;
+        sourcePath: string;
+        sourceGeneration: number;
+      }>,
+    ) => {
+      pageAddSyncRef.current = {
+        opId: asked.opId,
+        attempt: asked.attempt,
+        routePath: asked.routePath,
+      };
+      const timingIsThisAdd = () =>
+        pageOpTimingRef.current?.op === "add" &&
+        pageOpTimingRef.current.routePath === asked.routePath &&
+        pageAddTraceRef.current?.opId === asked.opId;
+      if (timingIsThisAdd() && pageOpTimingRef.current) {
+        pageOpTimingRef.current.previewStartAt ??= Date.now();
+      }
+      tracePageAdd(asked, "sync-sent");
+      type SyncAnswer = {
+        opId?: unknown;
+        attempt?: unknown;
+        sourceGeneration?: unknown;
+        previewSync?: {
+          status?: "applied" | "fallback" | "failed";
+          reason?: string;
+          attemptId?: string;
+          syncMs?: unknown;
+          verifiedFixedPage?: {
+            routePath: string;
+            added: boolean;
+            sourceGeneration: number;
+          };
+        };
+      };
+      let answered: SyncAnswer | null = null;
+      try {
+        const result = await syncAddedPagePreview({
+          data: {
+            storefrontId: context.storefront.id,
+            themeId: context.theme.id,
+            sourcePath: asked.sourcePath,
+            routePath: asked.routePath,
+            sourceGeneration: asked.sourceGeneration,
+            opId: asked.opId,
+            attempt: asked.attempt,
+          },
+        });
+        if (result?.success === true) {
+          answered = result.data as SyncAnswer;
+        } else {
+          console.warn(
+            "[page-add] the preview sync was refused; starting the preview instead",
+            pageAddLogLabel(result?.error),
+          );
+        }
+      } catch (error) {
+        console.warn(
+          "[page-add] the preview sync's answer was lost; starting the preview instead",
+          pageAddLogLabel(error instanceof Error ? error.name : null),
+        );
+      }
+      // Still the sync whose answer is waited for? A newer add, a retry, a
+      // delete of the page, or the frame showing it, ended that.
+      const pending = pageAddSyncRef.current;
+      if (pending?.opId !== asked.opId || pending.attempt !== asked.attempt) {
+        return;
+      }
+      pageAddSyncRef.current = null;
+      const owed = pageAddPreviewRef.current;
+      if (
+        owed === null ||
+        owed.opId !== asked.opId ||
+        owed.id !== asked.attempt
+      ) {
+        // Nothing is owed for the page any more (the author opened it and
+        // left), but the preview was never told the route exists: it is
+        // told now, with no page to open.
+        notifyPreviewOfRouteChange(null);
+        return;
+      }
+      const counted =
+        answered !== null && pageAddSyncAnswerCounts(owed, asked, answered);
+      const previewSync = counted ? (answered?.previewSync ?? null) : null;
+      tracePageAdd(asked, "sync-answered", {
+        serverSyncMs:
+          typeof previewSync?.syncMs === "number" ? previewSync.syncMs : null,
+      });
+      if (timingIsThisAdd() && pageOpTimingRef.current) {
+        if (typeof previewSync?.syncMs === "number") {
+          pageOpTimingRef.current.serverWarmSyncMs = previewSync.syncMs;
+        }
+        if (previewSync?.status) {
+          pageOpTimingRef.current.warmSyncStatus = previewSync.status;
+        }
+      }
+      // The route change this answer is for: the add's, whatever was noted
+      // while the sync was out.
+      const mutation = {
+        routePath: asked.routePath,
+        added: true,
+        sourceGeneration: asked.sourceGeneration,
+      };
+      routeChangeMutationRef.current = mutation;
+      const currentServer = previewServerDataRef.current;
+      const lifecycle = previewLifecycleRef.current;
+      const warmApplied =
+        previewSync?.status === "applied" &&
+        typeof previewSync.attemptId === "string" &&
+        previewSync.verifiedFixedPage?.routePath === asked.routePath &&
+        previewSync.verifiedFixedPage.added === true &&
+        previewSync.verifiedFixedPage.sourceGeneration ===
+          asked.sourceGeneration &&
+        currentServer?.success === true &&
+        typeof currentServer.data.attemptId === "string" &&
+        previewKeepsFrameAcrossRouteChange(currentServer.data) &&
+        routeChangeKeepsFrame(lifecycle) &&
+        // Another route change's start is out (a page deleted meanwhile):
+        // its answer would announce over this one. The start below asks
+        // for both.
+        !lifecycle.routeChangePending;
+      let announcedWarm = false;
+      if (
+        warmApplied &&
+        previewSync?.attemptId &&
+        currentServer?.success &&
+        currentServer.data.attemptId
+      ) {
+        // The server running under the frame now has this generation: a
+        // document it serves from here on has the page's tree.
+        warmSyncedGenerationRef.current = {
+          serverAttemptId: currentServer.data.attemptId,
+          sourceGeneration: asked.sourceGeneration,
+        };
+        const reload = routeChangeReloadRef.current;
+        if (reload) window.clearTimeout(reload.timer);
+        routeChangeReloadRef.current = null;
+        pendingRouteChangeAnnounceRef.current = null;
+        routeChangeAfterLeavingRef.current = null;
+        routeChangeGoToRef.current = asked.routePath;
+        const styleRevision = announceRouteChangeToFrameRef.current(mutation);
+        if (styleRevision !== null) {
+          announcedWarm = true;
+          if (timingIsThisAdd() && pageOpTimingRef.current) {
+            pageOpTimingRef.current.previewStartAt ??=
+              pageOpTimingRef.current.savedAt ?? Date.now();
+            pageOpTimingRef.current.previewReadyAt = Date.now();
+          }
+          armRouteChangeReloadWait({
+            key: lifecycle.key,
+            readySequence: lifecycle.readySequence,
+            styleRevision,
+            fixedPageAttempt: {
+              id: previewSync.attemptId,
+              serverAttemptId: currentServer.data.attemptId,
+              sourceGeneration: asked.sourceGeneration,
+            },
+          });
+        } else {
+          routeChangeGoToRef.current = null;
+        }
+      }
+      if (!announcedWarm) {
+        notifyPreviewOfRouteChange(asked.routePath);
+      }
+      if (previewSync?.status === "failed") {
+        toast.warning("Page added, but Live Preview sync failed; retrying preview…");
+      }
+    },
+    [
+      armRouteChangeReloadWait,
+      context.storefront.id,
+      context.theme.id,
+      notifyPreviewOfRouteChange,
+      tracePageAdd,
+    ],
   );
 
   const handleAddPage = useCallback(
@@ -8888,7 +9342,9 @@ export function VisualEditorShell({
                 routePath,
                 expectedSourceGeneration,
                 writeAttemptId,
-                ...(canWarmSync ? { warmPreviewSync: true } : {}),
+                // The preview is asked for apart from the add, below, so
+                // this answers as soon as the page is committed.
+                ...(canWarmSync ? { warmPreviewSync: "separate" as const } : {}),
               },
             }),
         );
@@ -8939,7 +9395,11 @@ export function VisualEditorShell({
             .acceptRemoteGeneration(readBack.sourceGeneration, workspaceScope);
         }
         requirePageSource(readBack.sourceGeneration, optimisticRoutePath);
-        beginPageAddPreview(optimisticRoutePath, readBack.sourceGeneration);
+        beginPageAddPreview(
+          optimisticRoutePath,
+          readBack.sourceGeneration,
+          writeAttemptId,
+        );
         notifyPreviewOfRouteChange(optimisticRoutePath);
         toast.success(`Added ${optimisticRoutePath}`);
         return { ok: true };
@@ -8973,29 +9433,23 @@ export function VisualEditorShell({
       }
       const resultData = result.data as {
         pageWriteMs?: unknown;
-        previewSync?: {
-          status: "applied" | "fallback" | "failed";
-          attemptId?: string;
-          syncMs?: unknown;
-          verifiedFixedPage?: {
-            routePath: string;
-            added: boolean;
-            sourceGeneration: number;
-          };
-        };
+        previewOpId?: unknown;
       };
-      const previewSync = resultData.previewSync;
+      // The add this page's preview is owed for: named by the server from
+      // the receipt this tab sent.
+      const opId =
+        typeof resultData.previewOpId === "string"
+          ? resultData.previewOpId
+          : writeAttemptId;
+      pageAddTraceRef.current = {
+        opId,
+        confirmedAt: pageOpTimingRef.current?.confirmedAt ?? Date.now(),
+      };
       if (pageOpTimingRef.current?.op === "add") {
         pageOpTimingRef.current.routePath = result.data.routePath;
         pageOpTimingRef.current.savedAt = Date.now();
         if (typeof resultData.pageWriteMs === "number") {
           pageOpTimingRef.current.serverPageWriteMs = resultData.pageWriteMs;
-        }
-        if (typeof previewSync?.syncMs === "number") {
-          pageOpTimingRef.current.serverWarmSyncMs = previewSync.syncMs;
-        }
-        if (previewSync?.status) {
-          pageOpTimingRef.current.warmSyncStatus = previewSync.status;
         }
       }
       const generation = result.data.sourceGeneration;
@@ -9042,70 +9496,42 @@ export function VisualEditorShell({
           );
         }
         // Committed: listed with its preview status until the frame shows it.
-        beginPageAddPreview(result.data.routePath, generation);
+        const attempt = beginPageAddPreview(
+          result.data.routePath,
+          generation,
+          opId,
+        );
+        const owed = { opId, attempt, routePath: result.data.routePath };
+        tracePageAdd(owed, "created");
         const currentServer = previewServerDataRef.current;
-        const lifecycle = previewLifecycleRef.current;
-        const warmApplied =
-          previewSync?.status === "applied" &&
-          typeof previewSync.attemptId === "string" &&
-          previewSync.verifiedFixedPage?.routePath === result.data.routePath &&
-          previewSync.verifiedFixedPage.added === true &&
-          previewSync.verifiedFixedPage.sourceGeneration === generation &&
+        if (
           currentServer?.success === true &&
-          typeof currentServer.data.attemptId === "string" &&
           previewKeepsFrameAcrossRouteChange(currentServer.data) &&
-          routeChangeKeepsFrame(lifecycle);
-        let announcedWarm = false;
-        if (warmApplied && previewSync.attemptId && currentServer?.success && currentServer.data.attemptId) {
-          const reload = routeChangeReloadRef.current;
-          if (reload) window.clearTimeout(reload.timer);
-          routeChangeReloadRef.current = null;
-          pendingRouteChangeAnnounceRef.current = null;
-          routeChangeAfterLeavingRef.current = null;
-          routeChangeGoToRef.current = result.data.routePath;
-          const styleRevision = announceRouteChangeToFrameRef.current(
-            routeChangeMutationRef.current,
-          );
-          if (styleRevision !== null) {
-            announcedWarm = true;
-            if (pageOpTimingRef.current) {
-              pageOpTimingRef.current.previewStartAt ??=
-                pageOpTimingRef.current.savedAt ?? Date.now();
-              pageOpTimingRef.current.previewReadyAt = Date.now();
-            }
-            armRouteChangeReloadWait({
-              key: lifecycle.key,
-              readySequence: lifecycle.readySequence,
-              styleRevision,
-              fixedPageAttempt: {
-                id: previewSync.attemptId,
-                serverAttemptId: currentServer.data.attemptId,
-                sourceGeneration: generation,
-              },
-            });
-          } else {
-            routeChangeGoToRef.current = null;
-          }
-        }
-        if (!announcedWarm) {
+          routeChangeKeepsFrame(previewLifecycleRef.current)
+        ) {
+          // A warm full Start preview takes the page under its running
+          // server. Asked for now, apart from the add, and not waited for:
+          // the author already has the page.
+          void syncPageAddPreview({
+            ...owed,
+            sourcePath: result.data.sourcePath,
+            sourceGeneration: generation,
+          });
+        } else {
           notifyPreviewOfRouteChange(result.data.routePath);
         }
       } else {
         void refetchThemeFiles().finally(() =>
           removePendingPageMutation(optimisticSourcePath, "adding"),
         );
-        beginPageAddPreview(result.data.routePath, null);
+        beginPageAddPreview(result.data.routePath, null, opId);
         notifyPreviewOfRouteChange(result.data.routePath);
       }
       toast.success(`Added ${result.data.routePath}`);
-      if (previewSync?.status === "failed") {
-        toast.warning("Page added, but Live Preview sync failed; retrying preview…");
-      }
       return { ok: true };
     },
     [
       addPendingPageMutation,
-      armRouteChangeReloadWait,
       beginPageAddPreview,
       context.storefront.id,
       context.theme.id,
@@ -9115,8 +9541,9 @@ export function VisualEditorShell({
       refetchThemeFiles,
       removePendingPageMutation,
       requirePageSource,
-      settleRouteChange,
+      syncPageAddPreview,
       themeFiles,
+      tracePageAdd,
       workspaceScope,
     ],
   );
@@ -9199,6 +9626,15 @@ export function VisualEditorShell({
       if (owed && editorRoutePathsMatch(owed.routePath, result.data.routePath)) {
         setPageAddPreview(null);
       }
+      // Nor does its preview sync, if that is still out: the delete tells
+      // the preview itself, below.
+      const syncing = pageAddSyncRef.current;
+      if (
+        syncing &&
+        editorRoutePathsMatch(syncing.routePath, result.data.routePath)
+      ) {
+        pageAddSyncRef.current = null;
+      }
       void refetchThemeFiles().finally(() =>
         removePendingPageMutation(route.sourcePath, "deleting"),
       );
@@ -9263,7 +9699,7 @@ export function VisualEditorShell({
   const retryPageAddPreview = useCallback(() => {
     const owed = pageAddPreviewRef.current;
     if (!owed || owed.status !== "failed") return;
-    beginPageAddPreview(owed.routePath, owed.sourceGeneration);
+    beginPageAddPreview(owed.routePath, owed.sourceGeneration, owed.opId);
     pageOpTimingRef.current = null;
     pageStructureTimingRef.current = null;
     routeChangeMutationRef.current =
@@ -9638,6 +10074,77 @@ export function VisualEditorShell({
       setPageAddPreview(null);
     }
   }, [pageAddPreview, themeRouteRegistry.routes, setPageAddPreview]);
+  // An editor reloaded while an added page's preview was still owed. The
+  // page is committed and is in the list read from storage, so nothing is
+  // added again and no sync is sent: the preview this document starts is
+  // built from storage and has the page. What is restored is what the add
+  // still owed the author, the status and the page being opened; its shield
+  // lifts on this frame's proofs like any other. A record for a page the
+  // Theme does not list, or kept longer than an attempt may run, restores
+  // nothing.
+  const pageAddRestoreTriedRef = useRef(false);
+  useEffect(() => {
+    if (pageAddRestoreTriedRef.current || themeFilesQuery.data === undefined) {
+      return;
+    }
+    pageAddRestoreTriedRef.current = true;
+    if (pageAddPreviewRef.current !== null) return;
+    let stored: ReturnType<typeof parseStoredPageAddPreview> = null;
+    try {
+      stored = parseStoredPageAddPreview(
+        sessionStorage.getItem(pageAddPreviewKey),
+        Date.now(),
+        PAGE_ADD_PREVIEW_TIMEOUT_MS,
+      );
+    } catch {
+      // Storage that cannot be read keeps nothing.
+    }
+    const restored =
+      stored !== null &&
+      themeFilesQuery.data.sourceGeneration >= stored.sourceGeneration &&
+      themeRouteRegistry.routes.some((route) =>
+        editorRoutePathsMatch(route.path, stored.routePath),
+      )
+        ? stored
+        : null;
+    if (restored === null) {
+      keepPageAddPreview(pageAddPreviewKey, null);
+      return;
+    }
+    beginPageAddPreview(
+      restored.routePath,
+      restored.sourceGeneration,
+      restored.opId,
+    );
+    // The start answer the editor holds can be from before the page was
+    // added (the editor left and opened again in the same tab keeps it), or
+    // state no generation. No document framed from it can arm the attempt,
+    // so the start is asked again and the preview framed anew from its
+    // answer. With no answer held yet, the one on its way is waited for.
+    const heldStart = previewServerDataRef.current;
+    if (heldStart?.success === true) {
+      const heldGeneration: unknown = heldStart.data.sourceGeneration;
+      if (
+        typeof heldGeneration !== "number" ||
+        heldGeneration < restored.sourceGeneration
+      ) {
+        dispatchPreviewLifecycle({ type: "manual-recovery" });
+      }
+    }
+    if (
+      !editorRoutePathsMatch(
+        currentSearchRoutePathRef.current,
+        restored.routePath,
+      )
+    ) {
+      setPendingRoutePath(restored.routePath);
+    }
+  }, [
+    beginPageAddPreview,
+    pageAddPreviewKey,
+    themeFilesQuery.data,
+    themeRouteRegistry.routes,
+  ]);
   const pageAddPreviewAttempt =
     pageAddPreview?.status === "preparing" ? pageAddPreview.id : null;
   useEffect(() => {
@@ -10503,6 +11010,10 @@ export function VisualEditorShell({
     if (!frame) return null;
     const styleRevision = latestStyleRevisionRef.current + 1;
     latestStyleRevisionRef.current = styleRevision;
+    // The frame is asked to take the route change, by the framework's
+    // reload if not in place: a document that begins loading from here on
+    // is launched from the start (or warm sync) answer current now.
+    noteFrameLaunch();
     postEditorToPreviewMessage(frame, {
       type: "morph:storefront-preview-update-theme-files",
       files: [],
@@ -15251,6 +15762,15 @@ export function VisualEditorShell({
       const frame = { key: previewKey, round: previewReadyRoundRef.current };
       const next = take(owed, lastRouteRequestRef.current, frame);
       if (pageAddPreviewShown(next, frame)) {
+        // Shown: whatever its preview sync still answers is not needed.
+        if (pageAddSyncRef.current?.opId === owed.opId) {
+          pageAddSyncRef.current = null;
+        }
+        tracePageAdd({ opId: owed.opId, attempt: owed.id }, "shown");
+        console.info(
+          "[preview-page-timing]",
+          JSON.stringify(pageAddShieldLiftTiming(next, Date.now())),
+        );
         setPageAddPreview(null);
       } else if (next !== owed) {
         setPageAddPreview(next);
@@ -15709,6 +16229,33 @@ export function VisualEditorShell({
         sectionPresentationReadyRef.current = false;
         setSectionPresentationReady(false);
         previewReadyRoundRef.current += 1;
+        // What this document is known to have: what the start the editor
+        // launched from served, if the document says it began loading at
+        // or after that launch; otherwise nothing, whatever an earlier
+        // document of the frame had. An added page still owed is armed by
+        // it when that covers the page's generation; the route request for
+        // this round is sent after this.
+        const launch = frameLaunchRef.current;
+        const launched =
+          launch !== null &&
+          pageAddLaunchCredits(launch, {
+            key: previewKey,
+            documentStartedAt: message.documentStartedAt ?? null,
+          })
+            ? launch
+            : null;
+        const frameTree = {
+          key: previewKey,
+          round: previewReadyRoundRef.current,
+          sourceGeneration: launched?.sourceGeneration ?? null,
+          answeredAt: launched?.answeredAt ?? 0,
+        };
+        frameTreeRef.current = frameTree;
+        armPageAddPreview({
+          kind: "start",
+          sourceGeneration: frameTree.sourceGeneration,
+          answeredAt: frameTree.answeredAt,
+        });
         // This round's record replaces the last one: a capability counts only
         // for the ready that named it.
         previewFrameRecordRef.current = {
@@ -15900,7 +16447,6 @@ export function VisualEditorShell({
               "[preview-page-timing]",
               JSON.stringify({
                 op: "add",
-                routePath: structureTiming.routePath,
                 phase: "structure-reported",
                 appliedToStructureReportedMs: now - structureTiming.appliedAt,
                 // Confirm to that report being received.
@@ -16152,6 +16698,30 @@ export function VisualEditorShell({
             confirmPreviewStyleRevision({
               previewKey,
               styleRevision: message.styleRevision,
+            });
+          }
+          if (!superseded) {
+            // The frame applied the tree written at this generation: an
+            // added page at or before it can now be asked for. Armed before
+            // the request below is sent, so only that one counts.
+            const appliedGeneration = waiting.fixedPageAttempt.sourceGeneration;
+            const known =
+              frameTreeRef.current?.key === previewKey &&
+              frameTreeRef.current.round === previewReadyRoundRef.current
+                ? frameTreeRef.current
+                : null;
+            frameTreeRef.current = {
+              key: previewKey,
+              round: previewReadyRoundRef.current,
+              sourceGeneration: Math.max(
+                known?.sourceGeneration ?? appliedGeneration,
+                appliedGeneration,
+              ),
+              answeredAt: known?.answeredAt ?? 0,
+            };
+            armPageAddPreview({
+              kind: "tree-applied",
+              sourceGeneration: appliedGeneration,
             });
           }
           settleRouteChange(superseded);
@@ -16533,6 +17103,7 @@ export function VisualEditorShell({
     activeTemplate,
     activeRouteSections,
     activeThemeRoute,
+    armPageAddPreview,
     confirmPreviewStyleRevision,
     context.storefront.id,
     context.theme.id,
