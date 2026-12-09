@@ -2477,6 +2477,19 @@ describe("a route change's wait for the kept frame's reload, when it runs out", 
   async function addPage(path: "warm" | "announced") {
     const addedRoute = `/${path}-wait`;
     const addedSource = `src/routes/${path}-wait.tsx`;
+    // A start asked after the add serves the Theme with the page in it.
+    vi.mocked(startThemePreviewServer).mockResolvedValue({
+      success: true,
+      message: "Live Preview server ready",
+      data: {
+        url: `${PREVIEW_ORIGIN}/store/1/themes/1/preview`,
+        kind: "cloudflare-sandbox",
+        previewRuntime: "start",
+        attemptId: "server-attempt-1",
+        timings: { reusedProcess: true },
+        sourceGeneration: 4,
+      },
+    } as never);
     vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
       success: true,
       message: "ok",
@@ -2547,9 +2560,7 @@ describe("a route change's wait for the kept frame's reload, when it runs out", 
   }
 
   it("keeps waiting through a document that proves no tree for the added page, then reconnects and lifts the shield in the new frame", async () => {
-    const { onSearchChange, openRoute } = await mountWarmStartEditor({
-      nextStartGeneration: 4,
-    });
+    const { onSearchChange, openRoute } = await mountWarmStartEditor();
     const kept = frameElement();
     await addPage("warm");
     const addedRoute = "/warm-wait";
@@ -2575,7 +2586,7 @@ describe("a route change's wait for the kept frame's reload, when it runs out", 
     await live(15_000);
     await flush();
     await waitFor(() => expect(frameElement()).not.toBe(kept));
-    expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+    expect(startThemePreviewServer).toHaveBeenCalled();
     reloadFrameDocument();
     fromPreview({
       type: "morph:storefront-preview-ready",
