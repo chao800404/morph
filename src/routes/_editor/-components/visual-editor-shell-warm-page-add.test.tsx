@@ -284,6 +284,11 @@ async function mountWarmStartEditor(
     tree?: ReturnType<typeof treeAt>;
     /** Keeps what the mount itself asked the router for. */
     keepSearchCalls?: boolean;
+    /**
+     * The source generation the running preview's start served, when not
+     * the one the editor loads the Theme at.
+     */
+    startGeneration?: number;
   } = {},
 ) {
   modelCurrentBridge();
@@ -292,6 +297,8 @@ async function mountWarmStartEditor(
     previewRuntime: "start",
     attemptId: "server-attempt-1",
     timings: { reusedProcess: true },
+    sourceGeneration:
+      options.startGeneration ?? (options.tree ?? treeAt(3)).sourceGeneration,
   };
   vi.mocked(startThemePreviewServer).mockResolvedValue({
     success: true,
@@ -1642,6 +1649,67 @@ describe("early Added: the page is listed before its preview sync answers", () =
     await waitFor(() => expect(shield()).toBeNull());
   });
 
+  it("does not lift the shield on a kept frame's answer for the URL before the page's tree is applied there", async () => {
+    const { routePath, sync, asked, openRoute } = await addedWithSyncHeld();
+    await openRoute(routePath);
+    expect(shield()).toBeTruthy();
+
+    // The kept frame still has a route at this URL (a page deleted earlier
+    // and added again): it answers the request the open sent, and reports
+    // that old page's structure.
+    const early = routeRequests().at(-1)!;
+    expect(early).toBeTruthy();
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath,
+    });
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: early.routeRequestId,
+      routePath,
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+    expect(preparing(routePath)).toBeTruthy();
+
+    // The sync answers and the frame applies the tree written for this add.
+    await act(async () => {
+      sync.resolve(syncAnswer(asked, applied(routePath)));
+    });
+    await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: writtenFor(routePath)!.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+    const afterTree = routeRequests().at(-1)!;
+    expect(afterTree.routeRequestId).not.toBe(early.routeRequestId);
+
+    // The request sent before the tree was applied still proves nothing.
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: early.routeRequestId,
+      routePath,
+    });
+    await flush();
+    expect(shield()).toBeTruthy();
+
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath,
+    });
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: afterTree.routeRequestId,
+      routePath,
+    });
+    await flush();
+    await waitFor(() => expect(shield()).toBeNull());
+  });
+
   it.each([
     ["is lost", (sync: ReturnType<typeof deferred<unknown>>) => sync.reject(new Error("offline"))],
     [
@@ -1892,6 +1960,83 @@ describe("early Added: the page is listed before its preview sync answers", () =
       expect(createThemePage).not.toHaveBeenCalled();
       expect(syncAddedPage).not.toHaveBeenCalled();
       expect(sessionStorage.getItem(PAGE_ADD_STORAGE_KEY)).toBeNull();
+    });
+
+    it("lifts a restored shield only on a document of a start that served the page's generation", async () => {
+      useThemeWorkspaceStore.getState().setBaseSourceGeneration(4, scope);
+      sessionStorage.setItem(PAGE_ADD_STORAGE_KEY, storedOp());
+      vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: treeAt(4, [file(sourcePath, HOME_SOURCE, 1)]),
+      } as never);
+
+      // The preview on screen is of a start that read the source before the
+      // page was added.
+      const { client, onSearchChange, openRoute } = await mountWarmStartEditor({
+        tree: treeAt(4, [file(sourcePath, HOME_SOURCE, 1)]),
+        keepSearchCalls: true,
+        startGeneration: 3,
+      });
+      await waitFor(() =>
+        expect(onSearchChange).toHaveBeenCalledWith(
+          expect.objectContaining({ routePath }),
+        ),
+      );
+      await openRoute(routePath);
+      expect(shield()).toBeTruthy();
+
+      const stale = routeRequests().at(-1)!;
+      fromPreview({
+        type: "morph:storefront-preview-structure",
+        nodes: [],
+        routePath,
+      });
+      fromPreview({
+        type: "morph:storefront-preview-route-applied",
+        routeRequestId: stale.routeRequestId,
+        routePath,
+      });
+      await flush();
+      expect(shield()).toBeTruthy();
+
+      // A start that served the page's generation answers, and the frame
+      // loads its document.
+      const startKey = themePreviewServerQueries.forTheme(
+        "storefront-1",
+        "theme-1",
+      ).queryKey;
+      await act(async () => {
+        client.setQueryData(startKey, (current: unknown) => {
+          const answer = current as { data: Record<string, unknown> };
+          return {
+            ...answer,
+            data: { ...answer.data, sourceGeneration: 4 },
+          } as never;
+        });
+      });
+      reloadFrameDocument();
+      fromPreview({
+        type: "morph:storefront-preview-ready",
+        servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+      });
+      await flush();
+      const fresh = routeRequests().at(-1)!;
+      expect(fresh.routeRequestId).not.toBe(stale.routeRequestId);
+      fromPreview({
+        type: "morph:storefront-preview-structure",
+        nodes: [],
+        routePath,
+      });
+      fromPreview({
+        type: "morph:storefront-preview-route-applied",
+        routeRequestId: fresh.routeRequestId,
+        routePath,
+      });
+      await flush();
+      await waitFor(() => expect(shield()).toBeNull());
+      expect(createThemePage).not.toHaveBeenCalled();
+      expect(syncAddedPage).not.toHaveBeenCalled();
     });
 
     it("restores nothing for a page the Theme no longer lists", async () => {
