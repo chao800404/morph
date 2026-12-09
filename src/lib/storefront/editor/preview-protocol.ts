@@ -718,6 +718,12 @@ export type PreviewToEditorMessage =
   | {
       type: "morph:storefront-preview-pong";
       heartbeatId: number;
+      /**
+       * The document began the reload a failed hot import asks for and is
+       * still up: it answers, but confirms no revision until a new document
+       * replaces it. Absent otherwise, including from an older bridge.
+       */
+      reloading?: true;
     }
   | {
       /**
@@ -1846,9 +1852,12 @@ export function parsePreviewToEditorMessage(
     case "morph:storefront-preview-reset-canvas":
       return { type: value.type };
     case "morph:storefront-preview-pong":
-      return isSafeRevision(value.heartbeatId)
-        ? { type: value.type, heartbeatId: value.heartbeatId }
-        : null;
+      if (!isSafeRevision(value.heartbeatId)) return null;
+      // Only exactly `true` is a mark; anything else is dropped, and the
+      // pong is still a pong.
+      return value.reloading === true
+        ? { type: value.type, heartbeatId: value.heartbeatId, reloading: true }
+        : { type: value.type, heartbeatId: value.heartbeatId };
     case "morph:storefront-preview-history-shortcut":
       return value.direction === "undo" || value.direction === "redo"
         ? { type: value.type, direction: value.direction }

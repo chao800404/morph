@@ -1097,3 +1097,316 @@ describe("VisualEditorShell warm add-page delta", () => {
     });
   });
 });
+
+describe("a route change's wait for the kept frame's reload, when it runs out", () => {
+  // Faked from before the mount, so the wait's timer and the heartbeat run
+  // on this clock; it also moves with real time, which `waitFor` needs.
+  beforeEach(() => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  const address = { origin: PREVIEW_ORIGIN, session: PREVIEW_SESSION };
+  const frameElement = () => document.querySelector("iframe");
+  /** Lets `ms` pass a second at a time, the frame answering as a live page. */
+  async function live(ms: number) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      answerFramePings(address);
+    }
+  }
+  /** Lets `ms` pass with nothing answered. */
+  async function silence(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  /**
+   * Adds a page down one of the two ways a kept frame is told its files
+   * were written: in the add's own answer (warm), or after the route
+   * change's start answered (announced). Returns once the wait is armed.
+   */
+  async function addPage(path: "warm" | "announced") {
+    const addedRoute = `/${path}-wait`;
+    const addedSource = `src/routes/${path}-wait.tsx`;
+    vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: treeAt(4, [file(addedSource, HOME_SOURCE, 1)]),
+    } as never);
+    createThemePage.mockResolvedValue({
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath: addedSource,
+        routePath: addedRoute,
+        sourceGeneration: 4,
+        pageWriteMs: 40,
+        ...(path === "warm"
+          ? {
+              previewSync: {
+                status: "applied",
+                attemptId: "warm-attempt-wait",
+                sourceGeneration: 4,
+                verifiedFixedPage: {
+                  routePath: addedRoute,
+                  added: true,
+                  sourceGeneration: 4,
+                },
+                timings: { reusedProcess: true },
+                syncMs: 200,
+              },
+            }
+          : {}),
+      },
+    });
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: addedRoute },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+    await waitFor(() =>
+      expect(
+        log.some(
+          (entry) => entry.type === "morph:storefront-preview-theme-files-written",
+        ),
+      ).toBe(true),
+    );
+    return vi.mocked(startThemePreviewServer).mock.calls.length;
+  }
+
+  /** The frame on screen comes up and confirms the editor's route. */
+  async function frameUp() {
+    fromPreview({
+      type: "morph:storefront-preview-ready",
+      servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+    });
+    await flush();
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: log
+        .filter((entry) => entry.type === "morph:storefront-preview-set-route")
+        .at(-1)?.routeRequestId,
+      routePath: ROUTE_PATH,
+    });
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: ROUTE_PATH,
+    });
+    await flush();
+  }
+
+  for (const path of ["warm", "announced"] as const) {
+    describe(`(${path})`, () => {
+      it("reconnects a frame that never announced its new document", async () => {
+        await mountWarmStartEditor();
+        const kept = frameElement();
+        await addPage(path);
+        await live(16_000);
+        await flush();
+        // Reconnected: a new frame replaces the kept one.
+        expect(frameElement()).not.toBe(kept);
+      });
+
+      it("does not reconnect when the new document's ready was confirmed as the wait ran out", async () => {
+        await mountWarmStartEditor();
+        const kept = frameElement();
+        await addPage(path);
+        // Confirmed, and the wait runs out, before React renders the new round.
+        act(() => {
+          reloadFrameDocument();
+          fromPreview({
+            type: "morph:storefront-preview-ready",
+            servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+          });
+          vi.advanceTimersByTime(16_000);
+        });
+        await flush();
+        await live(2_000);
+        // Not reconnected: the kept frame, now showing its new document.
+        expect(frameElement()).toBe(kept);
+      });
+
+      it("does not override an automatic failure the wait ran into", async () => {
+        await mountWarmStartEditor();
+        // One automatic reconnect spent: the frame stops answering.
+        await silence(17_000);
+        await flush();
+        expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(frameElement()).toBeTruthy());
+        await frameUp();
+        await live(3_000);
+        // The new frame stops answering too, a few seconds before the add.
+        await silence(5_000);
+        const kept = frameElement();
+        const started = await addPage(path);
+        // Its liveness failure, then the wait's end, before React renders.
+        act(() => {
+          vi.advanceTimersByTime(16_000);
+        });
+        await flush();
+        await flush();
+        expect(vi.mocked(startThemePreviewServer).mock.calls.length).toBe(started);
+        expect(frameElement()).toBe(kept);
+        expect(screen.getByText(/Live Preview stopped responding/)).toBeTruthy();
+      });
+
+      /** One automatic reconnect spent, then the new frame fails the same way while its add's wait runs. */
+      async function automaticFailureDuringWait() {
+        await mountWarmStartEditor();
+        await silence(17_000);
+        await flush();
+        expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(frameElement()).toBeTruthy());
+        await frameUp();
+        await live(3_000);
+        await silence(5_000);
+        const kept = frameElement();
+        const started = await addPage(path);
+        // The liveness failure lands; the wait has a few seconds left.
+        await silence(12_000);
+        await flush();
+        expect(screen.getByText(/Live Preview stopped responding/)).toBeTruthy();
+        return { kept, started };
+      }
+
+      it("keeps giving up after a late compile diagnostic from that frame", async () => {
+        const { kept, started } = await automaticFailureDuringWait();
+        const diagnostic = (data: Record<string, unknown>) =>
+          act(() => {
+            window.dispatchEvent(
+              new MessageEvent("message", {
+                data: frameEnvelope({ ...data, previewSession: PREVIEW_SESSION }),
+                origin: PREVIEW_ORIGIN,
+                source: currentWindow(),
+              }),
+            );
+          });
+        diagnostic({
+          type: "morph:storefront-preview-diagnostic",
+          kind: "progress",
+          reached: ["script"],
+          resources: 0,
+          elapsedMs: 10,
+        });
+        diagnostic({
+          type: "morph:storefront-preview-diagnostic",
+          kind: "script-failed",
+          failures: [{ path: `/__morph-theme-preview__/${ROUTE_FILE}`, status: 500 }],
+          failedScripts: [`/__morph-theme-preview__/${ROUTE_FILE}`],
+          elapsedMs: 120,
+        });
+        await flush();
+        await silence(5_000);
+        await flush();
+        await flush();
+        expect(vi.mocked(startThemePreviewServer).mock.calls.length).toBe(started);
+        expect(frameElement()).toBe(kept);
+      });
+
+      it("gives up on that frame's failure reply too, instead of reconnecting at once", async () => {
+        const { kept, started } = await automaticFailureDuringWait();
+        const written = log
+          .filter(
+            (entry) => entry.type === "morph:storefront-preview-theme-files-written",
+          )
+          .at(-1)!;
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: frameEnvelope({
+                type: "morph:storefront-preview-theme-files-failed",
+                styleRevision: written.styleRevision,
+                previewSession: PREVIEW_SESSION,
+              }),
+              origin: PREVIEW_ORIGIN,
+              source: currentWindow(),
+            }),
+          );
+        });
+        await flush();
+        await flush();
+        expect(vi.mocked(startThemePreviewServer).mock.calls.length).toBe(started);
+        expect(frameElement()).toBe(kept);
+        // And the wait is over: its timer does nothing later either.
+        await silence(5_000);
+        await flush();
+        expect(frameElement()).toBe(kept);
+      });
+
+      it("still reconnects at once on a healthy frame's failure reply", async () => {
+        await mountWarmStartEditor();
+        const kept = frameElement();
+        await addPage(path);
+        const written = log
+          .filter(
+            (entry) => entry.type === "morph:storefront-preview-theme-files-written",
+          )
+          .at(-1)!;
+        fromPreview({
+          type: "morph:storefront-preview-theme-files-failed",
+          styleRevision: written.styleRevision,
+        });
+        await flush();
+        await flush();
+        expect(frameElement()).not.toBe(kept);
+      });
+
+      it("still reconnects when an interruption is reported after the source read failed during the wait", async () => {
+        const { client } = await mountWarmStartEditor();
+        const kept = frameElement();
+        await addPage(path);
+        // The Theme source cannot be read: the preview fails, of that cause.
+        vi.mocked(listStorefrontThemeFiles).mockRejectedValue(
+          new Error("source read failed"),
+        );
+        await act(async () => {
+          await client
+            .refetchQueries({
+              queryKey: storefrontThemeFileQueries.tree("storefront-1", "theme-1")
+                .queryKey,
+            })
+            .catch(() => {});
+        });
+        await flush();
+        expect(screen.getByText(/could not load the Theme source/)).toBeTruthy();
+        // Then the page reports an interrupted load, which takes no recovery
+        // from a preview that has already failed.
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: frameEnvelope({
+                type: "morph:storefront-preview-diagnostic",
+                kind: "script-failed",
+                failures: [{ path: `/__morph-theme-preview__/${ROUTE_FILE}`, status: 503 }],
+                failedScripts: [`/__morph-theme-preview__/${ROUTE_FILE}`],
+                elapsedMs: 120,
+                previewSession: PREVIEW_SESSION,
+              }),
+              origin: PREVIEW_ORIGIN,
+              source: currentWindow(),
+            }),
+          );
+        });
+        await flush();
+        expect(frameElement()).toBe(kept);
+        // No automatic attempt was spent, so the wait's end reconnects.
+        await silence(16_000);
+        await flush();
+        await flush();
+        expect(frameElement()).not.toBe(kept);
+      });
+    });
+  }
+});

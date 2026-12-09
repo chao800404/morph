@@ -614,7 +614,12 @@ import {
   previewKeepsFrameAcrossRouteChange,
   routeChangeFrameDestination,
   routeChangeKeepsFrame,
+  routeChangeReloadTimeout,
+  trackAutomaticFailure,
   reduceLivePreviewLifecycle,
+  type LivePreviewAutomaticFailure,
+  type LivePreviewLifecycleEvent,
+  type LivePreviewLifecycleState,
 } from "./live-preview-lifecycle";
 import {
   createPreviewFrameLoadWatchdog,
@@ -622,6 +627,12 @@ import {
   type PreviewFrameLoadExpiry,
   type PreviewFrameLoadWatchdog,
 } from "./preview-frame-load-watchdog";
+import {
+  createPreviewHeartbeat,
+  previewHeartbeatExpiry,
+  recordPreviewPong,
+  type PreviewHeartbeat,
+} from "./preview-heartbeat-watchdog";
 import {
   editorPageDocument,
   editorPublishTargetKey,
@@ -903,6 +914,14 @@ export const PREVIEW_RELOAD_DEFERRED_MESSAGE =
  */
 export const PREVIEW_RELOAD_CONTENT_UNREAD_MESSAGE =
   "The canvas was reloaded but your latest content could not be loaded into it, so it may show older content. Your changes are kept.";
+/**
+ * A ready frame whose page began reloading after a failed hot import kept
+ * saying so past its reload's time (`preview-heartbeat-watchdog`): the
+ * document stayed up and confirms nothing. Reconnected once like any other
+ * failure; said when that happens again.
+ */
+export const PREVIEW_RELOAD_STALLED_MESSAGE =
+  "Live Preview could not reload after a failed update, even after one automatic reconnect. Retry Preview.";
 
 /**
  * The server refused a Design element edit (it touches a section, its effect
@@ -1455,7 +1474,6 @@ const PREVIEW_HEARTBEAT_INTERVAL_MS = 5_000;
 const PREVIEW_SANDBOX_RENEWAL_INTERVAL_MS = 60_000;
 const PREVIEW_SANDBOX_GONE_MESSAGE =
   "Live Preview's sandbox is no longer running. Reconnecting…";
-const PREVIEW_HEARTBEAT_TIMEOUT_MS = 15_000;
 const PREVIEW_LIVENESS_FAILURE_MESSAGE =
   "Live Preview stopped responding after one automatic reconnect. Retry Preview to reconnect.";
 /**
@@ -1692,12 +1710,39 @@ export function VisualEditorShell({
   const rightPanelWidth = rightPanelResize.width;
 
   const [previewRevision, setPreviewRevision] = useState(0);
-  const [previewLifecycle, dispatchPreviewLifecycle] = useReducer(
-    reduceLivePreviewLifecycle,
-    initialLivePreviewLifecycleState,
+  /**
+   * The lifecycle as every event dispatched so far leaves it, and which frame
+   * and round the automatic recovery last failed. Each event is reduced once,
+   * here, and the same snapshot is handed to React state, so timers that act
+   * on the lifecycle read what was decided in the same task (a confirmed
+   * ready, a recovery) whether or not it has rendered yet.
+   */
+  const previewLifecycleDispatchedRef = useRef<{
+    state: LivePreviewLifecycleState;
+    automaticFailure: LivePreviewAutomaticFailure | null;
+  }>({ state: initialLivePreviewLifecycleState, automaticFailure: null });
+  const [previewLifecycle, setPreviewLifecycleState] = useState(
+    previewLifecycleDispatchedRef.current.state,
   );
   const previewLifecycleRef = useRef(previewLifecycle);
   previewLifecycleRef.current = previewLifecycle;
+  const dispatchPreviewLifecycle = useCallback(
+    (event: LivePreviewLifecycleEvent) => {
+      const before = previewLifecycleDispatchedRef.current;
+      const state = reduceLivePreviewLifecycle(before.state, event);
+      previewLifecycleDispatchedRef.current = {
+        state,
+        automaticFailure: trackAutomaticFailure(
+          before.automaticFailure,
+          event,
+          before.state,
+          state,
+        ),
+      };
+      setPreviewLifecycleState(state);
+    },
+    [],
+  );
   /**
    * A Theme that did not compile comes back in a new frame, loaded once
    * source that may fix it has been written into the preview. The page that
@@ -3686,6 +3731,13 @@ export function VisualEditorShell({
   );
 
   const previewKeyRef = useRef<string | null>(null);
+  /**
+   * The key of the preview iframe actually mounted, set when React attaches
+   * or detaches it (commit phase), unlike `previewKeyRef`, which a render
+   * writes before it commits. Timers that must not act for a frame other
+   * than the one on screen read this.
+   */
+  const mountedPreviewFrameKeyRef = useRef<string | null>(null);
   const previewReadyRoundRef = useRef(0);
   const previewFrameRecordRef = useRef<{
     previewKey: string;
@@ -6648,6 +6700,47 @@ export function VisualEditorShell({
     if (reconnect) dispatchPreviewLifecycle({ type: "manual-recovery" });
     if (goTo !== null) setPendingRoutePath(goTo);
   }, []);
+  /**
+   * Ends a route change's wait for the kept frame's reload that is still
+   * pending: its time ran out, or the frame replied that it could not take
+   * the change. Decided from the lifecycle as dispatched now and the frame
+   * actually mounted (`routeChangeReloadTimeout`): a new document's ready,
+   * or a recovery, dispatched in the same task and not yet rendered is not
+   * overridden, and neither is an automatic failure of that frame and round.
+   * The reconnect here resets the retry budget, so it would otherwise turn
+   * that failure back into another attempt.
+   */
+  const endRouteChangeReloadWait = useCallback(
+    (wait: Readonly<{ key: string | null; readySequence: number }>) => {
+      const dispatched = previewLifecycleDispatchedRef.current;
+      const action = routeChangeReloadTimeout({
+        wait,
+        lifecycle: dispatched.state,
+        frameKey: mountedPreviewFrameKeyRef.current,
+        automaticFailure: dispatched.automaticFailure,
+      });
+      // The preview gave up: no document is coming to open the page in.
+      if (action === "give-up") routeChangeGoToRef.current = null;
+      settleRouteChange(action === "reconnect");
+    },
+    [settleRouteChange],
+  );
+  /**
+   * Waits for the kept frame to announce the document a route change reloads
+   * it into, and ends the wait when none does in time. The timer acts only
+   * for the wait it was armed for.
+   */
+  const armRouteChangeReloadWait = useCallback(
+    (wait: Omit<NonNullable<typeof routeChangeReloadRef.current>, "timer">) => {
+      const entry = { ...wait, timer: 0 };
+      entry.timer = window.setTimeout(() => {
+        if (routeChangeReloadRef.current !== entry) return;
+        endRouteChangeReloadWait(entry);
+      }, ROUTE_CHANGE_RELOAD_WAIT_MS);
+      routeChangeReloadRef.current = entry;
+    },
+    [endRouteChangeReloadWait],
+  );
   /** Tells the kept frame its files were written; set where it can post. */
   const announceRouteChangeToFrameRef = useRef<
     (fixedPage?: FixedPageChange) => number | null
@@ -6738,18 +6831,14 @@ export function VisualEditorShell({
       const waiting = routeChangeReloadRef.current;
       if (waiting) window.clearTimeout(waiting.timer);
       const lifecycle = previewLifecycleRef.current;
-      routeChangeReloadRef.current = {
+      armRouteChangeReloadWait({
         key: lifecycle.key,
         readySequence: lifecycle.readySequence,
         styleRevision,
         ...(fixedPage && answer?.attemptId
           ? { fixedPageAttempt: { id: answer.attemptId, sourceGeneration: fixedPage.sourceGeneration } }
           : {}),
-        timer: window.setTimeout(
-          () => settleRouteChange(true),
-          ROUTE_CHANGE_RELOAD_WAIT_MS,
-        ),
-      };
+      });
     };
     const leavingDeleted = routeChangeAfterLeavingRef.current;
     if (
@@ -6772,6 +6861,7 @@ export function VisualEditorShell({
     previewServer.errorUpdatedAt,
     previewServer.isError,
     previewServer.isFetching,
+    armRouteChangeReloadWait,
     settleRouteChange,
   ]);
   // The frame's new document (or another frame altogether) is up.
@@ -8902,7 +8992,7 @@ export function VisualEditorShell({
                 pageOpTimingRef.current.savedAt ?? Date.now();
               pageOpTimingRef.current.previewReadyAt = Date.now();
             }
-            routeChangeReloadRef.current = {
+            armRouteChangeReloadWait({
               key: lifecycle.key,
               readySequence: lifecycle.readySequence,
               styleRevision,
@@ -8911,11 +9001,7 @@ export function VisualEditorShell({
                 serverAttemptId: currentServer.data.attemptId,
                 sourceGeneration: generation,
               },
-              timer: window.setTimeout(
-                () => settleRouteChange(true),
-                ROUTE_CHANGE_RELOAD_WAIT_MS,
-              ),
-            };
+            });
           } else {
             routeChangeGoToRef.current = null;
           }
@@ -8937,6 +9023,7 @@ export function VisualEditorShell({
     },
     [
       addPendingPageMutation,
+      armRouteChangeReloadWait,
       context.storefront.id,
       context.theme.id,
       notifyPreviewOfRouteChange,
@@ -9317,13 +9404,14 @@ export function VisualEditorShell({
     [],
   );
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
-  const previewHeartbeatRef = useRef<{
-    key: string;
-    nextId: number;
-    lastSentAt: number;
-    lastPongAt: number;
-    failed: boolean;
-  } | null>(null);
+  const attachPreviewIframe = useCallback(
+    (element: HTMLIFrameElement | null) => {
+      previewIframeRef.current = element;
+      mountedPreviewFrameKeyRef.current = element ? previewKey : null;
+    },
+    [previewKey],
+  );
+  const previewHeartbeatRef = useRef<PreviewHeartbeat | null>(null);
   /** The watchdog for the frame still loading, if one is, and whose it is. */
   const previewFrameLoadWatchdogRef = useRef<{
     key: string;
@@ -10273,6 +10361,8 @@ export function VisualEditorShell({
     previewThemeFiles,
   ]);
 
+  const readyRoundWatched =
+    previewLifecycle.phase === "ready" ? previewLifecycle.readySequence : null;
   useEffect(() => {
     previewHeartbeatRef.current = null;
 
@@ -10327,13 +10417,14 @@ export function VisualEditorShell({
     }
 
     const key = previewLifecycle.key;
-    const heartbeat = {
+    // One heartbeat per ready round: a new document's ready and its source
+    // confirmation can land in one render, leaving key and phase as they
+    // were, and the round is then all that tells the new document apart.
+    const heartbeat = createPreviewHeartbeat({
       key,
-      nextId: 0,
-      lastSentAt: 0,
-      lastPongAt: Date.now(),
-      failed: false,
-    };
+      readySequence: previewLifecycle.readySequence,
+      now: Date.now(),
+    });
     previewHeartbeatRef.current = heartbeat;
 
     const sendHeartbeat = () => {
@@ -10346,19 +10437,29 @@ export function VisualEditorShell({
       });
     };
     const checkHeartbeat = () => {
-      if (previewHeartbeatRef.current !== heartbeat || heartbeat.failed) return;
-      if (
-        heartbeat.lastSentAt > heartbeat.lastPongAt &&
-        Date.now() - heartbeat.lastPongAt >= PREVIEW_HEARTBEAT_TIMEOUT_MS
-      ) {
-        heartbeat.failed = true;
-        dispatchPreviewLifecycle({
-          type: "automatic-recovery",
-          key,
-          message: PREVIEW_LIVENESS_FAILURE_MESSAGE,
-          at: Date.now(),
-        });
-      }
+      if (previewHeartbeatRef.current !== heartbeat) return;
+      // Only for the frame and ready round it was started for, as dispatched
+      // so far rather than as last rendered: a new document's confirmed
+      // ready (which also drops the ref at once, in the ready handler) or a
+      // recovery may not have been rendered yet.
+      const expiry = previewHeartbeatExpiry(heartbeat, Date.now(), {
+        lifecycle: previewLifecycleDispatchedRef.current.state,
+        frameKey: mountedPreviewFrameKeyRef.current,
+        // A route change waiting on this document's reload has its own
+        // timer for it, and decides it.
+        routeChangeWait: routeChangeReloadRef.current,
+      });
+      if (!expiry) return;
+      heartbeat.failed = true;
+      dispatchPreviewLifecycle({
+        type: "automatic-recovery",
+        key,
+        message:
+          expiry.reason === "unresponsive"
+            ? PREVIEW_LIVENESS_FAILURE_MESSAGE
+            : PREVIEW_RELOAD_STALLED_MESSAGE,
+        at: expiry.at,
+      });
     };
 
     sendHeartbeat();
@@ -10379,6 +10480,9 @@ export function VisualEditorShell({
     postEditorToPreviewMessage,
     previewLifecycle.key,
     previewLifecycle.phase,
+    // Only the heartbeat is per round; the other phases' timers keep running
+    // across a ready that does not change the phase.
+    readyRoundWatched,
   ]);
 
   // ...and run it for as long as a frame is on its way to ready: while it
@@ -14982,16 +15086,12 @@ export function VisualEditorShell({
       }
 
       if (message.type === "morph:storefront-preview-pong") {
-        const heartbeat = previewHeartbeatRef.current;
-        if (
-          !heartbeat ||
-          heartbeat.key !== previewKeyRef.current ||
-          message.heartbeatId > heartbeat.nextId
-        ) {
-          return;
-        }
-        heartbeat.lastPongAt = Date.now();
-        heartbeat.failed = false;
+        recordPreviewPong(
+          previewHeartbeatRef.current,
+          message,
+          previewKeyRef.current,
+          Date.now(),
+        );
         return;
       }
 
@@ -15370,6 +15470,13 @@ export function VisualEditorShell({
             previewReadyRoundRef.current,
             replayRoutePathRef.current,
           );
+        }
+        // The heartbeat watched the document this one replaces. It ends now,
+        // not when the next round's effect cleans it up: until then its
+        // check could still act on the old document's expired clock (or its
+        // reloading mark) against the frame that just came up.
+        if (previewHeartbeatRef.current?.key === previewKey) {
+          previewHeartbeatRef.current = null;
         }
         dispatchPreviewLifecycle({ type: "frame-ready", key: previewKey });
         clearPresentationAckWatch();
@@ -15835,11 +15942,11 @@ export function VisualEditorShell({
       }
       if (message.type === "morph:storefront-preview-theme-files-failed") {
         // The page could not take a route change's reload: reconnected, as
-        // a page add or delete always was before.
-        if (
-          routeChangeReloadRef.current?.styleRevision === message.styleRevision
-        ) {
-          settleRouteChange(true);
+        // a page add or delete always was before — unless the frame was
+        // already given up on or replaced, which the wait's own end decides.
+        const waiting = routeChangeReloadRef.current;
+        if (waiting?.styleRevision === message.styleRevision) {
+          endRouteChangeReloadWait(waiting);
           return;
         }
         const initialPreviewSync = initialPreviewSyncRef.current;
@@ -16186,6 +16293,7 @@ export function VisualEditorShell({
     context.theme.id,
     currentContentSourceGeneration,
     handleUpdateThemeFileStyle,
+    endRouteChangeReloadWait,
     isSelectionMode,
     onSearchChange,
     postEditorToPreviewMessage,
@@ -24341,7 +24449,7 @@ export function VisualEditorShell({
               >
                 {previewUrl ? (
                   <iframe
-                    ref={previewIframeRef}
+                    ref={attachPreviewIframe}
                     key={previewKey}
                     src={framedPreviewSrc ?? previewUrl}
                     title={`${activeTemplate?.name ?? context.theme.name} storefront preview`}
