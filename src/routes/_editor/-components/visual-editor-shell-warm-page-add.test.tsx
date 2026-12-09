@@ -1819,6 +1819,97 @@ describe("early Added: the page is listed before its preview sync answers", () =
     expect(createThemePage).toHaveBeenCalledTimes(2);
   });
 
+  describe("what the add's trace lines carry", () => {
+    const TRACE_KEYS = [
+      "opId",
+      "attempt",
+      "routePath",
+      "phase",
+      "sinceConfirmMs",
+      "serverSyncMs",
+    ];
+    const traceLines = () =>
+      vi
+        .mocked(console.info)
+        .mock.calls.filter(([label]) => label === "[preview-page-add]")
+        .map(([, json]) => JSON.parse(String(json)) as Record<string, unknown>);
+
+    it("keeps to the add's ids, its page and timings when the sync answers", async () => {
+      const { sync, asked } = await addedWithSyncHeld();
+      await act(async () => {
+        sync.resolve(
+          syncAnswer(asked, {
+            status: "failed",
+            reason: "SSR_VERIFY_FAILED: /src/routes/customer-jane-doe.tsx",
+            syncMs: 300,
+          }),
+        );
+      });
+      await flush();
+
+      const lines = traceLines();
+      expect(lines.map((line) => line.phase)).toEqual([
+        "created",
+        "sync-sent",
+        "sync-answered",
+      ]);
+      for (const line of lines) {
+        expect(TRACE_KEYS).toEqual(expect.arrayContaining(Object.keys(line)));
+      }
+      expect(lines.at(-1)).toMatchObject({ serverSyncMs: 300 });
+      expect(JSON.stringify(lines)).not.toMatch(/customer-jane-doe|SSR_VERIFY/);
+    });
+
+    it.each([
+      [
+        "is lost",
+        (sync: ReturnType<typeof deferred<unknown>>) =>
+          sync.reject(
+            new TypeError("fetch failed: https://shop.example/sync?token=abc123"),
+          ),
+        "TypeError",
+      ],
+      [
+        "is refused",
+        (sync: ReturnType<typeof deferred<unknown>>) =>
+          sync.resolve({
+            success: false,
+            message: "No page at src/routes/customer-jane-doe.tsx",
+            error: "NOT_FOUND",
+          }),
+        "NOT_FOUND",
+      ],
+    ])(
+      "says a sync that %s by its error name or code, not its message",
+      async (_label, settle, named) => {
+        const { sync } = await addedWithSyncHeld();
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await act(async () => {
+          settle(sync);
+        });
+        await flush();
+
+        const said = warn.mock.calls
+          .filter(([first]) => String(first).startsWith("[page-add]"))
+          .map((call) =>
+            call
+              .map((part) =>
+                part instanceof Error
+                  ? `${part.name}: ${part.message}`
+                  : String(part),
+              )
+              .join(" "),
+          );
+        expect(said).toHaveLength(1);
+        expect(said[0]).toContain(named);
+        expect(said[0]).not.toMatch(/token=|shop\.example|customer-jane-doe/);
+        expect(JSON.stringify(traceLines())).not.toMatch(
+          /token=|shop\.example|customer-jane-doe/,
+        );
+      },
+    );
+  });
+
   it("retries the preview only: no second create and no second sync", async () => {
     const { routePath, sync, asked, openRoute } = await addedWithSyncHeld();
     vi.mocked(startThemePreviewServer).mockResolvedValue({

@@ -239,22 +239,44 @@ describe("the HTTP HMR relay's route-tree prewarm", () => {
   });
 
   function setup(options: {
+    /** What the tree imported before this change; `null`: never loaded. */
+    before?: ModuleNode[] | null;
+    /** What the regenerated tree imports, once it is transformed again. */
     routes?: ModuleNode[];
     warmup?: (url: string) => Promise<void>;
+    depsOptimizer?: {
+      scanProcessing?: Promise<void>;
+      metadata: { discovered: Record<string, unknown> };
+    };
   }) {
     const tree = node("/src/routeTree.gen.ts", "tree");
-    for (const route of options.routes ?? []) tree.importedModules.add(route);
+    const before = options.before === undefined ? [] : options.before;
+    let treeLoaded = before !== null;
+    for (const route of before ?? []) tree.importedModules.add(route);
     const warmed: string[] = [];
     const sent: Payload[] = [];
+    const flight = { now: 0, most: 0 };
     const environment = {
       hot: { send: (payload: Payload) => void sent.push(payload) },
+      ...(options.depsOptimizer ? { depsOptimizer: options.depsOptimizer } : {}),
       moduleGraph: {
         getModuleByUrl: async (url: string) =>
-          url === "/src/routeTree.gen.ts" ? tree : undefined,
+          url === "/src/routeTree.gen.ts" && treeLoaded ? tree : undefined,
       },
       warmupRequest: async (url: string) => {
         warmed.push(url);
-        await options.warmup?.(url);
+        flight.now += 1;
+        flight.most = Math.max(flight.most, flight.now);
+        try {
+          await options.warmup?.(url);
+        } finally {
+          flight.now -= 1;
+        }
+        if (url === "/src/routeTree.gen.ts") {
+          // Transforming the tree again is what gives it its new imports.
+          treeLoaded = true;
+          tree.importedModules = new Set(options.routes ?? []);
+        }
         // Warming a module transforms it, as Vite's own pre-transform does.
         const found = (options.routes ?? []).find((route) => route.url === url);
         if (found && found.transformResult === null) {
@@ -269,7 +291,13 @@ describe("the HTTP HMR relay's route-tree prewarm", () => {
       environments: { client: environment },
       middlewares: { use: () => undefined },
     });
-    return { warmed, sent, send: environment.hot.send, routes: options.routes ?? [] };
+    return {
+      warmed,
+      sent,
+      flight,
+      send: environment.hot.send,
+      routes: options.routes ?? [],
+    };
   }
 
   const treeUpdate = {
@@ -294,10 +322,12 @@ describe("the HTTP HMR relay's route-tree prewarm", () => {
     vi.restoreAllMocks();
   });
 
-  it("warms the tree, then only the routes it imports that have no transform yet", async () => {
+  it("warms the tree, then only the routes this change added to it", async () => {
     const about = node("/src/routes/about.tsx");
     const home = node("/src/routes/index.tsx", "already transformed");
-    const ctx = setup({ routes: [home, about] });
+    // Imported before this change and never fetched: not this change's page.
+    const idle = node("/src/routes/idle.tsx");
+    const ctx = setup({ before: [home, idle], routes: [home, idle, about] });
 
     ctx.send(treeUpdate);
     await vi.advanceTimersByTimeAsync(30);
@@ -375,6 +405,196 @@ describe("the HTTP HMR relay's route-tree prewarm", () => {
       .mocked(console.warn)
       .mock.calls.filter((call) => String(call[0]).includes("prewarm"));
     expect(failures).toHaveLength(1);
+  });
+
+  it("warms no route of a tree it never saw before: none can be told new", async () => {
+    const ctx = setup({
+      before: null,
+      routes: [node("/src/routes/index.tsx"), node("/src/routes/about.tsx")],
+    });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.warmed).toEqual(["/src/routeTree.gen.ts"]);
+
+    // The next change is compared with what that warm found.
+    const added = node("/src/routes/added.tsx");
+    ctx.routes.push(added);
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.warmed).toEqual([
+      "/src/routeTree.gen.ts",
+      "/src/routeTree.gen.ts",
+      "/src/routes/added.tsx",
+    ]);
+  });
+
+  it("warms at most four new routes of one tree change", async () => {
+    const routes = [1, 2, 3, 4, 5, 6].map((n) => node(`/src/routes/p${n}.tsx`));
+    const ctx = setup({ routes });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.warmed).toEqual([
+      "/src/routeTree.gen.ts",
+      "/src/routes/p1.tsx",
+      "/src/routes/p2.tsx",
+      "/src/routes/p3.tsx",
+      "/src/routes/p4.tsx",
+    ]);
+  });
+
+  it("asks Vite for one module at a time", async () => {
+    const routes = [1, 2, 3].map((n) => node(`/src/routes/p${n}.tsx`));
+    const ctx = setup({
+      routes,
+      warmup: async (url) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const route = routes.find((entry) => entry.url === url);
+        if (route) {
+          route.transformResult = {
+            code: `import("${url}?tsr-split=component")`,
+          };
+        }
+      },
+    });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ctx.warmed).toHaveLength(7);
+    expect(ctx.flight.most).toBe(1);
+  });
+
+  it("runs one warm at a time, and after it only the newest tree change", async () => {
+    let releaseFirst!: () => void;
+    let held = false;
+    const ctx = setup({
+      warmup: (url) => {
+        if (url !== "/src/routeTree.gen.ts" || held) return Promise.resolve();
+        held = true;
+        return new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      },
+    });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.warmed).toEqual(["/src/routeTree.gen.ts"]);
+
+    // Three more tree changes while the first warm is still in Vite.
+    for (let i = 0; i < 3; i += 1) {
+      ctx.send(treeUpdate);
+      await vi.advanceTimersByTimeAsync(30);
+    }
+    expect(ctx.warmed).toEqual(["/src/routeTree.gen.ts"]);
+    expect(ctx.flight.most).toBe(1);
+
+    releaseFirst();
+    await vi.advanceTimersByTimeAsync(30);
+    // One run for the three of them, not three.
+    expect(ctx.warmed).toEqual(["/src/routeTree.gen.ts", "/src/routeTree.gen.ts"]);
+    expect(ctx.flight.most).toBe(1);
+  });
+
+  it("does not warm while Vite's dependency optimizer has work pending", async () => {
+    const scanning = setup({
+      routes: [node("/src/routes/about.tsx")],
+      depsOptimizer: {
+        scanProcessing: new Promise(() => undefined),
+        metadata: { discovered: {} },
+      },
+    });
+    scanning.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(scanning.warmed).toEqual([]);
+
+    const discovered = setup({
+      routes: [node("/src/routes/about.tsx")],
+      depsOptimizer: { metadata: { discovered: { "some-package": {} } } },
+    });
+    discovered.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(discovered.warmed).toEqual([]);
+
+    const settled = setup({
+      routes: [node("/src/routes/about.tsx")],
+      depsOptimizer: { metadata: { discovered: {} } },
+    });
+    settled.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(settled.warmed).toEqual([
+      "/src/routeTree.gen.ts",
+      "/src/routes/about.tsx",
+    ]);
+  });
+
+  it("stops a warm once a transform leaves the optimizer a dependency to process", async () => {
+    const optimizer = { metadata: { discovered: {} as Record<string, unknown> } };
+    const ctx = setup({
+      routes: [node("/src/routes/about.tsx"), node("/src/routes/more.tsx")],
+      depsOptimizer: optimizer,
+      warmup: async (url) => {
+        if (url === "/src/routes/about.tsx") {
+          optimizer.metadata.discovered["new-package"] = {};
+        }
+      },
+    });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ctx.warmed).toEqual([
+      "/src/routeTree.gen.ts",
+      "/src/routes/about.tsx",
+    ]);
+  });
+
+  it("logs a failed warm by error name and code only, never its message", async () => {
+    const ctx = setup({
+      warmup: async () => {
+        throw Object.assign(
+          new SyntaxError(
+            'Unexpected token in /src/routes/customer-jane-doe.tsx: const key = "sk_live_1"',
+          ),
+          { code: "PARSE_ERROR", stack: "at /workspace/src/routes/customer-jane-doe.tsx:3" },
+        );
+      },
+    });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    const failures = vi
+      .mocked(console.warn)
+      .mock.calls.filter((call) => String(call[0]).includes("prewarm"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toHaveLength(1);
+    const line = String(failures[0]![0]);
+    const logged = JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
+    expect(logged).toEqual({
+      at: expect.any(String),
+      outcome: "failed",
+      name: "SyntaxError",
+      code: "PARSE_ERROR",
+    });
+    expect(line).not.toMatch(/customer-jane-doe|sk_live|Unexpected token|workspace/);
+  });
+
+  it("does not log a failure's name or code that is not a plain identifier", async () => {
+    const ctx = setup({
+      warmup: async () => {
+        throw Object.assign(new Error("boom"), {
+          name: "Error in /src/routes/customer-jane-doe.tsx",
+          code: "see /workspace/src/routes/customer-jane-doe.tsx",
+        });
+      },
+    });
+    ctx.send(treeUpdate);
+    await vi.advanceTimersByTimeAsync(30);
+    const line = String(
+      vi
+        .mocked(console.warn)
+        .mock.calls.find((call) => String(call[0]).includes("prewarm"))![0],
+    );
+    expect(JSON.parse(line.slice(line.indexOf("{")))).toEqual({
+      at: expect.any(String),
+      outcome: "failed",
+      name: "Error",
+      code: null,
+    });
   });
 
   it("does not wait for the warm: the payload goes on before it settles", async () => {
