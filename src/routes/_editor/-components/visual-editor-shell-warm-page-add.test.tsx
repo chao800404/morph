@@ -1796,6 +1796,16 @@ describe("early Added: the page is listed before its preview sync answers", () =
         ...over,
       });
 
+    // The preview a reloaded editor starts is built from storage: a file
+    // sync it sends finds nothing to change.
+    beforeEach(() => {
+      vi.mocked(applyThemePreviewFiles).mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: { changed: [] },
+      } as never);
+    });
+
     it("keeps what is owed for the tab while the sync is out, and drops it once the page is shown", async () => {
       const added = await addedWithSyncHeld();
       const kept = JSON.parse(sessionStorage.getItem(PAGE_ADD_STORAGE_KEY)!) as {
@@ -1902,6 +1912,9 @@ describe("early Added: the page is listed before its preview sync answers", () =
     });
 
     it("restores nothing from a record older than an attempt may run", async () => {
+      // The editor holds the Theme at the generation the page was added at,
+      // as it does after a reload.
+      useThemeWorkspaceStore.getState().setBaseSourceGeneration(4, scope);
       sessionStorage.setItem(
         PAGE_ADD_STORAGE_KEY,
         storedOp({ at: Date.now() - 24 * 60 * 60 * 1_000 }),

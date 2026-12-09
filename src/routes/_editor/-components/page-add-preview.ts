@@ -18,6 +18,11 @@ import { previewStructureMatchesRoute } from "@/lib/storefront/editor/preview-st
 export type PageAddPreview = Readonly<{
   /** Counts attempts: a retry is a new one. */
   id: number;
+  /**
+   * The add this is owed for, the same through its retries and a reload:
+   * the receipt the add was sent with.
+   */
+  opId: string;
   routePath: string;
   sourceGeneration: number | null;
   status: "preparing" | "failed";
@@ -146,4 +151,111 @@ export function pageAddPreviewShown(
     reported.round === answered.round &&
     reported.requestId === answered.requestId
   );
+}
+
+/**
+ * Whether the answer to a preview sync (`syncAddedPagePreview`) is one to
+ * act on for the page owed now.
+ *
+ * The sync is asked for after the add has answered, so its answer can arrive
+ * when something else is owed: a newer add, a retry of this one, or nothing.
+ * It counts only when the request was sent by the attempt still owed
+ * (`asked`), and the answer itself names that add and attempt and a
+ * generation no older than the one the page was added at. Anything else is
+ * treated as an answer that never arrived.
+ *
+ * Counting is not showing: the shield lifts on the frame's own proofs only
+ * (`pageAddPreviewShown`).
+ */
+export function pageAddSyncAnswerCounts(
+  preview: PageAddPreview | null,
+  asked: Readonly<{ opId: string; attempt: number }>,
+  answer: Readonly<{
+    opId?: unknown;
+    attempt?: unknown;
+    sourceGeneration?: unknown;
+  }>,
+): boolean {
+  return (
+    preview !== null &&
+    preview.opId === asked.opId &&
+    preview.id === asked.attempt &&
+    answer.opId === preview.opId &&
+    answer.attempt === preview.id &&
+    preview.sourceGeneration !== null &&
+    typeof answer.sourceGeneration === "number" &&
+    answer.sourceGeneration >= preview.sourceGeneration
+  );
+}
+
+/**
+ * What is kept of an owed preview for the tab (`sessionStorage`), so an
+ * editor reloaded before the preview showed the page still knows it owes
+ * one. The page itself is in storage and is listed from there; this is never
+ * a reason to add it again.
+ */
+export type StoredPageAddPreview = Readonly<{
+  opId: string;
+  routePath: string;
+  sourceGeneration: number;
+}>;
+
+/** Where a Theme's owed preview is kept for the tab. */
+export function pageAddPreviewStorageKey(
+  storefrontId: string,
+  themeId: string,
+): string {
+  return `morph:page-add-preview:${storefrontId}:${themeId}`;
+}
+
+/** The record to keep for `preview`, or null when it cannot be restored. */
+export function storedPageAddPreview(
+  preview: PageAddPreview,
+  now: number,
+): string | null {
+  if (preview.sourceGeneration === null) return null;
+  return JSON.stringify({
+    opId: preview.opId,
+    routePath: preview.routePath,
+    sourceGeneration: preview.sourceGeneration,
+    at: now,
+  });
+}
+
+/**
+ * Reads a kept record. Null for anything that is not one, and for one kept
+ * longer ago than an attempt may run (`maxAgeMs`): that attempt has ended
+ * one way or the other, and is not started again by a later visit.
+ */
+export function parseStoredPageAddPreview(
+  raw: string | null,
+  now: number,
+  maxAgeMs: number,
+): StoredPageAddPreview | null {
+  if (raw === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const record = parsed as Record<string, unknown>;
+  if (
+    typeof record.opId !== "string" ||
+    record.opId.length === 0 ||
+    typeof record.routePath !== "string" ||
+    !record.routePath.startsWith("/") ||
+    typeof record.sourceGeneration !== "number" ||
+    !Number.isInteger(record.sourceGeneration) ||
+    typeof record.at !== "number" ||
+    !(now - record.at <= maxAgeMs)
+  ) {
+    return null;
+  }
+  return {
+    opId: record.opId,
+    routePath: record.routePath,
+    sourceGeneration: record.sourceGeneration,
+  };
 }
