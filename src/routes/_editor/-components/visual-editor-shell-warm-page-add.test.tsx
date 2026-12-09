@@ -224,6 +224,9 @@ type Posted = {
 let log: Posted[] = [];
 const scope = { storefrontId: "storefront-1", themeId: "theme-1" };
 
+/** Now on the frame's clock: time origin plus monotonic time. */
+const frameNow = () => performance.timeOrigin + performance.now();
+
 const currentWindow = () =>
   document.querySelector("iframe")?.contentWindow ?? null;
 
@@ -239,7 +242,7 @@ function fromPreview(message: Record<string, unknown>) {
       ? message
       : documentStartedAt === null
         ? rest
-        : { ...rest, documentStartedAt: documentStartedAt ?? Date.now() };
+        : { ...rest, documentStartedAt: documentStartedAt ?? frameNow() };
   act(() => {
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -1748,7 +1751,7 @@ describe("early Added: the page is listed before its preview sync answers", () =
   });
 
   it.each([
-    ["that was already loading when the frame was told", () => Date.now() - 60_000],
+    ["that was already loading when the frame was told", () => frameNow() - 60_000],
     ["of a bridge that does not say when it began loading", () => null],
   ])(
     "does not lift the shield on a document %s, and lifts on one that began after",
@@ -2443,7 +2446,14 @@ describe("a route change's wait for the kept frame's reload, when it runs out", 
   beforeEach(() => {
     vi.useFakeTimers({
       shouldAdvanceTime: true,
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+        "performance",
+      ],
     });
   });
   afterEach(() => {
@@ -2571,7 +2581,7 @@ describe("a route change's wait for the kept frame's reload, when it runs out", 
     fromPreview({
       type: "morph:storefront-preview-ready",
       servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
-      documentStartedAt: Date.now() - 60_000,
+      documentStartedAt: frameNow() - 60_000,
     });
     await flush();
     await live(2_000);

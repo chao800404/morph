@@ -8960,7 +8960,11 @@ export function VisualEditorShell({
   const noteFrameLaunch = useCallback(() => {
     frameLaunchRef.current = {
       key: previewKeyRef.current,
-      at: Date.now(),
+      // On the same clock as the frame's `documentStartedAt`
+      // (`performance.timeOrigin`): time origin plus monotonic time, so a
+      // wall-clock correction between the two cannot credit a document
+      // that began loading before this launch.
+      at: performance.timeOrigin + performance.now(),
       ...previewServedStart(),
     };
   }, [previewServedStart]);
