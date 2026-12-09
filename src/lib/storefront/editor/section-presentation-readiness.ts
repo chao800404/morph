@@ -67,6 +67,33 @@ export function isSectionPresentationPagePresented(args: {
 }
 
 /**
+ * The page's sections the frame has not confirmed as the page expects them
+ * now: never sent, sent and not answered yet, or answered for a token the
+ * page no longer expects. A layout section keeps its template and section id
+ * on every page, so its acknowledgement from the page before names that
+ * page's route, not this one's: it is presented again here.
+ *
+ * Empty exactly when the page is ready (`isSectionPresentationPageReady`).
+ */
+export function sectionPresentationsToResend(args: {
+  page: readonly ExpectedSectionPresentation[];
+  latest: ReadonlyMap<string, SectionPresentationToken>;
+  acknowledged: ReadonlyMap<string, SectionPresentationToken>;
+}): ExpectedSectionPresentation[] {
+  return args.page.filter((expected) => {
+    const key = sectionPresentationKey(expected.templateId, expected.sectionId);
+    const latest = args.latest.get(key);
+    const acknowledged = args.acknowledged.get(key);
+    return !(
+      latest &&
+      acknowledged &&
+      sameSectionPresentationToken(latest, acknowledged) &&
+      matchesExpectedPresentation(latest, expected)
+    );
+  });
+}
+
+/**
  * Whether the presentation a proof acknowledged shows the copy a write says
  * it was made on. `bases` are the copies the write's
  * fields were first made on (`basisDraftGeneration`); the newest decides.

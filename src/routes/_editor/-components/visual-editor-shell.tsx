@@ -537,6 +537,7 @@ import {
   isSectionPresentationPageReady as isSectionPresentationPageReadyInModel,
   presentationShowsWriteBasis,
   sectionPresentationKey,
+  sectionPresentationsToResend,
   type ExpectedSectionPresentation,
 } from "@/lib/storefront/editor/section-presentation-readiness";
 import {
@@ -16619,6 +16620,24 @@ export function VisualEditorShell({
       }
       if (message.type === "morph:storefront-preview-route-applied") {
         const superseded = message.status === "superseded";
+        const routeBeforeAnswer = frameRouteRef.current;
+        // The frame was on another page in this round and now answers for the
+        // editor's: the same return the structure report below notices, when
+        // this answer is the first to say so.
+        const answerReturnsToEditorPage =
+          !superseded &&
+          previewStructureMatchesRoute(
+            message.routePath ?? undefined,
+            search.routePath,
+          ) &&
+          routeBeforeAnswer !== null &&
+          routeBeforeAnswer.key === previewKey &&
+          routeBeforeAnswer.round === previewReadyRoundRef.current &&
+          routeBeforeAnswer.routePath !== null &&
+          !previewStructureMatchesRoute(
+            routeBeforeAnswer.routePath,
+            search.routePath,
+          );
         frameRouteRef.current = {
           key: previewKey,
           round: previewReadyRoundRef.current,
@@ -16670,6 +16689,11 @@ export function VisualEditorShell({
           // snapshot. Send that complete page once its route is confirmed;
           // later documents use the read-before-replay recovery path above.
           initialPresentationReplayRef.current?.();
+        } else if (answerReturnsToEditorPage) {
+          // A later document that came back to the editor's page: what it was
+          // confirmed for on the other page (the layout's sections) is
+          // presented again for this one.
+          resyncReturnedPagePresentationRef.current();
         }
         return;
       }
@@ -18241,35 +18265,31 @@ export function VisualEditorShell({
     });
   }, [expectedSectionPresentations]);
   sectionPresentationPageReadyNowRef.current = isSectionPresentationPageReady;
+  /**
+   * The page's sections not confirmed as this page expects them: an
+   * acknowledgement given for another page's route is not one for this page
+   * (`sectionPresentationsToResend`).
+   */
+  const sectionPresentationsNotConfirmed = useCallback(
+    () =>
+      sectionPresentationsToResend({
+        page: expectedSectionPresentations(),
+        latest: latestSectionPresentationRef.current,
+        acknowledged: acknowledgedSectionPresentationRef.current,
+      }),
+    [expectedSectionPresentations],
+  );
   unconfirmedSectionPresentationsRef.current = () =>
-    expectedSectionPresentations()
-      .filter((expected) => {
-        const key = sectionPresentationKey(
-          expected.templateId,
-          expected.sectionId,
-        );
-        const latest = latestSectionPresentationRef.current.get(key);
-        const acknowledged = acknowledgedSectionPresentationRef.current.get(key);
-        return !(
-          latest &&
-          acknowledged &&
-          sameSectionPresentationToken(latest, acknowledged)
-        );
-      })
-      .map((expected) => expected.sectionId);
+    sectionPresentationsNotConfirmed().map((expected) => expected.sectionId);
   /** Unconfirmed sections that were sent a token this round: what is waited on. */
   const waitedSectionPresentations = () =>
-    expectedSectionPresentations().flatMap((expected) => {
-      const key = sectionPresentationKey(
-        expected.templateId,
-        expected.sectionId,
+    sectionPresentationsNotConfirmed().flatMap((expected) => {
+      const latest = latestSectionPresentationRef.current.get(
+        sectionPresentationKey(expected.templateId, expected.sectionId),
       );
-      const latest = latestSectionPresentationRef.current.get(key);
-      if (!latest) return [];
-      const acknowledged = acknowledgedSectionPresentationRef.current.get(key);
-      return acknowledged && sameSectionPresentationToken(latest, acknowledged)
-        ? []
-        : [{ sectionId: expected.sectionId, operationId: latest.operationId }];
+      return latest
+        ? [{ sectionId: expected.sectionId, operationId: latest.operationId }]
+        : [];
     });
   const presentationAckWatchFrame = () => {
     const frame = previewFrameRecordRef.current;
@@ -19148,12 +19168,28 @@ export function VisualEditorShell({
       runPresentationReplayBatch((batch) => {
         batch.mayChangeLayout = true;
         const sourceGeneration = currentContentSourceGeneration();
+        // Acknowledged for a token this page no longer expects (a layout
+        // section's, given on the page before) is not confirmed here.
+        const notConfirmed =
+          unackedMode !== false
+            ? new Set(
+                sectionPresentationsNotConfirmed().map((expected) =>
+                  sectionPresentationKey(
+                    expected.templateId,
+                    expected.sectionId,
+                  ),
+                ),
+              )
+            : null;
         for (const [sectionId, binding] of sectionModelRef.current.bindings) {
           if (only && !only.has(sectionId)) continue;
           const templateId = binding.templateId;
           if (unackedMode !== false) {
             const sectionKey = sectionPresentationKey(templateId, sectionId);
-            if (acknowledgedSectionPresentationRef.current.has(sectionKey)) {
+            if (
+              acknowledgedSectionPresentationRef.current.has(sectionKey) &&
+              !notConfirmed?.has(sectionKey)
+            ) {
               continue;
             }
             if (unackedMode === "skip-pending") {
@@ -19205,6 +19241,7 @@ export function VisualEditorShell({
     [
       currentContentSourceGeneration,
       runPresentationReplayBatch,
+      sectionPresentationsNotConfirmed,
       syncPreviewSectionProps,
     ],
   );
