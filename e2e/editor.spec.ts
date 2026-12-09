@@ -4,6 +4,7 @@ import {
   EDITOR_PATH,
   clickExposedElement,
   enableSelection,
+  isServerFunctionCall,
   openEditor,
   openStylesTab,
   previewFrame,
@@ -194,6 +195,231 @@ test.describe("visual editor", () => {
     } finally {
       // The suite runs against a real Theme. A failed assertion must not leave
       // its disposable route in the author's Pages list.
+      await removeTestPages().catch(() => undefined);
+    }
+  });
+
+  /**
+   * Early "Added" (add-page-speed design, item 4): the add answers once the
+   * page is committed, and its preview is asked for apart from it
+   * (`syncAddedPagePreview`). Held here, so what the author has before the
+   * preview answers can be seen, and so the editor can be reloaded in that
+   * window: the page was committed, so the reload must list it once, send no
+   * second create, and recover the preview only. Then a second add whose sync
+   * is answered with the first add's body: an answer for another add must
+   * not be taken as this one's.
+   *
+   * Only where an add syncs its preview apart: the full Start preview in a
+   * container. Any other preview is reconnected by the add, with no sync.
+   */
+  test("an added page is listed before its preview answers, and a reload recovers the preview only", async ({
+    page,
+  }) => {
+    test.skip(
+      process.env.MORPH_E2E_PREVIEW_RUNTIME !== "start" ||
+        process.env.MORPH_E2E_TRANSPORT !== "cloudflare-sandbox",
+      "An add syncs its preview apart only under the full Start preview in a container.",
+    );
+    test.setTimeout(420_000);
+    await openEditor(page);
+
+    const stamp = Date.now().toString(36);
+    const first = `/e2e-early-a-${stamp}`;
+    const second = `/e2e-early-b-${stamp}`;
+    const ownPage = (routePath: string) =>
+      `main[data-morph-source-file="src/routes/${routePath.slice(1)}.tsx"]`;
+    const row = (routePath: string) =>
+      page.getByRole("listitem").filter({
+        has: page.getByRole("button", { name: routePath, exact: true }),
+      });
+    const shield = page.locator("[data-page-add-preview-shield]");
+
+    /** Deletes this test's pages; the container preview keeps its frame. */
+    const removeTestPages = async () => {
+      const deleteButtons = page.getByRole("button", {
+        name: /^Delete page \/e2e-early-/,
+      });
+      while ((await deleteButtons.count()) > 0) {
+        const button = deleteButtons.first();
+        const label = await button.getAttribute("aria-label");
+        await button.evaluate((element) =>
+          (element as HTMLButtonElement).click(),
+        );
+        const confirmation = page.getByRole("alertdialog");
+        await expect(confirmation).toBeVisible();
+        await confirmation
+          .getByRole("button", { name: "Delete page", exact: true })
+          .click();
+        if (label) {
+          await expect(
+            page.getByRole("button", { name: label, exact: true }),
+          ).toHaveCount(0, { timeout: 60_000 });
+        }
+        await expect(page.getByText("Loading React preview…")).toHaveCount(0, {
+          timeout: 120_000,
+        });
+      }
+    };
+
+    const addPage = async (routePath: string) => {
+      await page.getByRole("button", { name: "Add page", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByLabel("Path").fill(routePath);
+      await dialog
+        .getByRole("button", { name: "Add page", exact: true })
+        .click();
+    };
+
+    /** Every create sent, by the page it names. */
+    const createsFor = (routePath: string) =>
+      creates.filter((body) => body.includes(routePath)).length;
+    const creates: string[] = [];
+    const syncsFor = (routePath: string) =>
+      syncs.filter((body) => body.includes(routePath)).length;
+    const syncs: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "POST") return;
+      const body = request.postData() ?? "";
+      if (isServerFunctionCall(request.url(), "createStorefrontThemePage")) {
+        creates.push(body);
+      } else if (isServerFunctionCall(request.url(), "syncAddedPagePreview")) {
+        syncs.push(body);
+      }
+    });
+
+    // The first add's sync reaches the server, and its answer is kept from
+    // the editor: the window an author can reload in.
+    type Answer = {
+      status: number;
+      headers: Record<string, string>;
+      body: Buffer;
+    };
+    let firstAnswer: Answer | null = null;
+    let firstAnswered!: () => void;
+    const firstSyncAnswered = new Promise<void>(
+      (resolve) => (firstAnswered = resolve),
+    );
+    let releaseFirst!: () => void;
+    const firstReleased = new Promise<void>((resolve) => (releaseFirst = resolve));
+    let replayed!: () => void;
+    const secondSyncReplayed = new Promise<void>(
+      (resolve) => (replayed = resolve),
+    );
+    let holdStarts = false;
+    let releaseStarts!: () => void;
+    const startsReleased = new Promise<void>(
+      (resolve) => (releaseStarts = resolve),
+    );
+    await page.route("**/_serverFn/**", async (route) => {
+      const request = route.request();
+      const body = request.postData() ?? "";
+      if (isServerFunctionCall(request.url(), "syncAddedPagePreview")) {
+        if (body.includes(first)) {
+          const response = await route.fetch();
+          firstAnswer = {
+            status: response.status(),
+            headers: response.headers(),
+            body: await response.body(),
+          };
+          firstAnswered();
+          await firstReleased;
+          // The document that asked is gone by now; nothing takes this.
+          return route.fulfill(firstAnswer).catch(() => undefined);
+        }
+        if (body.includes(second) && firstAnswer) {
+          // The second add's sync never reaches the server: it is answered
+          // with what the first add's sync said.
+          holdStarts = true;
+          await route.fulfill(firstAnswer);
+          replayed();
+          return;
+        }
+        return route.fallback();
+      }
+      if (
+        holdStarts &&
+        isServerFunctionCall(request.url(), "startThemePreviewServer")
+      ) {
+        await startsReleased;
+      }
+      return route.fallback();
+    });
+
+    try {
+      await removeTestPages();
+
+      // ---- the page is listed while its preview sync is still out ----
+      await addPage(first);
+      await firstSyncAnswered;
+      await expect(
+        page.getByRole("button", { name: first, exact: true }),
+      ).toBeVisible({ timeout: 20_000 });
+      await expect(row(first).getByText("Preparing preview")).toBeVisible();
+      await expect(page.getByText(`Added ${first}`)).toBeVisible();
+      expect(createsFor(first)).toBe(1);
+
+      // ---- reloaded before the sync's answer arrived ----
+      await page.reload();
+      releaseFirst();
+      await expect(
+        page.getByRole("button", { name: first, exact: true }),
+      ).toHaveCount(1, { timeout: 60_000 });
+      // The preview reaches the page, by a start of its own.
+      await expect(previewFrame(page).locator(ownPage(first))).toBeAttached({
+        timeout: 180_000,
+      });
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get("routePath"), {
+          timeout: 60_000,
+        })
+        .toBe(first);
+      await expect(shield).toHaveCount(0, { timeout: 120_000 });
+      await expect(row(first).getByText("Preparing preview")).toHaveCount(0);
+      // Listed once, from one create; the reload sent neither a create nor
+      // a sync for it.
+      await expect(
+        page.getByRole("button", { name: first, exact: true }),
+      ).toHaveCount(1);
+      await expect(
+        page.getByRole("button", { name: `Delete page ${first}`, exact: true }),
+      ).toHaveCount(1);
+      expect(createsFor(first)).toBe(1);
+      expect(syncsFor(first)).toBe(1);
+      await expect(
+        page.getByText(/Remote source changes detected/i),
+      ).toHaveCount(0);
+
+      // ---- a second add, its sync answered with the first add's answer ----
+      await addPage(second);
+      await secondSyncReplayed;
+      await expect(
+        page.getByRole("button", { name: second, exact: true }),
+      ).toBeVisible({ timeout: 20_000 });
+      // Not taken as this add's: still owed, and no tree was announced on
+      // its word. The editor stays where it was, the frame too.
+      await expect(row(second).getByText("Preparing preview")).toBeVisible();
+      await page.waitForTimeout(2_000);
+      await expect(row(second).getByText("Preparing preview")).toBeVisible();
+      expect(new URL(page.url()).searchParams.get("routePath")).toBe(first);
+      await expect(previewFrame(page).locator(ownPage(second))).toHaveCount(0);
+
+      // The right answer is the preview showing the page, after its own start.
+      holdStarts = false;
+      releaseStarts();
+      await expect(previewFrame(page).locator(ownPage(second))).toBeAttached({
+        timeout: 180_000,
+      });
+      await expect(shield).toHaveCount(0, { timeout: 120_000 });
+      await expect(row(second).getByText("Preparing preview")).toHaveCount(0, {
+        timeout: 60_000,
+      });
+      expect(createsFor(second)).toBe(1);
+      expect(syncsFor(second)).toBe(1);
+    } finally {
+      releaseFirst();
+      holdStarts = false;
+      releaseStarts();
+      await page.unroute("**/_serverFn/**").catch(() => undefined);
       await removeTestPages().catch(() => undefined);
     }
   });

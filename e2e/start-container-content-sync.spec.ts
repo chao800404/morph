@@ -217,10 +217,27 @@ test.describe("Start preview content sync on the container transport", () => {
     type CreateSeen = { at: number; body: unknown };
     const starts: StartSeen[] = [];
     const creates: CreateSeen[] = [];
+    const syncs: CreateSeen[] = [];
     page.on("request", (request) => {
       if (isServerFunctionCall(request.url(), "startThemePreviewServer")) {
         const entry: StartSeen = { at: Date.now(), body: null };
         starts.push(entry);
+        void request
+          .response()
+          .then(async (response) => {
+            entry.body = decodeServerFnResult(
+              (await response?.text().catch(() => "")) ?? "",
+            );
+          })
+          .catch(() => {
+            entry.body = { success: false };
+          });
+        return;
+      }
+      if (isServerFunctionCall(request.url(), "syncAddedPagePreview")) {
+        // The add's preview sync, asked for once the add has answered.
+        const entry: CreateSeen = { at: Date.now(), body: null };
+        syncs.push(entry);
         void request
           .response()
           .then(async (response) => {
@@ -271,6 +288,32 @@ test.describe("Start preview content sync on the container transport", () => {
           { timeout: 180_000, message: "createStorefrontThemePage answered" },
         )
         .toBe(true);
+      // An add that says its preview is synced apart (`previewOpId`) is
+      // followed by that sync; its outcome is in the sync's own answer.
+      const syncedApart = creates
+        .filter((create) => create.at >= since)
+        .some(
+          (create) =>
+            typeof (create.body as { data?: { previewOpId?: unknown } } | null)
+              ?.data?.previewOpId === "string",
+        );
+      if (syncedApart) {
+        await expect
+          .poll(
+            () => {
+              const asked = syncs.filter((sync) => sync.at >= since);
+              return asked.length > 0 && asked.every((sync) => sync.body !== null);
+            },
+            { timeout: 180_000, message: "syncAddedPagePreview answered" },
+          )
+          .toBe(true);
+      }
+      const syncStatus =
+        (
+          syncs.filter((sync) => sync.at >= since).at(-1)?.body as {
+            data?: { previewSync?: { status?: string } };
+          } | null
+        )?.data?.previewSync?.status ?? null;
       return creates
         .filter((create) => create.at >= since)
         .map((create) => {
@@ -280,7 +323,7 @@ test.describe("Start preview content sync on the container transport", () => {
           } | null;
           return {
             success: body?.success === true,
-            previewSyncStatus: body?.data?.previewSync?.status ?? null,
+            previewSyncStatus: body?.data?.previewSync?.status ?? syncStatus,
           };
         });
     };

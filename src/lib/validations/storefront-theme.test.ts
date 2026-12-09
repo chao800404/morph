@@ -17,6 +17,7 @@ import {
   createThemePageInputSchema,
   saveThemeFileInputSchema,
   saveThemeFilesBatchInputSchema,
+  syncAddedPagePreviewInputSchema,
 } from "./storefront-theme-file";
 import { storefrontPageDocumentSchema } from "./storefront-page";
 
@@ -576,6 +577,58 @@ describe("save and delete theme file schemas", () => {
         ...validAddPage,
         expectedSourceGeneration: undefined,
       }),
+    ).toThrow();
+  });
+
+  // The preview of an added page is asked for apart from the add. Which add
+  // and which attempt it is for, and the generation the page was added at,
+  // are what its answer is matched by, so none of them is optional.
+  it("takes an added page's preview sync only with its add, attempt and generation", () => {
+    const validAddPage = {
+      storefrontId: "store-1",
+      themeId: "theme-1",
+      routePath: "/about",
+      expectedSourceGeneration: 1,
+    };
+    expect(
+      createThemePageInputSchema.parse({
+        ...validAddPage,
+        warmPreviewSync: "separate",
+      }).warmPreviewSync,
+    ).toBe("separate");
+    expect(() =>
+      createThemePageInputSchema.parse({
+        ...validAddPage,
+        warmPreviewSync: "later",
+      }),
+    ).toThrow();
+
+    const validSync = {
+      storefrontId: "store-1",
+      themeId: "theme-1",
+      sourcePath: "src/routes/about.tsx",
+      routePath: "/about",
+      sourceGeneration: 2,
+      opId: crypto.randomUUID(),
+      attempt: 1,
+    };
+    expect(syncAddedPagePreviewInputSchema.parse(validSync)).toEqual(validSync);
+    for (const missing of ["sourceGeneration", "opId", "attempt", "sourcePath"]) {
+      expect(() =>
+        syncAddedPagePreviewInputSchema.parse({
+          ...validSync,
+          [missing]: undefined,
+        }),
+      ).toThrow();
+    }
+    expect(() =>
+      syncAddedPagePreviewInputSchema.parse({
+        ...validSync,
+        sourcePath: "../outside.tsx",
+      }),
+    ).toThrow();
+    expect(() =>
+      syncAddedPagePreviewInputSchema.parse({ ...validSync, opId: "not-a-uuid" }),
     ).toThrow();
   });
 
