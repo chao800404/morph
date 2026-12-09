@@ -377,6 +377,34 @@ describe("createInstanceContentReplay", () => {
     expect(h.replays).toHaveLength(1);
   });
 
+  it("says it owes the round from the reloaded frame's ready until it replays, is dropped or gives up", async () => {
+    const h = replayHarness();
+    expect(h.replay.owes("frame-0", 2)).toBe(false);
+    h.replay.frameReloaded("frame-0", 1, "/");
+    // Armed for a frame that has not come up: no round is its own yet.
+    expect(h.replay.owes("frame-0", 1)).toBe(false);
+    expect(h.replay.owes("frame-0", 2)).toBe(false);
+    h.ready();
+    expect(h.replay.owes("frame-0", 2)).toBe(true);
+    expect(h.replay.owes("frame-0", 3)).toBe(false);
+    expect(h.replay.owes("frame-1", 2)).toBe(false);
+    h.onRoute();
+    // On its route, the read still out.
+    expect(h.replay.owes("frame-0", 2)).toBe(true);
+    h.reads[0]!.resolve();
+    await settle();
+    expect(h.replays).toHaveLength(1);
+    expect(h.replay.owes("frame-0", 2)).toBe(false);
+  });
+
+  it("does not owe a round whose route the editor has left: that replay will be dropped", async () => {
+    const h = replayHarness();
+    h.replay.frameReloaded("frame-0", 1, "/");
+    h.ready();
+    h.set({ routePath: "/about" });
+    expect(h.replay.owes("frame-0", 2)).toBe(false);
+  });
+
   it("sends nothing and says so when the read fails", async () => {
     const h = replayHarness();
     h.replay.frameReloaded("frame-0", 1, "/");

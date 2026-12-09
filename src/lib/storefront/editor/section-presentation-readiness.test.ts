@@ -185,18 +185,25 @@ describe("sections to present again", () => {
     ]);
   });
 
-  it("is empty exactly when the page is ready", () => {
-    const page = [expected("page", "hero"), expected("layout", "header")];
-    const latest = new Map(
-      page.map((projection, index) => [
-        sectionPresentationKey(projection.templateId, projection.sectionId),
-        token(projection, index + 1),
-      ]),
-    );
+  it("leaves a token answered on this page whose basis or overlay the page has moved past to the path that renews it", () => {
+    // An Astro basis is renewed by the snapshot reload and its confirmation,
+    // never by presenting the section again; a Start section's newer copy is
+    // posted by the write or read that made it.
+    const answered = expected("page", "hero");
+    const key = sectionPresentationKey("page", "hero");
+    const latest = new Map([[key, token(answered, 1)]]);
     const acknowledged = new Map(latest);
-    expect(sectionIds({ page, latest, acknowledged })).toEqual([]);
-    expect(isSectionPresentationPageReady({ page, latest, acknowledged })).toBe(
-      true,
-    );
+    const newerBasis = {
+      ...answered,
+      documentBasis: { kind: "existing", draftGeneration: 4 },
+    } as const;
+    const newerOverlay = { ...answered, overlayRevision: 5 };
+
+    for (const page of [[newerBasis], [newerOverlay]]) {
+      expect(isSectionPresentationPageReady({ page, latest, acknowledged })).toBe(
+        false,
+      );
+      expect(sectionIds({ page, latest, acknowledged })).toEqual([]);
+    }
   });
 });

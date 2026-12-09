@@ -16613,7 +16613,24 @@ export function VisualEditorShell({
             `structure accepted applied=${previewStructureCounts(message.nodes)} route=${message.routePath ?? "none"} epoch=${message.frameNavigationEpoch ?? "none"} ${traceScope}`,
           );
         }
-        if (returnedToEditorPage) {
+        // Not while another replay has the page to send: a replacement
+        // document's, which reads first (`createInstanceContentReplay`), or
+        // the first document's whole page on the route answer still owed
+        // (`initialPresentationReplayRef`). Sent here as well, a section
+        // would be posted twice, the first time from a copy not read yet.
+        const routeRequestOwed = lastRouteRequestRef.current;
+        const wholePageReplayOwed =
+          instanceContentReplayRef.current?.owes(
+            previewKey,
+            previewReadyRoundRef.current,
+          ) === true ||
+          (previewReadyRoundRef.current === 1 &&
+            routeRequestOwed !== null &&
+            routeRequestOwed.key === previewKey &&
+            routeRequestOwed.round === previewReadyRoundRef.current &&
+            routeRequestOwed.id === routeRequestIdRef.current &&
+            !routeRequestOwed.answered);
+        if (returnedToEditorPage && !wholePageReplayOwed) {
           resyncReturnedPagePresentationRef.current();
         }
         return;
@@ -16643,6 +16660,13 @@ export function VisualEditorShell({
           round: previewReadyRoundRef.current,
           routePath: message.routePath,
         };
+        // Asked before this answer can release it: the replacement document's
+        // replay sends the page itself, after its read.
+        const contentReplayOwed =
+          instanceContentReplayRef.current?.owes(
+            previewKey,
+            previewReadyRoundRef.current,
+          ) === true;
         // Only a genuinely applied route releases content replay; a superseded
         // answer only retires the stale wait so the editor can follow the frame.
         if (!superseded) {
@@ -16689,10 +16713,11 @@ export function VisualEditorShell({
           // snapshot. Send that complete page once its route is confirmed;
           // later documents use the read-before-replay recovery path above.
           initialPresentationReplayRef.current?.();
-        } else if (answerReturnsToEditorPage) {
+        } else if (answerReturnsToEditorPage && !contentReplayOwed) {
           // A later document that came back to the editor's page: what it was
           // confirmed for on the other page (the layout's sections) is
-          // presented again for this one.
+          // presented again for this one. Not a document whose content
+          // replay is still owed: that replay sends the page, once.
           resyncReturnedPagePresentationRef.current();
         }
         return;
@@ -18266,8 +18291,8 @@ export function VisualEditorShell({
   }, [expectedSectionPresentations]);
   sectionPresentationPageReadyNowRef.current = isSectionPresentationPageReady;
   /**
-   * The page's sections not confirmed as this page expects them: an
-   * acknowledgement given for another page's route is not one for this page
+   * The page's sections not confirmed on this page: an acknowledgement given
+   * for another page's route is not one for this page
    * (`sectionPresentationsToResend`).
    */
   const sectionPresentationsNotConfirmed = useCallback(
@@ -19168,8 +19193,8 @@ export function VisualEditorShell({
       runPresentationReplayBatch((batch) => {
         batch.mayChangeLayout = true;
         const sourceGeneration = currentContentSourceGeneration();
-        // Acknowledged for a token this page no longer expects (a layout
-        // section's, given on the page before) is not confirmed here.
+        // Acknowledged for another page (a layout section's, given on the
+        // page before) is not confirmed here.
         const notConfirmed =
           unackedMode !== false
             ? new Set(

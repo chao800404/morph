@@ -67,13 +67,17 @@ export function isSectionPresentationPagePresented(args: {
 }
 
 /**
- * The page's sections the frame has not confirmed as the page expects them
- * now: never sent, sent and not answered yet, or answered for a token the
- * page no longer expects. A layout section keeps its template and section id
- * on every page, so its acknowledgement from the page before names that
- * page's route, not this one's: it is presented again here.
+ * The page's sections to present again: never sent, sent and not answered
+ * yet, or answered for another page. A layout section keeps its template and
+ * section id on every page, so its acknowledgement from the page before
+ * names that page's route, not this one's: it is presented again here.
  *
- * Empty exactly when the page is ready (`isSectionPresentationPageReady`).
+ * Only the route is compared. A token answered on this page whose basis or
+ * overlay the page has since moved past keeps the page from being ready
+ * (`isSectionPresentationPageReady`) and is not named here: presenting the
+ * section again is not what renews it. An Astro basis is renewed by the
+ * snapshot reload and its confirmation; a Start section's newer copy is
+ * posted, with a new token, by the write or read that made it.
  */
 export function sectionPresentationsToResend(args: {
   page: readonly ExpectedSectionPresentation[];
@@ -88,7 +92,7 @@ export function sectionPresentationsToResend(args: {
       latest &&
       acknowledged &&
       sameSectionPresentationToken(latest, acknowledged) &&
-      matchesExpectedPresentation(latest, expected)
+      latest.routePath === expected.routePath
     );
   });
 }
