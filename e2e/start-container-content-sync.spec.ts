@@ -702,7 +702,7 @@ test.describe("Start preview content sync on the container transport", () => {
     // sends its own page back (set-route on the frame's ready), so a page this
     // test loads by URL is on screen only until then, often for less than one
     // Playwright retry. Record, in the frame's own document, the first
-    // route-delta page that renders with a box; the editor's client
+    // route-delta page that renders visibly; the editor's client
     // navigation keeps the document, so the record outlives the page.
     await page.context().addInitScript(() => {
       if (!/^pv-/.test(location.hostname)) return;
@@ -712,6 +712,8 @@ test.describe("Start preview content sync on the container transport", () => {
         const element = document.querySelector("main[data-route-delta-page]");
         const box = element?.getBoundingClientRect();
         if (!element || !box || box.width === 0 || box.height === 0) return false;
+        // What toBeVisible counts as visible: a box and no visibility: hidden.
+        if (!element.checkVisibility({ visibilityProperty: true })) return false;
         target.__routeDeltaSeen = { slug: element.getAttribute("data-route-delta-page") };
         return true;
       };
