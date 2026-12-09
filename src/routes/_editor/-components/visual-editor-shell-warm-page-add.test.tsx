@@ -289,6 +289,10 @@ async function mountWarmStartEditor(
      * the one the editor loads the Theme at.
      */
     startGeneration?: number;
+    /** The page the editor is on when it mounts, when not the home page. */
+    routePath?: string;
+    /** Leaves the Theme files to be read by the editor's own request. */
+    withoutTree?: boolean;
   } = {},
 ) {
   modelCurrentBridge();
@@ -322,10 +326,12 @@ async function mountWarmStartEditor(
       },
     } as never,
   );
-  client.setQueryData(
-    storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
-    (options.tree ?? treeAt(3)) as never,
-  );
+  if (!options.withoutTree) {
+    client.setQueryData(
+      storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
+      (options.tree ?? treeAt(3)) as never,
+    );
+  }
   const onSearchChange = vi.fn();
   const shellAt = (routePath: string) => (
     <QueryClientProvider client={client}>
@@ -345,7 +351,8 @@ async function mountWarmStartEditor(
       />
     </QueryClientProvider>
   );
-  const { rerender } = render(shellAt(ROUTE_PATH));
+  const mountedRoute = options.routePath ?? ROUTE_PATH;
+  const { rerender } = render(shellAt(mountedRoute));
   /** The router landed the editor on `routePath`, as the route would. */
   const openRoute = async (routePath: string) => {
     rerender(shellAt(routePath));
@@ -366,12 +373,12 @@ async function mountWarmStartEditor(
   fromPreview({
     type: "morph:storefront-preview-route-applied",
     routeRequestId: routeRequest?.routeRequestId,
-    routePath: ROUTE_PATH,
+    routePath: mountedRoute,
   });
   fromPreview({
     type: "morph:storefront-preview-structure",
     nodes: [],
-    routePath: ROUTE_PATH,
+    routePath: mountedRoute,
   });
   await flush();
   vi.mocked(startThemePreviewServer).mockClear();
@@ -1823,7 +1830,6 @@ describe("early Added: the page is listed before its preview sync answers", () =
     const TRACE_KEYS = [
       "opId",
       "attempt",
-      "routePath",
       "phase",
       "sinceConfirmMs",
       "serverSyncMs",
@@ -1858,6 +1864,38 @@ describe("early Added: the page is listed before its preview sync answers", () =
       }
       expect(lines.at(-1)).toMatchObject({ serverSyncMs: 300 });
       expect(JSON.stringify(lines)).not.toMatch(/customer-jane-doe|SSR_VERIFY/);
+      // The page's path is the author's text: the add is named by its id.
+      expect(JSON.stringify(lines)).not.toContain("/early");
+    });
+
+    it("says a file list that could not be read back by its error name, not its message", async () => {
+      await mountWarmStartEditor();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(listStorefrontThemeFiles).mockRejectedValue(
+        new TypeError("fetch failed: https://shop.example/files?token=abc123"),
+      );
+      createThemePage.mockResolvedValue(created("/early"));
+      syncAddedPage.mockReturnValue(new Promise(() => {}));
+      submitAdd("/early");
+      await waitFor(() =>
+        expect(
+          warn.mock.calls.some(([first]) =>
+            String(first).startsWith("[page-add] could not read the file list back"),
+          ),
+        ).toBe(true),
+      );
+      const said = warn.mock.calls
+        .filter(([first]) => String(first).startsWith("[page-add]"))
+        .map((call) =>
+          call
+            .map((part) =>
+              part instanceof Error ? `${part.name}: ${part.message}` : String(part),
+            )
+            .join(" "),
+        );
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain("TypeError");
+      expect(said[0]).not.toMatch(/token=|shop\.example/);
     });
 
     it.each([
@@ -2053,7 +2091,7 @@ describe("early Added: the page is listed before its preview sync answers", () =
       expect(sessionStorage.getItem(PAGE_ADD_STORAGE_KEY)).toBeNull();
     });
 
-    it("lifts a restored shield only on a document of a start that served the page's generation", async () => {
+    it("lifts a restored shield only in a frame the editor launched from a start that served the page's generation", async () => {
       useThemeWorkspaceStore.getState().setBaseSourceGeneration(4, scope);
       sessionStorage.setItem(PAGE_ADD_STORAGE_KEY, storedOp());
       vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
@@ -2076,30 +2114,43 @@ describe("early Added: the page is listed before its preview sync answers", () =
       );
       await openRoute(routePath);
       expect(shield()).toBeTruthy();
+      const proveLatest = async () => {
+        const request = routeRequests().at(-1)!;
+        fromPreview({
+          type: "morph:storefront-preview-structure",
+          nodes: [],
+          routePath,
+        });
+        fromPreview({
+          type: "morph:storefront-preview-route-applied",
+          routeRequestId: request.routeRequestId,
+          routePath,
+        });
+        await flush();
+        return request;
+      };
 
-      const stale = routeRequests().at(-1)!;
-      fromPreview({
-        type: "morph:storefront-preview-structure",
-        nodes: [],
-        routePath,
-      });
-      fromPreview({
-        type: "morph:storefront-preview-route-applied",
-        routeRequestId: stale.routeRequestId,
-        routePath,
-      });
-      await flush();
+      const stale = await proveLatest();
       expect(shield()).toBeTruthy();
 
-      // A start that served the page's generation answers, and the frame
-      // loads its document.
+      // A start that served the page's generation answers while the frame
+      // stays. A document the frame then loads by itself was not launched
+      // from that answer: it may have begun loading before it, on the old
+      // tree. Its proofs do not count.
       const startKey = themePreviewServerQueries.forTheme(
         "storefront-1",
         "theme-1",
       ).queryKey;
-      const startedAtPage = (current: unknown) => {
+      const startedAtPage = (current: unknown, url?: string) => {
         const answer = current as { data: Record<string, unknown> };
-        return { ...answer, data: { ...answer.data, sourceGeneration: 4 } };
+        return {
+          ...answer,
+          data: {
+            ...answer.data,
+            sourceGeneration: 4,
+            ...(url ? { url } : {}),
+          },
+        };
       };
       // Any start asked from here on answers the same.
       vi.mocked(startThemePreviewServer).mockResolvedValue(
@@ -2118,8 +2169,69 @@ describe("early Added: the page is listed before its preview sync answers", () =
         servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
       });
       await flush();
-      const fresh = routeRequests().at(-1)!;
-      expect(fresh.routeRequestId).not.toBe(stale.routeRequestId);
+      const unlaunched = await proveLatest();
+      expect(unlaunched.routeRequestId).not.toBe(stale.routeRequestId);
+      expect(shield()).toBeTruthy();
+
+      // The editor frames the preview anew from that start: this document
+      // was launched after the answer.
+      const frameBefore = document.querySelector("iframe");
+      await act(async () => {
+        client.setQueryData(startKey, (current: unknown) =>
+          startedAtPage(
+            current,
+            `${PREVIEW_ORIGIN}/store/1/themes/1/preview-relaunched`,
+          ) as never,
+        );
+      });
+      await flush();
+      await waitFor(() =>
+        expect(document.querySelector("iframe")).not.toBe(frameBefore),
+      );
+      reloadFrameDocument();
+      fromPreview({
+        type: "morph:storefront-preview-ready",
+        servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+      });
+      await flush();
+      const fresh = await proveLatest();
+      expect(fresh.routeRequestId).not.toBe(unlaunched.routeRequestId);
+      await waitFor(() => expect(shield()).toBeNull());
+      expect(createThemePage).not.toHaveBeenCalled();
+      expect(syncAddedPage).not.toHaveBeenCalled();
+    });
+
+    it("lifts a shield restored on the page's own URL, under a frame already up, without a new document", async () => {
+      useThemeWorkspaceStore.getState().setBaseSourceGeneration(4, scope);
+      sessionStorage.setItem(PAGE_ADD_STORAGE_KEY, storedOp());
+      // The editor reloaded on the added page. Its preview is up, from a
+      // start that served the page's generation, before its file list is.
+      let listed!: (value: unknown) => void;
+      vi.mocked(listStorefrontThemeFiles).mockReturnValue(
+        new Promise((resolve) => {
+          listed = resolve;
+        }) as never,
+      );
+      await mountWarmStartEditor({
+        withoutTree: true,
+        routePath,
+        startGeneration: 4,
+      });
+      expect(shield()).toBeNull();
+
+      await act(async () => {
+        listed({
+          success: true,
+          message: "ok",
+          data: treeAt(4, [file(sourcePath, HOME_SOURCE, 1)]),
+        });
+      });
+      await waitFor(() => expect(shield()).toBeTruthy());
+
+      // The request the frame was sent on its ready is older than the
+      // attempt: the page is asked for again, and that answer lifts it.
+      await waitFor(() => expect(routeRequests().at(-1)).toBeTruthy());
+      const request = routeRequests().at(-1)!;
       fromPreview({
         type: "morph:storefront-preview-structure",
         nodes: [],
@@ -2127,7 +2239,7 @@ describe("early Added: the page is listed before its preview sync answers", () =
       });
       fromPreview({
         type: "morph:storefront-preview-route-applied",
-        routeRequestId: fresh.routeRequestId,
+        routeRequestId: request.routeRequestId,
         routePath,
       });
       await flush();

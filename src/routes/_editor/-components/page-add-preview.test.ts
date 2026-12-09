@@ -20,7 +20,7 @@ const preview = (over: Partial<PageAddPreview> = {}): PageAddPreview => ({
   routePath: "/journal",
   sourceGeneration: 7,
   status: "preparing",
-  armed: false,
+  armed: null,
   requestFloor: 0,
   startedAt: 1_000,
   routeAnswered: null,
@@ -144,7 +144,7 @@ const liftPreview: PageAddPreview = {
   routePath: "/about",
   sourceGeneration: 12,
   status: "preparing",
-  armed: true,
+  armed: { key: "k", round: 2 },
   requestFloor: 3,
   startedAt: 1_000,
   routeAnswered: { key: "k", round: 2, requestId: 5 },
@@ -152,13 +152,15 @@ const liftPreview: PageAddPreview = {
 };
 
 describe("the shield-lift trace point", () => {
-  it("names the attempt, its generation and the request that proved it, with the absolute time", () => {
+  it("names the attempt, its generation and the request that proved it, with the absolute time, and not the page", () => {
+    expect(pageAddShieldLiftTiming(liftPreview, 4_250)).not.toHaveProperty(
+      "routePath",
+    );
     expect(pageAddShieldLiftTiming(liftPreview, 4_250)).toEqual({
       op: "add",
       phase: "shield-lifted",
       opId: OP,
       attempt: 7,
-      routePath: "/about",
       sourceGeneration: 12,
       requestId: 5,
       at: 4_250,
@@ -183,15 +185,15 @@ describe("the shield-lift trace point", () => {
 
 describe("an added page's proofs count only once the frame is known to have its tree", () => {
   const frame = { key: "frame-1", round: 1 };
-  const request = (id: number, round = 1) => ({
-    key: "frame-1",
-    round,
+  const request = (id: number, at = frame) => ({
+    key: at.key,
+    round: at.round,
     id,
     routePath: "/journal",
   });
-  /** Both proofs for request `id`, as the frame on screen gives them. */
+  /** Both proofs for request `id`, as the frame `at` gives them. */
   const proven = (owed: PageAddPreview, id: number, at = frame) => {
-    const sent = request(id, at.round);
+    const sent = request(id, at);
     return withPageAddRouteAnswer(
       withPageAddStructureReport(owed, sent, at, "/journal"),
       sent,
@@ -199,6 +201,10 @@ describe("an added page's proofs count only once the frame is known to have its 
       { routeRequestId: id, routePath: "/journal", superseded: false },
     );
   };
+  const treeApplied = (sourceGeneration: number) =>
+    ({ kind: "tree-applied", sourceGeneration }) as const;
+  const start = (sourceGeneration: number | null, answeredAt: number) =>
+    ({ kind: "start", sourceGeneration, answeredAt }) as const;
 
   it("does not take a route answer or a structure report before it is armed", () => {
     // A kept frame whose old tree still has a route at this URL answers a
@@ -209,77 +215,52 @@ describe("an added page's proofs count only once the frame is known to have its 
     expect(pageAddPreviewShown(after, frame)).toBe(false);
   });
 
-  it("is armed by the frame applying the tree written at the page's generation, or a later one", () => {
+  it("is armed, for the frame document that gave the signal, by a tree written at the page's generation or a later one", () => {
     for (const sourceGeneration of [7, 8]) {
       const armed = withPageAddPreviewArmed(
         preview(),
-        { kind: "tree-applied", sourceGeneration },
+        treeApplied(sourceGeneration),
+        frame,
         9,
       );
-      expect(armed.armed).toBe(true);
+      expect(armed.armed).toEqual({ key: "frame-1", round: 1 });
       expect(armed.requestFloor).toBe(9);
     }
   });
 
-  it("is not armed by a tree written at an older generation", () => {
+  it("is not armed by a tree written at an older generation, or with no frame on screen", () => {
     const owed = preview();
+    expect(withPageAddPreviewArmed(owed, treeApplied(6), frame, 9)).toBe(owed);
     expect(
-      withPageAddPreviewArmed(owed, { kind: "tree-applied", sourceGeneration: 6 }, 9),
+      withPageAddPreviewArmed(owed, treeApplied(7), { key: null, round: 0 }, 9),
     ).toBe(owed);
   });
 
   it("is armed by a document of a start that served the page's generation or a later one, and by no older start", () => {
     const owed = preview();
     expect(
-      withPageAddPreviewArmed(
-        owed,
-        { kind: "start", sourceGeneration: 7, answeredAt: 500 },
-        3,
-      ).armed,
-    ).toBe(true);
-    expect(
-      withPageAddPreviewArmed(
-        owed,
-        { kind: "start", sourceGeneration: 6, answeredAt: 5_000 },
-        3,
-      ),
-    ).toBe(owed);
+      withPageAddPreviewArmed(owed, start(7, 500), frame, 3).armed,
+    ).not.toBeNull();
+    expect(withPageAddPreviewArmed(owed, start(6, 5_000), frame, 3)).toBe(owed);
     // A start that states no generation proves none.
-    expect(
-      withPageAddPreviewArmed(
-        owed,
-        { kind: "start", sourceGeneration: null, answeredAt: 5_000 },
-        3,
-      ),
-    ).toBe(owed);
+    expect(withPageAddPreviewArmed(owed, start(null, 5_000), frame, 3)).toBe(owed);
   });
 
   it("arms a page added at no stated generation only by a start answered after the attempt began", () => {
     const owed = preview({ sourceGeneration: null });
+    expect(withPageAddPreviewArmed(owed, start(null, 1_000), frame, 3)).toBe(owed);
     expect(
-      withPageAddPreviewArmed(
-        owed,
-        { kind: "start", sourceGeneration: null, answeredAt: 1_000 },
-        3,
-      ),
-    ).toBe(owed);
-    expect(
-      withPageAddPreviewArmed(
-        owed,
-        { kind: "start", sourceGeneration: null, answeredAt: 1_001 },
-        3,
-      ).armed,
-    ).toBe(true);
-    expect(
-      withPageAddPreviewArmed(owed, { kind: "tree-applied", sourceGeneration: 9 }, 3),
-    ).toBe(owed);
+      withPageAddPreviewArmed(owed, start(null, 1_001), frame, 3).armed,
+    ).not.toBeNull();
+    expect(withPageAddPreviewArmed(owed, treeApplied(9), frame, 3)).toBe(owed);
   });
 
   it("never counts a request sent before it was armed, and lifts on one sent after", () => {
     // Request 5 went to the frame before its tree was applied.
     const armed = withPageAddPreviewArmed(
       preview({ requestFloor: 4 }),
-      { kind: "tree-applied", sourceGeneration: 7 },
+      treeApplied(7),
+      frame,
       5,
     );
     const stale = proven(armed, 5);
@@ -288,21 +269,48 @@ describe("an added page's proofs count only once the frame is known to have its 
     expect(pageAddPreviewShown(shown, frame)).toBe(true);
   });
 
-  it("keeps an earlier floor that is higher, and what it already holds once armed", () => {
+  it("keeps an earlier floor that is higher, and what it already holds once armed for this frame", () => {
     const armed = withPageAddPreviewArmed(
       preview({ requestFloor: 12 }),
-      { kind: "tree-applied", sourceGeneration: 7 },
+      treeApplied(7),
+      frame,
       9,
     );
     expect(armed.requestFloor).toBe(12);
     const marked = withPageAddStructureReport(armed, request(13), frame, "/journal");
     expect(marked.structureReported).not.toBeNull();
+    expect(withPageAddPreviewArmed(marked, start(8, 9_000), frame, 20)).toBe(marked);
+    // A later document of the same frame is not a reason to arm again.
     expect(
-      withPageAddPreviewArmed(
-        marked,
-        { kind: "start", sourceGeneration: 8, answeredAt: 9_000 },
-        20,
-      ),
+      withPageAddPreviewArmed(marked, start(8, 9_000), { ...frame, round: 2 }, 20),
     ).toBe(marked);
+  });
+
+  it("stays armed for a later document of the frame it was armed in", () => {
+    const armed = withPageAddPreviewArmed(preview(), treeApplied(7), frame, 5);
+    const later = { key: "frame-1", round: 2 };
+    expect(pageAddPreviewShown(proven(armed, 6, later), later)).toBe(true);
+  });
+
+  it("takes nothing from another frame until that frame gives its own signal", () => {
+    const armed = withPageAddPreviewArmed(preview(), treeApplied(7), frame, 5);
+    const other = { key: "frame-2", round: 3 };
+    // Another frame's document answers for the URL: it was never said to
+    // have the page's tree.
+    expect(proven(armed, 6, other)).toBe(armed);
+    // A signal that does not qualify leaves it armed for the first frame.
+    expect(withPageAddPreviewArmed(armed, start(6, 9_000), other, 6)).toBe(armed);
+
+    const rearmed = withPageAddPreviewArmed(armed, start(7, 9_000), other, 6);
+    expect(rearmed.armed).toEqual(other);
+    expect(rearmed.requestFloor).toBe(6);
+    expect(proven(rearmed, 6, other)).toBe(rearmed);
+    expect(pageAddPreviewShown(proven(rearmed, 7, other), other)).toBe(true);
+  });
+
+  it("does not count a document older than the one it was armed in", () => {
+    const later = { key: "frame-1", round: 2 };
+    const armed = withPageAddPreviewArmed(preview(), treeApplied(7), later, 5);
+    expect(proven(armed, 6, frame)).toBe(armed);
   });
 });
