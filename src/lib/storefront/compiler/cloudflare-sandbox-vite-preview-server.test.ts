@@ -84,10 +84,25 @@ function parseFenceCommand(
   command: string,
   written: ReadonlyMap<string, string>,
 ): {
-  scriptPath: string;
+  /** Null for a run whose script travelled in the command (`node -e`). */
+  scriptPath: string | null;
   requestPath: string | null;
   request: FencedWriteRequest | PreviewContentRequest;
 } | null {
+  // The script in the command and the request as base64 of its JSON: no
+  // file is written for the run (runFencedWriteInSandbox's one-exec form).
+  const inlineExec = /^node -e '(?:[^']|'\\'')*' '([A-Za-z0-9+/=]+)'$/s.exec(
+    command,
+  );
+  if (inlineExec) {
+    return {
+      scriptPath: null,
+      requestPath: null,
+      request: JSON.parse(
+        Buffer.from(inlineExec[1]!, "base64").toString("utf8"),
+      ) as FencedWriteRequest | PreviewContentRequest,
+    };
+  }
   const withRequestFile = /^node (\S+) (\S+)$/.exec(command);
   if (withRequestFile) {
     const raw = written.get(withRequestFile[2]!);
@@ -175,13 +190,11 @@ const createSession = (
    * the same dispatch the script runs (`applyPreviewFenceRequest`), and the
    * script and request files removed, as the script removes them.
    */
-  const runFenceScript = (scriptPath: string, requestPath: string | null) => {
-    const request = requestPath
-      ? (JSON.parse(written.get(requestPath)!) as
-          | FencedWriteRequest
-          | PreviewContentRequest)
-      : extractInlineFenceRequest(written.get(scriptPath)!)!;
-    written.delete(scriptPath);
+  const runFenceScript = (
+    fenced: NonNullable<ReturnType<typeof parseFenceCommand>>,
+  ) => {
+    const { scriptPath, requestPath, request } = fenced;
+    if (scriptPath) written.delete(scriptPath);
     if (requestPath) written.delete(requestPath);
     return applyPreviewFenceRequest(
       { ...io, renameInto: (from, to) => io.moveFile(from, to) },
@@ -222,7 +235,9 @@ const createSession = (
       // A refused gate exits; no dev server runs, so it is not a command.
       const gate = /^sh -c 'node (\S+) (\S+) && exec (.+)'$/.exec(command);
       if (gate) {
-        const standing = runFenceScript(gate[1]!, gate[2]!) as {
+        const standing = runFenceScript(
+          parseFenceCommand(`node ${gate[1]!} ${gate[2]!}`, written)!,
+        ) as {
           ownership?: string;
         };
         if (standing.ownership !== "owner") {
@@ -295,7 +310,7 @@ const createSession = (
       }
       const fenced = parseFenceCommand(command, written);
       if (!fenced) throw new Error(`Unexpected command: ${command}`);
-      const result = runFenceScript(fenced.scriptPath, fenced.requestPath);
+      const result = runFenceScript(fenced);
       return {
         success: true,
         exitCode: 0,
@@ -6760,8 +6775,8 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(harness.written.has(ABOUT_ON_DISK)).toBe(false);
     });
 
-    it("reads fingerprint, ledger, and manifest in op: claim and runs each fence call in one writeFile", async () => {
-      const harness = recording(createSession("ready"), manifestWithPages);
+    /** The preview's Durable Object start guard, over an in-memory store. */
+    const guarded = (harness: Harness) => {
       const stored = new Map<string, unknown>();
       const storage = {
         get: async (key: string) => stored.get(key),
@@ -6778,6 +6793,44 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
         checkPreviewStartAttempt(storage, input, Date.now());
       guardSession.endPreviewStarts = () =>
         endPreviewStartAttempts(storage);
+    };
+
+    /**
+     * Every fence run's container calls, by op: the fence scripts written
+     * (each read back for the request it embeds) and the runs exec'd.
+     */
+    const fenceCalls = (harness: Harness) => {
+      const calls: Array<{ call: "writeFile" | "exec"; op: string | null; command?: string }> = [];
+      const ownWrite = harness.session.writeFile.bind(harness.session);
+      (harness.session as { writeFile: unknown }).writeFile = async (
+        file: string,
+        content: string,
+        options?: never,
+      ) => {
+        if (file.startsWith("/tmp/morph-preview-fence-")) {
+          calls.push({
+            call: "writeFile",
+            op: file.endsWith(".cjs")
+              ? (extractInlineFenceRequest(String(content))?.op ?? null)
+              : null,
+          });
+        }
+        return ownWrite(file, content, options);
+      };
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: unknown }).exec = async (command: string) => {
+        const fenced = parseFenceCommand(command, harness.written);
+        if (fenced) {
+          calls.push({ call: "exec", op: fenced.request.op, command });
+        }
+        return ownExec(command);
+      };
+      return calls;
+    };
+
+    it("reads fingerprint, ledger, and manifest in op: claim and writes a fence script only for op: start", async () => {
+      const harness = recording(createSession("ready"), manifestWithPages);
+      guarded(harness);
       answering(harness);
 
       const first = await startPages(harness);
@@ -6786,6 +6839,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       expect(first.timings.readCalls).toBe(0);
       serving(harness);
 
+      const calls = fenceCalls(harness);
       harness.writePaths.length = 0;
       const added = await startPages(harness, [ABOUT]);
       expect(added.ok, !added.ok ? added.errorMessage : "").toBe(true);
@@ -6797,10 +6851,52 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
             p.startsWith("/tmp/morph-preview-fence-") && p.endsWith(".json"),
         ),
       ).toEqual([]);
-      const fenceScriptsWritten = harness.writePaths.filter(
-        (p) => p.startsWith("/tmp/morph-preview-fence-") && p.endsWith(".cjs"),
+      // Claim and gate-passed each travel in their one exec; only the start,
+      // whose inline files have no bound, still writes its script first.
+      expect(
+        calls.filter((c) => c.call === "writeFile").map((c) => c.op),
+      ).toEqual(["start"]);
+      expect(calls.filter((c) => c.call === "exec").map((c) => c.op)).toEqual(
+        expect.arrayContaining(["claim", "start"]),
       );
-      expect(fenceScriptsWritten.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it("a warm route-delta add runs claim and gate-passed as one exec each, with no fence file written for them", async () => {
+      const harness = recording(createSession("ready"), manifestWithPages);
+      guarded(harness);
+      answering(harness);
+      const first = await startPages(harness, [], {}, { sourceGeneration: 1 });
+      expect(first.ok, !first.ok ? first.errorMessage : "").toBe(true);
+      serving(harness);
+      harness.commands.length = 0;
+      harness.killed.length = 0;
+
+      const calls = fenceCalls(harness);
+      const warmAdded = await startPages(harness, [ABOUT], {}, {
+        sourceGeneration: 2,
+        warmRouteDeltaOnly: {
+          addedSourcePath: "src/routes/about.tsx",
+          addedRoutePath: "/about",
+        },
+      });
+      expect(warmAdded.ok, !warmAdded.ok ? warmAdded.errorMessage : "").toBe(true);
+      if (!warmAdded.ok) return;
+      expect(warmAdded.timings.reusedProcess).toBe(true);
+      expect(harness.commands).toEqual([]);
+
+      const of = (op: string) => calls.filter((c) => c.op === op);
+      expect(of("claim").map((c) => c.call)).toEqual(["exec"]);
+      expect(of("gate-passed").map((c) => c.call)).toEqual(["exec"]);
+      for (const run of [...of("claim"), ...of("gate-passed")]) {
+        expect(run.command!.startsWith("node -e '")).toBe(true);
+      }
+      // The start still writes its script, then runs it.
+      expect(of("start").map((c) => c.call)).toEqual(["writeFile", "exec"]);
+      // The gate the start left was cleared by the inline run.
+      expect(
+        JSON.parse(harness.written.get(PREVIEW_FENCE_LEDGER_PATH)!).routeGate,
+      ).toBeUndefined();
+      expect(harness.written.get(ABOUT_ON_DISK)).toContain("/about");
     });
 
     it("warmRouteDeltaOnly applies a single fixed-page add on a running Start preview with zero staging RPCs", async () => {

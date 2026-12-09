@@ -29,6 +29,9 @@ import {
 import {
   fenceLedgerRouteGate,
   fencedWriteScriptSource,
+  PREVIEW_FENCE_INLINE_EXEC_MAX_BYTES,
+  runFencedWriteInSandbox,
+  type FenceSandbox,
   type FencedWriteRequest,
   type FencedWriteResult,
 } from "./preview-write-fence-sandbox";
@@ -1254,4 +1257,228 @@ describe("the container's start ownership", () => {
       manifest: null,
     });
   });
+});
+
+/**
+ * `runFencedWriteInSandbox` end to end: its command run by a real shell and
+ * a real `node`, its files written to the real disk, with the ledger and
+ * lock moved into the test's directory. `claim` and `gate-passed` travel in
+ * one exec (`node -e`), everything else and anything over the bound as a
+ * script file first.
+ */
+describe("the fence's one-exec transport", () => {
+  const MARKER = () => path.join(root, ".morph-preview-workspace");
+  const MANIFEST = () => path.join(root, ".morph-preview-manifest.json");
+  const claim = (seq: number, attemptId: string, attempt = 1) => ({
+    seq,
+    attempt,
+    attemptId,
+  });
+  const paths = () => ({ ledger, lock: path.join(dir, "fences.lock") });
+
+  /** The container: each call recorded, each command run by `shell -c`. */
+  function container(shell: "sh" | "bash" = "sh") {
+    const calls: Array<{ call: "writeFile" | "exec"; arg: string }> = [];
+    const sandbox: FenceSandbox = {
+      async writeFile(file, content) {
+        calls.push({ call: "writeFile", arg: file });
+        writeFileSync(file, content);
+      },
+      async exec(command) {
+        calls.push({ call: "exec", arg: command });
+        // Run from the test's directory: a relative name the script might
+        // touch lands here, where the test can see it.
+        const ran = spawnSync(shell, ["-c", command], {
+          cwd: dir,
+          encoding: "utf8",
+        });
+        return {
+          success: ran.status === 0,
+          exitCode: ran.status ?? -1,
+          stdout: ran.stdout,
+          stderr: ran.stderr,
+        };
+      },
+    };
+    return { sandbox, calls };
+  }
+  const ledgerText = () => readFileSync(ledger, "utf8");
+
+  it("runs claim and gate-passed as one exec and writes no file for them", async () => {
+    const { sandbox, calls } = container();
+    const owned = await runFencedWriteInSandbox(
+      sandbox,
+      { op: "claim", claim: claim(1, "a") },
+      paths(),
+    );
+    expect(owned.ownership).toBe("owner");
+    await runFencedWriteInSandbox(sandbox, { op: "gate-passed", id: "g" }, paths());
+
+    expect(calls.map((c) => c.call)).toEqual(["exec", "exec"]);
+    for (const { arg } of calls) expect(arg.startsWith("node -e '")).toBe(true);
+    expect(JSON.parse(ledgerText()).owner).toEqual(claim(1, "a"));
+  });
+
+  it("answers a claim exactly as the script-file run does", async () => {
+    writeFileSync(MARKER(), "fingerprint-x");
+    writeFileSync(MANIFEST(), "manifest-x");
+    const request: FencedWriteRequest = {
+      op: "claim",
+      claim: claim(3, "same"),
+      read: { fingerprintPath: MARKER(), manifestPath: MANIFEST() },
+    };
+    const inline = await runFencedWriteInSandbox(
+      container().sandbox,
+      request,
+      paths(),
+    );
+    const ledgerAfterInline = ledgerText();
+    rmSync(ledger);
+    const fromFile = run(request);
+
+    expect(inline).toEqual(fromFile);
+    expect(ledgerText()).toBe(ledgerAfterInline);
+    expect(inline.snapshot).toEqual({
+      fingerprint: "fingerprint-x",
+      ledger: ledgerAfterInline,
+      manifest: "manifest-x",
+    });
+  });
+
+  it("takes the script-file path for a request over the bound, with the same answer", async () => {
+    const { sandbox, calls } = container();
+    const big = claim(1, "x".repeat(PREVIEW_FENCE_INLINE_EXEC_MAX_BYTES));
+    const result = await runFencedWriteInSandbox(
+      sandbox,
+      { op: "claim", claim: big },
+      paths(),
+    );
+
+    expect(result.ownership).toBe("owner");
+    expect(calls.map((c) => c.call)).toEqual(["writeFile", "exec"]);
+    expect(calls[1]!.arg).toBe(`node ${calls[0]!.arg}`);
+    // The script removed itself, as it always has.
+    expect(existsSync(calls[0]!.arg)).toBe(false);
+    expect(JSON.parse(ledgerText()).owner).toEqual(big);
+  });
+
+  it("keeps the file path for every other op", async () => {
+    const { sandbox, calls } = container();
+    await runFencedWriteInSandbox(sandbox, { op: "claim", claim: claim(1, "a") }, paths());
+    calls.length = 0;
+    const served = await runFencedWriteInSandbox(
+      sandbox,
+      { op: "serve", claim: claim(1, "a") },
+      paths(),
+    );
+    const marked = await runFencedWriteInSandbox(
+      sandbox,
+      { op: "mark", claim: claim(1, "a"), marker: { path: MARKER(), content: "dirty:x" } },
+      paths(),
+    );
+    expect(served.ownership).toBe("owner");
+    expect(marked.marked).toBe(true);
+    expect(calls.map((c) => c.call)).toEqual(["writeFile", "exec", "writeFile", "exec"]);
+  });
+
+  it("refuses a superseded claim over the one-exec transport and leaves the owner", async () => {
+    const { sandbox, calls } = container();
+    expect(
+      (await runFencedWriteInSandbox(sandbox, { op: "claim", claim: claim(2, "b") }, paths()))
+        .ownership,
+    ).toBe("owner");
+    const before = ledgerText();
+    const lower = await runFencedWriteInSandbox(
+      sandbox,
+      {
+        op: "claim",
+        claim: claim(1, "a"),
+        read: { fingerprintPath: MARKER(), manifestPath: MANIFEST() },
+      },
+      paths(),
+    );
+    const retryOfLower = await runFencedWriteInSandbox(
+      sandbox,
+      { op: "claim", claim: claim(2, "b-old", 0) },
+      paths(),
+    );
+
+    expect(lower.ownership).toBe("superseded");
+    expect(lower.snapshot).toBeUndefined();
+    expect(retryOfLower.ownership).toBe("superseded");
+    expect(ledgerText()).toBe(before);
+    expect(calls.every((c) => c.call === "exec")).toBe(true);
+  });
+
+  it("an old gate's pass over the one-exec transport does not clear a newer gate; its own does", async () => {
+    const gatedStart = (id: string, marker: string, expected: string | null) =>
+      run({
+        op: "start",
+        root,
+        staging: null,
+        files: [],
+        prune: [],
+        versions: {},
+        marker: { path: MARKER(), dirty: "dirty:start", expected },
+        commit: { marker, manifest: { path: MANIFEST(), content: marker } },
+        gate: {
+          id,
+          processId: "proc-1",
+          added: ["src/routes/about.tsx"],
+          removed: [],
+        },
+      } as FencedWriteRequest);
+    const gateOf = () =>
+      (JSON.parse(ledgerText()) as { routeGate?: { id: string } }).routeGate;
+    const { sandbox } = container();
+
+    expect(gatedStart("gate-1", "fingerprint-1", null).committed).toBe(true);
+    expect(gatedStart("gate-2", "fingerprint-2", "fingerprint-1").committed).toBe(true);
+    expect(gateOf()?.id).toBe("gate-2");
+
+    await runFencedWriteInSandbox(sandbox, { op: "gate-passed", id: "gate-1" }, paths());
+    expect(gateOf()?.id).toBe("gate-2");
+    await runFencedWriteInSandbox(sandbox, { op: "gate-passed", id: "gate-2" }, paths());
+    expect(gateOf()).toBeUndefined();
+    expect(JSON.parse(ledgerText()).committed).toBe("fingerprint-2");
+  });
+
+  it.each(["sh", "bash"] as const)(
+    "carries hostile request text byte for byte and runs none of it (%s)",
+    async (shell) => {
+      const hostile = [
+        "a'b\"c",
+        `$(touch ${dir}/pwned-subst)`,
+        `\`touch ${dir}/pwned-backtick\``,
+        `'; touch ${dir}/pwned-quote; echo '`,
+        "$HOME ${PATH} \\ \\n",
+        "line one\nline two\r\n\t",
+        "   é 😀 \u0001",
+      ].join("|");
+      // A file the script must never take for its own under `node -e`.
+      writeFileSync(path.join(dir, "[eval]"), "not the script");
+      // Relative on purpose: run from `dir`, an injected touch lands there.
+      const fingerprintPath = path.join(root, "fp'$(touch pwned-path)`x`.txt");
+      writeFileSync(fingerprintPath, "fingerprint-hostile");
+      const { sandbox, calls } = container(shell);
+
+      const result = await runFencedWriteInSandbox(
+        sandbox,
+        {
+          op: "claim",
+          claim: claim(7, hostile),
+          read: { fingerprintPath, manifestPath: MANIFEST() },
+        },
+        paths(),
+      );
+      await runFencedWriteInSandbox(sandbox, { op: "gate-passed", id: hostile }, paths());
+
+      expect(calls.map((c) => c.call)).toEqual(["exec", "exec"]);
+      expect(result.ownership).toBe("owner");
+      expect(result.snapshot?.fingerprint).toBe("fingerprint-hostile");
+      expect(JSON.parse(ledgerText()).owner).toEqual(claim(7, hostile));
+      expect(readdirSync(dir).filter((name) => name.startsWith("pwned"))).toEqual([]);
+      expect(readFileSync(path.join(dir, "[eval]"), "utf8")).toBe("not the script");
+    },
+  );
 });

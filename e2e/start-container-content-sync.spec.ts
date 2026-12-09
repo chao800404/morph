@@ -698,6 +698,43 @@ test.describe("Start preview content sync on the container transport", () => {
   test("a page with ssr: false or data-only, added then deleted, is served by the same dev server", async ({
     page,
   }) => {
+    // The editor owns the frame's route: on every document the frame loads it
+    // sends its own page back (set-route on the frame's ready), so a page this
+    // test loads by URL is on screen only until then, often for less than one
+    // Playwright retry. Record, in the frame's own document, the first
+    // route-delta page that renders visibly; the editor's client
+    // navigation keeps the document, so the record outlives the page.
+    await page.context().addInitScript(() => {
+      if (!/^pv-/.test(location.hostname)) return;
+      const target = window as unknown as { __routeDeltaSeen?: { slug: string | null } };
+      const record = () => {
+        if (target.__routeDeltaSeen) return true;
+        const element = document.querySelector("main[data-route-delta-page]");
+        const box = element?.getBoundingClientRect();
+        if (!element || !box || box.width === 0 || box.height === 0) return false;
+        // What toBeVisible counts as visible: a box and no visibility: hidden.
+        if (!element.checkVisibility({ visibilityProperty: true })) return false;
+        target.__routeDeltaSeen = { slug: element.getAttribute("data-route-delta-page") };
+        return true;
+      };
+      const observer = new MutationObserver(() => {
+        if (record()) observer.disconnect();
+      });
+      observer.observe(document, { childList: true, subtree: true });
+      // A box can appear without a DOM change (a stylesheet arriving).
+      const timer = setInterval(() => {
+        if (record()) clearInterval(timer);
+      }, 50);
+    });
+    /** The route-delta page this frame document has rendered, if any. */
+    const routeDeltaSeen = (frame: Frame) =>
+      frame
+        .evaluate(
+          () =>
+            (window as unknown as { __routeDeltaSeen?: { slug: string | null } })
+              .__routeDeltaSeen?.slug ?? null,
+        )
+        .catch(() => null);
     const scope = themeScopeFromEditorPath(EDITOR_PATH!);
     type StartSeen = { at: number; body: unknown };
     const starts: StartSeen[] = [];
@@ -783,8 +820,25 @@ test.describe("Start preview content sync on the container transport", () => {
         shownMs: shown ? Date.now() - loadStartedAt : null,
       };
     };
-    /** Loads `path` and, once Start's client has booted, counts `selector`. */
-    const absentInFrame = async (frame: Frame, url: string, selector: string) => {
+    /** Loads route-delta page `slug` as the frame's document; whether it rendered, and when. */
+    const routeDeltaShownInFrame = async (frame: Frame, url: string, slug: string) => {
+      const loadStartedAt = Date.now();
+      const response = await frame
+        .goto(url, { waitUntil: "commit", timeout: 60_000 })
+        .catch(() => null);
+      const shown = await expect
+        .poll(() => routeDeltaSeen(frame), { timeout: 60_000 })
+        .toBe(slug)
+        .then(() => true)
+        .catch(() => false);
+      return {
+        status: response?.status() ?? 0,
+        shown,
+        shownMs: shown ? Date.now() - loadStartedAt : null,
+      };
+    };
+    /** Loads `url` and, once Start's client has booted, whether route-delta page `slug` rendered. */
+    const absentInFrame = async (frame: Frame, url: string, slug: string) => {
       const response = await frame
         .goto(url, { waitUntil: "commit", timeout: 60_000 })
         .catch(() => null);
@@ -804,9 +858,11 @@ test.describe("Start preview content sync on the container transport", () => {
         .then(() => true)
         .catch(() => false);
       // The page, were it still served, renders in the browser: give the
-      // client the same time it had to show it after the add.
-      const appeared = await expect(frame.locator(selector).first())
-        .toBeVisible({ timeout: 10_000 })
+      // client the same time it had to show it after the add. Recorded in the
+      // document, so a page the editor takes away between two retries counts.
+      const appeared = await expect
+        .poll(() => routeDeltaSeen(frame), { timeout: 10_000 })
+        .toBe(slug)
         .then(() => true)
         .catch(() => false);
       return { status: response?.status() ?? 0, booted, appeared };
@@ -843,7 +899,6 @@ test.describe("Start preview content sync on the container transport", () => {
         const slug = `route-delta-csr-${randomUUID().slice(0, 8)}`;
         const routePath = `/${slug}`;
         const file = `src/routes/${slug}.tsx`;
-        const ownPage = `main[data-route-delta-page="${slug}"]`;
         const routeUrl = new URL(routePath, homeUrl).href;
 
         // ---- add ----
@@ -860,7 +915,7 @@ test.describe("Start preview content sync on the container transport", () => {
           status: 0,
           body: "",
         }));
-        const addShown = await loadInFrame(frame, routeUrl, ownPage);
+        const addShown = await routeDeltaShownInFrame(frame, routeUrl, slug);
         const addToShownMs = addShown.shown ? Date.now() - addedAt : null;
         const homeAfterAdd = await loadInFrame(frame, homeUrl, HERO);
 
@@ -875,7 +930,7 @@ test.describe("Start preview content sync on the container transport", () => {
           status: 0,
           body: "",
         }));
-        const afterDelete = await absentInFrame(frame, routeUrl, ownPage);
+        const afterDelete = await absentInFrame(frame, routeUrl, slug);
         const deleteToCheckedMs = Date.now() - deletedAt;
         const homeAfterDelete = await loadInFrame(frame, homeUrl, HERO);
 
