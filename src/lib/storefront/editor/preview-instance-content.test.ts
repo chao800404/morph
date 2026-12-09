@@ -679,6 +679,8 @@ describe("createInstanceContentReplay", () => {
         ]);
         expect(h.unconfirmed()).toBe(1);
         expect(h.readFailures()).toBe(0);
+        // Given up: the round is no longer this replay's to send.
+        expect(h.replay.owes("frame-0", 2)).toBe(false);
         // A late answer changes nothing; nor does more time.
         h.replay.routeApplied("frame-0", 2, request, "/inline-reload-defer");
         await vi.advanceTimersByTimeAsync(10_000);

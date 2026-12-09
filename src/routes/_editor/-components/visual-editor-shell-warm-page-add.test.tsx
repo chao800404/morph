@@ -8,8 +8,17 @@ import {
   within,
 } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
+import { INSTANCE_REPLAY_CONFIRM_TIMEOUT_MS } from "@/lib/storefront/editor/preview-instance-content";
 import { postEditorToPreviewMessage } from "@/lib/storefront/editor/preview-protocol";
 import { useEditorWriteGateStore } from "@/lib/storefront/store/editor-write-gate-store";
 import { useThemeWorkspaceStore } from "@/lib/storefront/store/theme-workspace-store";
@@ -1824,35 +1833,131 @@ function AboutRoute() {
         await flush();
       };
 
-      for (const order of ["route answer first", "page report first"] as const) {
-        it(`posts nothing before its read answers, then every section once (${order})`, async () => {
-          const { from, finishRead } = await replacementDocument("delayed");
-          await arrives(order);
-          expect(tokenPosts(from)).toEqual([]);
+      it("the route answer posts nothing before the read answers, then every section once", async () => {
+        const { from, finishRead } = await replacementDocument("delayed");
+        await arrives("route answer first");
+        expect(tokenPosts(from)).toEqual([]);
 
+        await act(async () => {
+          finishRead();
+        });
+        await waitFor(() =>
+          expect(tokenPosts(from)).toEqual(["footer", "header"]),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+        await flush();
+        expect(tokenPosts(from)).toEqual(["footer", "header"]);
+      });
+
+      it("the route answer posts every section once when the read has already answered", async () => {
+        const { from } = await replacementDocument("completed");
+        expect(tokenPosts(from)).toEqual([]);
+        await arrives("route answer first");
+        await waitFor(() =>
+          expect(tokenPosts(from)).toEqual(["footer", "header"]),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+        await flush();
+        expect(tokenPosts(from)).toEqual(["footer", "header"]);
+      });
+
+      // The report of the page is not the replay's word for "on the route",
+      // and what it re-sends is as before this replay had a say: the page
+      // becomes ready, and the route answer adds only the replay's batch.
+      for (const read of ["delayed", "completed"] as const) {
+        it(`becomes ready when the page is reported before the route is answered (read ${read})`, async () => {
+          const { from, finishRead } = await replacementDocument(read);
+          await arrives("page report first");
           await act(async () => {
             finishRead();
           });
-          await waitFor(() =>
-            expect(tokenPosts(from)).toEqual(["footer", "header"]),
-          );
           await waitFor(() => expect(syncing()).toBe(false));
           await flush();
-          expect(tokenPosts(from)).toEqual(["footer", "header"]);
-        });
-
-        it(`posts every section once when its read has already answered (${order})`, async () => {
-          const { from } = await replacementDocument("completed");
-          expect(tokenPosts(from)).toEqual([]);
-          await arrives(order);
-          await waitFor(() =>
-            expect(tokenPosts(from)).toEqual(["footer", "header"]),
-          );
-          await waitFor(() => expect(syncing()).toBe(false));
+          const sent = tokenPosts(from);
+          expect(new Set(sent)).toEqual(new Set(["footer", "header"]));
           await flush();
-          expect(tokenPosts(from)).toEqual(["footer", "header"]);
+          expect(tokenPosts(from)).toEqual(sent);
         });
       }
+
+      /** The shell's timers on a faked clock that also moves with real time. */
+      const fakeClock = () => {
+        vi.useFakeTimers({
+          toFake: [
+            "setTimeout",
+            "clearTimeout",
+            "setInterval",
+            "clearInterval",
+            "Date",
+          ],
+          shouldAdvanceTime: true,
+        });
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+      };
+      const replayWaitRunsOut = () =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(
+            INSTANCE_REPLAY_CONFIRM_TIMEOUT_MS + 500,
+          );
+        });
+
+      it("a route answer that comes after the replay's wait ran out still makes the page ready, the page reported first", async () => {
+        fakeClock();
+        const { from } = await replacementDocument("completed");
+        await reportsPage("/about");
+        await replayWaitRunsOut();
+        await answersRoute("/about");
+        await waitFor(() =>
+          expect(new Set(tokenPosts(from))).toEqual(
+            new Set(["footer", "header"]),
+          ),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+      });
+
+      it("a route answer that comes after the replay gave up, the read still out, sends no copy the replay held back", async () => {
+        fakeClock();
+        const { from, finishRead } = await replacementDocument("delayed");
+        await replayWaitRunsOut();
+        expect(toast.warning).toHaveBeenCalled();
+        await answersRoute("/about");
+        await reportsPage("/about");
+        await flush();
+        expect(tokenPosts(from)).toEqual([]);
+
+        // Given up is final, as it was: the read answering sends nothing.
+        await act(async () => {
+          finishRead();
+        });
+        await flush();
+        await flush();
+        expect(tokenPosts(from)).toEqual([]);
+      });
+    });
+
+    it("in the first ready round, a page the frame reports and never answers for still gets its layout sections, and a late answer sends none again", async () => {
+      aboutTheme();
+      const { openRoute } = await mountWarmStartEditor({
+        tree: layoutTree([ABOUT_FILE]),
+        context: layoutContext,
+        liveFrame: true,
+      });
+      await waitFor(() => expect(syncing()).toBe(false));
+
+      const from = log.length;
+      await openRoute("/about");
+      await reportsPage("/about");
+      await waitFor(() =>
+        expect(presentedFor("/about", from)).toEqual(["footer", "header"]),
+      );
+      await waitFor(() => expect(syncing()).toBe(false));
+
+      await answersRoute("/about");
+      await flush();
+      expect(tokenPosts(from)).toEqual(["footer", "header"]);
+      expect(syncing()).toBe(false);
     });
 
     it("in the first ready round, a page the frame reports before it answers for it gets each layout section once", async () => {
