@@ -1287,12 +1287,23 @@ const EditorCodeWorkspaceContent = forwardRef<
         return draftContentsRef.current[path];
       }
       if (path === activeFilePath) {
-        const modelContent = editorRef.current?.getModel?.()?.getValue?.();
+        // Monaco swaps models after the render that opens a file, so in that
+        // render the current model is still the previous file's: read it only
+        // when its URI is this file's.
+        const model = editorRef.current?.getModel?.();
+        const monaco = monacoRef.current;
+        const modelContent =
+          model &&
+          monaco &&
+          model.uri?.toString() ===
+            monaco.Uri.parse(getThemeModelUri(workspaceScope, path)).toString()
+            ? model.getValue?.()
+            : undefined;
         if (typeof modelContent === "string") return modelContent;
       }
       return getInitialEditorContent(path);
     },
-    [activeFilePath, getInitialEditorContent],
+    [activeFilePath, getInitialEditorContent, workspaceScope],
   );
 
   const syncCombinedDirtyPaths = useCallback(
