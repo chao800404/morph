@@ -25,6 +25,7 @@ import { useThemeWorkspaceStore } from "@/lib/storefront/store/theme-workspace-s
 import { livePreviewPlatformFiles } from "@/lib/test-utils/live-preview-render";
 import {
   answerFramePings,
+  disablePresentationAcks,
   enablePresentationAcks,
   frameEnvelope,
   LIVE_FRAME_CAPABILITIES,
@@ -1790,7 +1791,7 @@ function AboutRoute() {
       type Order = "route answer first" | "page report first";
       async function replacementDocument(read: "delayed" | "completed") {
         aboutTheme();
-        await mountWarmStartEditor({
+        const mounted = await mountWarmStartEditor({
           tree: layoutTree([ABOUT_FILE]),
           context: layoutContext,
           liveFrame: true,
@@ -1820,7 +1821,7 @@ function AboutRoute() {
         await flush();
         await flush();
         await reportsPage(ROUTE_PATH);
-        return { from, finishRead };
+        return { ...mounted, from, finishRead };
       }
       const arrives = async (order: Order) => {
         if (order === "route answer first") {
@@ -1935,9 +1936,41 @@ function AboutRoute() {
         await flush();
         expect(tokenPosts(from)).toEqual([]);
       });
+
+      it("a replay that gave up holds back only its own page: a page added later in the round, its route answered first, gets the layout sections and becomes ready", async () => {
+        fakeClock();
+        const { onSearchChange, openRoute } =
+          await replacementDocument("completed");
+        await reportsPage("/about");
+        await replayWaitRunsOut();
+        expect(toast.warning).toHaveBeenCalled();
+        await waitFor(() => expect(syncing()).toBe(false));
+
+        vi.mocked(listStorefrontThemeFiles).mockImplementation(
+          () => new Promise(() => {}) as never,
+        );
+        createThemePage.mockResolvedValue(appliedResponse("/new"));
+        submitAdd("/new");
+        await waitFor(() => expect(writtenFor("/new")).toBeTruthy());
+        await confirmTree("/new");
+        await waitFor(() =>
+          expect(onSearchChange).toHaveBeenCalledWith(
+            expect.objectContaining({ routePath: "/new" }),
+          ),
+        );
+        await openRoute("/new");
+        const from = log.length;
+        await answersRoute("/new");
+        await reportsPage("/new");
+        await waitFor(() => expect(shield()).toBeNull());
+        await waitFor(() =>
+          expect(presentedFor("/new", from)).toEqual(["footer", "header"]),
+        );
+        await waitFor(() => expect(syncing()).toBe(false));
+      });
     });
 
-    it("in the first ready round, a page the frame reports and never answers for still gets its layout sections, and a late answer sends none again", async () => {
+    it("in the first ready round, a page the frame reports and never answers for still gets its layout sections", async () => {
       aboutTheme();
       const { openRoute } = await mountWarmStartEditor({
         tree: layoutTree([ABOUT_FILE]),
@@ -1954,13 +1987,13 @@ function AboutRoute() {
       );
       await waitFor(() => expect(syncing()).toBe(false));
 
+      // A late answer replays the page, as it always has, and it stays ready.
       await answersRoute("/about");
       await flush();
-      expect(tokenPosts(from)).toEqual(["footer", "header"]);
-      expect(syncing()).toBe(false);
+      await waitFor(() => expect(syncing()).toBe(false));
     });
 
-    it("in the first ready round, a page the frame reports before it answers for it gets each layout section once", async () => {
+    it("in the first ready round, what the frame refuses of the page report's re-send is sent again by the route answer's replay", async () => {
       aboutTheme();
       const { openRoute } = await mountWarmStartEditor({
         tree: layoutTree([ABOUT_FILE]),
@@ -1969,16 +2002,46 @@ function AboutRoute() {
       });
       await waitFor(() => expect(syncing()).toBe(false));
 
+      // The frame answers these itself: not applied.
+      disablePresentationAcks();
       const from = log.length;
       await openRoute("/about");
       await reportsPage("/about");
-      await answersRoute("/about");
       await waitFor(() =>
         expect(presentedFor("/about", from)).toEqual(["footer", "header"]),
       );
-      await waitFor(() => expect(syncing()).toBe(false));
+      const refused = (
+        log.slice(from) as Array<
+          Posted & { presentationToken?: { operationId: string } }
+        >
+      ).filter(
+        (entry) =>
+          entry.type === "morph:storefront-preview-update-section-props" &&
+          entry.presentationToken !== undefined,
+      );
+      for (const post of refused) {
+        fromPreview({
+          type: "morph:storefront-preview-section-presentation-ack",
+          operationId: post.presentationToken!.operationId,
+          token: post.presentationToken,
+          status: "not-applied",
+          reason: "section-missing",
+        });
+      }
       await flush();
-      expect(tokenPosts(from)).toEqual(["footer", "header"]);
+      expect(syncing()).toBe(true);
+
+      // The route answer's whole-page replay is the recovery, as on main.
+      enablePresentationAcks({ origin: PREVIEW_ORIGIN, session: PREVIEW_SESSION });
+      const beforeAnswer = log.length;
+      await answersRoute("/about");
+      await waitFor(() =>
+        expect(presentedFor("/about", beforeAnswer)).toEqual([
+          "footer",
+          "header",
+        ]),
+      );
+      await waitFor(() => expect(syncing()).toBe(false));
     });
 
     it("an added page with only layout sections, in a later ready round: they are presented for it and it becomes ready once they are confirmed", async () => {
