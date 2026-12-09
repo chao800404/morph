@@ -144,6 +144,7 @@ const liftPreview: PageAddPreview = {
   routePath: "/about",
   sourceGeneration: 12,
   status: "preparing",
+  armed: true,
   requestFloor: 3,
   startedAt: 1_000,
   routeAnswered: { key: "k", round: 2, requestId: 5 },

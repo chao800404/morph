@@ -2097,15 +2097,21 @@ describe("early Added: the page is listed before its preview sync answers", () =
         "storefront-1",
         "theme-1",
       ).queryKey;
+      const startedAtPage = (current: unknown) => {
+        const answer = current as { data: Record<string, unknown> };
+        return { ...answer, data: { ...answer.data, sourceGeneration: 4 } };
+      };
+      // Any start asked from here on answers the same.
+      vi.mocked(startThemePreviewServer).mockResolvedValue(
+        startedAtPage(client.getQueryData(startKey)) as never,
+      );
       await act(async () => {
-        client.setQueryData(startKey, (current: unknown) => {
-          const answer = current as { data: Record<string, unknown> };
-          return {
-            ...answer,
-            data: { ...answer.data, sourceGeneration: 4 },
-          } as never;
-        });
+        client.setQueryData(startKey, (current: unknown) =>
+          startedAtPage(current) as never,
+        );
       });
+      // The query tells the editor of its new answer in a later task.
+      await flush();
       reloadFrameDocument();
       fromPreview({
         type: "morph:storefront-preview-ready",
