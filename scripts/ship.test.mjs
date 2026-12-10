@@ -107,6 +107,7 @@ describe("the expected set of checks", () => {
       CONTAINER_PRESENTATION_ACK_CHECK,
       "Editor E2E container publish acceptance",
       "Editor E2E container Starter upgrade publish acceptance",
+      "Editor E2E container Start render modes acceptance",
       "Editor E2E container socket, content sync and case E acceptance",
       SANDBOX_PRERENDER_SMOKE_CHECK,
     ]);

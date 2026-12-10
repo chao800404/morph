@@ -86,6 +86,7 @@ test("every script the container acceptance job runs is a rule or excluded with 
     "editor-e2e-container",
     "editor-e2e-container-publish",
     "editor-e2e-container-starter-publish",
+    "editor-e2e-container-render-modes",
     "editor-e2e-container-preview",
   ]
     .map((key) => withoutComments(jobBlock(workflow, key)))

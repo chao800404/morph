@@ -52,6 +52,7 @@ export const CONTAINER_PRESENTATION_ACK_CHECK =
 export const CONTAINER_STAGE3_CHECKS = [
   "Editor E2E container publish acceptance",
   "Editor E2E container Starter upgrade publish acceptance",
+  "Editor E2E container Start render modes acceptance",
   "Editor E2E container socket, content sync and case E acceptance",
 ];
 

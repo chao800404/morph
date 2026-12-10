@@ -108,6 +108,8 @@ const STAGE3_JOBS = {
       spec: "native-compat-published.spec.ts",
       target: "native-compat-published.mjs",
     },
+  ],
+  "editor-e2e-container-render-modes": [
     {
       label: "render modes hidden",
       id: "render_modes_hidden",
@@ -839,7 +841,8 @@ const E2E_JOBS = {
   "editor-e2e-container": 33,
   "editor-e2e-container-presentation-ack": 33,
   "editor-e2e-container-publish": 64,
-  "editor-e2e-container-starter-publish": 95,
+  "editor-e2e-container-starter-publish": 55,
+  "editor-e2e-container-render-modes": 63,
   "editor-e2e-container-preview": 58,
 };
 /**
@@ -1407,7 +1410,7 @@ test("every Chromium install reads only the runner's signed Ubuntu sources, secu
       "- name: Install Chromium for Playwright",
     ),
   );
-  // The five container jobs: the only jobs that still install Chromium on the
+  // The six container jobs: the only jobs that still install Chromium on the
   // host. The two Docker-free shard jobs run in the Playwright image.
   assert.deepEqual(
     [...installers].sort(),
@@ -1416,6 +1419,7 @@ test("every Chromium install reads only the runner's signed Ubuntu sources, secu
       "editor-e2e-container-presentation-ack",
       "editor-e2e-container-preview",
       "editor-e2e-container-publish",
+      "editor-e2e-container-render-modes",
       "editor-e2e-container-starter-publish",
     ],
     "every job that installs Chromium on the host",
