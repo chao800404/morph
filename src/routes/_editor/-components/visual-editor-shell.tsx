@@ -519,6 +519,7 @@ import {
   astroInspectorFields,
   astroSharedInspectorFieldKeys,
   astroWriteIdentityForProof,
+  structuralListReplayPath,
 } from "@/lib/storefront/editor/astro-inspector-write";
 import type { EditorAstroContent } from "./editor-astro-content-fields";
 import {
@@ -3661,6 +3662,12 @@ export function VisualEditorShell({
       // the undo silently; writing the drawn defaults would pin them.
       const { restore, reset } = contentUndoSteps(baseline, entry.props);
       const historySourceGeneration = entry.expectedSourceGeneration;
+      // One list action (an Inspector reorder keeps the list's length) is
+      // replayed as the one change to its list it was made as.
+      const structuralPath = structuralListReplayPath(entry);
+      const structuralInput = structuralPath
+        ? { inputFieldPath: structuralPath }
+        : {};
       const entryId = history.record(
         fenceSectionHistory(entry.sectionId, templateId, {
           label: "Content",
@@ -3692,6 +3699,7 @@ export function VisualEditorShell({
               return contentChangeRef.current?.(entry.sectionId, restore, {
                 historySourceGeneration,
                 historyAttempt: attempt,
+                ...structuralInput,
               });
             }
             noteHistoryStepAnswered(attempt, basisDraftGeneration);
@@ -3700,6 +3708,7 @@ export function VisualEditorShell({
             contentChangeRef.current?.(entry.sectionId, entry.props, {
               historySourceGeneration: entry.expectedSourceGeneration,
               historyAttempt: attempt,
+              ...structuralInput,
             }),
         }),
       );

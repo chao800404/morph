@@ -7,6 +7,7 @@ import {
   astroInspectorFields,
   astroSharedInspectorFieldKeys,
   astroWriteIdentityForProof,
+  structuralListReplayPath,
 } from "./astro-inspector-write";
 
 /**
@@ -587,5 +588,69 @@ describe("astroInspectorFields", () => {
         codeOnly: "controlled-by-code",
       });
     });
+  });
+});
+
+// D2 row 26: an Inspector reorder is undone and redone as one change to its
+// list. Only a write that was exactly one list action on a top-level list.
+describe("structuralListReplayPath", () => {
+  const field = { value: [], sourceGeneration: 1 };
+  it("names the list of a write that was one list action and nothing else", () => {
+    expect(
+      structuralListReplayPath({
+        props: { items: [{ id: "b" }, { id: "a" }] },
+        fields: { items: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBe("items");
+  });
+
+  it("names nothing for a row field edit, a plain field, or a list no action named", () => {
+    expect(
+      structuralListReplayPath({
+        props: { items: [{ id: "a", title: "x" }] },
+        fields: { "items.0.title": field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { title: "x" },
+        fields: { title: field },
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { items: [] },
+        fields: { items: field },
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({ props: { items: [] }, listActionPaths: ["items"] }),
+    ).toBeUndefined();
+  });
+
+  it("names nothing when the write carried anything besides the list", () => {
+    expect(
+      structuralListReplayPath({
+        props: { items: [], title: "x" },
+        fields: { items: field, title: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { items: [], title: "x" },
+        fields: { items: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { items: "not a list" },
+        fields: { items: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
   });
 });

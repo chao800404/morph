@@ -290,3 +290,33 @@ export function astroSharedInspectorFieldKeys(
       .map((field) => field.key),
   );
 }
+
+/**
+ * D2 row 26: the list a saved write changed as one structural action, if
+ * that is all it was: the path its Undo and Redo are staged on.
+ *
+ * A reorder keeps the list's length. Replayed with no named path, the
+ * history run would be staged leaf by leaf (every field of both moved
+ * rows, each recording the row now at its index) and refused as made on
+ * rows that moved (Mac run d2a-list-2245ede: "Could not undo"). Named, it
+ * is one change to the list, as Start's canvas reorder replays its own
+ * (`inputFieldPath: listPath`). For Add and Remove the length differs and
+ * the staging is this one either way.
+ *
+ * Only a write whose one staged field is a top-level list a list action
+ * named, and which wrote nothing else: anything more is replayed as before.
+ */
+export function structuralListReplayPath(entry: {
+  props: Readonly<Record<string, unknown>>;
+  fields?: Readonly<Record<string, unknown>>;
+  listActionPaths?: readonly string[];
+}): string | undefined {
+  const staged = entry.fields ? Object.keys(entry.fields) : [];
+  if (staged.length !== 1) return undefined;
+  const path = staged[0]!;
+  if (path.includes(".")) return undefined;
+  if (!entry.listActionPaths?.includes(path)) return undefined;
+  const written = Object.keys(entry.props);
+  if (written.length !== 1 || written[0] !== path) return undefined;
+  return Array.isArray(entry.props[path]) ? path : undefined;
+}
