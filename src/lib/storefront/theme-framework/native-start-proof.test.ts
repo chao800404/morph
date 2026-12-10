@@ -712,6 +712,36 @@ describe("a native Start build's SDK resolution proof", () => {
     ).toMatch(/does not reach Morph's copy of it/);
   });
 
+  it("holds a plugin-made importer's chunk to the same reachability, by its own id", () => {
+    // The plugin records a virtual importer by its id ("\0..."), in the edge
+    // and in the chunk that holds it (native-start-proof.bundler.test.ts).
+    const VIRTUAL = "\0virtual:sdk-reader";
+    const reader = (code: string): Chunk => ({
+      file: "assets/reader.js",
+      code,
+      modules: [VIRTUAL],
+    });
+    const server = (readerCode: string): Chunk[] => [
+      {
+        file: "index.js",
+        code: 'import "./assets/reader.js";import "./assets/sdk.js";export default {};',
+        modules: [CONTENT],
+        isEntry: true,
+      },
+      reader(readerCode),
+      DEFAULT_SERVER[1]!,
+    ];
+    const serverEdges = [edge(), edge({ importer: VIRTUAL })];
+    expect(
+      refusal(build({ server: server('import "./sdk.js";export const r=1;'), serverEdges })),
+    ).toBeNull();
+    expect(
+      refusal(build({ server: server("export const r=1;"), serverEdges })),
+    ).toBe(
+      "NATIVE_PROOF_SDK_RESOLUTION: the ssr environment imports @morph/sdk/start (virtual:sdk-reader), but the code the build wrote for it does not reach Morph's copy of it. A Vite plugin replaces or drops that module, or redirects the import; remove it.",
+    );
+  });
+
   it("refuses a chunk rewritten or removed after the bundle was generated (writeBundle)", () => {
     expect(
       refusal(
@@ -1174,4 +1204,4 @@ describe("the native production admission", () => {
 
 /** sha256 of `nativeResolutionPluginSource()`. */
 const PLUGIN_SHA256 =
-  "ea3a4c45bb77520834d6bc4db6ba8af36e14cda3fadbcefdb55418c1d15b43d1";
+  "838fad9357c0e6b656619e103cc0ff5b5f7c8e27e572ec41ae7a8fd3150cbcc1";

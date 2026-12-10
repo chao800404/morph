@@ -174,7 +174,15 @@ export function nativeStartSdkFiles(nonce: string): ReadonlyArray<{
  *   resolved here, with the request's own options, and that answer is what
  *   the bundler uses. `buildEnd` records it, and it must be among the
  *   module's static imports. A static import another resolver answered
- *   first has no such edge and is refused.
+ *   first has no such edge and is refused, even when it answered with
+ *   Morph's own file: Rolldown's module info lists imported ids without
+ *   their specifiers, so only this hook's answer ties an edge to a name.
+ * - Those answers are kept per Vite environment and per build (Start runs
+ *   one plugin instance for its client and SSR builds), and only the ones
+ *   given while the bundler resolves the importer's own imports: after its
+ *   last transform (`transform`, ordered last) and before `moduleParsed`.
+ *   A plugin's own `this.resolve()` while transforming the module is not an
+ *   edge and is not kept.
  * - `resolveDynamicImport`: each `import()` of a reserved name is resolved
  *   here and that answer is what the bundler uses, so a dynamic edge is the
  *   one the bundler made for that name in that module. `buildEnd` records
@@ -277,6 +285,10 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
     const at = where(id);
     return at.path ? at.path + at.query : null;
   };
+  // A module as the edges and the chunks name it: its workspace path, or a
+  // plugin-made module's own id ("\0..."), which no path can be, so a
+  // virtual importer's chunk is found and checked like any other.
+  const ref = (id) => key(id) ?? (where(id).virtual ? String(id).replace(/\\/g, "/") : null);
   const describe = (environment) => {
     const name = environment && typeof environment.name === "string" ? environment.name : "default";
     const config = environment && environment.config ? environment.config : {};
@@ -297,8 +309,28 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
   // Where the bundler was told each import of a reserved name goes: this
   // plugin's own answer to resolveId (a static import) or to
   // resolveDynamicImport (an import()), by importer and name.
-  const boundStatic = new Map();
-  const bound = new Map();
+  //
+  // Kept per Vite environment, and started afresh when that environment's
+  // build starts: TanStack Start runs one instance of every plugin for its
+  // client and SSR builds (builder.sharedPlugins), and one environment's
+  // answer is never evidence for the other's edge.
+  //
+  // And only answers given while the bundler resolves the importer's own
+  // imports: after the module's last transform (this plugin's, ordered last)
+  // and before moduleParsed, which the bundler calls once those imports are
+  // resolved. A plugin's own this.resolve() carries the same options as the
+  // bundler's request, and the module info lists imported ids without their
+  // specifiers, so the window is what tells the two apart. A resolution a
+  // plugin asks for while transforming the module is outside it.
+  const states = new Map();
+  const environmentOf = (context) =>
+    context && context.environment && typeof context.environment.name === "string" ? context.environment.name : "default";
+  const freshState = () => ({ resolving: new Set(), boundStatic: new Map(), bound: new Map() });
+  const stateOf = (context) => {
+    const name = environmentOf(context);
+    if (!states.has(name)) states.set(name, freshState());
+    return states.get(name);
+  };
   const bindingKey = (importer, specifier) => String(importer) + "\n" + specifier;
   const bind = (map, importer, specifier, resolved) => {
     const entry = bindingKey(importer, specifier);
@@ -308,21 +340,40 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
   return {
     name: "morph:native-resolution",
     enforce: "post",
+    buildStart() {
+      states.set(environmentOf(this), freshState());
+    },
+    // Last of the transforms (enforce "post", order "post", added after the
+    // project's plugins): the module's code is final, and the bundler
+    // resolves its imports next.
+    transform: {
+      order: "post",
+      handler(_code, id) {
+        stateOf(this).resolving.add(id);
+        return null;
+      },
+    },
+    moduleParsed(info) {
+      if (info && info.id) stateOf(this).resolving.delete(info.id);
+    },
     // A static import of a reserved name, answered first ("pre") with what
     // the rest of the resolvers give for the very same request (its kind,
     // attributes and options), and kept: the edge recorded is the one the
     // bundler made, not a second resolution after the build that a plugin
     // could answer differently (by the request's kind, or by when it is
     // asked). A resolver ordered before this one that answers leaves no
-    // entry here, and such an import is not proven.
+    // entry here, and such an import is not proven, even when it answers
+    // with Morph's own file: nothing else ties an edge to its specifier.
     resolveId: {
       order: "pre",
       async handler(source, importer, options) {
         if (typeof source !== "string" || !RESERVED.test(source) || !importer) return null;
         const kind = options && options.kind;
         if (kind && kind !== "import-statement") return null;
+        const state = stateOf(this);
+        if (!state.resolving.has(importer)) return null;
         const resolved = await this.resolve(source, importer, { ...(options || {}), skipSelf: true });
-        bind(boundStatic, importer, source, resolved);
+        bind(state.boundStatic, importer, source, resolved);
         return resolved;
       },
     },
@@ -335,12 +386,15 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
     async resolveDynamicImport(specifier, importer) {
       const literal = typeof specifier === "string" ? { kind: "string", value: specifier } : specifierOf(specifier);
       if (literal.kind !== "string" || !RESERVED.test(literal.value) || !importer) return null;
+      const state = stateOf(this);
+      if (!state.resolving.has(importer)) return null;
       const resolved = await this.resolve(literal.value, importer, { skipSelf: true, kind: "dynamic-import" });
-      bind(bound, importer, literal.value, resolved);
+      bind(state.bound, importer, literal.value, resolved);
       return resolved;
     },
     async buildEnd(error) {
       if (error) return;
+      const { boundStatic, bound } = stateOf(this);
       // A Web Worker's finished graph against the import guard's rules,
       // whichever resolver answered: a package a Theme module imports must
       // be approved, and a Theme module must stay inside the workspace.
@@ -406,7 +460,7 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
         if (typeof info.code !== "string" || !info.code.includes(MENTION)) continue;
         const file = String(id).split("?")[0].replace(/\\/g, "/");
         if (file.includes("/node_modules/")) continue;
-        const importer = moduleKey ?? (where(id).virtual ? "<virtual>" : "<outside>");
+        const importer = ref(id) ?? "<outside>";
         // Rollup (Vite 7) keeps each module's tree; Rolldown (Vite 8) keeps
         // none and its "ast" getter throws, so the code is parsed here.
         let ast = null;
@@ -494,7 +548,7 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
             fileName: output.fileName,
             isEntry: Boolean(output.isEntry),
             isDynamicEntry: Boolean(output.isDynamicEntry),
-            modules: (output.moduleIds || []).map(key).filter(Boolean).sort(),
+            modules: (output.moduleIds || []).map(ref).filter(Boolean).sort(),
             sha256: createHash("sha256").update(output.code).digest("hex"),
           });
         }
@@ -701,6 +755,9 @@ function describeResolution(edge: RecordedEdge): string {
 }
 
 const stripQuery = (key: string) => key.split("?")[0]!;
+
+/** A module for a message: no query, and a plugin-made id without its NUL. */
+const shownModule = (key: string) => stripQuery(key).replace(/^\0/, "");
 
 /** `a/b/../c` → `a/c`; null when it climbs out. */
 function normalize(path: string): string | null {
@@ -1269,7 +1326,7 @@ export function verifyNativeStartSdkProof(args: {
     }
     for (const edge of record.edges) {
       const expected = THEME_MORPH_SDK_MODULES[edge.specifier];
-      const where = `${stripQuery(edge.importer)}, ${name} environment${edge.kind === "dynamic" ? ", dynamic import" : ""}`;
+      const where = `${shownModule(edge.importer)}, ${name} environment${edge.kind === "dynamic" ? ", dynamic import" : ""}`;
       if (!expected) {
         return refuse(
           `${where} imports "${edge.specifier}", which is not a Morph SDK entry. Import @morph/sdk or @morph/sdk/start.`,
@@ -1663,7 +1720,7 @@ function proveBundle(args: {
       if (targetChunks.length === 0) {
         if (edge.kind === "dynamic") continue;
         return refuse(
-          `${stripQuery(edge.importer)} imports ${edge.specifier} in the ${bundle.name} environment, but Morph's copy of it is in no chunk the deployed code reaches. A Vite plugin drops or replaces that module; remove it.`,
+          `${shownModule(edge.importer)} imports ${edge.specifier} in the ${bundle.name} environment, but Morph's copy of it is in no chunk the deployed code reaches. A Vite plugin drops or replaces that module; remove it.`,
         );
       }
       const sentinel = nativeSdkSentinel(args.nonce, edge.specifier);
@@ -1675,7 +1732,7 @@ function proveBundle(args: {
         );
         if (carrying.length === 0) {
           return refuse(
-            `the ${bundle.name} environment imports ${edge.specifier} (${stripQuery(edge.importer)}), but the code the build wrote for it does not reach Morph's copy of it. A Vite plugin replaces or drops that module, or redirects the import; remove it.`,
+            `the ${bundle.name} environment imports ${edge.specifier} (${shownModule(edge.importer)}), but the code the build wrote for it does not reach Morph's copy of it. A Vite plugin replaces or drops that module, or redirects the import; remove it.`,
           );
         }
         for (const file of carrying) {
