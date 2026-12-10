@@ -1407,17 +1407,12 @@ function applyEditorRoute(message) {
     reportStructure();
     return;
   }
-  appliedRoutePath = null;
   // A real Theme owns its router, so the entry Morph generates hands it
   // over. Without one there is nothing to navigate and the page simply
   // stays where it is, which is better than reloading it out from under
   // an edit in progress.
-  const previewRoot = document.getElementById("root");
-  previewRoot?.setAttribute(
-    "data-morph-route-path",
-    message.routePath ?? "/",
-  );
   if (documentNavigation) {
+    setAppliedRouteMark(message);
     applyDocumentRoute(message);
     return;
   }
@@ -1428,6 +1423,25 @@ function applyEditorRoute(message) {
     hoveredItem = null;
     syncDragHandle();
     drawOverlays();
+    if (routeTreeLacksPath(router, message.routePath ?? "/")) {
+      // A document built before the page was added: its router has no route
+      // for it yet. Navigating there anyway would show the not-found page at
+      // the new page's address, and the in-place apply of the page's route
+      // tree refuses a frame whose address is the page being changed, so
+      // the add would cost a full preview recovery. The frame stays where
+      // it is and says so; the editor asks again once the tree is applied.
+      //
+      // Decided before the page stand-in and the mount's route mark are
+      // moved: the page on screen is still the one they name.
+      reportStructure();
+      const routePath = currentRoutePattern();
+      if (routePath) {
+        syncFrameNavigationEpoch();
+        answerRouteRequest(message.routeRequestId, routePath, "applied", true);
+      }
+      return;
+    }
+    setAppliedRouteMark(message);
     // Reported again once the router has arrived: a report sent before
     // then names the route it left, which the editor now sets aside, and
     // a destination whose DOM happens to match the old one would give the
@@ -1446,19 +1460,13 @@ function applyEditorRoute(message) {
       .then(() => reportStructure())
       .then(() => {
         // Only a route the router shows is an answer; a page with a
-        // router never says null, which means it has none. A router with
-        // no route for the page asked for shows its not-found page under
-        // the root, which reads as "/": the answer says where the page is,
-        // and that the route asked for is not in its tree.
+        // router never says null, which means it has none. A router that
+        // cannot say whether its tree has the route asked for was
+        // navigated anyway, and shows its not-found page under the root,
+        // which reads as "/": the answer says where the page is.
         const routePath = currentRoutePattern();
         if (routePath) {
           syncFrameNavigationEpoch();
-          if (routeTreeLacksPath(router, message.routePath ?? "/")) {
-            // Not the route this document applied: no page stand-in is
-            // named for it.
-            answerRouteRequest(message.routeRequestId, routePath, "applied", true);
-            return;
-          }
           appliedRoutePath = message.routePath ?? "/";
           answerRouteRequest(message.routeRequestId, routePath, "applied");
         }
@@ -1473,10 +1481,23 @@ function applyEditorRoute(message) {
       reportStructure();
     }, 0);
   } else {
+    setAppliedRouteMark(message);
     // No router: this is the one page it shows, and its content is kept by
     // its own address, so it is already where any route puts it.
     answerRouteRequest(message.routeRequestId, null, "applied");
   }
+}
+
+/**
+ * Starts a route change the frame is going to make: no page stand-in is
+ * named until the route is applied, and the mount is marked with the route
+ * asked for so a page row can select the page root.
+ */
+function setAppliedRouteMark(message) {
+  appliedRoutePath = null;
+  document
+    .getElementById("root")
+    ?.setAttribute("data-morph-route-path", message.routePath ?? "/");
 }
 
 function clearSelectionAttributes() {
@@ -1882,12 +1903,32 @@ function fixedPageModuleUpdates(entries) {
   return { prunePayloads, updatePayloads };
 }
 
+/**
+ * An apply's error for a log line: its name and message on one line of
+ * printable ASCII, at most 200 characters. An address in it keeps only its
+ * path from /src/ on, without host, served path, query or fragment: those
+ * can carry the preview's session.
+ */
+function describePreviewApplyError(err) {
+  const name = typeof err?.name === "string" && err.name ? err.name : "Error";
+  const message = typeof err?.message === "string" ? err.message : String(err);
+  const text = (name + ": " + message)
+    .replace(/https?:[/][/][^ '")]+/g, (address) => {
+      const source = address.indexOf("/src/");
+      return "<url>" + (source < 0 ? "" : address.slice(source).split(/[?#]/)[0]);
+    })
+    .replace(/[?][^ '")]*/g, "")
+    .replace(/[^ -~]+/g, " ");
+  return text.length > 200 ? text.slice(0, 200) + "..." : text;
+}
+
 function applyWrittenThemeRevision(styleRevision, fixedPage) {
   let stage = "read-hmr";
   previewHmrApplyQueue = previewHmrApplyQueue.then(async () => {
     await previewHmrCursorReady;
     const applyStartedAt = performance.now();
     let response = null;
+    let fetchFailure = "";
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         response = await fetch(
@@ -1895,16 +1936,24 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
           { cache: "no-store" },
         );
         if (response.ok) break;
-      } catch {}
+        fetchFailure = "status=" + response.status;
+      } catch (err) {
+        fetchFailure = "cause=" + describePreviewApplyError(err);
+      }
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
-    if (!response || !response.ok) throw new Error("PREVIEW_HMR_FETCH_FAILED");
+    if (!response || !response.ok) {
+      throw new Error("PREVIEW_HMR_FETCH_FAILED " + fetchFailure);
+    }
     const value = await response.json();
     const hmrFetchMs = Math.round(performance.now() - applyStartedAt);
     const entries = Array.isArray(value?.entries) ? value.entries : [];
     const applyPayload = globalThis.__morphApplyViteHmrPayload;
     if (typeof applyPayload !== "function" || entries.length === 0) {
-      throw new Error("PREVIEW_HMR_PAYLOAD_MISSING");
+      throw new Error(
+        "PREVIEW_HMR_PAYLOAD_MISSING entries=" + entries.length +
+        " handler=" + typeof applyPayload,
+      );
     }
     const refusal = fixedPage && fixedPageHmrRefusal(entries, fixedPage, styleRevision);
     if (fixedPage && !refusal) {
@@ -2012,11 +2061,14 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
     if (pendingStyleRevision === styleRevision) {
       acknowledgePendingStyleRevision();
     }
-  }).catch(() => {
+  }).catch((err) => {
     if (fixedPage) {
+      // The first error of the apply, beside the stage it stopped at. What
+      // the editor is told, and how it recovers, is unchanged.
       console.info(
         "[preview-fixed-route] outcome=failed revision=" + styleRevision +
-        " stage=" + stage,
+        " stage=" + stage +
+        " error=" + describePreviewApplyError(err),
       );
     }
     if (pendingStyleRevision !== styleRevision || !channel) return;
