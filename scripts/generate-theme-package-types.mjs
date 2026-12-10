@@ -21,7 +21,6 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
 import * as ts from "typescript";
 import { writeFileIfChanged } from "./write-if-changed.mjs";
 
@@ -216,33 +215,57 @@ const packageNames = [...new Set(approvedDependencies)].filter(
     !usesCompactDeclarations(toModuleRoot(name)),
 );
 
-// Resolution starts in the toolchain directory, so nothing is found in the
-// Morph app's own node_modules by walking up from this script.
-const require = createRequire(path.join(toolchainRoot, "package.json"));
+// Every declaration comes from the toolchain's own install and from nowhere
+// else. The toolchain directory sits inside the Morph app's checkout, so any
+// resolver that walks up from it (Node's, TypeScript's) reaches the app's
+// node_modules next, where the same package names are other versions (the
+// app is on another Vite and another TanStack Start). Resolution here walks
+// node_modules directories itself and stops at the toolchain's root; what
+// TypeScript's resolver returns is kept only when it is inside the toolchain.
+const toolchainRealRoot = fs.existsSync(toolchainRoot)
+  ? fs.realpathSync(toolchainRoot)
+  : toolchainRoot;
+const toolchainModulesRoot = path.join(toolchainRealRoot, "node_modules");
 
-function resolvePackageJson(rootPackage) {
-  const directPackageJson = path.join(
-    toolchainRoot,
-    "node_modules",
-    ...rootPackage.split("/"),
-    "package.json",
-  );
-  if (fs.existsSync(directPackageJson)) return directPackageJson;
+function insideToolchain(filePath) {
+  let real = filePath;
   try {
-    return require.resolve(`${rootPackage}/package.json`);
-  } catch {
-    try {
-      let directory = path.dirname(require.resolve(rootPackage));
-      while (directory !== path.dirname(directory)) {
-        const candidate = path.join(directory, "package.json");
-        if (fs.existsSync(candidate)) return candidate;
-        directory = path.dirname(directory);
-      }
-    } catch {
-      return null;
-    }
+    real = fs.realpathSync(filePath);
+  } catch {}
+  const relative = path.relative(toolchainModulesRoot, real);
+  return (
+    relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+  );
+}
+
+/**
+ * `rootPackage`'s package.json as the module in `containingFile` would get
+ * it: the nearest node_modules above that file, as Node resolves, never
+ * above the toolchain's root. A package a dependency keeps its own version
+ * of (under that dependency's node_modules) is therefore that version, and
+ * not the one of the same name hoisted elsewhere. Without a containing file
+ * (a Theme's own import), the toolchain's top level.
+ */
+function resolvePackageJson(rootPackage, containingFile) {
+  let directory = toolchainRealRoot;
+  if (containingFile && insideToolchain(containingFile)) {
+    directory = path.dirname(fs.realpathSync(containingFile));
   }
-  return null;
+  for (;;) {
+    if (path.basename(directory) !== "node_modules") {
+      const candidate = path.join(
+        directory,
+        "node_modules",
+        ...rootPackage.split("/"),
+        "package.json",
+      );
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    if (directory === toolchainRealRoot) return null;
+    const parent = path.dirname(directory);
+    if (parent === directory) return null;
+    directory = parent;
+  }
 }
 
 const sortedRootDependencies = Object.fromEntries(
@@ -488,7 +511,7 @@ function resolveModule(specifier, containingFile) {
   }
   if (!specifier.startsWith(".") && !specifier.startsWith("/")) {
     const rootPackage = toModuleRoot(specifier);
-    const packageJsonFile = resolvePackageJson(rootPackage);
+    const packageJsonFile = resolvePackageJson(rootPackage, containingFile);
     if (packageJsonFile) {
       try {
         const packageJson = JSON.parse(fs.readFileSync(packageJsonFile, "utf8"));
@@ -519,8 +542,14 @@ function resolveModule(specifier, containingFile) {
   ).resolvedModule;
   if (resolved?.resolvedFileName) {
     const resolvedFileName = realPath(resolved.resolvedFileName);
-    if (isDeclarationFile(resolvedFileName)) return resolvedFileName;
+    // TypeScript walks up past the toolchain into the app's node_modules;
+    // an answer from there is not the toolchain's package.
+    if (isDeclarationFile(resolvedFileName) && insideToolchain(resolvedFileName)) {
+      return resolvedFileName;
+    }
   }
+  // A relative import stays where the file is; nothing below applies to it.
+  if (specifier.startsWith(".") || specifier.startsWith("/")) return null;
 
   // TypeScript's NodeNext resolver intentionally rejects packages that only
   // expose an `exports.import` declaration when the synthetic containing file
@@ -528,7 +557,7 @@ function resolveModule(specifier, containingFile) {
   // from package.json so the Monaco snapshot still matches the installed
   // dependency (not a hand-written wildcard module).
   const rootPackage = toModuleRoot(specifier);
-  const packageJsonFile = resolvePackageJson(rootPackage);
+  const packageJsonFile = resolvePackageJson(rootPackage, containingFile);
   if (!packageJsonFile) return null;
   let packageJson;
   try {
@@ -554,6 +583,45 @@ function resolveModule(specifier, containingFile) {
       : null)
   );
 }
+
+/**
+ * A `/// <reference types="name" />`, from the toolchain only. TypeScript's
+ * own answer is kept when it is inside the toolchain; its default type roots
+ * are the checkout's (the app's `node_modules/@types`), so otherwise the
+ * name is looked up as the importing file would get it: `@types/name`, then
+ * the package `name` itself. A name the toolchain does not install resolves
+ * to nothing, and its ambient types are not part of what a Theme is typed
+ * against.
+ */
+function resolveTypeReference(name, containingFile) {
+  const resolved = ts.resolveTypeReferenceDirective(
+    name,
+    containingFile,
+    compilerOptions,
+    ts.sys,
+  ).resolvedTypeReferenceDirective?.resolvedFileName;
+  if (resolved) {
+    const real = realPath(resolved);
+    if (isDeclarationFile(real) && insideToolchain(real)) return real;
+  }
+  const typesPackage = name.startsWith("@")
+    ? `@types/${name.slice(1).replace("/", "__")}`
+    : `@types/${toModuleRoot(name)}`;
+  for (const specifier of [
+    name === toModuleRoot(name) ? typesPackage : null,
+    name,
+  ]) {
+    if (!specifier) continue;
+    const found = resolveModule(specifier, containingFile);
+    if (found) {
+      droppedOutsideToolchain.delete(`types:${name}`);
+      return found;
+    }
+  }
+  droppedOutsideToolchain.add(`types:${name}`);
+  return null;
+}
+const droppedOutsideToolchain = new Set();
 
 function recordModuleTarget(specifier, filePath) {
   if (!specifier || specifier.startsWith(".") || specifier.startsWith("/"))
@@ -625,14 +693,11 @@ function addFile(filePath) {
     if (referencedFile) addFile(referencedFile);
   }
   for (const typeReference of preprocessed.typeReferenceDirectives) {
-    const referencedFile = ts.resolveTypeReferenceDirective(
+    const referencedFile = resolveTypeReference(
       typeReference.fileName,
       normalizedFilePath,
-      compilerOptions,
-      ts.sys,
-    ).resolvedTypeReferenceDirective?.resolvedFileName;
-    if (referencedFile && isDeclarationFile(referencedFile))
-      addFile(referencedFile);
+    );
+    if (referencedFile) addFile(referencedFile);
   }
 }
 
@@ -813,3 +878,11 @@ writtenOutputs.push(
 console.log(
   `Generated ${files.size} Monaco declaration files for ${entries.length} approved/installed packages (${Buffer.byteLength(generatedSource)} bytes) and synchronized ${Object.keys(sortedRootDependencies).length} sandbox package roots from cms.config.ts (${writtenOutputs.filter(Boolean).length} of ${writtenOutputs.length} files updated).`,
 );
+if (droppedOutsideToolchain.size > 0) {
+  // Said, not hidden: these ambient types are in no package the toolchain
+  // installs, so the editor types a Theme without them. Pin the package in
+  // the toolchain (TOOLCHAIN_ONLY_DEPENDENCIES) to add one.
+  console.log(
+    `Not in the Start toolchain, left out of the editor's declarations: ${[...droppedOutsideToolchain].sort().join(", ")}.`,
+  );
+}
