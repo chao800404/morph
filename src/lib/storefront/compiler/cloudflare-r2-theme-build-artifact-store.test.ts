@@ -240,7 +240,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
   describe("a native Start build's proof", () => {
     const NATIVE = "tanstack-start-native";
     const proof = {
-      version: "np-1",
+      version: "np-2",
       sdk: {
         environments: [
           { name: "client", output: "client", specifiers: [], edges: 0, sentinelFiles: [] },
@@ -253,7 +253,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
           },
         ],
       },
-      toolchain: { vite: "7.3.5" },
+      toolchain: { vite: "8.3.3" },
       html: [],
     };
     const persist = (compilerId: string, nativeProof: unknown) => {
@@ -313,6 +313,10 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       for (const inconsistent of [
         { ...proof, version: "np-0" },
         { ...proof, toolchain: { vite: "8.0.0" } },
+        // A tuple only a sealed release may carry (the react-start 1.168.61
+        // toolchain, until 2026-12-10): never a build stored today.
+        { ...proof, version: "np-1", toolchain: { vite: "7.3.5" } },
+        { ...proof, toolchain: { vite: "7.3.5" } },
         {
           ...proof,
           sdk: {

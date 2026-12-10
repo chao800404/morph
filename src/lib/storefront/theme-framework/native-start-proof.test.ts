@@ -9,6 +9,7 @@ import {
   COMPUTED_SPECIFIER,
   NATIVE_PROOF_VERSION,
   nativeHtmlAssets,
+  SEALED_NATIVE_PROOF_TUPLES,
   nativeProductionAdmission,
   nativeResolutionPluginSource,
   nativeSdkSentinel,
@@ -932,7 +933,7 @@ describe("the resolution record plugin's identity", () => {
     expect({
       version: NATIVE_PROOF_VERSION,
       sha256: hash(nativeResolutionPluginSource()),
-    }).toEqual({ version: "np-1", sha256: PLUGIN_SHA256 });
+    }).toEqual({ version: "np-2", sha256: PLUGIN_SHA256 });
   });
 });
 
@@ -1016,6 +1017,116 @@ describe("a manifest's nativeProof, read back", () => {
   });
 });
 
+/**
+ * The proof a release sealed before 2026-12-10 carries: schema np-1, from
+ * the react-start 1.168.61 toolchain on Vite 7.3.5. Its bytes are in R2 and
+ * never change, whatever the toolchain is today.
+ */
+const SEALED_VITE7_PROOF = {
+  ...PROOF,
+  version: "np-1",
+  toolchain: { vite: "7.3.5" },
+};
+
+describe("a proof sealed under an earlier toolchain", () => {
+  it("today's tuple is not the sealed one: the schema and the certified Vite both moved", () => {
+    expect(NATIVE_PROOF_VERSION).not.toBe("np-1");
+    expect(THEME_START_TOOLCHAIN.vite).not.toBe("7.3.5");
+    expect(SEALED_NATIVE_PROOF_TUPLES["np-1"]).toEqual(["7.3.5"]);
+    // Today's tuple is a sealed one too: a release made now is rolled back
+    // to later by the same list.
+    expect(SEALED_NATIVE_PROOF_TUPLES[NATIVE_PROOF_VERSION]).toContain(
+      THEME_START_TOOLCHAIN.vite,
+    );
+  });
+
+  it("is not evidence for a new build or a new publication", () => {
+    expect(readNativeBuildProof(SEALED_VITE7_PROOF)).toBeNull();
+    expect(readNativeBuildProof(SEALED_VITE7_PROOF, "current")).toBeNull();
+    expect(
+      nativeProductionAdmission({
+        runtime: { nativeProof: SEALED_VITE7_PROOF },
+        files: [
+          { path: "runtime/server/index.js" },
+          { path: "runtime/server/assets/sdk.js" },
+        ],
+      })?.code,
+    ).toBe("NATIVE_PROOF_MISSING");
+  });
+
+  it("is read as what it was sealed with when its release is activated again", () => {
+    expect(readNativeBuildProof(SEALED_VITE7_PROOF, "sealed")).toEqual(
+      SEALED_VITE7_PROOF,
+    );
+    expect(readNativeBuildProof(PROOF, "sealed")).toEqual(PROOF);
+    expect(
+      nativeProductionAdmission(
+        {
+          runtime: { nativeProof: SEALED_VITE7_PROOF },
+          files: [
+            { path: "runtime/server/index.js" },
+            { path: "runtime/server/assets/sdk.js" },
+          ],
+        },
+        "sealed",
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["a schema Morph never sealed", { ...SEALED_VITE7_PROOF, version: "np-0" }],
+    [
+      "a Vite never certified under that schema",
+      { ...SEALED_VITE7_PROOF, toolchain: { vite: "7.3.4" } },
+    ],
+    [
+      "today's Vite under the earlier schema",
+      { ...SEALED_VITE7_PROOF, toolchain: { vite: THEME_START_TOOLCHAIN.vite } },
+    ],
+    [
+      "the earlier Vite under today's schema",
+      { ...PROOF, toolchain: { vite: "7.3.5" } },
+    ],
+    [
+      "a sealed tuple whose proof is inconsistent",
+      {
+        ...SEALED_VITE7_PROOF,
+        sdk: { environments: [SEALED_VITE7_PROOF.sdk.environments[0]] },
+      },
+    ],
+  ])("still refuses %s, sealed or not", (_label, value) => {
+    expect(readNativeBuildProof(value, "sealed")).toBeNull();
+    expect(readNativeBuildProof(value, "current")).toBeNull();
+  });
+
+  it("keeps the rest of the admission for a sealed release: its files and no static HTML", () => {
+    expect(
+      nativeProductionAdmission(
+        {
+          runtime: { nativeProof: SEALED_VITE7_PROOF },
+          files: [{ path: "runtime/server/index.js" }],
+        },
+        "sealed",
+      )?.message,
+    ).toContain(
+      "it names runtime/server/assets/sdk.js, which the artifact does not hold",
+    );
+    expect(
+      nativeProductionAdmission(
+        {
+          runtime: { nativeProof: SEALED_VITE7_PROOF },
+          files: [
+            { path: "runtime/server/index.js" },
+            { path: "runtime/server/assets/sdk.js" },
+            { path: "runtime/client/about/index.html" },
+          ],
+        },
+        "sealed",
+      )?.code,
+    ).toBe("NATIVE_HTML_ASSET_UNAVAILABLE");
+  });
+});
+
 describe("the native production admission", () => {
   const files = (...extra: string[]) =>
     [
@@ -1063,4 +1174,4 @@ describe("the native production admission", () => {
 
 /** sha256 of `nativeResolutionPluginSource()`. */
 const PLUGIN_SHA256 =
-  "e5ee0ffb4983622cde34c2d115e290c615cb48878795219816dae41e9bd83d8e";
+  "37b0e72ecc677ba5f9541a2c8efb572315cffd5334f920a819ab016215853658";

@@ -142,15 +142,17 @@ describe(`official fixture ${NAME}, imported unchanged`, () => {
       );
     });
 
-    it("the official Cloudflare starter requires an uncertified Vite 8 Theme toolchain", () => {
+    it("the official Cloudflare starter's Vite 8 is the Theme toolchain's since 2026-12-10, and its Start is one the toolchain has moved past", () => {
+      // Closed on 2026-12-10: the Theme toolchain is on Vite 8, the major
+      // the official starter locks, so its Vite 8 config shape is the one
+      // Morph builds with.
       expect(lockedVersion("vite")).toMatch(/^8\./);
+      expect(THEME_START_TOOLCHAIN.vite).toMatch(/^8\./);
+      // Still a gap: Morph builds every Theme with one pinned toolchain, and
+      // the starter locks an earlier Start than that pin. There is no
+      // compatibility matrix in which its own lock is certified.
       expect(lockedVersion("@tanstack/react-start")).toBe("1.168.60");
-      // Morph builds every Theme with one pinned toolchain; there is no
-      // compatibility matrix yet in which this combination is certified.
-      expect(THEME_START_TOOLCHAIN.vite).not.toBe(lockedVersion("vite"));
-      expect(THEME_START_TOOLCHAIN.reactStart).not.toBe(
-        lockedVersion("@tanstack/react-start"),
-      );
+      expect(THEME_START_TOOLCHAIN.reactStart).toBe("1.170.0");
     });
 
     it("a Morph build refuses the project because it carries its own build configuration", () => {
@@ -185,7 +187,11 @@ describe(`official fixture ${NAME}, imported unchanged`, () => {
       ];
       const outside = declared.filter((name) => !approved.has(name)).sort();
       expect(outside.length).toBeGreaterThan(0);
-      expect(outside).toContain("@tanstack/react-router-devtools");
+      // Closed on 2026-12-10: the router devtools every official Start
+      // starter imports in its root route are an approved dependency.
+      expect(declared).toContain("@tanstack/react-router-devtools");
+      expect(approved.has("@tanstack/react-router-devtools")).toBe(true);
+      expect(outside).not.toContain("@tanstack/react-router-devtools");
     });
 
     it.todo("project-defined build scripts are not executed yet");

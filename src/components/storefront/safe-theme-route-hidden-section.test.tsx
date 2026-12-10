@@ -49,7 +49,8 @@ function renderHome(document: StorefrontPageDocument): string {
 describe("hidden page section on the safe route renderer (current Starter)", () => {
   it("uses the current Starter template", () => {
     // 32: its routes and layout are 31's; only the content module changed.
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
+    // 34 moved the toolchain pins only.
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(34);
     expect(
       createDefaultStorefrontHomeDocument().sections.some(
         (section) => section.id === NEWSLETTER_SLOT,

@@ -5025,7 +5025,7 @@ describe("publish build resolution", () => {
   describe("a native Start build's production admission (render plan v2 step 1)", () => {
     const NATIVE_BUILD = "66666666-6666-4666-8666-666666666666";
     const proof = {
-      version: "np-1",
+      version: "np-2",
       sdk: {
         environments: [
           { name: "client", output: "client", specifiers: [], edges: 0, sentinelFiles: [] },
@@ -5038,7 +5038,7 @@ describe("publish build resolution", () => {
           },
         ],
       },
-      toolchain: { vite: "7.3.5" },
+      toolchain: { vite: "8.3.3" },
       html: [],
     };
     const manifest = (options: { nativeProof?: unknown; extraFiles?: string[] }) => ({
@@ -5126,6 +5126,20 @@ describe("publish build resolution", () => {
       await expect(publishNative()).rejects.toThrow(
         "NATIVE_HTML_ASSET_UNAVAILABLE: The build would serve runtime/client/about/index.html as /about/index.html.",
       );
+      nothingWritten();
+    });
+
+    it("refuses to publish a build whose proof is of an earlier toolchain: only a sealed release keeps that", async () => {
+      // np-1 on Vite 7.3.5 is what the react-start 1.168.61 toolchain wrote
+      // until 2026-12-10. A release sealed with it can be rolled back to
+      // (theme-worker-deployment-plan.test.ts); a new publication cannot
+      // carry it.
+      seedNative(
+        manifest({
+          nativeProof: { ...proof, version: "np-1", toolchain: { vite: "7.3.5" } },
+        }),
+      );
+      await expect(publishNative()).rejects.toThrow(/^NATIVE_PROOF_MISSING: /);
       nothingWritten();
     });
 

@@ -12,6 +12,7 @@ import {
   NATIVE_PROOF_VERSION,
   type NativeBuildProof,
 } from "../theme-framework/native-start-proof";
+import { THEME_START_TOOLCHAIN } from "../compiler/theme-start-toolchain";
 import emittedConfigs from "./__fixtures__/theme-worker-emitted-configs.json";
 import {
   THEME_BUILD_ID_VAR,
@@ -743,7 +744,7 @@ describe("the Wrangler key contract's admission boundary", () => {
         },
       ],
     },
-    toolchain: { vite: "7.3.5" },
+    toolchain: { vite: THEME_START_TOOLCHAIN.vite },
     html: [],
   });
 
@@ -1046,6 +1047,74 @@ describe("the Wrangler key contract's admission boundary", () => {
           ),
         });
       }
+    });
+
+    // The 2026-12-10 toolchain move (react-start 1.168.61 on Vite 7.3.5 to
+    // 1.170.0 on Vite 8.3.3) changed both halves of the proof's tuple. A
+    // release sealed before it keeps its artifact, and so its proof, as they
+    // were; rolling back to it deploys that artifact again.
+    describe("a rollback across the toolchain move", () => {
+      const sealedOnVite7 = (): NativeBuildProof => ({
+        ...nativeProof(fixture),
+        version: "np-1",
+        toolchain: { vite: "7.3.5" },
+      });
+
+      it("the sealed release's tuple is not today's", () => {
+        expect(NATIVE_PROOF_VERSION).not.toBe("np-1");
+        expect(THEME_START_TOOLCHAIN.vite).not.toBe("7.3.5");
+      });
+
+      it("plans the production deployment of a release sealed on react-start 1.168.61 / Vite 7, exactly as one sealed today", () => {
+        const sealed = planFor(fixture, "production", undefined, {
+          proof: sealedOnVite7(),
+        });
+        const today = planFor(fixture, "production");
+        if (!sealed.success) throw new Error(sealed.message);
+        if (!today.success) throw new Error(today.message);
+        expect(sealed.plan).toEqual(today.plan);
+      });
+
+      it("still refuses a sealed release whose proof is incomplete, or that would serve static HTML", () => {
+        const proof = sealedOnVite7();
+        expect(
+          planFor(fixture, "production", undefined, {
+            proof: {
+              ...proof,
+              sdk: {
+                environments: proof.sdk.environments.map((environment) =>
+                  environment.output === "server"
+                    ? { ...environment, sentinelFiles: ["runtime/server/gone.js"] }
+                    : environment,
+                ),
+              },
+            },
+          }),
+        ).toMatchObject({ success: false, reason: "NATIVE_PROOF_MISSING" });
+        expect(
+          planFor(fixture, "production", undefined, {
+            proof,
+            extraFiles: ["runtime/client/about/index.html"],
+          }),
+        ).toMatchObject({
+          success: false,
+          reason: "NATIVE_HTML_ASSET_UNAVAILABLE",
+        });
+      });
+
+      it("refuses a tuple Morph never sealed: another schema, or a Vite never certified under it", () => {
+        for (const proof of [
+          { ...sealedOnVite7(), version: "np-0" },
+          { ...sealedOnVite7(), toolchain: { vite: "7.3.4" } },
+          { ...sealedOnVite7(), toolchain: { vite: THEME_START_TOOLCHAIN.vite } },
+          { ...nativeProof(fixture), toolchain: { vite: "7.3.5" } },
+        ]) {
+          expect(
+            planFor(fixture, "production", undefined, { proof }),
+            JSON.stringify(proof),
+          ).toMatchObject({ success: false, reason: "NATIVE_PROOF_MISSING" });
+        }
+      });
     });
 
     it("refuses a proof that names a sentinel file the artifact does not hold", () => {
