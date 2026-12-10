@@ -1290,6 +1290,24 @@ describe("the page confirming the route it was asked for", () => {
     expect(parsePreviewToEditorMessage(answer)).toEqual(answer);
   });
 
+  it("passes on that the route asked for is not in the router's tree, and nothing else under that name", () => {
+    const answer = {
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: 7,
+      routePath: "/",
+      status: "applied",
+    } as const;
+    expect(
+      parsePreviewToEditorMessage({ ...answer, routeMatched: false }),
+    ).toEqual({ ...answer, routeMatched: false });
+    // Only false says anything: a matched route is said by saying nothing.
+    for (const routeMatched of [true, null, 0, "false", {}]) {
+      expect(parsePreviewToEditorMessage({ ...answer, routeMatched })).toEqual(
+        answer,
+      );
+    }
+  });
+
   it("refuses an answer with no request id or no stated route", () => {
     const answer = {
       type: "morph:storefront-preview-route-applied",

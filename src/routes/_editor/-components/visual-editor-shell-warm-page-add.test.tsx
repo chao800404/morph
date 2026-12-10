@@ -2400,6 +2400,215 @@ describe("early Added: the page is listed before its preview sync answers", () =
     },
   );
 
+  describe("the document on screen has no route for the added page the author is on", () => {
+    const SHIELD_NOTICE =
+      "This page's preview is still being prepared. Editing it is paused until the preview shows it.";
+    const frameInert = () =>
+      (document.querySelector("iframe")?.closest("[inert]") ?? null) !== null;
+    /** The pages the editor asked the router for, in order. */
+    const pagesAsked = (onSearchChange: ReturnType<typeof vi.fn>) =>
+      onSearchChange.mock.calls
+        .map(([next]) => next as Record<string, unknown>)
+        .filter((next) => "routePath" in next || "templateId" in next)
+        .map((next) => (next.routePath as string | undefined) ?? "/");
+    const requestedRoute = (request: Posted) =>
+      (request as Posted & { routePath?: string | null }).routePath ?? "/";
+
+    /**
+     * The author is on the added page, its preview sync still out. The
+     * document on screen was built before the page: its router matches
+     * nothing for it, so it answers the page's request from Home and
+     * reports Home, as a bridge without an unmatched answer does.
+     */
+    async function oldDocumentAnswersHome(
+      routePath = "/n",
+      /** What a bridge that asks its route tree adds to the answer. */
+      said: { routeMatched?: false } = {},
+    ) {
+      const added = await addedWithSyncHeld(routePath);
+      await added.openRoute(routePath);
+      expect(shield()).toBeTruthy();
+      const early = routeRequests().at(-1)!;
+      expect(requestedRoute(early)).toBe(routePath);
+      fromPreview({
+        type: "morph:storefront-preview-structure",
+        nodes: [],
+        routePath: ROUTE_PATH,
+      });
+      fromPreview({
+        type: "morph:storefront-preview-route-applied",
+        routeRequestId: early.routeRequestId,
+        routePath: ROUTE_PATH,
+        status: "applied",
+        ...said,
+      });
+      fromPreview({
+        type: "morph:storefront-preview-structure",
+        nodes: [],
+        routePath: ROUTE_PATH,
+      });
+      await flush();
+      await flush();
+      return { ...added, early };
+    }
+    const pickHome = async () => {
+      act(() => {
+        screen.getByTitle("Preview /").click();
+      });
+      await flush();
+    };
+    const applyTree = async (routePath: string) => {
+      fromPreview({
+        type: "morph:storefront-preview-theme-files-applied",
+        styleRevision: writtenFor(routePath)!.styleRevision,
+        fixedPageApplied: true,
+      });
+      await flush();
+    };
+    const newDocument = async () => {
+      reloadFrameDocument();
+      fromPreview({
+        type: "morph:storefront-preview-ready",
+        servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+      });
+      await flush();
+    };
+
+    it.each([
+      ["applies the page's tree", applyTree, {}],
+      ["comes up in a new document that has it", newDocument, {}],
+      [
+        "applies the page's tree, the first answer having said the route is not in its tree",
+        applyTree,
+        { routeMatched: false as const },
+      ],
+    ])(
+      "stays on the page through that answer, and opens it once when the frame %s",
+      async (_label, arm, said) => {
+        const { routePath, sync, asked, onSearchChange, early } =
+          await oldDocumentAnswersHome("/n", said);
+
+        // Home's answer and report are not the author leaving the page.
+        expect(pagesAsked(onSearchChange)).toEqual([]);
+        expect(shield()).toBeTruthy();
+        expect(preparing(routePath)).toBeTruthy();
+        expect(frameInert()).toBe(true);
+        // Nothing the frame sends from Home is written as this page's.
+        fromPreview({
+          type: "morph:storefront-preview-commit-section-reorder",
+          draggedSectionId: "hero",
+          targetSectionId: "footer",
+        });
+        await flush();
+        expect(toast.info).toHaveBeenCalledWith(SHIELD_NOTICE, expect.anything());
+        expect(saveThemeFile).not.toHaveBeenCalled();
+        expect(updateSectionProps).not.toHaveBeenCalled();
+
+        // The preview takes the page; the frame on screen is armed for it.
+        await act(async () => {
+          sync.resolve(syncAnswer(asked, applied(routePath)));
+        });
+        await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+        const before = routeRequests().length;
+        await arm(routePath);
+        const sent = routeRequests().slice(before);
+        expect(sent.map(requestedRoute)).toEqual([routePath]);
+        expect(sent[0]!.routeRequestId).not.toBe(early.routeRequestId);
+        expect(shield()).toBeTruthy();
+
+        fromPreview({
+          type: "morph:storefront-preview-route-applied",
+          routeRequestId: sent[0]!.routeRequestId,
+          routePath,
+          status: "applied",
+        });
+        fromPreview({
+          type: "morph:storefront-preview-structure",
+          nodes: [],
+          routePath,
+        });
+        await flush();
+        await waitFor(() => expect(shield()).toBeNull());
+        expect(frameInert()).toBe(false);
+        expect(routeRequests().slice(before)).toHaveLength(1);
+        // At no point was the editor taken to Home.
+        expect(pagesAsked(onSearchChange)).toEqual([]);
+        expect(createThemePage).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("the author picks Home while waiting: the page's tree, a new document and the old request's answer do not take the editor back", async () => {
+      const { routePath, sync, asked, onSearchChange, openRoute, early } =
+        await oldDocumentAnswersHome();
+      // The preview has taken the page and the frame was told; its reload
+      // is still to come, and would open the page.
+      await act(async () => {
+        sync.resolve(syncAnswer(asked, applied(routePath)));
+      });
+      await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+      expect(pagesAsked(onSearchChange)).toEqual([]);
+
+      await pickHome();
+      expect(new Set(pagesAsked(onSearchChange))).toEqual(new Set(["/"]));
+      await openRoute(ROUTE_PATH);
+      expect(shield()).toBeNull();
+
+      await applyTree(routePath);
+      await newDocument();
+      const afterReady = routeRequests().at(-1)!;
+      expect(requestedRoute(afterReady)).toBe("/");
+      // The answer to the request the open sent, from a tree that has the
+      // page now.
+      fromPreview({
+        type: "morph:storefront-preview-route-applied",
+        routeRequestId: early.routeRequestId,
+        routePath,
+        status: "applied",
+      });
+      await flush();
+      fromPreview({
+        type: "morph:storefront-preview-route-applied",
+        routeRequestId: afterReady.routeRequestId,
+        routePath: ROUTE_PATH,
+        status: "applied",
+      });
+      fromPreview({
+        type: "morph:storefront-preview-structure",
+        nodes: [],
+        routePath: ROUTE_PATH,
+      });
+      await flush();
+      await flush();
+
+      expect(new Set(pagesAsked(onSearchChange))).toEqual(new Set(["/"]));
+      expect(shield()).toBeNull();
+      expect(
+        routeRequests()
+          .filter((request) => request.routeRequestId! > early.routeRequestId!)
+          .map(requestedRoute),
+      ).not.toContain(routePath);
+    });
+
+    it("the author picks Home and the page's tree is applied before the router lands there: the editor still ends on Home", async () => {
+      const { routePath, sync, asked, onSearchChange, openRoute } =
+        await oldDocumentAnswersHome();
+      await act(async () => {
+        sync.resolve(syncAnswer(asked, applied(routePath)));
+      });
+      await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+
+      await pickHome();
+      expect(new Set(pagesAsked(onSearchChange))).toEqual(new Set(["/"]));
+      // The frame's reload answers while the editor is still on the page.
+      await applyTree(routePath);
+      await openRoute(ROUTE_PATH);
+      await flush();
+
+      expect(new Set(pagesAsked(onSearchChange))).toEqual(new Set(["/"]));
+      expect(shield()).toBeNull();
+    });
+  });
+
   it("ignores an earlier add's late answer once a newer page is owed", async () => {
     const { onSearchChange } = await mountWarmStartEditor();
     vi.mocked(listStorefrontThemeFiles).mockImplementation(

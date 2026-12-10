@@ -10057,7 +10057,18 @@ export function VisualEditorShell({
     const before = pageAddShieldedAttemptRef.current;
     pageAddShieldedAttemptRef.current = pageAddShieldedAttempt;
     if (before === null || pageAddShieldedAttempt !== null) return;
-    if (pageAddPreviewRef.current?.id === before) setPageAddPreview(null);
+    const left = pageAddPreviewRef.current;
+    if (left?.id !== before) return;
+    // Nor is the page opened for the author once the preview has it: a
+    // route change still waiting to open it (`routeChangeGoToRef`) would
+    // take the editor back from the page the author went to.
+    if (
+      routeChangeGoToRef.current !== null &&
+      editorRoutePathsMatch(routeChangeGoToRef.current, left.routePath)
+    ) {
+      routeChangeGoToRef.current = null;
+    }
+    setPageAddPreview(null);
   }, [pageAddShieldedAttempt, setPageAddPreview]);
   // An attempt whose page left the source (deleted in Code, or replaced) is
   // retired once the source that listed it no longer does. Not before it was
@@ -16555,10 +16566,25 @@ export function VisualEditorShell({
           const reportedRoutePath = message.routePath;
           const routeRequest = lastRouteRequestRef.current;
           const searchRoutePath = currentSearchRoutePathRef.current;
+          // The editor is on an added page whose preview is still owed, and
+          // this document is not known to have the page's tree (not armed):
+          // its router may match nothing for the page, and then it answers
+          // and reports from the page it stayed on. That is not the author
+          // moving, the canvas is shielded, and following it would leave
+          // the page for good. Once armed, a report is followed as any is.
+          const owedPage = pageAddPreviewRef.current;
+          const owedPageNotInFrame =
+            pageAddShieldedRef.current &&
+            owedPage !== null &&
+            !pageAddPreviewArmedFor(owedPage, {
+              key: previewKey,
+              round: previewReadyRoundRef.current,
+            });
           if (
             reportedRoutePath !== undefined &&
             // Code Mode never follows; returning to Design asks again.
             editorModeRef.current !== "code" &&
+            !owedPageNotInFrame &&
             !previewStructureMatchesRoute(reportedRoutePath, searchRoutePath) &&
             // The latest request, sent to this frame in this ready round,
             // answered. The boot report a frame sends with its ready comes
@@ -16655,6 +16681,13 @@ export function VisualEditorShell({
           round: previewReadyRoundRef.current,
           routePath: message.routePath,
         };
+        // The frame's router has no route for the page asked for
+        // (`routeMatched: false`): it says where it stayed, which is noted
+        // above and keeps edits from it refused. It did not go anywhere, so
+        // the request is not answered: no content is released to it, no
+        // added page is proven by it, and the reports it sends from where
+        // it stayed are not the author moving inside the frame.
+        if (message.routeMatched === false) return;
         // Asked before this answer can release it: the replacement document's
         // replay sends the page itself, after its read. One that ended with
         // nothing sent (`contentReplayUnsentRef`) is not made up for here, on

@@ -771,16 +771,28 @@ export type PreviewToEditorMessage =
        * The page's answer to the set-route that carried `routeRequestId`,
        * sent once it is there.
        *
-       * `routePath` is the route pattern its router matched after navigating.
-       * null says one thing only: this page has no router, so it stays on the
-       * one page it shows, whose content is kept by its own address. A page
-       * with a router never answers null; one whose router matched nothing
-       * does not answer at all.
+       * `routePath` is the route pattern its router shows after navigating:
+       * where the page is, which is not always where it was sent. null says
+       * one thing only: this page has no router, so it stays on the one page
+       * it shows, whose content is kept by its own address. A page with a
+       * router never answers null.
+       *
+       * A router with no route for the page asked for (a document built
+       * before the page was added) still navigates and still answers: it
+       * shows its not-found page under the root route, so `routePath` reads
+       * `/`, with status `applied`. `routeMatched: false` is how that answer
+       * is told from the page having gone Home: the router's own route tree
+       * has no route for the path asked for. It is said only when the router
+       * could be asked and said so; absent, nothing is known either way (an
+       * older bridge, or a router that cannot be asked), and the answer is
+       * read as before. It is a field and not a status, since a parser that
+       * does not know a status drops the whole answer.
        */
       type: "morph:storefront-preview-route-applied";
       routeRequestId: number;
       routePath: string | null;
       status?: "applied" | "superseded";
+      routeMatched?: false;
     }
   | {
       type: "morph:storefront-preview-theme-files-applied";
@@ -1928,6 +1940,8 @@ export function parsePreviewToEditorMessage(
             routeRequestId: value.routeRequestId,
             routePath: value.routePath,
             ...(value.status === undefined ? {} : { status: value.status }),
+            // Only false says anything; any other value is not passed on.
+            ...(value.routeMatched === false ? { routeMatched: false } : {}),
           }
         : null;
     case "morph:storefront-preview-theme-files-applied":

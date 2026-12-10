@@ -1276,7 +1276,7 @@ function reportStructure() {
  * while the page is still on the one it booted on, it would be applied to
  * that page's content instead. A request without an id asks for no answer.
  */
-function answerRouteRequest(routeRequestId, routePath, status) {
+function answerRouteRequest(routeRequestId, routePath, status, unmatched) {
   if (!channel || typeof routeRequestId !== "number") return;
   postPreviewToEditorMessage(
     {
@@ -1284,9 +1284,37 @@ function answerRouteRequest(routeRequestId, routePath, status) {
       routeRequestId,
       routePath,
       ...(status ? { status } : {}),
+      ...(unmatched === true ? { routeMatched: false } : {}),
     },
     channel,
   );
+}
+
+/**
+ * Whether the router's own route tree has no route for a path the editor
+ * asked for: a document built before the page was added. Decided as the
+ * router decides a page is not found (router-core 1.171.35,
+ * matchRoutesInternal): its tree finds no route, or finds one only for the
+ * start of the path and keeps the rest it could not match ("**"), unless
+ * that route is an index. A route whose loader says not found is still a
+ * route of the tree.
+ *
+ * False when the router cannot be asked, throws, or answers something
+ * else than its tuple: nothing is known then, and nothing is said.
+ */
+function routeTreeLacksPath(router, pathname) {
+  if (typeof router?.getMatchedRoutes !== "function") return false;
+  let match;
+  try {
+    match = routeTreeMatch(router, pathname);
+  } catch {
+    return false;
+  }
+  const params = match.routeParams;
+  if (typeof params !== "object" || params === null) return false;
+  const found = match.foundRoute;
+  if (!found) return true;
+  return found.path !== "/" && Boolean(params["**"]);
 }
 
 /**
@@ -1417,11 +1445,20 @@ function applyEditorRoute(message) {
       .catch(() => {})
       .then(() => reportStructure())
       .then(() => {
-        // Only a route the router matched is an answer; a page with a
-        // router never says null, which means it has none.
+        // Only a route the router shows is an answer; a page with a
+        // router never says null, which means it has none. A router with
+        // no route for the page asked for shows its not-found page under
+        // the root, which reads as "/": the answer says where the page is,
+        // and that the route asked for is not in its tree.
         const routePath = currentRoutePattern();
         if (routePath) {
           syncFrameNavigationEpoch();
+          if (routeTreeLacksPath(router, message.routePath ?? "/")) {
+            // Not the route this document applied: no page stand-in is
+            // named for it.
+            answerRouteRequest(message.routeRequestId, routePath, "applied", true);
+            return;
+          }
           appliedRoutePath = message.routePath ?? "/";
           answerRouteRequest(message.routeRequestId, routePath, "applied");
         }
