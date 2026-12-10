@@ -4,13 +4,13 @@
 // prettier-ignore
 export const GENERATED_SANDBOX_TOOLCHAINS = [
   {
-    "id": "7c3473c87950bc6403adc0c79b40ab32190319670a9ceaef99d0ae6f8dd81396",
+    "id": "fb2f7379616a20b08f4dd4746f5787abe12e77e5a1c8fbd6d90824cb47299ab2",
     "framework": "tanstack-start",
     "root": "/opt/morph-toolchain/tanstack-start-1.170",
     "manifestFormat": 1,
-    "packageJsonSha256": "04c4d992d6591de8be3fef1cfcb9f908cbe31a1e3798e2950c0d375356269bdf",
-    "packageLockSha256": "0656de85ccb86cc0850b0e1dc4bef17ad615abb865ec0b5052286627657da20a",
-    "installedPositions": 182,
+    "packageJsonSha256": "72432826976243b078d0d60042732ecca6c8df5e6dcfa22f9b26b1256f901562",
+    "packageLockSha256": "05746d157febfaf21ba73aced555c760ab4cdcfc8939b7bddd570b8bf576c27e",
+    "installedPositions": 184,
     "directDependencies": {
       "@cloudflare/vite-plugin": "1.62.4",
       "@tailwindcss/vite": "4.3.5",
@@ -19,6 +19,7 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
       "@tanstack/react-start": "1.170.0",
       "@tanstack/router-core": "1.171.39",
       "@tanstack/router-plugin": "1.170.0",
+      "@types/node": "22.20.8",
       "@types/react": "19.2.7",
       "@types/react-dom": "19.2.3",
       "@vitejs/plugin-react": "5.2.0",

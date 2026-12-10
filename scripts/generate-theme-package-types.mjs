@@ -38,6 +38,11 @@ const toolchainRoot = path.join(root, START_TOOLCHAIN_DIRECTORY);
 // Monaco shows.
 const TOOLCHAIN_ONLY_DEPENDENCIES = {
   "@tanstack/router-core": "1.171.39",
+  // Vite's declarations reference Node's (`/// <reference types="node" />`):
+  // without them the editor types `process.env` as an error and
+  // `ViteDevServer.httpServer` as `any`. Node 22 line, as the image runs,
+  // inside Vite 8.3.3's optional peer range (^20.19.0 || >=22.12.0).
+  "@types/node": "22.20.8",
   "@types/react": "19.2.7",
   "@types/react-dom": "19.2.3",
   wrangler: "4.146.0",
