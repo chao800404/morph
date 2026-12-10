@@ -32,14 +32,14 @@ export const Route = createFileRoute("/_editor")({
 });
 
 function EditorLayout() {
-  const { publicURL } = Route.useRouteContext();
+  const { publicURL, autoLogoutOff } = Route.useRouteContext();
   const config = getConfig().client;
 
   return (
     <ThemeProvider disableTransitionOnChange>
       <IdleTimerProvider
         publicURL={publicURL}
-        enabled={config.auth?.autoLogout?.enabled ?? true}
+        enabled={!autoLogoutOff && (config.auth?.autoLogout?.enabled ?? true)}
         timeout={config.auth?.autoLogout?.timeout ?? 30}
         promptBeforeIdle={config.auth?.autoLogout?.promptBeforeIdle ?? 25}
       >

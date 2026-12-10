@@ -186,6 +186,9 @@
     "PUBLIC_URL": "https://morph.yuho0298.workers.dev",
     // "MORPH_CMS_HOSTNAME": "shop.example.com",
     // "MORPH_PLATFORM_HOSTNAMES": "staging.example.com,admin.example.com",
+    // Staging only: exactly "off" turns the editor/dashboard idle sign-out
+    // (cms.config.ts auth.autoLogout) off. Leave unset in production.
+    // "MORPH_AUTO_LOGOUT": "off",
     "SANDBOX_TRANSPORT": "rpc",
     // Hostname the Live Preview dev server is reached on. It runs Theme
     // JavaScript, so it must be a host of its own: anything that shares a

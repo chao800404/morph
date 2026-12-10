@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 
 import { onceInBrowser } from "@/lib/once-in-browser";
+import { getAuthIdlePolicy } from "@/server/getAuthIdlePolicy";
 import { getPublicURL } from "@/server/getPublicURL";
 import { TanStackRouterDevtoolsPanel } from "@tanstack/react-router-devtools";
 import appCss from "../styles.css?url";
@@ -14,12 +15,16 @@ import appCss from "../styles.css?url";
 interface RouterContext {
   queryClient: QueryClient;
   publicURL?: string;
+  /** The deployment turns the idle sign-out off (`MORPH_AUTO_LOGOUT=off`). */
+  autoLogoutOff?: boolean;
 }
 
 // The origin cannot change while a page is open, and `beforeLoad` runs on
 // every navigation, so the browser asks for it once. Nothing about the user is
 // in it; it is the deployment's address.
 const loadPublicURL = onceInBrowser(() => getPublicURL());
+// The deployment's setting, likewise fixed while a page is open.
+const loadAuthIdlePolicy = onceInBrowser(() => getAuthIdlePolicy());
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   head: () => ({
@@ -44,15 +49,20 @@ export const Route = createRootRouteWithContext<RouterContext>()({
   }),
   beforeLoad: async () => {
     try {
-      const publicURL = await loadPublicURL();
+      const [publicURL, idlePolicy] = await Promise.all([
+        loadPublicURL(),
+        loadAuthIdlePolicy().catch(() => ({ autoLogoutOff: false })),
+      ]);
 
       return {
         publicURL,
+        autoLogoutOff: idlePolicy.autoLogoutOff,
       };
     } catch (error) {
       console.error("Error loading root context:", error);
       return {
         publicURL: "",
+        autoLogoutOff: false,
       };
     }
   },
