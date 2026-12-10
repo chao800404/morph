@@ -26,7 +26,7 @@ import {
   captureStartRouteManifest,
   removeWorkspace,
   START_GENERATOR_PINS,
-  START_ROUTER_RUNTIME,
+  startRouterRuntime,
   workspaceBytes,
   workspaceSource,
   writeWorkspace,
@@ -50,7 +50,7 @@ function workspace(files: Readonly<Record<string, string>> = FILES): string {
   // The router the probe mounts is the workspace's own, as in a container.
   const root = fs.realpathSync(writeWorkspace(files));
   fs.symlinkSync(
-    path.join(process.cwd(), "node_modules"),
+    PIN.modules(),
     path.join(root, "node_modules"),
     "dir",
   );
@@ -74,7 +74,7 @@ async function wrapped(
   const Wrapped = routeManifestGenerator(generator.Generator, {
     generatorVersion: PIN.version,
     mode,
-    runtime: START_ROUTER_RUNTIME,
+    runtime: await startRouterRuntime(PIN),
   });
   const config = generator.getConfig(
     {
@@ -362,7 +362,7 @@ describe("the build pre-pass runs on a temporary copy", () => {
       generator: await PIN.load(),
       generatorVersion: PIN.version,
       inlineConfig: { target: "react", ...inline },
-      runtime: START_ROUTER_RUNTIME,
+      runtime: await startRouterRuntime(PIN),
     });
 
   it("leaves the workspace byte-identical", async () => {
@@ -375,7 +375,7 @@ describe("the build pre-pass runs on a temporary copy", () => {
     fs.rmSync(path.join(root, "node_modules"));
     const before = workspaceBytes(root);
     fs.symlinkSync(
-      path.join(process.cwd(), "node_modules"),
+      PIN.modules(),
       path.join(root, "node_modules"),
       "dir",
     );

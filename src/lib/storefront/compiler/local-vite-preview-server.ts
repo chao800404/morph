@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { createLogger, createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
   LocalThemeWorkspaceWriter,
@@ -76,12 +76,12 @@ import {
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
   refuseThemeWorkspacePath,
 } from "./theme-workspace-path";
-import type { ThemeFrameworkId } from "../theme-framework";
 import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
-import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
-
-/** The framework whose toolchain a local checkout has: its own packages. */
-const LOCAL_PREVIEW_TOOLCHAIN_FRAMEWORK: ThemeFrameworkId = "tanstack-start";
+import {
+  loadLocalStartToolchain,
+  localThemeToolchainProblem,
+  localThemeToolchainRoot,
+} from "./local-theme-toolchain";
 
 /**
  * The second implementation of `ThemePreviewServer`: a real Vite dev server on
@@ -648,70 +648,25 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   }
 
   /**
-   * Whether the pinned packages would actually resolve from a workspace.
+   * Whether the framework's pinned packages are installed here.
    *
-   * The container's toolchain is at a fixed path and the image guarantees it is
-   * installed. Here it is whatever Node finds by walking up from the workspace,
-   * and the generated config *also* has to be told where that is, because it
-   * states the roots a dev server may read. If those two answers disagree the
-   * failure is a config error several layers down that reads like a Theme bug,
-   * so it is asked here instead and answered in one sentence.
-   *
-   * By framework: TanStack Start's toolchain is the checkout's own packages.
-   * A framework with its own dev server runs the toolchain installed from the
-   * Sandbox image's lockfile into sandbox/toolchains/ (`pnpm toolchain:astro`),
-   * so a local preview runs what a container runs; without it the start is
-   * refused, never served with Start's Vite.
+   * The container's toolchain is at a fixed path and the image guarantees it
+   * is installed. Here it is the same lockfile installed into
+   * sandbox/toolchains/ (`pnpm toolchain:start`, `pnpm toolchain:astro`), so
+   * a local preview runs what a container runs; a workspace reaches it
+   * through the `node_modules` link this transport writes, never by walking
+   * up to the Morph app's own packages. Without it the start is refused in
+   * one sentence, instead of failing as a resolution error several layers
+   * down that reads like a Theme bug.
    */
-  private toolchainProblem(
-    root: string,
-    framework: ThemeFrameworkAdapter,
-  ): string | null {
-    if (framework.preview.devServer) {
-      const modules = path.join(
-        this.toolchainRootFor(framework),
-        "node_modules",
-      );
-      return fsSync.existsSync(path.join(modules, "astro", "package.json"))
-        ? null
-        : `LOCAL_PREVIEW_TOOLCHAIN_MISSING: No "${framework.id}" toolchain is installed at "${modules}". Install it with pnpm toolchain:${framework.id}.`;
-    }
-    if (framework.id !== LOCAL_PREVIEW_TOOLCHAIN_FRAMEWORK) {
-      return `LOCAL_PREVIEW_TOOLCHAIN_UNAVAILABLE: A locally-run Live Preview has a toolchain for "${LOCAL_PREVIEW_TOOLCHAIN_FRAMEWORK}" only (this checkout's packages), not for "${framework.id}".`;
-    }
-    let current = root;
-    for (;;) {
-      const candidate = path.join(
-        current,
-        "node_modules",
-        "vite",
-        "package.json",
-      );
-      if (fsSync.existsSync(candidate)) {
-        const found = path.join(current, "node_modules", "vite");
-        const expected = path.join(this.toolchainRoot, "node_modules", "vite");
-        if (path.resolve(found) !== path.resolve(expected)) {
-          return `LOCAL_PREVIEW_TOOLCHAIN_ROOT_MISMATCH: A workspace here resolves "vite" from "${current}/node_modules", but this transport was given toolchainRoot "${this.toolchainRoot}". The generated config names the roots a dev server may read, so the two have to be the same tree.`;
-        }
-        return null;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return `LOCAL_PREVIEW_TOOLCHAIN_MISSING: No "vite" was installed in any node_modules above "${root}". A locally-run Live Preview serves the Theme with the pinned toolchain, so the workspace has to sit under a checkout that has it.`;
-      }
-      current = parent;
-    }
+  private toolchainProblem(framework: ThemeFrameworkAdapter): string | null {
+    const problem = localThemeToolchainProblem(framework.id, this.toolchainRoot);
+    return problem ? `LOCAL_PREVIEW_TOOLCHAIN_MISSING: ${problem}` : null;
   }
 
   /** Where a framework's toolchain is in this checkout; see `toolchainProblem`. */
   private toolchainRootFor(framework: ThemeFrameworkAdapter): string {
-    if (!framework.preview.devServer) return this.toolchainRoot;
-    return path.join(
-      this.toolchainRoot,
-      "sandbox",
-      "toolchains",
-      path.basename(themeToolchainForFramework(framework.id).root),
-    );
+    return localThemeToolchainRoot(framework.id, this.toolchainRoot);
   }
 
   /**
@@ -781,7 +736,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const framework = recordedFramework.framework;
 
     const root = this.workspaceRootFor(input.previewId);
-    const toolchainFailure = this.toolchainProblem(root, framework);
+    const toolchainFailure = this.toolchainProblem(framework);
     if (toolchainFailure) {
       return {
         ok: false,
@@ -1010,14 +965,12 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             `/workspace/${THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH}`,
             prepared.workspaceFingerprint,
           );
-          // A framework's own dev server resolves its packages from the
-          // workspace, as a container's does through its toolchain link.
-          if (framework.preview.devServer) {
-            await linkToolchainModules(
-              root,
-              path.join(this.toolchainRootFor(framework), "node_modules"),
-            );
-          }
+          // Every dev server resolves its packages from the workspace, as
+          // a container's does through its toolchain link.
+          await linkToolchainModules(
+            root,
+            path.join(this.toolchainRootFor(framework), "node_modules"),
+          );
           // Laid out whole: what the ledger records is now on disk, whether
           // or not the server that follows comes up.
           recordLaidOut();
@@ -1140,7 +1093,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         const servedInstance = this.nextServedInstance(input.previewId);
         const servedTiming = `${PREVIEW_SERVED_INSTANCE_TIMING};desc="${formatPreviewServedInstance(servedInstance)}"`;
         try {
-          server = await createServer({
+          // The Start toolchain's Vite, never the Morph app's.
+          const { vite } = await loadLocalStartToolchain(this.toolchainRoot);
+          server = await vite.createServer({
             // The same generated config the container runs, pointed at this root.
             configFile: path.join(root, "vite.config.ts"),
             root,
@@ -1188,7 +1143,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               },
             },
             clearScreen: false,
-            customLogger: this.previewLogger(addLog),
+            customLogger: this.previewLogger(vite, addLog),
             // Added here, in this process, rather than to the generated
             // config: the workspace — and so its fingerprint — stays exactly
             // the plan's, while every response says which start served it.
@@ -2094,8 +2049,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    * `silent` suppresses its printing but not the messages: a failed start has
    * to say why, and the platform's start-failure record is built from these.
    */
-  private previewLogger(addLog: (line: string) => void) {
-    const logger = createLogger("silent");
+  private previewLogger(
+    vite: typeof import("vite"),
+    addLog: (line: string) => void,
+  ) {
+    const logger = vite.createLogger("silent");
     logger.error = (message) => {
       addLog(message);
     };

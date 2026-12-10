@@ -23,6 +23,7 @@ import {
   nativeSdkSentinel,
 } from "./native-start-proof";
 import { nativeStartProofRecordsForTest } from "./native-start-proof.test-support";
+import { THEME_START_TOOLCHAIN } from "../compiler/theme-start-toolchain";
 
 describe("parseJsonc", () => {
   it("reads comments and trailing commas the way Wrangler accepts them", () => {
@@ -437,7 +438,7 @@ describe("collectNativeStartArtifact: the proof", () => {
             { name: "ssr", output: "server", specifiers: [], edges: 0, sentinelFiles: [] },
           ],
         },
-        toolchain: { vite: "7.3.5" },
+        toolchain: { vite: THEME_START_TOOLCHAIN.vite },
         html: [
           { path: "runtime/client/about/index.html", source: "prerender" },
           { path: "runtime/client/robots.html", source: "public" },

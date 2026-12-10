@@ -9,17 +9,13 @@ import nodeFs, { existsSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createRequire } from "node:module";
-import { cloudflare } from "@cloudflare/vite-plugin";
-import tailwindcss from "@tailwindcss/vite";
-import { tanstackStart } from "@tanstack/react-start/plugin/vite";
-import viteReact from "@vitejs/plugin-react";
+import type { Plugin, InlineConfig } from "vite";
 import {
-  build as viteBuild,
-  createBuilder,
-  type Plugin,
-  type InlineConfig,
-} from "vite";
+  loadLocalStartToolchain,
+  localThemeToolchainModules,
+  localThemeToolchainProblem,
+  localThemeToolchainRoot,
+} from "./local-theme-toolchain";
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
   type SandboxViteThemeBuildRunnerOptions,
@@ -55,12 +51,11 @@ import { themePrerenderOptions } from "./theme-prerender";
 import {
   resolveThemeFramework,
   themeFramework,
-  type ThemeFrameworkAdapter,
   type ThemeFrameworkOptions,
 } from "../theme-framework";
 import {
   themeToolchainById,
-  themeToolchainForFramework,
+  unregisteredToolchainRefusal,
 } from "../theme-framework/theme-toolchains";
 import {
   createThemePrerenderContent,
@@ -321,7 +316,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     const toolchainMessage = !input.toolchainId
       ? "THEME_TOOLCHAIN_MISSING: The build records no toolchain, so it is not built with any."
       : !themeToolchainById(input.toolchainId)
-        ? `THEME_TOOLCHAIN_UNKNOWN: Toolchain ${input.toolchainId} is not in this Morph's toolchain registry.`
+        ? `${unregisteredToolchainRefusal(input.toolchainId).code}: The build cannot run: ${unregisteredToolchainRefusal(input.toolchainId).detail}`
         : themeToolchainById(input.toolchainId)!.framework !==
             recordedFramework.framework.id
           ? `THEME_TOOLCHAIN_FRAMEWORK_MISMATCH: Toolchain ${input.toolchainId} is not for "${recordedFramework.framework.id}".`
@@ -406,6 +401,29 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     );
 
     try {
+      // The framework's pinned toolchain, installed from the Sandbox image's
+      // lockfile (local-theme-toolchain.ts). The workspace links it as its
+      // own node_modules, as a container's workspace does, so the Theme and
+      // every plugin resolve one tree and never the Morph app's packages.
+      const toolchainFramework = recordedFramework.framework.id;
+      const toolchainProblem = localThemeToolchainProblem(toolchainFramework);
+      if (toolchainProblem) {
+        const message = `LOCAL_TOOLCHAIN_MISSING: ${toolchainProblem}`;
+        addLog("error", message);
+        return {
+          success: false,
+          errorMessage: message,
+          diagnosticsJson: {
+            stage: "toolchain",
+            errors: [{ severity: "error", message }],
+          },
+          logs,
+          durationMs: Date.now() - startTime,
+        };
+      }
+      const toolchainModules = localThemeToolchainModules(toolchainFramework);
+      await fs.symlink(toolchainModules, path.join(tempDir, "node_modules"));
+
       // Write virtual files into temp workspace
       let hasCustomIndexHtml = false;
       const cssFiles: string[] = [];
@@ -472,6 +490,15 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           startTime,
         });
       }
+
+      // Vite and the plugins of the Start toolchain, never the Morph app's.
+      const {
+        vite: { build: viteBuild, createBuilder },
+        cloudflare,
+        tailwindcss,
+        tanstackStart,
+        viteReact,
+      } = await loadLocalStartToolchain();
 
       const bootstrap = createThemeBuildBootstrap({
         files: input.files,
@@ -799,7 +826,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
           workspaceRoot,
           dependencyRoots: [
             path.join(workspaceRoot, "node_modules"),
-            path.join(process.cwd(), "node_modules"),
+            toolchainModules,
           ],
         }) as unknown as Plugin,
       ];
@@ -843,7 +870,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
               contentSnapshot: input.contentSnapshot,
               prerenderContent,
               hostWorkspaceRoot: tempDir,
-              toolchainRoot: process.cwd(),
+              toolchainRoot: localThemeToolchainRoot("tanstack-start"),
             });
             if (!plan.ok) throw new Error(plan.errorMessage);
             const config = plan.workspaceFiles.find(
@@ -866,12 +893,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
             // Native prerender can reject a queue task after buildApp resolves.
             // Keep that failure in a build process, not the calling server, and
             // require its successful exit before accepting any artifacts.
-            const viteCli = path.join(
-              path.dirname(
-                createRequire(import.meta.url).resolve("vite/package.json"),
-              ),
-              "bin/vite.js",
-            );
+            const viteCli = path.join(toolchainModules, "vite/bin/vite.js");
             await runPlatformPrerenderBuild(tempDir, () =>
               promisify(execFile)(
                 process.execPath,
@@ -1311,26 +1333,15 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       await fs.mkdir(path.dirname(fullPath), { recursive: true });
       await fs.writeFile(fullPath, file.content);
     }
-    // The pinned toolchain, as the native build test and the container use.
-    const toolchainModules = localToolchainNodeModules(framework);
-    if (!existsSync(toolchainModules)) {
-      return fail(
-        "toolchain",
-        `LOCAL_TOOLCHAIN_MISSING: This checkout has no ${framework.id} toolchain at ${toolchainModules}; install it from its lockfile (pnpm toolchain:astro).`,
-      );
-    }
-    await fs.symlink(toolchainModules, path.join(tempDir, "node_modules"));
+    // The pinned toolchain, linked as the workspace's node_modules when the
+    // workspace was laid out; each pass's copy carries the link.
+    const toolchainModules = localThemeToolchainModules(framework.id);
 
     const [command, ...args] = plan.command;
     const cli =
       command === "vite"
         ? [
-            path.join(
-              path.dirname(
-                createRequire(import.meta.url).resolve("vite/package.json"),
-              ),
-              "bin/vite.js",
-            ),
+            path.join(toolchainModules, "vite/bin/vite.js"),
             ...args,
             "--logLevel",
             "error",
@@ -1419,20 +1430,3 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
   }
 }
 
-/**
- * Where this checkout keeps a framework's toolchain packages. Start's are the
- * checkout's own (the toolchain Morph itself is developed with); any other is
- * installed from the Sandbox image's lockfile into sandbox/toolchains/
- * (`pnpm toolchain:astro`), so a local build runs what a container runs.
- */
-function localToolchainNodeModules(framework: ThemeFrameworkAdapter): string {
-  if (framework.id === "tanstack-start") {
-    return path.join(process.cwd(), "node_modules");
-  }
-  return path.join(
-    process.cwd(),
-    "sandbox/toolchains",
-    path.basename(themeToolchainForFramework(framework.id).root),
-    "node_modules",
-  );
-}

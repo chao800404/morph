@@ -133,14 +133,22 @@ describe("a Live Preview of a framework Morph cannot preview", () => {
   });
 
   it("reaches the transport's own checks when the Theme records TanStack Start, or nothing", async () => {
+    // A checkout root with no Start toolchain installed under it.
     const server = new LocalVitePreviewServer({
       workspacesRoot: path.join(os.tmpdir(), "morph-preview-framework-test"),
+      toolchainRoot: path.join(os.tmpdir(), "morph-no-toolchain"),
     });
     for (const framework of ["tanstack-start" as const, undefined]) {
       const result = await server.start(
         input({ previewHostname: "127.0.0.1", framework }),
       );
-      expect(!result.ok && result.stage).toBe("preview-toolchain");
+      expect(result).toMatchObject({
+        ok: false,
+        stage: "preview-toolchain",
+        errorMessage: expect.stringMatching(
+          /^LOCAL_PREVIEW_TOOLCHAIN_MISSING: .*pnpm toolchain:start/,
+        ),
+      });
     }
   });
 });

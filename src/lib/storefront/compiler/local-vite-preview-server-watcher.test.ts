@@ -2,7 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
 import {
   LOCAL_PREVIEW_POLLING_WATCHER,
   LocalVitePreviewServer,
@@ -30,10 +30,21 @@ import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner
  * removing the override no longer breaks.
  */
 
-vi.mock("vite", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  createServer: vi.fn(),
-}));
+// The transport takes Vite from the Start toolchain's install
+// (local-theme-toolchain.ts), so that is where the stand-in goes: the real
+// toolchain, with its `createServer` replaced.
+const createServer = vi.hoisted(() => vi.fn());
+vi.mock("./local-theme-toolchain", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("./local-theme-toolchain")>();
+  return {
+    ...original,
+    loadLocalStartToolchain: async (checkoutRoot?: string) => {
+      const toolchain = await original.loadLocalStartToolchain(checkoutRoot);
+      return { ...toolchain, vite: { ...toolchain.vite, createServer } };
+    },
+  };
+});
 
 const PAGE = `export default function Page() {
   return <h1>Hello</h1>;

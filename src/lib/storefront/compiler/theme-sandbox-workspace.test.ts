@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { localThemeToolchainModules, localThemeToolchainRoot } from "./local-theme-toolchain";
 import { describe, expect, it, vi } from "vitest";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
@@ -877,7 +878,7 @@ export const Route = createFileRoute("/sdk")({ loader: () => read() });
       mode,
       previewRuntime: "client",
       hostWorkspaceRoot,
-      toolchainRoot: process.cwd(),
+      toolchainRoot: localThemeToolchainRoot("tanstack-start"),
     });
     if (!planned.ok) throw new Error(planned.errorMessage);
     return planned;
@@ -928,7 +929,8 @@ export const Route = createFileRoute("/sdk")({ loader: () => read() });
     const fs = await import("node:fs");
     const os = await import("node:os");
     const nodePath = await import("node:path");
-    const { createServer } = await import("vite");
+    const { loadLocalStartToolchain } = await import("./local-theme-toolchain");
+    const { createServer } = (await loadLocalStartToolchain()).vite;
     const root = fs.realpathSync(
       fs.mkdtempSync(nodePath.join(os.tmpdir(), "morph-sdk-alias-")),
     );
@@ -941,7 +943,7 @@ export const Route = createFileRoute("/sdk")({ loader: () => read() });
     }
     // The config's own imports (the Vite plugins) resolve from the toolchain.
     fs.symlinkSync(
-      nodePath.join(process.cwd(), "node_modules"),
+      localThemeToolchainModules("tanstack-start"),
       nodePath.join(root, "node_modules"),
     );
     const server = await createServer({

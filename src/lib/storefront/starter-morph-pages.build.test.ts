@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { build, type Rollup } from "vite";
+import type { Rollup } from "vite";
+import { loadLocalStartToolchain } from "./compiler/local-theme-toolchain";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { LEGACY_STARTER_THEME_CONTENT_MODULE_V31_SOURCE } from "./starter-theme-v3-files";
 
@@ -89,6 +90,8 @@ async function buildArtifact(mode: "production" | "development"): Promise<string
   vi.stubEnv("NODE_ENV", mode);
   let result: Rollup.RollupOutput | Rollup.RollupOutput[];
   try {
+    // The Start toolchain's Vite: the one a Theme build runs.
+    const { build } = (await loadLocalStartToolchain()).vite;
     result = (await build({
       root: dir,
       configFile: false,

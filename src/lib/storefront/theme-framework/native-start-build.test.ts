@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { localThemeToolchainModules } from "../compiler/local-theme-toolchain";
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -219,7 +220,7 @@ describe("a TanStack Start project built with its own configuration", () => {
     }
     // The pinned toolchain, the same packages Morph's own builds resolve.
     symlinkSync(
-      join(process.cwd(), "node_modules"),
+      localThemeToolchainModules("tanstack-start"),
       join(workspace, "node_modules"),
     );
 
@@ -626,7 +627,7 @@ async function buildTampered(
       mkdirSync(dirname(join(root, file.path)), { recursive: true });
       writeFileSync(join(root, file.path), file.content);
     }
-    symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"));
+    symlinkSync(localThemeToolchainModules("tanstack-start"), join(root, "node_modules"));
     const [, ...args] = plan.command;
     let failure: string | null = null;
     try {
@@ -782,14 +783,11 @@ self.onmessage = (event: MessageEvent) => {
 };
 `,
         },
-        // A worker whose dynamic SDK import is dead code: Rollup drops it, so
-        // this worker's bundle holds no SDK, while the echo worker's does.
+        // A worker that imports no SDK: its bundle holds none, while the
+        // echo worker's does.
         {
-          path: "src/workers/dead-sdk.ts",
-          content: `if (false) {
-  void import("@morph/sdk");
-}
-self.onmessage = (event: MessageEvent) => self.postMessage(event.data);
+          path: "src/workers/no-sdk.ts",
+          content: `self.onmessage = (event: MessageEvent) => self.postMessage(event.data);
 `,
         },
         {
@@ -797,14 +795,14 @@ self.onmessage = (event: MessageEvent) => self.postMessage(event.data);
           content: `import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import InlineEcho from "../workers/inline-echo?worker&inline";
-import DeadSdk from "../workers/dead-sdk?worker";
+import NoSdk from "../workers/no-sdk?worker";
 
 export const Route = createFileRoute("/worker-more")({
   component: function WorkerMore() {
     const [reply, setReply] = useState("");
     useEffect(() => {
       const inline = new InlineEcho();
-      const dead = new DeadSdk();
+      const dead = new NoSdk();
       inline.onmessage = (event) => setReply(JSON.stringify(event.data));
       inline.postMessage("ping");
       dead.postMessage("ping");
@@ -875,6 +873,47 @@ export const Route = createFileRoute("/worker-more")({
           workerConfig,
         }),
       ).toMatchObject({ success: true });
+    },
+    BUILD_BUDGET_MS,
+  );
+
+  it(
+    "refuses an import() of @morph/sdk that the bundler drops as dead code, since nothing proves where it went",
+    async () => {
+      // Rolldown (Vite 8) lists no edge for an import() it removes, and
+      // one edge per target: an import() it never resolved cannot be told
+      // from one a plugin sent elsewhere, so the build is refused.
+      const built = await buildTampered(tamperedConfig({}), [
+        {
+          path: "src/workers/dead-sdk.ts",
+          content: `if (false) {
+  void import("@morph/sdk");
+}
+self.onmessage = (event: MessageEvent) => self.postMessage(event.data);
+`,
+        },
+        {
+          path: "src/routes/dead-sdk.tsx",
+          content: `import { useEffect } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import DeadSdk from "../workers/dead-sdk?worker";
+
+export const Route = createFileRoute("/dead-sdk")({
+  component: function DeadSdkRoute() {
+    useEffect(() => {
+      const worker = new DeadSdk();
+      return () => worker.terminate();
+    }, []);
+    return <p>dead</p>;
+  },
+});
+`,
+        },
+      ]);
+      expect(built).toMatchObject({ ok: false, stage: "collect" });
+      expect((built as { message: string }).message).toMatch(
+        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts changes where @morph\/sdk resolves \(src\/workers\/dead-sdk\.ts, client Web Worker \d+ environment, dynamic import: resolved to \.morph\/sdk\/src\/index\.ts, which is not the module the build bundled\)\. Remove the alias or plugin\.$/,
+      );
     },
     BUILD_BUDGET_MS,
   );

@@ -8,6 +8,10 @@
 // never ran its request middleware until the process was new. The container
 // transport already runs one Vite process per start; this is the same shape.
 //
+// Vite is imported from the workspace's own `node_modules`, which is the link
+// to the Start toolchain the parent writes, so this runs the packages a
+// container runs and never the checkout's (as local-astro-preview-child.mjs).
+//
 // argv: <root> <host> <port> [<served timing>]. Sends
 // { type: "ready", port, servedTiming } once listening, { type: "error",
 // message } on failure, and exits when the parent goes away.
@@ -17,7 +21,8 @@
 // the in-process server does, and echoed on the ready so the parent can
 // register it. Only the exact shape a parent mints is used; anything else is
 // neither put on a response nor confirmed (servedTiming: null).
-import { createServer } from "vite";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const [root, host, port, servedTimingArg] = process.argv.slice(2);
 
@@ -28,6 +33,11 @@ const servedTiming =
     : null;
 
 async function main() {
+  const { createServer } = await import(
+    pathToFileURL(
+      path.join(root, "node_modules", "vite", "dist", "node", "index.js"),
+    ).href
+  );
   const server = await createServer({
     configFile: `${root}/vite.config.ts`,
     root,

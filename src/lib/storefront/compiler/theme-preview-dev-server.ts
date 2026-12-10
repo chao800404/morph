@@ -12,7 +12,7 @@
 import type { Plugin } from "vite";
 
 export const SANDBOX_TOOLCHAIN_ROOT =
-  "/opt/morph-toolchain/tanstack-start-1.168";
+  "/opt/morph-toolchain/tanstack-start-1.170";
 
 /** Browser HTTP access must not expose server-only source, including Vite's
  * inline sourcesContent maps and ?raw responses. SSR module-runner transforms

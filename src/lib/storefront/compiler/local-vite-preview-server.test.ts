@@ -24,10 +24,11 @@ import {
  * editor can be exercised against something that really serves a Theme, so a
  * test that stubbed Vite would only prove the bookkeeping around a stub.
  *
- * The workspace has to sit inside this checkout: the generated config imports
- * the pinned toolchain, and Node resolves that by walking up from the workspace
- * root. A workspace in `/tmp` resolves nothing, which the transport refuses
- * with `LOCAL_PREVIEW_TOOLCHAIN_MISSING` rather than failing later.
+ * The generated config imports the pinned toolchain. The transport links each
+ * workspace's `node_modules` to the Start toolchain installed under its
+ * checkout (sandbox/toolchains/, `pnpm toolchain:start`), never to the Morph
+ * app's own packages; a checkout without that install is refused with
+ * `LOCAL_PREVIEW_TOOLCHAIN_MISSING` rather than failing later.
  */
 
 const PAGE = `export default function Page() {
@@ -43,7 +44,7 @@ const PAGE = `export default function Page() {
 const WORKSPACES_ROOT = path.join(process.cwd(), ".morph-previews-test");
 let workspacesRoot = "";
 const servers: LocalVitePreviewServer[] = [];
-/** Roots outside the checkout, which the transport is supposed to refuse. */
+/** Temporary roots outside the checkout, removed after each test. */
 const outsideRoots: string[] = [];
 
 /**
@@ -77,10 +78,14 @@ beforeAll(async () => {
   await fs.mkdir(workspacesRoot, { recursive: true });
 });
 
-function newServer(options: { workspacesRoot: string; port?: number }) {
+function newServer(options: {
+  workspacesRoot: string;
+  port?: number;
+  toolchainRoot?: string;
+}) {
   const server = new LocalVitePreviewServer({
     workspacesRoot: options.workspacesRoot,
-    toolchainRoot: process.cwd(),
+    toolchainRoot: options.toolchainRoot ?? process.cwd(),
     approvedDependencies: DEFAULT_APPROVED_DEPENDENCIES,
     readyTimeoutMs: 60_000,
     ...(options.port === undefined ? {} : { port: options.port }),
@@ -498,16 +503,24 @@ describe("the local Live Preview transport", () => {
     ).resolves.toMatch(/^[0-9a-f]{64}$/);
   }, 120_000);
 
-  it("refuses to serve out of a directory no toolchain resolves from", async () => {
+  it("refuses to serve when its checkout has no Start toolchain installed, saying how to install it", async () => {
+    // The transport links every workspace to the toolchain under its own
+    // checkout (sandbox/toolchains/, `pnpm toolchain:start`), never to the
+    // Morph app's packages; a checkout without that install serves nothing.
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), "morph-preview-"));
     outsideRoots.push(outside);
-    const server = newServer({ workspacesRoot: outside });
+    const server = newServer({
+      workspacesRoot: path.join(outside, "workspaces"),
+      toolchainRoot: outside,
+    });
     const started = await start(server);
 
     expect(started.ok).toBe(false);
     if (started.ok) return;
     expect(started.stage).toBe("preview-toolchain");
-    expect(started.errorMessage).toContain("LOCAL_PREVIEW_TOOLCHAIN");
+    expect(started.errorMessage).toMatch(
+      /^LOCAL_PREVIEW_TOOLCHAIN_MISSING: .*pnpm toolchain:start/,
+    );
   });
 });
 

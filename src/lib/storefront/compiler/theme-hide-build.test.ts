@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { localThemeToolchainRoot } from "./local-theme-toolchain";
 import { describe, expect, it } from "vitest";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
@@ -186,7 +187,7 @@ describe("a hidden section in a real platform Start build, prerendered", () => {
       buildId: "hide-gate-plan",
       approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
       mode: "build",
-      toolchainRoot: process.cwd(),
+      toolchainRoot: localThemeToolchainRoot("tanstack-start"),
     });
     if (!plan.ok) throw new Error(plan.errorMessage);
     const home = plan.workspaceFiles.find((file) =>

@@ -73,7 +73,36 @@ import { THEME_START_TOOLCHAIN } from "../compiler/theme-start-toolchain";
  * sentinel statement or `verifyNativeStartSdkProof` changes after a release
  * (native-start-proof.test.ts pins the plugin's hash).
  */
-export const NATIVE_PROOF_VERSION = "np-1";
+export const NATIVE_PROOF_VERSION = "np-2";
+
+/**
+ * Every proof schema Morph has sealed into an artifact, with the Vite
+ * versions certified under it: the tuples a stored proof may name.
+ *
+ * A new build, and a publish of one, must carry the current tuple
+ * (`NATIVE_PROOF_VERSION` with `THEME_START_TOOLCHAIN.vite`). An artifact
+ * that was sealed earlier keeps the tuple it was sealed with: its bytes do
+ * not change when the toolchain moves, so putting its release back (a
+ * rollback, a reconciliation) reads its proof by the schema and Vite of its
+ * own time, never today's. Add the outgoing Vite here whenever the pin
+ * moves, and a new key whenever `NATIVE_PROOF_VERSION` changes; an entry is
+ * never removed while a release sealed under it may still be activated.
+ */
+export const SEALED_NATIVE_PROOF_TUPLES: Readonly<
+  Record<string, readonly string[]>
+> = {
+  // The react-start 1.168.61 toolchain (Vite 7, Rollup), until 2026-12-10.
+  "np-1": ["7.3.5"],
+  // The react-start 1.170.0 toolchain (Vite 8, Rolldown): the plugin reads
+  // a module's tree by parsing its code, since Rolldown keeps none.
+  "np-2": ["8.3.3"],
+};
+
+/**
+ * Which proofs a reader accepts: `current` for a build being stored or
+ * published now, `sealed` for an artifact that already is a release.
+ */
+export type NativeProofEvidence = "current" | "sealed";
 
 /** Where the plugin writes its records. */
 export const NATIVE_RESOLUTION_RECORD_DIR = ".morph/records";
@@ -184,6 +213,7 @@ function specifierOf(node) {
 function imports(ast) {
   const found = [];
   const computed = [];
+  const literalImports = [];
   walk(ast, (node) => {
     let source = null;
     let kind = "static";
@@ -207,12 +237,14 @@ function imports(ast) {
       kind = "dynamic";
     }
     if (!source) return;
+    if (source.kind === "string" && node.type === "ImportExpression") literalImports.push(source.value);
     if (source.kind === "string" && RESERVED.test(source.value)) found.push({ specifier: source.value, kind });
     if (source.kind === "computed" && source.head.startsWith(MENTION)) computed.push(kind);
   });
-  // Every occurrence is kept: a dynamic import resolves per occurrence, so
-  // two imports of one name can resolve apart.
-  return { found, computed };
+  // Every occurrence is kept: under Rollup a dynamic import resolves per
+  // occurrence, so two imports of one name can resolve apart.
+  // literalImports: every import() of a fixed name, the SDK's or not.
+  return { found, computed, literalImports };
 }
 
 // Each Vite Web Worker bundle (a "?worker" import) is its own Rollup build,
@@ -330,7 +362,12 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
         const file = String(id).split("?")[0].replace(/\\/g, "/");
         if (file.includes("/node_modules/")) continue;
         const importer = moduleKey ?? (where(id).virtual ? "<virtual>" : "<outside>");
-        let ast = info.ast;
+        // Rollup (Vite 7) keeps each module's tree; Rolldown (Vite 8) keeps
+        // none and its "ast" getter throws, so the code is parsed here.
+        let ast = null;
+        try {
+          ast = info.ast;
+        } catch {}
         if (!ast) {
           try {
             ast = this.parse(info.code);
@@ -346,11 +383,32 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
         const found = imports(ast);
         for (const kind of found.computed) computed.push({ importer, kind });
         const used = new Map();
+        // Rolldown (Vite 8) resolves an import() name once per module, lists
+        // what a module imports dynamically once per target, and lists
+        // nothing for an import() it drops as dead code. One listed target
+        // then proves one name only: a second name of this module that
+        // resolves to the same target could be the one that was listed, so
+        // neither is proven. An import() Rolldown dropped is not proven
+        // either; the build is refused rather than guessed about.
+        const rolldown = Boolean(this.meta && this.meta.rolldownVersion);
+        const namesByTarget = new Map();
+        if (rolldown && found.found.some((entry) => entry.kind === "dynamic")) {
+          for (const name of new Set(found.literalImports)) {
+            const target = await this.resolve(name, id);
+            if (!target) continue;
+            if (!namesByTarget.has(target.id)) namesByTarget.set(target.id, new Set());
+            namesByTarget.get(target.id).add(name);
+          }
+        }
         for (const { specifier, kind } of found.found) {
           const resolved = await this.resolve(specifier, id);
           let inGraph = false;
           if (resolved && kind === "static") inGraph = statics.has(resolved.id);
-          if (resolved && kind === "dynamic") {
+          if (resolved && kind === "dynamic" && rolldown) {
+            const names = namesByTarget.get(resolved.id);
+            inGraph = dynamics.includes(resolved.id) && Boolean(names) && names.size === 1 && names.has(specifier);
+          }
+          if (resolved && kind === "dynamic" && !rolldown) {
             // The n-th dynamic occurrence of this name needs an n-th
             // dynamic edge to what it resolves to.
             const seen = (used.get(resolved.id) || 0) + 1;
@@ -647,6 +705,30 @@ const isMember = (node: unknown, object: string, property: string) =>
   isIdentifier(node.object, object) &&
   isIdentifier(node.property, property);
 
+/**
+ * A fixed string as a minifier may write it: a string literal, or a
+ * template literal with no expressions (Rolldown's minifier, Vite 8, writes
+ * the sentinel statement's strings that way).
+ */
+function fixedString(node: unknown): string | null {
+  if (!isRecordObject(node)) return null;
+  if (node.type === "StringLiteral" && typeof node.value === "string") {
+    return node.value;
+  }
+  if (
+    node.type === "TemplateLiteral" &&
+    Array.isArray(node.expressions) &&
+    node.expressions.length === 0 &&
+    Array.isArray(node.quasis) &&
+    node.quasis.length === 1
+  ) {
+    const cooked = (node.quasis as Array<{ value?: { cooked?: unknown } }>)[0]
+      ?.value?.cooked;
+    return typeof cooked === "string" ? cooked : null;
+  }
+  return null;
+}
+
 /** The sentinel a call node sets, when it is Morph's sentinel statement. */
 function sentinelOf(node: Record<string, unknown>): string | null {
   if (node.type !== "CallExpression" || !isMember(node.callee, "Reflect", "set")) {
@@ -662,17 +744,11 @@ function sentinelOf(node: Record<string, unknown>): string | null {
     !isMember(key.callee, "Symbol", "for") ||
     !Array.isArray(key.arguments) ||
     key.arguments.length !== 1 ||
-    !isRecordObject(key.arguments[0]) ||
-    key.arguments[0].type !== "StringLiteral" ||
-    key.arguments[0].value !== "morph.sdk.sentinel"
+    fixedString(key.arguments[0]) !== "morph.sdk.sentinel"
   ) {
     return null;
   }
-  return isRecordObject(value) &&
-    value.type === "StringLiteral" &&
-    typeof value.value === "string"
-    ? value.value
-    : null;
+  return fixedString(value);
 }
 
 /**
@@ -1621,21 +1697,36 @@ const SENTINEL_FILE = /^runtime\/(server|client)\/.+\.(?:m|c)?js$/;
 
 /**
  * A `nativeProof` value read back from a manifest, or null when it is not a
- * consistent one this Morph writes: its version, the certified Vite, a
+ * consistent one this Morph writes: its version and the Vite certified under
+ * it (today's for `current` evidence, any sealed tuple for `sealed`), a
  * Worker and a browser part, and for each part that imports the SDK, at
  * least as many edges as entries and a JavaScript sentinel file of that
  * part per entry. Whether the files exist is the caller's (the artifact
  * store and the production admission hold the manifest's file list).
  */
-export function readNativeBuildProof(value: unknown): NativeBuildProof | null {
+export function readNativeBuildProof(
+  value: unknown,
+  evidence: NativeProofEvidence = "current",
+): NativeBuildProof | null {
   if (!isRecordObject(value)) return null;
-  if (value.version !== NATIVE_PROOF_VERSION) return null;
+  const version = value.version;
+  if (typeof version !== "string") return null;
+  const certifiedVite =
+    evidence === "current"
+      ? version === NATIVE_PROOF_VERSION
+        ? [THEME_START_TOOLCHAIN.vite]
+        : null
+      : Object.hasOwn(SEALED_NATIVE_PROOF_TUPLES, version)
+        ? SEALED_NATIVE_PROOF_TUPLES[version]!
+        : null;
+  if (!certifiedVite) return null;
   const sdk = value.sdk;
   const toolchain = value.toolchain;
   if (!isRecordObject(sdk) || !Array.isArray(sdk.environments)) return null;
   if (
     !isRecordObject(toolchain) ||
-    toolchain.vite !== THEME_START_TOOLCHAIN.vite
+    typeof toolchain.vite !== "string" ||
+    !certifiedVite.includes(toolchain.vite)
   ) {
     return null;
   }
@@ -1704,9 +1795,9 @@ export function readNativeBuildProof(value: unknown): NativeBuildProof | null {
     html.push({ path: entry.path, source: entry.source });
   }
   return {
-    version: NATIVE_PROOF_VERSION,
+    version,
     sdk: { environments },
-    toolchain: { vite: toolchain.vite as string },
+    toolchain: { vite: toolchain.vite },
     html,
   };
 }
@@ -1734,15 +1825,23 @@ const HTML_SOURCE_LABEL = {
  * (storefront-theme.dal.ts) and again where the production deployment is
  * planned, including rollback (theme-worker-deployment-plan.ts), so a
  * historical native artifact without a proof is refused by both with the
- * same code. Only for an artifact whose immutable `compilerId` is the native
+ * same code. The publish asks for `current` evidence: a new publication
+ * carries today's proof version and certified Vite. The deployment plan
+ * asks for `sealed`: what it deploys may be a release sealed before the
+ * toolchain moved, which is held to the schema and tuple it was sealed
+ * with (`SEALED_NATIVE_PROOF_TUPLES`), so a toolchain move never strands a
+ * rollback. Only for an artifact whose immutable `compilerId` is the native
  * Start build's; callers check that (`isNativeWranglerContractArtifact`).
  * Build Preview is not production and is not held to it.
  */
-export function nativeProductionAdmission(manifest: {
-  runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string } | null;
-  files?: ReadonlyArray<{ path: string }> | null;
-}): { code: NativeAdmissionCode; message: string } | null {
-  const proof = readNativeBuildProof(manifest.runtime?.nativeProof);
+export function nativeProductionAdmission(
+  manifest: {
+    runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string } | null;
+    files?: ReadonlyArray<{ path: string }> | null;
+  },
+  evidence: NativeProofEvidence = "current",
+): { code: NativeAdmissionCode; message: string } | null {
+  const proof = readNativeBuildProof(manifest.runtime?.nativeProof, evidence);
   const paths = new Set(
     (Array.isArray(manifest.files) ? manifest.files : []).map((file) =>
       file.path.replace(/\\/g, "/"),

@@ -313,11 +313,22 @@ export function planThemeWorkerDeployment(args: {
     // Step 1's production admission: the same check a publish runs before
     // writing anything (storefront-theme.dal.ts); here it also covers
     // rollback and reconciliation. Build Preview is not production.
+    //
+    // By `sealed` evidence: the artifact may be a release sealed before the
+    // toolchain moved, and it is held to the proof schema and certified
+    // Vite of its own time. A new publication was already held to today's
+    // by the publish itself, before anything was written.
     if (args.target === "production") {
-      const admission = nativeProductionAdmission({
-        runtime: { ...args.manifest.runtime, clientAssetsDirectory: clientDirectory },
-        files: args.manifest.files,
-      });
+      const admission = nativeProductionAdmission(
+        {
+          runtime: {
+            ...args.manifest.runtime,
+            clientAssetsDirectory: clientDirectory,
+          },
+          files: args.manifest.files,
+        },
+        "sealed",
+      );
       if (admission) return fail(admission.code, admission.message);
     }
   }

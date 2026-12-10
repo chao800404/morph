@@ -5,6 +5,7 @@ import path from "node:path";
 import { fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { localThemeToolchainModules } from "./local-theme-toolchain";
 
 /**
  * The Start preview child on its own: what it does with the instance it is
@@ -28,6 +29,13 @@ beforeAll(async () => {
   await fs.writeFile(
     path.join(root, "index.html"),
     "<!doctype html><html><body>child</body></html>\n",
+  );
+  // The child takes Vite from its workspace's own node_modules, which the
+  // transport links to the Start toolchain's install before it forks.
+  await fs.symlink(
+    localThemeToolchainModules("tanstack-start"),
+    path.join(root, "node_modules"),
+    "dir",
   );
 });
 

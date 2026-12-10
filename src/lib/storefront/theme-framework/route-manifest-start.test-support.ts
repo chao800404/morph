@@ -12,13 +12,12 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import * as rootRouter from "@tanstack/react-router";
+import type { AnyRoute } from "@tanstack/react-router";
 import {
-  createFileRoute,
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  type AnyRoute,
-} from "@tanstack/react-router";
+  importToolchainModule,
+  localThemeToolchainModules,
+} from "../compiler/local-theme-toolchain";
 import type {
   StartRouteManifest,
   StartRouteManifestConfig,
@@ -43,47 +42,105 @@ type GeneratorModule = {
   };
 };
 
+type RouterModule = Pick<
+  typeof rootRouter,
+  "createRootRoute" | "createFileRoute" | "createRouter" | "createMemoryHistory"
+>;
+
 export type StartGeneratorPin = Readonly<{
   /** The exact `@tanstack/router-generator` version. */
   version: string;
-  /** The test-only npm alias that installs exactly that version. */
-  alias: string;
+  /**
+   * Where exactly that version is installed: the managed toolchain's own
+   * directory, or a test-only npm alias of the Morph app's.
+   */
+  source: string;
   load: () => Promise<GeneratorModule>;
+  /** The generator's own package.json, as installed. */
+  packageJson: () => string;
+  /**
+   * The `node_modules` holding the router this generator's route trees are
+   * mounted in: the generator's own install, so the pair is the one a
+   * workspace on that pin runs.
+   */
+  modules: () => string;
+  /** That router: TanStack's own, with its default options. */
+  router: () => Promise<RouterModule>;
 }>;
 
+const fromApp = () => createRequire(path.join(process.cwd(), "package.json"));
+
+/** A historical pin the Morph app installs under a test-only alias. */
+function aliasPin(version: string, alias: string): StartGeneratorPin {
+  return {
+    version,
+    source: alias,
+    load: async () =>
+      (await import(/* @vite-ignore */ alias)) as unknown as GeneratorModule,
+    packageJson: () => fromApp().resolve(`${alias}/package.json`),
+    modules: () => path.join(process.cwd(), "node_modules"),
+    router: async () => rootRouter,
+  };
+}
+
+const TOOLCHAIN_GENERATOR = "@tanstack/router-generator";
+
 /**
- * One entry per exact Start pin Morph supports: 1.167.41 is the managed
- * toolchain's (`sandbox/toolchains/tanstack-start-1.168`), 1.167.40 the
- * `fixtures/tanstack/start-basic-cloudflare` project's.
+ * One entry per exact Start pin Morph supports. 1.169.0 is the managed
+ * toolchain's, loaded from the toolchain's own install
+ * (`sandbox/toolchains/tanstack-start-1.170`, `pnpm toolchain:start`) together
+ * with the router it is paired with there. 1.167.41 is the generator of the
+ * toolchain before it (manifests recorded there are still read), and 1.167.40
+ * the `fixtures/tanstack/start-basic-cloudflare` project's; both are test-only
+ * aliases of the Morph app, mounted in the app's router.
  */
 export const START_GENERATOR_PINS: readonly StartGeneratorPin[] = [
   {
-    version: "1.167.41",
-    alias: "router-generator-1-167-41",
-    load: async () =>
-      (await import("router-generator-1-167-41")) as unknown as GeneratorModule,
+    version: "1.169.0",
+    source: "sandbox/toolchains/tanstack-start-1.170",
+    load: () =>
+      importToolchainModule<GeneratorModule>(
+        localThemeToolchainModules("tanstack-start"),
+        TOOLCHAIN_GENERATOR,
+      ),
+    packageJson: () =>
+      path.join(
+        localThemeToolchainModules("tanstack-start"),
+        TOOLCHAIN_GENERATOR,
+        "package.json",
+      ),
+    modules: () => localThemeToolchainModules("tanstack-start"),
+    router: () =>
+      importToolchainModule<RouterModule>(
+        localThemeToolchainModules("tanstack-start"),
+        "@tanstack/react-router",
+      ),
   },
-  {
-    version: "1.167.40",
-    alias: "router-generator-1-167-40",
-    load: async () =>
-      (await import("router-generator-1-167-40")) as unknown as GeneratorModule,
-  },
+  aliasPin("1.167.41", "router-generator-1-167-41"),
+  aliasPin("1.167.40", "router-generator-1-167-40"),
 ];
 
-/** The version the alias actually installed, from its own package.json. */
+/** The version actually installed for a pin, from its own package.json. */
 export function installedPinVersion(pin: StartGeneratorPin): string {
-  const require = createRequire(path.join(process.cwd(), "package.json"));
-  return (require(`${pin.alias}/package.json`) as { version: string }).version;
+  return (
+    JSON.parse(fs.readFileSync(pin.packageJson(), "utf8")) as {
+      version: string;
+    }
+  ).version;
 }
 
-/** TanStack's own router, with its default options: what the probe mounts. */
-export const START_ROUTER_RUNTIME = {
-  createRootRoute,
-  createFileRoute,
-  createRouter,
-  createMemoryHistory,
-} as unknown as StartRouterRuntime;
+/** A pin's router as the probe's runtime. */
+export async function startRouterRuntime(
+  pin: StartGeneratorPin,
+): Promise<StartRouterRuntime> {
+  const router = await pin.router();
+  return {
+    createRootRoute: router.createRootRoute,
+    createFileRoute: router.createFileRoute,
+    createRouter: router.createRouter,
+    createMemoryHistory: router.createMemoryHistory,
+  } as unknown as StartRouterRuntime;
+}
 
 export type WorkspaceFile = Readonly<{ path: string; content: string }>;
 
@@ -162,10 +219,10 @@ export async function captureStartRouteManifest(input: {
     generator: await input.pin.load(),
     generatorVersion: input.pin.version,
     inlineConfig: input.inlineConfig,
-    runtime: START_ROUTER_RUNTIME,
+    runtime: await startRouterRuntime(input.pin),
     inspectCopy: async (copy, config) =>
       input.loadTree && fs.existsSync(path.join(copy, COPY_ROUTE_TREE))
-        ? loadedTreeOracle(copy, config)
+        ? loadedTreeOracle(copy, config, input.pin)
         : null,
   });
   return { manifest: run.manifest, text: run.text, oracle: run.inspected };
@@ -193,19 +250,17 @@ export type GeneratedTreeOracle = Readonly<{
  * mounted route is its file. A route with no file of its own (lazy-only) is
  * created by the tree; its file is the one its `.lazy()` import resolves to.
  *
- * The copy gets a `node_modules` link to the repository's, so the emitted
- * code resolves `@tanstack/react-router` to the instance this file uses.
- * Everything is loaded before the copy is removed.
+ * The copy gets a `node_modules` link to the pin's own install, so the
+ * emitted code resolves `@tanstack/react-router` to the instance the pin's
+ * router is. Everything is loaded before the copy is removed.
  */
 async function loadedTreeOracle(
   copy: string,
   config: StartRouteManifestConfig,
+  pin: StartGeneratorPin,
 ): Promise<GeneratedTreeOracle> {
-  fs.symlinkSync(
-    path.join(process.cwd(), "node_modules"),
-    path.join(copy, "node_modules"),
-    "dir",
-  );
+  fs.symlinkSync(pin.modules(), path.join(copy, "node_modules"), "dir");
+  const { createRouter, createMemoryHistory } = await pin.router();
   const load = (file: string) =>
     import(/* @vite-ignore */ path.join(copy, file)) as Promise<{
       Route?: unknown;

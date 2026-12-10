@@ -3,10 +3,11 @@
 // prettier-ignore
 export const GENERATED_THEME_DEPENDENCY_VERSIONS = {
   "@cloudflare/vite-plugin": "1.62.4",
-  "@tailwindcss/vite": "4.1.17",
-  "@tanstack/react-router": "1.170.42",
-  "@tanstack/react-start": "1.168.61",
-  "@tanstack/router-plugin": "1.168.43",
+  "@tailwindcss/vite": "4.3.5",
+  "@tanstack/react-router": "1.170.46",
+  "@tanstack/react-router-devtools": "1.167.4",
+  "@tanstack/react-start": "1.170.0",
+  "@tanstack/router-plugin": "1.170.0",
   "@vitejs/plugin-react": "5.2.0",
   "class-variance-authority": "0.7.1",
   "clsx": "2.1.1",
@@ -17,17 +18,18 @@ export const GENERATED_THEME_DEPENDENCY_VERSIONS = {
   "react/jsx-dev-runtime": "19.2.1",
   "react/jsx-runtime": "19.2.1",
   "tailwind-merge": "3.4.0",
-  "tailwindcss": "4.1.17",
-  "vite": "7.3.5",
-  "vite/modulepreload-polyfill": "7.3.5"
+  "tailwindcss": "4.3.5",
+  "vite": "8.3.3",
+  "vite/modulepreload-polyfill": "8.3.3"
 } as const;
 // prettier-ignore
 export const GENERATED_SANDBOX_DEPENDENCY_VERSIONS = {
   "@cloudflare/vite-plugin": "1.62.4",
-  "@tailwindcss/vite": "4.1.17",
-  "@tanstack/react-router": "1.170.42",
-  "@tanstack/react-start": "1.168.61",
-  "@tanstack/router-plugin": "1.168.43",
+  "@tailwindcss/vite": "4.3.5",
+  "@tanstack/react-router": "1.170.46",
+  "@tanstack/react-router-devtools": "1.167.4",
+  "@tanstack/react-start": "1.170.0",
+  "@tanstack/router-plugin": "1.170.0",
   "@vitejs/plugin-react": "5.2.0",
   "class-variance-authority": "0.7.1",
   "clsx": "2.1.1",
@@ -35,6 +37,6 @@ export const GENERATED_SANDBOX_DEPENDENCY_VERSIONS = {
   "react": "19.2.1",
   "react-dom": "19.2.1",
   "tailwind-merge": "3.4.0",
-  "tailwindcss": "4.1.17",
-  "vite": "7.3.5"
+  "tailwindcss": "4.3.5",
+  "vite": "8.3.3"
 } as const;

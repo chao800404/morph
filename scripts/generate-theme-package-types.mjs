@@ -10,6 +10,13 @@
  * /node_modules tree for Monaco. It also emits the exact root-package manifest
  * consumed when Dockerfile.sandbox is rebuilt. It intentionally never reads a
  * Theme path or executes a package.
+ *
+ * The packages it reads are the TanStack Start toolchain's own, installed from
+ * the Sandbox image's lockfile into sandbox/toolchains/ (`pnpm
+ * toolchain:start`), never the Morph app's: a Theme is built with that tree,
+ * so that is the tree whose versions are checked against the pins and whose
+ * declarations Monaco shows. The Morph app's own packages may be on other
+ * versions.
  */
 
 import fs from "node:fs";
@@ -19,6 +26,23 @@ import * as ts from "typescript";
 import { writeFileIfChanged } from "./write-if-changed.mjs";
 
 const root = process.cwd();
+// Where the Start toolchain's manifest and lockfile live, and where `pnpm
+// toolchain:start` installs them. Dockerfile.sandbox,
+// scripts/generate-sandbox-toolchains.mjs and the toolchain registry name the
+// same directory.
+const START_TOOLCHAIN_DIRECTORY = "sandbox/toolchains/tanstack-start-1.170";
+const toolchainRoot = path.join(root, START_TOOLCHAIN_DIRECTORY);
+// Packages the toolchain installs that no Theme may import, so cms.config.ts
+// does not list them: the Wrangler the Cloudflare plugin drives, the router
+// core every TanStack package of the set must share (their peer ranges would
+// otherwise let npm place a second, newer one), and the React declarations
+// Monaco shows.
+const TOOLCHAIN_ONLY_DEPENDENCIES = {
+  "@tanstack/router-core": "1.171.39",
+  "@types/react": "19.2.7",
+  "@types/react-dom": "19.2.3",
+  wrangler: "4.146.0",
+};
 const cmsConfigPath = path.join(root, "src/cms.config.ts");
 const toolchainPath = path.join(
   root,
@@ -192,11 +216,13 @@ const packageNames = [...new Set(approvedDependencies)].filter(
     !usesCompactDeclarations(toModuleRoot(name)),
 );
 
-const require = createRequire(import.meta.url);
+// Resolution starts in the toolchain directory, so nothing is found in the
+// Morph app's own node_modules by walking up from this script.
+const require = createRequire(path.join(toolchainRoot, "package.json"));
 
 function resolvePackageJson(rootPackage) {
   const directPackageJson = path.join(
-    root,
+    toolchainRoot,
     "node_modules",
     ...rootPackage.split("/"),
     "package.json",
@@ -219,26 +245,70 @@ function resolvePackageJson(rootPackage) {
   return null;
 }
 
-for (const [rootPackage, expectedVersion] of Object.entries(
-  configuredRootDependencies,
-)) {
-  const packageJsonFile = resolvePackageJson(rootPackage);
-  if (!packageJsonFile) {
+const sortedRootDependencies = Object.fromEntries(
+  Object.entries(configuredRootDependencies).sort(([left], [right]) =>
+    left.localeCompare(right),
+  ),
+);
+for (const name of Object.keys(TOOLCHAIN_ONLY_DEPENDENCIES)) {
+  if (name in configuredRootDependencies) {
     throw new Error(
-      `Theme dependency ${rootPackage}@${expectedVersion} is configured in cms.config.ts but is not installed in the workspace. Install it before generating Theme types.`,
+      `${name} is pinned by the toolchain itself (scripts/generate-theme-package-types.mjs) and must not also be listed in cms.config.ts theme.dependencies.`,
     );
   }
+}
+const toolchainDependencies = Object.fromEntries(
+  Object.entries({
+    ...configuredRootDependencies,
+    ...TOOLCHAIN_ONLY_DEPENDENCIES,
+  }).sort(([left], [right]) => left.localeCompare(right)),
+);
+// The TanStack Start toolchain's manifest, written before anything is read
+// from the installed tree: a changed pin has to reach this file first, so its
+// lockfile can be resolved (npm, in the pinned base image) and installed.
+// Dockerfile.sandbox and `pnpm toolchain:start` install both with
+// `npm ci --ignore-scripts`.
+const sandboxPackageWritten = writeFileIfChanged(
+  path.join(toolchainRoot, "package.json"),
+  `${JSON.stringify(
+    {
+      name: "morph-sandbox-toolchain",
+      private: true,
+      type: "module",
+      dependencies: toolchainDependencies,
+    },
+    null,
+    2,
+  )}\n`,
+);
+
+if (
+  !fs.existsSync(path.join(toolchainRoot, "node_modules", ".package-lock.json"))
+) {
+  throw new Error(
+    `The TanStack Start toolchain is not installed at ${START_TOOLCHAIN_DIRECTORY}/node_modules. Install it from its lockfile with: pnpm toolchain:start`,
+  );
+}
+for (const [rootPackage, expectedVersion] of Object.entries(
+  toolchainDependencies,
+)) {
+  const packageJsonFile = path.join(
+    toolchainRoot,
+    "node_modules",
+    ...rootPackage.split("/"),
+    "package.json",
+  );
   let packageJson;
   try {
     packageJson = JSON.parse(fs.readFileSync(packageJsonFile, "utf8"));
   } catch {
     throw new Error(
-      `Unable to read installed package metadata for ${rootPackage}.`,
+      `Theme dependency ${rootPackage}@${expectedVersion} is pinned but is not installed in ${START_TOOLCHAIN_DIRECTORY}. Resolve its lockfile, then install it with: pnpm toolchain:start`,
     );
   }
   if (packageJson.version !== expectedVersion) {
     throw new Error(
-      `Theme dependency ${rootPackage} is configured at ${expectedVersion} but the installed workspace version is ${packageJson.version ?? "unknown"}. Install the exact configured version before generating Theme types.`,
+      `Theme dependency ${rootPackage} is pinned at ${expectedVersion} but ${START_TOOLCHAIN_DIRECTORY} has ${packageJson.version ?? "unknown"} installed. Resolve its lockfile for the pinned version, then install it with: pnpm toolchain:start`,
     );
   }
 }
@@ -575,7 +645,7 @@ function resolvePackageEntry(specifier) {
   // Use an ESM containing file so packages that expose declarations through
   // conditional `exports.import` entries (including TanStack Start) resolve
   // exactly as they do in a Theme's Vite/TypeScript build.
-  return resolveModule(specifier, path.join(root, "__morph_theme_types__.mts"));
+  return resolveModule(specifier, path.join(toolchainRoot, "__morph_theme_types__.mts"));
 }
 
 function collectPackageExportEntries(rootPackage, packageJsonFile) {
@@ -587,7 +657,7 @@ function collectPackageExportEntries(rootPackage, packageJsonFile) {
   }
   const exportsField = packageJson.exports;
   if (!exportsField) return;
-  const containingFile = path.join(root, "__morph_theme_types__.mts");
+  const containingFile = path.join(toolchainRoot, "__morph_theme_types__.mts");
 
   const visitTarget = (specifier, target) => {
     if (typeof target === "string") {
@@ -719,29 +789,11 @@ const writtenOutputs = [
   writeFileIfChanged(declarationsOutputPath, generatedDeclarationsSource),
 ];
 
-const sortedRootDependencies = Object.fromEntries(
-  Object.entries(configuredRootDependencies).sort(([left], [right]) =>
-    left.localeCompare(right),
-  ),
-);
 const sortedThemeDependencies = Object.fromEntries(
   Object.entries(configuredDependencies).sort(([left], [right]) =>
     left.localeCompare(right),
   ),
 );
-const sandboxPackageSource = `${JSON.stringify(
-  {
-    name: "morph-sandbox-toolchain",
-    private: true,
-    type: "module",
-    dependencies: {
-      ...sortedRootDependencies,
-      wrangler: "4.146.0",
-    },
-  },
-  null,
-  2,
-)}\n`;
 const sandboxDependencySource = `${JSON.stringify(sortedRootDependencies, null, 2)}\n`;
 const sandboxDependencyModuleSource = `/* eslint-disable */
 // Generated by scripts/generate-theme-package-types.mjs. Do not edit by hand.
@@ -756,13 +808,7 @@ writtenOutputs.push(
     sandboxDependenciesModulePath,
     sandboxDependencyModuleSource,
   ),
-  writeFileIfChanged(
-    // The TanStack Start toolchain's manifest; its lockfile is resolved
-    // separately (npm, in the pinned base image) and Dockerfile.sandbox
-    // installs both with `npm ci`.
-    path.join(root, "sandbox/toolchains/tanstack-start-1.168/package.json"),
-    sandboxPackageSource,
-  ),
+  sandboxPackageWritten,
 );
 console.log(
   `Generated ${files.size} Monaco declaration files for ${entries.length} approved/installed packages (${Buffer.byteLength(generatedSource)} bytes) and synchronized ${Object.keys(sortedRootDependencies).length} sandbox package roots from cms.config.ts (${writtenOutputs.filter(Boolean).length} of ${writtenOutputs.length} files updated).`,
