@@ -506,11 +506,12 @@ test.describe("Start preview content sync on the container transport", () => {
     await expect.poll(() => routeUpdates.length).toBe(1);
     const addStarts = startsSince(addedAt);
     const phasesBeforeDelete = phases.length;
-    // The action sits under the page row's own button; invoke it itself.
+    // A real pointer click on the shown (active) page's own action: the
+    // active row must not cover it.
     await page
       .getByRole("button", { name: `Delete page ${routePath}`, exact: true })
       .first()
-      .evaluate((button) => (button as HTMLButtonElement).click());
+      .click({ timeout: 10_000 });
     const confirmation = page.getByRole("alertdialog");
     await expect(confirmation).toBeVisible();
     const deletedAt = Date.now();
@@ -569,7 +570,7 @@ test.describe("Start preview content sync on the container transport", () => {
     await page
       .getByRole("button", { name: `Delete page ${routePath2}`, exact: true })
       .first()
-      .evaluate((button) => (button as HTMLButtonElement).click());
+      .click({ timeout: 10_000 });
     const confirmation2 = page.getByRole("alertdialog");
     await expect(confirmation2).toBeVisible();
     const deletedAt2 = Date.now();
@@ -935,6 +936,54 @@ test.describe("Start preview content sync on the container transport", () => {
     const homeUrl = frame.url();
     const before = await probe(frame);
 
+    /**
+     * Home, as the frame on screen now shows it. The editor may replace the
+     * frame while this case holds it on a page (its automatic reconnect keeps
+     * the dev server and mounts a new iframe that lands on home), so every
+     * step looks the frame up when it acts. After such a recovery its own
+     * landing is the evidence: it is checked as it is, not navigated over.
+     */
+    const homeNow = async (phasesSince: number) => {
+      const recoveredSince = () => {
+        const seen = phases.slice(phasesSince);
+        return seen.includes("reconnecting");
+      };
+      const current = await previewDocument(page);
+      if (!recoveredSince()) {
+        const loaded = await loadInFrame(current, homeUrl, HERO);
+        if (loaded.shown || (!current.isDetached() && !recoveredSince())) {
+          return { ...loaded, frameReplaced: false, recoveredReady: null, onHome: null };
+        }
+      }
+      const recoveredReady = await expect
+        .poll(
+          () => {
+            const seen = phases.slice(phasesSince);
+            return seen.lastIndexOf("ready") > seen.lastIndexOf("reconnecting");
+          },
+          { timeout: 120_000, message: "the editor's preview is ready again after its reconnect" },
+        )
+        .toBe(true)
+        .then(() => true)
+        .catch(() => false);
+      const recovered = await previewDocument(page);
+      const shown = await expect(recovered.locator(HERO).first())
+        .toBeVisible({ timeout: 60_000 })
+        .then(() => true)
+        .catch(() => false);
+      console.log(
+        `[route-delta-csr] frame replaced by the editor's reconnect; ready=${recoveredReady} home=${shown}`,
+      );
+      return {
+        status: null,
+        shown,
+        shownMs: null,
+        frameReplaced: true,
+        recoveredReady,
+        onHome: new URL(recovered.url()).pathname === new URL(homeUrl).pathname,
+      };
+    };
+
     const cases = [
       { label: "ssr: false", option: "ssr: false," },
       { label: 'ssr: "data-only"', option: 'ssr: "data-only",' },
@@ -950,6 +999,7 @@ test.describe("Start preview content sync on the container transport", () => {
 
         // ---- add ----
         const addedAt = Date.now();
+        const addPhases = phases.length;
         const written = await writeThemeFiles(page, scope, [
           { path: file, content: clientRenderedRoute(slug, routeCase.option) },
         ]);
@@ -958,28 +1008,29 @@ test.describe("Start preview content sync on the container transport", () => {
         const writeMs = Date.now() - addedAt;
         const addStart = await startNow();
         const addStarts = await answeredStartsSince(addedAt);
-        const addServed = await renderedDocument(frame, routePath).catch(() => ({
-          status: 0,
-          body: "",
-        }));
-        const addShown = await routeDeltaShownInFrame(frame, routeUrl, slug);
+        const addServed = await renderedDocument(await previewDocument(page), routePath).catch(
+          () => ({ status: 0, body: "" }),
+        );
+        const addShown = await routeDeltaShownInFrame(await previewDocument(page), routeUrl, slug);
         const addToShownMs = addShown.shown ? Date.now() - addedAt : null;
-        const homeAfterAdd = await loadInFrame(frame, homeUrl, HERO);
+        const homeAfterAdd = await homeNow(addPhases);
 
         // ---- delete ----
         const deletedAt = Date.now();
+        const deletePhases = phases.length;
         const removed = await removeThemeFiles(page, scope, [file]);
         expect(removed.success, `${routeCase.label}: ${JSON.stringify(removed)}`).toBe(true);
         leftover.delete(file);
         const deleteStart = await startNow();
         const deleteStarts = await answeredStartsSince(deletedAt);
-        const deleteServed = await renderedDocument(frame, routePath).catch(() => ({
-          status: 0,
-          body: "",
-        }));
-        const afterDelete = await absentInFrame(frame, routeUrl, slug);
+        const deleteServed = await renderedDocument(await previewDocument(page), routePath).catch(
+          () => ({ status: 0, body: "" }),
+        );
+        const afterDelete = await absentInFrame(await previewDocument(page), routeUrl, slug);
         const deleteToCheckedMs = Date.now() - deletedAt;
-        const homeAfterDelete = await loadInFrame(frame, homeUrl, HERO);
+        const homeAfterDelete = await homeNow(deletePhases);
+        // Every start since the delete, an editor reconnect's included.
+        const startsAfterDelete = await answeredStartsSince(deletedAt);
 
         const entry = {
           label: routeCase.label,
@@ -997,6 +1048,7 @@ test.describe("Start preview content sync on the container transport", () => {
           afterDelete,
           deleteToCheckedMs,
           homeAfterDelete,
+          startsAfterDelete,
         };
         observed.push(entry);
         console.log(`[route-delta-csr] ${JSON.stringify(entry)}`);
@@ -1050,6 +1102,26 @@ test.describe("Start preview content sync on the container transport", () => {
           .soft(afterDelete.appeared, `${where}: the frame no longer shows the deleted page`)
           .toBe(false);
         expect.soft(homeAfterDelete.shown, `${where}: the frame is back home`).toBe(true);
+        for (const [step, home] of [
+          ["add", homeAfterAdd],
+          ["delete", homeAfterDelete],
+        ] as const) {
+          if (!home.frameReplaced) continue;
+          // The editor reconnected and mounted a new frame: allowed here, as
+          // long as it is ready again on home and kept the dev server.
+          expect
+            .soft(home.recoveredReady, `${where}: after the ${step}, the editor is ready again`)
+            .toBe(true);
+          expect.soft(home.onHome, `${where}: after the ${step}, the new frame is on home`).toBe(true);
+        }
+        expect
+          .soft(
+            startsAfterDelete,
+            `${where}: every start after the delete, a reconnect's included, kept the dev server`,
+          )
+          .toEqual(
+            startsAfterDelete.map((start) => ({ ...start, success: true, reusedProcess: true })),
+          );
       }
     } finally {
       // A case that stopped between its add and its delete leaves no route
@@ -1061,7 +1133,7 @@ test.describe("Start preview content sync on the container transport", () => {
         type: "observed",
         description: JSON.stringify({
           before,
-          after: await probe(frame).catch(() => null),
+          after: await probe(await previewDocument(page)).catch(() => null),
           cases: observed,
         }),
       });
