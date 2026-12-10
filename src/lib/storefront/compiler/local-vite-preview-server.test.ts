@@ -7,6 +7,7 @@ import {
   LOCAL_PREVIEW_HOST,
   LocalVitePreviewServer,
   isLoopbackPreviewHostname,
+  linkToolchainModules,
 } from "./local-vite-preview-server";
 import {
   localPreviewViteCacheDir,
@@ -574,6 +575,15 @@ describe("the local Live Preview transport", () => {
       localThemeToolchainModules("tanstack-start"),
     );
     expect((await fetch(started.url)).status).toBe(200);
+    // Moved aside, not deleted, and kept by the start's stale-file cleanup.
+    const aside = await legacyAside(server.workspaceRootFor(previewId));
+    expect(aside).toHaveLength(1);
+    expect(
+      await fs.readFile(
+        path.join(aside[0]!, ".vite", "deps", "_metadata.json"),
+        "utf8",
+      ),
+    ).toBe("{}");
   }, 120_000);
 
   it("refuses a workspace whose node_modules holds anything that is not Vite's own, and leaves it as it is", async () => {
@@ -787,5 +797,90 @@ describe("the local preview's generation watermark", () => {
         sourceGeneration: 5,
       }),
     );
+  });
+});
+
+/** The legacy `node_modules` directories a workspace holds, moved aside. */
+async function legacyAside(root: string): Promise<string[]> {
+  const dir = path.join(root, ".morph", "vite-cache");
+  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  return names
+    .filter((name) => /^node_modules\.legacy-\d+-[0-9a-f]{8}$/.test(name))
+    .map((name) => path.join(dir, name));
+}
+
+describe("linking a workspace's node_modules to the toolchain", () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    for (const root of roots.splice(0)) {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+  const workspace = async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "morph-link-"));
+    roots.push(root);
+    const toolchain = path.join(root, "toolchain-modules");
+    await fs.mkdir(toolchain);
+    return { root, toolchain, modules: path.join(root, "node_modules") };
+  };
+
+  it("moves a legacy directory of Vite's own entries aside, whole, and links in its place", async () => {
+    const { root, toolchain, modules } = await workspace();
+    await fs.mkdir(path.join(modules, ".vite", "deps"), { recursive: true });
+    // A file someone kept inside one of Vite's entries: never deleted.
+    await fs.writeFile(path.join(modules, ".vite", "deps", "keep.txt"), "mine");
+    await fs.mkdir(path.join(modules, ".vite-temp"));
+
+    await linkToolchainModules(root, toolchain);
+
+    expect(await fs.readlink(modules)).toBe(toolchain);
+    const aside = await legacyAside(root);
+    expect(aside).toHaveLength(1);
+    expect(
+      await fs.readFile(path.join(aside[0]!, ".vite", "deps", "keep.txt"), "utf8"),
+    ).toBe("mine");
+    expect((await fs.stat(path.join(aside[0]!, ".vite-temp"))).isDirectory()).toBe(true);
+  });
+
+  it("reads the entries again right before the move, and refuses what appeared meanwhile", async () => {
+    const { root, toolchain, modules } = await workspace();
+    await fs.mkdir(path.join(modules, ".vite"), { recursive: true });
+    const late = path.join(modules, "left-pad", "package.json");
+
+    await expect(
+      linkToolchainModules(root, toolchain, {
+        afterCheck: async () => {
+          await fs.mkdir(path.dirname(late), { recursive: true });
+          await fs.writeFile(late, "{}");
+        },
+      }),
+    ).rejects.toThrow(/LOCAL_PREVIEW_WORKSPACE_MODULES: .*"left-pad"/);
+
+    // Nothing moved, nothing removed.
+    expect((await fs.lstat(modules)).isDirectory()).toBe(true);
+    expect(await fs.readFile(late, "utf8")).toBe("{}");
+    expect(await legacyAside(root)).toEqual([]);
+  });
+
+  it("refuses a file in the link's place, and leaves it", async () => {
+    const { root, toolchain, modules } = await workspace();
+    await fs.writeFile(modules, "not a directory");
+    await expect(linkToolchainModules(root, toolchain)).rejects.toThrow(
+      /LOCAL_PREVIEW_WORKSPACE_MODULES/,
+    );
+    expect(await fs.readFile(modules, "utf8")).toBe("not a directory");
+  });
+
+  it("keeps a link that is already right, and replaces one to elsewhere", async () => {
+    const { root, toolchain, modules } = await workspace();
+    await fs.symlink(toolchain, modules, "dir");
+    await linkToolchainModules(root, toolchain);
+    expect(await fs.readlink(modules)).toBe(toolchain);
+
+    const other = path.join(root, "other-modules");
+    await fs.mkdir(other);
+    await linkToolchainModules(root, other);
+    expect(await fs.readlink(modules)).toBe(other);
+    expect(await legacyAside(root)).toEqual([]);
   });
 });

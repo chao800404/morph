@@ -48,6 +48,12 @@ export function localThemeToolchainModules(
  * left there, two previews write the same optimized chunks, and one replaces
  * what the other is serving (and the cache lands in the toolchain's install).
  *
+ * It is under `.morph/vite-cache`, which is Morph's in every workspace
+ * (theme-workspace-path.ts): a Theme's own file there is never laid out or
+ * synced, and stale-file cleanup leaves that subtree alone. A root `.vite`
+ * is a Theme path (an authored file there would stop Vite making its
+ * cache), so the cache is not kept there.
+ *
  * The directory keeps the default's `node_modules/.vite` tail on purpose.
  * The generated config's dependency enforcer and the worker guard tell
  * Vite's own optimized packages from Theme code by that path, and a Theme
@@ -56,7 +62,8 @@ export function localThemeToolchainModules(
  * local-vite-preview-child.mjs builds the same path; a test holds them equal.
  */
 export const LOCAL_PREVIEW_VITE_CACHE_SEGMENTS: readonly string[] = [
-  ".vite",
+  ".morph",
+  "vite-cache",
   "node_modules",
   ".vite",
 ];

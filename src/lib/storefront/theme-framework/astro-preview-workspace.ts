@@ -48,7 +48,7 @@ import {
   astroPreviewLocatePluginSource,
   astroPreviewMarkerNonce,
 } from "./astro-preview-locate";
-import { isRouteManifestRecordsPath } from "../compiler/theme-workspace-path";
+import { isMorphWorkspaceStatePath } from "../compiler/theme-workspace-path";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "../compiler/atomic-write-temp";
 import {
   astroRouteManifestHookSource,
@@ -395,10 +395,11 @@ export function planAstroPreviewWorkspace(
     input.toolchainRoot ?? themeToolchainForFramework("astro").root;
   const at = (relative: string) => `${workspaceRoot}/${relative}`;
 
-  // `.morph/records/` is Morph's in every workspace: a Theme's own file
-  // there is left out, as a Start plan leaves it out.
+  // `.morph/records/` and `.morph/vite-cache/` are Morph's in every
+  // workspace: a Theme's own file there is left out, as a Start plan
+  // leaves it out.
   const workspaceFiles: ThemeWorkspacePlanFile[] = input.files
-    .filter((file) => !isRouteManifestRecordsPath(file.path))
+    .filter((file) => !isMorphWorkspaceStatePath(file.path))
     .map((file) =>
       isBinaryWorkspaceFile(file)
         ? { path: at(file.path), binary: file.binary }

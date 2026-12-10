@@ -53,6 +53,32 @@ export function isRouteManifestRecordsPath(path: string): boolean {
   );
 }
 
+/**
+ * `.morph/vite-cache`: where a local Start dev server keeps Vite's cache
+ * (`localPreviewViteCacheDir`, local-theme-toolchain.ts), and where a legacy
+ * `node_modules` directory is moved aside. Morph's in every workspace, like
+ * `.morph/records`: a Theme's own file there is left out of a plan and
+ * skipped by a sync, and a workspace's stale-file cleanup never touches it.
+ */
+export const THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY = ".morph/vite-cache";
+
+export function isWorkspaceViteCachePath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return (
+    normalized === THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY ||
+    normalized.startsWith(`${THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY}/`)
+  );
+}
+
+/**
+ * Morph's own directories in every workspace (`.morph/records`,
+ * `.morph/vite-cache`): never laid out from, or synced from, a Theme's
+ * source.
+ */
+export function isMorphWorkspaceStatePath(path: string): boolean {
+  return isRouteManifestRecordsPath(path) || isWorkspaceViteCachePath(path);
+}
+
 export function newDirtyWorkspaceMarker(): string {
   return `dirty:${crypto.randomUUID().slice(0, 8)}`;
 }

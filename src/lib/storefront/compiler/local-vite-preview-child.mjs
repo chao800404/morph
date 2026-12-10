@@ -45,7 +45,7 @@ async function main() {
     // `node_modules`, the link to the toolchain every preview shares: two
     // previews would write, and replace, the same optimized chunks. The
     // path is localPreviewViteCacheDir's (local-theme-toolchain.ts).
-    cacheDir: path.join(root, ".vite", "node_modules", ".vite"),
+    cacheDir: path.join(root, ".morph", "vite-cache", "node_modules", ".vite"),
     // The same override, and for the same reason, as the in-process server:
     // local writes are filesystem events and polling loses some of them.
     server: {

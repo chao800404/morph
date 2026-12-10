@@ -7,6 +7,7 @@ import {
   planThemeSandboxWorkspace,
   prepareThemeSandboxWorkspace,
   runWithConcurrency,
+  unplannedWorkspaceFiles,
 } from "./theme-sandbox-workspace";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
@@ -182,6 +183,24 @@ export const Route = createFileRoute('/helper')({ loader: () => fn() });`,
 
     expect(deleted).toEqual(["/workspace/src/routes/deleted.tsx"]);
     expect(written).toEqual(["/workspace/src/routes/index.tsx"]);
+  });
+
+  it("leaves a local dev server's Vite cache and a legacy node_modules moved aside alone, and nothing else under .morph", () => {
+    const listed = [
+      "/workspace/.morph/vite-cache/node_modules/.vite/deps/react.js",
+      "/workspace/.morph/vite-cache/node_modules.legacy-1765400000000-abcd1234/.vite/deps/_metadata.json",
+      "/workspace/.morph/vite-cache-other/chunk.js",
+      "/workspace/.morph/notes.ts",
+      "/workspace/src/routes/index.tsx",
+    ].map((absolutePath) => ({ absolutePath, type: "file" }));
+    expect(
+      unplannedWorkspaceFiles(listed, [
+        { path: "/workspace/src/routes/index.tsx", content: "" },
+      ]),
+    ).toEqual([
+      "/workspace/.morph/vite-cache-other/chunk.js",
+      "/workspace/.morph/notes.ts",
+    ]);
   });
 
   it("tolerates FileNotFoundError when a stale file was already removed", async () => {

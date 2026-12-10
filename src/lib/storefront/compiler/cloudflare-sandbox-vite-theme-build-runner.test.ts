@@ -818,10 +818,11 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       );
     });
 
-    it("a Theme's own files under .morph/records are never laid out, so the build records as any other", async () => {
+    it("a Theme's own files under .morph/records or .morph/vite-cache are never laid out, so the build records as any other", async () => {
       for (const file of [
         ".morph/records",
         ".morph/records/route-manifest.json",
+        ".morph/vite-cache/notes.md",
       ]) {
         const { result, mock } = await startBuild({
           prepass: manifestOf,

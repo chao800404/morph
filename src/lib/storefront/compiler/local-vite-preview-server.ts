@@ -70,10 +70,11 @@ import type {
   ThemePreviewServer,
 } from "./theme-preview-server.types";
 import {
-  isRouteManifestRecordsPath,
+  isMorphWorkspaceStatePath,
   isWorkspaceGeneratedThemePath,
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
+  THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
   refuseThemeWorkspacePath,
 } from "./theme-workspace-path";
 import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
@@ -319,30 +320,52 @@ const VITE_OWN_MODULES_ENTRIES: ReadonlySet<string> = new Set([
  * A real directory there is one of two things. Before workspaces were linked
  * to a toolchain they had no `node_modules`, and Vite made one for its cache;
  * a workspace laid out then is still on disk under the same preview id, and
- * a directory holding nothing but Vite's own entries is removed and replaced
- * by the link (a cache is all that is lost). Anything else in it is not
- * Morph's and not Vite's: it is left as it is and the start is refused,
- * naming what is there.
+ * a directory holding nothing but Vite's own entries is moved aside, whole,
+ * to a new `node_modules.legacy-<time>-<id>` under the workspace's
+ * `.morph/vite-cache` (Morph's, never a Theme path, never cleaned as stale),
+ * and replaced by the link. Nothing is deleted: a file a user kept in one of
+ * Vite's entries, or one another process added meanwhile, moves with it.
+ * Anything else in it is not Morph's and not Vite's: it is left as it is and
+ * the start is refused, naming what is there. The entries are read again
+ * immediately before the move, and the same rule applies to that reading.
+ *
+ * `afterCheck` is for tests: it runs between the first reading and the
+ * second.
  */
-async function linkToolchainModules(root: string, modules: string): Promise<void> {
+export async function linkToolchainModules(
+  root: string,
+  modules: string,
+  hooks: Readonly<{ afterCheck?: () => Promise<void> }> = {},
+): Promise<void> {
   const link = path.join(root, "node_modules");
   let existing = await fs.lstat(link).catch(() => null);
   if (existing && !existing.isSymbolicLink()) {
-    const foreign = existing.isDirectory()
-      ? (await fs.readdir(link)).filter(
-          (entry) => !VITE_OWN_MODULES_ENTRIES.has(entry),
-        )
-      : null;
-    if (foreign === null || foreign.length > 0) {
-      throw new Error(
-        `LOCAL_PREVIEW_WORKSPACE_MODULES: "${link}" is not the toolchain link Morph writes${
-          foreign === null
-            ? ""
-            : ` (it holds ${foreign.slice(0, 3).map((entry) => `"${entry}"`).join(", ")}${foreign.length > 3 ? ", …" : ""})`
-        }. Remove it; Morph links a workspace's packages itself.`,
-      );
-    }
-    await fs.rm(link, { recursive: true, force: true });
+    const check = async () => {
+      const foreign = (await fs.lstat(link)).isDirectory()
+        ? (await fs.readdir(link)).filter(
+            (entry) => !VITE_OWN_MODULES_ENTRIES.has(entry),
+          )
+        : null;
+      if (foreign === null || foreign.length > 0) {
+        throw new Error(
+          `LOCAL_PREVIEW_WORKSPACE_MODULES: "${link}" is not the toolchain link Morph writes${
+            foreign === null
+              ? ""
+              : ` (it holds ${foreign.slice(0, 3).map((entry) => `"${entry}"`).join(", ")}${foreign.length > 3 ? ", …" : ""})`
+          }. Remove it; Morph links a workspace's packages itself.`,
+        );
+      }
+    };
+    await check();
+    const aside = path.join(
+      root,
+      THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
+      `node_modules.legacy-${Date.now()}-${randomUUID().slice(0, 8)}`,
+    );
+    await fs.mkdir(path.dirname(aside), { recursive: true });
+    await hooks.afterCheck?.();
+    await check();
+    await fs.rename(link, aside);
     existing = null;
   }
   if (existing && (await fs.readlink(link)) === modules) return;
@@ -1995,9 +2018,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         );
       }
       // Morph's in every workspace; a sync skips it before it gets here.
-      if (isRouteManifestRecordsPath(file.path)) {
+      if (isMorphWorkspaceStatePath(file.path)) {
         throw new Error(
-          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records: "${file.path}"`,
+          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records or .morph/vite-cache: "${file.path}"`,
         );
       }
     }
