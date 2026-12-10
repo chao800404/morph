@@ -186,13 +186,13 @@ export const EDITOR_SHARDS = [
     // full Start preview only, so it skips on every shard. Its exact tests
     // are listed in
     // scripts/container-acceptance-targets/start-render-modes-hidden.mjs; the
-    // editor-e2e-container-starter-publish job runs that check.
+    // editor-e2e-container-render-modes job runs that check.
     "start-render-modes-hidden.spec.ts",
     // The same evidence's Build Preview and published-site cases, split from
     // the spec above: container transport and the full Start preview only,
     // so it skips on every shard. Its exact tests are listed in
     // scripts/container-acceptance-targets/start-render-modes-release.mjs;
-    // the editor-e2e-container-starter-publish job runs that check.
+    // the editor-e2e-container-render-modes job runs that check.
     "start-render-modes-release.spec.ts",
   ],
   [

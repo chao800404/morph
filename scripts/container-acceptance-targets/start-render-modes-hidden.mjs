@@ -18,7 +18,7 @@
  *
  * `node scripts/check-container-acceptance.mjs <report> <this module>`
  * requires exactly these titles, each once, passed with zero skip and zero
- * retry. The editor-e2e-container-starter-publish job runs that check
+ * retry. The editor-e2e-container-render-modes job runs that check
  * after its own container step (MORPH_E2E_TRANSPORT=cloudflare-sandbox,
  * MORPH_E2E_PREVIEW_RUNTIME=start, MORPH_THEME_PREVIEW_RUNTIME=start), just
  * before start-render-modes-release's step. A renamed case changes this list
