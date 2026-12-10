@@ -63,6 +63,29 @@ export function isDirtyWorkspaceMarker(marker: string | null): boolean {
 }
 
 /**
+ * A package manager's own configuration: `.npmrc`, `.yarnrc` and
+ * `.yarnrc.yml`, `pnpm-workspace.yaml`, at any depth and in any case.
+ *
+ * Morph installs every package a workspace resolves, from its own lockfile
+ * and without install scripts, before any Theme file exists; a workspace runs
+ * no package manager. These files could only matter to an install made on
+ * the Theme's behalf, and there they would choose the registry, the
+ * credentials and whether scripts run. So none ever reaches a workspace: the
+ * rule is in place before the first such install is
+ * (`installThemeDependencies`, compiler/sandbox-toolchain.ts).
+ */
+export function isPackageManagerConfigPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
+  return (
+    base === ".npmrc" ||
+    base === ".yarnrc" ||
+    base.startsWith(".yarnrc.") ||
+    base === "pnpm-workspace.yaml"
+  );
+}
+
+/**
  * Whether a Theme file may be written into a container workspace.
  *
  * Shared, because two things write Theme files into a container now — a build
@@ -102,6 +125,10 @@ export function refuseThemeWorkspacePath(
       .some((segment) => segment.toLowerCase() === "node_modules")
   ) {
     return `RESERVED_THEME_PATH: Theme files cannot be created inside node_modules: "${path}"`;
+  }
+
+  if (isPackageManagerConfigPath(normalized)) {
+    return `RESERVED_THEME_PATH: Theme source cannot bring a package manager's configuration into a workspace: "${path}". Morph installs a Theme's packages itself; remove the file.`;
   }
 
   if (

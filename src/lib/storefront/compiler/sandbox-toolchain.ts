@@ -17,6 +17,30 @@ export type SandboxToolchainSession = {
 };
 
 /**
+ * Where a Theme's own dependencies would be installed, when Morph installs
+ * any: one function here, `installThemeDependencies`, beside the link step
+ * below that it would replace. It does not exist yet. Today a workspace only
+ * links to a toolchain the image already holds, and nothing in src/lib or
+ * src/server runs a package manager
+ * (sandbox-install-isolation.test.ts pins that at zero and names this file
+ * as the one place the first install may appear).
+ *
+ * Its contract is fixed before it is written:
+ *
+ * - a frozen lockfile: what is installed is what was reviewed, never what a
+ *   range resolves to that day;
+ * - `--ignore-scripts`: no package's install script runs, as in the image
+ *   (Dockerfile.sandbox) and the `toolchain:*` scripts;
+ * - offline, or egress to the registry only;
+ * - a fresh container per retry: a failed install leaves nothing a second
+ *   attempt builds on;
+ * - no platform credential in the environment the install runs in;
+ * - no package manager configuration from the Theme (`.npmrc`, `.yarnrc*`,
+ *   `pnpm-workspace.yaml`): those never reach a workspace
+ *   (`isPackageManagerConfigPath`, theme-workspace-path.ts).
+ */
+
+/**
  * Before anything of the Theme is written or run: the container's manifest for
  * the recorded toolchain must be the one the build records, and this build's
  * workspace is linked to that toolchain (and to no other).
