@@ -42,6 +42,30 @@ export function localThemeToolchainModules(
 }
 
 /**
+ * Where a local Start dev server keeps Vite's cache: inside its own
+ * workspace. Vite's default is `<root>/node_modules/.vite`, and a workspace's
+ * `node_modules` is a link to the one toolchain every local preview shares:
+ * left there, two previews write the same optimized chunks, and one replaces
+ * what the other is serving (and the cache lands in the toolchain's install).
+ *
+ * The directory keeps the default's `node_modules/.vite` tail on purpose.
+ * The generated config's dependency enforcer and the worker guard tell
+ * Vite's own optimized packages from Theme code by that path, and a Theme
+ * file can never be under a `node_modules` (theme-workspace-path.ts), so
+ * what those rules trust stays exactly what Vite wrote.
+ * local-vite-preview-child.mjs builds the same path; a test holds them equal.
+ */
+export const LOCAL_PREVIEW_VITE_CACHE_SEGMENTS: readonly string[] = [
+  ".vite",
+  "node_modules",
+  ".vite",
+];
+
+export function localPreviewViteCacheDir(workspaceRoot: string): string {
+  return path.join(workspaceRoot, ...LOCAL_PREVIEW_VITE_CACHE_SEGMENTS);
+}
+
+/**
  * Why a framework's toolchain cannot be used here, or null. Asked before
  * anything is laid out, so a missing install is one sentence naming its
  * remedy and never a resolution error several layers down.

@@ -79,6 +79,7 @@ import {
 import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
 import {
   loadLocalStartToolchain,
+  localPreviewViteCacheDir,
   localThemeToolchainProblem,
   localThemeToolchainRoot,
 } from "./local-theme-toolchain";
@@ -305,17 +306,44 @@ const DEV_SERVER_PREVIEW_CHILD = fileURLToPath(
   new URL("./local-astro-preview-child.mjs", import.meta.url),
 );
 
+/** What Vite itself writes under a root's `node_modules`: its caches. */
+const VITE_OWN_MODULES_ENTRIES: ReadonlySet<string> = new Set([
+  ".vite",
+  ".vite-temp",
+]);
+
 /**
  * Points `<root>/node_modules` at a toolchain's packages, replacing whatever
- * link was there. A real directory there is never Morph's, so it is refused.
+ * link was there.
+ *
+ * A real directory there is one of two things. Before workspaces were linked
+ * to a toolchain they had no `node_modules`, and Vite made one for its cache;
+ * a workspace laid out then is still on disk under the same preview id, and
+ * a directory holding nothing but Vite's own entries is removed and replaced
+ * by the link (a cache is all that is lost). Anything else in it is not
+ * Morph's and not Vite's: it is left as it is and the start is refused,
+ * naming what is there.
  */
 async function linkToolchainModules(root: string, modules: string): Promise<void> {
   const link = path.join(root, "node_modules");
-  const existing = await fs.lstat(link).catch(() => null);
+  let existing = await fs.lstat(link).catch(() => null);
   if (existing && !existing.isSymbolicLink()) {
-    throw new Error(
-      `LOCAL_PREVIEW_WORKSPACE_MODULES: "${link}" is not the toolchain link Morph writes.`,
-    );
+    const foreign = existing.isDirectory()
+      ? (await fs.readdir(link)).filter(
+          (entry) => !VITE_OWN_MODULES_ENTRIES.has(entry),
+        )
+      : null;
+    if (foreign === null || foreign.length > 0) {
+      throw new Error(
+        `LOCAL_PREVIEW_WORKSPACE_MODULES: "${link}" is not the toolchain link Morph writes${
+          foreign === null
+            ? ""
+            : ` (it holds ${foreign.slice(0, 3).map((entry) => `"${entry}"`).join(", ")}${foreign.length > 3 ? ", …" : ""})`
+        }. Remove it; Morph links a workspace's packages itself.`,
+      );
+    }
+    await fs.rm(link, { recursive: true, force: true });
+    existing = null;
   }
   if (existing && (await fs.readlink(link)) === modules) return;
   if (existing) await fs.unlink(link);
@@ -1099,6 +1127,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             // The same generated config the container runs, pointed at this root.
             configFile: path.join(root, "vite.config.ts"),
             root,
+            // This preview's own cache: the default is under the workspace's
+            // `node_modules`, the toolchain link every preview shares.
+            cacheDir: localPreviewViteCacheDir(root),
             // Host and port are this transport's decisions, not the Theme's: the
             // config states what may be served, never where. Inline options merge
             // over the file's, so `server.fs` and `hmr` still come from it — but

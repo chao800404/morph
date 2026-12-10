@@ -13,7 +13,7 @@
 // container runs and never the checkout's (as local-astro-preview-child.mjs).
 //
 // argv: <root> <host> <port> [<served timing>]. Sends
-// { type: "ready", port, servedTiming } once listening, { type: "error",
+// { type: "ready", port, servedTiming, cacheDir } once listening, { type: "error",
 // message } on failure, and exits when the parent goes away.
 //
 // <served timing> is the `Server-Timing` value naming the instance the parent
@@ -41,6 +41,11 @@ async function main() {
   const server = await createServer({
     configFile: `${root}/vite.config.ts`,
     root,
+    // This preview's own cache. Vite's default is under the workspace's
+    // `node_modules`, the link to the toolchain every preview shares: two
+    // previews would write, and replace, the same optimized chunks. The
+    // path is localPreviewViteCacheDir's (local-theme-toolchain.ts).
+    cacheDir: path.join(root, ".vite", "node_modules", ".vite"),
     // The same override, and for the same reason, as the in-process server:
     // local writes are filesystem events and polling loses some of them.
     server: {
@@ -88,7 +93,12 @@ async function main() {
   };
   process.on("SIGTERM", close);
   process.on("disconnect", close);
-  process.send?.({ type: "ready", port: boundPort, servedTiming });
+  process.send?.({
+    type: "ready",
+    port: boundPort,
+    servedTiming,
+    cacheDir: server.config.cacheDir,
+  });
 }
 
 main().catch((error) => {

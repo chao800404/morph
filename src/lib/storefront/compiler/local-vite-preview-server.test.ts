@@ -8,6 +8,10 @@ import {
   LocalVitePreviewServer,
   isLoopbackPreviewHostname,
 } from "./local-vite-preview-server";
+import {
+  localPreviewViteCacheDir,
+  localThemeToolchainModules,
+} from "./local-theme-toolchain";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { THEME_PREVIEW_SERVER_BASE_PATH } from "./theme-preview-dev-server";
 import { previewContentAsCoreWrites } from "./theme-preview-content.test-support";
@@ -501,6 +505,94 @@ describe("the local Live Preview transport", () => {
         "utf8",
       ),
     ).resolves.toMatch(/^[0-9a-f]{64}$/);
+  }, 120_000);
+
+  it("keeps each preview's Vite cache in its own workspace, so two previews never write the same optimized chunks", async () => {
+    // Both workspaces link `node_modules` to one toolchain install. Vite's
+    // default cache, `<root>/node_modules/.vite`, would be one directory for
+    // both: the second start would replace chunks the first is serving.
+    const shared = path.join(
+      localThemeToolchainModules("tanstack-start"),
+      ".vite",
+      "deps",
+      "_metadata.json",
+    );
+    const sharedBefore = await fs.stat(shared).then(
+      (stat) => stat.mtimeMs,
+      () => null,
+    );
+    const server = newServer({ workspacesRoot });
+    const first = await start(server);
+    expectStarted(first);
+    const second = await start(server, { previewId: "theme-b-user-1" });
+    expectStarted(second);
+    for (const started of [first, second]) {
+      expect((await fetch(started.url)).status).toBe(200);
+    }
+
+    const caches = ["theme-a-user-1", "theme-b-user-1"].map((previewId) =>
+      localPreviewViteCacheDir(server.workspaceRootFor(previewId)),
+    );
+    expect(caches[0]).not.toBe(caches[1]);
+    for (const cache of caches) {
+      await expect
+        .poll(
+          () =>
+            fs.stat(path.join(cache, "deps", "_metadata.json")).then(
+              () => true,
+              () => false,
+            ),
+          { timeout: 30_000, interval: 200 },
+        )
+        .toBe(true);
+    }
+    // Nothing was written where both would have met.
+    expect(
+      await fs.stat(shared).then(
+        (stat) => stat.mtimeMs,
+        () => null,
+      ),
+    ).toBe(sharedBefore);
+  }, 180_000);
+
+  it("starts in a workspace whose node_modules is the real directory an earlier Vite left its cache in", async () => {
+    // Before workspaces were linked to the Start toolchain, a workspace had
+    // no node_modules of its own and Vite made one for its cache
+    // (`node_modules/.vite`, and `.vite-temp` while it loads a config). Such
+    // a workspace is still on disk under the same preview id after an
+    // upgrade; it must start, not be refused for good.
+    const server = newServer({ workspacesRoot });
+    const previewId = "theme-legacy-user-1";
+    const modules = path.join(server.workspaceRootFor(previewId), "node_modules");
+    await fs.mkdir(path.join(modules, ".vite", "deps"), { recursive: true });
+    await fs.writeFile(path.join(modules, ".vite", "deps", "_metadata.json"), "{}");
+    await fs.mkdir(path.join(modules, ".vite-temp"), { recursive: true });
+
+    const started = await start(server, { previewId });
+    expectStarted(started);
+    expect(await fs.readlink(modules)).toBe(
+      localThemeToolchainModules("tanstack-start"),
+    );
+    expect((await fetch(started.url)).status).toBe(200);
+  }, 120_000);
+
+  it("refuses a workspace whose node_modules holds anything that is not Vite's own, and leaves it as it is", async () => {
+    const server = newServer({ workspacesRoot });
+    const previewId = "theme-foreign-user-1";
+    const modules = path.join(server.workspaceRootFor(previewId), "node_modules");
+    const foreign = path.join(modules, "left-pad", "package.json");
+    await fs.mkdir(path.dirname(foreign), { recursive: true });
+    await fs.writeFile(foreign, "{}");
+    await fs.mkdir(path.join(modules, ".vite"), { recursive: true });
+
+    const started = await start(server, { previewId });
+    expect(started.ok).toBe(false);
+    if (started.ok) return;
+    expect(started.errorMessage).toContain("LOCAL_PREVIEW_WORKSPACE_MODULES");
+    expect(started.errorMessage).toContain("left-pad");
+    // Nothing of it was removed.
+    expect(await fs.readFile(foreign, "utf8")).toBe("{}");
+    expect((await fs.lstat(modules)).isDirectory()).toBe(true);
   }, 120_000);
 
   it("refuses to serve when its checkout has no Start toolchain installed, saying how to install it", async () => {

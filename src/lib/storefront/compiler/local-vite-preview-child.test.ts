@@ -5,7 +5,10 @@ import path from "node:path";
 import { fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { localThemeToolchainModules } from "./local-theme-toolchain";
+import {
+  localPreviewViteCacheDir,
+  localThemeToolchainModules,
+} from "./local-theme-toolchain";
 
 /**
  * The Start preview child on its own: what it does with the instance it is
@@ -59,13 +62,14 @@ function startChild(...extra: string[]) {
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   children.push(child);
-  return new Promise<{ port: number; servedTiming: unknown }>(
+  return new Promise<{ port: number; servedTiming: unknown; cacheDir: unknown }>(
     (resolve, reject) => {
       child.once("message", (message: Record<string, unknown>) => {
         if (message?.type === "ready" && typeof message.port === "number") {
           resolve({
             port: message.port,
             servedTiming: "servedTiming" in message ? message.servedTiming : undefined,
+            cacheDir: message.cacheDir,
           });
         } else {
           reject(new Error(String(message?.message ?? "child failed")));
@@ -83,6 +87,14 @@ describe("the Start preview child", { timeout: 60_000 }, () => {
     const response = await fetch(`http://127.0.0.1:${ready.port}/`);
     await response.text();
     expect(response.headers.get("server-timing")).toBe(VALID);
+  });
+
+  it("keeps Vite's cache in its own workspace, not under the toolchain link every preview shares", async () => {
+    const ready = await startChild(VALID);
+    // The default would be `<root>/node_modules/.vite`, which is inside the
+    // one toolchain install all local previews link to.
+    expect(ready.cacheDir).toBe(localPreviewViteCacheDir(root));
+    expect(String(ready.cacheDir).startsWith(path.join(root, "node_modules"))).toBe(false);
   });
 
   it.each([
