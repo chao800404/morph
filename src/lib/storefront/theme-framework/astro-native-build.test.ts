@@ -182,3 +182,23 @@ describe("an Astro build and @morph/sdk/astro", () => {
     ).toBe(true);
   });
 });
+
+describe("an Astro build and the D3 Hide guard", () => {
+  it("names the Astro Hide guard version in its identity, read back apart from Start's", async () => {
+    const { buildAstroHideGuardVersion, buildHideGuardVersion } =
+      await import("../compiler/theme-morph-sdk");
+    const { nativeAstroCompilerIdentity } =
+      await import("./astro-native-build");
+    const { ASTRO_HIDE_GUARD_VERSION } = await import("./astro-hide-guard");
+    const version = nativeAstroCompilerIdentity().version;
+    expect(buildAstroHideGuardVersion(version)).toBe(ASTRO_HIDE_GUARD_VERSION);
+    // Start's reader never mistakes it for its own guard.
+    expect(buildHideGuardVersion(version)).toBeNull();
+    // A build recorded before the guard names none.
+    expect(
+      buildAstroHideGuardVersion(version.replace(`.${ASTRO_HIDE_GUARD_VERSION}`, "")),
+    ).toBeNull();
+    expect(buildAstroHideGuardVersion(null)).toBeNull();
+    expect(version.length).toBeLessThanOrEqual(50);
+  });
+});

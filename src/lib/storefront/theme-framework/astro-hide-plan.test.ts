@@ -1,0 +1,141 @@
+// @vitest-environment node
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  startLocalAstroParser,
+  type LocalAstroParser,
+} from "@morph/astro-parser-worker/testing";
+import {
+  D3_HERO,
+  D3_HERO_FIELDS_PATH,
+  D3_HERO_PATH,
+  d3HeroFields,
+} from "@/lib/test-utils/astro-d3-cases";
+
+import { astroSourceDigest } from "../source-language/astro-instance-identity";
+import { ASTRO_HIDE_GUARD_VERSION } from "./astro-hide-guard";
+import { astroHidePlanVerdict, planAstroHideGuards } from "./astro-hide-plan";
+
+/**
+ * D3 (M3b): the one Hide plan a build, the publish check and the Live
+ * Preview share (Codex review of the D2 design, finding 7), on the real
+ * `.astro` parser.
+ */
+let parser: LocalAstroParser;
+beforeAll(async () => {
+  parser = await startLocalAstroParser();
+}, 60_000);
+afterAll(() => parser?.dispose());
+
+const INDEX = "src/pages/index.astro";
+const ABOUT = "src/pages/about.astro";
+
+const INDEX_PAGE = `---
+import { morph } from "@morph/sdk/astro";
+import Hero from "../components/Hero.astro";
+const home = await morph.pages.get("/");
+const { hero, other } = home;
+const { title } = other;
+---
+<html><body><Hero {...hero} /><Hero {...other} /><p>{title}</p></body></html>
+`;
+
+const ABOUT_PAGE = `---
+import { morph } from "@morph/sdk/astro";
+import Hero from "../components/Hero.astro";
+const about = await morph.pages.get("/about");
+---
+<html><body><Hero {...about.team} /></body></html>
+`;
+
+const files = (extra: readonly { path: string; content: string }[] = []) => [
+  { path: "astro.config.mjs", content: "export default {};\n" },
+  { path: D3_HERO_PATH, content: D3_HERO },
+  { path: D3_HERO_FIELDS_PATH, content: d3HeroFields() },
+  { path: INDEX, content: INDEX_PAGE },
+  { path: ABOUT, content: ABOUT_PAGE },
+  ...extra,
+];
+
+describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
+  it("guards every supported mount of every fixed page, on the author file's digest, and names why the others are not", async () => {
+    const result = await planAstroHideGuards({
+      binding: parser.binding,
+      files: files(),
+    });
+    if (!result.ok) throw new Error(result.detail);
+    expect(result.plan.version).toBe(ASTRO_HIDE_GUARD_VERSION);
+    const heroAt = INDEX_PAGE.indexOf("<Hero {...hero} />");
+    const teamAt = ABOUT_PAGE.indexOf("<Hero {...about.team} />");
+    expect(result.plan.pages).toEqual([
+      {
+        path: ABOUT,
+        sha256: await astroSourceDigest(ABOUT_PAGE),
+        routePath: "/about",
+        frontmatterEnd: ABOUT_PAGE.indexOf("---", 3) + 3,
+        sites: [
+          {
+            start: teamAt,
+            end: teamAt + "<Hero {...about.team} />".length,
+            slot: "team",
+          },
+        ],
+      },
+      {
+        path: INDEX,
+        sha256: await astroSourceDigest(INDEX_PAGE),
+        routePath: "/",
+        frontmatterEnd: INDEX_PAGE.indexOf("---", 3) + 3,
+        sites: [
+          { start: heroAt, end: heroAt + "<Hero {...hero} />".length, slot: "hero" },
+        ],
+      },
+    ]);
+    // The guarded text is the page with exactly its planned sites guarded.
+    const guardedIndex = result.guarded.get(INDEX)!;
+    expect(guardedIndex).toContain(
+      `{$$MorphGate.pages.isHidden($$MorphGatePage, "hero") ? null : (<Hero {...hero} />)}`,
+    );
+    expect(guardedIndex).not.toContain(`isHidden($$MorphGatePage, "other")`);
+    expect(astroHidePlanVerdict(result, "/", "hero")).toEqual({ ok: true });
+    expect(astroHidePlanVerdict(result, "/about", "team")).toEqual({ ok: true });
+    // `const { title } = other` reads the section before its mount.
+    expect(astroHidePlanVerdict(result, "/", "other")).toMatchObject({
+      ok: false,
+      reason: "early-computation",
+    });
+    expect(astroHidePlanVerdict(result, "/", "missing")).toMatchObject({
+      ok: false,
+      reason: "no-call-site",
+    });
+    expect(astroHidePlanVerdict(result, "/nowhere", "hero")).toMatchObject({
+      ok: false,
+      reason: "no-call-site",
+    });
+  });
+
+  it("keeps no site on a page whose guard cannot be applied exactly", async () => {
+    const aliased = INDEX_PAGE.replace(
+      "const { title } = other;",
+      () => "const { title } = other;\nconst $$MorphGate = 1;",
+    );
+    const result = await planAstroHideGuards({
+      binding: parser.binding,
+      files: files().map((file) =>
+        file.path === INDEX ? { ...file, content: aliased } : file,
+      ),
+    });
+    if (!result.ok) throw new Error(result.detail);
+    expect(result.plan.pages.map((page) => page.path)).toEqual([ABOUT]);
+    expect(result.guarded.has(INDEX)).toBe(false);
+    expect(astroHidePlanVerdict(result, "/", "hero")).toMatchObject({
+      ok: false,
+      reason: "unsupported-shape",
+    });
+  });
+
+  it("is unavailable, and retryable, when the parser cannot be asked; never a plan without a page's guards", async () => {
+    const result = await planAstroHideGuards({ binding: null, files: files() });
+    expect(result).toMatchObject({ ok: false, retryable: true });
+  });
+});

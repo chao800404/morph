@@ -18,6 +18,13 @@ import {
   SECTION_HIDE_UNSUPPORTED,
 } from "@/lib/storefront/theme-write-errors";
 
+import type { AstroParserBinding } from "@/lib/storefront/source-language/astro-parser-client";
+import { ASTRO_HIDE_GUARD_VERSION } from "@/lib/storefront/theme-framework/astro-hide-guard";
+import {
+  astroHidePlanVerdict,
+  planAstroHideGuards,
+} from "@/lib/storefront/theme-framework/astro-hide-plan";
+
 export { PUBLISH_HIDDEN_SECTION_UNSUPPORTED, PUBLISH_HIDE_REBUILD_REQUIRED };
 
 /**
@@ -280,6 +287,90 @@ export function findPublishHiddenSectionProblems(args: {
 }
 
 /**
+ * D3 (M3b): the Astro counterpart of `findPublishHiddenSectionProblems`.
+ * Each hidden section of an Astro template is judged on the build's own
+ * source revision with the very plan the build guarded its pages by
+ * (`planAstroHideGuards`, deterministic over the source and the guard
+ * version): published only when that plan guards its one mount and the
+ * build records the current Astro guard (`buildAstroHideGuardVersion`).
+ * Anything else is the structured refusal ("Show again" in Design). The
+ * parser not answering refuses the whole publish, retryably: a hidden
+ * section is never published unjudged.
+ */
+export async function findAstroPublishHiddenSectionProblems(args: {
+  files: readonly Readonly<{ path: string; content: string | null }>[];
+  /** `buildAstroHideGuardVersion` of the build being published. */
+  buildGuardVersion: string | null;
+  documents: readonly PublishHiddenSectionsDocument[];
+  binding: AstroParserBinding | null | undefined;
+  /** The page an Astro template holds content for, or null (the layout). */
+  pagePathFor: (args: {
+    templateType: string;
+    templateRoutePath: string | null;
+  }) => string | null;
+}): Promise<{
+  unsupported: PublishHiddenSectionProblem[];
+  rebuild: PublishHiddenSectionProblem[];
+}> {
+  const unsupported: PublishHiddenSectionProblem[] = [];
+  const rebuild: PublishHiddenSectionProblem[] = [];
+  const hidden = args.documents.flatMap((entry) =>
+    (entry.document?.sections ?? [])
+      .filter((section) => section.enabled === false)
+      .map((section) => ({ entry, sectionId: section.id })),
+  );
+  if (hidden.length === 0) return { unsupported, rebuild };
+  const files = args.files.filter(
+    (file): file is B1SourceFile => typeof file.content === "string",
+  );
+  const planned = await planAstroHideGuards({ binding: args.binding, files });
+  if (!planned.ok) {
+    throw new Error(
+      `${PUBLISH_HIDDEN_SECTION_UNSUPPORTED}: Morph cannot read this Theme's pages right now (${planned.detail}), so it cannot confirm that its hidden sections would be left out of the live site. Publish again in a moment. The live site is unchanged.`,
+    );
+  }
+  const guardCurrent = args.buildGuardVersion === ASTRO_HIDE_GUARD_VERSION;
+  for (const { entry, sectionId } of hidden) {
+    const pagePath = args.pagePathFor({
+      templateType: entry.templateType,
+      templateRoutePath: entry.templateRoutePath,
+    });
+    if (pagePath === null) {
+      unsupported.push({
+        ...problemTarget(entry),
+        sectionId,
+        reason: "unsupported-shape",
+        message: `Morph cannot hide sections of the ${entry.templateType} on Astro Themes yet`,
+      });
+      continue;
+    }
+    const verdict = astroHidePlanVerdict(planned, pagePath, sectionId);
+    if (!verdict.ok) {
+      unsupported.push({
+        ...problemTarget(entry),
+        sectionId,
+        reason: verdict.reason,
+        message: `${hideRefusalMessage(verdict.reason)} (${verdict.detail})`,
+        ...(verdict.reason === "no-call-site"
+          ? { refusedAs: "unlisted" as const }
+          : {}),
+      });
+      continue;
+    }
+    if (!guardCurrent) {
+      rebuild.push({
+        ...problemTarget(entry),
+        sectionId,
+        reason: "rebuild-required",
+        message:
+          "This build was made before Morph could hide this section, so it would still show.",
+      });
+    }
+  }
+  return { unsupported, rebuild };
+}
+
+/**
  * One item of the publication being sealed that carries a hidden section:
  * a Theme template, or a CMS Page.
  */
@@ -332,7 +423,10 @@ export function partitionPublishHiddenItems<T extends PublishHiddenItem>(args: {
   const refused: PublishHiddenSectionProblem[] = [];
   const sourceChecked: T[] = [];
   const framework = args.framework ?? "tanstack-start";
-  const start = framework === "tanstack-start";
+  // D3 (M3b): an Astro template is judged on its source
+  // (`findAstroPublishHiddenSectionProblems`); an Astro CMS Page is refused
+  // as a Start Page is.
+  const start = framework === "tanstack-start" || framework === "astro";
   for (const item of args.items) {
     const hidden = (item.document?.sections ?? []).filter(
       (section) => section.enabled === false,

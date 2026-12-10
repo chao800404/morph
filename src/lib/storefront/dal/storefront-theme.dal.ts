@@ -89,12 +89,16 @@ import { carryStoredRowValues } from "../content/carry-stored-row-values";
 import {
   assertPublishHiddenSections,
   assertSectionHideSupported,
+  findAstroPublishHiddenSectionProblems,
   findPublishHiddenSectionProblems,
   partitionPublishHiddenItems,
   sectionHideRefusal,
 } from "../content/section-hide-check";
 import { hideRefusalMessage } from "../ast/theme-hide-capability";
-import { buildHideGuardVersion } from "../compiler/theme-morph-sdk";
+import {
+  buildAstroHideGuardVersion,
+  buildHideGuardVersion,
+} from "../compiler/theme-morph-sdk";
 import { workerGuardPublishProblem } from "../compiler/theme-worker-guard-version";
 import { toolchainPublishProblem } from "../theme-framework/theme-toolchains";
 import {
@@ -3798,7 +3802,26 @@ export const storefrontThemeDal = {
           unsupported: [],
           rebuild: [],
         };
-        if (sourceChecked.length > 0) {
+        if (sourceChecked.length > 0 && template.framework === "astro") {
+          // D3 (M3b): judged on this build's source revision with the plan
+          // the build guarded its pages by, and the guard it records.
+          judged = await findAstroPublishHiddenSectionProblems({
+            files: await data.readSourceRevisionFiles(sourceRevisionId),
+            buildGuardVersion: buildAstroHideGuardVersion(
+              build.compilerVersion,
+            ),
+            documents: sourceChecked,
+            binding: astroParserBindingFrom(env),
+            // The page each template holds content for, as the write
+            // decides it (`resolveAstroSectionWrite`); the layout has none.
+            pagePathFor: ({ templateType, templateRoutePath }) =>
+              templateRoutePath
+                ? routeTemplatePathForRequest(templateRoutePath)
+                : templateType === "index"
+                  ? "/"
+                  : null,
+          });
+        } else if (sourceChecked.length > 0) {
           const revisionFiles =
             await data.readSourceRevisionFiles(sourceRevisionId);
           const textFiles = revisionFiles.filter(

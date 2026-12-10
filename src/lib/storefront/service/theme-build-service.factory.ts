@@ -9,6 +9,8 @@ import type { ThemeBuildRunner } from "@/lib/storefront/compiler/theme-build-run
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { themeRevisionStore } from "@/lib/storefront/storage/theme-storage.server";
 import type { ThemeRevisionStore } from "@/lib/storefront/storage/theme-storage.types";
+import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
+import { planAstroHideGuards } from "@/lib/storefront/theme-framework/astro-hide-plan";
 import { ThemeBuildService } from "./theme-build.service";
 import { isProductionEnvironment } from "./storefront-domain-provider";
 
@@ -100,5 +102,9 @@ export function createServerThemeBuildService(options?: {
     (env as any)?.Sandbox
       ? new CloudflareSandboxThemeBuildTerminator((env as any).Sandbox)
       : undefined,
+    undefined,
+    // D3: an Astro build's Hide guards, planned with the `.astro` parser.
+    (files) =>
+      planAstroHideGuards({ binding: astroParserBindingFrom(env), files }),
   );
 }

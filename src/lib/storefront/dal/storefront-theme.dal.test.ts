@@ -7620,11 +7620,14 @@ function Home() { return <main><Hero {...content("hero")} /></main>; }`;
     });
   });
 
-  it("refuses an Astro Theme's hidden section until Morph can hide it there, and writes nothing", async () => {
+  it("judges an Astro Theme's hidden section on its build's source, refusing one no .astro page renders, and writes nothing", async () => {
+    // D3: judged by findAstroPublishHiddenSectionProblems
+    // (section-hide-check.astro.test.ts, on the real parser). This
+    // revision has no .astro page, so nothing renders "hero".
     const first = seed({ framework: "astro", templateHidden: true });
     const before = liveState();
     await expect(publish(first)).rejects.toThrow(
-      /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: Morph cannot hide sections on Astro Themes yet.*"hero" on the index page \(framework-not-supported\).*They cannot be shown again from the editor yet; contact support/,
+      /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: Morph cannot find where this Theme's code renders these hidden sections.*"hero" on the index page \(no-call-site\)/,
     );
     expect(liveState()).toEqual(before);
   });

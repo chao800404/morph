@@ -1,0 +1,266 @@
+/**
+ * D3 (M3b) Hide on Astro: the one plan of which mounts Core guards, shared by
+ * the publish build, the publish check and the Live Preview (category D2
+ * design §2.2-2.4; Codex review of the design, finding 7).
+ *
+ * For every static `.astro` page of the Theme's route registry, every
+ * section a mount on it renders is classified on the page's own reading
+ * (`classifyAstroHideCapability`); the supported mounts of a page are
+ * guarded together (`applyAstroHideGuards`), as Start guards every supported
+ * site whether or not its section is hidden now. A page whose guard cannot
+ * be applied exactly keeps no site at all, so none of its sections counts
+ * as hideable.
+ *
+ * Deterministic over (source, `ASTRO_HIDE_GUARD_VERSION`): a build that
+ * records the version carries exactly these guards, and the publish check
+ * re-plans the build's own source revision to know which hidden sections the
+ * artifact removes. A page the parser cannot read right now makes the whole
+ * plan unavailable (retryable), never a plan without that page's guards.
+ */
+import {
+  classifyAstroHideCapability,
+  type AstroHideCapability,
+} from "../ast/astro-hide-capability";
+import type { HideRefusalReason } from "../ast/theme-hide-capability";
+import type { AstroParserBinding } from "../source-language/astro-parser-client";
+import { astroSourceDigest } from "../source-language/astro-instance-identity";
+import {
+  readAstroRoute,
+  type AstroRouteReading,
+} from "../source-language/astro-route-bindings";
+import {
+  ASTRO_HIDE_GUARD_VERSION,
+  applyAstroHideGuards,
+  type AstroHideGuardSite,
+} from "./astro-hide-guard";
+import { themeRoutesFor } from "./theme-routes";
+
+type SourceFile = Readonly<{ path: string; content: string }>;
+
+/** One page's guards: the author file's digest they apply to, and the sites. */
+export type AstroHidePagePlan = Readonly<{
+  /** The page file, as the registry names it. */
+  path: string;
+  /** sha256 of the author's page text the sites are offsets into. */
+  sha256: string;
+  routePath: string;
+  /** The parser's frontmatter end for exactly that text. */
+  frontmatterEnd: number;
+  sites: readonly AstroHideGuardSite[];
+}>;
+
+export type AstroHidePlan = Readonly<{
+  version: typeof ASTRO_HIDE_GUARD_VERSION;
+  pages: readonly AstroHidePagePlan[];
+}>;
+
+/** Why one section of one page is not guarded by the plan. */
+export type AstroHidePlanRefusal = Readonly<{
+  reason: HideRefusalReason;
+  detail: string;
+}>;
+
+export type AstroHidePlanResult =
+  | Readonly<{
+      ok: true;
+      plan: AstroHidePlan;
+      /** The guarded text of each planned page, by path. */
+      guarded: ReadonlyMap<string, string>;
+      /** Per route path, per section: why it is not guarded. */
+      refusals: ReadonlyMap<string, ReadonlyMap<string, AstroHidePlanRefusal>>;
+    }>
+  | Readonly<{ ok: false; retryable: true; detail: string }>;
+
+/** How a build service asks for the plan of one source snapshot. */
+export type AstroHideBuildPlanner = (
+  files: readonly SourceFile[],
+) => Promise<AstroHidePlanResult>;
+
+/** The static `.astro` pages of a Theme's registry, one per path. */
+export function astroHidePlanPages(
+  files: readonly SourceFile[],
+): readonly Readonly<{ path: string; sourcePath: string }>[] {
+  const routes = themeRoutesFor("astro", files);
+  if (!routes.ok) return [];
+  const pages = routes.registry.routes.filter(
+    (route) => route.kind === "route" && !route.isEndpoint,
+  );
+  const counts = new Map<string, number>();
+  for (const page of pages) counts.set(page.path, (counts.get(page.path) ?? 0) + 1);
+  return pages
+    .filter(
+      (page) =>
+        !page.dynamic &&
+        page.sourcePath.endsWith(".astro") &&
+        // A path two files serve is Astro's question, never guarded.
+        counts.get(page.path) === 1,
+    )
+    .map((page) => ({ path: page.path, sourcePath: page.sourcePath }))
+    .sort((a, b) => a.sourcePath.localeCompare(b.sourcePath));
+}
+
+/** Every section a mount on the page renders, by name. */
+function sectionsOn(reading: AstroRouteReading): string[] {
+  const names = new Set<string>();
+  for (const instance of reading.identityInput.analysis.instances) {
+    if (instance.section) names.add(instance.section);
+    for (const slot of instance.sourceSlots) names.add(slot);
+  }
+  return [...names].sort();
+}
+
+/**
+ * One page's guards on its reading: each section classified, the supported
+ * sites applied together. `null` sites means the page's guard could not be
+ * applied, with why.
+ */
+export function planAstroPageHideGuards(args: {
+  reading: AstroRouteReading;
+  files: readonly SourceFile[];
+}):
+  | Readonly<{
+      ok: true;
+      sites: readonly AstroHideGuardSite[];
+      code: string;
+      frontmatterEnd: number;
+      refusals: ReadonlyMap<string, AstroHidePlanRefusal>;
+    }>
+  | Readonly<{
+      ok: false;
+      refusals: ReadonlyMap<string, AstroHidePlanRefusal>;
+    }> {
+  const { reading, files } = args;
+  const routeFile = reading.identityInput.routeFile;
+  const source = files.find((file) => file.path === routeFile)?.content;
+  const refusals = new Map<string, AstroHidePlanRefusal>();
+  const sites: AstroHideGuardSite[] = [];
+  for (const sectionId of sectionsOn(reading)) {
+    const capability: AstroHideCapability = classifyAstroHideCapability({
+      reading,
+      files,
+      sectionId,
+    });
+    if (capability.kind === "supported") {
+      sites.push({
+        start: capability.site.start,
+        end: capability.site.end,
+        slot: sectionId,
+      });
+    } else {
+      refusals.set(sectionId, {
+        reason: capability.reason,
+        detail: capability.detail,
+      });
+    }
+  }
+  const frontmatterEnd = reading.identityInput.template.frontmatter?.[1];
+  const refuseAll = (detail: string) => {
+    for (const site of sites) {
+      refusals.set(site.slot, { reason: "unsupported-shape", detail });
+    }
+    return { ok: false as const, refusals };
+  };
+  if (typeof source !== "string") {
+    return refuseAll(`${routeFile} is not in the snapshot`);
+  }
+  if (typeof frontmatterEnd !== "number") {
+    return refuseAll(`${routeFile} has no frontmatter to add the guard to`);
+  }
+  const guarded = applyAstroHideGuards({
+    source,
+    frontmatterEnd,
+    routePath: reading.route.path,
+    sites,
+  });
+  if (!guarded.ok) return refuseAll(guarded.detail);
+  return { ok: true, sites, code: guarded.code, frontmatterEnd, refusals };
+}
+
+/**
+ * The Theme's whole plan on one source snapshot. Pages with no supported
+ * site are left out (nothing to guard, nothing to apply).
+ */
+export async function planAstroHideGuards(args: {
+  binding: AstroParserBinding | null | undefined;
+  files: readonly SourceFile[];
+}): Promise<AstroHidePlanResult> {
+  const pages: AstroHidePagePlan[] = [];
+  const guarded = new Map<string, string>();
+  const refusals = new Map<string, ReadonlyMap<string, AstroHidePlanRefusal>>();
+  for (const page of astroHidePlanPages(args.files)) {
+    const reading = await readAstroRoute({
+      binding: args.binding,
+      files: args.files,
+      route: { path: page.path, sourcePath: page.sourcePath, dynamic: false },
+    });
+    if (!reading.ok) {
+      if (reading.class === "temporarily-unconfirmable") {
+        return {
+          ok: false,
+          retryable: true,
+          detail: `${page.sourcePath}: ${reading.detail}`,
+        };
+      }
+      // Author syntax or a shape the reading refuses: nothing on the page
+      // is guarded, so none of its sections can be hidden.
+      refusals.set(
+        page.path,
+        new Map([
+          [
+            "*",
+            {
+              reason:
+                reading.class === "author-syntax"
+                  ? "source-unconfirmed"
+                  : "unsupported-shape",
+              detail: reading.detail,
+            },
+          ],
+        ]),
+      );
+      continue;
+    }
+    const planned = planAstroPageHideGuards({ reading, files: args.files });
+    refusals.set(page.path, planned.refusals);
+    if (!planned.ok || planned.sites.length === 0) continue;
+    const routeFile = reading.identityInput.routeFile;
+    const source = args.files.find((file) => file.path === routeFile)!.content;
+    pages.push({
+      path: routeFile,
+      sha256: await astroSourceDigest(source),
+      routePath: page.path,
+      frontmatterEnd: planned.frontmatterEnd,
+      sites: planned.sites,
+    });
+    guarded.set(routeFile, planned.code);
+  }
+  return {
+    ok: true,
+    plan: { version: ASTRO_HIDE_GUARD_VERSION, pages },
+    guarded,
+    refusals,
+  };
+}
+
+/**
+ * Whether the plan hides `sectionId` on the page at `routePath`, or why not.
+ * A section the page renders nowhere is `no-call-site`.
+ */
+export function astroHidePlanVerdict(
+  result: Extract<AstroHidePlanResult, { ok: true }>,
+  routePath: string,
+  sectionId: string,
+): Readonly<{ ok: true }> | Readonly<{ ok: false } & AstroHidePlanRefusal> {
+  const page = result.plan.pages.find((entry) => entry.routePath === routePath);
+  if (page?.sites.some((site) => site.slot === sectionId)) return { ok: true };
+  const pageRefusals = result.refusals.get(routePath);
+  const refusal = pageRefusals?.get(sectionId) ?? pageRefusals?.get("*");
+  if (refusal) return { ok: false, ...refusal };
+  return {
+    ok: false,
+    reason: "no-call-site",
+    detail: pageRefusals
+      ? `nothing on ${routePath} renders ${sectionId}`
+      : `${routePath} is not a fixed .astro page of this Theme`,
+  };
+}

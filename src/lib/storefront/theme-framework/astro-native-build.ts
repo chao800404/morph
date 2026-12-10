@@ -1,5 +1,6 @@
 import { withThemeMorphSdkIdentity } from "../compiler/theme-morph-sdk";
 import { withThemeWorkerGuardIdentity } from "../compiler/theme-worker-guard-version";
+import { ASTRO_HIDE_GUARD_VERSION } from "./astro-hide-guard";
 import {
   NATIVE_PRERENDER_REFUSED_READS_PATH,
   THEME_PRERENDER_CONTENT_FILE,
@@ -84,8 +85,10 @@ export function nativeAstroCompilerIdentity(): Readonly<{
   return {
     id: NATIVE_ASTRO_COMPILER_ID,
     // ...and the Web Worker guard its integration installs
-    // (theme-worker-guard-version.ts).
-    version: withThemeWorkerGuardIdentity(withThemeMorphSdkIdentity(version)),
+    // (theme-worker-guard-version.ts), and the Hide guard its page files
+    // carry (D3: the build service guards them, `astro-hide-plan.ts`), read
+    // back by publish with `buildAstroHideGuardVersion`.
+    version: `${withThemeWorkerGuardIdentity(withThemeMorphSdkIdentity(version))}.${ASTRO_HIDE_GUARD_VERSION}`,
   };
 }
 
