@@ -4,6 +4,8 @@ import {
   pageAddLaunchCredits,
   pageAddPreviewShown,
   pageAddShieldLiftTiming,
+  pageAddStartPredatesPage,
+  pageAddStartSyncDecision,
   pageAddSyncAnswerCounts,
   parseStoredPageAddPreview,
   storedPageAddPreview,
@@ -11,6 +13,7 @@ import {
   withPageAddRouteAnswer,
   withPageAddStructureReport,
   type PageAddPreview,
+  type PageAddStartSync,
 } from "./page-add-preview";
 
 const OP = "00000000-0000-4000-8000-0000000000a1";
@@ -373,5 +376,104 @@ describe("whether a frame document is credited with the start the editor launche
         { key: null, documentStartedAt: 60_000 },
       ),
     ).toBe(false);
+  });
+});
+
+describe("a page added while a preview start was out", () => {
+  const waiting: PageAddStartSync = {
+    opId: OP,
+    attempt: 2,
+    routePath: "/journal",
+    sourcePath: "src/routes/journal.tsx",
+    sourceGeneration: 7,
+    startAnsweredAt: 0,
+  };
+  const answered = (sourceGeneration: unknown) => ({
+    fetching: false,
+    answeredAt: 5_000,
+    succeeded: true,
+    sourceGeneration,
+  });
+
+  it("calls a start that states an older generation, or none, one from before the page", () => {
+    expect(pageAddStartPredatesPage(6, 7)).toBe(true);
+    expect(pageAddStartPredatesPage(undefined, 7)).toBe(true);
+    expect(pageAddStartPredatesPage(null, 7)).toBe(true);
+    expect(pageAddStartPredatesPage(7, 7)).toBe(false);
+    expect(pageAddStartPredatesPage(8, 7)).toBe(false);
+  });
+
+  it("syncs the page when the start answers from before it, the attempt still prepared and the author on the page", () => {
+    expect(pageAddStartSyncDecision(preview(), waiting, answered(6), true)).toBe(
+      "sync",
+    );
+    expect(
+      pageAddStartSyncDecision(preview(), waiting, answered(undefined), true),
+    ).toBe("sync");
+  });
+
+  it("needs nothing more of a start that read the source with the page in it", () => {
+    expect(pageAddStartSyncDecision(preview(), waiting, answered(7), true)).toBe(
+      "drop",
+    );
+    expect(pageAddStartSyncDecision(preview(), waiting, answered(9), true)).toBe(
+      "drop",
+    );
+  });
+
+  it("waits while the start is out, has only the answer held at the add, or failed", () => {
+    expect(
+      pageAddStartSyncDecision(
+        preview(),
+        waiting,
+        { ...answered(6), fetching: true },
+        true,
+      ),
+    ).toBe("wait");
+    expect(
+      pageAddStartSyncDecision(
+        preview(),
+        { ...waiting, startAnsweredAt: 5_000 },
+        answered(6),
+        true,
+      ),
+    ).toBe("wait");
+    expect(
+      pageAddStartSyncDecision(
+        preview(),
+        waiting,
+        { ...answered(undefined), succeeded: false },
+        true,
+      ),
+    ).toBe("wait");
+  });
+
+  it("waits for the author to be on the page, and sends nothing to one who is elsewhere", () => {
+    expect(pageAddStartSyncDecision(preview(), waiting, answered(6), false)).toBe(
+      "wait",
+    );
+  });
+
+  it("drops what waited once the attempt is not the one owed, or its preview was called failed", () => {
+    expect(pageAddStartSyncDecision(null, waiting, answered(6), true)).toBe("drop");
+    expect(
+      pageAddStartSyncDecision(preview({ id: 3 }), waiting, answered(6), true),
+    ).toBe("drop");
+    expect(
+      pageAddStartSyncDecision(
+        preview({ opId: OTHER_OP }),
+        waiting,
+        answered(6),
+        true,
+      ),
+    ).toBe("drop");
+    expect(
+      pageAddStartSyncDecision(
+        preview({ status: "failed" }),
+        waiting,
+        answered(6),
+        true,
+      ),
+    ).toBe("drop");
   });
 });

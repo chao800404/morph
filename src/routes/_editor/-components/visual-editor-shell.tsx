@@ -303,7 +303,10 @@ import {
   withPageAddPreviewArmed,
   pageAddLaunchCredits,
   pageAddPreviewArmedFor,
+  pageAddStartPredatesPage,
+  pageAddStartSyncDecision,
   type PageAddPreview,
+  type PageAddStartSync,
   type PageAddPreviewArming,
   type PageAddPreviewFrame,
   type PageAddPreviewRouteRequest,
@@ -8866,6 +8869,13 @@ export function VisualEditorShell({
     attempt: number;
     routePath: string;
   } | null>(null);
+  /**
+   * The added page whose preview sync waits for the preview start that was
+   * out when it was committed (`PageAddStartSync`). At most one sync is sent
+   * from it: it is dropped as the sync is sent, by a new attempt of any
+   * kind, and by a delete of the page.
+   */
+  const pageAddStartSyncRef = useRef<PageAddStartSync | null>(null);
   /** When the add now owed was confirmed, for its `[preview-page-add]` lines. */
   const pageAddTraceRef = useRef<{ opId: string; confirmedAt: number } | null>(
     null,
@@ -9016,8 +9026,10 @@ export function VisualEditorShell({
   const beginPageAddPreview = useCallback(
     (routePath: string, sourceGeneration: number | null, opId: string) => {
       pageAddPreviewIdRef.current += 1;
-      // An earlier attempt's sync answers nothing from here on.
+      // An earlier attempt's sync answers nothing from here on, and none is
+      // sent for it any more.
       pageAddSyncRef.current = null;
+      pageAddStartSyncRef.current = null;
       const begun: PageAddPreview = {
         id: pageAddPreviewIdRef.current,
         opId,
@@ -9114,6 +9126,12 @@ export function VisualEditorShell({
    * owed (`pageAddSyncAnswerCounts`) leaves the preview to an ordinary
    * start from storage. None of them lifts the shield: only the frame's
    * proofs do.
+   *
+   * `automatic` is the sync sent once a start that was out at the add has
+   * answered from before the page (`pageAddStartSyncDecision`). The preview
+   * it is sent to was just started, so there is no earlier preview to fall
+   * back on: an answer that says the sync failed, or a refusal, ends the
+   * attempt as failed at once, the page kept and Retry offered.
    */
   const syncPageAddPreview = useCallback(
     async (
@@ -9123,6 +9141,7 @@ export function VisualEditorShell({
         routePath: string;
         sourcePath: string;
         sourceGeneration: number;
+        automatic?: boolean;
       }>,
     ) => {
       pageAddSyncRef.current = {
@@ -9155,6 +9174,7 @@ export function VisualEditorShell({
         };
       };
       let answered: SyncAnswer | null = null;
+      let refused = false;
       try {
         const result = await syncAddedPagePreview({
           data: {
@@ -9170,8 +9190,11 @@ export function VisualEditorShell({
         if (result?.success === true) {
           answered = result.data as SyncAnswer;
         } else {
+          refused = true;
           console.warn(
-            "[page-add] the preview sync was refused; starting the preview instead",
+            asked.automatic
+              ? "[page-add] the preview sync was refused"
+              : "[page-add] the preview sync was refused; starting the preview instead",
             pageAddLogLabel(result?.error),
           );
         }
@@ -9214,6 +9237,15 @@ export function VisualEditorShell({
         if (previewSync?.status) {
           pageOpTimingRef.current.warmSyncStatus = previewSync.status;
         }
+      }
+      if (asked.automatic && (refused || previewSync?.status === "failed")) {
+        // The one sync this attempt gets said no. The page is saved; its
+        // preview is called failed now, not when the attempt's time runs
+        // out, and Retry asks for the preview again.
+        if (owed.status === "preparing") {
+          setPageAddPreview({ ...owed, status: "failed" });
+        }
+        return;
       }
       // The route change this answer is for: the add's, whatever was noted
       // while the sync was out.
@@ -9293,6 +9325,7 @@ export function VisualEditorShell({
       context.storefront.id,
       context.theme.id,
       notifyPreviewOfRouteChange,
+      setPageAddPreview,
       tracePageAdd,
     ],
   );
@@ -9519,6 +9552,18 @@ export function VisualEditorShell({
             sourceGeneration: generation,
           });
         } else {
+          // No preview is up to take the page: one is asked for. A start
+          // that is already out is not asked again, though, and it read the
+          // source before this page was in it. So what a sync of the page
+          // needs is held until the start answers: an answer from before
+          // the page is followed by one sync of it
+          // (`pageAddStartSyncDecision`), any other needs nothing more.
+          pageAddStartSyncRef.current = {
+            ...owed,
+            sourcePath: result.data.sourcePath,
+            sourceGeneration: generation,
+            startAnsweredAt: previewServerAnsweredAtRef.current.data,
+          };
           notifyPreviewOfRouteChange(result.data.routePath);
         }
       } else {
@@ -9635,6 +9680,14 @@ export function VisualEditorShell({
         editorRoutePathsMatch(syncing.routePath, result.data.routePath)
       ) {
         pageAddSyncRef.current = null;
+      }
+      // Nor is a sync sent for it once the start that was out answers.
+      const startSync = pageAddStartSyncRef.current;
+      if (
+        startSync &&
+        editorRoutePathsMatch(startSync.routePath, result.data.routePath)
+      ) {
+        pageAddStartSyncRef.current = null;
       }
       void refetchThemeFiles().finally(() =>
         removePendingPageMutation(route.sourcePath, "deleting"),
@@ -10135,10 +10188,11 @@ export function VisualEditorShell({
     // answer. With no answer held yet, the one on its way is waited for.
     const heldStart = previewServerDataRef.current;
     if (heldStart?.success === true) {
-      const heldGeneration: unknown = heldStart.data.sourceGeneration;
       if (
-        typeof heldGeneration !== "number" ||
-        heldGeneration < restored.sourceGeneration
+        pageAddStartPredatesPage(
+          heldStart.data.sourceGeneration,
+          restored.sourceGeneration,
+        )
       ) {
         dispatchPreviewLifecycle({ type: "manual-recovery" });
       }
@@ -10156,6 +10210,54 @@ export function VisualEditorShell({
     pageAddPreviewKey,
     themeFilesQuery.data,
     themeRouteRegistry.routes,
+  ]);
+  // A page added while a preview start was out. That start is not asked
+  // again and read the source before the page was in it, so the frame it
+  // gives has no such route and can never arm the attempt. The same
+  // judgement as the restore above makes of a held start
+  // (`pageAddStartPredatesPage`), taken when the start answers: the saved
+  // page is synced to the preview that start gave, as a warm add syncs it.
+  // Once per attempt, and only while the author is on the page: whatever
+  // answers or readies follow send no other, and an author who went
+  // elsewhere is not followed by a sync that would open the page.
+  const previewStartSucceeded = previewServer.data?.success === true;
+  const previewStartGeneration: unknown =
+    previewServer.data?.success === true
+      ? previewServer.data.data.sourceGeneration
+      : undefined;
+  useEffect(() => {
+    const waiting = pageAddStartSyncRef.current;
+    if (waiting === null) return;
+    const decided = pageAddStartSyncDecision(
+      pageAddPreviewRef.current,
+      waiting,
+      {
+        fetching: previewServer.isFetching,
+        answeredAt: previewServer.dataUpdatedAt,
+        succeeded: previewStartSucceeded,
+        sourceGeneration: previewStartGeneration,
+      },
+      pageAddShielded,
+    );
+    if (decided === "wait") return;
+    pageAddStartSyncRef.current = null;
+    if (decided !== "sync") return;
+    void syncPageAddPreview({
+      opId: waiting.opId,
+      attempt: waiting.attempt,
+      routePath: waiting.routePath,
+      sourcePath: waiting.sourcePath,
+      sourceGeneration: waiting.sourceGeneration,
+      automatic: true,
+    });
+  }, [
+    pageAddPreview,
+    pageAddShielded,
+    previewServer.dataUpdatedAt,
+    previewServer.isFetching,
+    previewStartGeneration,
+    previewStartSucceeded,
+    syncPageAddPreview,
   ]);
   const pageAddPreviewAttempt =
     pageAddPreview?.status === "preparing" ? pageAddPreview.id : null;
