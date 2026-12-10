@@ -540,3 +540,26 @@ export function storedThemeFile(
   expect(rows, `${path} is stored once`).toHaveLength(1);
   return rows[0]!;
 }
+
+/**
+ * The editor took the page's `applied` for `sectionId` on draft generation
+ * `generation`. After a write the page may reload more than once, and an
+ * earlier reload still acknowledges the generation before (Mac run
+ * d2a-list-4ac445b: a Redo pressed between the two was held, as any Astro
+ * write without the current basis is). The next action waits for this.
+ */
+export async function basisAckedAt(
+  record: EditorRecord,
+  sectionId: string,
+  generation: number,
+): Promise<void> {
+  const ack = new RegExp(
+    `ack accepted op=section-basis-\d+ section=${sectionId} .*basis=existing:${generation} .*status=applied`,
+  );
+  await expect
+    .poll(() => record.lines.some((line) => ack.test(line)), {
+      timeout: 120_000,
+      message: `the page acknowledges ${sectionId} on draft generation ${generation}`,
+    })
+    .toBe(true);
+}

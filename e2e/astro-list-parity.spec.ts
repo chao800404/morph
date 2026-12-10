@@ -9,6 +9,7 @@ import {
   astroCaseTheme,
   astroField,
   astroSharedInspector,
+  basisAckedAt,
   frameShowing,
   liveFrame,
   openEditorAt,
@@ -298,6 +299,8 @@ test.describe("Astro D2 lists in the Inspector: rows, order, image position, def
       expect(theme!.draft("/").generation, `${name}: one generation on`).toBe(
         generation,
       );
+      // The next action is the author's on the page as it is now stored.
+      await basisAckedAt(record, "pair", generation);
       await expect
         .poll(() => shownRowIds(page, "pair"), {
           timeout: 120_000,
