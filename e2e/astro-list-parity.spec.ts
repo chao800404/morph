@@ -339,7 +339,13 @@ test.describe("Astro D2 lists in the Inspector: rows, order, image position, def
         shared.getByRole("button", { name: "Remove", exact: true }).first().click(),
       () => [b, c],
     );
-    await step("undo remove", () => undo.click(), () => [a, b, c]);
+    // Undo writes the row back as the editor read it: its declared fields.
+    // A value the row shape does not declare is carried by Core from the
+    // stored row of the same id (`carryStoredRowValues`), and a removed row
+    // has none left to carry from. Start's undo does the same: one Core path.
+    const { extra: _undeclared, ...restored } = a;
+    expect(_undeclared).toEqual({ keep: "pair-a" });
+    await step("undo remove", () => undo.click(), () => [restored as Row, b, c]);
     await step("redo remove", () => redo.click(), () => [b, c]);
 
     // Reorder: the first row moves down; values and ids move with it.
