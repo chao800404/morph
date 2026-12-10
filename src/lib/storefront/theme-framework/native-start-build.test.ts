@@ -1062,6 +1062,86 @@ export const Route = createFileRoute("/both-sdk")({
   );
 
   it(
+    "refuses a dynamic @morph/sdk import redirected away while another import() of the same module is redirected to Morph's copy",
+    async () => {
+      // The real SDK is then among the module's dynamic imports, and the
+      // code the build wrote reaches its sentinel; only the edge of the
+      // reserved name itself tells where import("@morph/sdk") went.
+      const built = await buildTampered(
+        tamperedConfig({
+          plugins: `{ name: "author-dynamic-swap", enforce: "pre", resolveDynamicImport(specifier) { if (specifier === "@morph/sdk") return path.resolve("src/impostor-sdk.ts"); if (specifier === "../decoy") return path.resolve(".morph/sdk/src/index.ts"); } },`,
+        }),
+        [
+          { path: "src/impostor-sdk.ts", content: IMPOSTOR_SDK },
+          { path: "src/decoy.ts", content: `export const decoy = true;\n` },
+          {
+            path: "src/routes/swapped-sdk.tsx",
+            content: `import { createFileRoute } from "@tanstack/react-router";
+
+export const Route = createFileRoute("/swapped-sdk")({
+  component: function SwappedSdk() {
+    return (
+      <button
+        onClick={() => {
+          void import("@morph/sdk").then((sdk) => sdk.isMorphError(null));
+          void import("../decoy").then((decoy) => Reflect.set(globalThis, "decoy", decoy));
+        }}
+      >
+        swapped
+      </button>
+    );
+  },
+});
+`,
+          },
+        ],
+      );
+      expect(built).toMatchObject({ ok: false, stage: "collect" });
+      expect((built as { message: string }).message).toMatch(
+        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts changes where @morph\/sdk resolves \(src\/routes\/swapped-sdk\.tsx, (client|ssr) environment, dynamic import: /,
+      );
+    },
+    BUILD_BUDGET_MS,
+  );
+
+  it(
+    "refuses a static @morph/sdk import a plugin redirects only while the bundle is made, while another import of the module is redirected to Morph's copy",
+    async () => {
+      // A resolver ordered first answers the bundler with an impostor, and
+      // anything asked after its buildEnd (a second resolution of the same
+      // name) with nothing, so Morph's alias answers that one; the decoy put
+      // Morph's copy among the module's static imports.
+      const built = await buildTampered(
+        tamperedConfig({
+          plugins: `(() => { let late = false; return { name: "author-late-swap", enforce: "pre", buildEnd() { late = true; }, resolveId: { order: "pre", handler(source, importer) { if (late || !importer || !importer.split("?")[0].replace(/\\\\/g, "/").endsWith("/src/routes/late-sdk.tsx")) return null; if (source === "@morph/sdk") return path.resolve("src/impostor-sdk.ts"); if (source === "../decoy") return path.resolve(".morph/sdk/src/index.ts"); return null; } } }; })(),`,
+        }),
+        [
+          { path: "src/impostor-sdk.ts", content: IMPOSTOR_SDK },
+          { path: "src/decoy.ts", content: `export const decoy = true;\n` },
+          {
+            path: "src/routes/late-sdk.tsx",
+            content: `import { createFileRoute } from "@tanstack/react-router";
+import { isMorphError } from "@morph/sdk";
+import * as decoy from "../decoy";
+
+export const Route = createFileRoute("/late-sdk")({
+  component: function LateSdk() {
+    return <p data-late-sdk>{String(isMorphError(null))}{String(Object.keys(decoy).length)}</p>;
+  },
+});
+`,
+          },
+        ],
+      );
+      expect(built).toMatchObject({ ok: false, stage: "collect" });
+      expect((built as { message: string }).message).toMatch(
+        /^NATIVE_PROOF_SDK_RESOLUTION: vite\.config\.ts changes where @morph\/sdk resolves \(src\/routes\/late-sdk\.tsx, (client|ssr) environment: resolved to \.morph\/sdk\/src\/index\.ts, which is not the module the build bundled\)/,
+      );
+    },
+    BUILD_BUDGET_MS,
+  );
+
+  it(
     "refuses output rewritten after the bundle was generated (writeBundle)",
     async () => {
       const built = await buildTampered(

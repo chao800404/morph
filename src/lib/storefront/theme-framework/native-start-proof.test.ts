@@ -1174,4 +1174,4 @@ describe("the native production admission", () => {
 
 /** sha256 of `nativeResolutionPluginSource()`. */
 const PLUGIN_SHA256 =
-  "37b0e72ecc677ba5f9541a2c8efb572315cffd5334f920a819ab016215853658";
+  "ea3a4c45bb77520834d6bc4db6ba8af36e14cda3fadbcefdb55418c1d15b43d1";

@@ -169,10 +169,17 @@ export function nativeStartSdkFiles(nonce: string): ReadonlyArray<{
  *   each module's final code, per specifier and kind. A dynamic import whose
  *   specifier is a template literal without expressions counts as that
  *   string (Rollup treats it so); one computed from expressions that starts
- *   with `@morph/sdk` is recorded as computed, and refused. Static edges are
- *   resolved with `this.resolve` and must be among the module's static
- *   imports; dynamic edges must be among its dynamic imports, which is where
- *   a `resolveDynamicImport` redirect shows.
+ *   with `@morph/sdk` is recorded as computed, and refused.
+ * - `resolveId`, ordered first: each static import of a reserved name is
+ *   resolved here, with the request's own options, and that answer is what
+ *   the bundler uses. `buildEnd` records it, and it must be among the
+ *   module's static imports. A static import another resolver answered
+ *   first has no such edge and is refused.
+ * - `resolveDynamicImport`: each `import()` of a reserved name is resolved
+ *   here and that answer is what the bundler uses, so a dynamic edge is the
+ *   one the bundler made for that name in that module. `buildEnd` records
+ *   it, and it must be among the module's dynamic imports. An `import()`
+ *   another plugin's hook answered first has no such edge and is refused.
  * - `generateBundle`, as the last hook of the last plugin: every chunk, its
  *   modules and the sha256 of its code.
  */
@@ -213,7 +220,6 @@ function specifierOf(node) {
 function imports(ast) {
   const found = [];
   const computed = [];
-  const literalImports = [];
   walk(ast, (node) => {
     let source = null;
     let kind = "static";
@@ -237,14 +243,11 @@ function imports(ast) {
       kind = "dynamic";
     }
     if (!source) return;
-    if (source.kind === "string" && node.type === "ImportExpression") literalImports.push(source.value);
     if (source.kind === "string" && RESERVED.test(source.value)) found.push({ specifier: source.value, kind });
     if (source.kind === "computed" && source.head.startsWith(MENTION)) computed.push(kind);
   });
-  // Every occurrence is kept: under Rollup a dynamic import resolves per
-  // occurrence, so two imports of one name can resolve apart.
-  // literalImports: every import() of a fixed name, the SDK's or not.
-  return { found, computed, literalImports };
+  // Every occurrence is kept: each is an edge the proof counts.
+  return { found, computed };
 }
 
 // Each Vite Web Worker bundle (a "?worker" import) is its own Rollup build,
@@ -291,9 +294,51 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
     const safe = name.replace(/[^A-Za-z0-9_-]/g, "_");
     fs.writeFileSync(path.join(dir, kind + "." + safe + ".json"), JSON.stringify(record, null, 2));
   };
+  // Where the bundler was told each import of a reserved name goes: this
+  // plugin's own answer to resolveId (a static import) or to
+  // resolveDynamicImport (an import()), by importer and name.
+  const boundStatic = new Map();
+  const bound = new Map();
+  const bindingKey = (importer, specifier) => String(importer) + "\n" + specifier;
+  const bind = (map, importer, specifier, resolved) => {
+    const entry = bindingKey(importer, specifier);
+    if (!map.has(entry)) map.set(entry, new Map());
+    map.get(entry).set(resolved ? resolved.id : null, Boolean(resolved && resolved.external));
+  };
   return {
     name: "morph:native-resolution",
     enforce: "post",
+    // A static import of a reserved name, answered first ("pre") with what
+    // the rest of the resolvers give for the very same request (its kind,
+    // attributes and options), and kept: the edge recorded is the one the
+    // bundler made, not a second resolution after the build that a plugin
+    // could answer differently (by the request's kind, or by when it is
+    // asked). A resolver ordered before this one that answers leaves no
+    // entry here, and such an import is not proven.
+    resolveId: {
+      order: "pre",
+      async handler(source, importer, options) {
+        if (typeof source !== "string" || !RESERVED.test(source) || !importer) return null;
+        const kind = options && options.kind;
+        if (kind && kind !== "import-statement") return null;
+        const resolved = await this.resolve(source, importer, { ...(options || {}), skipSelf: true });
+        bind(boundStatic, importer, source, resolved);
+        return resolved;
+      },
+    },
+    // The bundler takes the first answer a resolveDynamicImport hook gives.
+    // For an import() of a reserved name this hook gives the one the rest of
+    // the resolvers give, and keeps it: what is recorded is then the edge
+    // the bundler made, not a second resolution of the same name that a
+    // plugin could answer differently. A hook that answered before this one
+    // leaves no entry here, and such an import is not proven.
+    async resolveDynamicImport(specifier, importer) {
+      const literal = typeof specifier === "string" ? { kind: "string", value: specifier } : specifierOf(specifier);
+      if (literal.kind !== "string" || !RESERVED.test(literal.value) || !importer) return null;
+      const resolved = await this.resolve(literal.value, importer, { skipSelf: true, kind: "dynamic-import" });
+      bind(bound, importer, literal.value, resolved);
+      return resolved;
+    },
     async buildEnd(error) {
       if (error) return;
       // A Web Worker's finished graph against the import guard's rules,
@@ -377,43 +422,41 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
           }
         }
         const statics = new Set(info.importedIds || []);
-        // One entry per dynamic import occurrence, as resolved for that
-        // occurrence (a resolveDynamicImport hook resolves each one).
-        const dynamics = [...(info.dynamicallyImportedIds || [])];
+        // What the module imports dynamically. Rolldown (Vite 8) lists each
+        // target once, and lists nothing for an import() it drops as dead
+        // code.
+        const dynamics = new Set(info.dynamicallyImportedIds || []);
         const found = imports(ast);
         for (const kind of found.computed) computed.push({ importer, kind });
-        const used = new Map();
-        // Rolldown (Vite 8) resolves an import() name once per module, lists
-        // what a module imports dynamically once per target, and lists
-        // nothing for an import() it drops as dead code. One listed target
-        // then proves one name only: a second name of this module that
-        // resolves to the same target could be the one that was listed, so
-        // neither is proven. An import() Rolldown dropped is not proven
-        // either; the build is refused rather than guessed about.
-        const rolldown = Boolean(this.meta && this.meta.rolldownVersion);
-        const namesByTarget = new Map();
-        if (rolldown && found.found.some((entry) => entry.kind === "dynamic")) {
-          for (const name of new Set(found.literalImports)) {
-            const target = await this.resolve(name, id);
-            if (!target) continue;
-            if (!namesByTarget.has(target.id)) namesByTarget.set(target.id, new Set());
-            namesByTarget.get(target.id).add(name);
-          }
-        }
         for (const { specifier, kind } of found.found) {
-          const resolved = await this.resolve(specifier, id);
+          let resolved = await this.resolve(specifier, id);
           let inGraph = false;
-          if (resolved && kind === "static") inGraph = statics.has(resolved.id);
-          if (resolved && kind === "dynamic" && rolldown) {
-            const names = namesByTarget.get(resolved.id);
-            inGraph = dynamics.includes(resolved.id) && Boolean(names) && names.size === 1 && names.has(specifier);
+          if (kind === "static") {
+            // Proven only by the edge the bundler was given for this name in
+            // this module (resolveId above), and only when that one target
+            // is among the module's static imports. That another import of
+            // the module reaches Morph's copy proves nothing about this one.
+            const targets = [...(boundStatic.get(bindingKey(id, specifier)) || [])];
+            if (targets.length === 1 && targets[0][0] !== null) {
+              resolved = { id: targets[0][0], external: targets[0][1] };
+              inGraph = statics.has(targets[0][0]);
+            }
           }
-          if (resolved && kind === "dynamic" && !rolldown) {
-            // The n-th dynamic occurrence of this name needs an n-th
-            // dynamic edge to what it resolves to.
-            const seen = (used.get(resolved.id) || 0) + 1;
-            used.set(resolved.id, seen);
-            inGraph = dynamics.filter((dynamicId) => dynamicId === resolved.id).length >= seen;
+          if (kind === "dynamic") {
+            // Proven only by the edge the bundler was given for this name
+            // in this module (resolveDynamicImport above), and only when
+            // that one target is among the module's dynamic imports. A name
+            // another hook answered first, one the bundler never asked
+            // about (a require call), one that was given two targets, or
+            // one the bundler dropped as dead code is not proven: the
+            // build is refused rather than guessed about. That another
+            // import() of the module reaches Morph's copy proves nothing
+            // about this one.
+            const targets = [...(bound.get(bindingKey(id, specifier)) || [])];
+            if (targets.length === 1 && targets[0][0] !== null) {
+              resolved = { id: targets[0][0], external: targets[0][1] };
+              inGraph = dynamics.has(targets[0][0]);
+            }
           }
           edges.push({
             importer,
