@@ -554,7 +554,7 @@ export async function basisAckedAt(
   generation: number,
 ): Promise<void> {
   const ack = new RegExp(
-    `ack accepted op=section-basis-\d+ section=${sectionId} .*basis=existing:${generation} .*status=applied`,
+    `ack accepted op=section-basis-[0-9]+ section=${sectionId}.*basis=existing:${generation} .*status=applied`,
   );
   await expect
     .poll(() => record.lines.some((line) => ack.test(line)), {
