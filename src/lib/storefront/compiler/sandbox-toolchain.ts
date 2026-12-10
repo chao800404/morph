@@ -36,7 +36,7 @@ export type SandboxToolchainSession = {
  *   attempt builds on;
  * - no platform credential in the environment the install runs in;
  * - no package manager configuration from the Theme (`.npmrc`, `.yarnrc*`,
- *   `pnpm-workspace.yaml`): those never reach a workspace
+ *   `pnpm-workspace.yaml`, `.pnpmfile.*`): those never reach a workspace
  *   (`isPackageManagerConfigPath`, theme-workspace-path.ts).
  */
 

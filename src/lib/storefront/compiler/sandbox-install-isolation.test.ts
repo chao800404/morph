@@ -282,6 +282,8 @@ const PACKAGE_MANAGER_CONFIGS = [
   ".yarnrc",
   ".yarnrc.yml",
   "pnpm-workspace.yaml",
+  ".pnpmfile.cjs",
+  ".pnpmfile.mjs",
 ] as const;
 
 describe("a package manager's configuration never reaches a workspace", () => {
@@ -291,7 +293,7 @@ describe("a package manager's configuration never reaches a workspace", () => {
       expect(isPackageManagerConfigPath(`src/${name}`), name).toBe(true);
       expect(isPackageManagerConfigPath(`src\\${name.toUpperCase()}`), name).toBe(true);
     }
-    for (const name of ["npmrc.ts", "src/yarnrc.md", "pnpm-workspace.yaml.tsx", ".npmrc.md"]) {
+    for (const name of ["npmrc.ts", "src/yarnrc.md", "pnpm-workspace.yaml.tsx", ".npmrc.md", "src/pnpmfile.cjs"]) {
       expect(isPackageManagerConfigPath(name), name).toBe(false);
     }
   });

@@ -968,8 +968,9 @@ function checkNameRegistry(
  *   the Cloudflare plugin copies them beside the built Worker for
  *   `vite preview`. Secrets reach a Theme Worker only from Morph, so they
  *   are refused rather than silently left out;
- * - `.npmrc`, `.yarnrc*` and `pnpm-workspace.yaml`: a package manager's
- *   configuration (registry, credentials, whether install scripts run).
+ * - `.npmrc`, `.yarnrc*`, `pnpm-workspace.yaml` and `.pnpmfile.*`: a package
+ *   manager's configuration (registry, credentials, whether install scripts
+ *   run, code that runs during an install).
  *   Morph installs a Theme's packages itself, so none reaches a workspace
  *   (`isPackageManagerConfigPath`).
  */

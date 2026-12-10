@@ -64,7 +64,9 @@ export function isDirtyWorkspaceMarker(marker: string | null): boolean {
 
 /**
  * A package manager's own configuration: `.npmrc`, `.yarnrc` and
- * `.yarnrc.yml`, `pnpm-workspace.yaml`, at any depth and in any case.
+ * `.yarnrc.yml`, `pnpm-workspace.yaml`, and pnpm's hook file
+ * (`.pnpmfile.cjs`, `.pnpmfile.mjs`), which is code pnpm runs during an
+ * install; at any depth and in any case.
  *
  * Morph installs every package a workspace resolves, from its own lockfile
  * and without install scripts, before any Theme file exists; a workspace runs
@@ -81,7 +83,8 @@ export function isPackageManagerConfigPath(path: string): boolean {
     base === ".npmrc" ||
     base === ".yarnrc" ||
     base.startsWith(".yarnrc.") ||
-    base === "pnpm-workspace.yaml"
+    base === "pnpm-workspace.yaml" ||
+    base.startsWith(".pnpmfile.")
   );
 }
 
