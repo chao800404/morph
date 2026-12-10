@@ -88,6 +88,7 @@ import {
   type ThemePrerenderContent,
 } from "./theme-prerender-content";
 import type { ThemeBuildContentSnapshot } from "../dto/storefront-theme-build.dto";
+import type { AstroHidePreviewPlan } from "../theme-framework/astro-hide-plan";
 import {
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
   THEME_PREVIEW_CONTENT_MODULE_PATH,
@@ -256,6 +257,13 @@ export type PrepareThemeWorkspaceInput = Readonly<{
   buildTarget?: "runtime";
   /** Render-only draft data, available solely to a preview workspace. */
   previewContent?: ThemePreviewContentSnapshot;
+  /**
+   * An Astro Live Preview's Hide plan (D3), made by Core with the `.astro`
+   * parser from these same files (`planAstroHidePreviewGuards`). Absent, the
+   * Astro planner lays out every page unguarded, which fails a page whose
+   * Document hides a section. Ignored by every other framework.
+   */
+  astroHidePlan?: AstroHidePreviewPlan;
   /**
    * What serves a preview workspace (PROTOTYPE, `preview-server` only).
    *

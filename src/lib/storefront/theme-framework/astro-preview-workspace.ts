@@ -49,6 +49,11 @@ import {
   astroPreviewMarkerNonce,
 } from "./astro-preview-locate";
 import { isMorphWorkspaceStatePath } from "../compiler/theme-workspace-path";
+import {
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
+  astroHidePreviewPlanFrom,
+  astroHidePreviewPlanText,
+} from "./astro-hide-plan";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "../compiler/atomic-write-temp";
 import {
   astroRouteManifestHookSource,
@@ -460,6 +465,22 @@ export function planAstroPreviewWorkspace(
     {
       path: THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
       content: themePreviewContentDataSource(input.previewContent),
+    },
+    // D3 Hide: the guards the locate plugin applies, as Core planned them
+    // with the parser; with no plan from the caller, every page unguarded
+    // (a page whose Document hides a section then fails, never shows it).
+    {
+      path: ASTRO_HIDE_PREVIEW_PLAN_PATH,
+      content: astroHidePreviewPlanText(
+        input.astroHidePlan ??
+          astroHidePreviewPlanFrom(
+            input.files.filter(
+              (file): file is Extract<typeof file, { content: string }> =>
+                !isBinaryWorkspaceFile(file),
+            ),
+            null,
+          ),
+      ),
     },
   ];
   const authored = new Set(input.files.map((file) => file.path));

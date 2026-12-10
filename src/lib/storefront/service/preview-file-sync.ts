@@ -95,6 +95,15 @@ export async function syncPreviewFiles(args: {
     sourceFiles: readonly PreviewFileWrite[],
   ): readonly { path: string; content: unknown }[];
   isGenerated(path: string): boolean;
+  /**
+   * Files Morph generates from the whole snapshot this sync lays out (an
+   * Astro site's Hide plan), given every saved text file of that snapshot
+   * with the tab's files in place. Written with the sync as derived files,
+   * ordered by its generation like any other derived file.
+   */
+  derive?(
+    snapshot: readonly PreviewFileWrite[],
+  ): Promise<readonly PreviewFileWrite[]>;
   write(
     files: readonly FencedPreviewFileWrite[],
     /** The generation `readSaved` returned with the files checked here. */
@@ -158,6 +167,24 @@ export async function syncPreviewFiles(args: {
             derived: true,
           },
     );
+  }
+
+  if (args.derive) {
+    const sent = new Map(args.files.map((file) => [file.path, file.content]));
+    const snapshot = [
+      ...sourceFiles
+        .filter((file) => !sent.has(file.path))
+        .map(({ path, content }) => ({ path, content })),
+      ...args.files.map(({ path, content }) => ({ path, content })),
+    ];
+    for (const file of await args.derive(snapshot)) {
+      writable.push({
+        path: file.path,
+        content: file.content,
+        fence: 0,
+        derived: true,
+      });
+    }
   }
 
   // The check above is against the database when it was read; the fence is

@@ -88,6 +88,10 @@ const PLATFORM_OWNED_THEME_BUILD_PATHS = new Set([
   "__morph_preview_client.ts",
   // Its route-evidence server function; see theme-preview-route-evidence.ts.
   "__morph_preview_route_evidence.ts",
+  // An Astro Live Preview's Hide plan (D3): Core's alone, so a Theme save or
+  // sync can never put its own guards there. See astro-hide-guard.ts, whose
+  // ASTRO_HIDE_PREVIEW_PLAN_PATH names the same path.
+  ".morph/astro-hide-guards.json",
   "src/routeTree.gen.ts",
   "vite.config.ts",
   "vite.config.js",

@@ -16,6 +16,9 @@
  * re-plans the build's own source revision to know which hidden sections the
  * artifact removes. A page the parser cannot read right now makes the whole
  * plan unavailable (retryable), never a plan without that page's guards.
+ *
+ * The Live Preview gets the same plan as a generated file
+ * (`ASTRO_HIDE_PREVIEW_PLAN_PATH`, `planAstroHidePreviewGuards`).
  */
 import {
   classifyAstroHideCapability,
@@ -30,6 +33,7 @@ import {
 } from "../source-language/astro-route-bindings";
 import {
   ASTRO_HIDE_GUARD_VERSION,
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
   applyAstroHideGuards,
   type AstroHideGuardSite,
 } from "./astro-hide-guard";
@@ -240,6 +244,120 @@ export async function planAstroHideGuards(args: {
     guarded,
     refusals,
   };
+}
+
+export { ASTRO_HIDE_PREVIEW_PLAN_PATH };
+
+/**
+ * One fixed `.astro` page of the preview. Every such page is listed, guarded
+ * or not: the plugin adds to each a check that throws when the page's
+ * Document hides a section this entry does not guard on exactly this text
+ * (`sha256`), so a page Core could not plan, or whose text changed since the
+ * plan, fails that response instead of rendering a hidden section.
+ * `sha256` and `frontmatterEnd` are null exactly when `sites` is empty.
+ */
+export type AstroHidePreviewPage = Readonly<{
+  path: string;
+  routePath: string;
+  sha256: string | null;
+  frontmatterEnd: number | null;
+  sites: readonly AstroHideGuardSite[];
+}>;
+
+export type AstroHidePreviewPlan = Readonly<{
+  version: typeof ASTRO_HIDE_GUARD_VERSION;
+  pages: readonly AstroHidePreviewPage[];
+}>;
+
+/**
+ * Every static `.astro` page of the registry, a path two files serve
+ * included (each is checked; neither is guarded).
+ */
+function astroHidePreviewPages(
+  files: readonly SourceFile[],
+): readonly Readonly<{ path: string; sourcePath: string }>[] {
+  const routes = themeRoutesFor("astro", files);
+  if (!routes.ok) return [];
+  return routes.registry.routes
+    .filter(
+      (route) =>
+        route.kind === "route" &&
+        !route.isEndpoint &&
+        !route.dynamic &&
+        route.sourcePath.endsWith(".astro"),
+    )
+    .map((route) => ({ path: route.path, sourcePath: route.sourcePath }))
+    .sort((a, b) => a.sourcePath.localeCompare(b.sourcePath));
+}
+
+/**
+ * The preview's plan from a Theme plan of the same files, or, with none (the
+ * parser unavailable, no binding), every page unguarded: a hidden section
+ * then fails its page's response until a plan can be made (fail closed).
+ * Synchronous, so the workspace planner can lay out the fail-closed plan
+ * when its caller computed none.
+ */
+export function astroHidePreviewPlanFrom(
+  files: readonly SourceFile[],
+  result: AstroHidePlanResult | null,
+): AstroHidePreviewPlan {
+  const planned = new Map(
+    result?.ok ? result.plan.pages.map((page) => [page.path, page]) : [],
+  );
+  return {
+    version: ASTRO_HIDE_GUARD_VERSION,
+    pages: astroHidePreviewPages(files).map((page) => {
+      const guarded = planned.get(page.sourcePath);
+      return guarded && guarded.routePath === page.path
+        ? {
+            path: guarded.path,
+            routePath: guarded.routePath,
+            sha256: guarded.sha256,
+            frontmatterEnd: guarded.frontmatterEnd,
+            sites: guarded.sites,
+          }
+        : {
+            path: page.sourcePath,
+            routePath: page.path,
+            sha256: null,
+            frontmatterEnd: null,
+            sites: [],
+          };
+    }),
+  };
+}
+
+/** The preview's plan of one source snapshot, made with the parser. */
+export async function planAstroHidePreviewGuards(args: {
+  binding: AstroParserBinding | null | undefined;
+  files: readonly SourceFile[];
+}): Promise<AstroHidePreviewPlan> {
+  let result: AstroHidePlanResult | null = null;
+  try {
+    result = await planAstroHideGuards(args);
+  } catch {
+    // Anything the plan could not finish is no plan: fail closed.
+    result = null;
+  }
+  return astroHidePreviewPlanFrom(args.files, result);
+}
+
+/** The plan file's text: stable key order, so an unchanged plan is unchanged bytes. */
+export function astroHidePreviewPlanText(plan: AstroHidePreviewPlan): string {
+  return `${JSON.stringify({
+    version: plan.version,
+    pages: plan.pages.map((page) => ({
+      path: page.path,
+      routePath: page.routePath,
+      sha256: page.sha256,
+      frontmatterEnd: page.frontmatterEnd,
+      sites: page.sites.map((site) => ({
+        start: site.start,
+        end: site.end,
+        slot: site.slot,
+      })),
+    })),
+  })}\n`;
 }
 
 /**

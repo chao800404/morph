@@ -14,7 +14,13 @@ import {
 
 import { astroSourceDigest } from "../source-language/astro-instance-identity";
 import { ASTRO_HIDE_GUARD_VERSION } from "./astro-hide-guard";
-import { astroHidePlanVerdict, planAstroHideGuards } from "./astro-hide-plan";
+import {
+  astroHidePlanVerdict,
+  astroHidePreviewPlanFrom,
+  astroHidePreviewPlanText,
+  planAstroHideGuards,
+  planAstroHidePreviewGuards,
+} from "./astro-hide-plan";
 
 /**
  * D3 (M3b): the one Hide plan a build, the publish check and the Live
@@ -137,5 +143,62 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
   it("is unavailable, and retryable, when the parser cannot be asked; never a plan without a page's guards", async () => {
     const result = await planAstroHideGuards({ binding: null, files: files() });
     expect(result).toMatchObject({ ok: false, retryable: true });
+  });
+});
+
+describe("the Live Preview's Hide plan (D3 design §2.4)", () => {
+  it("lists every fixed .astro page, guarded where the Theme plan guards it", async () => {
+    const plan = await planAstroHidePreviewGuards({
+      binding: parser.binding,
+      files: files([
+        // Unplannable (no frontmatter): listed, unguarded, so checked.
+        { path: "src/pages/plain.astro", content: "<p>plain</p>\n" },
+        // A dynamic page has no Document: not listed.
+        {
+          path: "src/pages/[slug].astro",
+          content:
+            "---\nexport function getStaticPaths() { return []; }\n---\n<p />\n",
+        },
+      ]),
+    });
+    expect(plan.version).toBe(ASTRO_HIDE_GUARD_VERSION);
+    expect(plan.pages.map((page) => [page.path, page.routePath])).toEqual([
+      [ABOUT, "/about"],
+      [INDEX, "/"],
+      ["src/pages/plain.astro", "/plain"],
+    ]);
+    const index = plan.pages.find((page) => page.path === INDEX)!;
+    expect(index.sha256).toBe(await astroSourceDigest(INDEX_PAGE));
+    expect(index.sites.map((site) => site.slot)).toEqual(["hero"]);
+    expect(plan.pages.find((page) => page.routePath === "/plain")).toEqual({
+      path: "src/pages/plain.astro",
+      routePath: "/plain",
+      sha256: null,
+      frontmatterEnd: null,
+      sites: [],
+    });
+    // The file's text is stable: the same plan is the same bytes.
+    expect(astroHidePreviewPlanText(plan)).toBe(
+      astroHidePreviewPlanText(
+        await planAstroHidePreviewGuards({
+          binding: parser.binding,
+          files: files([
+            { path: "src/pages/plain.astro", content: "<p>plain</p>\n" },
+          ]),
+        }),
+      ),
+    );
+  });
+
+  it("guards no page while the parser cannot be asked (fail closed)", async () => {
+    const plan = await planAstroHidePreviewGuards({
+      binding: null,
+      files: files(),
+    });
+    expect(plan.pages.map((page) => page.path)).toEqual([ABOUT, INDEX]);
+    for (const page of plan.pages) {
+      expect(page).toMatchObject({ sha256: null, frontmatterEnd: null, sites: [] });
+    }
+    expect(astroHidePreviewPlanFrom(files(), null)).toEqual(plan);
   });
 });

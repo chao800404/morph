@@ -14,7 +14,20 @@ import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  ASTRO_HIDE_GUARD_VERSION,
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
+} from "@/lib/storefront/theme-framework/astro-hide-guard";
 import { astroPreviewLocatePluginSource } from "@/lib/storefront/theme-framework/astro-preview-locate";
+
+/**
+ * The Hide plan file's text a test's plugin reads: by default a valid plan
+ * listing no page (nothing guarded, nothing checked), `null` for no file.
+ */
+export const EMPTY_ASTRO_HIDE_PLAN_TEXT = JSON.stringify({
+  version: ASTRO_HIDE_GUARD_VERSION,
+  pages: [],
+});
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const requireFromParser = createRequire(
@@ -144,6 +157,7 @@ function previewLocatePlugin(
   source: string,
   nonce: string,
   loadMagicString: () => unknown,
+  planText: string | null = EMPTY_ASTRO_HIDE_PLAN_TEXT,
 ): {
   buildStart(): void;
   load(id: string): Promise<AstroPreviewLocateResult | null>;
@@ -162,7 +176,15 @@ function previewLocatePlugin(
     `return ${text.replace(needle, "__compiler")};`,
   )(
     path.posix,
-    { promises: { readFile: async () => source } },
+    {
+      promises: {
+        readFile: async (file: string) => {
+          if (!file.endsWith(`/${ASTRO_HIDE_PREVIEW_PLAN_PATH}`)) return source;
+          if (planText === null) throw new Error("ENOENT");
+          return planText;
+        },
+      },
+    },
     crypto,
     "/ws",
     loadMagicString,
@@ -181,8 +203,9 @@ export async function runAstroPreviewLocatePluginWithMap(
   file: string,
   nonce: string,
   loadMagicString: () => unknown = loadMagicStringForTests,
+  planText: string | null = EMPTY_ASTRO_HIDE_PLAN_TEXT,
 ): Promise<AstroPreviewLocateResult | null> {
-  return previewLocatePlugin(source, nonce, loadMagicString).load(
+  return previewLocatePlugin(source, nonce, loadMagicString, planText).load(
     `/ws/${file}`,
   );
 }
@@ -192,10 +215,18 @@ export async function runAstroPreviewLocatePlugin(
   source: string,
   file: string,
   nonce: string,
+  planText: string | null = EMPTY_ASTRO_HIDE_PLAN_TEXT,
 ): Promise<string | null> {
   return (
-    (await runAstroPreviewLocatePluginWithMap(source, file, nonce))?.code ??
-    null
+    (
+      await runAstroPreviewLocatePluginWithMap(
+        source,
+        file,
+        nonce,
+        loadMagicStringForTests,
+        planText,
+      )
+    )?.code ?? null
   );
 }
 

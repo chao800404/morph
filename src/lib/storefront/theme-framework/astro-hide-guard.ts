@@ -30,6 +30,14 @@
  */
 export const ASTRO_HIDE_GUARD_VERSION = "astro-hide-1";
 
+/**
+ * The plan as the Live Preview reads it (design §2.4): a generated workspace
+ * file (`astro-hide-plan.ts` writes it, `astro-preview-locate.ts` applies it
+ * in its one pass). Core writes it with every workspace start and again on
+ * every source sync; the Theme cannot author it (`RESERVED_THEME_BUILD_PATH`).
+ */
+export const ASTRO_HIDE_PREVIEW_PLAN_PATH = ".morph/astro-hide-guards.json";
+
 /** The names the guard binds in the page's frontmatter. */
 export const ASTRO_HIDE_GATE_ALIAS = "$$MorphGate";
 export const ASTRO_HIDE_GATE_PAGE = "$$MorphGatePage";

@@ -35,6 +35,12 @@ import {
   themePreviewWorkspaceInput,
 } from "@/lib/storefront/service/theme-preview-workspace-files";
 import { resolveThemeFramework } from "@/lib/storefront/theme-framework";
+import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
+import {
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
+  astroHidePreviewPlanText,
+  planAstroHidePreviewGuards,
+} from "@/lib/storefront/theme-framework/astro-hide-plan";
 import {
   resolveThemePreviewRuntime,
   THEME_PREVIEW_RUNTIMES,
@@ -361,6 +367,20 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       runtime.runtime === "start" || ownStartConfig
         ? ("start" as const)
         : undefined;
+    // D3 Hide: an Astro site's guards, planned with the parser on exactly
+    // the files laid out. The parser not answering plans every page
+    // unguarded, so a page hiding a section fails instead of showing it.
+    const astroHidePlan =
+      framework.ok && framework.framework.id === "astro"
+        ? await planAstroHidePreviewGuards({
+            binding: astroParserBindingFrom(env),
+            files: entries.flatMap((file) =>
+              isBinaryThemeFile(file)
+                ? []
+                : [{ path: file.path, content: file.content }],
+            ),
+          })
+        : undefined;
     const server = selection.server;
     // What this start is planned for; every later sync names the identity of
     // the source it was checked against, and is written only into a server
@@ -376,6 +396,7 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       entry,
       previewHostname: selection.previewHostname,
       previewContent,
+      ...(astroHidePlan ? { astroHidePlan } : {}),
       fileVersions: workspace.fileVersions,
       sourceGeneration,
       loadBinary: workspace.loadBinary,
@@ -1198,6 +1219,16 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
     const selection = createServerThemePreviewServer(
       env as unknown as Record<string, unknown>,
     );
+    // The Theme's framework, by its own record, read beside the sync: an
+    // Astro site's Hide plan is regenerated from every snapshot it lays out.
+    // Settled here so a sync that ends before it is needed leaves no
+    // unhandled rejection; a failed read fails the sync, never skips the plan.
+    const themeFrameworkRead = storefrontThemeDal
+      .findEditorContext(storefrontId, themeId)
+      .then(
+        (editor) => ({ ok: true as const, framework: editor?.theme.framework }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
 
     // How the files reach the preview; everything before it — the check
     // against what is saved and the preview passes — is `syncPreviewFiles`.
@@ -1422,6 +1453,26 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
           return prepared.files;
         },
         isGenerated: isPreviewSyncSkippedPath,
+        // D3 Hide: the plan is a function of every source file (a reader in
+        // any module can make a section unhideable), so any change but a
+        // stylesheet's plans again. The parser not answering plans every
+        // page unguarded (fail closed), never keeps an older plan.
+        derive: async (snapshotFiles) => {
+          const read = await themeFrameworkRead;
+          if (!read.ok) throw read.error;
+          if (read.framework !== "astro") return [];
+          if (files.every((file) => file.path.endsWith(".css"))) return [];
+          const plan = await planAstroHidePreviewGuards({
+            binding: astroParserBindingFrom(env),
+            files: snapshotFiles,
+          });
+          return [
+            {
+              path: ASTRO_HIDE_PREVIEW_PLAN_PATH,
+              content: astroHidePreviewPlanText(plan),
+            },
+          ];
+        },
         write,
       });
     } catch (error) {
