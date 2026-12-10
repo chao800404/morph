@@ -3568,3 +3568,627 @@ describe("a route change's wait for the kept frame's reload, when it runs out", 
     });
   }
 });
+
+describe("a page added while the preview's start is still in flight", () => {
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const startKey = themePreviewServerQueries.forTheme(
+    "storefront-1",
+    "theme-1",
+  ).queryKey;
+  /** A preview start's answer, having read the source at `sourceGeneration`. */
+  const startAnswer = (sourceGeneration: number | null) => ({
+    success: true,
+    message: "Live Preview server ready",
+    data: {
+      url: `${PREVIEW_ORIGIN}/store/1/themes/1/preview`,
+      kind: "cloudflare-sandbox",
+      previewRuntime: "start",
+      attemptId: "server-attempt-1",
+      timings: { reusedProcess: true },
+      ...(sourceGeneration === null ? {} : { sourceGeneration }),
+    },
+  });
+  const created = (routePath: string, generation = 4) => {
+    const sourcePath = `src/routes${routePath}.tsx`;
+    return {
+      success: true,
+      message: "Page added",
+      data: {
+        sourcePath,
+        routePath,
+        sourceGeneration: generation,
+        file: file(sourcePath, HOME_SOURCE, 1),
+        pageWriteMs: 40,
+      },
+    };
+  };
+  const applied = (routePath: string, generation = 4) => ({
+    status: "applied",
+    attemptId: `warm-attempt-${routePath}`,
+    sourceGeneration: generation,
+    verifiedFixedPage: { routePath, added: true, sourceGeneration: generation },
+    timings: { reusedProcess: true },
+    syncMs: 200,
+  });
+  const submitAdd = (routePath: string) => {
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
+    const dialog = screen.getByRole("dialog", { name: "Add page" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
+      target: { value: routePath },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add page" }));
+  };
+  const writtenFor = (routePath: string) =>
+    log
+      .filter(
+        (entry) =>
+          entry.type === "morph:storefront-preview-theme-files-written" &&
+          entry.fixedPage?.routePath === routePath,
+      )
+      .at(-1);
+  const routeRequests = () =>
+    log.filter((entry) => entry.type === "morph:storefront-preview-set-route");
+  const requestedRoute = (request: Posted) =>
+    (request as Posted & { routePath?: string | null }).routePath ?? "/";
+  const shield = () => document.querySelector("[data-page-add-preview-shield]");
+  const pageRow = (routePath: string) =>
+    within(panel())
+      .getAllByRole("listitem")
+      .find((item) => within(item).queryByText(routePath) !== null) ?? null;
+  /** The pages the editor asked the router for, in order. */
+  const pagesAsked = (onSearchChange: ReturnType<typeof vi.fn>) =>
+    onSearchChange.mock.calls
+      .map(([next]) => next as Record<string, unknown>)
+      .filter((next) => "routePath" in next || "templateId" in next)
+      .map((next) => (next.routePath as string | undefined) ?? "/");
+  const phases = () =>
+    vi
+      .mocked(console.info)
+      .mock.calls.filter(([label]) => label === "[preview-page-add]")
+      .map(([, json]) => (JSON.parse(String(json)) as { phase: string }).phase);
+
+  // What the preview's own file sync is answered: nothing to change.
+  beforeEach(() => {
+    vi.mocked(applyThemePreviewFiles).mockResolvedValue({
+      success: true,
+      message: "ok",
+      data: { changed: [] },
+    } as never);
+  });
+
+  /**
+   * The editor as it opens: its preview start asked for and not answered
+   * yet (`start`), so no frame is up. A start asked after that one answers
+   * at `laterStartGeneration`.
+   */
+  async function mountWithStartInFlight(laterStartGeneration = 4) {
+    modelCurrentBridge();
+    const start = deferred<unknown>();
+    vi.mocked(startThemePreviewServer)
+      .mockReturnValueOnce(start.promise as never)
+      .mockResolvedValue(startAnswer(laterStartGeneration) as never);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    client.setQueryData(
+      storefrontThemeFileQueries.tree("storefront-1", "theme-1").queryKey,
+      treeAt(3) as never,
+    );
+    const onSearchChange = vi.fn();
+    const shellAt = (routePath: string) => (
+      <QueryClientProvider client={client}>
+        <VisualEditorShell
+          context={startContext}
+          search={
+            {
+              template: "index",
+              templateId: "template-1",
+              routePath,
+              viewport: "desktop",
+            } as StorefrontThemeEditorSearch
+          }
+          onSearchChange={onSearchChange}
+          navigatingRoutePath={routePath}
+          currentUser={OWNER}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(shellAt(ROUTE_PATH));
+    const openRoute = async (routePath: string) => {
+      rerender(shellAt(routePath));
+      await flush();
+    };
+    await flush();
+    expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("iframe")).toBeNull();
+    onSearchChange.mockClear();
+    log = [];
+    return { onSearchChange, client, openRoute, start };
+  }
+
+  /**
+   * A page added while the start is out: committed and listed, and the
+   * editor taken to it. Nothing has been asked of the preview for it.
+   */
+  async function addedDuringStart(
+    routePath = "/t1210",
+    options: { laterStartGeneration?: number } = {},
+  ) {
+    const mounted = await mountWithStartInFlight(options.laterStartGeneration);
+    vi.mocked(listStorefrontThemeFiles).mockImplementation(
+      () => new Promise(() => {}) as never,
+    );
+    createThemePage.mockResolvedValue(created(routePath));
+    submitAdd(routePath);
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(`Added ${routePath}`),
+    );
+    await waitFor(() =>
+      expect(mounted.onSearchChange).toHaveBeenCalledWith(
+        expect.objectContaining({ routePath }),
+      ),
+    );
+    await mounted.openRoute(routePath);
+    await flush();
+    expect(shield()).toBeTruthy();
+    expect(syncAddedPage).not.toHaveBeenCalled();
+    // The start that was out is the one still waited for: no other is asked.
+    expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+    expect(phases()).toEqual(["created"]);
+    return { ...mounted, routePath };
+  }
+
+  /** The start that was in flight answers, having read the source before the add. */
+  const answerStart = async (
+    start: { resolve: (value: unknown) => void },
+    sourceGeneration: number | null = 3,
+  ) => {
+    await act(async () => {
+      start.resolve(startAnswer(sourceGeneration));
+    });
+    await flush();
+  };
+  /** The frame the editor mounted announces its document. */
+  const frameUp = async () => {
+    await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
+    reloadFrameDocument();
+    fromPreview({
+      type: "morph:storefront-preview-ready",
+      servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+    });
+    await flush();
+  };
+  /** A document without the page answers its request from Home. */
+  const answerFromHome = async () => {
+    const request = routeRequests().at(-1)!;
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: ROUTE_PATH,
+    });
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: request.routeRequestId,
+      routePath: ROUTE_PATH,
+      status: "applied",
+      routeMatched: false,
+    });
+    await flush();
+    return request;
+  };
+  /** The frame answers the latest request with the page, and reports it. */
+  const showPage = async (routePath: string) => {
+    const request = routeRequests().at(-1)!;
+    expect(requestedRoute(request)).toBe(routePath);
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: request.routeRequestId,
+      routePath,
+      status: "applied",
+    });
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath,
+    });
+    await flush();
+  };
+  const pickHome = async (openRoute: (routePath: string) => Promise<void>) => {
+    act(() => {
+      screen.getByTitle("Preview /").click();
+    });
+    await flush();
+    await openRoute(ROUTE_PATH);
+  };
+
+  it("syncs the saved page once when the start answers from before the add, and shows it under the frame that start gave", async () => {
+    const { routePath, start, onSearchChange } = await addedDuringStart();
+    const sync = deferred<unknown>();
+    syncAddedPage.mockReturnValue(sync.promise);
+
+    await answerStart(start);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    const asked = lastSyncAsked();
+    expect(asked).toMatchObject({
+      routePath,
+      sourcePath: "src/routes/t1210.tsx",
+      sourceGeneration: 4,
+      opId: (
+        createThemePage.mock.calls[0]![0] as { data: { writeAttemptId: string } }
+      ).data.writeAttemptId,
+    });
+
+    // The frame comes up in a document of the old tree: it has no such page.
+    await frameUp();
+    const early = await answerFromHome();
+    // (This harness's frame names no capabilities, so the editor has asked
+    // once what is serving it: nothing to do with the page.)
+    const startsAsked = vi.mocked(startThemePreviewServer).mock.calls.length;
+    expect(requestedRoute(early)).toBe(routePath);
+    expect(shield()).toBeTruthy();
+    expect(pagesAsked(onSearchChange)).not.toContain("/");
+
+    // The running preview takes the page; the frame applies its tree.
+    await act(async () => {
+      sync.resolve(syncAnswer(asked, applied(routePath)));
+    });
+    await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: writtenFor(routePath)!.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+    expect(routeRequests().at(-1)!.routeRequestId).not.toBe(early.routeRequestId);
+    await showPage(routePath);
+    await waitFor(() => expect(shield()).toBeNull());
+
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    // No other start was asked for the page: the one that was out served it.
+    expect(vi.mocked(startThemePreviewServer).mock.calls.length).toBe(startsAsked);
+    expect(within(panel()).queryByText("Preview failed")).toBeNull();
+    expect(pagesAsked(onSearchChange)).not.toContain("/");
+    expect(phases()).toEqual(["created", "sync-sent", "sync-answered", "shown"]);
+  });
+
+  it("does the same when the start states no generation", async () => {
+    const { start } = await addedDuringStart();
+    await answerStart(start, null);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing more when the start answers with the page's generation", async () => {
+    const { routePath, start, onSearchChange } = await addedDuringStart();
+    await answerStart(start, 4);
+    await frameUp();
+    await showPage(routePath);
+    await waitFor(() => expect(shield()).toBeNull());
+    expect(syncAddedPage).not.toHaveBeenCalled();
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+    expect(pagesAsked(onSearchChange)).not.toContain("/");
+  });
+
+  it("shows the page in a frame started anew when the sync answers before the first frame is up", async () => {
+    const { routePath, start, onSearchChange } = await addedDuringStart();
+    await answerStart(start);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    // The sync (answered `fallback` by this harness) leaves the preview to
+    // a start from storage, which has the page.
+    await waitFor(() => expect(startThemePreviewServer).toHaveBeenCalledTimes(2));
+    await flush();
+    await frameUp();
+    await showPage(routePath);
+    await waitFor(() => expect(shield()).toBeNull());
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    expect(within(panel()).queryByText("Preview failed")).toBeNull();
+    expect(pagesAsked(onSearchChange)).not.toContain("/");
+  });
+
+  it("warm: a preview that is up takes the add with one sync, and a later start answer from before the add sends no other", async () => {
+    const { client, onSearchChange, openRoute } = await mountWarmStartEditor();
+    const routePath = "/t1210b";
+    vi.mocked(listStorefrontThemeFiles).mockImplementation(
+      () => new Promise(() => {}) as never,
+    );
+    createThemePage.mockResolvedValue(created(routePath));
+    const sync = deferred<unknown>();
+    syncAddedPage.mockReturnValue(sync.promise);
+    submitAdd(routePath);
+    await waitFor(() => expect(syncAddedPage).toHaveBeenCalledTimes(1));
+    const asked = lastSyncAsked();
+
+    // The start's answer is told again, as of before the add.
+    await act(async () => {
+      client.setQueryData(startKey, {
+        ...(client.getQueryData(startKey) as object),
+      } as never);
+    });
+    await flush();
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      sync.resolve(syncAnswer(asked, applied(routePath)));
+    });
+    await waitFor(() => expect(writtenFor(routePath)).toBeTruthy());
+    fromPreview({
+      type: "morph:storefront-preview-theme-files-applied",
+      styleRevision: writtenFor(routePath)!.styleRevision,
+      fixedPageApplied: true,
+    });
+    await flush();
+    await waitFor(() =>
+      expect(onSearchChange).toHaveBeenCalledWith(
+        expect.objectContaining({ routePath }),
+      ),
+    );
+    await openRoute(routePath);
+    await showPage(routePath);
+    await waitFor(() => expect(shield()).toBeNull());
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    expect(startThemePreviewServer).not.toHaveBeenCalled();
+  });
+
+  it("the author picks Home while the start is out: its answer sends no sync and the editor stays on Home", async () => {
+    const { routePath, start, onSearchChange, openRoute } =
+      await addedDuringStart();
+    await pickHome(openRoute);
+    expect(shield()).toBeNull();
+    onSearchChange.mockClear();
+
+    await answerStart(start);
+    await frameUp();
+    const request = routeRequests().at(-1)!;
+    expect(requestedRoute(request)).toBe("/");
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: request.routeRequestId,
+      routePath: ROUTE_PATH,
+      status: "applied",
+    });
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: ROUTE_PATH,
+    });
+    await flush();
+    await flush();
+
+    expect(syncAddedPage).not.toHaveBeenCalled();
+    expect(pagesAsked(onSearchChange)).not.toContain(routePath);
+    expect(routeRequests().map(requestedRoute)).not.toContain(routePath);
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("the author picks Home while the sync is out: its answer does not take the editor or the canvas back", async () => {
+    const { routePath, start, onSearchChange, openRoute } =
+      await addedDuringStart();
+    const sync = deferred<unknown>();
+    syncAddedPage.mockReturnValue(sync.promise);
+    await answerStart(start);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    const asked = lastSyncAsked();
+    await frameUp();
+    await answerFromHome();
+
+    await pickHome(openRoute);
+    expect(shield()).toBeNull();
+    onSearchChange.mockClear();
+    const before = routeRequests().length;
+
+    await act(async () => {
+      sync.resolve(syncAnswer(asked, applied(routePath)));
+    });
+    await flush();
+    await flush();
+
+    expect(pagesAsked(onSearchChange)).not.toContain(routePath);
+    expect(routeRequests().slice(before).map(requestedRoute)).not.toContain(
+      routePath,
+    );
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      "is answered as failed",
+      (asked: SyncAsked): Promise<unknown> =>
+        Promise.resolve(
+          syncAnswer(asked, {
+            status: "failed",
+            reason: "SSR_VERIFY_FAILED",
+            syncMs: 300,
+          }),
+        ),
+    ],
+    [
+      "is refused",
+      (): Promise<unknown> =>
+        Promise.resolve({
+          success: false,
+          message: "Sign in to preview this theme.",
+          error: "UNAUTHORIZED",
+        }),
+    ],
+  ])(
+    "says Preview failed with Retry at once when the sync %s, keeping the page",
+    async (_label, answer) => {
+      const { routePath, start } = await addedDuringStart();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      syncAddedPage.mockImplementation(({ data }: { data: SyncAsked }) =>
+        answer(data),
+      );
+      await answerStart(start);
+      expect(syncAddedPage).toHaveBeenCalledTimes(1);
+      await flush();
+
+      // At once: no timer ran, and no other start was asked in its place.
+      expect(within(pageRow(routePath)!).getByText("Preview failed")).toBeTruthy();
+      expect(
+        within(shield() as HTMLElement).getByText("Page added · Preview failed"),
+      ).toBeTruthy();
+      expect(
+        within(shield() as HTMLElement).getByRole("button", {
+          name: "Retry preview",
+        }),
+      ).toBeTruthy();
+      expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+
+      // Retry asks for the preview only.
+      fireEvent.click(
+        within(shield() as HTMLElement).getByRole("button", {
+          name: "Retry preview",
+        }),
+      );
+      await flush();
+      await waitFor(() =>
+        expect(startThemePreviewServer).toHaveBeenCalledTimes(2),
+      );
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+      expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("sends no second sync for a second ready or another start answer from before the add", async () => {
+    const { client, start } = await addedDuringStart();
+    const sync = deferred<unknown>();
+    syncAddedPage.mockReturnValue(sync.promise);
+    await answerStart(start);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+
+    await frameUp();
+    await answerFromHome();
+    // The frame loads another document by itself.
+    reloadFrameDocument();
+    fromPreview({
+      type: "morph:storefront-preview-ready",
+      servedInstance: { kind: "known", instance: { session: SESSION, serial: 1 } },
+    });
+    await flush();
+    // The start's answer is told again, still of before the add.
+    await act(async () => {
+      client.setQueryData(startKey, startAnswer(3) as never);
+    });
+    await flush();
+    await act(async () => {
+      client.setQueryData(startKey, startAnswer(null) as never);
+    });
+    await flush();
+
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no second sync when the start asked after the first one's answer is from before the add too", async () => {
+    // The harness answers the sync `fallback`: the preview is started from
+    // storage, and that start still states the old generation.
+    const { start } = await addedDuringStart("/t1210", {
+      laterStartGeneration: 3,
+    });
+    await answerStart(start);
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(startThemePreviewServer).toHaveBeenCalledTimes(2));
+    await flush();
+    await frameUp();
+    await flush();
+    expect(syncAddedPage).toHaveBeenCalledTimes(1);
+    expect(createThemePage).toHaveBeenCalledTimes(1);
+  });
+
+  describe("the page is deleted while the start is out", () => {
+    const deletePage = async (routePath: string, generation: number) => {
+      deleteThemePage.mockResolvedValue({
+        success: true,
+        message: "Page deleted",
+        data: {
+          routePath,
+          sourcePath: `src/routes${routePath}.tsx`,
+          sourceGeneration: generation,
+        },
+      });
+      vi.mocked(listStorefrontThemeFiles).mockResolvedValue({
+        success: true,
+        message: "ok",
+        data: treeAt(generation),
+      } as never);
+      fireEvent.click(
+        within(panel()).getByRole("button", { name: `Delete page ${routePath}` }),
+      );
+      fireEvent.click(
+        within(screen.getByRole("alertdialog")).getByRole("button", {
+          name: "Delete page",
+        }),
+      );
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith(`Deleted ${routePath}`),
+      );
+      await waitFor(() => expect(pageRow(routePath)).toBeNull());
+    };
+
+    it("its answer sends no sync for the deleted page and does not open it", async () => {
+      const { routePath, start, onSearchChange, openRoute } =
+        await addedDuringStart("/gone");
+      await deletePage(routePath, 5);
+      await openRoute(ROUTE_PATH);
+      onSearchChange.mockClear();
+
+      await answerStart(start);
+      await frameUp();
+      await flush();
+
+      expect(syncAddedPage).not.toHaveBeenCalled();
+      expect(pagesAsked(onSearchChange)).not.toContain(routePath);
+      expect(routeRequests().map(requestedRoute)).not.toContain(routePath);
+      expect(createThemePage).toHaveBeenCalledTimes(1);
+    });
+
+    it("added again at the same path: the answer syncs the second add once, and never the first", async () => {
+      const { routePath, start, onSearchChange, openRoute } =
+        await addedDuringStart("/again");
+      const firstOp = (
+        createThemePage.mock.calls[0]![0] as { data: { writeAttemptId: string } }
+      ).data.writeAttemptId;
+      await deletePage(routePath, 5);
+      await openRoute(ROUTE_PATH);
+      onSearchChange.mockClear();
+
+      vi.mocked(listStorefrontThemeFiles).mockImplementation(
+        () => new Promise(() => {}) as never,
+      );
+      createThemePage.mockResolvedValue(created(routePath, 6));
+      submitAdd(routePath);
+      await waitFor(() => expect(createThemePage).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(onSearchChange).toHaveBeenCalledWith(
+          expect.objectContaining({ routePath }),
+        ),
+      );
+      await openRoute(routePath);
+      await flush();
+      expect(syncAddedPage).not.toHaveBeenCalled();
+
+      await answerStart(start);
+      expect(syncAddedPage).toHaveBeenCalledTimes(1);
+      const asked = lastSyncAsked();
+      expect(asked.sourceGeneration).toBe(6);
+      expect(asked.opId).not.toBe(firstOp);
+      expect(asked.opId).toBe(
+        (createThemePage.mock.calls[1]![0] as { data: { writeAttemptId: string } })
+          .data.writeAttemptId,
+      );
+      expect(pagesAsked(onSearchChange)).not.toContain("/");
+    });
+  });
+});

@@ -337,6 +337,91 @@ export function pageAddSyncAnswerCounts(
 }
 
 /**
+ * Whether a preview start that read the source at `startGeneration` read it
+ * before the page existed: it states an older generation than the page was
+ * added at, or none. No document framed from such a start can arm the
+ * page's attempt (`withPageAddPreviewArmed`), so waiting on it shows nothing.
+ */
+export function pageAddStartPredatesPage(
+  startGeneration: unknown,
+  pageGeneration: number,
+): boolean {
+  return (
+    typeof startGeneration !== "number" || startGeneration < pageGeneration
+  );
+}
+
+/**
+ * An added page committed while no preview could take it (a start was still
+ * out, or its frame was not up yet): what a preview sync of the page would
+ * be asked with, held until that start has answered. `startAnsweredAt` is
+ * when the start answer the editor held at the add arrived (0 for none): an
+ * answer stamped the same was given before the add.
+ *
+ * The page is named by its add (`opId`), path and the generation it was
+ * added at. A page deleted and added again at the same path is another add
+ * at a later generation, and the sync is refused by the server for any
+ * generation but the Theme's own, so the file's id would add nothing here.
+ */
+export type PageAddStartSync = Readonly<{
+  opId: string;
+  attempt: number;
+  routePath: string;
+  sourcePath: string;
+  sourceGeneration: number;
+  startAnsweredAt: number;
+}>;
+
+/**
+ * What to do about `waiting` now, given the preview start as the editor
+ * holds it:
+ *
+ * - `wait`: the start has not answered since the add, answered with a
+ *   failure, or the author is not on the page. Asked again on the next
+ *   change.
+ * - `drop`: nothing is owed to that attempt any more (another attempt, a
+ *   delete, the page shown, or its preview already called failed), or the
+ *   start read the source with the page in it: the ordinary arming opens it.
+ * - `sync`: the start answered from before the page, the attempt is still
+ *   being prepared and the author is on the page. The saved page is synced
+ *   to the preview that start gave, once: the caller drops `waiting` as it
+ *   sends, so no later answer or ready sends another.
+ */
+export function pageAddStartSyncDecision(
+  preview: PageAddPreview | null,
+  waiting: PageAddStartSync,
+  start: Readonly<{
+    fetching: boolean;
+    answeredAt: number;
+    /** Whether the answer held is a successful start. */
+    succeeded: boolean;
+    /** The generation that answer states, if any. */
+    sourceGeneration: unknown;
+  }>,
+  authorOnPage: boolean,
+): "wait" | "drop" | "sync" {
+  if (
+    preview === null ||
+    preview.opId !== waiting.opId ||
+    preview.id !== waiting.attempt ||
+    preview.status !== "preparing"
+  ) {
+    return "drop";
+  }
+  if (
+    start.fetching ||
+    !start.succeeded ||
+    start.answeredAt === waiting.startAnsweredAt
+  ) {
+    return "wait";
+  }
+  if (!pageAddStartPredatesPage(start.sourceGeneration, waiting.sourceGeneration)) {
+    return "drop";
+  }
+  return authorOnPage ? "sync" : "wait";
+}
+
+/**
  * What is kept of an owed preview for the tab (`sessionStorage`), so an
  * editor reloaded before the preview showed the page still knows it owes
  * one. The page itself is in storage and is listed from there; this is never
