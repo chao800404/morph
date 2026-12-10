@@ -2534,6 +2534,12 @@ describe("early Added: the page is listed before its preview sync answers", () =
         // At no point was the editor taken to Home.
         expect(pagesAsked(onSearchChange)).toEqual([]);
         expect(createThemePage).toHaveBeenCalledTimes(1);
+        // One action: the one sync, and, for a tree applied in the frame
+        // on screen, no preview started over for it.
+        expect(syncAddedPage).toHaveBeenCalledTimes(1);
+        if (arm === applyTree) {
+          expect(startThemePreviewServer).not.toHaveBeenCalled();
+        }
       },
     );
 

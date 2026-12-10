@@ -1126,6 +1126,126 @@ describe("confirming the Theme source the editor is waiting on", () => {
     expect(info).toHaveBeenCalledWith(expect.stringContaining("revision=4 reason=unrecognised-payload"));
   });
 
+  describe("a fixed-page change that fails says why", () => {
+    const css = "/src/styles/global.css";
+    const batch = [
+      {
+        type: "update",
+        updates: [{ type: "js-update", path: css, acceptedPath: css, timestamp: 1 }],
+      },
+      { type: "full-reload", path: "*" },
+    ];
+
+    /**
+     * One fixed-page apply, for revision 1, whose journal read, route-tree
+     * step and Vite handler are the test's own. Answers the lines it logged
+     * and what it told the editor.
+     */
+    async function failedApply(steps: {
+      journal?: () => Response;
+      applyTree?: () => Promise<void>;
+      applyPayload?: () => Promise<void>;
+    }) {
+      const before = BRIDGE.indexOf("let pendingStyleRevision = null;");
+      const routeTree = BRIDGE.indexOf("async function applyFixedPageRouteTree(");
+      const queue = BRIDGE.indexOf("function fixedPageHmrRefusal(");
+      const end = BRIDGE.indexOf("function acknowledgePendingStyleRevision(");
+      const entries = batch.map((payload, i) => ({ payload, sequence: i + 1 }));
+      const fetch = vi
+        .fn(async () =>
+          steps.journal ? steps.journal() : new Response(JSON.stringify({ entries })),
+        )
+        .mockResolvedValueOnce(new Response(JSON.stringify({ sequence: 0 })));
+      const acknowledge = vi.fn();
+      const info = vi.fn();
+      const posted: Array<Record<string, unknown>> = [];
+      const run = new Function(
+        "fetch",
+        "globalThis",
+        "applyFixedPageRouteTree",
+        "acknowledgePendingStyleRevision",
+        "console",
+        "channel",
+        "postPreviewToEditorMessage",
+        BRIDGE.slice(before, routeTree) +
+          BRIDGE.slice(queue, end) +
+          '\npendingStyleRevision = 1; applyWrittenThemeRevision(1, { routePath: "/added", added: true }); return previewHmrApplyQueue;',
+      );
+      await run(
+        fetch,
+        { __morphApplyViteHmrPayload: steps.applyPayload ?? (async () => {}) },
+        steps.applyTree ?? (async () => {}),
+        acknowledge,
+        { info },
+        { previewSession: "s1" },
+        (message: Record<string, unknown>) => posted.push(message),
+      );
+      expect(acknowledge).not.toHaveBeenCalled();
+      return { lines: info.mock.calls.map(([line]) => String(line)), posted };
+    }
+
+    it("names the stage and the route-tree step's own error, and still tells the editor it failed", async () => {
+      const { lines, posted } = await failedApply({
+        applyTree: async () => {
+          throw new Error("PREVIEW_ROUTE_TREE_UNAVAILABLE");
+        },
+      });
+      expect(lines).toEqual([
+        "[preview-fixed-route] outcome=failed revision=1 stage=apply-route-tree" +
+          " error=Error: PREVIEW_ROUTE_TREE_UNAVAILABLE",
+      ]);
+      // What happens next is unchanged: the editor is told, and recovers.
+      expect(posted).toEqual([
+        { type: "morph:storefront-preview-theme-files-failed", styleRevision: 1 },
+      ]);
+    });
+
+    it("says what the journal answered when it could not be read", async () => {
+      const { lines } = await failedApply({
+        journal: () => new Response("busy", { status: 503 }),
+      });
+      expect(lines).toEqual([
+        "[preview-fixed-route] outcome=failed revision=1 stage=read-hmr" +
+          " error=Error: PREVIEW_HMR_FETCH_FAILED status=503",
+      ]);
+    });
+
+    it("says the journal had nothing for the revision", async () => {
+      const { lines } = await failedApply({
+        journal: () => new Response(JSON.stringify({ entries: [] })),
+      });
+      expect(lines).toEqual([
+        "[preview-fixed-route] outcome=failed revision=1 stage=read-hmr" +
+          " error=Error: PREVIEW_HMR_PAYLOAD_MISSING entries=0 handler=function",
+      ]);
+    });
+
+    it("keeps a module error's address, session and length out of the line", async () => {
+      const { lines } = await failedApply({
+        applyPayload: async () => {
+          throw new TypeError(
+            "Failed to fetch dynamically imported module:\n" +
+              "https://preview.morph.test/preview-build/build-1/token-1/src/routes/added.tsx?morph-preview-session=s1 " +
+              "x".repeat(600),
+          );
+        },
+      });
+      expect(lines).toHaveLength(1);
+      const line = lines[0]!;
+      expect(line).toContain(
+        "[preview-fixed-route] outcome=failed revision=1 stage=apply-modules" +
+          " error=TypeError: Failed to fetch dynamically imported module: <url>/src/routes/added.tsx ",
+      );
+      expect(line).not.toContain("token-1");
+      expect(line).not.toContain("preview.morph.test");
+      expect(line).not.toContain("morph-preview-session");
+      expect(line).not.toContain("\n");
+      expect(line.length).toBeLessThanOrEqual(
+        "[preview-fixed-route] outcome=failed revision=1 stage=apply-modules error=".length + 203,
+      );
+    });
+  });
+
   describe("a fixed-page change answered for its own revision only", () => {
     const RELOAD = { type: "full-reload", path: "*" };
     const css = "/src/styles/global.css";
