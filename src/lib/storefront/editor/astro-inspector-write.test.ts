@@ -5,6 +5,7 @@ import type { ConfirmedAstroDesignSelection } from "./astro-design-focus";
 import {
   astroBasisProofCurrent,
   astroInspectorFields,
+  astroSharedInspectorFieldKeys,
   astroWriteIdentityForProof,
 } from "./astro-inspector-write";
 
@@ -317,16 +318,146 @@ describe("astroInspectorFields", () => {
     ]);
   });
 
-  it("a field Design cannot edit as text yet is listed for Code, with no input", () => {
+  // D2 (rows 25 to 27). This case used to expect a proven image to be
+  // listed for Code (`unsupported-type`): Design edited only plain text on
+  // Astro then. A proven image now gets Start's own control.
+  it("a proven image gets Start's control, and a type Design does not edit is listed for Code", () => {
     const fields = astroInspectorFields(
-      selection({ fields: ["title", "subtitle", "image"] }),
-      declaration,
+      selection({ fields: ["title", "subtitle", "image", "cta", "body"] }),
+      {
+        ...declaration,
+        cta: { type: "link", label: "CTA" },
+        body: { type: "richtext", label: "Body" },
+      },
     );
     expect(fields).toEqual([
       { key: "title", label: "Title", input: "text", codeOnly: null },
       { key: "subtitle", label: "Subtitle", input: "textarea", codeOnly: null },
-      { key: "image", label: "Image", input: null, codeOnly: "unsupported-type" },
+      { key: "image", label: "Image", input: "image", codeOnly: null },
+      { key: "cta", label: "CTA", input: null, codeOnly: "unsupported-type" },
+      { key: "body", label: "Body", input: null, codeOnly: "unsupported-type" },
     ]);
+  });
+
+  describe("a list (D2 rows 25, 26)", () => {
+    const lists = {
+      items: {
+        type: "array",
+        label: "Items",
+        fields: {
+          title: { type: "text" },
+          image: { type: "image" },
+          imagePosition: { type: "text" },
+        },
+      },
+    } as const;
+    const claimed = selection({ declaredFields: ["items"], fields: ["items"] });
+
+    it("gets Start's list control when Core proves it and the Document stores its rows", () => {
+      expect(astroInspectorFields(claimed, lists, { items: [] })).toEqual([
+        { key: "items", label: "Items", input: "array", codeOnly: null },
+      ]);
+      expect(
+        astroSharedInspectorFieldKeys(
+          astroInspectorFields(claimed, lists, { items: [{ id: "a" }] }),
+        ),
+      ).toEqual(new Set(["items"]));
+    });
+
+    it("is controlled by code when Core does not prove it for this call site", () => {
+      expect(
+        astroInspectorFields(
+          selection({ declaredFields: ["items"], fields: [] }),
+          lists,
+          { items: [] },
+        ),
+      ).toEqual([
+        {
+          key: "items",
+          label: "Items",
+          input: null,
+          codeOnly: "controlled-by-code",
+        },
+      ]);
+    });
+
+    it("gets no control while the Document stores no rows for it: the page shows the component's own", () => {
+      for (const stored of [undefined, null, {}, { items: "x" }]) {
+        expect(astroInspectorFields(claimed, lists, stored)).toEqual([
+          {
+            key: "items",
+            label: "Items",
+            input: null,
+            codeOnly: "unstored-list",
+          },
+        ]);
+      }
+    });
+
+    it("gets no control when a row holds a field Design does not edit on Astro, or no row shape resolved", () => {
+      const refused = [
+        {
+          key: "items",
+          label: "items",
+          input: null,
+          codeOnly: "unsupported-type",
+        },
+      ];
+      for (const rowType of ["number", "boolean", "select", "link", "url"]) {
+        expect(
+          astroInspectorFields(
+            claimed,
+            {
+              items: {
+                type: "array",
+                fields: { title: { type: "text" }, other: { type: rowType } },
+              },
+            },
+            { items: [] },
+          ),
+        ).toEqual(refused);
+      }
+      expect(
+        astroInspectorFields(
+          claimed,
+          { items: { type: "array" } },
+          { items: [] },
+        ),
+      ).toEqual(refused);
+    });
+  });
+
+  // Owner decision Q4: on Astro a number, a boolean and a select stay
+  // controlled by code, proven or not, stored or not. No input, so no write.
+  it("number, boolean and select stay deferred: no input, whatever Core proves", () => {
+    const deferred = {
+      count: { type: "number", label: "Count" },
+      featured: { type: "boolean", label: "Featured" },
+      tone: { type: "select", label: "Tone" },
+    } as const;
+    for (const fields of [["count", "featured", "tone"], []]) {
+      expect(
+        astroInspectorFields(selection({ fields }), deferred, {
+          count: 3,
+          featured: true,
+          tone: "loud",
+        }),
+      ).toEqual([
+        { key: "count", label: "Count", input: null, codeOnly: "deferred-type" },
+        {
+          key: "featured",
+          label: "Featured",
+          input: null,
+          codeOnly: "deferred-type",
+        },
+        { key: "tone", label: "Tone", input: null, codeOnly: "deferred-type" },
+      ]);
+    }
+    expect(
+      astroSharedInspectorFieldKeys(
+        astroInspectorFields(selection({ fields: ["count"] }), deferred),
+      ).size,
+    ).toBe(0);
   });
 
   // D3 row 5: `<Hero title="Code literal" {...hero} />` claims `title` only

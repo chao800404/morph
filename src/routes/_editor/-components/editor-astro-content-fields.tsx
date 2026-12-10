@@ -44,7 +44,28 @@ export type EditorAstroContent = Readonly<{
   ) => void;
   onBlur: () => void;
   onOpenInCode: () => void;
+  /**
+   * D2 (rows 25 to 27): what Start's own Inspector controls are mounted
+   * with for this section's proven lists and images
+   * (`astroSharedInspectorFieldKeys`). Null or absent when it has none.
+   */
+  shared?: EditorAstroSharedContent | null;
 }>;
+
+/** See `EditorAstroContent.shared` and the Inspector's `astroParity`. */
+export type EditorAstroSharedContent = Readonly<{
+  /** The section's type and component as Core confirmed them. */
+  sectionType: string;
+  componentRef: string;
+  /** The section's stored props in the newest accepted copy. */
+  props: Readonly<Record<string, unknown>>;
+  fields: ReadonlySet<string>;
+  positionFields: Readonly<Record<string, string>>;
+  listActionAllowed: () => boolean;
+}>;
+
+/** Owner decision Q4: what a deferred field is labelled, as the owner worded it. */
+export const ASTRO_CODE_CONTROLLED_LABEL = "由程式碼控制";
 
 export function EditorAstroContentFields({
   content,
@@ -144,6 +165,45 @@ function AstroContentInputs({ content }: { content: EditorAstroContent }) {
             </p>
           );
         }
+        if (field.codeOnly === "deferred-type") {
+          // Owner decision Q4: a number, a boolean or a select on an Astro
+          // page is controlled by code. No input, so nothing here writes it.
+          return (
+            <div
+              key={field.key}
+              data-astro-field-code-controlled={field.key}
+              data-astro-field-reason="deferred-type"
+              className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+            >
+              <p>
+                {field.label}: {ASTRO_CODE_CONTROLLED_LABEL}
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label={`Open ${field.label} in Code`}
+                onClick={content.onOpenInCode}
+              >
+                Open in Code
+              </Button>
+            </div>
+          );
+        }
+        if (field.codeOnly === "unstored-list") {
+          return (
+            <p
+              key={field.key}
+              data-astro-field-unstored-list={field.key}
+              className="text-xs text-muted-foreground"
+            >
+              {field.label}: this page shows the component's own entries. Edit
+              them in Code mode.
+            </p>
+          );
+        }
+        // Drawn by Start's own Inspector controls, mounted below this list.
+        if (field.input === "array" || field.input === "image") return null;
         if (field.input === null) {
           return (
             <p key={field.key} className="text-xs text-muted-foreground">

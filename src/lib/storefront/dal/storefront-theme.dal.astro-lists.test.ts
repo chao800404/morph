@@ -354,9 +354,15 @@ describe("an Astro list field, as Core claims and writes it (D2 rows 25, 26)", (
       ),
     );
     for (const instance of bindings.instances) {
-      if (instance.componentPath !== D2_LIST_PATH) continue;
+      if (instance.componentPath !== D2_LIST_PATH) {
+        expect(instance.positionFields).toBeUndefined();
+        continue;
+      }
       expect(instance.componentRef).toBe(D2_LIST_REF);
       expect(instance.sectionType).toBe("list");
+      // D2 row 27: proven on the component's own source, whatever the call
+      // site passes.
+      expect(instance.positionFields).toEqual({ items: "imagePosition" });
       expect(instance.declaredFields).toEqual([
         "heading",
         "items",

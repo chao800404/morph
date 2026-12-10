@@ -238,6 +238,13 @@ export type AstroDesignSelection =
        * of one the stored section lacks.
        */
       ownKeyFields: readonly string[];
+      /**
+       * D2 row 27: per list, the row field an image in its rows provably
+       * reads its `objectPosition` from (Core's proof on the component,
+       * `AstroRouteBindingInstance.positionFields`), for the lists in
+       * `fields` only. Absent when there is none.
+       */
+      positionFields?: Readonly<Record<string, string>>;
     }>
   | Readonly<{ status: "checking" }>
   | Readonly<{ status: "refused"; hint: AstroDesignHint }>;
@@ -309,6 +316,11 @@ export function resolveAstroDesignSelection(
       hint: astroDesignHint("controlled-by-code", "no-proven-field"),
     };
   }
+  const positionFields = Object.fromEntries(
+    Object.entries(instance.positionFields ?? {}).filter(([list]) =>
+      fields.includes(list),
+    ),
+  );
   return {
     status: "confirmed",
     sectionId: instance.section,
@@ -319,6 +331,7 @@ export function resolveAstroDesignSelection(
     declaredFields: [...instance.declaredFields],
     fields,
     ownKeyFields,
+    ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
   };
 }
 

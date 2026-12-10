@@ -205,6 +205,7 @@ import {
   addArrayRowAtFieldPath,
   createMorphItemId,
   removeArrayRowAtFieldPath,
+  swapArrayItemsAtFieldPaths,
 } from "@/lib/storefront/editor/reorder-array-items";
 import {
   canPatchThemeInstanceStyleClasses,
@@ -504,6 +505,30 @@ type EditorStyleInspectorProps = {
    * that derives its write target from the source stays unavailable.
    */
   selectionSourceCurrent?: boolean;
+  /**
+   * D2 (Astro editing parity): set when the section is an Astro section the
+   * shell confirmed with Core. The same controls, narrowed by what Core
+   * proved for the call site:
+   *
+   * - only the declared fields named in `fields` are drawn (the section's
+   *   proven lists and images; its text fields have labelled inputs of their
+   *   own, and the rest are controlled by code);
+   * - `positionFields[list]` is the row field an image in that list's rows
+   *   provably reads its `objectPosition` from: it gets the Object position
+   *   control instead of a text input;
+   * - a list action (add, remove, move) leaves only while
+   *   `listActionAllowed()`: the page's acknowledged basis proves a write for
+   *   the section now. A row field's input is held and released by the shell
+   *   as any Astro input is.
+   *
+   * The component's `.astro` source is never read as TSX here: no element
+   * metadata, no source defaults, no style patching.
+   */
+  astroParity?: Readonly<{
+    fields: ReadonlySet<string>;
+    positionFields: Readonly<Record<string, string>>;
+    listActionAllowed: () => boolean;
+  }> | null;
 };
 
 /**
@@ -616,6 +641,10 @@ const DIRECT_CONTENT_FIELD_KEYS = [
   "imageAlt",
   "image",
 ] as const;
+
+/** Said when an Astro list action is pressed before the page proves a write. */
+const ASTRO_LIST_ACTION_HELD_MESSAGE =
+  "The preview is still syncing this page. Try again once it has reloaded.";
 
 const IMAGE_POSITION_OPTIONS = [
   "center",
@@ -993,7 +1022,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   disabled: disabledProp = false,
   documentWritesRefused = false,
   selectionSourceCurrent = false,
+  astroParity = null,
 }: EditorStyleInspectorProps) {
+  const isAstroParity = astroParity !== null;
+  const astroParityRef = useRef(astroParity);
+  astroParityRef.current = astroParity;
   const activeNodeId = selection?.nodeId;
   const activeElementKey = selection?.elementKey;
   const activeClassName = selection?.className;
@@ -1293,10 +1326,12 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
   // the same about which lists have a discard of their own.
   const propsSetInCode = useMemo(
     () =>
-      contentStore !== "document" || !themeFiles
+      // An Astro call site is judged by Core (the B1 claims the shell
+      // narrowed `astroParity.fields` by), never read as a TSX route here.
+      contentStore !== "document" || !themeFiles || isAstroParity
         ? null
         : slotPropsSetInCode(themeFiles, routeSourcePath, section.id),
-    [contentStore, routeSourcePath, section.id, themeFiles],
+    [contentStore, isAstroParity, routeSourcePath, section.id, themeFiles],
   );
   const isSetInCode = useCallback(
     (fieldKey: string) =>
@@ -1420,12 +1455,15 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
    */
   const sectionComponentPath = useMemo(
     () =>
-      getComponentFilePath(
-        section.type,
-        themeFiles,
-        section.componentRef ?? undefined,
-      ),
-    [section.componentRef, section.type, themeFiles],
+      isAstroParity
+        ? // Core named the component (`componentRef`, `<path>#default`).
+          (section.componentRef?.split("#")[0] ?? null)
+        : getComponentFilePath(
+            section.type,
+            themeFiles,
+            section.componentRef ?? undefined,
+          ),
+    [isAstroParity, section.componentRef, section.type, themeFiles],
   );
   const componentPath =
     (selection?.sourceFilePath &&
@@ -1520,7 +1558,11 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       ? (sourceDefaultRefusal?.(fieldKey) ?? null)
       : null;
   const showField = (...keys: string[]) =>
-    !keys.some((key) => codeControlledReason(key) !== null) &&    (!isSelectedNode ||
+    // D2: on an Astro section a control keyed by a field's name is drawn
+    // only for a field the shell named (Core's proof), like any other.
+    (!astroParity || keys.some((key) => astroParity.fields.has(key))) &&
+    !keys.some((key) => codeControlledReason(key) !== null) &&
+    (!isSelectedNode ||
       keys.includes(selectedField ?? "") ||
       keys.some((key) => descendantFieldKeys.has(key)) ||
       (activeFieldPath
@@ -1584,10 +1626,13 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
     return typeof value === "number" ? value : undefined;
   };
 
-  const componentFile = themeFiles?.find((f) => f.path === componentPath);
-  const sectionComponentSource = themeFiles?.find(
-    (file) => file.path === sectionComponentPath,
-  )?.content;
+  // An `.astro` component is not TSX: nothing below reads it as such.
+  const componentFile = isAstroParity
+    ? undefined
+    : themeFiles?.find((f) => f.path === componentPath);
+  const sectionComponentSource = isAstroParity
+    ? undefined
+    : themeFiles?.find((file) => file.path === sectionComponentPath)?.content;
   const legacyActionLinkBinding = useMemo(
     () => resolveLegacyActionLinkBinding(sectionComponentSource),
     [sectionComponentSource],
@@ -1675,14 +1720,23 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
    * canvas showing two.
    */
   const contentMeta = useMemo(() => {
+    if (isAstroParity) return null;
     if (contentSourcePath === componentPath) return parsedMeta;
     const file = themeFiles?.find((f) => f.path === contentSourcePath);
     return file?.content ? parseComponentSource(file.content, file.path) : null;
-  }, [componentPath, contentSourcePath, parsedMeta, themeFiles]);
+  }, [componentPath, contentSourcePath, isAstroParity, parsedMeta, themeFiles]);
   const declaredOrDefaultContentFields = useMemo<
     Record<string, ThemeContentFieldDefinition>
   >(() => {
     const declared = themeContentCapability?.fields ?? {};
+    if (astroParity) {
+      // Only what Core proved and the shell named; never a guessed field.
+      return Object.fromEntries(
+        Object.entries(declared).filter(([fieldKey]) =>
+          astroParity.fields.has(fieldKey),
+        ),
+      ) as Record<string, ThemeContentFieldDefinition>;
+    }
     if (Object.keys(declared).length > 0) return declared;
 
     // Older/code-authored components may predate co-located `contentFields`
@@ -1701,7 +1755,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
         },
       ]),
     ) as Record<string, ThemeContentFieldDefinition>;
-  }, [contentMeta?.defaultProps, themeContentCapability?.fields]);
+  }, [astroParity, contentMeta?.defaultProps, themeContentCapability?.fields]);
   const contentFieldsSetInCode = Object.entries(
     declaredOrDefaultContentFields,
   ).filter(([fieldKey]) => isSetInCode(fieldKey));
@@ -3146,6 +3200,14 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       listKey: string,
     ) => {
       if (documentWritesRefusedRef.current) return;
+      // D2: an Astro list action leaves only while the page's acknowledged
+      // basis proves a write for the section now (the shell's own proof).
+      if (astroParityRef.current && !astroParityRef.current.listActionAllowed()) {
+        toast.warning(ASTRO_LIST_ACTION_HELD_MESSAGE, {
+          id: "astro-list-action-held",
+        });
+        return;
+      }
       // Built from the rows the panel shows, and sent whole on the current
       // basis: shown behind the accepted copy (opened from an older copy
       // while a write was answered but not yet rendered), it would bring
@@ -3338,7 +3400,9 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
       // Before the input a press leaves blurs: the copy it was made on.
       onPointerDownCapture={capturePressBasis}
     >
-      {/* Component Header & Code Bridge */}
+      {/* Component Header & Code Bridge. An Astro section has its own
+          header and jump to Code above this panel. */}
+      {isAstroParity ? null : (
       <div className="space-y-2 rounded-xl border bg-muted/40 p-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -3415,6 +3479,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
           )}
         </div>
       </div>
+      )}
 
       {/* Syntax Error Alert */}
       {hasSyntaxError && (
@@ -3842,6 +3907,59 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                                     >
                                       {index + 1}
                                     </p>
+                                    {isAstroParity ? (
+                                      // D2 row 26: an Astro page has no
+                                      // canvas reorder, so the order is
+                                      // changed here. The same whole-list
+                                      // write as Add and Remove.
+                                      <span className="ml-auto mr-2 flex items-center gap-2">
+                                        {(
+                                          [
+                                            ["Move up", index - 1],
+                                            ["Move down", index + 1],
+                                          ] as const
+                                        ).map(([name, target]) => (
+                                          <button
+                                            key={name}
+                                            type="button"
+                                            disabled={
+                                              disabled ||
+                                              target < 0 ||
+                                              target >= rows.length
+                                            }
+                                            onClick={() =>
+                                              mutateArrayRows(
+                                                (current) => {
+                                                  const swapped =
+                                                    swapArrayItemsAtFieldPaths(
+                                                      current,
+                                                      `${fieldKey}.${index}`,
+                                                      `${fieldKey}.${target}`,
+                                                    );
+                                                  return swapped.editable
+                                                    ? {
+                                                        editable: true,
+                                                        value: swapped.value,
+                                                        itemId: "",
+                                                      }
+                                                    : {
+                                                        editable: false,
+                                                        value: swapped.value,
+                                                        reason:
+                                                          "index-out-of-range",
+                                                      };
+                                                },
+                                                rowSeed,
+                                                fieldKey,
+                                              )
+                                            }
+                                            className="text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+                                          >
+                                            {name}
+                                          </button>
+                                        ))}
+                                      </span>
+                                    ) : null}
                                     <button
                                       type="button"
                                       disabled={
@@ -3984,6 +4102,58 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                                               rowSeed,
                                             )
                                           }
+                                        />
+                                      );
+                                    }
+                                    if (
+                                      astroParity?.positionFields[fieldKey] ===
+                                      rowKey
+                                    ) {
+                                      // D2 row 27: the row field an image in
+                                      // this list provably reads its
+                                      // `objectPosition` from (Core's proof
+                                      // on the component). Shown as stored,
+                                      // never normalized.
+                                      const storedPosition = row?.[rowKey];
+                                      const position =
+                                        typeof storedPosition === "string" &&
+                                        storedPosition !== ""
+                                          ? storedPosition
+                                          : "center";
+                                      const isChoice = (
+                                        IMAGE_POSITION_OPTIONS as readonly string[]
+                                      ).includes(position);
+                                      return (
+                                        <InspectorSelectControl
+                                          key={rowKey}
+                                          label={rowLabel}
+                                          ariaLabel="Object position"
+                                          value={position}
+                                          options={
+                                            isChoice
+                                              ? IMAGE_POSITION_OPTIONS
+                                              : [
+                                                  position,
+                                                  ...IMAGE_POSITION_OPTIONS,
+                                                ]
+                                          }
+                                          formatOption={(value) =>
+                                            (
+                                              IMAGE_POSITION_OPTIONS as readonly string[]
+                                            ).includes(value)
+                                              ? value.charAt(0).toUpperCase() +
+                                                value.slice(1)
+                                              : `Custom (${value})`
+                                          }
+                                          onValueChange={(value) => {
+                                            if (value === position) return;
+                                            handleNestedFieldChange(
+                                              `${fieldKey}.${index}.${rowKey}`,
+                                              value,
+                                              rowSeed,
+                                            );
+                                          }}
+                                          disabled={disabled}
                                         />
                                       );
                                     }

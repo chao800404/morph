@@ -118,20 +118,60 @@ export function astroWriteIdentityForProof(args: {
 export type AstroInspectorField = Readonly<{
   key: string;
   label: string;
-  /** The input it gets; null when `codeOnly` says why there is none. */
-  input: "text" | "textarea" | null;
   /**
-   * Why the field has no input: the page's code decides its value here
-   * (`controlled-by-code`: Core proves no CMS write for this call site), or
-   * Design does not edit this type yet (`unsupported-type`). Null with an
-   * input.
+   * The control it gets; null when `codeOnly` says why there is none. `text`
+   * and `textarea` are the labelled inputs of M2 PR 3. `array` and `image`
+   * (D2, rows 25 to 27) are drawn by Start's own Inspector controls
+   * (`EditorStyleInspector`), fed this field's Start definition.
    */
-  codeOnly: "controlled-by-code" | "unsupported-type" | null;
+  input: "text" | "textarea" | "array" | "image" | null;
+  /**
+   * Why the field has no input:
+   *
+   * - `controlled-by-code`: Core proves no CMS write for this call site;
+   * - `deferred-type`: a number, boolean or select (owner decision Q4): its
+   *   value reaches the component through page code Design does not edit
+   *   yet, so it is shown as controlled by code and never written;
+   * - `unsupported-type`: Design does not edit this type on Astro (a link,
+   *   rich text, a list whose rows hold such a field);
+   * - `unstored-list`: a proven list the Document holds no rows for. Its
+   *   rows on the page are the component's own defaults, which the editor
+   *   cannot read from an `.astro` file, and a first write would replace
+   *   them with one row.
+   *
+   * Null with an input.
+   */
+  codeOnly:
+    | "controlled-by-code"
+    | "deferred-type"
+    | "unsupported-type"
+    | "unstored-list"
+    | null;
 }>;
 
 type FieldDeclaration = Readonly<
-  Record<string, Readonly<{ type: string; label?: string }>>
+  Record<
+    string,
+    Readonly<{
+      type: string;
+      label?: string;
+      fields?: Readonly<Record<string, Readonly<{ type: string }>>> | null;
+    }>
+  >
 >;
+
+/** Q4: shown as controlled by code on Astro, never an input, never a write. */
+const ASTRO_DEFERRED_TYPES: ReadonlySet<string> = new Set([
+  "number",
+  "boolean",
+  "select",
+]);
+/** The row field types an Astro list may hold and still be edited here. */
+const ASTRO_ROW_TYPES: ReadonlySet<string> = new Set([
+  "text",
+  "textarea",
+  "image",
+]);
 
 /**
  * The fields the Inspector lists for a confirmed Astro selection, in the
@@ -147,8 +187,12 @@ type FieldDeclaration = Readonly<
  * spread, a value through author code, a value the page passes itself) is
  * listed as controlled by code, with no input: rule 02 section 5.3.1 asks
  * the Inspector to say so rather than hide it. A proven field the
- * declaration does not name gets nothing. Only plain text gets an input for
- * now; any other declared type is listed with none, for Code mode.
+ * declaration does not name gets nothing.
+ *
+ * By type (D2): text and textarea get an input; an image, and a list whose
+ * rows are text, textarea and image only and that the Document stores, get
+ * Start's control; number, boolean and select stay deferred (Q4); anything
+ * else is listed for Code mode.
  */
 export function astroInspectorFields(
   selection: ConfirmedAstroDesignSelection,
@@ -165,20 +209,53 @@ export function astroInspectorFields(
       !!storedProps &&
       Object.prototype.hasOwnProperty.call(storedProps, key) &&
       storedProps[key] !== undefined;
+    if (ASTRO_DEFERRED_TYPES.has(definition.type)) {
+      fields.push({ key, label, input: null, codeOnly: "deferred-type" });
+      continue;
+    }
     if (!proven.has(key) || (ownKey.has(key) && !stored)) {
       fields.push({ key, label, input: null, codeOnly: "controlled-by-code" });
       continue;
     }
-    const input =
-      definition.type === "text" || definition.type === "textarea"
-        ? definition.type
+    if (definition.type === "text" || definition.type === "textarea") {
+      fields.push({ key, label, input: definition.type, codeOnly: null });
+      continue;
+    }
+    if (definition.type === "image") {
+      fields.push({ key, label, input: "image", codeOnly: null });
+      continue;
+    }
+    if (definition.type === "array") {
+      const rowTypes = definition.fields
+        ? Object.values(definition.fields).map((row) => row.type)
         : null;
-    fields.push({
-      key,
-      label,
-      input,
-      codeOnly: input ? null : "unsupported-type",
-    });
+      if (!rowTypes || !rowTypes.every((type) => ASTRO_ROW_TYPES.has(type))) {
+        fields.push({ key, label, input: null, codeOnly: "unsupported-type" });
+        continue;
+      }
+      if (!Array.isArray(storedProps?.[key])) {
+        fields.push({ key, label, input: null, codeOnly: "unstored-list" });
+        continue;
+      }
+      fields.push({ key, label, input: "array", codeOnly: null });
+      continue;
+    }
+    fields.push({ key, label, input: null, codeOnly: "unsupported-type" });
   }
   return fields;
+}
+
+/**
+ * The keys of `fields` Start's shared Inspector controls draw for an Astro
+ * section: its proven lists and images. Empty when there is none, and the
+ * shared Inspector is then not mounted for the section at all.
+ */
+export function astroSharedInspectorFieldKeys(
+  fields: readonly AstroInspectorField[],
+): ReadonlySet<string> {
+  return new Set(
+    fields
+      .filter((field) => field.input === "array" || field.input === "image")
+      .map((field) => field.key),
+  );
 }

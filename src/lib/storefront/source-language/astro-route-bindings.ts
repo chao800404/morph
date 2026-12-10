@@ -33,7 +33,10 @@ import {
   type B1RouteAnalysis,
   type B1SourceFile,
 } from "../ast/theme-content-provenance";
+import { astroListPositionFields } from "../ast/object-position-binding";
 import { sourceSectionIdentity } from "../compiler/theme-route-sections";
+import { resolveThemeContentCapabilitiesFromFiles } from "../theme-content-capability-resolver";
+import type { ThemeContentCapabilities } from "../theme-content-capabilities";
 import { ASTRO_BOUNDARY_RULE_VERSION } from "../theme-framework/astro-preview-locate";
 import {
   astroBindingViewIdentities,
@@ -73,6 +76,12 @@ export type AstroRouteReading = Readonly<{
   route: B1AstroRoute;
   /** What the identity checks take: the route's own parse, projection and analysis. */
   identityInput: AstroRouteIdentityInput;
+  /**
+   * The projection of every `.astro` module the page reaches, by path: what
+   * the analysis read. The binding view proves a component's own bindings
+   * on it (D2 row 27, `astroListPositionFields`).
+   */
+  projections?: ReadonlyMap<string, AstroProjection>;
 }>;
 
 /** Specifiers of `import … from "x"`, `export … from "x"`, `import "x"`. */
@@ -226,6 +235,7 @@ export async function readAstroRoute(args: {
       projection: routeProjection,
       analysis,
     },
+    projections,
   };
 }
 
@@ -258,6 +268,14 @@ export type AstroRouteBindingInstance = Readonly<{
   declaredFields: readonly string[];
   /** The declared fields this call site proves come from `section`. */
   claims: readonly AstroRouteBindingClaim[];
+  /**
+   * D2 row 27: per declared list, the row field an image in its rows
+   * provably reads its inline `objectPosition` from
+   * (`astroListPositionFields`, on the component's own source). A fact of
+   * the component, whatever the call site passes; the editor offers the
+   * control only for a list `claims` proves. Absent when none is proven.
+   */
+  positionFields?: Readonly<Record<string, string>>;
 }>;
 
 export type AstroRouteBindingStatus =
@@ -347,6 +365,28 @@ export async function astroRouteBindingsView(args: {
       ),
     });
   }
+  // Once per component file: the declaration the Inspector reads, and the
+  // projection the analysis read.
+  let capabilities: ThemeContentCapabilities | null = null;
+  const positionsByComponent = new Map<string, Record<string, string>>();
+  const componentPositionFields = (
+    componentPath: string,
+    componentRef: string,
+  ): Record<string, string> => {
+    const known = positionsByComponent.get(componentPath);
+    if (known) return known;
+    const projection = args.reading.projections?.get(componentPath);
+    capabilities ??= resolveThemeContentCapabilitiesFromFiles(args.files, {
+      includeManifestFallback: false,
+    }).capabilities;
+    const declaredFields = capabilities[componentRef]?.fields;
+    const fields =
+      projection && declaredFields
+        ? astroListPositionFields({ ast: projection.ast, declaredFields })
+        : {};
+    positionsByComponent.set(componentPath, fields);
+    return fields;
+  };
   const identities = await astroBindingViewIdentities(
     { files: args.files },
     identityInput,
@@ -375,6 +415,10 @@ export async function astroRouteBindingsView(args: {
       );
     }
     claims.sort((a, b) => a.field.localeCompare(b.field));
+    const positionFields = componentPositionFields(
+      componentPath,
+      stored.componentRef,
+    );
     instances.push({
       identity,
       componentDigest,
@@ -385,6 +429,7 @@ export async function astroRouteBindingsView(args: {
       sectionType: stored.sectionType,
       declaredFields: [...instance.declaredFields],
       claims,
+      ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
     });
   }
   return { ...base, status: { kind: "confirmed" }, instances };

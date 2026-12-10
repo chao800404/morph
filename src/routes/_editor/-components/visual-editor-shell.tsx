@@ -517,6 +517,7 @@ import {
 import {
   astroBasisProofCurrent,
   astroInspectorFields,
+  astroSharedInspectorFieldKeys,
   astroWriteIdentityForProof,
 } from "@/lib/storefront/editor/astro-inspector-write";
 import type { EditorAstroContent } from "./editor-astro-content-fields";
@@ -1362,6 +1363,8 @@ type EditorShellProps = {
 const UNANSWERED_EARLIER_SAVE =
   "An earlier save was not answered. Your changes are kept; check before saving again.";
 /** A content write held, after waiting its turn, by an unanswered earlier one. */
+/** An Astro selection with no proven image position (D2 row 27). */
+const NO_POSITION_FIELDS: Readonly<Record<string, string>> = Object.freeze({});
 const UNANSWERED_EARLIER_SAVE_CODE = "UNANSWERED_EARLIER_SAVE";
 /** An unanswered write read back, or resent and refused, as moved. */
 const UNANSWERED_DOCUMENT_MOVED =
@@ -21320,15 +21323,42 @@ export function VisualEditorShell({
       },
     );
     const sectionId = selection.sectionId;
+    const accepted = acceptedSectionProps(sectionId);
+    // The accepted copy, not held input: Core checks the stored section.
+    const fields = astroInspectorFields(
+      selection,
+      capability?.fields ?? null,
+      accepted,
+    );
+    const sharedKeys = astroSharedInspectorFieldKeys(fields);
     return {
       sectionId,
       resetKey: `${pageTemplateId ?? ""}:${sectionId}:${selection.identity}`,
-      // The accepted copy, not held input: Core checks the stored section.
-      fields: astroInspectorFields(
-        selection,
-        capability?.fields ?? null,
-        acceptedSectionProps(sectionId),
-      ),
+      fields,
+      // D2 rows 25 to 27: Start's own controls for the proven lists and
+      // images, narrowed by Core's proof for this call site.
+      shared:
+        sharedKeys.size === 0
+          ? null
+          : {
+              sectionType: selection.sectionType,
+              componentRef: selection.componentRef,
+              props: accepted,
+              fields: sharedKeys,
+              positionFields: selection.positionFields ?? NO_POSITION_FIELDS,
+              // The proof an input is staged with (`handleSectionPropsChange`):
+              // the section's acknowledged basis, current for this draft.
+              listActionAllowed: () => {
+                const templateId = templateIdForSection(sectionId);
+                return (
+                  templateId !== null &&
+                  captureCurrentSectionPresentationProof(
+                    templateId,
+                    sectionId,
+                  ) !== null
+                );
+              },
+            },
       values: () => ({
         ...acceptedSectionProps(sectionId),
         ...heldContentForSection(sectionId),
@@ -21364,6 +21394,8 @@ export function VisualEditorShell({
     acceptedSectionProps,
     astroDesignFocus,
     astroShownGeneration,
+    captureCurrentSectionPresentationProof,
+    templateIdForSection,
     effectiveThemeFiles,
     handleJumpToCode,
     handleSectionContentBlur,
@@ -26205,7 +26237,9 @@ export function VisualEditorShell({
           themeFiles={effectiveThemeFiles}
           selection={editableSelection}
           listWriteStatuses={(() => {
-            const sectionId = editableSelection?.sectionId;
+            // An Astro section's lists are the confirmed selection's (D2).
+            const sectionId =
+              editableSelection?.sectionId ?? astroInspectorContent?.sectionId;
             const requestedTemplateId = sectionId
               ? templateIdForSection(sectionId)
               : null;

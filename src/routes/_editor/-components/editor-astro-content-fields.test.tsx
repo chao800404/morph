@@ -81,4 +81,65 @@ describe("EditorAstroContentFields", () => {
     ).toBeNull();
     expect(screen.getByText("Image: edit this field in Code mode.")).toBeTruthy();
   });
+  // Owner decision Q4: number, boolean and select are controlled by code on
+  // an Astro page. The label is the owner's wording; there is no input, and
+  // the only action opens Code.
+  it("labels a deferred number, boolean or select as controlled by code, with only the jump to Code", () => {
+    const value = content([
+      { key: "count", label: "Count", input: null, codeOnly: "deferred-type" },
+      {
+        key: "featured",
+        label: "Featured",
+        input: null,
+        codeOnly: "deferred-type",
+      },
+      { key: "tone", label: "Tone", input: null, codeOnly: "deferred-type" },
+    ]);
+    render(<EditorAstroContentFields content={value} />);
+    for (const [key, label] of [
+      ["count", "Count"],
+      ["featured", "Featured"],
+      ["tone", "Tone"],
+    ] as const) {
+      const row = document.querySelector(
+        `[data-astro-field-code-controlled="${key}"]`,
+      );
+      expect(row?.getAttribute("data-astro-field-reason")).toBe(
+        "deferred-type",
+      );
+      expect(row?.querySelector("p")?.textContent).toBe(
+        `${label}: 由程式碼控制`,
+      );
+    }
+    for (const role of [
+      "textbox",
+      "spinbutton",
+      "checkbox",
+      "switch",
+      "combobox",
+    ]) {
+      expect(screen.queryAllByRole(role)).toEqual([]);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Open Tone in Code" }));
+    expect(value.onOpenInCode).toHaveBeenCalledTimes(1);
+    expect(value.onChange).not.toHaveBeenCalled();
+  });
+
+  it("draws nothing of its own for a list or an image: Start's controls draw those", () => {
+    render(
+      <EditorAstroContentFields
+        content={content([
+          { key: "items", label: "Items", input: "array", codeOnly: null },
+          { key: "image", label: "Image", input: "image", codeOnly: null },
+          { key: "more", label: "More", input: null, codeOnly: "unstored-list" },
+        ])}
+      />,
+    );
+    expect(screen.queryByText(/Items/)).toBeNull();
+    expect(screen.queryByText(/^Image/)).toBeNull();
+    expect(screen.queryAllByRole("textbox")).toEqual([]);
+    expect(
+      document.querySelector('[data-astro-field-unstored-list="more"]'),
+    ).not.toBeNull();
+  });
 });
