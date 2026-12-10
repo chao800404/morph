@@ -506,11 +506,12 @@ test.describe("Start preview content sync on the container transport", () => {
     await expect.poll(() => routeUpdates.length).toBe(1);
     const addStarts = startsSince(addedAt);
     const phasesBeforeDelete = phases.length;
-    // The action sits under the page row's own button; invoke it itself.
+    // A real pointer click on the shown (active) page's own action: the
+    // active row must not cover it.
     await page
       .getByRole("button", { name: `Delete page ${routePath}`, exact: true })
       .first()
-      .evaluate((button) => (button as HTMLButtonElement).click());
+      .click({ timeout: 10_000 });
     const confirmation = page.getByRole("alertdialog");
     await expect(confirmation).toBeVisible();
     const deletedAt = Date.now();
@@ -569,7 +570,7 @@ test.describe("Start preview content sync on the container transport", () => {
     await page
       .getByRole("button", { name: `Delete page ${routePath2}`, exact: true })
       .first()
-      .evaluate((button) => (button as HTMLButtonElement).click());
+      .click({ timeout: 10_000 });
     const confirmation2 = page.getByRole("alertdialog");
     await expect(confirmation2).toBeVisible();
     const deletedAt2 = Date.now();
