@@ -276,13 +276,13 @@ test.describe("an SSR-only native Start build, from Code to a rolled-back storef
     })) as BuildRecord;
     expect(built1.success).toBe(true);
     expect(built1.data.compilerId).toBe("tanstack-start-native");
-    expect(built1.data.compilerVersion).toMatch(/\.hide-\d+\.np-1$/);
+    expect(built1.data.compilerVersion).toMatch(/\.hide-\d+\.np-2$/);
     expect(built1.data.manifestJson.runtime).toMatchObject({
       kind: "cloudflare-worker",
       workerEntry: "runtime/server/index.js",
     });
     const proof = built1.data.manifestJson.runtime?.nativeProof;
-    expect(proof?.version).toBe("np-1");
+    expect(proof?.version).toBe("np-2");
     expect(proof?.html).toEqual([]);
     expect(
       proof?.sdk.environments.find((entry) => entry.output === "server")

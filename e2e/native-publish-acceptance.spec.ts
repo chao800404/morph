@@ -300,7 +300,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect(listed.success).toBe(true);
     const buildA = listed.data[0]!;
     expect(buildA.compilerId).toBe("tanstack-start-native");
-    expect(buildA.compilerVersion).toMatch(/\.hide-\d+\.np-1$/);
+    expect(buildA.compilerVersion).toMatch(/\.hide-\d+\.np-2$/);
     expect(buildA.manifestJson.artifactEntry).toBe("runtime/server/index.js");
     expect(buildA.manifestJson.runtime).toMatchObject({
       kind: "cloudflare-worker",
@@ -308,7 +308,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     });
     expect(buildA.manifestJson.runtime?.previewEntry).toBeUndefined();
     const proof = buildA.manifestJson.runtime?.nativeProof;
-    expect(proof?.version).toBe("np-1");
+    expect(proof?.version).toBe("np-2");
     expect(
       proof?.sdk.environments.find((entry) => entry.output === "server")
         ?.specifiers,

@@ -48,11 +48,12 @@ import { insertThrowawayTheme } from "./helpers/throwaway-theme";
  * by the test: the editor's review lists it and its apply writes it.
  *
  *   v28 (source-first, Starter 32's toolchain pins): since Starter 33 moved
- *       the pins, the old workspace's build is refused (INVALID_START_PACKAGE,
- *       naming the Starter 33 upgrade) and the live site stays on the
+ *       the pins (and Starter 34 moved them again, to the Vite 8 toolchain),
+ *       the old workspace's build is refused (INVALID_START_PACKAGE, naming
+ *       the current Starter's upgrade) and the live site stays on the
  *       release it had: a baseline the test publishes itself from the
  *       current Starter, before it installs v28's files. The review lists
- *       exactly the files versions 29, 30 and 33 changed (the pins, the
+ *       exactly the files versions 29, 30, 33 and 34 changed (the pins, the
  *       layout, the content module and the root); after it is applied the
  *       workspace is the current Starter (package.json equal as JSON). A new
  *       build is published as R1; the home page and a non-home route render,
@@ -146,7 +147,7 @@ const ROOT = "src/routes/__root.tsx";
  * match `starter-history-upgrade.test.ts`); a new Starter version changes
  * them, and this check makes that a decision rather than a drift.
  */
-const UPGRADE_TARGET_STARTER = 33;
+const UPGRADE_TARGET_STARTER = 34;
 /**
  * The files versions 29 (the layout) and 30 (the content module) changed.
  * Version 31 (#433) changed no file: it re-offers the content migration to
@@ -156,7 +157,9 @@ const UPGRADE_TARGET_STARTER = 33;
  * Theme that records `start`. Version 33 moves the toolchain pins
  * (package.json) and the root route (it reads the shared layout for an
  * address no route matches); v28's root is Starter 32's, untouched beside
- * the Starter's own content module, so the upgrade replaces it.
+ * the Starter's own content module, so the upgrade replaces it. Version 34
+ * moves the toolchain pins again (Start 1.170 on Vite 8) and no other file:
+ * package.json is already in each list.
  */
 const V28_REVIEW = [PACKAGE, LAYOUT, CONTENT, ROOT];
 const MANIFEST = "morph.theme.json";
@@ -445,7 +448,7 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
     expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(UPGRADE_TARGET_STARTER);
     expect(starterVersion({ scope })).toBe(STOREFRONT_STARTER_TEMPLATE_VERSION);
     // Equal to the current Starter, apart from exactly the files versions
-    // 29, 30 and 33 changed.
+    // 29, 30, 33 and 34 changed.
     for (const file of V28.files) {
       if (V28_REVIEW.includes(file.path)) {
         expect(original[file.path], file.path).not.toBe(file.content);
@@ -734,7 +737,7 @@ test.describe("Starter upgrade from history, built, published and rolled back", 
       expect(unchanged.releases).toBe(releasesBefore);
       await expectPublicSite(storefront, baselineMarker, []);
 
-      // The reviewed upgrade: the files versions 29, 30 and 33 changed.
+      // The reviewed upgrade: the files versions 29, 30, 33 and 34 changed.
       const { after } = await reviewAndApply(page, run, V28_REVIEW);
       // As the unit test holds for v28: package.json has the current pins,
       // serialised by the upgrade with a trailing newline; every other file
