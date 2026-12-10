@@ -2420,7 +2420,11 @@ describe("early Added: the page is listed before its preview sync answers", () =
      * nothing for it, so it answers the page's request from Home and
      * reports Home, as a bridge without an unmatched answer does.
      */
-    async function oldDocumentAnswersHome(routePath = "/n") {
+    async function oldDocumentAnswersHome(
+      routePath = "/n",
+      /** What a bridge that asks its route tree adds to the answer. */
+      said: { routeMatched?: false } = {},
+    ) {
       const added = await addedWithSyncHeld(routePath);
       await added.openRoute(routePath);
       expect(shield()).toBeTruthy();
@@ -2436,6 +2440,7 @@ describe("early Added: the page is listed before its preview sync answers", () =
         routeRequestId: early.routeRequestId,
         routePath: ROUTE_PATH,
         status: "applied",
+        ...said,
       });
       fromPreview({
         type: "morph:storefront-preview-structure",
@@ -2470,13 +2475,18 @@ describe("early Added: the page is listed before its preview sync answers", () =
     };
 
     it.each([
-      ["applies the page's tree", applyTree],
-      ["comes up in a new document that has it", newDocument],
+      ["applies the page's tree", applyTree, {}],
+      ["comes up in a new document that has it", newDocument, {}],
+      [
+        "applies the page's tree, the first answer having said the route is not in its tree",
+        applyTree,
+        { routeMatched: false as const },
+      ],
     ])(
       "stays on the page through that answer, and opens it once when the frame %s",
-      async (_label, arm) => {
+      async (_label, arm, said) => {
         const { routePath, sync, asked, onSearchChange, early } =
-          await oldDocumentAnswersHome();
+          await oldDocumentAnswersHome("/n", said);
 
         // Home's answer and report are not the author leaving the page.
         expect(pagesAsked(onSearchChange)).toEqual([]);

@@ -16681,6 +16681,13 @@ export function VisualEditorShell({
           round: previewReadyRoundRef.current,
           routePath: message.routePath,
         };
+        // The frame's router has no route for the page asked for
+        // (`routeMatched: false`): it says where it stayed, which is noted
+        // above and keeps edits from it refused. It did not go anywhere, so
+        // the request is not answered: no content is released to it, no
+        // added page is proven by it, and the reports it sends from where
+        // it stayed are not the author moving inside the frame.
+        if (message.routeMatched === false) return;
         // Asked before this answer can release it: the replacement document's
         // replay sends the page itself, after its read. One that ended with
         // nothing sent (`contentReplayUnsentRef`) is not made up for here, on

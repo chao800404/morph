@@ -1207,6 +1207,80 @@ describe("the author picks the page the editor shows while the frame is elsewher
  * nothing either, so the frame stayed on /c. The pick now replaces R1 with
  * the author's own request; R1's late answer is no longer the latest.
  */
+describe("the frame answers that its router has no route for the page asked for", () => {
+  /** The author on /c; the frame, whose router lacks /c, answers from Home. */
+  async function unmatchedAnswer() {
+    const harness = await settled();
+    act(() => {
+      screen.getByTitle("Preview /c").click();
+    });
+    await tick(0);
+    expect(shownRoute(harness)).toBe("/c");
+    const request = latestRequest()!;
+    expect(request.routePath).toBe("/c");
+    const asked = routesAsked(harness).length;
+    report("/");
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: request.routeRequestId,
+      routePath: "/",
+      status: "applied",
+      routeMatched: false,
+    });
+    report("/");
+    await tick(0);
+    report("/");
+    await tick(0);
+    return { harness, request, asked };
+  }
+
+  it("stays on the page: the answer and the reports from Home are not followed", async () => {
+    const { harness, request, asked } = await unmatchedAnswer();
+    expect(shownRoute(harness)).toBe("/c");
+    expect(routesAsked(harness).slice(asked)).toEqual([]);
+    expect(latestRequest()).toBe(request);
+  });
+
+  it("writes nothing the frame sends from the page it stayed on", async () => {
+    const { harness } = await unmatchedAnswer();
+    vi.mocked(toast.info).mockClear();
+    fromPreview({
+      type: "morph:storefront-preview-commit-inline-text",
+      sectionId: "hero",
+      fieldKey: "heading",
+      fieldPath: "heading",
+      value: "From Home",
+      originalValue: "Welcome",
+    });
+    await tick(400);
+    expect(toast.info).toHaveBeenCalledWith(
+      PREVIEW_OTHER_PAGE_NOT_SAVED_MESSAGE,
+      expect.anything(),
+    );
+    expect(updateSectionProps).not.toHaveBeenCalled();
+    expect(shownRoute(harness)).toBe("/c");
+  });
+
+  it("the same answer without that word is the frame's own move, followed as before", async () => {
+    const harness = await settled();
+    act(() => {
+      screen.getByTitle("Preview /c").click();
+    });
+    await tick(0);
+    const request = latestRequest()!;
+    const asked = routesAsked(harness).length;
+    fromPreview({
+      type: "morph:storefront-preview-route-applied",
+      routeRequestId: request.routeRequestId,
+      routePath: "/",
+      status: "applied",
+    });
+    report("/");
+    await tick(0);
+    expect(routesAsked(harness).slice(asked)).toEqual(["/"]);
+  });
+});
+
 describe("an author pick replaces a route request the frame has left", () => {
   const frameOn = (
     routePath: string,
