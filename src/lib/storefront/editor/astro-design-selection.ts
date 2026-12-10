@@ -245,6 +245,18 @@ export type AstroDesignSelection =
        * `fields` only. Absent when there is none.
        */
       positionFields?: Readonly<Record<string, string>>;
+      /**
+       * D2 row 31: the declared fields this call site does not take from
+       * the section and whose value on screen is the component's own string
+       * literal default (Core's `sourceDefaults`), with the component file
+       * they are written in. Absent when there is none.
+       */
+      sourceDefaults?: Readonly<{
+        componentPath: string;
+        fields: Readonly<
+          Record<string, Readonly<{ value: string; start: number; end: number }>>
+        >;
+      }>;
     }>
   | Readonly<{ status: "checking" }>
   | Readonly<{ status: "refused"; hint: AstroDesignHint }>;
@@ -316,6 +328,12 @@ export function resolveAstroDesignSelection(
       hint: astroDesignHint("controlled-by-code", "no-proven-field"),
     };
   }
+  // Never a field the section provides: that one is this page's content.
+  const defaultFields = Object.fromEntries(
+    Object.entries(instance.sourceDefaults ?? {}).filter(
+      ([field]) => declared.has(field) && !fields.includes(field),
+    ),
+  );
   const positionFields = Object.fromEntries(
     Object.entries(instance.positionFields ?? {}).filter(([list]) =>
       fields.includes(list),
@@ -332,6 +350,14 @@ export function resolveAstroDesignSelection(
     fields,
     ownKeyFields,
     ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
+    ...(Object.keys(defaultFields).length > 0
+      ? {
+          sourceDefaults: {
+            componentPath: instance.componentPath,
+            fields: defaultFields,
+          },
+        }
+      : {}),
   };
 }
 

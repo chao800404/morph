@@ -15168,6 +15168,80 @@ export function VisualEditorShell({
     ],
   );
 
+  /**
+   * D2 row 31: a new value for an `.astro` component's own string literal
+   * default, through Start's `code-default` save (`handleUnifiedSaveFile`):
+   * the same OCC (file id and version, source generation) and the same
+   * history. The editor cannot read `.astro` itself, so the literal's range
+   * is the one Core's binding view named for the source generation the
+   * selection was confirmed at. It is used only while the file the editor
+   * holds is that saved source and still has that very literal there; Core
+   * proves the default and its call sites again and writes its own patch.
+   */
+  const handleAstroSourceDefaultChange = useCallback(
+    (
+      target: Readonly<{
+        componentPath: string;
+        fieldKey: string;
+        value: string;
+        start: number;
+        end: number;
+      }>,
+      value: string,
+    ) => {
+      const filePath = target.componentPath;
+      if (refuseSectionTemplateWrite(filePath)) return;
+      const workspaceFile = useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+        filePath
+      ];
+      const savedSource = themeFiles.find(
+        (file) => file.path === filePath,
+      )?.content;
+      const currentSource = workspaceFile?.localContent ?? savedSource;
+      const literal = currentSource?.slice(target.start, target.end) ?? "";
+      const quote = literal[0];
+      if (
+        !currentSource ||
+        currentSource !== savedSource ||
+        (quote !== '"' && quote !== "'") ||
+        literal.length < 2 ||
+        literal[literal.length - 1] !== quote ||
+        // Only a literal with no escape in it is read here without a parser.
+        literal.includes("\\") ||
+        literal.slice(1, -1) !== target.value
+      ) {
+        toast.error(
+          "Cannot edit this code default: the component's source changed since it was selected. Save or discard code edits, then select the element again.",
+        );
+        return;
+      }
+      if (value === target.value) return;
+      const nextSource = patchStringLiteralAt(
+        currentSource,
+        { start: target.start, end: target.end, quote },
+        value,
+      );
+      void handleUnifiedSaveFile(filePath, nextSource, {
+        preserveCanvasPosition: true,
+        operation: "code-default",
+        codeDefault: {
+          componentPath: filePath,
+          fieldKey: target.fieldKey,
+          expectedCurrentDefault: target.value,
+          value,
+        },
+      });
+    },
+    [
+      handleUnifiedSaveFile,
+      refuseSectionTemplateWrite,
+      themeFiles,
+      workspaceScope,
+    ],
+  );
+
   const handleUpdateThemeFileStyle = useCallback(
     (
       filePath: string,
@@ -21381,6 +21455,13 @@ export function VisualEditorShell({
           },
         ),
       onBlur: () => handleSectionContentBlur(sectionId),
+      onSourceDefaultChange: (field, value) => {
+        if (!field.sourceDefault) return;
+        handleAstroSourceDefaultChange(
+          { ...field.sourceDefault, fieldKey: field.key },
+          value,
+        );
+      },
       onOpenInCode: () => {
         const target = astroCodeTargetRef.current;
         if (target && target.identity === selection.identity) {
@@ -21396,6 +21477,7 @@ export function VisualEditorShell({
     astroShownGeneration,
     captureCurrentSectionPresentationProof,
     templateIdForSection,
+    handleAstroSourceDefaultChange,
     effectiveThemeFiles,
     handleJumpToCode,
     handleSectionContentBlur,

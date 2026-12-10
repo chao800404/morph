@@ -5,6 +5,10 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { AstroInspectorField } from "@/lib/storefront/editor/astro-inspector-write";
 import { cn } from "@/lib/utils";
+import {
+  InspectorCodeDefaultContext,
+  InspectorField,
+} from "./editor-style-inspector";
 
 /**
  * What the Inspector's Content tab shows for an Astro section Core confirmed
@@ -44,6 +48,15 @@ export type EditorAstroContent = Readonly<{
   ) => void;
   onBlur: () => void;
   onOpenInCode: () => void;
+  /**
+   * D2 row 31: commits a new value for a field's component code default
+   * (`AstroInspectorField.sourceDefault`). Called when the author leaves the
+   * input with a changed value: a shared default is never written as typed.
+   */
+  onSourceDefaultChange?: (
+    field: AstroInspectorField,
+    value: string,
+  ) => void;
   /**
    * D2 (rows 25 to 27): what Start's own Inspector controls are mounted
    * with for this section's proven lists and images
@@ -204,6 +217,38 @@ function AstroContentInputs({ content }: { content: EditorAstroContent }) {
         }
         // Drawn by Start's own Inspector controls, mounted below this list.
         if (field.input === "array" || field.input === "image") return null;
+        if (field.input === "code-default") {
+          const shown = field.sourceDefault;
+          if (!shown) return null;
+          // Start's own code-default field (`InspectorField` under
+          // `InspectorCodeDefaultContext`): the same badge and markers. Not
+          // staged as typed: committed when the input is left.
+          const commit = (value: string) => {
+            if (value !== shown.value) {
+              content.onSourceDefaultChange?.(field, value);
+            }
+          };
+          return (
+            <InspectorCodeDefaultContext.Provider
+              key={`${field.key}:${shown.start}:${shown.value}`}
+              value={shown.componentPath}
+            >
+              <div data-astro-field-code-default={field.key}>
+                <InspectorField label={field.label}>
+                  <Input
+                    aria-label={field.label}
+                    defaultValue={shown.value}
+                    onBlur={(event) => commit(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                    className="h-7 text-xs"
+                  />
+                </InspectorField>
+              </div>
+            </InspectorCodeDefaultContext.Provider>
+          );
+        }
         if (field.input === null) {
           return (
             <p key={field.key} className="text-xs text-muted-foreground">

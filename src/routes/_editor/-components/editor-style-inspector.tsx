@@ -6577,7 +6577,7 @@ function InspectorLinkField({
   );
 }
 
-function InspectorField({
+export function InspectorField({
   label,
   isFocused = false,
   onReset,

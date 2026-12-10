@@ -508,4 +508,84 @@ describe("astroInspectorFields", () => {
   it("no declaration means no input at all", () => {
     expect(astroInspectorFields(selection(), null)).toEqual([]);
   });
+  // D2 row 31: a declared text field this call site does not take from the
+  // section, whose value on screen Core proved is the component's own
+  // string literal default, gets Start's code-default edit. Never a field
+  // the section provides, and never a deferred or unsupported type.
+  describe("a component code default (D2 row 31)", () => {
+    const sourceDefaults = {
+      componentPath: "src/components/Hero.astro",
+      fields: {
+        subtitle: { value: "Default subtitle", start: 40, end: 58 },
+        title: { value: "Default title", start: 10, end: 25 },
+        image: { value: "/x.png", start: 70, end: 78 },
+        count: { value: "3", start: 80, end: 83 },
+      },
+    };
+    const declared = {
+      ...declaration,
+      count: { type: "number", label: "Count" },
+    } as const;
+
+    it("offers the code default of an unclaimed text field, with its file and range", () => {
+      const fields = astroInspectorFields(
+        selection({ fields: ["title"], sourceDefaults }),
+        declared,
+      );
+      expect(fields).toEqual([
+        // Claimed: this page's content, whatever default the source states.
+        { key: "title", label: "Title", input: "text", codeOnly: null },
+        {
+          key: "subtitle",
+          label: "Subtitle",
+          input: "code-default",
+          codeOnly: null,
+          sourceDefault: {
+            componentPath: "src/components/Hero.astro",
+            value: "Default subtitle",
+            start: 40,
+            end: 58,
+          },
+        },
+        // Not text: controlled by code, as before.
+        {
+          key: "image",
+          label: "Image",
+          input: null,
+          codeOnly: "controlled-by-code",
+        },
+        // Deferred (Q4), default or not.
+        { key: "count", label: "Count", input: null, codeOnly: "deferred-type" },
+      ]);
+    });
+
+    it("stays controlled by code where Core proved no default", () => {
+      expect(
+        astroInspectorFields(selection({ fields: ["title"] }), declaration)[1],
+      ).toEqual({
+        key: "subtitle",
+        label: "Subtitle",
+        input: null,
+        codeOnly: "controlled-by-code",
+      });
+    });
+
+    it("is not offered for a literal before the spread the section does not hold: the literal shows there", () => {
+      const fields = astroInspectorFields(
+        selection({
+          fields: ["title", "subtitle"],
+          ownKeyFields: ["subtitle"],
+          sourceDefaults,
+        }),
+        declaration,
+        { title: "T" },
+      );
+      expect(fields[1]).toEqual({
+        key: "subtitle",
+        label: "Subtitle",
+        input: null,
+        codeOnly: "controlled-by-code",
+      });
+    });
+  });
 });

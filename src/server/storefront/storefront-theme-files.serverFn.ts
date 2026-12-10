@@ -83,7 +83,13 @@ import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { isEditablePublicTextPath, projectPublicTextFile } from "@/lib/storefront/editor/public-text-file";
 import { THEME_PUBLIC_LIMITS } from "@/lib/storefront/theme-public-files";
 import { isThemeAuthoringRefusedPath } from "@/lib/storefront/compiler/theme-start-toolchain";
+import { env } from "cloudflare:workers";
 import { proveAndPatchSourceDefault } from "@/lib/storefront/editor/source-default-control";
+import {
+  astroModuleReader,
+  proveAndPatchAstroSourceDefault,
+} from "@/lib/storefront/editor/astro-source-default";
+import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
 import {
   resolveDesignElementOperation,
   DESIGN_ELEMENT_UNSAVED_MESSAGE,
@@ -1086,14 +1092,27 @@ export const saveStorefrontThemeFile = createServerFn({ method: "POST" })
           );
         }
 
-        const proof = proveAndPatchSourceDefault({
-          files,
-          componentSourcePath: data.path,
-          componentName: data.codeDefault.componentName,
-          fieldKey: data.codeDefault.fieldKey,
-          expectedCurrentDefault: data.codeDefault.expectedCurrentDefault,
-          value: data.codeDefault.value,
-        });
+        // D2 row 31: an `.astro` component's default is proven on the same
+        // snapshot by the same rules, read through the `.astro` parser.
+        const proof = data.path.endsWith(".astro")
+          ? await proveAndPatchAstroSourceDefault({
+              files,
+              componentSourcePath: data.path,
+              fieldKey: data.codeDefault.fieldKey,
+              expectedCurrentDefault: data.codeDefault.expectedCurrentDefault,
+              value: data.codeDefault.value,
+              project: astroModuleReader({
+                binding: astroParserBindingFrom(env),
+              }),
+            })
+          : proveAndPatchSourceDefault({
+              files,
+              componentSourcePath: data.path,
+              componentName: data.codeDefault.componentName,
+              fieldKey: data.codeDefault.fieldKey,
+              expectedCurrentDefault: data.codeDefault.expectedCurrentDefault,
+              value: data.codeDefault.value,
+            });
         if (proof.status === "refused") {
           return fail(proof.message, { error: proof.error });
         }

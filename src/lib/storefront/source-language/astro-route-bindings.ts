@@ -34,6 +34,11 @@ import {
   type B1SourceFile,
 } from "../ast/theme-content-provenance";
 import { astroListPositionFields } from "../ast/object-position-binding";
+import {
+  analyzeAstroSourceDefaults,
+  astroModuleReader,
+  type AstroModuleReader,
+} from "../editor/astro-source-default";
 import { sourceSectionIdentity } from "../compiler/theme-route-sections";
 import { resolveThemeContentCapabilitiesFromFiles } from "../theme-content-capability-resolver";
 import type { ThemeContentCapabilities } from "../theme-content-capabilities";
@@ -82,6 +87,12 @@ export type AstroRouteReading = Readonly<{
    * on it (D2 row 27, `astroListPositionFields`).
    */
   projections?: ReadonlyMap<string, AstroProjection>;
+  /**
+   * This reading's own parser, answering from `projections` first: for the
+   * `.astro` modules the page does not reach but the source-default rule
+   * must read (another page that renders the same component, D2 row 31).
+   */
+  project?: AstroModuleReader;
 }>;
 
 /** Specifiers of `import … from "x"`, `export … from "x"`, `import "x"`. */
@@ -236,6 +247,7 @@ export async function readAstroRoute(args: {
       analysis,
     },
     projections,
+    project: astroModuleReader({ binding: args.binding, known: projections }),
   };
 }
 
@@ -276,6 +288,17 @@ export type AstroRouteBindingInstance = Readonly<{
    * control only for a list `claims` proves. Absent when none is proven.
    */
   positionFields?: Readonly<Record<string, string>>;
+  /**
+   * D2 row 31: the declared fields whose value on screen is the component's
+   * own string literal default (`analyzeAstroSourceDefaults`: no call site
+   * in the workspace passes or spreads it), with the default and the
+   * literal's range in the component file of this source generation. A hint
+   * for the Inspector; the write proves it again
+   * (`proveAndPatchAstroSourceDefault`). Absent when there is none.
+   */
+  sourceDefaults?: Readonly<
+    Record<string, Readonly<{ value: string; start: number; end: number }>>
+  >;
 }>;
 
 export type AstroRouteBindingStatus =
@@ -387,6 +410,40 @@ export async function astroRouteBindingsView(args: {
     positionsByComponent.set(componentPath, fields);
     return fields;
   };
+  const defaultsByComponent = new Map<
+    string,
+    Record<string, { value: string; start: number; end: number }>
+  >();
+  const componentSourceDefaults = async (
+    componentPath: string,
+    declared: readonly string[],
+  ) => {
+    const known = defaultsByComponent.get(componentPath);
+    if (known) return known;
+    const defaults: Record<
+      string,
+      { value: string; start: number; end: number }
+    > = {};
+    const project = args.reading.project;
+    if (project && declared.length > 0) {
+      const controls = await analyzeAstroSourceDefaults({
+        files: args.files,
+        componentSourcePath: componentPath,
+        fieldKeys: declared,
+        project,
+      });
+      for (const [field, control] of Object.entries(controls)) {
+        if (control.status !== "default") continue;
+        defaults[field] = {
+          value: control.value,
+          start: control.start,
+          end: control.end,
+        };
+      }
+    }
+    defaultsByComponent.set(componentPath, defaults);
+    return defaults;
+  };
   const identities = await astroBindingViewIdentities(
     { files: args.files },
     identityInput,
@@ -415,6 +472,10 @@ export async function astroRouteBindingsView(args: {
       );
     }
     claims.sort((a, b) => a.field.localeCompare(b.field));
+    const sourceDefaults = await componentSourceDefaults(
+      componentPath,
+      instance.declaredFields,
+    );
     const positionFields = componentPositionFields(
       componentPath,
       stored.componentRef,
@@ -430,6 +491,7 @@ export async function astroRouteBindingsView(args: {
       declaredFields: [...instance.declaredFields],
       claims,
       ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
+      ...(Object.keys(sourceDefaults).length > 0 ? { sourceDefaults } : {}),
     });
   }
   return { ...base, status: { kind: "confirmed" }, instances };

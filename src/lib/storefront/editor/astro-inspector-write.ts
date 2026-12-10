@@ -124,7 +124,19 @@ export type AstroInspectorField = Readonly<{
    * (D2, rows 25 to 27) are drawn by Start's own Inspector controls
    * (`EditorStyleInspector`), fed this field's Start definition.
    */
-  input: "text" | "textarea" | "array" | "image" | null;
+  input: "text" | "textarea" | "array" | "image" | "code-default" | null;
+  /**
+   * With `code-default` (D2 row 31): the component's own string literal
+   * default this call site shows, and its range in the component file. An
+   * edit rewrites that literal in the source (Start's `code-default` save),
+   * never the Document.
+   */
+  sourceDefault?: Readonly<{
+    componentPath: string;
+    value: string;
+    start: number;
+    end: number;
+  }>;
   /**
    * Why the field has no input:
    *
@@ -214,6 +226,25 @@ export function astroInspectorFields(
       continue;
     }
     if (!proven.has(key) || (ownKey.has(key) && !stored)) {
+      const sourceDefault = proven.has(key)
+        ? undefined
+        : selection.sourceDefaults?.fields[key];
+      if (
+        sourceDefault &&
+        (definition.type === "text" || definition.type === "textarea")
+      ) {
+        fields.push({
+          key,
+          label,
+          input: "code-default",
+          codeOnly: null,
+          sourceDefault: {
+            componentPath: selection.sourceDefaults!.componentPath,
+            ...sourceDefault,
+          },
+        });
+        continue;
+      }
       fields.push({ key, label, input: null, codeOnly: "controlled-by-code" });
       continue;
     }

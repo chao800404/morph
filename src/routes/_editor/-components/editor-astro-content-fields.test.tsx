@@ -142,4 +142,71 @@ describe("EditorAstroContentFields", () => {
       document.querySelector('[data-astro-field-unstored-list="more"]'),
     ).not.toBeNull();
   });
+  // D2 row 31: Start's own code-default field (the badge and markers of
+  // `InspectorField`), committed when the input is left, never as typed.
+  it("shows a component code default as Start does, and commits it on blur only", () => {
+    const onSourceDefaultChange = vi.fn();
+    const field: AstroInspectorField = {
+      key: "desc",
+      label: "Desc",
+      input: "code-default",
+      codeOnly: null,
+      sourceDefault: {
+        componentPath: "src/components/Hero.astro",
+        value: "Default desc",
+        start: 40,
+        end: 54,
+      },
+    };
+    const value = { ...content([field]), onSourceDefaultChange };
+    render(<EditorAstroContentFields content={value} />);
+    const card = document.querySelector(
+      '[data-astro-field-code-default="desc"] [data-slot="inspector-content-field"]',
+    );
+    expect(card?.getAttribute("data-content-store")).toBe("source-default");
+    expect(
+      card?.querySelector('[data-slot="inspector-code-default-badge"]')
+        ?.textContent,
+    ).toBe("Component code default");
+    const input = screen.getByRole("textbox", { name: "Desc" });
+    expect((input as HTMLInputElement).value).toBe("Default desc");
+    fireEvent.change(input, { target: { value: "half a wo" } });
+    expect(onSourceDefaultChange).not.toHaveBeenCalled();
+    expect(value.onChange).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "New default" } });
+    fireEvent.blur(input);
+    expect(onSourceDefaultChange).toHaveBeenCalledTimes(1);
+    expect(onSourceDefaultChange).toHaveBeenCalledWith(field, "New default");
+    // Never the Document's write path.
+    expect(value.onChange).not.toHaveBeenCalled();
+  });
+
+  it("commits nothing when a code default is left as it was", () => {
+    const onSourceDefaultChange = vi.fn();
+    render(
+      <EditorAstroContentFields
+        content={{
+          ...content([
+            {
+              key: "desc",
+              label: "Desc",
+              input: "code-default",
+              codeOnly: null,
+              sourceDefault: {
+                componentPath: "src/components/Hero.astro",
+                value: "Default desc",
+                start: 40,
+                end: 54,
+              },
+            },
+          ]),
+          onSourceDefaultChange,
+        }}
+      />,
+    );
+    const input = screen.getByRole("textbox", { name: "Desc" });
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    expect(onSourceDefaultChange).not.toHaveBeenCalled();
+  });
 });
