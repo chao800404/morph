@@ -172,8 +172,12 @@ type FieldDeclaration = Readonly<
   >
 >;
 
-/** Q4: shown as controlled by code on Astro, never an input, never a write. */
-const ASTRO_DEFERRED_TYPES: ReadonlySet<string> = new Set([
+/**
+ * Q4: shown as controlled by code on Astro, never an input, never a write.
+ * Core refuses a write or reset of these types on an Astro section too
+ * (`updateSectionProps`), so the Inspector is not the only guard.
+ */
+export const ASTRO_DEFERRED_TYPES: ReadonlySet<string> = new Set([
   "number",
   "boolean",
   "select",

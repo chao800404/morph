@@ -481,4 +481,46 @@ describe("an Astro list field, as Core claims and writes it (D2 rows 25, 26)", (
     ).rejects.toThrow(/SELECTION_SOURCE_CONFLICT/);
     expect(stored()).toEqual(before);
   });
+
+  // Owner decision Q4, held by Core and not only by the Inspector: a
+  // number, boolean or select reaches the component through the spread, so
+  // B1 claims it, yet an Astro write or reset of it is refused with nothing
+  // written (Codex review of the D2 design, finding 4).
+  it("refuses a direct write or reset of a number, boolean or select field through a spread (Q4), and writes nothing", async () => {
+    expect(D2_LIST_EXPECTED_CLAIMS.gallery).toEqual(
+      expect.arrayContaining(["count", "featured", "tone"]),
+    );
+    const before = stored();
+    for (const [key, value] of [
+      ["count", 5],
+      ["featured", false],
+      ["tone", "quiet"],
+    ] as const) {
+      await expect(write("gallery", { [key]: value })).rejects.toThrow(
+        new RegExp(`INVALID_THEME_CONTENT_FIELD_VALUE:${key}:deferred-type`),
+      );
+      expect(stored()).toEqual(before);
+    }
+    // Beside an accepted field, the whole write is refused.
+    await expect(
+      write("gallery", { heading: "with a number", count: 7 }),
+    ).rejects.toThrow(/INVALID_THEME_CONTENT_FIELD_VALUE:count:deferred-type/);
+    expect(stored()).toEqual(before);
+    await expect(
+      storefrontThemeDal.updateSectionProps({
+        storefrontId: STOREFRONT,
+        themeId: THEME,
+        templateId: "tpl-home",
+        sectionId: "gallery",
+        props: {},
+        resetProps: ["tone"],
+        expectedDraftGeneration: 2,
+        expectedSourceGeneration: 3,
+        createdBy: "user-1",
+        routePath: "/",
+        ...(await identityOf("gallery")),
+      }),
+    ).rejects.toThrow(/INVALID_THEME_CONTENT_FIELD_VALUE:tone:deferred-type/);
+    expect(stored()).toEqual(before);
+  });
 });

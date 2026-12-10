@@ -53,6 +53,7 @@ import { updateStorefrontThemeRenderPolicyInputSchema } from "@/lib/validations/
 import type { z } from "zod";
 import { normalizeDocumentRowIds } from "@/lib/storefront/editor/normalize-row-ids";
 import { sameContent } from "@/lib/storefront/editor/pending-content-write";
+import { ASTRO_DEFERRED_TYPES } from "@/lib/storefront/editor/astro-inspector-write";
 import {
   readComponentSourcePaths,
   resolveThemeContentCapabilities,
@@ -2749,6 +2750,7 @@ export const storefrontThemeDal = {
     let targetSection: StorefrontPageDocument["sections"][number] | undefined;
     let sectionComponentRef: string | null;
     let b1ProofRequired: boolean;
+    let astroSectionWrite = false;
     let b1Claims: ReadonlyMap<
       string,
       Extract<B1Claim, { kind: "claim" }> | null
@@ -2801,6 +2803,7 @@ export const storefrontThemeDal = {
       targetSection = astro.targetSection;
       sectionComponentRef = astro.componentRef;
       b1ProofRequired = true;
+      astroSectionWrite = true;
       b1Claims = astro.claims;
     } else {
       baseDocument = templateSectionWriteBase(template, data.sectionId);
@@ -3000,6 +3003,24 @@ export const storefrontThemeDal = {
         throw new Error(
           `${INVALID_CONTENT_FIELD_ERROR}:${b1Failure.field}:${b1Failure.reason}`,
         );
+      }
+    }
+    // Owner decision Q4: on an Astro section a number, boolean or select is
+    // controlled by code. B1 can claim one that arrives through a spread, so
+    // Core refuses its write or reset here as well, before anything is read
+    // for the write, never relying on the Inspector withholding the input.
+    if (astroSectionWrite) {
+      const declared = resolvedComponentRef
+        ? themeCapabilities[resolvedComponentRef]?.fields
+        : undefined;
+      for (const key of [
+        ...Object.keys(restProps),
+        ...(data.resetProps ?? []),
+      ]) {
+        const type = declared?.[key]?.type;
+        if (type && ASTRO_DEFERRED_TYPES.has(type)) {
+          throw new Error(`${INVALID_CONTENT_FIELD_ERROR}:${key}:deferred-type`);
+        }
       }
     }
     // Asset references are resolved against the library before anything is
