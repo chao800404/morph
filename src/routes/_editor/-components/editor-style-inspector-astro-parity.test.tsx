@@ -159,6 +159,10 @@ describe("an Astro section's list in Start's Inspector (D2 rows 25, 26)", () => 
     const down = lastWrite(onPropsChange);
     expect(down.props).toEqual({ ...stored, items: [rows[1], rows[0]] });
     expect(down.options.listActionPath).toBe("items");
+    // One structural change to the list, as Start's canvas reorder stages
+    // it: left to be found leaf by leaf, every field of both rows would be
+    // staged on its own and the write refused (Mac run d2a-list-5968abf).
+    expect(down.options.inputFieldPath).toBe("items");
     // The cards follow the rows: the first card is now the second row's.
     const nowFirst = within(rowCards()[0]!);
     expect(nowFirst.getByDisplayValue("gallery second")).toBeTruthy();

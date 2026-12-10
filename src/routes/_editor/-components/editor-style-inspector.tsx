@@ -3259,7 +3259,16 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
               inputFieldPath: activeFieldPath?.split(".")[0],
               selectionFieldPath: activeFieldPath ?? undefined,
             };
-      onPropsChange(next, { ...options, listActionPath: listKey });
+      onPropsChange(next, {
+        ...options,
+        // D2 row 26: an Astro list action names its list as the input. A
+        // reorder keeps the list's length, so without it the change would
+        // be staged leaf by leaf (every field of both moved rows) instead
+        // of as the one structural change it is, and be refused; the same
+        // staging as Start's canvas reorder (`inputPath: listPath`).
+        ...(astroParityRef.current ? { inputFieldPath: listKey } : {}),
+        listActionPath: listKey,
+      });
     },
     [
       activeFieldPath,
