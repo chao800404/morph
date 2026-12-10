@@ -60,7 +60,7 @@ export const Route = createFileRoute("/_backend/dashboard")({
 });
 
 function RouteComponent() {
-  const { publicURL, session } = Route.useRouteContext();
+  const { publicURL, autoLogoutOff, session } = Route.useRouteContext();
   // The shell follows the requested location immediately. Route-level pending
   // components below replace the outlet with the destination's skeleton while
   // its loader resolves, so the sidebar never describes the previous page.
@@ -134,7 +134,7 @@ function RouteComponent() {
     <DashboardAdapters>
       <IdleTimerProvider
         publicURL={publicURL}
-        enabled={config.auth?.autoLogout?.enabled ?? true}
+        enabled={!autoLogoutOff && (config.auth?.autoLogout?.enabled ?? true)}
         timeout={config.auth?.autoLogout?.timeout ?? 30}
         promptBeforeIdle={config.auth?.autoLogout?.promptBeforeIdle ?? 25}
       >
