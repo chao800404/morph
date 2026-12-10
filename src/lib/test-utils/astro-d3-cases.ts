@@ -244,3 +244,158 @@ const { ${section} } = content;
   <div data-d3-case="${section}"><Hero {...${section}} /></div>
 </Shell>
 `;
+
+/**
+ * D2 list parity (binding-case-table rows 25, 26, 27, 31 and the Q4 rule):
+ * a list component whose rows hold `title`, `image` and `imagePosition`, read
+ * as an Astro author writes one, on a Theme of its own.
+ *
+ * - `gallery`, `<List {...gallery} />`: every declared field comes from the
+ *   section, the list included (rows 25, 26, 27), and so do the number, the
+ *   boolean and the select, which Design leaves to Code on Astro (Q4);
+ * - `pair`, `<List items={pair.items} />`: the list alone, passed by name;
+ * - `fixed`, `<List items={fixedRows} heading={fixed.heading} />`: the list
+ *   is the page's own constant, so no write of it is proven;
+ * - `d1` and `d2`, `<Hero title={d1.title} />`: `desc` is passed by neither
+ *   instance, so both show the component's default (row 31). No call site of
+ *   Hero spreads on this Theme, or the default would be refused for it.
+ */
+export const D2_LIST_PATH = "src/components/List.astro";
+export const D2_LIST_FIELDS_PATH = "src/components/List.fields.ts";
+export const D2_LIST_REF = D2_LIST_PATH;
+export const D2_LIST_DEFAULT_HEADING = "D2-LIST-DEFAULT-HEADING";
+export const D2_LIST_SECTIONS = ["gallery", "pair", "fixed", "d1", "d2"] as const;
+export const D2_FIXED_ROW_TITLE = "D2 fixed row";
+
+export const D2_LIST = `---
+interface Row {
+  id?: string;
+  title?: string;
+  image?: { src?: string; alt?: string };
+  imagePosition?: string;
+}
+interface Props {
+  heading?: string;
+  items?: Row[];
+  count?: number;
+  featured?: boolean;
+  tone?: string;
+}
+
+const {
+  heading = "${D2_LIST_DEFAULT_HEADING}",
+  items = [],
+  count = 3,
+  featured = false,
+  tone = "plain",
+} = Astro.props;
+---
+<section data-d2-list data-count={String(count)} data-featured={String(featured)} data-tone={tone}>
+  <h2>{heading}</h2>
+  <ul>
+    {items.map((item) => (
+      <li data-d2-row={item.id}>
+        <img
+          src={item.image?.src ?? ""}
+          alt={item.image?.alt ?? ""}
+          width="120"
+          height="80"
+          style={{ objectFit: "cover", objectPosition: item.imagePosition ?? "center" }}
+        />
+        <span data-d2-row-title>{item.title}</span>
+      </li>
+    ))}
+  </ul>
+</section>
+`;
+
+export const d2ListFields = () =>
+  `export const contentFields = {
+  heading: { type: "text", label: "Heading" },
+  items: {
+    type: "array",
+    label: "Items",
+    fields: {
+      title: { type: "text", label: "Row title" },
+      image: { type: "image", label: "Row image" },
+      imagePosition: { type: "text", label: "Row image position" },
+    },
+  },
+  count: { type: "number", label: "Count" },
+  featured: { type: "boolean", label: "Featured" },
+  tone: {
+    type: "select",
+    label: "Tone",
+    options: [
+      { label: "Plain", value: "plain" },
+      { label: "Loud", value: "loud" },
+    ],
+  },
+} as const;
+`;
+
+export const d2ListPage = () => `---
+import { morph } from "@morph/sdk/astro";
+import Hero from "../components/Hero.astro";
+import List from "../components/List.astro";
+
+const home = await morph.pages.get("/");
+const { gallery, pair, fixed, d1, d2 } = home;
+const fixedRows = [{ id: "fixed-row", title: ${JSON.stringify(D2_FIXED_ROW_TITLE)} }];
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>D2 lists</title>
+  </head>
+  <body>
+    <main>
+      <div data-d3-case="gallery"><List {...gallery} /></div>
+      <div data-d3-case="pair"><List items={pair.items} /></div>
+      <div data-d3-case="fixed"><List items={fixedRows} heading={fixed.heading} /></div>
+      <div data-d3-case="d1"><Hero title={d1.title} /></div>
+      <div data-d3-case="d2"><Hero title={d2.title} /></div>
+    </main>
+  </body>
+</html>
+`;
+
+/** The fields Core proves for each section of the list page. */
+export const D2_LIST_EXPECTED_CLAIMS: Readonly<
+  Record<(typeof D2_LIST_SECTIONS)[number], readonly string[]>
+> = {
+  gallery: ["count", "featured", "heading", "items", "tone"],
+  pair: ["items"],
+  fixed: ["heading"],
+  d1: ["title"],
+  d2: ["title"],
+};
+
+const D2_PIXEL = "/static/storefront/theme-preview-default.png";
+
+/** Two stored rows of a list; `extra` is a key the row shape does not declare. */
+export const d2Rows = (prefix: string) => [
+  {
+    id: `${prefix}-a`,
+    title: `${prefix} first`,
+    image: { src: D2_PIXEL, alt: "A" },
+    imagePosition: "30% center",
+    extra: { keep: `${prefix}-a` },
+  },
+  {
+    id: `${prefix}-b`,
+    title: `${prefix} second`,
+    image: { src: D2_PIXEL, alt: "B" },
+    imagePosition: "72% center",
+    extra: { keep: `${prefix}-b` },
+  },
+];
+
+/** A stored section row as Core writes one for a List instance. */
+export const d2ListRow = (id: string, props: Record<string, unknown>) => ({
+  id,
+  type: "list",
+  componentRef: D2_LIST_REF,
+  enabled: true,
+  props,
+});
