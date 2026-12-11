@@ -11,8 +11,11 @@ import {
   ensureStartToolchainParent,
   linkToolchainModules,
   previewIdProblem,
+  removeLegacyStartWorkspace,
   startWorkspacesParent,
 } from "./local-vite-preview-server";
+import { planThemeSandboxWorkspace } from "./theme-sandbox-workspace";
+import { ASTRO_PREVIEW_CONFIG_PATH } from "../theme-framework/astro-preview-workspace";
 import {
   localPreviewViteCacheDir,
   localThemeToolchainModules,
@@ -1114,5 +1117,178 @@ describe("the preview ids a local workspace may be named by", () => {
       ).rejects.toThrow(/BINARY_STAGE_REFUSED/);
     }
     expect(await fs.readdir(outside)).toEqual([]);
+  });
+});
+
+describe("a Start workspace left directly under the workspaces root by an earlier version", () => {
+  /**
+   * Lays out, at `dir`, the files a Start plan generates for a workspace at
+   * `hostRoot` (`dir` unless a test links to it), as an earlier version did
+   * at `<workspacesRoot>/<previewId>`.
+   */
+  const layLegacyStart = async (dir: string, hostRoot = dir) => {
+    const plan = planThemeSandboxWorkspace({
+      files: [{ path: "src/pages/index.tsx", content: PAGE }],
+      entry: "src/pages/index.tsx",
+      buildId: path.basename(hostRoot),
+      approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+      mode: "preview-server",
+      previewContent: previewContentAsCoreWrites(),
+      hostWorkspaceRoot: hostRoot.split(path.sep).join("/"),
+    });
+    if (!plan.ok) expect.fail(plan.errorMessage);
+    for (const file of plan.workspaceFiles) {
+      if (!("content" in file) || typeof file.content !== "string") continue;
+      const target = path.join(dir, file.path.slice("/workspace/".length));
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, file.content);
+    }
+    await fs.writeFile(path.join(dir, ".morph-preview-workspace.sha256"), "x");
+    expect(await fs.readFile(path.join(dir, "vite.config.ts"), "utf8")).toContain(
+      "@tanstack/react-start/plugin/vite",
+    );
+  };
+  const outside = async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morph-legacy-start-"));
+    outsideRoots.push(dir);
+    return dir;
+  };
+  const exists = (target: string) =>
+    fs.lstat(target).then(
+      () => true,
+      () => false,
+    );
+  const notInUse = { inUse: () => false };
+
+  it("removes one of the same id when that preview starts, and leaves its links' targets and other ids", async () => {
+    const dir = await outside();
+    const workspaces = path.join(dir, "workspaces");
+    const legacy = path.join(workspaces, "theme-a-user-1");
+    const other = path.join(workspaces, "theme-b-user-1");
+    await layLegacyStart(legacy);
+    await layLegacyStart(other);
+    // 437f6e5 linked the toolchain in the workspace: removed as a link.
+    const target = path.join(dir, "modules");
+    await fs.mkdir(path.join(target, "left-pad"), { recursive: true });
+    await fs.symlink(target, path.join(legacy, "node_modules"), "dir");
+
+    const server = newServer({ workspacesRoot: workspaces });
+    const started = await start(server);
+    expectStarted(started);
+    expect(await exists(legacy)).toBe(false);
+    expect(started.logs.join("\n")).toMatch(/LOCAL_PREVIEW_LEGACY_WORKSPACE: removed/);
+    expect(await fs.readdir(target)).toEqual(["left-pad"]);
+    expect(await exists(path.join(other, "vite.config.ts"))).toBe(true);
+    expect(server.workspaceRootFor("theme-a-user-1")).not.toBe(legacy);
+  });
+
+  it("starts though the removal fails, and says so", async () => {
+    const dir = await outside();
+    const workspaces = path.join(dir, "workspaces");
+    const legacy = path.join(workspaces, "theme-a-user-1");
+    await layLegacyStart(legacy);
+    const locked = path.join(legacy, "locked");
+    await fs.mkdir(locked);
+    await fs.writeFile(path.join(locked, "file"), "x");
+    await fs.chmod(locked, 0o500);
+    try {
+      const started = await start(newServer({ workspacesRoot: workspaces }));
+      expectStarted(started);
+      // Root removes through the mode: then it is simply removed.
+      if (process.getuid?.() === 0) {
+        expect(await exists(legacy)).toBe(false);
+      } else {
+        expect(started.logs.join("\n")).toMatch(
+          /LOCAL_PREVIEW_LEGACY_WORKSPACE: failed/,
+        );
+        expect(await exists(path.join(locked, "file"))).toBe(true);
+      }
+    } finally {
+      await fs.chmod(locked, 0o700).catch(() => undefined);
+    }
+  });
+
+  it("never fails on a removal error, it answers it", async () => {
+    const legacy = path.join(await outside(), "theme-a-user-1");
+    await layLegacyStart(legacy);
+    const answer = await removeLegacyStartWorkspace(
+      path.dirname(legacy),
+      "theme-a-user-1",
+      {
+        inUse: () => false,
+        remove: async () => {
+          throw new Error("EBUSY: in use");
+        },
+      },
+    );
+    expect(answer).toEqual({ outcome: "failed", reason: "EBUSY: in use" });
+    expect(await exists(path.join(legacy, "vite.config.ts"))).toBe(true);
+  });
+
+  it("leaves an Astro workspace at that path, even one laid over an old Start workspace", async () => {
+    const legacy = path.join(await outside(), "theme-a-user-1");
+    await layLegacyStart(legacy);
+    await fs.mkdir(path.join(legacy, ".morph"), { recursive: true });
+    await fs.writeFile(
+      path.join(legacy, ASTRO_PREVIEW_CONFIG_PATH),
+      "export default {};",
+    );
+    expect(
+      await removeLegacyStartWorkspace(path.dirname(legacy), "theme-a-user-1", notInUse),
+    ).toMatchObject({ outcome: "kept" });
+    expect(await exists(path.join(legacy, "vite.config.ts"))).toBe(true);
+  });
+
+  it("leaves a directory it cannot tell is a Start workspace laid out there", async () => {
+    const workspaces = await outside();
+    // A Theme's own config, and a Start config generated for another path.
+    const own = path.join(workspaces, "own-config");
+    await fs.mkdir(own);
+    await fs.writeFile(
+      path.join(own, "vite.config.ts"),
+      'import { tanstackStart } from "@tanstack/react-start/plugin/vite";\nexport default {};\n',
+    );
+    const moved = path.join(workspaces, "moved");
+    await layLegacyStart(moved, path.join(workspaces, "elsewhere"));
+    const empty = path.join(workspaces, "empty");
+    await fs.mkdir(empty);
+    const file = path.join(workspaces, "a-file");
+    await fs.writeFile(file, "x");
+    for (const id of ["own-config", "moved", "empty", "a-file"]) {
+      expect(
+        await removeLegacyStartWorkspace(workspaces, id, notInUse),
+        id,
+      ).toMatchObject({ outcome: "kept" });
+    }
+    expect((await fs.readdir(workspaces)).sort()).toEqual(
+      ["a-file", "empty", "moved", "own-config"],
+    );
+  });
+
+  it("never follows a symbolic link, and leaves what it names", async () => {
+    const dir = await outside();
+    const workspaces = path.join(dir, "workspaces");
+    await fs.mkdir(workspaces);
+    const legacy = path.join(workspaces, "theme-a-user-1");
+    const real = path.join(dir, "real");
+    // Otherwise exactly what a Start plan generates for the link's path.
+    await layLegacyStart(real, legacy);
+    await fs.symlink(real, legacy, "dir");
+    expect(
+      await removeLegacyStartWorkspace(workspaces, "theme-a-user-1", notInUse),
+    ).toMatchObject({ outcome: "kept" });
+    expect((await fs.lstat(legacy)).isSymbolicLink()).toBe(true);
+    expect(await exists(path.join(real, "vite.config.ts"))).toBe(true);
+  });
+
+  it("leaves one a server of this process is serving from", async () => {
+    const legacy = path.join(await outside(), "theme-a-user-1");
+    await layLegacyStart(legacy);
+    expect(
+      await removeLegacyStartWorkspace(path.dirname(legacy), "theme-a-user-1", {
+        inUse: (root) => root === legacy,
+      }),
+    ).toMatchObject({ outcome: "kept" });
+    expect(await exists(path.join(legacy, "vite.config.ts"))).toBe(true);
   });
 });

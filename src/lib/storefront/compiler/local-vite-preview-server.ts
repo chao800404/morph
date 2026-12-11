@@ -32,6 +32,7 @@ import {
   UNRECORDED_THEME_FRAMEWORK,
   type ThemeFrameworkAdapter,
 } from "../theme-framework";
+import { ASTRO_PREVIEW_CONFIG_PATH } from "../theme-framework/astro-preview-workspace";
 import {
   materializeThemeSandboxWorkspace,
   themeWorkspaceFingerprint,
@@ -445,6 +446,74 @@ export async function clearStartWorkspaceModules(
 ): Promise<void> {
   if (await moveLegacyModulesAside(root, hooks)) {
     await fs.unlink(path.join(root, "node_modules"));
+  }
+}
+
+/**
+ * Removes the workspace an earlier version laid a Start preview out in,
+ * directly under the workspaces root (`<workspacesRoot>/<previewId>`), which
+ * nothing reads since Start workspaces moved into their toolchain's parent
+ * (`startWorkspacesParent`). Asked by a Start start of the same id, after its
+ * own workspace is laid out.
+ *
+ * That path is also where an Astro workspace of the same id lives, so it is
+ * removed only when it is provably a Start workspace Morph laid out there:
+ * - a real directory, not a symbolic link (never followed);
+ * - its `vite.config.ts` a regular file holding the config a Start plan
+ *   generates for that very path: the `@tanstack/react-start` plugin import
+ *   and the build output under this host path (`hostPathLiteral("/dist")`,
+ *   theme-sandbox-workspace.ts, the same since before the move). A Start
+ *   Theme's own `vite.config.ts` never reaches a workspace (platform-owned),
+ *   and no Theme could name this machine's workspace path;
+ * - no `.morph/astro.preview.config.mjs`, which every Astro plan writes and no
+ *   Theme may (`NATIVE_RESERVED_PATH`).
+ * Anything else is left as it is, as is a workspace `inUse` names (a server
+ * of this process serving from it). Never throws: what it did, or why it did
+ * nothing, is the answer, for the start's log.
+ */
+export async function removeLegacyStartWorkspace(
+  workspacesRoot: string,
+  previewId: string,
+  options: Readonly<{
+    inUse: (root: string) => boolean;
+    /** For tests: what removes the directory (default `fs.rm`). */
+    remove?: (target: string) => Promise<void>;
+  }>,
+): Promise<{ outcome: "absent" | "removed" | "kept" | "failed"; reason?: string }> {
+  const legacy = path.join(workspacesRoot, previewId);
+  try {
+    const found = await fs.lstat(legacy).catch(() => null);
+    if (!found) return { outcome: "absent" };
+    if (!found.isDirectory()) {
+      return { outcome: "kept", reason: "not a real directory" };
+    }
+    if (options.inUse(legacy)) {
+      return { outcome: "kept", reason: "a running server serves from it" };
+    }
+    const configPath = path.join(legacy, "vite.config.ts");
+    const config = await fs.lstat(configPath).catch(() => null);
+    const text = config?.isFile() ? await fs.readFile(configPath, "utf8") : "";
+    const outDir = JSON.stringify(`${legacy.split(path.sep).join("/")}/dist`);
+    if (
+      !text.includes('from "@tanstack/react-start/plugin/vite"') ||
+      !text.includes(outDir)
+    ) {
+      return { outcome: "kept", reason: "no vite.config.ts a Start plan generated here" };
+    }
+    const astro = await fs
+      .lstat(path.join(legacy, ASTRO_PREVIEW_CONFIG_PATH))
+      .then(() => true)
+      .catch((error: NodeJS.ErrnoException) => error.code !== "ENOENT");
+    if (astro) return { outcome: "kept", reason: "an Astro workspace" };
+    // Removes a link inside as a link; never follows one.
+    await (options.remove ??
+      ((target) => fs.rm(target, { recursive: true, force: true })))(legacy);
+    return { outcome: "removed" };
+  } catch (error) {
+    return {
+      outcome: "failed",
+      reason: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -1237,6 +1306,25 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           };
         }
         const workspaceMaterializeMs = Date.now() - workspaceStartedAt;
+        // This id's Start workspace from before the move, if it is provably
+        // one; a failure is logged, never the start's.
+        if (!framework.preview.devServer) {
+          const legacy = await removeLegacyStartWorkspace(
+            this.workspacesRoot,
+            input.previewId,
+            {
+              inUse: (dir) =>
+                [...this.running.values()].some(
+                  (running) => path.resolve(running.root) === path.resolve(dir),
+                ),
+            },
+          );
+          if (legacy.outcome === "removed" || legacy.outcome === "failed") {
+            addLog(
+              `LOCAL_PREVIEW_LEGACY_WORKSPACE: ${legacy.outcome} "${path.join(this.workspacesRoot, input.previewId)}"${legacy.reason ? `: ${legacy.reason}` : ""}`,
+            );
+          }
+        }
         if (deleteCalls > 0) {
           addLog(
             `Removed ${deleteCalls} file(s) an older workspace plan had left behind.`,
