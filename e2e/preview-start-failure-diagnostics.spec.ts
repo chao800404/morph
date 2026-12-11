@@ -137,6 +137,19 @@ async function restoreBin(container: string, bin: string) {
   );
 }
 
+/**
+ * What `bin` is, to compare before and after: its link target (empty for a
+ * file), the SHA-256 of what it resolves to, and whether a kept original is
+ * still beside it.
+ */
+async function binIdentity(container: string, bin: string): Promise<string> {
+  const out = await bash(
+    'docker exec "$0" sh -c \'b="$1"; printf "link=%s\\n" "$(readlink "$b" || true)"; printf "sha256=%s\\n" "$(sha256sum "$(readlink -f "$b")" | cut -d" " -f1)"; if [ -e "$b$2" ] || [ -L "$b$2" ]; then echo kept=yes; else echo kept=no; fi\' sh "$1" "$2"',
+    [container, bin, ORIGINAL_SUFFIX],
+  );
+  return out.trim();
+}
+
 /** (a): says so on both streams, then exits before it serves. */
 const exitingVite = (marker: string) => `#!/usr/bin/env node
 console.log(${JSON.stringify(`${marker} stdout`)});
@@ -269,6 +282,8 @@ test.describe("a Live Preview whose dev server never served, on the container", 
     const page = await signedInPage(browser);
     let container = "";
     let bin = "";
+    let originalBin = "";
+    let bodyFailed = false;
 
     try {
       // A serving preview: one container, and the .bin/vite it launched.
@@ -290,6 +305,9 @@ test.describe("a Live Preview whose dev server never served, on the container", 
         await binPresent(container, VITE_BIN),
         `the container has the toolchain's ${VITE_BIN}`,
       ).toBe(true);
+      originalBin = await binIdentity(container, VITE_BIN);
+      evidence.originalBin = originalBin;
+      expect(originalBin, "no fault of an earlier run is in place").toContain("kept=no");
       bin = VITE_BIN;
       await page.goto("/", { waitUntil: "domcontentloaded" });
 
@@ -379,17 +397,60 @@ test.describe("a Live Preview whose dev server never served, on the container", 
         await restoreBin(container, bin);
         await page.goto("/", { waitUntil: "domcontentloaded" });
       }
+    } catch (error) {
+      bodyFailed = true;
+      throw error;
     } finally {
-      if (container && bin) await restoreBin(container, bin).catch(() => {});
-      await page.goto("/", { waitUntil: "domcontentloaded" }).catch(() => {});
-      await removeThemeFiles(page, scope, [probeFile]).catch(() => {});
+      // Every step is attempted whatever an earlier one did, each outcome
+      // is recorded, and a cleanup that did not hold fails the test.
+      const cleanup: Record<string, string> = {};
+      const attempt = async (name: string, step: () => Promise<string>) => {
+        try {
+          cleanup[name] = await step();
+        } catch (error) {
+          cleanup[name] = `failed: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+        }
+      };
+      if (container && bin) {
+        await attempt("binRestored", async () => {
+          await restoreBin(container, bin);
+          return "ok";
+        });
+        // Before the stop: the container, and the bin in it, are still there.
+        await attempt("binIsOriginal", async () => {
+          const now = await binIdentity(container, bin);
+          if (now !== originalBin) {
+            throw new Error(`bin is ${JSON.stringify(now)}, was ${JSON.stringify(originalBin)}`);
+          }
+          return "ok";
+        });
+      }
+      await attempt("appPage", async () => {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        return "ok";
+      });
+      await attempt("probeFileRemoved", async () => {
+        const removed = await removeThemeFiles(page, scope, [probeFile]);
+        if (!removed.success) throw new Error(`remove answered ${JSON.stringify(removed)}`);
+        return "ok";
+      });
       // The next spec starts from a fresh container, and this one's goes
       // inside its network window.
-      await stopPreviewServer(page, scope).catch(() => {});
-      await expect
-        .poll(previewContainers, { timeout: 120_000 })
-        .toEqual([])
-        .catch(() => {});
+      await attempt("previewStopped", async () => {
+        await stopPreviewServer(page, scope);
+        return "ok";
+      });
+      await attempt("containersGone", async () => {
+        await expect
+          .poll(previewContainers, {
+            timeout: 120_000,
+            message: "no preview container of this spec remains",
+          })
+          .toEqual([]);
+        return "ok";
+      });
+      evidence.cleanup = cleanup;
+      const failedSteps = Object.entries(cleanup).filter(([, outcome]) => outcome !== "ok");
       test.info().annotations.push({
         type: "preview-start-failure-diagnostics",
         description: JSON.stringify(evidence),
@@ -399,6 +460,11 @@ test.describe("a Live Preview whose dev server never served, on the container", 
         contentType: "application/json",
       });
       await page.context().close();
+      // A body that already failed keeps its own error; the cleanup's is in
+      // the evidence. Otherwise the cleanup's failure is this test's.
+      if (!bodyFailed && failedSteps.length > 0) {
+        throw new Error(`CLEANUP_FAILED: ${JSON.stringify(Object.fromEntries(failedSteps))}`);
+      }
     }
   });
 });
