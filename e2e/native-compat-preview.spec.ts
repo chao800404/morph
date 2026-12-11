@@ -325,10 +325,15 @@ test.describe("TanStack Start in the Live Preview", () => {
     test.skip(START_PREVIEW, "Closed by the Start preview; asserted below.");
     await openRoute(page, "/compat");
     // The preview has no Start server, so the server function's handler runs
-    // in the browser and reaches the preview's throwing stand-in.
+    // in the browser. Start 1.170 calls that handler with the client's
+    // sendContext as its `context`, which is undefined when nothing sent one
+    // (start-client-core 1.170.35 defaulted it to {}, so the handler went on
+    // to the preview's throwing getRequest() stand-in). The fixture's handler
+    // reads `context.fromMiddleware` first, so the page now crashes there,
+    // with the browser's own TypeError: the same gap, one line earlier.
     await expect(
       previewFrame(page).getByText(
-        "Theme preview cannot call getRequest(): server APIs run only in the deployed Theme Worker.",
+        "Cannot read properties of undefined (reading 'fromMiddleware')",
       ),
     ).toBeVisible({ timeout: 90_000 });
     // And the editor said so: the loader's server functions live here.
