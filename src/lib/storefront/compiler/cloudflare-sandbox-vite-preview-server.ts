@@ -47,7 +47,7 @@ import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner
 import { boundedPreviewLogAppender } from "./bounded-preview-log";
 import {
   collectPreviewServerFailureDiagnostics,
-  FAILURE_DIAGNOSTIC_TIMEOUT_MS,
+  FAILURE_EVIDENCE_TIMEOUT_MS,
 } from "./preview-server-failure-diagnostics";
 import { START_PREVIEW_ADDRESS_PROBE_PATH } from "../service/preview-address-probe";
 import { resolveThemePreviewServerHost } from "@/lib/storefront/service/theme-preview-server-origin";
@@ -1361,7 +1361,7 @@ export class CloudflareSandboxVitePreviewServer {
     this.maxLogLines = options.maxLogLines ?? 200;
     this.requestTrace = options.requestTrace === true;
     this.failureDiagnosticsTimeoutMs =
-      options.failureDiagnosticsTimeoutMs ?? FAILURE_DIAGNOSTIC_TIMEOUT_MS;
+      options.failureDiagnosticsTimeoutMs ?? FAILURE_EVIDENCE_TIMEOUT_MS;
     this.startDeadlineMs = options.startDeadlineMs ?? PREVIEW_START_DEADLINE_MS;
     this.retryPauseMs = options.retryPauseMs ?? PREVIEW_START_RETRY_PAUSE_MS;
     this.retryWindowMs = options.retryWindowMs ?? PREVIEW_START_RETRY_WINDOW_MS;

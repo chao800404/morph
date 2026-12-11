@@ -76,7 +76,7 @@ const DEV_PORT = 5173;
 /** What a container start may take before its ready wait (180 s) begins. */
 const START_ANSWER_TIMEOUT_MS = 330_000;
 /** Above the diagnostics' own bound (3 s): its parallel steps and logging. */
-const DIAGNOSTICS_SLACK_MS = 1_000;
+const EVIDENCE_SLACK_MS = 1_000;
 /** Ready wait end to the answer: diagnostics, then fail-closed's marker. */
 const FAILURE_ANSWER_AFTER_WAIT_MS = 30_000;
 
@@ -385,7 +385,7 @@ test.describe("a Live Preview whose dev server never served, on the container", 
         expect(
           diagnosticsMs,
           `${fault.name}: diagnostics within their bound (${boundMs} ms)`,
-        ).toBeLessThanOrEqual(boundMs + DIAGNOSTICS_SLACK_MS);
+        ).toBeLessThanOrEqual(boundMs + EVIDENCE_SLACK_MS);
         const waitEndedAt = Date.parse(diagnostics.at) - diagnosticsMs;
         const afterWaitMs = Date.parse(started.at) - waitEndedAt;
         evidence[`${fault.name}.answerAfterReadyWaitMs`] = afterWaitMs;

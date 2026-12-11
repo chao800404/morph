@@ -16,13 +16,13 @@ import { sanitizePreviewLogLine } from "./bounded-preview-log";
  */
 
 /** Characters kept from the end of each output stream. */
-export const FAILURE_DIAGNOSTIC_TAIL_CHARS = 4_000;
+export const FAILURE_EVIDENCE_TAIL_CHARS = 4_000;
 /** Limit of each diagnostic step; they run side by side. */
-export const FAILURE_DIAGNOSTIC_TIMEOUT_MS = 3_000;
+export const FAILURE_EVIDENCE_TIMEOUT_MS = 3_000;
 /** Seconds a container-side command may run (`timeout`). */
 const CONTAINER_COMMAND_SECONDS = 2;
 /** One log entry's share of a tail: under the log's own line limit. */
-const DIAGNOSTIC_CHUNK_CHARS = 1_800;
+const EVIDENCE_CHUNK_CHARS = 1_800;
 const NOTE_CHARS = 160;
 
 export type FailureDiagnosticsSession = Readonly<{
@@ -184,16 +184,16 @@ function tailEntries(label: string, value: unknown): string[] {
   const text = typeof value === "string" ? value : "";
   if (text.length === 0) return [`[failure diagnostics] ${label}: (empty)`];
   const tail = redactDiagnosticText(
-    text.slice(-FAILURE_DIAGNOSTIC_TAIL_CHARS),
+    text.slice(-FAILURE_EVIDENCE_TAIL_CHARS),
   );
-  const parts = Math.max(1, Math.ceil(tail.length / DIAGNOSTIC_CHUNK_CHARS));
+  const parts = Math.max(1, Math.ceil(tail.length / EVIDENCE_CHUNK_CHARS));
   const entries: string[] = [];
   for (let part = 0; part < parts; part++) {
     entries.push(
-      `[failure diagnostics] ${label} (last ${Math.min(text.length, FAILURE_DIAGNOSTIC_TAIL_CHARS)} of ${text.length} chars, ${part + 1}/${parts}):\n` +
+      `[failure diagnostics] ${label} (last ${Math.min(text.length, FAILURE_EVIDENCE_TAIL_CHARS)} of ${text.length} chars, ${part + 1}/${parts}):\n` +
         tail.slice(
-          part * DIAGNOSTIC_CHUNK_CHARS,
-          (part + 1) * DIAGNOSTIC_CHUNK_CHARS,
+          part * EVIDENCE_CHUNK_CHARS,
+          (part + 1) * EVIDENCE_CHUNK_CHARS,
         ),
     );
   }
@@ -207,7 +207,7 @@ function commandEntries(
   const output = [result.stdout, result.stderr]
     .filter((value): value is string => typeof value === "string" && value !== "")
     .join("\n")
-    .slice(0, FAILURE_DIAGNOSTIC_TAIL_CHARS);
+    .slice(0, FAILURE_EVIDENCE_TAIL_CHARS);
   return [
     `[failure diagnostics] ${label}:\n${output ? redactDiagnosticText(output) : "(no output)"}`,
   ];
@@ -228,7 +228,7 @@ export async function collectPreviewServerFailureDiagnostics(input: {
   /** The container-side request record's state, when it was turned on. */
   readRequestTrace?: () => Promise<{ status: unknown; record: unknown }>;
 }): Promise<string[]> {
-  const timeoutMs = input.timeoutMs ?? FAILURE_DIAGNOSTIC_TIMEOUT_MS;
+  const timeoutMs = input.timeoutMs ?? FAILURE_EVIDENCE_TIMEOUT_MS;
   const { session, processId } = input;
   let processFact: ProcessFact = { state: "unknown", detail: "status unknown" };
   let listener: ListenerFact = "unknown";

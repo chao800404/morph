@@ -3171,7 +3171,7 @@ jobs:
       # out the full 180 s ready wait.
       - name: Run preview start failure diagnostics container acceptance
         timeout-minutes: 10
-        id: preview_start_failure_diagnostics_run
+        id: preview_start_failure_evidence_run
         env:
           MORPH_E2E_TRANSPORT: cloudflare-sandbox
           MORPH_E2E_PREVIEW_RUNTIME: start
@@ -3203,8 +3203,8 @@ jobs:
         run: node scripts/check-container-acceptance.mjs "$RUNNER_TEMP/stage3/preview-start-failure-diagnostics/preview-start-failure-diagnostics.json" scripts/container-acceptance-targets/preview-start-failure-diagnostics.mjs
 
       - name: Require preview start failure diagnostics runner handover
-        id: preview_start_failure_diagnostics_handover
-        if: always() && steps.preview_start_failure_diagnostics_run.outcome != 'skipped'
+        id: preview_start_failure_evidence_handover
+        if: always() && steps.preview_start_failure_evidence_run.outcome != 'skipped'
         env:
           MORPH_E2E_LOCK_FILE: /tmp/morph-editor-e2e.lock
         run: node scripts/check-container-run-handover.mjs "$RUNNER_TEMP/stage3/preview-start-failure-diagnostics-handover.json" e2e/preview-start-failure-diagnostics.spec.ts
@@ -3280,7 +3280,7 @@ jobs:
           START_CONTENT_SYNC_HANDOVER_OUTCOME: ${{ steps.start_content_sync_handover.outcome }}
           STARTER_UPGRADE_CASE_E_HANDOVER_OUTCOME: ${{ steps.starter_upgrade_case_e_handover.outcome }}
           PREVIEW_START_TWO_TAB_RACE_HANDOVER_OUTCOME: ${{ steps.preview_start_two_tab_race_handover.outcome }}
-          PREVIEW_START_FAILURE_DIAGNOSTICS_HANDOVER_OUTCOME: ${{ steps.preview_start_failure_diagnostics_handover.outcome }}
+          PREVIEW_START_FAILURE_EVIDENCE_HANDOVER_OUTCOME: ${{ steps.preview_start_failure_evidence_handover.outcome }}
           NATIVE_CONTENT_DEPENDENCY_HANDOVER_OUTCOME: ${{ steps.native_content_dependency_handover.outcome }}
         run: |
           node --input-type=module - "$RUNNER_TEMP/stage3/preview-socket-handover.json" "$RUNNER_TEMP/stage3/start-container-content-sync-handover.json" "$RUNNER_TEMP/stage3/starter-upgrade-case-e-handover.json" "$RUNNER_TEMP/stage3/preview-start-two-tab-race-handover.json" "$RUNNER_TEMP/stage3/preview-start-failure-diagnostics-handover.json" "$RUNNER_TEMP/stage3/native-content-dependency-handover.json" <<'NODE'
@@ -3291,7 +3291,7 @@ jobs:
             ["start-container-content-sync", paths[1], process.env.START_CONTENT_SYNC_HANDOVER_OUTCOME],
             ["starter-upgrade-case-e", paths[2], process.env.STARTER_UPGRADE_CASE_E_HANDOVER_OUTCOME],
             ["preview-start-two-tab-race", paths[3], process.env.PREVIEW_START_TWO_TAB_RACE_HANDOVER_OUTCOME],
-            ["preview-start-failure-diagnostics", paths[4], process.env.PREVIEW_START_FAILURE_DIAGNOSTICS_HANDOVER_OUTCOME],
+            ["preview-start-failure-diagnostics", paths[4], process.env.PREVIEW_START_FAILURE_EVIDENCE_HANDOVER_OUTCOME],
             ["native-content-dependency", paths[5], process.env.NATIVE_CONTENT_DEPENDENCY_HANDOVER_OUTCOME],
           ];
           for (const [name, filename, outcome] of entries) {

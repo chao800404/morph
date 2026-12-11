@@ -157,7 +157,7 @@ const STAGE3_JOBS = {
     },
     {
       label: "preview start failure diagnostics",
-      id: "preview_start_failure_diagnostics",
+      id: "preview_start_failure_evidence",
       window: "preview-start-failure-diagnostics",
       spec: "preview-start-failure-diagnostics.spec.ts",
       target: "preview-start-failure-diagnostics.mjs",
