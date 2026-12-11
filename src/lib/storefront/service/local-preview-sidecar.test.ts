@@ -4,7 +4,11 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { LocalPreviewSidecarClient } from "./local-preview-sidecar-client";
 import { startLocalPreviewSidecar } from "./local-preview-sidecar";
-import { LocalVitePreviewServer } from "../compiler/local-vite-preview-server";
+import {
+  LocalVitePreviewServer,
+  startWorkspacesParent,
+} from "../compiler/local-vite-preview-server";
+import { localThemeToolchainModules } from "../compiler/local-theme-toolchain";
 import { createHash } from "node:crypto";
 import {
   LOCAL_PREVIEW_SIDECAR_DIGEST_HEADER,
@@ -40,6 +44,11 @@ const TOKEN = "t".repeat(48);
 const WORKSPACES_ROOT = path.join(
   process.cwd(),
   ".morph-previews-sidecar-test",
+);
+/** Where this file's Start workspaces are laid out (startWorkspacesParent). */
+const START_ROOT = startWorkspacesParent(
+  WORKSPACES_ROOT,
+  localThemeToolchainModules("tanstack-start"),
 );
 
 let port = 0;
@@ -323,7 +332,7 @@ describe("binary files over the local preview sidecar", () => {
   ];
   const fingerprintOf = (previewId: string) =>
     path.join(
-      WORKSPACES_ROOT,
+      START_ROOT,
       previewId,
       THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
     );
@@ -352,7 +361,7 @@ describe("binary files over the local preview sidecar", () => {
 
     // On disk, in the workspace the start laid out.
     const onDisk = await fs.readFile(
-      path.join(WORKSPACES_ROOT, "preview-1", "public/images/hero.png"),
+      path.join(START_ROOT, "preview-1", "public/images/hero.png"),
     );
     expect(Buffer.compare(onDisk, bytes)).toBe(0);
 
@@ -392,7 +401,7 @@ describe("binary files over the local preview sidecar", () => {
   });
 
   it("does not commit a workspace whose binary files were never staged", async () => {
-    await removeTree(path.join(WORKSPACES_ROOT, "preview-2"));
+    await removeTree(path.join(START_ROOT, "preview-2"));
     await removeTree(
       path.join(WORKSPACES_ROOT, ".binary-staging", "preview-2"),
     );
@@ -422,7 +431,7 @@ describe("binary files over the local preview sidecar", () => {
   });
 
   it("does not commit a workspace from staged bytes changed on disk", async () => {
-    await removeTree(path.join(WORKSPACES_ROOT, "preview-2"));
+    await removeTree(path.join(START_ROOT, "preview-2"));
     const bytes = png(64, 5);
     expect((await stage("preview-2", bytes)).status).toBe(200);
     await fs.writeFile(
@@ -447,7 +456,7 @@ describe("binary files over the local preview sidecar", () => {
       png(64, 6),
     );
     await client.stop("preview-2");
-    await removeTree(path.join(WORKSPACES_ROOT, "preview-2"));
+    await removeTree(path.join(START_ROOT, "preview-2"));
     const response = await fetch(`${sidecar.origin}/start`, {
       method: "POST",
       headers: {
@@ -492,7 +501,7 @@ describe("the local preview workspace lifecycle", () => {
     fs
       .readFile(
         path.join(
-          WORKSPACES_ROOT,
+          START_ROOT,
           previewId,
           THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
         ),
@@ -512,7 +521,7 @@ describe("the local preview workspace lifecycle", () => {
   };
 
   it("withdraws the marker before a start rewrites anything", async () => {
-    await removeTree(path.join(WORKSPACES_ROOT, "preview-3"));
+    await removeTree(path.join(START_ROOT, "preview-3"));
     const first = await client.start({
       ...startInput(),
       previewId: "preview-3",
@@ -562,7 +571,7 @@ describe("the local preview workspace lifecycle", () => {
       toolchainRoot: process.cwd(),
     });
     const previewId = "preview-stale";
-    await removeTree(path.join(WORKSPACES_ROOT, previewId));
+    await removeTree(path.join(START_ROOT, previewId));
     const page = THEME.find((file) => file.path === "src/pages/index.tsx")!;
     const at = (version: number) => ({
       previewId,
@@ -574,7 +583,7 @@ describe("the local preview workspace lifecycle", () => {
     });
     const onDisk = () =>
       fs.readFile(
-        path.join(WORKSPACES_ROOT, previewId, "src/pages/index.tsx"),
+        path.join(START_ROOT, previewId, "src/pages/index.tsx"),
         "utf8",
       );
     try {
@@ -593,7 +602,7 @@ describe("the local preview workspace lifecycle", () => {
       expect((await server.start(at(5))).ok).toBe(true);
     } finally {
       await server.stop(previewId);
-      await removeTree(path.join(WORKSPACES_ROOT, previewId));
+      await removeTree(path.join(START_ROOT, previewId));
     }
   });
 
@@ -603,7 +612,7 @@ describe("the local preview workspace lifecycle", () => {
       toolchainRoot: process.cwd(),
     });
     const previewId = "preview-queue";
-    await removeTree(path.join(WORKSPACES_ROOT, previewId));
+    await removeTree(path.join(START_ROOT, previewId));
     const base = {
       previewId,
       entry: "src/pages/index.tsx",
@@ -655,14 +664,14 @@ describe("the local preview workspace lifecycle", () => {
       // and the marker no longer vouches for the start's plan alone.
       expect(
         await fs.readFile(
-          path.join(WORKSPACES_ROOT, previewId, "src/pages/index.tsx"),
+          path.join(START_ROOT, previewId, "src/pages/index.tsx"),
           "utf8",
         ),
       ).toBe(edited);
       expect(await markerOf(previewId)).toBe("dirty");
     } finally {
       await server.stop(previewId);
-      await removeTree(path.join(WORKSPACES_ROOT, previewId));
+      await removeTree(path.join(START_ROOT, previewId));
     }
   });
 });

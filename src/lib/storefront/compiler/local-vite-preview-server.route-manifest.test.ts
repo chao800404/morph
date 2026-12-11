@@ -114,10 +114,7 @@ describe("the local Start preview records the route manifest", () => {
       // The dev server's watcher runs the generator; the Host reads after.
       let judged = judgeStartRouteManifest({ text: null, files: [] });
       for (let attempt = 0; attempt < 100; attempt += 1) {
-        const root = path.join(
-          WORKSPACES_ROOT,
-          (await fs.readdir(WORKSPACES_ROOT))[0]!,
-        );
+        const root = server.workspaceRootFor(PREVIEW_ID);
         const laidOut = await Promise.all(
           [...THEME, about]
             .filter((file) => file.path.startsWith("src/routes/"))
@@ -184,27 +181,8 @@ describe("the local Start preview records the route manifest", () => {
     ).toEqual({ kind: "absent" });
 
     // The running preview's own oversized record is refused the same way.
-    // The running preview's workspace is the entry that holds a record; the
-    // root may hold other entries, in no particular order.
-    const holders: string[] = [];
-    for (const name of await fs.readdir(WORKSPACES_ROOT)) {
-      if (name === "bounded-read") continue;
-      const candidate = path.join(
-        WORKSPACES_ROOT,
-        name,
-        ROUTE_MANIFEST_RECORD_PATH,
-      );
-      if (
-        await fs.stat(candidate).then(
-          (s) => s.isFile(),
-          () => false,
-        )
-      ) {
-        holders.push(candidate);
-      }
-    }
-    expect(holders).toHaveLength(1);
-    const own = holders[0]!;
+    const root = server.workspaceRootFor(PREVIEW_ID);
+    const own = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
     const kept = await fs.readFile(own, "utf8");
     await fs.writeFile(own, "x".repeat(256 * 1024 + 1));
     expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
@@ -222,12 +200,7 @@ describe("the local Start preview records the route manifest", () => {
     "removes the record when the same preview is started client-only: no stale record is left to read",
     { timeout: 180_000 },
     async () => {
-      const root = path.join(
-        WORKSPACES_ROOT,
-        (await fs.readdir(WORKSPACES_ROOT)).find(
-          (name) => name !== "bounded-read",
-        )!,
-      );
+      const root = server.workspaceRootFor(PREVIEW_ID);
       const record = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
       expect(await fs.readFile(record, "utf8")).toContain(
         "morph.route-manifest",

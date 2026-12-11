@@ -12,7 +12,8 @@
 // parent names in MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES (without it, from
 // `<root>/node_modules`), so this runs the packages a container runs and
 // never the checkout's. The workspace's own imports reach the same install
-// through the link the parent writes one level above the workspace.
+// through the link the parent writes in the workspace's own parent directory
+// (startWorkspacesParent in local-vite-preview-server.ts).
 //
 // argv: <root> <host> <port> [<served timing>]. Sends
 // { type: "ready", port, servedTiming, cacheDir } once listening, { type: "error",

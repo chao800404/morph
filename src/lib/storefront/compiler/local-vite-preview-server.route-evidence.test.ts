@@ -8,7 +8,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 
 import { ROUTE_GATE_PROBE_SCRIPT } from "./cloudflare-sandbox-vite-preview-server";
-import { LocalVitePreviewServer } from "./local-vite-preview-server";
+import {
+  LocalVitePreviewServer,
+  startWorkspacesParent,
+} from "./local-vite-preview-server";
+import { localThemeToolchainModules } from "./local-theme-toolchain";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { previewContentAsCoreWrites } from "./theme-preview-content.test-support";
 import {
@@ -42,7 +46,12 @@ const WORKSPACES_ROOT = path.join(
   ".morph-previews-route-evidence-test",
 );
 const PREVIEW_ID = "route-evidence-test";
-const WORKSPACE = path.join(WORKSPACES_ROOT, PREVIEW_ID);
+/** Where this file's Start workspaces are laid out (startWorkspacesParent). */
+const START_ROOT = startWorkspacesParent(
+  WORKSPACES_ROOT,
+  localThemeToolchainModules("tanstack-start"),
+);
+const WORKSPACE = path.join(START_ROOT, PREVIEW_ID);
 
 const SPLAT = {
   path: "src/routes/$.tsx",

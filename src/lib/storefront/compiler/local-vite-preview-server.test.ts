@@ -7,8 +7,11 @@ import {
   LOCAL_PREVIEW_HOST,
   LocalVitePreviewServer,
   isLoopbackPreviewHostname,
-  linkStartToolchainModules,
+  clearStartWorkspaceModules,
+  ensureStartToolchainParent,
   linkToolchainModules,
+  previewIdProblem,
+  startWorkspacesParent,
 } from "./local-vite-preview-server";
 import {
   localPreviewViteCacheDir,
@@ -30,9 +33,10 @@ import {
  * editor can be exercised against something that really serves a Theme, so a
  * test that stubbed Vite would only prove the bookkeeping around a stub.
  *
- * The generated config imports the pinned toolchain. The transport links each
- * workspace's `node_modules` to the Start toolchain installed under its
- * checkout (sandbox/toolchains/, `pnpm toolchain:start`), never to the Morph
+ * The generated config imports the pinned toolchain. The transport lays each
+ * Start workspace out in a parent whose `node_modules` links to the Start
+ * toolchain installed under its checkout (sandbox/toolchains/,
+ * `pnpm toolchain:start`; startWorkspacesParent), never to the Morph
  * app's own packages; a checkout without that install is refused with
  * `LOCAL_PREVIEW_TOOLCHAIN_MISSING` rather than failing later.
  */
@@ -604,11 +608,18 @@ describe("the local Live Preview transport", () => {
     const started = await start(server, { previewId });
     expectStarted(started);
     // A Start workspace has no node_modules of its own: the toolchain is
-    // linked one level up (linkStartToolchainModules).
+    // linked in the private parent the workspace lives in
+    // (ensureStartToolchainParent), keyed by that toolchain.
+    const toolchain = localThemeToolchainModules("tanstack-start");
+    const parent = path.dirname(server.workspaceRootFor(previewId));
+    expect(parent).toBe(startWorkspacesParent(workspacesRoot, toolchain));
     expect(await fs.lstat(modules).catch(() => null)).toBeNull();
-    expect(await fs.readlink(path.join(workspacesRoot, "node_modules"))).toBe(
-      localThemeToolchainModules("tanstack-start"),
-    );
+    expect(await fs.readlink(path.join(parent, "node_modules"))).toBe(toolchain);
+    // Nothing a sibling workspace (Astro's, directly under the root) finds
+    // by walking up.
+    expect(
+      await fs.lstat(path.join(workspacesRoot, "node_modules")).catch(() => null),
+    ).toBeNull();
     expect((await fetch(started.url)).status).toBe(200);
     // Moved aside, not deleted, and kept by the start's stale-file cleanup.
     const aside = await legacyAside(server.workspaceRootFor(previewId));
@@ -920,7 +931,7 @@ describe("linking a workspace's node_modules to the toolchain", () => {
   });
 });
 
-describe("linking a Start workspace's toolchain one level up", () => {
+describe("a Start workspace's private toolchain parent", () => {
   const roots: string[] = [];
   afterEach(async () => {
     for (const root of roots.splice(0)) {
@@ -933,44 +944,103 @@ describe("linking a Start workspace's toolchain one level up", () => {
     const toolchain = path.join(workspaces, "..", path.basename(workspaces) + "-toolchain");
     roots.push(toolchain);
     await fs.mkdir(toolchain);
-    const root = path.join(workspaces, "theme-a");
-    await fs.mkdir(root);
+    const parent = startWorkspacesParent(workspaces, toolchain);
+    const root = path.join(parent, "theme-a");
     return {
       workspaces,
       toolchain,
+      parent,
       root,
-      shared: path.join(workspaces, "node_modules"),
+      link: path.join(parent, "node_modules"),
       own: path.join(root, "node_modules"),
     };
   };
   const entries = async (dir: string) => (await fs.readdir(dir)).sort();
 
-  it("links the toolchain beside the workspace and leaves the workspace without node_modules", async () => {
-    // Tailwind scans the whole workspace and follows a node_modules link
-    // into the toolchain install; nothing of the toolchain may be in it.
-    const { workspaces, toolchain, root, shared, own } = await layout();
-    await linkStartToolchainModules(root, workspaces, toolchain);
-    expect(await fs.readlink(shared)).toBe(toolchain);
-    expect(await fs.lstat(own).catch(() => null)).toBeNull();
-    // No staged link left behind.
-    expect(await entries(workspaces)).toEqual(["node_modules", "theme-a"]);
+  it("is named for the framework and the toolchain, so two installs never share one", async () => {
+    const { workspaces, toolchain, parent } = await layout();
+    expect(path.dirname(parent)).toBe(workspaces);
+    // Dot-first: no preview id can name it (previewIdProblem).
+    expect(path.basename(parent)).toMatch(/^\.start-[0-9a-f]{16}$/);
+    expect(startWorkspacesParent(workspaces, toolchain)).toBe(parent);
+    expect(
+      startWorkspacesParent(workspaces, path.join(toolchain, "..", "other")),
+    ).not.toBe(parent);
   });
 
-  it("removes a link an earlier start wrote in the workspace", async () => {
-    const { workspaces, toolchain, root, shared, own } = await layout();
-    await fs.symlink(toolchain, own, "dir");
-    await linkStartToolchainModules(root, workspaces, toolchain);
+  it("links the toolchain once in the parent, never in the workspace or the workspaces root", async () => {
+    // Tailwind scans the whole workspace and follows a node_modules link
+    // into the toolchain install; nothing of the toolchain may be in it. A
+    // sibling Astro workspace walks up through the workspaces root, so
+    // nothing may be there either.
+    const { workspaces, toolchain, parent, root, link, own } = await layout();
+    await ensureStartToolchainParent(parent, toolchain);
+    expect(await fs.readlink(link)).toBe(toolchain);
+    expect(await entries(parent)).toEqual(["node_modules"]);
+    expect(await entries(workspaces)).toEqual([path.basename(parent)]);
+
+    await fs.mkdir(root);
+    await clearStartWorkspaceModules(root);
     expect(await fs.lstat(own).catch(() => null)).toBeNull();
-    expect(await fs.readlink(shared)).toBe(toolchain);
-    // The toolchain itself is untouched.
+
+    // Asked again, the link already there is kept as it is.
+    const before = await fs.lstat(link);
+    await ensureStartToolchainParent(parent, toolchain);
+    const after = await fs.lstat(link);
+    expect(after.ino).toBe(before.ino);
+    expect(await entries(parent)).toEqual(["node_modules", "theme-a"]);
+  });
+
+  it("refuses, and never retargets, a link in the parent to another install", async () => {
+    // A running preview's later lookups go through this link: replacing it
+    // would move that preview onto packages it was not started with.
+    const { workspaces, toolchain, parent, link } = await layout();
+    const other = path.join(workspaces, "other-modules");
+    await fs.mkdir(other);
+    await fs.mkdir(parent);
+    await fs.symlink(other, link, "dir");
+    await expect(ensureStartToolchainParent(parent, toolchain)).rejects.toThrow(
+      /LOCAL_PREVIEW_TOOLCHAIN_PARENT: /,
+    );
+    expect(await fs.readlink(link)).toBe(other);
+  });
+
+  it("refuses a real directory in the link's place, and leaves it", async () => {
+    const { toolchain, parent, link } = await layout();
+    await fs.mkdir(path.join(link, "left-pad"), { recursive: true });
+    await expect(ensureStartToolchainParent(parent, toolchain)).rejects.toThrow(
+      /LOCAL_PREVIEW_TOOLCHAIN_PARENT: /,
+    );
+    expect((await fs.lstat(link)).isDirectory()).toBe(true);
+    expect(await entries(link)).toEqual(["left-pad"]);
+  });
+
+  it("refuses a parent that is a symbolic link, and writes nothing through it", async () => {
+    const { workspaces, toolchain, parent } = await layout();
+    const elsewhere = path.join(workspaces, "elsewhere");
+    await fs.mkdir(elsewhere);
+    await fs.symlink(elsewhere, parent, "dir");
+    await expect(ensureStartToolchainParent(parent, toolchain)).rejects.toThrow(
+      /LOCAL_PREVIEW_TOOLCHAIN_PARENT: /,
+    );
+    expect(await entries(elsewhere)).toEqual([]);
+  });
+
+  it("removes a link an earlier start wrote in the workspace, and leaves its target", async () => {
+    const { toolchain, parent, root, own } = await layout();
+    await ensureStartToolchainParent(parent, toolchain);
+    await fs.mkdir(root);
+    await fs.symlink(toolchain, own, "dir");
+    await clearStartWorkspaceModules(root);
+    expect(await fs.lstat(own).catch(() => null)).toBeNull();
     expect((await fs.stat(toolchain)).isDirectory()).toBe(true);
   });
 
   it("moves a legacy directory of Vite's own entries aside, and refuses anything else", async () => {
-    const { workspaces, toolchain, root, own } = await layout();
+    const { root, own } = await layout();
     await fs.mkdir(path.join(own, ".vite", "deps"), { recursive: true });
     await fs.writeFile(path.join(own, ".vite", "deps", "keep.txt"), "mine");
-    await linkStartToolchainModules(root, workspaces, toolchain);
+    await clearStartWorkspaceModules(root);
     expect(await fs.lstat(own).catch(() => null)).toBeNull();
     const aside = await legacyAside(root);
     expect(aside).toHaveLength(1);
@@ -981,28 +1051,68 @@ describe("linking a Start workspace's toolchain one level up", () => {
     const foreign = path.join(own, "left-pad", "package.json");
     await fs.mkdir(path.dirname(foreign), { recursive: true });
     await fs.writeFile(foreign, "{}");
-    await expect(
-      linkStartToolchainModules(root, workspaces, toolchain),
-    ).rejects.toThrow(/LOCAL_PREVIEW_WORKSPACE_MODULES: .*"left-pad"/);
+    await expect(clearStartWorkspaceModules(root)).rejects.toThrow(
+      /LOCAL_PREVIEW_WORKSPACE_MODULES: .*"left-pad"/,
+    );
     expect(await fs.readFile(foreign, "utf8")).toBe("{}");
   });
+});
 
-  it("keeps a shared link that is already right, replaces one to elsewhere, and refuses a real directory there", async () => {
-    const { workspaces, toolchain, root, shared } = await layout();
-    await linkStartToolchainModules(root, workspaces, toolchain);
-    const other = path.join(workspaces, "other-modules");
-    await fs.mkdir(other);
-    await linkStartToolchainModules(root, workspaces, other);
-    expect(await fs.readlink(shared)).toBe(other);
-    await linkStartToolchainModules(root, workspaces, other);
-    expect(await fs.readlink(shared)).toBe(other);
+describe("the preview ids a local workspace may be named by", () => {
+  it("accepts the ids Morph derives and the plain names tests use", () => {
+    for (const id of [
+      "0123456789abcdef0123456789abcdef",
+      "theme-a-user-1",
+      "astro-local-preview",
+      "preview_1",
+      "a.b",
+    ]) {
+      expect(previewIdProblem(id)).toBeNull();
+    }
+  });
 
-    await fs.unlink(shared);
-    await fs.mkdir(path.join(shared, "left-pad"), { recursive: true });
-    await expect(
-      linkStartToolchainModules(root, workspaces, toolchain),
-    ).rejects.toThrow(/LOCAL_PREVIEW_WORKSPACES_MODULES/);
-    expect((await fs.lstat(shared)).isDirectory()).toBe(true);
-    expect(await entries(shared)).toEqual(["left-pad"]);
+  it("refuses a reserved name, a dot-name, and anything that would have to be rewritten", () => {
+    for (const id of [
+      "node_modules",
+      "Node_Modules",
+      ".start-0123456789abcdef",
+      ".binary-staging",
+      ".hidden",
+      ".",
+      "..",
+      "../x",
+      "a/b",
+      "a\\b",
+      "a b",
+      "",
+      "x".repeat(121),
+    ]) {
+      expect(previewIdProblem(id), JSON.stringify(id)).not.toBeNull();
+    }
+  });
+
+  it("refuses such an id before anything is on disk, and names no workspace for it", async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "morph-preview-id-"));
+    outsideRoots.push(outside);
+    const root = path.join(outside, "workspaces");
+    const server = newServer({ workspacesRoot: root });
+    for (const previewId of ["node_modules", ".start-x", "../escape", "a/b"]) {
+      const started = await start(server, { previewId });
+      expect(started).toMatchObject({ ok: false, stage: "preview-id" });
+      if (started.ok) return;
+      expect(started.errorMessage).toMatch(/^LOCAL_PREVIEW_ID_REFUSED: /);
+      expect(() => server.workspaceRootFor(previewId)).toThrow(
+        /LOCAL_PREVIEW_ID_REFUSED/,
+      );
+      await expect(
+        server.stageBinary({
+          previewId,
+          digest: "0".repeat(64),
+          sizeBytes: 0,
+          bytes: new Uint8Array(),
+        }),
+      ).rejects.toThrow(/BINARY_STAGE_REFUSED/);
+    }
+    expect(await fs.readdir(outside)).toEqual([]);
   });
 });

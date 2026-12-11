@@ -90,6 +90,32 @@ describe("materializing a Theme workspace into a local directory", () => {
       writer.writeFile("/workspace/../outside.txt", "nope"),
     ).rejects.toThrow(/outside the root/);
   });
+
+  it("refuses a workspace root that is a symbolic link, and reconciles nothing through it", async () => {
+    // Reconciliation deletes every file a plan does not name. Through a link
+    // that would be the files of whatever the link points at (a toolchain
+    // install, once a preview id could name one).
+    const { root } = await workspace();
+    const target = path.join(root, "target");
+    await fs.mkdir(path.join(target, "pkg"), { recursive: true });
+    await fs.writeFile(path.join(target, "pkg", "index.js"), "kept");
+    const linked = path.join(root, "linked");
+    await fs.symlink(target, linked, "dir");
+    const writer = new LocalThemeWorkspaceWriter({ root: linked });
+
+    await expect(
+      materializeThemeSandboxWorkspace(writer, [
+        { path: "/workspace/src/routes/index.tsx", content: "index" },
+      ]),
+    ).rejects.toThrow(/LOCAL_PREVIEW_WORKSPACE_ROOT_LINK/);
+    await expect(
+      writer.deleteFile("/workspace/pkg/index.js"),
+    ).rejects.toThrow(/LOCAL_PREVIEW_WORKSPACE_ROOT_LINK/);
+    await expect(
+      fs.readFile(path.join(target, "pkg", "index.js"), "utf8"),
+    ).resolves.toBe("kept");
+    expect((await fs.readdir(target)).sort()).toEqual(["pkg"]);
+  });
 });
 
 /**

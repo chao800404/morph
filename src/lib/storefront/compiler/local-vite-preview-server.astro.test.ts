@@ -100,7 +100,7 @@ async function snapshot(headline: string, contentTicket: number) {
  */
 async function stampedInstance() {
   const text = await fs.readFile(
-    path.join(server.workspaceRootFor(PREVIEW_ID), ".morph-preview-content.json"),
+    path.join(server.workspaceRootFor(PREVIEW_ID, "astro"), ".morph-preview-content.json"),
     "utf8",
   );
   const instance = (JSON.parse(text) as { previewInstance?: unknown })
@@ -234,7 +234,7 @@ describe.skipIf(!available)(
       );
       // The record of whatever page the other cases left live.astro with.
       const live = await fs.readFile(
-        path.join(server.workspaceRootFor(PREVIEW_ID), "src/pages/live.astro"),
+        path.join(server.workspaceRootFor(PREVIEW_ID, "astro"), "src/pages/live.astro"),
         "utf8",
       );
       const current = now.map((file) =>
@@ -258,9 +258,25 @@ describe.skipIf(!available)(
     it("keeps Miniflare state out of the workspace", () => {
       expect(
         fsSync.existsSync(
-          path.join(server.workspaceRootFor(PREVIEW_ID), ".wrangler"),
+          path.join(server.workspaceRootFor(PREVIEW_ID, "astro"), ".wrangler"),
         ),
       ).toBe(false);
+    });
+
+    it("keeps its toolchain link in its own workspace, directly under the root, where no Start link is an ancestor", async () => {
+      // A Start workspace's toolchain is linked in a private parent of its
+      // own (`.start-<toolchain>`), never in the root an Astro workspace
+      // walks up through: a package Astro's install lacks must not resolve
+      // from Start's.
+      const workspace = server.workspaceRootFor(PREVIEW_ID, "astro");
+      expect(path.dirname(workspace)).toBe(WORKSPACES_ROOT);
+      expect(await fs.readlink(path.join(workspace, "node_modules"))).toBe(
+        path.join(process.cwd(), "sandbox/toolchains/astro-7.3/node_modules"),
+      );
+      expect(
+        await fs.lstat(path.join(WORKSPACES_ROOT, "node_modules")).catch(() => null),
+      ).toBeNull();
+      expect(server.workspaceRootFor(PREVIEW_ID)).not.toBe(workspace);
     });
 
     it("refuses a read outside the workspace", async () => {
@@ -377,7 +393,7 @@ describe.skipIf(!available)(
 
     it("is confirmed only by the dev server it was written to", async () => {
       const contentFile = path.join(
-        server.workspaceRootFor(PREVIEW_ID),
+        server.workspaceRootFor(PREVIEW_ID, "astro"),
         ".morph-preview-content.json",
       );
       // F (105) as another server wrote it: the Worker now reads a file that

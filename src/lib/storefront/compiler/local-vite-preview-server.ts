@@ -29,6 +29,7 @@ import {
 } from "./preview-write-fence";
 import {
   resolveThemeFramework,
+  UNRECORDED_THEME_FRAMEWORK,
   type ThemeFrameworkAdapter,
 } from "../theme-framework";
 import {
@@ -346,61 +347,102 @@ export async function linkToolchainModules(
 }
 
 /**
- * Gives a Start workspace its toolchain's packages from one level up: links
- * `<workspacesRoot>/node_modules` to them, and leaves no `node_modules` in
- * the workspace itself (a link an earlier start wrote there is removed; a
- * legacy directory is moved aside or refused, as `linkToolchainModules`
- * does).
+ * The directory every Start workspace that runs on the toolchain at
+ * `modules` lives in, under `workspacesRoot`: `.start-<id>`, where `<id>` is
+ * named by the toolchain's path. Its `node_modules` is the one link to that
+ * toolchain (`ensureStartToolchainParent`); the workspaces in it have none of
+ * their own.
  *
- * Why not in the workspace: Tailwind's Vite plugin finds class names by
- * scanning the whole Vite root, and its scanner follows symlinks and, outside
- * a git repository, skips no `node_modules`. A `node_modules` link in the
- * workspace made it read the whole toolchain install on every scan
- * (measured on 437f6e5: 27,651 files and 3.2 s, against 87 files and 47 ms
- * without the link), and the first page of a new workspace waited for it: a
- * cold start of a captured E2E workspace answered its client entry after
- * 6.7-7.7 s with the link in the workspace and 0.4-0.5 s with it one level
- * up. Every E2E test that opens a new Theme paid that. Node and Vite find the
- * packages by walking up from the workspace, as they found the checkout's
- * own before the toolchain moved out of it; the link one level up is found
- * first, and is written before every Start server, so a Start workspace
- * never resolves the Morph app's packages.
+ * Why the toolchain is not linked in the workspace: Tailwind's Vite plugin
+ * finds class names by scanning the whole Vite root, and its scanner follows
+ * symlinks and, outside a git repository, skips no `node_modules`. A
+ * `node_modules` link in the workspace made it read the whole toolchain
+ * install on every scan (measured on 437f6e5: 27,651 files and 3.2 s, against
+ * 87 files and 47 ms without the link), and the first page of a new
+ * workspace waited for it: a cold start of a captured E2E workspace answered
+ * its client entry after 6.7-7.7 s with the link in the workspace and
+ * 0.4-0.5 s with it one level up. Node and Vite find the packages by walking
+ * up from the workspace, and the parent's link is the first `node_modules`
+ * they reach.
  *
- * Every Start workspace under one root uses this checkout's one Start
- * toolchain, so the link is shared; it is replaced by one rename, so a
- * concurrent start never sees it missing. Each preview's Vite cache stays in
- * its own workspace (`localPreviewViteCacheDir`). A framework with its own
- * dev server (Astro) keeps its link in its workspace (`linkToolchainModules`).
+ * Why a parent of its own, not `workspacesRoot` itself: one link shared by
+ * every workspace under the root could be retargeted by a start from another
+ * checkout with another install while a preview is running on the first (its
+ * later lookups would then resolve the second); and a sibling workspace of
+ * another framework (Astro's, directly under the root) would find Start's
+ * packages by walking up past its own install. Named by the toolchain, a
+ * parent is only ever linked to one install, and nothing but Start
+ * workspaces is under it. Dot-first, so no preview id can name it
+ * (`previewIdProblem`).
  */
-export async function linkStartToolchainModules(
-  root: string,
+export function startWorkspacesParent(
   workspacesRoot: string,
   modules: string,
+): string {
+  const id = createHash("sha256")
+    .update(path.resolve(modules))
+    .digest("hex")
+    .slice(0, 16);
+  return path.join(workspacesRoot, `.start-${id}`);
+}
+
+/**
+ * Makes `parent` (`startWorkspacesParent`) a real directory whose
+ * `node_modules` links to `modules`, before any workspace in it is laid out.
+ *
+ * The link is written once, by creating it where nothing is (a symlink is
+ * created whole or not at all, and never over an existing name), and never
+ * replaced: a link already there to `modules` is kept as it is, and anything
+ * else there (a link to another install, a real directory) is refused and
+ * left as it is, as is a parent that is not a real directory. Two starts at
+ * once both find the one link.
+ */
+export async function ensureStartToolchainParent(
+  parent: string,
+  modules: string,
+): Promise<void> {
+  const refuse = (what: string): never => {
+    throw new Error(
+      `LOCAL_PREVIEW_TOOLCHAIN_PARENT: ${what}. Morph writes this directory and its one link itself; remove it to have it written again.`,
+    );
+  };
+  const isRealDirectory = async () =>
+    (await fs.lstat(parent).catch(() => null))?.isDirectory() ?? null;
+  if ((await isRealDirectory()) === false) {
+    refuse(`"${parent}" is not a directory`);
+  }
+  await fs.mkdir(parent, { recursive: true });
+  if ((await isRealDirectory()) !== true) {
+    refuse(`"${parent}" is not a directory`);
+  }
+  const link = path.join(parent, "node_modules");
+  try {
+    await fs.symlink(modules, link, "dir");
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const existing = await fs.lstat(link);
+  if (!existing.isSymbolicLink()) {
+    refuse(`"${link}" is not the toolchain link`);
+  }
+  const target = await fs.readlink(link);
+  if (target !== modules) {
+    refuse(`"${link}" links to "${target}", not to "${modules}"`);
+  }
+}
+
+/**
+ * Leaves a Start workspace without a `node_modules` of its own (see
+ * `startWorkspacesParent`): a link an earlier start wrote there is removed
+ * (its target is not touched); a legacy directory is moved aside or refused,
+ * as `linkToolchainModules` does. Only after `ensureStartToolchainParent`, so
+ * the workspace never resolves a package past its parent's link.
+ */
+export async function clearStartWorkspaceModules(
+  root: string,
   hooks: Readonly<{ afterCheck?: () => Promise<void> }> = {},
 ): Promise<void> {
-  const shared = path.join(workspacesRoot, "node_modules");
-  const current = await fs.lstat(shared).catch(() => null);
-  if (current && !current.isSymbolicLink()) {
-    throw new Error(
-      `LOCAL_PREVIEW_WORKSPACES_MODULES: "${shared}" is not the toolchain link Morph writes. Remove it; Morph links the Start toolchain there itself.`,
-    );
-  }
-  if (!current || (await fs.readlink(shared)) !== modules) {
-    await fs.mkdir(workspacesRoot, { recursive: true });
-    const staged = path.join(
-      workspacesRoot,
-      `.node_modules.link-${process.pid}-${randomUUID().slice(0, 8)}`,
-    );
-    await fs.symlink(modules, staged, "dir");
-    try {
-      await fs.rename(staged, shared);
-    } catch (error) {
-      await fs.unlink(staged).catch(() => undefined);
-      throw error;
-    }
-  }
-  // Only once the shared link is in place, so this workspace never resolves
-  // a package past it.
   if (await moveLegacyModulesAside(root, hooks)) {
     await fs.unlink(path.join(root, "node_modules"));
   }
@@ -575,16 +617,39 @@ function withReadyTimeout<T>(
   });
 }
 
-/**
- * A preview id as a single directory name.
- *
- * The id is derived server-side, so this is not the boundary that keeps a
- * hostile path out — it is what stops two different ids from landing in one
- * directory, or one id from climbing out of the workspaces root.
- */
 const SHA256_DIGEST = /^[0-9a-f]{64}$/;
-/** Names `workspaceDirectoryName` would leave unchanged. */
-const STAGED_PREVIEW_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
+/**
+ * A preview id that is its own directory name: what Morph derives (32 hex
+ * digits, theme-preview-session-id.ts) and the plain names tests use. Never
+ * dot-first: the directories Morph keeps beside the workspaces
+ * (`.start-<toolchain>`, `.binary-staging`) are, so no id can name one.
+ */
+const PREVIEW_ID_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
+/**
+ * Names a workspace may never have, compared without case (a macOS checkout
+ * folds it): a `node_modules` among the workspaces is found by every sibling
+ * walking up for a package, and was once the toolchain link itself.
+ */
+const RESERVED_PREVIEW_IDS: ReadonlySet<string> = new Set(["node_modules"]);
+
+/**
+ * Why a preview id cannot name a local workspace, or null.
+ *
+ * Refused, not rewritten: a name that had to be made safe is not the
+ * preview the caller meant, and two ids rewritten alike would share one
+ * workspace. Asked before anything is read or written for the id; an
+ * authenticated sidecar caller can send any string here, even if the editor
+ * only ever sends derived ids.
+ */
+export function previewIdProblem(previewId: string): string | null {
+  if (!PREVIEW_ID_NAME.test(previewId)) {
+    return `${JSON.stringify(previewId.slice(0, 130))} is not a preview id (letters, digits, "-", "_" and ".", not first, at most 120)`;
+  }
+  if (RESERVED_PREVIEW_IDS.has(previewId.toLowerCase())) {
+    return `"${previewId}" is a reserved name`;
+  }
+  return null;
+}
 
 /** The largest staged file: the per-file quota of `public/`. */
 const LOCAL_PREVIEW_MAX_BINARY_BYTES = 5 * 1024 * 1024;
@@ -600,10 +665,11 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** A preview id as its directory name; throws for one `previewIdProblem` refuses. */
 function workspaceDirectoryName(previewId: string): string {
-  const safe = previewId.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "-");
-  if (!safe) throw new Error("A preview needs an id to be addressed by.");
-  return safe.slice(0, 120);
+  const problem = previewIdProblem(previewId);
+  if (problem) throw new Error(`LOCAL_PREVIEW_ID_REFUSED: ${problem}.`);
+  return previewId;
 }
 
 /**
@@ -772,9 +838,39 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     this.stagedGraceMs = options.stagedGraceMs ?? 10 * 60 * 1000;
   }
 
-  /** The host path a preview's workspace lives in. */
-  workspaceRootFor(previewId: string): string {
-    return path.join(this.workspacesRoot, workspaceDirectoryName(previewId));
+  /**
+   * The host path a preview's workspace lives in, for the framework its Theme
+   * records (Start when none): a Start workspace in the private parent of its
+   * toolchain (`startWorkspacesParent`), a framework with its own dev server
+   * (Astro) directly under the workspaces root. Throws for an id
+   * `previewIdProblem` refuses. Everything after a start uses the root that
+   * start recorded (`RunningPreview.root`).
+   */
+  workspaceRootFor(
+    previewId: string,
+    framework: string = UNRECORDED_THEME_FRAMEWORK,
+  ): string {
+    const resolved = resolveThemeFramework(framework, { astroThemes: true });
+    if (!resolved.ok) throw new Error(resolved.message);
+    return this.workspaceRootIn(previewId, resolved.framework);
+  }
+
+  private workspaceRootIn(
+    previewId: string,
+    framework: ThemeFrameworkAdapter,
+  ): string {
+    const name = workspaceDirectoryName(previewId);
+    return framework.preview.devServer
+      ? path.join(this.workspacesRoot, name)
+      : path.join(this.startWorkspacesParentFor(framework), name);
+  }
+
+  /** See `startWorkspacesParent`. */
+  private startWorkspacesParentFor(framework: ThemeFrameworkAdapter): string {
+    return startWorkspacesParent(
+      this.workspacesRoot,
+      path.join(this.toolchainRootFor(framework), "node_modules"),
+    );
   }
 
   /**
@@ -785,9 +881,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    * sandbox/toolchains/ (`pnpm toolchain:start`, `pnpm toolchain:astro`), so
    * a local preview runs what a container runs; a workspace reaches it
    * through the `node_modules` link this transport writes (in the workspace,
-   * or for Start one level up), never the Morph app's own packages. Without it the start is refused in
-   * one sentence, instead of failing as a resolution error several layers
-   * down that reads like a Theme bug.
+   * or for Start in its private parent), never the Morph app's own packages.
+   * Without it the start is refused in one sentence, instead of failing as a
+   * resolution error several layers down that reads like a Theme bug.
    */
   private toolchainProblem(framework: ThemeFrameworkAdapter): string | null {
     const problem = localThemeToolchainProblem(framework.id, this.toolchainRoot);
@@ -831,8 +927,19 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     input: StartPreviewServerInput,
   ): Promise<StartPreviewServerResult> {
     const requestStartedAt = Date.now();
-    this.touch(input.previewId);
     const logs: string[] = [];
+    // The id names a directory: refused before anything is read, written or
+    // recorded for it (`previewIdProblem`).
+    const idProblem = previewIdProblem(input.previewId);
+    if (idProblem) {
+      return {
+        ok: false,
+        stage: "preview-id",
+        errorMessage: `LOCAL_PREVIEW_ID_REFUSED: ${idProblem}.`,
+        logs,
+      };
+    }
+    this.touch(input.previewId);
     const addLog = boundedPreviewLogAppender(logs, {
       maxLines: this.maxLogLines,
     });
@@ -865,7 +972,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     }
     const framework = recordedFramework.framework;
 
-    const root = this.workspaceRootFor(input.previewId);
+    const root = this.workspaceRootIn(input.previewId, framework);
     const toolchainFailure = this.toolchainProblem(framework);
     if (toolchainFailure) {
       return {
@@ -1048,7 +1155,17 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           },
         };
 
+        const toolchainModules = path.join(
+          this.toolchainRootFor(framework),
+          "node_modules",
+        );
         try {
+          // A Start workspace's parent and its one toolchain link, before
+          // anything of the workspace is written: a parent linked elsewhere
+          // is refused here, never laid out under or retargeted.
+          if (!framework.preview.devServer) {
+            await ensureStartToolchainParent(path.dirname(root), toolchainModules);
+          }
           // The marker means one thing: every file of this plan is on disk. It
           // is withdrawn before the first file changes, so a start that fails
           // halfway leaves no marker a later start could trust, and it is
@@ -1097,21 +1214,13 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           );
           // Every dev server resolves the toolchain's packages by walking up
           // from the workspace: a framework's own dev server through a link
-          // in it, as a container's does; a Start server through one a
-          // level up, which Tailwind's scan of the workspace never reads
-          // (linkStartToolchainModules).
-          const toolchainModules = path.join(
-            this.toolchainRootFor(framework),
-            "node_modules",
-          );
+          // in it, as a container's does; a Start server through its
+          // parent's, checked above, which Tailwind's scan of the workspace
+          // never reads (startWorkspacesParent).
           if (framework.preview.devServer) {
             await linkToolchainModules(root, toolchainModules);
           } else {
-            await linkStartToolchainModules(
-              root,
-              this.workspacesRoot,
-              toolchainModules,
-            );
+            await clearStartWorkspaceModules(root);
           }
           // Laid out whole: what the ledger records is now on disk, whether
           // or not the server that follows comes up.
@@ -1523,7 +1632,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     // Refused, not made safe: a name that had to be rewritten is not the
     // preview the caller meant, and staging under another name would hand its
     // bytes to whichever preview that name belongs to.
-    if (!STAGED_PREVIEW_ID.test(input.previewId)) {
+    if (previewIdProblem(input.previewId)) {
       throw new LocalPreviewStagingError("the preview id is not a valid name");
     }
     if (!SHA256_DIGEST.test(input.digest)) {
