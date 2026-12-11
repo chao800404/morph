@@ -579,8 +579,9 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
   test("Live Preview opens the dynamic path from a link, and the route pattern says why it does not open on its own", async ({
     page,
   }) => {
-    // The dynamic path, at its link from the static page.
-    await openAt(page, "/", DRAFTS["/"]!.sections[0]!.props!.title as string);
+    // The dynamic path, at its link from the static page (its heading as
+    // Design left it in the second case).
+    await openAt(page, "/", EDITED["/"]);
     await ensureInteract(page);
     await followLinkInFrame(
       page,
