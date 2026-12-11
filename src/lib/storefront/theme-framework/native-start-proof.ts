@@ -287,7 +287,7 @@ export default function morphNativeResolution({ workspaceRoot, nonce, scope, all
   };
   // A module as the edges and the chunks name it: its workspace path, or a
   // plugin-made module's own id ("\0..."), which no path can be, so a
-  // virtual importer's chunk is found and checked like any other.
+  // virtual importer's chunk is found and checked as any other is.
   const ref = (id) => key(id) ?? (where(id).virtual ? String(id).replace(/\\/g, "/") : null);
   const describe = (environment) => {
     const name = environment && typeof environment.name === "string" ? environment.name : "default";
