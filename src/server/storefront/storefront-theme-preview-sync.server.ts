@@ -13,7 +13,10 @@ import {
 } from "@/lib/storefront/compiler/theme-preview-content";
 import { readConsistentPreviewContent } from "@/lib/storefront/service/preview-content-read";
 import { pickPlatformHostnameEnv } from "@/lib/storefront/service/storefront-request-routing";
-import { astroThemesEnabled } from "@/lib/storefront/service/theme-build-service.factory";
+import {
+  astroThemesEnabled,
+  nativeStartBuildEnabled,
+} from "@/lib/storefront/service/theme-build-service.factory";
 import { createServerThemePreviewServer } from "@/lib/storefront/service/theme-preview-server.factory";
 import { deriveThemePreviewSessionId } from "@/lib/storefront/service/theme-preview-session-id";
 import {
@@ -363,6 +366,11 @@ export async function tryWarmAddPagePreviewSync(input: {
         previewRuntime: "start",
         framework: read.editorContext.theme.framework,
         astroThemes,
+        // A Theme with its own build configuration is planned natively and
+        // never takes the warm delta (it restarts); refused while off.
+        nativeStartBuild: nativeStartBuildEnabled(
+          env as unknown as Record<string, unknown>,
+        ),
         warmRouteDeltaOnly: {
           addedSourcePath: input.addedSourcePath,
           addedRoutePath: input.addedRoutePath,

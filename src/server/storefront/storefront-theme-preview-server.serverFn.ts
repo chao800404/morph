@@ -7,7 +7,14 @@ import {
   parsePreviewServedInstance,
   type PreviewServedInstance,
 } from "@/lib/storefront/editor/preview-protocol";
-import { astroThemesEnabled } from "@/lib/storefront/service/theme-build-service.factory";
+import {
+  astroThemesEnabled,
+  nativeStartBuildEnabled,
+} from "@/lib/storefront/service/theme-build-service.factory";
+import {
+  NATIVE_PREVIEW_STAGE,
+  previewsWithOwnStartConfig,
+} from "@/lib/storefront/theme-framework/tanstack-start-native-preview";
 import { env, waitUntil } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -331,10 +338,23 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       deploymentEnvValue: (env as unknown as PreviewEnv)
         .MORPH_THEME_PREVIEW_RUNTIME,
     });
+    // A Start Theme carrying its own build configuration is previewed with
+    // it while the native build is on (otherwise its start is refused, as
+    // its build is; tanstack-start-native-preview.ts), and only by running
+    // its Start server: a native Theme has no client-only runtime.
+    const nativeStartBuild = nativeStartBuildEnabled(
+      env as unknown as Record<string, unknown>,
+    );
+    const ownStartConfig =
+      framework.ok &&
+      framework.framework.id === "tanstack-start" &&
+      previewsWithOwnStartConfig(workspace.files, nativeStartBuild);
     // `client` is passed as nothing, exactly as before: the transports and
     // `previewContentRefresh` read only `start`.
     const previewRuntime =
-      runtime.runtime === "start" ? ("start" as const) : undefined;
+      runtime.runtime === "start" || ownStartConfig
+        ? ("start" as const)
+        : undefined;
     const server = selection.server;
     const started = await server.start({
       previewId,
@@ -355,6 +375,7 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       // is previewed at all only where this server turns Astro on.
       framework: editorContext.theme.framework,
       astroThemes,
+      ...(nativeStartBuild ? { nativeStartBuild } : {}),
     })
       // A start may expose the port again under a new address; this
       // isolate's `pv-` proxy asks for it afresh, whatever the outcome.
@@ -370,6 +391,16 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
         themeId,
         previewId,
       });
+      // A Theme's own build configuration that cannot be previewed: the
+      // message names the files, the setting and the remedy, and is about
+      // the author's own source, so it is the author's to read.
+      if (started.stage === NATIVE_PREVIEW_STAGE) {
+        return fail(`${started.errorMessage} (reference ${traceId})`, {
+          error:
+            /^([A-Z][A-Z0-9_]+):/.exec(started.errorMessage)?.[1] ??
+            started.stage,
+        });
+      }
       return fail(
         `Could not start the Live Preview server. (reference ${traceId})`,
         { error: started.stage },

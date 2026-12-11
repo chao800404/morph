@@ -57,6 +57,7 @@ import {
 import { writeThemeBinaryFile, writeThemePublicTextFile } from "../-queries/theme-binary-files";
 import { isEditablePublicTextPath } from "@/lib/storefront/editor/public-text-file";
 import { isThemePublicPath } from "@/lib/storefront/theme-public-files";
+import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
 import {
   isEditorWritePaused,
   refusalOfThemeBinaryWrite,
@@ -1494,7 +1495,15 @@ const EditorCodeWorkspaceContent = forwardRef<
       // HMR payload. Recreating the iframe here discards component state and
       // makes switching back to Design look like a page reload. Standalone
       // consumers without that boundary still need the full restart hook.
-      if (!onSaveFile || isThemePublicPath(saved.path)) onRestartPreview?.();
+      // A Theme's own build configuration never reaches a running preview by
+      // sync; saving it starts the preview again, fenced like every start.
+      if (
+        !onSaveFile ||
+        isThemePublicPath(saved.path) ||
+        isThemePreviewRestartPath(saved.path)
+      ) {
+        onRestartPreview?.();
+      }
     },
     onSettled: (_saved, error, variables) => {
       const file = useThemeWorkspaceStore

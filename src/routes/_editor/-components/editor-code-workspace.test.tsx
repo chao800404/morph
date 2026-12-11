@@ -692,6 +692,38 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
     expect(onRestartPreview).not.toHaveBeenCalled();
   });
 
+  it.each(["vite.config.ts", "wrangler.jsonc", "wrangler.toml"])(
+    "restarts the preview after saving the Theme's own %s, which no sync applies",
+    async (path) => {
+      const config: StorefrontThemeFileDTO = {
+        ...file,
+        path,
+        content: "export default {}\n",
+        mimeType: "text/plain",
+      };
+      const onRestartPreview = vi.fn();
+      const onSaveFile = vi.fn(async (_path: string, content: string) => ({
+        ...config,
+        content,
+        version: 2,
+      }));
+      renderWorkspace({
+        files: [config],
+        tree: [{ name: path, path, isDirectory: false }],
+        onSaveFile,
+        onRestartPreview,
+      });
+
+      fireEvent.change(screen.getByRole("textbox", { name: "Code editor" }), {
+        target: { value: "export default { changed: true }\n" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+
+      await waitFor(() => expect(onSaveFile).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(onRestartPreview).toHaveBeenCalledTimes(1));
+    },
+  );
+
   it("saves Monaco's formatted model content", async () => {
     monacoTestState.formatter = (content) => `formatted(${content})`;
     const onSaveFile = vi.fn(async (_path: string, content: string) => ({
