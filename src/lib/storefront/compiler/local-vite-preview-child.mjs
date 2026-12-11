@@ -24,10 +24,28 @@
 // the in-process server does, and echoed on the ready so the parent can
 // register it. Only the exact shape a parent mints is used; anything else is
 // neither put on a response nor confirmed (servedTiming: null).
+//
+// MORPH_PREVIEW_CONFIG_FILE, when set, names the config to serve instead of
+// <root>/vite.config.ts, relative to <root> and inside it: Morph's wrapper
+// around a Start Theme's own vite.config (tanstack-start-native-preview.ts,
+// `vite-dev`). Anything else is refused.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const [root, host, port, servedTimingArg] = process.argv.slice(2);
+const ownConfig = process.env.MORPH_PREVIEW_CONFIG_FILE;
+
+function configFileOf(workspaceRoot, relative) {
+  if (typeof relative !== "string" || relative === "") {
+    return `${workspaceRoot}/vite.config.ts`;
+  }
+  const resolved = path.resolve(workspaceRoot, relative);
+  const inside = path.relative(workspaceRoot, resolved);
+  if (path.isAbsolute(relative) || inside.startsWith("..") || path.isAbsolute(inside)) {
+    throw new Error("LOCAL_PREVIEW_CONFIG_FILE: the config must be inside the workspace.");
+  }
+  return resolved;
+}
 
 const SERVED_TIMING = /^morph-instance;desc="[A-Za-z0-9-]{8,64}\.[1-9]\d*"$/;
 const servedTiming =
@@ -43,7 +61,7 @@ async function main() {
     pathToFileURL(path.join(modules, "vite", "dist", "node", "index.js")).href
   );
   const server = await createServer({
-    configFile: `${root}/vite.config.ts`,
+    configFile: configFileOf(root, ownConfig),
     root,
     // This preview's own cache. Vite's default is under the workspace's
     // `node_modules`, the link to the toolchain every preview shares: two

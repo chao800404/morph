@@ -16,6 +16,12 @@ import {
 } from "../theme-framework/route-manifest-container";
 import { astroRouteManifest } from "../theme-framework/route-manifest-astro-capture";
 import { routeManifestInputDigest } from "../theme-framework/route-manifest";
+import {
+  NATIVE_PREVIEW_CONFIG_PATH,
+  NATIVE_PREVIEW_NODE_OPTIONS,
+  NATIVE_PREVIEW_STAGE,
+  NATIVE_PREVIEW_WRANGLER_PATH,
+} from "../theme-framework/tanstack-start-native-preview";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { isDirtyWorkspaceMarker } from "./theme-workspace-path";
@@ -4897,6 +4903,74 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       manifestJson: manifestOf(harness.written),
       pages: ["/"],
     });
+  });
+
+  // A Start Theme with its own vite.config and wrangler.jsonc
+  // (tanstack-start-native-preview.ts, design section 2.5 e).
+  const OWN_CONFIG_THEME = [
+    ...START_THEME,
+    {
+      path: "vite.config.ts",
+      content: `import { defineConfig } from "vite";\nexport default defineConfig({});\n`,
+    },
+    {
+      path: "wrangler.jsonc",
+      content: `{ "name": "own", "compatibility_date": "2025-09-02", "main": "@tanstack/react-start/server-entry" }\n`,
+    },
+  ];
+
+  it("runs a Theme's own config through vite-dev with both module hooks composed, and still answers with its route manifest", async () => {
+    const harness = recording(createSession("ready"), manifestOf);
+    const result = await startWith(harness, {
+      files: OWN_CONFIG_THEME,
+      entry: "src/routes/index.tsx",
+      previewRuntime: "start",
+      previewContent: { templates: {}, pages: {} } as never,
+      nativeStartBuild: true,
+    });
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(harness.commands.at(-1)).toContain(
+      `/vite --config ${NATIVE_PREVIEW_CONFIG_PATH} --host 0.0.0.0`,
+    );
+    expect(harness.commands.at(-1)).not.toContain("/workspace/vite.config.ts");
+    expect(harness.cwds.at(-1)).toBe("/workspace");
+    // Neither hook replaces the other.
+    expect(harness.envs.at(-1)).toEqual({
+      NODE_ENV: "development",
+      CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: NATIVE_PREVIEW_WRANGLER_PATH,
+      NODE_OPTIONS: `--import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH} ${NATIVE_PREVIEW_NODE_OPTIONS}`,
+    });
+    // The author's config as written; no generated one beside it.
+    expect(harness.written.get("/workspace/vite.config.ts")).toBe(
+      OWN_CONFIG_THEME.find((file) => file.path === "vite.config.ts")!.content,
+    );
+    expect(harness.written.has("/workspace/wrangler.json")).toBe(false);
+    if (!result.ok) return;
+    expect(result.routeManifest).toMatchObject({
+      status: "ok",
+      framework: "tanstack-start",
+      pages: ["/"],
+    });
+  });
+
+  it("refuses a Theme's own config while the native build is off, before anything is written or launched", async () => {
+    const harness = recording(createSession("ready"), manifestOf);
+    const result = await startWith(harness, {
+      files: OWN_CONFIG_THEME,
+      entry: "src/routes/index.tsx",
+      previewRuntime: "start",
+      previewContent: { templates: {}, pages: {} } as never,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe(NATIVE_PREVIEW_STAGE);
+    expect(result.errorMessage).toMatch(
+      /^NATIVE_START_BUILD_UNAVAILABLE: .*\(vite\.config\.ts, wrangler\.jsonc\)/,
+    );
+    expect(harness.commands).toEqual([]);
+    expect(
+      [...harness.written.keys()].filter((file) => file.startsWith("/workspace/src/")),
+    ).toEqual([]);
   });
 
   it("starts all the same when the record is missing or refused, and says which", async () => {

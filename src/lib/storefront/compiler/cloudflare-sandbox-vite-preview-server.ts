@@ -1,5 +1,6 @@
 import {
   boundRouteRecordRead,
+  composeNodeOptions,
   judgeRouteRecordRead,
   parseRouteRecordRead,
   plannedRouteManifestCapture,
@@ -384,6 +385,16 @@ export type StartPreviewServerInput = Readonly<{
    * as before (`THEME_FRAMEWORK_UNAVAILABLE`).
    */
   astroThemes?: boolean;
+  /**
+   * Whether this server previews a Start Theme that carries its own build
+   * configuration with it (`MORPH_NATIVE_START_BUILD=1`, never in
+   * production; `nativeStartBuildEnabled`). Decided by the Worker that
+   * starts the preview, for both transports; absent, such a Theme is
+   * refused (`NATIVE_START_BUILD_UNAVAILABLE`), as its build is, and never
+   * previewed with the platform's configuration
+   * (tanstack-start-native-preview.ts).
+   */
+  nativeStartBuild?: boolean;
   /**
    * When set, apply only a single added fixed page directly onto a warm running
    * Full Start preview without staging RPCs or restarting Vite; falls back with
@@ -2627,6 +2638,7 @@ export class CloudflareSandboxVitePreviewServer {
         previewContent: input.previewContent,
         previewRuntime: input.previewRuntime,
         toolchainRoot: toolchain.root,
+        nativeStartBuild: input.nativeStartBuild === true,
       });
       const workspacePlanMs = Date.now() - workspacePlanStartedAt;
       if (!prepared.ok) {
@@ -2637,6 +2649,9 @@ export class CloudflareSandboxVitePreviewServer {
           logs,
         };
       }
+      // The plan names its own dev server when it is not its framework's: a
+      // Start Theme previewed with its own configuration (`vite-dev`).
+      const launchedDevServer = prepared.devServer ?? devServer;
       const claimStartedAt = Date.now();
       const claimed = await registerClaim();
       const claimMs = Date.now() - claimStartedAt;
@@ -2954,7 +2969,7 @@ export class CloudflareSandboxVitePreviewServer {
           diskIsKnown &&
           knownDisk &&
           input.previewRuntime === "start" &&
-          !devServer &&
+          !launchedDevServer &&
           alreadyServing?.id &&
           plansRouteManifestCapture(
             prepared.workspaceFiles,
@@ -3030,7 +3045,7 @@ export class CloudflareSandboxVitePreviewServer {
         if (input.warmRouteDeltaOnly) {
           const eligible =
             input.previewRuntime === "start" &&
-            !devServer &&
+            !launchedDevServer &&
             alreadyServing?.status === "running" &&
             Boolean(alreadyServing.id) &&
             diskIsKnown &&
@@ -3718,10 +3733,28 @@ export class CloudflareSandboxVitePreviewServer {
       await beforeContainerStep();
       // A strict port so the server cannot quietly land on another one and
       // leave the exposed URL pointing at nothing (`--strictPort` for
-      // Vite; the Astro wrapper config sets `server.strictPort`).
-      const devServerCommand = devServer
-        ? `${toolchain.root}/node_modules/.bin/astro dev --config ${devServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT}`
-        : `${toolchain.root}/node_modules/.bin/vite --config ${prepared.workspaceRoot}/vite.config.ts --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`;
+      // Vite; the Astro wrapper config sets `server.strictPort`). A Start
+      // Theme previewed with its own configuration runs Vite with Morph's
+      // wrapper around it (`vite-dev`), in the workspace root.
+      const devServerCommand =
+        launchedDevServer?.kind === "astro-dev"
+          ? `${toolchain.root}/node_modules/.bin/astro dev --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT}`
+          : launchedDevServer?.kind === "vite-dev"
+            ? `${toolchain.root}/node_modules/.bin/vite --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`
+            : `${toolchain.root}/node_modules/.bin/vite --config ${prepared.workspaceRoot}/vite.config.ts --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`;
+      // The route manifest's capture hook, for a launch whose Vite runs
+      // Start's route generator and whose plan laid the hook out
+      // (route-manifest-container.ts), by absolute path; composed with the
+      // dev server's own hook, never replaced by it.
+      const nodeOptions = composeNodeOptions(
+        plansRouteManifestCapture(
+          prepared.workspaceFiles,
+          prepared.workspaceRoot,
+        )
+          ? routeManifestNodeOption(prepared.workspaceRoot)
+          : null,
+        launchedDevServer?.env.NODE_OPTIONS,
+      );
       // Guarded, the dev server is launched through the serve gate (user,
       // 2026-11-24): one shell runs the fence script, which reads the ledger
       // under the lock, and execs the dev server only if this claim is
@@ -3748,22 +3781,13 @@ export class CloudflareSandboxVitePreviewServer {
           env: {
             NODE_ENV: "development",
             ...(this.requestTrace ? { [PREVIEW_REQUEST_TRACE_ENV]: "1" } : {}),
-            // The route manifest's capture hook, for the one launch whose
-            // Vite runs Start's route generator and whose plan laid the
-            // hook out (route-manifest-container.ts). By absolute path, so
-            // the launch's working directory stays what it was. A flag for
-            // Node, never a credential.
-            ...(plansRouteManifestCapture(
-              prepared.workspaceFiles,
-              prepared.workspaceRoot,
-            )
-              ? {
-                  NODE_OPTIONS: routeManifestNodeOption(prepared.workspaceRoot),
-                }
-              : {}),
-            ...devServer?.env,
+            ...launchedDevServer?.env,
+            // Flags for Node, never a credential: set after the dev
+            // server's own env, so its hook is composed in, not spread over
+            // the capture's.
+            ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),
           },
-          ...(devServer ? { cwd: prepared.workspaceRoot } : {}),
+          ...(launchedDevServer ? { cwd: prepared.workspaceRoot } : {}),
           onOutput: (_stream, data) => {
             addLog(data);
             if (data.includes(READY_MARKER)) resolveLogOrExit("ready");

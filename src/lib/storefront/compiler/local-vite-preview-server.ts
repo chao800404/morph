@@ -50,6 +50,7 @@ import {
 import { classifyWorkspacePath } from "./preview-server-observation";
 import {
   boundRouteRecordRead,
+  composeNodeOptions,
   judgeRouteRecordRead,
   plannedRouteManifestCapture,
   plansRouteManifestCapture,
@@ -249,6 +250,14 @@ const CONTENT_DATA_PATH = `/workspace/${THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH
 const START_PREVIEW_CHILD = fileURLToPath(
   new URL("./local-vite-preview-child.mjs", import.meta.url),
 );
+
+/**
+ * Names the wrapper config (workspace-relative) a Start child serves instead
+ * of the generated `vite.config.ts`: a Start Theme previewed with its own
+ * configuration (`vite-dev`). Unset for every other Start preview, whose
+ * child is exactly as before.
+ */
+const LOCAL_PREVIEW_CONFIG_FILE_ENV = "MORPH_PREVIEW_CONFIG_FILE";
 
 /**
  * Every process below `pid` (a Start child's workerd, and anything that
@@ -1068,6 +1077,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       previewRuntime: input.previewRuntime,
       hostWorkspaceRoot,
       toolchainRoot: this.toolchainRootFor(framework).split(path.sep).join("/"),
+      nativeStartBuild: input.nativeStartBuild === true,
     });
     const workspacePlanMs = Date.now() - workspacePlanStartedAt;
     if (!prepared.ok) {
@@ -1333,7 +1343,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         const workspaceMs = Date.now() - workspaceStartedAt;
 
         const startedAt = Date.now();
-        const devServer = framework.preview.devServer;
+        // The plan names its own dev server when it is not its framework's:
+        // a Start Theme previewed with its own configuration (`vite-dev`).
+        const devServer = prepared.devServer ?? framework.preview.devServer;
+        const frameworkDevServer = devServer?.kind === "astro-dev";
         if (input.previewRuntime === "start" || devServer) {
           try {
             // Stamped into the content file before the server starts, so its
@@ -1342,8 +1355,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             await stampPreviewInstance(root, instance);
             // A Start child names the instance this process mints for it on
             // every response, as the in-process server does, and confirms it
-            // back. A framework's own dev server is handed none.
-            const minted = devServer ? null : this.nextServedInstance(input.previewId);
+            // back; so does a Start child running the project's own config
+            // (`vite-dev`). A framework's own dev server is handed none.
+            const minted = frameworkDevServer
+              ? null
+              : this.nextServedInstance(input.previewId);
             const servedTiming = minted
               ? `${PREVIEW_SERVED_INSTANCE_TIMING};desc="${formatPreviewServedInstance(minted)}"`
               : null;
@@ -1353,8 +1369,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               devServer,
               servedTiming,
               // The Start child's Vite runs the route generator: it is
-              // started with the capture hook this plan laid out.
-              !devServer &&
+              // started with the capture hook this plan laid out, on the
+              // generated config or the project's own.
+              !frameworkDevServer &&
                 plansRouteManifestCapture(prepared.workspaceFiles),
               // A framework's own dev server keeps the transport's port as
               // it always has; a Start child asks for its address back.
@@ -1386,7 +1403,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               previewRuntime,
               // Launched with the Start hook above, or an Astro dev server
               // whose integration records from astro:routes:resolved.
-              capturesRoutes: devServer
+              capturesRoutes: frameworkDevServer
                 ? planned === "astro"
                 : planned === "tanstack-start",
               url,
@@ -2092,15 +2109,29 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     handle: PreviewServerHandle;
     servedTiming: unknown;
   }> {
+    // `astro dev` has a child of its own; a Start preview, on the generated
+    // config or on the project's own (`vite-dev`, named to the child by
+    // `LOCAL_PREVIEW_CONFIG_FILE_ENV`), runs in the Start child.
+    const frameworkDevServer = devServer?.kind === "astro-dev" ? devServer : null;
+    // Stated for this launch, never inherited: the route manifest's capture
+    // hook (route-manifest-container.ts), as a file URL so a workspace path
+    // with a space in it is still one option, composed with the dev
+    // server's own hook rather than replaced by it.
+    const nodeOptions = composeNodeOptions(
+      captureRoutes
+        ? `--import=${pathToFileURL(path.join(root, ROUTE_MANIFEST_HOOKS_PATH)).href}`
+        : null,
+      devServer?.env.NODE_OPTIONS,
+    );
     return new Promise((resolve, reject) => {
       const child = fork(
-        devServer ? DEV_SERVER_PREVIEW_CHILD : START_PREVIEW_CHILD,
+        frameworkDevServer ? DEV_SERVER_PREVIEW_CHILD : START_PREVIEW_CHILD,
         [
           root,
           LOCAL_PREVIEW_HOST,
           String(port),
-          ...(devServer ? [devServer.configPath] : []),
-          ...(!devServer && servedTiming ? [servedTiming] : []),
+          ...(frameworkDevServer ? [frameworkDevServer.configPath] : []),
+          ...(!frameworkDevServer && servedTiming ? [servedTiming] : []),
         ],
         {
           cwd: root,
@@ -2108,9 +2139,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           env: {
             PATH: process.env.PATH ?? "",
             NODE_ENV: "development",
-            // The Start child imports Vite from this toolchain by path,
-            // never by a lookup that could reach the Morph app's packages.
-            ...(devServer
+            // The Start child (the generated config or the project's own,
+            // `vite-dev`) imports Vite from this toolchain by path, never by
+            // a lookup that could reach the Morph app's packages.
+            ...(frameworkDevServer
               ? {}
               : {
                   MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES: localThemeToolchainModules(
@@ -2118,15 +2150,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
                     this.toolchainRoot,
                   ),
                 }),
-            // Stated for this launch, never inherited: the route manifest's
-            // capture hook (route-manifest-container.ts), as a file URL so
-            // a workspace path with a space in it is still one option.
-            ...(captureRoutes
-              ? {
-                  NODE_OPTIONS: `--import=${pathToFileURL(path.join(root, ROUTE_MANIFEST_HOOKS_PATH)).href}`,
-                }
-              : {}),
             ...devServer?.env,
+            ...(devServer?.kind === "vite-dev"
+              ? { [LOCAL_PREVIEW_CONFIG_FILE_ENV]: devServer.configPath }
+              : {}),
+            ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),
           },
         },
       );
