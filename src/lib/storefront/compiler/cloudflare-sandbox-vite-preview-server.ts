@@ -259,7 +259,13 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
     ): Promise<{ url: string }>;
     /** Processes already running in this container, if it can say. */
     listProcesses?(): Promise<
-      ReadonlyArray<{ id?: string; command?: string; status?: string }>
+      ReadonlyArray<{
+        id?: string;
+        command?: string;
+        status?: string;
+        /** Once it ended; read only to explain a failure. */
+        exitCode?: number | null;
+      }>
     >;
     /**
      * A listed process by id, with its port check; null once the container
@@ -2483,11 +2489,13 @@ export class CloudflareSandboxVitePreviewServer {
       const explainNotServing = async (
         processId: string | null | undefined,
         process: PreviewServerProcess | null | undefined,
+        waitOutcome: "timeout" | "exited",
       ) => {
         const lines = await collectPreviewServerFailureDiagnostics({
           session: session!,
           processId,
           process,
+          waitOutcome,
           port: THEME_PREVIEW_SERVER_PORT,
           timeoutMs: this.failureDiagnosticsTimeoutMs,
           ...(this.requestTrace
@@ -3519,7 +3527,7 @@ export class CloudflareSandboxVitePreviewServer {
               : ("exited" as const);
             if (reusedOutcome !== "ready") {
               if (clearPendingGate) await clearPendingGate;
-              await explainNotServing(alreadyServing.id, listed);
+              await explainNotServing(alreadyServing.id, listed, reusedOutcome);
               const closed = await failClosed(`vite-${reusedOutcome}`);
               if (closed === "another-owner") {
                 return { ok: false, ...NOT_CURRENT_START.superseded, logs };
@@ -3777,7 +3785,7 @@ export class CloudflareSandboxVitePreviewServer {
         readyWaitMs,
       );
       if (outcome !== "ready") {
-        await explainNotServing(process.id, process);
+        await explainNotServing(process.id, process, outcome);
         const closed = await failClosed(`vite-${outcome}`);
         if (closed === "another-owner") {
           // Another start owns the workspace now (or the gate refused this

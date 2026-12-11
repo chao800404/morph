@@ -4,7 +4,8 @@ import { sanitizePreviewLogLine } from "./bounded-preview-log";
  * What a Live Preview start records about a dev server that never served
  * (`PREVIEW_SERVER_TIMEOUT` / `PREVIEW_SERVER_EXITED`), before it fails
  * closed: the tail of the process's own output, what listens on the preview
- * port, and the container's process tree.
+ * port, the container's process tree (pid, parent, name and state only),
+ * and one classification line derived from those facts.
  *
  * On the sandbox transport the process's output is not relayed while it
  * runs, so without this a hung Vite left nothing to say whether it printed
@@ -30,7 +31,29 @@ export type FailureDiagnosticsSession = Readonly<{
     id: string,
   ): Promise<{ stdout?: unknown; stderr?: unknown } | null | undefined>;
   exec(command: string): Promise<{ stdout?: unknown; stderr?: unknown }>;
+  /** `ISandbox.listProcesses`: status and, once it ended, the exit code. */
+  listProcesses?(): Promise<
+    ReadonlyArray<{ id?: string; status?: string; exitCode?: number | null }>
+  >;
 }>;
+
+/** Which of the three states a dev server that never served was in. */
+export type PreviewServerFailureClass =
+  | "exited"
+  | "not-listening"
+  | "listening-not-serving"
+  | "unknown";
+
+type ProcessFact = Readonly<{
+  state: "alive" | "gone" | "unknown";
+  detail: string;
+}>;
+type ListenerFact = "bound" | "unbound" | "unknown";
+
+/** SDK `ProcessStatus` values of a process that is still running. */
+const ALIVE_STATUSES = new Set(["starting", "running"]);
+/** SDK `ProcessStatus` values of a process that has ended. */
+const ENDED_STATUSES = new Set(["completed", "failed", "killed", "error"]);
 
 export type FailureDiagnosticsProcess = Readonly<{
   id?: string;
@@ -67,13 +90,56 @@ export function previewListenerCommand(port: number): string {
   ].join(" ");
 }
 
-/** The container's processes, with parent, state and age. */
+/**
+ * The container's processes: pid, parent, name and state. Never the command
+ * line, which can carry parameters or content.
+ */
 export function previewProcessTreeCommand(): string {
   return [
     "if command -v ps >/dev/null 2>&1; then",
-    `timeout ${CONTAINER_COMMAND_SECONDS} ps -eo pid,ppid,stat,etime,args 2>&1 | cut -c1-300 | head -n 60;`,
+    `timeout ${CONTAINER_COMMAND_SECONDS} ps -eo pid,ppid,comm,stat 2>&1 | head -n 60;`,
     "else echo 'ps unavailable'; fi",
   ].join(" ");
+}
+
+/**
+ * Whether the listener command's output shows something listening on
+ * `port`; "unknown" when it cannot say.
+ */
+export function listenerFact(output: string, port: number): ListenerFact {
+  if (output.includes(`nothing listening on :${port}`)) return "unbound";
+  if (output.includes("ss unavailable")) {
+    // /proc/net/tcp[6]: field 1 is the local address, field 3 the state
+    // (0A is LISTEN). The grep may also match a remote address.
+    const hex = port.toString(16).toUpperCase().padStart(4, "0");
+    const listening = output.split("\n").some((line) => {
+      const fields = line.replace(/^[^:]*:\s*/, "").trim().split(/\s+/);
+      return (
+        fields[1]?.toUpperCase().endsWith(`:${hex}`) === true &&
+        fields[3]?.toUpperCase() === "0A"
+      );
+    });
+    return listening ? "bound" : "unbound";
+  }
+  return new RegExp(`\\bLISTEN\\b.*:${port}(?![0-9])`).test(output)
+    ? "bound"
+    : "unknown";
+}
+
+/**
+ * The one-line answer: exited, alive with nothing on the port, or alive
+ * with the port bound but the probe never answered. Any fact it needs that
+ * is unavailable makes it "unknown"; it never guesses.
+ */
+export function classifyPreviewServerFailure(facts: {
+  process: ProcessFact;
+  listener: ListenerFact;
+}): PreviewServerFailureClass {
+  if (facts.process.state === "gone") return "exited";
+  if (facts.process.state === "unknown") return "unknown";
+  if (facts.listener === "unbound") return "not-listening";
+  if (facts.listener === "bound") return "listening-not-serving";
+  return "unknown";
 }
 
 class DiagnosticTimeout extends Error {}
@@ -156,12 +222,16 @@ export async function collectPreviewServerFailureDiagnostics(input: {
   processId: string | null | undefined;
   process?: FailureDiagnosticsProcess | null;
   port: number;
+  /** How the ready wait ended; recorded beside the classification. */
+  waitOutcome?: "timeout" | "exited";
   timeoutMs?: number;
   /** The container-side request record's state, when it was turned on. */
   readRequestTrace?: () => Promise<{ status: unknown; record: unknown }>;
 }): Promise<string[]> {
   const timeoutMs = input.timeoutMs ?? FAILURE_DIAGNOSTIC_TIMEOUT_MS;
   const { session, processId } = input;
+  let processFact: ProcessFact = { state: "unknown", detail: "status unknown" };
+  let listener: ListenerFact = "unknown";
   const step = async (
     label: string,
     work: () => Promise<string[]>,
@@ -203,12 +273,43 @@ export async function collectPreviewServerFailureDiagnostics(input: {
         `[failure diagnostics] request trace record: ${redactDiagnosticText(JSON.stringify(record) ?? "undefined")}`,
       ];
     }),
-    step("listener", async () =>
-      commandEntries(
-        `listener on :${input.port}`,
-        await session.exec(previewListenerCommand(input.port)),
-      ),
-    ),
+    step("process status", async () => {
+      if (!processId || !session.listProcesses) {
+        return [
+          `[failure diagnostics] process status: ${processId ? "unavailable on this sandbox" : "no process id"}`,
+        ];
+      }
+      const listed = (await session.listProcesses()).find(
+        (entry) => entry.id === processId,
+      );
+      const status = typeof listed?.status === "string" ? listed.status : null;
+      const exitCode =
+        typeof listed?.exitCode === "number" ? listed.exitCode : null;
+      const detail = !listed
+        ? "not listed"
+        : `status ${status ?? "unknown"}${exitCode !== null ? `, exit code ${exitCode}` : ""}`;
+      processFact = {
+        state: !listed
+          ? "gone"
+          : status && ALIVE_STATUSES.has(status)
+            ? "alive"
+            : status && ENDED_STATUSES.has(status)
+              ? "gone"
+              : "unknown",
+        detail,
+      };
+      return [
+        `[failure diagnostics] process ${processId} status: ${redactDiagnosticText(detail)}`,
+      ];
+    }),
+    step("listener", async () => {
+      const result = await session.exec(previewListenerCommand(input.port));
+      listener = listenerFact(
+        typeof result.stdout === "string" ? result.stdout : "",
+        input.port,
+      );
+      return commandEntries(`listener on :${input.port}`, result);
+    }),
     step("process tree", async () =>
       commandEntries(
         "process tree",
@@ -216,10 +317,19 @@ export async function collectPreviewServerFailureDiagnostics(input: {
       ),
     ),
   ];
+  let lines: string[];
   try {
-    return (await Promise.all(steps)).flat();
+    lines = (await Promise.all(steps)).flat();
   } catch (error) {
     // `step` never rejects; this is only the backstop.
-    return [note("collection", error, timeoutMs)];
+    lines = [note("collection", error, timeoutMs)];
   }
+  const classification = classifyPreviewServerFailure({
+    process: processFact,
+    listener,
+  });
+  return [
+    `[failure diagnostics] classification: ${classification} (process ${processId ?? "unknown"} ${processFact.detail}; listener on :${input.port} ${listener}; wait outcome ${input.waitOutcome ?? "unknown"})`,
+    ...lines,
+  ];
 }

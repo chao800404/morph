@@ -7176,13 +7176,22 @@ describe("explaining a dev server that never served", () => {
         stdout: string;
         stderr: string;
       }> | null;
+      /** What `listProcesses` answers; left as the harness has it if absent. */
+      processes?: Array<{ id: string; status: string; exitCode?: number }>;
+      /** What `ss` finds on the preview port. */
+      listener?: "bound" | "unbound";
     } = {},
   ) => {
     const asked: string[] = [];
     const session = harness.session as {
       getProcessLogs?: unknown;
+      listProcesses?: unknown;
       exec: PreviewServerSession["exec"];
     };
+    if (answers.processes) {
+      const processes = answers.processes;
+      session.listProcesses = async () => processes;
+    }
     session.getProcessLogs =
       answers.processLogs ??
       (async (id: string) => {
@@ -7209,17 +7218,19 @@ describe("explaining a dev server that never served", () => {
           success: true,
           exitCode: 0,
           stdout:
-            'LISTEN 0 511 0.0.0.0:5173 0.0.0.0:* users:(("node",pid=42,fd=20))\n',
+            answers.listener === "unbound"
+              ? "nothing listening on :5173\n"
+              : 'LISTEN 0 511 0.0.0.0:5173 0.0.0.0:* users:(("node",pid=42,fd=20))\n',
           stderr: "",
         };
       }
-      if (command.includes("ps -eo pid,ppid,stat,etime,args")) {
-        asked.push("ps");
+      if (command.includes("ps -eo")) {
+        asked.push(`ps:${command}`);
         return {
           success: true,
           exitCode: 0,
           stdout:
-            "  PID  PPID STAT     ELAPSED COMMAND\n   41     1 S         03:00 sh -c node /tmp/gate.js && exec vite\n   42    41 Sl        03:00 node vite --config /workspace/vite.config.ts --password=hunter2\n",
+            "  PID  PPID COMMAND         STAT\n   41     1 sh              S\n   42    41 node --password=hunter2 Sl\n",
           stderr: "",
         };
       }
@@ -7235,6 +7246,12 @@ describe("explaining a dev server that never served", () => {
     "hunter2",
   ];
 
+  const classification = (logs: readonly string[]) =>
+    logs
+      .find((line) => line.startsWith("[failure diagnostics] classification: "))
+      ?.slice("[failure diagnostics] classification: ".length)
+      .split(" ")[0];
+
   const expectExplained = (logs: readonly string[], processId: string) => {
     const all = logs.join("\n");
     // The tail of each stream, bounded: the head is not kept.
@@ -7248,13 +7265,17 @@ describe("explaining a dev server that never served", () => {
     expect(all).toMatch(/request trace record: "missing"/);
     // What listens on the preview port, and the process tree.
     expect(all).toContain("0.0.0.0:5173");
-    expect(all).toContain("exec vite");
+    // The process tree: pid, parent, name and state; never a command line.
+    expect(all).toMatch(/PID\s+PPID\s+COMMAND\s+STAT/);
+    expect(all).toMatch(/42\s+41\s+node/);
     for (const secret of SECRETS) expect(all).not.toContain(secret);
   };
 
   it("logs the output tail, request record, listener and process tree of a Vite that timed out", async () => {
     const harness = createSession("silent");
-    const asked = diagnosable(harness);
+    const asked = diagnosable(harness, {
+      processes: [{ id: "proc-1", status: "running" }],
+    });
     const result = await startWith(
       harness,
       {},
@@ -7265,8 +7286,13 @@ describe("explaining a dev server that never served", () => {
     if (result.ok) return;
     expect(result.stage).toBe("preview-server-start");
     expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
-    expect(asked).toEqual(expect.arrayContaining(["logs:proc-1", "ss", "ps"]));
+    expect(asked).toEqual(expect.arrayContaining(["logs:proc-1", "ss"]));
+    // Only pid, parent, name and state are asked for.
+    const ps = asked.find((entry) => entry.startsWith("ps:"));
+    expect(ps).toContain("ps -eo pid,ppid,comm,stat");
+    expect(ps).not.toMatch(/args|etime|cmd/);
     expectExplained(result.logs, "proc-1");
+    expect(classification(result.logs)).toBe("listening-not-serving");
     // The outcome is what it was: its own process stopped, workspace marked.
     expect(harness.killed).toEqual(["proc-1"]);
     expect(
@@ -7278,7 +7304,9 @@ describe("explaining a dev server that never served", () => {
 
   it("logs the same for a Vite that exited before it served", async () => {
     const harness = createSession("exit");
-    diagnosable(harness);
+    diagnosable(harness, {
+      processes: [{ id: "proc-1", status: "failed", exitCode: 1 }],
+    });
     const result = await startWith(
       harness,
       {},
@@ -7289,6 +7317,46 @@ describe("explaining a dev server that never served", () => {
     if (result.ok) return;
     expect(result.errorMessage).toContain("PREVIEW_SERVER_EXITED");
     expectExplained(result.logs, "proc-1");
+    expect(classification(result.logs)).toBe("exited");
+    expect(result.logs.join("\n")).toContain("status failed, exit code 1");
+  });
+
+  it("says not-listening for a Vite still running with nothing on the port", async () => {
+    const harness = createSession("silent");
+    diagnosable(harness, {
+      processes: [{ id: "proc-1", status: "running" }],
+      listener: "unbound",
+    });
+    const result = await startWith(harness, {}, { readyTimeoutMs: 20 });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
+    expect(classification(result.logs)).toBe("not-listening");
+    // Off: the request record is not read, and the log says so.
+    expect(result.logs.join("\n")).toContain("request trace: off");
+  });
+
+  it("says exited for a process the container no longer lists", async () => {
+    const harness = createSession("silent");
+    diagnosable(harness, { processes: [] });
+    const result = await startWith(harness, {}, { readyTimeoutMs: 20 });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
+    expect(classification(result.logs)).toBe("exited");
+  });
+
+  it("says unknown rather than guess when the process status cannot be read", async () => {
+    // The harness has no listProcesses: alive or not is not known.
+    const harness = createSession("silent");
+    diagnosable(harness);
+    const result = await startWith(harness, {}, { readyTimeoutMs: 20 });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(classification(result.logs)).toBe("unknown");
   });
 
   it("logs the same for a reused Vite that never answered", async () => {
@@ -7317,6 +7385,7 @@ describe("explaining a dev server that never served", () => {
     expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
     expect(asked).toContain("logs:already-running");
     expectExplained(result.logs, "already-running");
+    expect(classification(result.logs)).toBe("listening-not-serving");
     // Not this start's process: still never killed.
     expect(harness.killed).not.toContain("already-running");
   });
@@ -7330,6 +7399,9 @@ describe("explaining a dev server that never served", () => {
           ? new Promise(() => {})
           : null,
     });
+    // Answers the start's own lookup, then hangs once Vite was launched.
+    (harness.session as { listProcesses?: unknown }).listProcesses = () =>
+      harness.commands.length > 0 ? new Promise(() => {}) : Promise.resolve([]);
     const startedAt = Date.now();
     const result = await startWith(
       harness,
@@ -7352,6 +7424,8 @@ describe("explaining a dev server that never served", () => {
     expect(all).toMatch(/process logs: failed/);
     expect(all).toMatch(/listener: timed out after 100 ms/);
     expect(all).toMatch(/process tree: timed out after 100 ms/);
+    expect(all).toMatch(/process status: timed out after 100 ms/);
+    expect(classification(result.logs)).toBe("unknown");
     expect(all).not.toContain("leak-789");
   });
 
