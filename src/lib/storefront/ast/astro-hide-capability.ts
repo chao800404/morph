@@ -5,6 +5,9 @@
  * prove is refused with the shared `HideRefusalReason`, never assumed safe.
  *
  * Supported only if all hold:
+ * 0. the Theme's Astro config provably keeps the pages in `src/pages/`, the
+ *    tree Core plans from (`astroConfigPagesProblem`, Codex D2 diff review
+ *    finding 7); otherwise `custom-build`;
  * 1. exactly one instance of the route's B1 analysis renders the section
  *    (`section === S` or `S` among its spread slots), in the route file, with
  *    no untraced spread, and the analysis has no diagnostics;
@@ -22,14 +25,21 @@
  * 4. no other file in the whole Theme can read this route's Document: a
  *    non-page module or a non-`.astro` module that names `@morph/sdk` or the
  *    content endpoint is refused, and another page may only call
- *    `pages.get` with a literal path that is not this route. This covers
+ *    `pages.get` with a literal path that is not this route, compared by
+ *    the content endpoint's own canonical key (query, hash, dot segments,
+ *    trailing slash), a literal Core would refuse counting as a reader
+ *    (Codex D2 diff review, finding 6). The page's own reads are matched
+ *    the same way. This covers
  *    readers outside the route's import graph (finding 6, second half).
  *
  * The guard itself never reads the author's page object
  * (`astro-hide-guard.ts`), so a write to it cannot clear the hidden flag.
  */
 import type { AstroRouteReading } from "../source-language/astro-route-bindings";
+import { storefrontContentScopedRead } from "../service/storefront-content-read";
+import { normalizeRoutePath } from "../theme-template-routes";
 import { normalizeThemeSourcePath } from "./theme-content-binding";
+import { parseThemeSourceAst } from "./theme-source-ast";
 import type { HideRefusalReason } from "./theme-hide-capability";
 import {
   ASTRO_TRUSTED_MORPH_SOURCE,
@@ -38,9 +48,181 @@ import {
 
 type AnyNode = any;
 
-/** `morph.pages.get()`'s path as the analysis compares it: no trailing slash. */
-const normalizePagePath = (path: string): string =>
-  path.replace(/\/+$/, "") || "/";
+/**
+ * Every content key a `morph.pages.get(path)` literal can be answered for:
+ * the scoped read's own canonical key (`storefrontContentScopedRead`: query
+ * and hash dropped, dot segments resolved, no trailing slash) and the legacy
+ * merged read's (`normalizeRoutePath`). `null` when Core would refuse the
+ * read, so the target is not established and a caller must refuse.
+ */
+function pageReadKeys(path: string): ReadonlySet<string> | null {
+  const scoped = storefrontContentScopedRead(
+    new URLSearchParams([
+      ["scope", "page"],
+      ["path", path],
+    ]),
+  );
+  if (scoped === null || scoped === "invalid") return null;
+  return new Set([scoped.path, normalizeRoutePath(path)]);
+}
+
+/** Whether a read of `path` can be answered with `routePath`'s Document. */
+function readsRoute(path: string, routePath: string): boolean | null {
+  const keys = pageReadKeys(path);
+  if (!keys) return null;
+  const route = pageReadKeys(routePath);
+  if (!route) return null;
+  return [...keys].some((key) => route.has(key));
+}
+
+/**
+ * The Astro config names Core's proof can read, as the build looks them up
+ * (astro-native-build.ts).
+ */
+const ASTRO_CONFIG_FILE = /^astro\.config\.(mjs|js|ts|mts|cjs|cts)$/;
+
+/**
+ * Packages a Theme's Astro config may call while Core can still prove the
+ * pages are `src/pages/`: Astro's own config helper, the Cloudflare adapter
+ * and Astro's UI framework integrations, none of which moves `srcDir` or
+ * injects routes. A call of anything else (another integration can
+ * `updateConfig({ srcDir })` or `injectRoute`) is unproven.
+ */
+const PLAIN_ASTRO_CONFIG_PACKAGES: ReadonlySet<string> = new Set([
+  "@astrojs/cloudflare",
+  "@astrojs/react",
+  "@astrojs/vue",
+  "@astrojs/svelte",
+  "@astrojs/preact",
+  "@astrojs/solid-js",
+]);
+
+/**
+ * Plain data, or a call of a plain package's export with plain data: what
+ * an option of a plain Astro config may be.
+ */
+function isPlainConfigValue(node: AnyNode, calls: ReadonlySet<string>): boolean {
+  switch (node?.type) {
+    case "StringLiteral":
+    case "NumericLiteral":
+    case "BooleanLiteral":
+    case "NullLiteral":
+      return true;
+    case "ArrayExpression":
+      return (node.elements ?? []).every((element: AnyNode) =>
+        isPlainConfigValue(element, calls),
+      );
+    case "ObjectExpression":
+      return (node.properties ?? []).every(
+        (property: AnyNode) =>
+          property.type === "ObjectProperty" &&
+          !property.computed &&
+          (property.key?.type === "Identifier" ||
+            property.key?.type === "StringLiteral") &&
+          isPlainConfigValue(property.value, calls),
+      );
+    case "CallExpression":
+      return (
+        node.callee?.type === "Identifier" &&
+        calls.has(node.callee.name) &&
+        (node.arguments ?? []).every((argument: AnyNode) =>
+          isPlainConfigValue(argument, calls),
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * Why Core cannot prove the Theme's Astro pages are `src/pages/` (the tree
+ * Core's route registry and this proof read), or null when it can.
+ *
+ * Both Morph wrappers keep the author's config, `srcDir` included
+ * (astro-preview-workspace.ts, astro-native-prerender.ts), so a config that
+ * moves the pages would serve files Core never planned while Core certifies
+ * the original guard (Codex D2 diff review, finding 7). Proven only for no
+ * config (Astro's defaults) or exactly one config that is `export default
+ * { ... }` or `export default defineConfig({ ... })` of plain data and calls
+ * of the plain packages above, with no `srcDir` key.
+ */
+export function astroConfigPagesProblem(
+  files: readonly Readonly<{ path: string; content: string }>[],
+): string | null {
+  const configs = files.filter((file) =>
+    ASTRO_CONFIG_FILE.test(normalizeThemeSourcePath(file.path)),
+  );
+  if (configs.length === 0) return null;
+  if (configs.length > 1) {
+    return `the Theme has ${configs.length} Astro configs`;
+  }
+  const config = configs[0]!;
+  const name = normalizeThemeSourcePath(config.path);
+  const parsed = parseThemeSourceAst(config);
+  if (!parsed.ok) return `${name} cannot be read: ${parsed.message}`;
+  const calls = new Set<string>();
+  const defineConfigs = new Set<string>();
+  let options: AnyNode = null;
+  for (const statement of parsed.ast.program.body ?? []) {
+    if (statement.type === "ImportDeclaration") {
+      if (statement.importKind === "type") continue;
+      const source = String(statement.source?.value ?? "");
+      if ((statement.specifiers ?? []).length === 0) {
+        return `${name} imports ${source} for its effects`;
+      }
+      for (const specifier of statement.specifiers ?? []) {
+        const imported =
+          specifier.type === "ImportDefaultSpecifier"
+            ? "default"
+            : specifier.type === "ImportSpecifier"
+              ? specifier.imported.type === "Identifier"
+                ? specifier.imported.name
+                : specifier.imported.value
+              : null;
+        if (source === "astro/config" && imported === "defineConfig") {
+          defineConfigs.add(specifier.local.name);
+        } else if (PLAIN_ASTRO_CONFIG_PACKAGES.has(source) && imported === "default") {
+          calls.add(specifier.local.name);
+        } else {
+          return `${name} imports ${source}, which may change where the pages are`;
+        }
+      }
+      continue;
+    }
+    if (statement.type === "ExportDefaultDeclaration" && options === null) {
+      const declaration = statement.declaration;
+      options =
+        declaration?.type === "CallExpression" &&
+        declaration.callee?.type === "Identifier" &&
+        defineConfigs.has(declaration.callee.name) &&
+        (declaration.arguments ?? []).length === 1
+          ? declaration.arguments[0]
+          : declaration;
+      if (options?.type !== "ObjectExpression") {
+        return `${name} does not export its options as one object`;
+      }
+      continue;
+    }
+    return `${name} computes its options in a way Morph cannot read`;
+  }
+  if (options === null) return `${name} exports no options`;
+  for (const property of options.properties ?? []) {
+    const key =
+      property.type === "ObjectProperty" && !property.computed
+        ? (property.key?.name ?? property.key?.value)
+        : null;
+    if (typeof key !== "string") {
+      return `${name} has an option Morph cannot name`;
+    }
+    if (key === "srcDir") {
+      return `${name} sets srcDir, so the pages may not be src/pages/`;
+    }
+    if (!isPlainConfigValue(property.value, calls)) {
+      return `${name} computes its ${key} option`;
+    }
+  }
+  return null;
+}
 
 
 export type AstroHideSite = Readonly<{
@@ -197,9 +379,11 @@ function otherReaders(
       return `${path} reads pages in a way Morph cannot follow`;
     }
     for (const match of literal) {
-      if (normalizePagePath(match[2]!) === routePath) {
-        return `${path} reads this page's content too`;
+      const reads = readsRoute(match[2]!, routePath);
+      if (reads === null) {
+        return `${path} reads a page path Morph cannot resolve (${match[2]})`;
       }
+      if (reads) return `${path} reads this page's content too`;
     }
   }
   return null;
@@ -217,7 +401,12 @@ export function classifyAstroHideCapability(args: {
   if (reading.route.dynamic || /[[\]]/.test(reading.route.path)) {
     return unsupported("unsupported-shape", "the page has route parameters");
   }
-  const routePath = normalizePagePath(reading.route.path);
+  const routePath = normalizeRoutePath(reading.route.path);
+  if (pageReadKeys(routePath) === null) {
+    return unsupported("unsupported-shape", "the page's path is not one Core reads content for");
+  }
+  const configProblem = astroConfigPagesProblem(args.files);
+  if (configProblem) return unsupported("custom-build", configProblem);
   if (analysis.diagnostics.length > 0) {
     return unsupported("source-unconfirmed", analysis.diagnostics.join("; "));
   }
@@ -301,7 +490,11 @@ export function classifyAstroHideCapability(args: {
     if (rest.length > 0 || arg?.type !== "StringLiteral") {
       return unsupported("unsupported-shape", "the page reads a page it does not name");
     }
-    if (normalizePagePath(arg.value) !== routePath) continue;
+    const own = readsRoute(arg.value, routePath);
+    if (own === null) {
+      return unsupported("unsupported-shape", `the page reads a path Morph cannot resolve (${arg.value})`);
+    }
+    if (!own) continue;
     if (node.id?.type !== "Identifier" || parent?.kind !== "const") {
       return unsupported("unsupported-shape", "the page object is not one const");
     }

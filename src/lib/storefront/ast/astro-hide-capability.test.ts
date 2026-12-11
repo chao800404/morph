@@ -227,4 +227,86 @@ const { hero } = about;`,
       ]),
     ).toMatchObject({ kind: "supported" });
   });
+
+  it("canonicalizes another page's read as Core's content read does (query, hash, dot segments)", async () => {
+    for (const target of ["/?preview=1", "/#top", "/./", "/index/..", "/?"]) {
+      const mirror = {
+        path: "src/pages/mirror.astro",
+        content: page(
+          `const home = await morph.pages.get(${JSON.stringify(target)});`,
+          `<Hero {...home.hero} />`,
+        ),
+      };
+      expect(await classify(BASE, [mirror]), target).toMatchObject({
+        kind: "unsupported",
+        reason: "component-reads-content",
+      });
+    }
+    const aboutPage = (target: string) => ({
+      path: "src/pages/about.astro",
+      content: page(
+        `const about = await morph.pages.get(${JSON.stringify(target)});`,
+        `<Hero {...about.hero} />`,
+      ),
+    });
+    // A target Core would refuse (bad escape, not a path) is not established.
+    for (const target of ["/%E0%A4%A", "about"]) {
+      expect(await classify(BASE, [aboutPage(target)]), target).toMatchObject({
+        kind: "unsupported",
+        reason: "component-reads-content",
+      });
+    }
+    // A different page's own path, with a query, is still another page.
+    expect(await classify(BASE, [aboutPage("/about?x=1")])).toMatchObject({
+      kind: "supported",
+    });
+  });
+
+  it("canonicalizes the page's own reads too, so a second page object cannot escape the analysis", async () => {
+    const second = page(
+      `const home = await morph.pages.get("/");
+const again = await morph.pages.get("/?again");
+const { hero } = home;
+const early = again.hero.title;`,
+      `<h2>{early}</h2><Hero {...hero} />`,
+    );
+    expect(await classify(second)).toMatchObject({ kind: "unsupported" });
+  });
+
+  it("refuses when the Theme's Astro config cannot be proven to keep the default src/pages tree", async () => {
+    const config = (content: string, path = "astro.config.mjs") => ({ path, content });
+    const PLAIN = `import { defineConfig } from "astro/config";
+import cloudflare from "@astrojs/cloudflare";
+import react from "@astrojs/react";
+
+export default defineConfig({
+  output: "server",
+  adapter: cloudflare({ imageService: "passthrough", inspectorPort: false }),
+  integrations: [react()],
+  session: false,
+  devToolbar: { enabled: false },
+  telemetry: false,
+});
+`;
+    for (const accepted of [[], [config("export default {};\n")], [config(PLAIN)]]) {
+      expect(await classify(BASE, accepted)).toMatchObject({ kind: "supported" });
+    }
+    const refused = [
+      [config(`export default { srcDir: "./site" };\n`)],
+      [config(PLAIN.replace(`output: "server",`, `output: "server", srcDir: "./site",`))],
+      [config(`export default { ["src" + "Dir"]: "./site" };\n`)],
+      [config(`import base from "./base.mjs";\nexport default { ...base };\n`)],
+      [config(`import base from "some-preset";\nexport default base;\n`)],
+      [config(`import { defineConfig } from "astro/config";\nimport custom from "astro-custom-pages";\nexport default defineConfig({ integrations: [custom()] });\n`)],
+      [config(`const dir = "./site";\nexport default { srcDir: dir };\n`)],
+      [config(`export default {};\n`), config(`export default {};\n`, "astro.config.ts")],
+      [config(`export default {`)],
+    ];
+    for (const files of refused) {
+      expect(await classify(BASE, files), files.map((f) => f.content).join("|")).toMatchObject({
+        kind: "unsupported",
+        reason: "custom-build",
+      });
+    }
+  });
 });

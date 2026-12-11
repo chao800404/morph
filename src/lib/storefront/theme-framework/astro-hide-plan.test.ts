@@ -140,6 +140,27 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
     });
   });
 
+  it("guards nothing, and refuses with custom-build, when the Astro config moves the pages (srcDir)", async () => {
+    const result = await planAstroHideGuards({
+      binding: parser.binding,
+      files: files().map((file) =>
+        file.path === "astro.config.mjs"
+          ? { ...file, content: `export default { srcDir: "./site" };\n` }
+          : file,
+      ),
+    });
+    if (!result.ok) throw new Error(result.detail);
+    expect(result.plan.pages).toEqual([]);
+    expect(astroHidePlanVerdict(result, "/", "hero")).toMatchObject({
+      ok: false,
+      reason: "custom-build",
+    });
+    expect(astroHidePlanVerdict(result, "/about", "team")).toMatchObject({
+      ok: false,
+      reason: "custom-build",
+    });
+  });
+
   it("is unavailable, and retryable, when the parser cannot be asked; never a plan without a page's guards", async () => {
     const result = await planAstroHideGuards({ binding: null, files: files() });
     expect(result).toMatchObject({ ok: false, retryable: true });
