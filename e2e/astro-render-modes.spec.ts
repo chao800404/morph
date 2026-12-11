@@ -488,6 +488,15 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await page.waitForTimeout(3_000);
     expect(record.writes.length, "the island click writes nothing").toBe(sent);
     expect(theme!.draft("/server-island")).toEqual(before);
+    // The refused click is located in Code (L1.5a): the island's source
+    // opens there (Mac run d2-modes-aa82649). Back to Design.
+    const code = page.getByRole("textbox", { name: "Editor content" });
+    await expect(code, "the island click opens its source in Code").toBeVisible(
+      { timeout: 60_000 },
+    );
+    await page.getByRole("button", { name: "Design", exact: true }).click();
+    await expect(code).toBeHidden({ timeout: 60_000 });
+    await expectServerIslandInFrame(page);
     // The heading beside it is still selected for Design.
     const again = await selectCase(page, record, "hero", "hero");
     await expect(astroField(again, "Title")).toHaveValue(EDITED["/server-island"]);
