@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import fsSync from "node:fs";
+import fsSync, { type Stats } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
@@ -81,6 +81,7 @@ import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.t
 import {
   loadLocalStartToolchain,
   localPreviewViteCacheDir,
+  localThemeToolchainModules,
   localThemeToolchainProblem,
   localThemeToolchainRoot,
 } from "./local-theme-toolchain";
@@ -338,7 +339,85 @@ export async function linkToolchainModules(
   hooks: Readonly<{ afterCheck?: () => Promise<void> }> = {},
 ): Promise<void> {
   const link = path.join(root, "node_modules");
-  let existing = await fs.lstat(link).catch(() => null);
+  const existing = await moveLegacyModulesAside(root, hooks);
+  if (existing && (await fs.readlink(link)) === modules) return;
+  if (existing) await fs.unlink(link);
+  await fs.symlink(modules, link, "dir");
+}
+
+/**
+ * Gives a Start workspace its toolchain's packages from one level up: links
+ * `<workspacesRoot>/node_modules` to them, and leaves no `node_modules` in
+ * the workspace itself (a link an earlier start wrote there is removed; a
+ * legacy directory is moved aside or refused, as `linkToolchainModules`
+ * does).
+ *
+ * Why not in the workspace: Tailwind's Vite plugin finds class names by
+ * scanning the whole Vite root, and its scanner follows symlinks and, outside
+ * a git repository, skips no `node_modules`. A `node_modules` link in the
+ * workspace made it read the whole toolchain install on every scan
+ * (measured on 437f6e5: 27,651 files and 3.2 s, against 87 files and 47 ms
+ * without the link), and the first page of a new workspace waited for it: a
+ * cold start of a captured E2E workspace answered its client entry after
+ * 6.7-7.7 s with the link in the workspace and 0.4-0.5 s with it one level
+ * up. Every E2E test that opens a new Theme paid that. Node and Vite find the
+ * packages by walking up from the workspace, as they found the checkout's
+ * own before the toolchain moved out of it; the link one level up is found
+ * first, and is written before every Start server, so a Start workspace
+ * never resolves the Morph app's packages.
+ *
+ * Every Start workspace under one root uses this checkout's one Start
+ * toolchain, so the link is shared; it is replaced by one rename, so a
+ * concurrent start never sees it missing. Each preview's Vite cache stays in
+ * its own workspace (`localPreviewViteCacheDir`). A framework with its own
+ * dev server (Astro) keeps its link in its workspace (`linkToolchainModules`).
+ */
+export async function linkStartToolchainModules(
+  root: string,
+  workspacesRoot: string,
+  modules: string,
+  hooks: Readonly<{ afterCheck?: () => Promise<void> }> = {},
+): Promise<void> {
+  const shared = path.join(workspacesRoot, "node_modules");
+  const current = await fs.lstat(shared).catch(() => null);
+  if (current && !current.isSymbolicLink()) {
+    throw new Error(
+      `LOCAL_PREVIEW_WORKSPACES_MODULES: "${shared}" is not the toolchain link Morph writes. Remove it; Morph links the Start toolchain there itself.`,
+    );
+  }
+  if (!current || (await fs.readlink(shared)) !== modules) {
+    await fs.mkdir(workspacesRoot, { recursive: true });
+    const staged = path.join(
+      workspacesRoot,
+      `.node_modules.link-${process.pid}-${randomUUID().slice(0, 8)}`,
+    );
+    await fs.symlink(modules, staged, "dir");
+    try {
+      await fs.rename(staged, shared);
+    } catch (error) {
+      await fs.unlink(staged).catch(() => undefined);
+      throw error;
+    }
+  }
+  // Only once the shared link is in place, so this workspace never resolves
+  // a package past it.
+  if (await moveLegacyModulesAside(root, hooks)) {
+    await fs.unlink(path.join(root, "node_modules"));
+  }
+}
+
+/**
+ * Makes `<root>/node_modules` safe to link or remove: a real directory of
+ * Vite's own entries is moved aside (see `linkToolchainModules`); anything
+ * else real is refused, left as it is. Returns what is left there: the
+ * stats of a link, or null.
+ */
+async function moveLegacyModulesAside(
+  root: string,
+  hooks: Readonly<{ afterCheck?: () => Promise<void> }>,
+): Promise<Stats | null> {
+  const link = path.join(root, "node_modules");
+  let existing: Stats | null = await fs.lstat(link).catch(() => null);
   if (existing && !existing.isSymbolicLink()) {
     const check = async () => {
       const foreign = (await fs.lstat(link)).isDirectory()
@@ -368,9 +447,7 @@ export async function linkToolchainModules(
     await fs.rename(link, aside);
     existing = null;
   }
-  if (existing && (await fs.readlink(link)) === modules) return;
-  if (existing) await fs.unlink(link);
-  await fs.symlink(modules, link, "dir");
+  return existing;
 }
 
 /**
@@ -707,8 +784,8 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    * is installed. Here it is the same lockfile installed into
    * sandbox/toolchains/ (`pnpm toolchain:start`, `pnpm toolchain:astro`), so
    * a local preview runs what a container runs; a workspace reaches it
-   * through the `node_modules` link this transport writes, never by walking
-   * up to the Morph app's own packages. Without it the start is refused in
+   * through the `node_modules` link this transport writes (in the workspace,
+   * or for Start one level up), never the Morph app's own packages. Without it the start is refused in
    * one sentence, instead of failing as a resolution error several layers
    * down that reads like a Theme bug.
    */
@@ -1018,12 +1095,24 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             `/workspace/${THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH}`,
             prepared.workspaceFingerprint,
           );
-          // Every dev server resolves its packages from the workspace, as
-          // a container's does through its toolchain link.
-          await linkToolchainModules(
-            root,
-            path.join(this.toolchainRootFor(framework), "node_modules"),
+          // Every dev server resolves the toolchain's packages by walking up
+          // from the workspace: a framework's own dev server through a link
+          // in it, as a container's does; a Start server through one a
+          // level up, which Tailwind's scan of the workspace never reads
+          // (linkStartToolchainModules).
+          const toolchainModules = path.join(
+            this.toolchainRootFor(framework),
+            "node_modules",
           );
+          if (framework.preview.devServer) {
+            await linkToolchainModules(root, toolchainModules);
+          } else {
+            await linkStartToolchainModules(
+              root,
+              this.workspacesRoot,
+              toolchainModules,
+            );
+          }
           // Laid out whole: what the ledger records is now on disk, whether
           // or not the server that follows comes up.
           recordLaidOut();
@@ -1822,6 +1911,16 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           env: {
             PATH: process.env.PATH ?? "",
             NODE_ENV: "development",
+            // The Start child imports Vite from this toolchain by path,
+            // never by a lookup that could reach the Morph app's packages.
+            ...(devServer
+              ? {}
+              : {
+                  MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES: localThemeToolchainModules(
+                    "tanstack-start",
+                    this.toolchainRoot,
+                  ),
+                }),
             // Stated for this launch, never inherited: the route manifest's
             // capture hook (route-manifest-container.ts), as a file URL so
             // a workspace path with a space in it is still one option.

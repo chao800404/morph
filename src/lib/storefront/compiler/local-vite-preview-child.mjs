@@ -8,9 +8,11 @@
 // never ran its request middleware until the process was new. The container
 // transport already runs one Vite process per start; this is the same shape.
 //
-// Vite is imported from the workspace's own `node_modules`, which is the link
-// to the Start toolchain the parent writes, so this runs the packages a
-// container runs and never the checkout's (as local-astro-preview-child.mjs).
+// Vite is imported by path from the Start toolchain's install, which the
+// parent names in MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES (without it, from
+// `<root>/node_modules`), so this runs the packages a container runs and
+// never the checkout's. The workspace's own imports reach the same install
+// through the link the parent writes one level above the workspace.
 //
 // argv: <root> <host> <port> [<served timing>]. Sends
 // { type: "ready", port, servedTiming, cacheDir } once listening, { type: "error",
@@ -33,10 +35,11 @@ const servedTiming =
     : null;
 
 async function main() {
+  const modules =
+    process.env.MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES ||
+    path.join(root, "node_modules");
   const { createServer } = await import(
-    pathToFileURL(
-      path.join(root, "node_modules", "vite", "dist", "node", "index.js"),
-    ).href
+    pathToFileURL(path.join(modules, "vite", "dist", "node", "index.js")).href
   );
   const server = await createServer({
     configFile: `${root}/vite.config.ts`,

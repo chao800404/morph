@@ -7,6 +7,7 @@ import {
   LOCAL_PREVIEW_HOST,
   LocalVitePreviewServer,
   isLoopbackPreviewHostname,
+  linkStartToolchainModules,
   linkToolchainModules,
 } from "./local-vite-preview-server";
 import {
@@ -540,9 +541,9 @@ describe("the local Live Preview transport", () => {
   }, 120_000);
 
   it("keeps each preview's Vite cache in its own workspace, so two previews never write the same optimized chunks", async () => {
-    // Both workspaces link `node_modules` to one toolchain install. Vite's
-    // default cache, `<root>/node_modules/.vite`, would be one directory for
-    // both: the second start would replace chunks the first is serving.
+    // Both workspaces resolve one toolchain install. Vite's default cache
+    // under the `node_modules` it finds would be one directory for both: the
+    // second start would replace chunks the first is serving.
     const shared = path.join(
       localThemeToolchainModules("tanstack-start"),
       ".vite",
@@ -602,7 +603,10 @@ describe("the local Live Preview transport", () => {
 
     const started = await start(server, { previewId });
     expectStarted(started);
-    expect(await fs.readlink(modules)).toBe(
+    // A Start workspace has no node_modules of its own: the toolchain is
+    // linked one level up (linkStartToolchainModules).
+    expect(await fs.lstat(modules).catch(() => null)).toBeNull();
+    expect(await fs.readlink(path.join(workspacesRoot, "node_modules"))).toBe(
       localThemeToolchainModules("tanstack-start"),
     );
     expect((await fetch(started.url)).status).toBe(200);
@@ -913,5 +917,92 @@ describe("linking a workspace's node_modules to the toolchain", () => {
     await linkToolchainModules(root, other);
     expect(await fs.readlink(modules)).toBe(other);
     expect(await legacyAside(root)).toEqual([]);
+  });
+});
+
+describe("linking a Start workspace's toolchain one level up", () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    for (const root of roots.splice(0)) {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+  const layout = async () => {
+    const workspaces = await fs.mkdtemp(path.join(os.tmpdir(), "morph-start-link-"));
+    roots.push(workspaces);
+    const toolchain = path.join(workspaces, "..", path.basename(workspaces) + "-toolchain");
+    roots.push(toolchain);
+    await fs.mkdir(toolchain);
+    const root = path.join(workspaces, "theme-a");
+    await fs.mkdir(root);
+    return {
+      workspaces,
+      toolchain,
+      root,
+      shared: path.join(workspaces, "node_modules"),
+      own: path.join(root, "node_modules"),
+    };
+  };
+  const entries = async (dir: string) => (await fs.readdir(dir)).sort();
+
+  it("links the toolchain beside the workspace and leaves the workspace without node_modules", async () => {
+    // Tailwind scans the whole workspace and follows a node_modules link
+    // into the toolchain install; nothing of the toolchain may be in it.
+    const { workspaces, toolchain, root, shared, own } = await layout();
+    await linkStartToolchainModules(root, workspaces, toolchain);
+    expect(await fs.readlink(shared)).toBe(toolchain);
+    expect(await fs.lstat(own).catch(() => null)).toBeNull();
+    // No staged link left behind.
+    expect(await entries(workspaces)).toEqual(["node_modules", "theme-a"]);
+  });
+
+  it("removes a link an earlier start wrote in the workspace", async () => {
+    const { workspaces, toolchain, root, shared, own } = await layout();
+    await fs.symlink(toolchain, own, "dir");
+    await linkStartToolchainModules(root, workspaces, toolchain);
+    expect(await fs.lstat(own).catch(() => null)).toBeNull();
+    expect(await fs.readlink(shared)).toBe(toolchain);
+    // The toolchain itself is untouched.
+    expect((await fs.stat(toolchain)).isDirectory()).toBe(true);
+  });
+
+  it("moves a legacy directory of Vite's own entries aside, and refuses anything else", async () => {
+    const { workspaces, toolchain, root, own } = await layout();
+    await fs.mkdir(path.join(own, ".vite", "deps"), { recursive: true });
+    await fs.writeFile(path.join(own, ".vite", "deps", "keep.txt"), "mine");
+    await linkStartToolchainModules(root, workspaces, toolchain);
+    expect(await fs.lstat(own).catch(() => null)).toBeNull();
+    const aside = await legacyAside(root);
+    expect(aside).toHaveLength(1);
+    expect(
+      await fs.readFile(path.join(aside[0]!, ".vite", "deps", "keep.txt"), "utf8"),
+    ).toBe("mine");
+
+    const foreign = path.join(own, "left-pad", "package.json");
+    await fs.mkdir(path.dirname(foreign), { recursive: true });
+    await fs.writeFile(foreign, "{}");
+    await expect(
+      linkStartToolchainModules(root, workspaces, toolchain),
+    ).rejects.toThrow(/LOCAL_PREVIEW_WORKSPACE_MODULES: .*"left-pad"/);
+    expect(await fs.readFile(foreign, "utf8")).toBe("{}");
+  });
+
+  it("keeps a shared link that is already right, replaces one to elsewhere, and refuses a real directory there", async () => {
+    const { workspaces, toolchain, root, shared } = await layout();
+    await linkStartToolchainModules(root, workspaces, toolchain);
+    const other = path.join(workspaces, "other-modules");
+    await fs.mkdir(other);
+    await linkStartToolchainModules(root, workspaces, other);
+    expect(await fs.readlink(shared)).toBe(other);
+    await linkStartToolchainModules(root, workspaces, other);
+    expect(await fs.readlink(shared)).toBe(other);
+
+    await fs.unlink(shared);
+    await fs.mkdir(path.join(shared, "left-pad"), { recursive: true });
+    await expect(
+      linkStartToolchainModules(root, workspaces, toolchain),
+    ).rejects.toThrow(/LOCAL_PREVIEW_WORKSPACES_MODULES/);
+    expect((await fs.lstat(shared)).isDirectory()).toBe(true);
+    expect(await entries(shared)).toEqual(["left-pad"]);
   });
 });

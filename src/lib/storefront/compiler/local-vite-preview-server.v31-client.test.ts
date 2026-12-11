@@ -104,15 +104,19 @@ describe("the Starter 31 client Theme on the Vite 8 toolchain", () => {
     }
 
     // The workspace runs on Morph's toolchain, whatever the Theme's own
-    // package.json says: linked to the Start toolchain's install, with the
-    // manifest pinned to it.
+    // package.json says: the Start toolchain's install, linked one level
+    // above the workspace (never inside it), with the manifest pinned to it.
     const workspace = server.workspaceRootFor(PREVIEW_ID);
-    expect(await fs.readlink(path.join(workspace, "node_modules"))).toBe(
+    const shared = path.join(path.dirname(workspace), "node_modules");
+    expect(await fs.readlink(shared)).toBe(
       localThemeToolchainModules("tanstack-start"),
     );
+    expect(
+      await fs.lstat(path.join(workspace, "node_modules")).catch(() => null),
+    ).toBeNull();
     const served = JSON.parse(
       await fs.readFile(
-        path.join(workspace, "node_modules/vite/package.json"),
+        path.join(shared, "vite/package.json"),
         "utf8",
       ),
     ) as { version: string };
