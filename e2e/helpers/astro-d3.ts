@@ -556,10 +556,28 @@ export async function basisAckedAt(
   const ack = new RegExp(
     `ack accepted op=section-basis-[0-9]+ section=${sectionId}.*basis=existing:${generation} .*status=applied`,
   );
-  await expect
-    .poll(() => record.lines.some((line) => ack.test(line)), {
-      timeout: 120_000,
-      message: `the page acknowledges ${sectionId} on draft generation ${generation}`,
-    })
-    .toBe(true);
+  try {
+    await expect
+      .poll(() => record.lines.some((line) => ack.test(line)), {
+        timeout: 120_000,
+        message: `the page acknowledges ${sectionId} on draft generation ${generation}`,
+      })
+      .toBe(true);
+  } catch (error) {
+    // What the editor's presentation trace said instead, so a failed wait
+    // names the answer it got (or that none came), not only the timeout.
+    const said = record.lines
+      .filter((line) => line.includes(`section=${sectionId}`))
+      .slice(-12);
+    const recent = record.lines.slice(-12);
+    throw new Error(
+      [
+        error instanceof Error ? error.message : String(error),
+        `presentation trace for ${sectionId} (last ${said.length}):`,
+        ...said,
+        `presentation trace, last ${recent.length} lines:`,
+        ...recent,
+      ].join("\n"),
+    );
+  }
 }
