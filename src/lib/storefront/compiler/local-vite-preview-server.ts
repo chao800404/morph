@@ -520,9 +520,10 @@ export async function clearStartWorkspaceModules(
  * - its `vite.config.ts` a regular file holding the config a Start plan
  *   generates for that very path: the `@tanstack/react-start` plugin import
  *   and the build output under this host path (`hostPathLiteral("/dist")`,
- *   theme-sandbox-workspace.ts, the same since before the move). A Start
- *   Theme's own `vite.config.ts` never reaches a workspace (platform-owned),
- *   and no Theme could name this machine's workspace path;
+ *   theme-sandbox-workspace.ts, the same since before the move). An
+ *   own-config (`vite-dev`) workspace holds the Theme's own `vite.config.ts`
+ *   (the generated config is `.morph/vite.preview.config.ts`), and no Theme
+ *   could name this machine's workspace path, so one is left;
  * - no `.morph/astro.preview.config.mjs`, which every Astro plan writes and no
  *   Theme may (`NATIVE_RESERVED_PATH`).
  * Anything else is left as it is, as is a workspace `inUse` names (a server

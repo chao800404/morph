@@ -17,6 +17,11 @@ import {
 import { planThemeSandboxWorkspace } from "./theme-sandbox-workspace";
 import { ASTRO_PREVIEW_CONFIG_PATH } from "../theme-framework/astro-preview-workspace";
 import {
+  NATIVE_PREVIEW_CONFIG_PATH,
+  planStartThemeWorkspace,
+} from "../theme-framework/tanstack-start-native-preview";
+import { nativeOfficialThemeFiles } from "../compat/native-official-theme";
+import {
   localPreviewViteCacheDir,
   localThemeToolchainModules,
 } from "./local-theme-toolchain";
@@ -1238,6 +1243,59 @@ describe("a Start workspace left directly under the workspaces root by an earlie
       await removeLegacyStartWorkspace(path.dirname(legacy), "theme-a-user-1", notInUse),
     ).toMatchObject({ outcome: "kept" });
     expect(await exists(path.join(legacy, "vite.config.ts"))).toBe(true);
+  });
+
+  it("leaves an own-config Start workspace an earlier version laid out there: its vite.config.ts is the Theme's", async () => {
+    // An own-config (`vite-dev`) preview writes the Theme's vite.config.ts as
+    // written, and the generated config beside it under .morph/. Laid out as
+    // a start before the move did, at <workspacesRoot>/<previewId>.
+    const workspaces = await outside();
+    const legacy = path.join(workspaces, "own-config-legacy");
+    const plan = planStartThemeWorkspace({
+      files: nativeOfficialThemeFiles() as never,
+      entry: "src/routes/index.tsx",
+      buildId: "own-config-legacy",
+      approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+      mode: "preview-server",
+      previewContent: previewContentAsCoreWrites(),
+      hostWorkspaceRoot: legacy.split(path.sep).join("/"),
+      toolchainRoot: process.cwd().split(path.sep).join("/"),
+      nativeStartBuild: true,
+    });
+    if (!plan.ok) expect.fail(plan.errorMessage);
+    expect(plan.devServer?.kind).toBe("vite-dev");
+    for (const file of plan.workspaceFiles) {
+      if (!("content" in file) || typeof file.content !== "string") continue;
+      const target = path.join(legacy, file.path.slice("/workspace/".length));
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, file.content);
+    }
+    // The generated config names this path; the Theme's config does not.
+    const outDir = JSON.stringify(`${legacy.split(path.sep).join("/")}/dist`);
+    expect(
+      await fs.readFile(path.join(legacy, NATIVE_PREVIEW_CONFIG_PATH), "utf8"),
+    ).toContain(legacy.split(path.sep).join("/"));
+    const themeConfig = path.join(legacy, "vite.config.ts");
+    expect(await fs.readFile(themeConfig, "utf8")).not.toContain(outDir);
+
+    expect(
+      await removeLegacyStartWorkspace(workspaces, "own-config-legacy", notInUse),
+    ).toMatchObject({ outcome: "kept" });
+    // Kept even when the Theme imports the plugin with the exact marker.
+    await fs.writeFile(
+      themeConfig,
+      (await fs.readFile(themeConfig, "utf8")).replace(
+        "from '@tanstack/react-start/plugin/vite'",
+        'from "@tanstack/react-start/plugin/vite"',
+      ),
+    );
+    expect(await fs.readFile(themeConfig, "utf8")).toContain(
+      'from "@tanstack/react-start/plugin/vite"',
+    );
+    expect(
+      await removeLegacyStartWorkspace(workspaces, "own-config-legacy", notInUse),
+    ).toMatchObject({ outcome: "kept" });
+    expect(await exists(themeConfig)).toBe(true);
   });
 
   it("leaves a directory it cannot tell is a Start workspace laid out there", async () => {
