@@ -466,4 +466,252 @@ describe("a request on a Build Preview host", () => {
     expect(response?.status).toBe(503);
     expect(await response?.text()).toContain("BUILD_PREVIEW_UNCONFIGURED");
   });
+
+  describe("a conditional request (cloudflare/workerd#7597)", () => {
+    const ETAG = 'W/"2117-abc"';
+    const LAST_MODIFIED = "Wed, 09 Dec 2026 10:00:00 GMT";
+
+    /** An instance that answers with a body it records the cancel of. */
+    function instance(
+      init: { status?: number; headers?: Record<string, string> } = {},
+    ) {
+      const cancelled = vi.fn();
+      const fetch = vi.fn(
+        async (_id: string, _request: Request) =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("export {}"));
+                controller.close();
+              },
+              cancel: cancelled,
+            }),
+            {
+              status: init.status ?? 200,
+              headers: init.headers ?? {
+                "content-type": "text/javascript",
+                "content-length": "9",
+                etag: ETAG,
+                "last-modified": LAST_MODIFIED,
+                "cache-control": "no-cache",
+                vary: "Origin",
+              },
+            },
+          ),
+      );
+      return { fetch, cancelled };
+    }
+
+    const sentHeaders = (fetch: ReturnType<typeof instance>["fetch"]) =>
+      fetch.mock.calls[0]![1].headers;
+
+    it("never carries a cache condition to the instance", async () => {
+      const { fetch } = instance();
+      const { deps } = setup({ server: { fetch } });
+      await handleBuildPreviewRequest(
+        request("/assets/index.js", {
+          headers: {
+            "if-none-match": ETAG,
+            "if-modified-since": LAST_MODIFIED,
+          },
+        }),
+        deps,
+      );
+      const sent = sentHeaders(fetch);
+      expect(sent.has("if-none-match")).toBe(false);
+      expect(sent.has("if-modified-since")).toBe(false);
+    });
+
+    it.each([
+      ["the same tag", ETAG],
+      ["the strong form of a weak tag", '"2117-abc"'],
+      ["a list holding it", `"other", ${ETAG} , "third"`],
+      ["*", "*"],
+    ])(
+      "answers 304 for If-None-Match with %s, without the instance's body",
+      async (_label, ifNoneMatch) => {
+        const { fetch } = instance();
+        const { deps } = setup({ server: { fetch } });
+        const response = await handleBuildPreviewRequest(
+          request("/assets/index.js", {
+            headers: { "if-none-match": ifNoneMatch },
+          }),
+          deps,
+        );
+        expect(response?.status).toBe(304);
+        expect(response?.body).toBeNull();
+        expect(response?.headers.get("etag")).toBe(ETAG);
+        expect(response?.headers.get("last-modified")).toBe(LAST_MODIFIED);
+        expect(response?.headers.get("cache-control")).toBe("no-cache");
+        expect(response?.headers.get("vary")).toBe("Origin");
+        expect(response?.headers.get("x-robots-tag")).toBe("noindex");
+        expect(response?.headers.has("content-type")).toBe(false);
+        expect(response?.headers.has("content-length")).toBe(false);
+      },
+    );
+
+    it("does not leave the instance's body unread", async () => {
+      const cancelled = vi.fn();
+      const fetch = vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              pull() {},
+              cancel: cancelled,
+            }),
+            { headers: { etag: ETAG } },
+          ),
+      );
+      const { deps } = setup({ server: { fetch } });
+      const response = await handleBuildPreviewRequest(
+        request("/assets/index.js", { headers: { "if-none-match": ETAG } }),
+        deps,
+      );
+      expect(response?.status).toBe(304);
+      expect(cancelled).toHaveBeenCalled();
+    });
+
+    it("answers a HEAD's matching condition with 304 too", async () => {
+      const { fetch } = instance();
+      const { deps } = setup({ server: { fetch } });
+      const response = await handleBuildPreviewRequest(
+        request("/assets/index.js", {
+          method: "HEAD",
+          headers: { "if-none-match": ETAG },
+        }),
+        deps,
+      );
+      expect(response?.status).toBe(304);
+    });
+
+    it("passes the instance's 200 through when no tag matches", async () => {
+      const { fetch } = instance();
+      const { deps } = setup({ server: { fetch } });
+      const response = await handleBuildPreviewRequest(
+        request("/assets/index.js", {
+          headers: {
+            "if-none-match": '"other", W/"2117-abd"',
+            // If-None-Match decides; this one is not looked at.
+            "if-modified-since": LAST_MODIFIED,
+          },
+        }),
+        deps,
+      );
+      expect(response?.status).toBe(200);
+      expect(await response?.text()).toBe("export {}");
+      expect(response?.headers.get("etag")).toBe(ETAG);
+      expect(response?.headers.get("content-type")).toBe("text/javascript");
+    });
+
+    it("passes the 200 through when the instance sent no tag", async () => {
+      const { fetch } = instance({
+        headers: { "content-type": "text/javascript" },
+      });
+      const { deps } = setup({ server: { fetch } });
+      const response = await handleBuildPreviewRequest(
+        request("/assets/index.js", { headers: { "if-none-match": ETAG } }),
+        deps,
+      );
+      expect(response?.status).toBe(200);
+      expect(await response?.text()).toBe("export {}");
+    });
+
+    it.each([
+      ["the same date", LAST_MODIFIED, 304],
+      ["a later date", "Thu, 10 Dec 2026 10:00:00 GMT", 304],
+      ["an earlier date", "Tue, 08 Dec 2026 10:00:00 GMT", 200],
+      ["an invalid date", "yesterday", 200],
+    ])(
+      "answers If-Modified-Since with %s by the instance's Last-Modified",
+      async (_label, since, status) => {
+        const { fetch } = instance();
+        const { deps } = setup({ server: { fetch } });
+        const response = await handleBuildPreviewRequest(
+          request("/assets/index.js", {
+            headers: { "if-modified-since": since },
+          }),
+          deps,
+        );
+        expect(response?.status).toBe(status);
+        if (status === 200) {
+          expect(await response?.text()).toBe("export {}");
+        } else {
+          expect(response?.body).toBeNull();
+          expect(response?.headers.get("last-modified")).toBe(LAST_MODIFIED);
+        }
+      },
+    );
+
+    it("passes the 200 through for If-Modified-Since without a Last-Modified", async () => {
+      const { fetch } = instance({ headers: { etag: ETAG } });
+      const { deps } = setup({ server: { fetch } });
+      const response = await handleBuildPreviewRequest(
+        request("/assets/index.js", {
+          headers: { "if-modified-since": LAST_MODIFIED },
+        }),
+        deps,
+      );
+      expect(response?.status).toBe(200);
+    });
+
+    it("leaves a request that is not a GET or HEAD as it was sent", async () => {
+      const { fetch } = instance();
+      const { deps } = setup({ server: { fetch } });
+      const response = await handleBuildPreviewRequest(
+        request("/api/cart", {
+          method: "PUT",
+          body: "{}",
+          headers: { "if-none-match": ETAG, "if-match": '"v1"' },
+        }),
+        deps,
+      );
+      const sent = sentHeaders(fetch);
+      expect(sent.get("if-none-match")).toBe(ETAG);
+      expect(sent.get("if-match")).toBe('"v1"');
+      expect(response?.status).toBe(200);
+      expect(await response?.text()).toBe("export {}");
+    });
+
+    it("keeps the conditions that never make an empty answer", async () => {
+      const { fetch } = instance();
+      const { deps } = setup({ server: { fetch } });
+      await handleBuildPreviewRequest(
+        request("/video.mp4", {
+          headers: {
+            range: "bytes=0-1",
+            "if-range": ETAG,
+            "if-match": ETAG,
+            "if-unmodified-since": LAST_MODIFIED,
+          },
+        }),
+        deps,
+      );
+      const sent = sentHeaders(fetch);
+      expect(sent.get("if-range")).toBe(ETAG);
+      expect(sent.get("if-match")).toBe(ETAG);
+      expect(sent.get("if-unmodified-since")).toBe(LAST_MODIFIED);
+    });
+
+    it.each([404, 206, 302])(
+      "passes the instance's %i through untouched",
+      async (status) => {
+        const { fetch } = instance({
+          status,
+          headers: { etag: ETAG, "last-modified": LAST_MODIFIED },
+        });
+        const { deps } = setup({ server: { fetch } });
+        const response = await handleBuildPreviewRequest(
+          request("/assets/index.js", {
+            headers: {
+              "if-none-match": ETAG,
+              "if-modified-since": LAST_MODIFIED,
+            },
+          }),
+          deps,
+        );
+        expect(response?.status).toBe(status);
+        expect(await response?.text()).toBe("export {}");
+      },
+    );
+  });
 });

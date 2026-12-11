@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Frame, type Page } from "@playwright/test";
 
 import {
   RENDER_MODES,
@@ -99,6 +99,69 @@ test.skip(
 
 /** The storefront hostname the published case serves this Theme on; only this spec creates it. */
 const HOST = "rm-start.localhost";
+
+/**
+ * cloudflare/workerd#7597 on the bp- host (handoff/2026-12-11,
+ * build-preview-7597-probe.md): after more than ~5 s idle the tunnels to the
+ * container are gone, and a burst of revalidations the container answered
+ * with empty 304s on fresh tunnels made the next requests fail 500
+ * "Container port connection closed unexpectedly" every time. Core now asks
+ * the container unconditionally and answers the 304 itself. Each step idles
+ * past the pool's expiry, revalidates the page's assets with their ETags,
+ * then reads a module and the route's document: the browser still gets its
+ * 304s, and nothing after them fails.
+ */
+async function expectRevalidationAfterIdle(
+  frame: Frame,
+  routePath: string,
+): Promise<void> {
+  const assets = await frame.evaluate(async () => {
+    const urls = [
+      ...new Set(
+        performance
+          .getEntriesByType("resource")
+          .map((entry) => entry.name)
+          .filter((name) => new URL(name).pathname.startsWith("/assets/")),
+      ),
+    ];
+    const tagged: Array<{ url: string; etag: string }> = [];
+    for (const url of urls) {
+      const response = await fetch(url, { cache: "no-store" });
+      await response.arrayBuffer();
+      const etag = response.headers.get("etag");
+      if (response.status === 200 && etag) tagged.push({ url, etag });
+    }
+    return tagged;
+  });
+  expect(assets.length, "bp-: the page's assets carry ETags").toBeGreaterThan(0);
+  const burst = assets.slice(0, 5);
+  for (let step = 0; step < 3; step++) {
+    const answers = await frame.evaluate(
+      async ({ burst, routePath }) => {
+        await new Promise((resolve) => setTimeout(resolve, 6_000));
+        const read = async (url: string, headers: Record<string, string> = {}) => {
+          const response = await fetch(url, { cache: "no-store", headers });
+          const body = await response.text();
+          return { url, status: response.status, body: body.slice(0, 160) };
+        };
+        const revalidated = await Promise.all(
+          burst.map((asset) => read(asset.url, { "If-None-Match": asset.etag })),
+        );
+        const next = await Promise.all([read(burst[0]!.url), read(routePath)]);
+        return { revalidated, next };
+      },
+      { burst, routePath },
+    );
+    expect(
+      answers.revalidated.map((each) => each.status),
+      `step ${step}: the revalidations ${JSON.stringify(answers.revalidated)}`,
+    ).toEqual(burst.map(() => 304));
+    expect(
+      answers.next.map((each) => each.status),
+      `step ${step}: the reads after them ${JSON.stringify(answers.next)}`,
+    ).toEqual([200, 200]);
+  }
+}
 
 test.describe("Start render modes keep hidden sections out", () => {
   test.describe.configure({ mode: "serial", timeout: 30 * 60_000 });
@@ -331,6 +394,12 @@ test.describe("Start render modes keep hidden sections out", () => {
           await waitForRouter(current);
           await expectRouteDom(current, visit);
         }
+      }
+      if (mode === "fn") {
+        await expectRevalidationAfterIdle(
+          page.frame({ url: (url) => url.hostname === address.hostname })!,
+          renderModePath(mode),
+        );
       }
       await page.keyboard.press("Escape");
       await expect(frameElement).toBeHidden({ timeout: 30_000 }).catch(() => {});
