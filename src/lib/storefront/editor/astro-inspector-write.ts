@@ -192,11 +192,18 @@ export const ASTRO_DEFERRED_TYPES: ReadonlySet<string> = new Set([
   "boolean",
   "select",
 ]);
-/** The row field types an Astro list may hold and still be edited here. */
+/**
+ * The row field types an Astro list may hold and still be edited here. A
+ * row `select` (`items[].imagePosition`) is design §1.1's nested select:
+ * Start's row control edits it, and Q4's deferral stays on top-level
+ * fields only (Core refuses those in `updateSectionProps`), so a declared
+ * row select no longer takes the whole list away (Codex D2 diff review).
+ */
 const ASTRO_ROW_TYPES: ReadonlySet<string> = new Set([
   "text",
   "textarea",
   "image",
+  "select",
 ]);
 
 /**
@@ -216,7 +223,7 @@ const ASTRO_ROW_TYPES: ReadonlySet<string> = new Set([
  * declaration does not name gets nothing.
  *
  * By type (D2): text and textarea get an input; an image, and a list whose
- * rows are text, textarea and image only and that the Document stores, get
+ * rows are text, textarea, image and select only and that the Document stores, get
  * Start's control; number, boolean and select stay deferred (Q4); anything
  * else is listed for Code mode.
  */

@@ -395,6 +395,23 @@ describe("astroInspectorFields", () => {
       }
     });
 
+    it("keeps Start's list control when a row declares a select (items[].imagePosition)", () => {
+      const withSelect = {
+        items: {
+          type: "array",
+          label: "Items",
+          fields: {
+            title: { type: "text" },
+            image: { type: "image" },
+            imagePosition: { type: "select" },
+          },
+        },
+      } as const;
+      expect(astroInspectorFields(claimed, withSelect, { items: [] })).toEqual([
+        { key: "items", label: "Items", input: "array", codeOnly: null },
+      ]);
+    });
+
     it("gets no control when a row holds a field Design does not edit on Astro, or no row shape resolved", () => {
       const refused = [
         {
@@ -404,7 +421,12 @@ describe("astroInspectorFields", () => {
           codeOnly: "unsupported-type",
         },
       ];
-      for (const rowType of ["number", "boolean", "select", "link", "url"]) {
+      // `select` used to be in this list: a declared `items[].imagePosition`
+      // select then took text edits and reorder away from the whole list.
+      // Design §1.1 includes nested selects, and Q4's refusal is on
+      // top-level fields only (the next case), so a row select is edited
+      // with Start's row control.
+      for (const rowType of ["number", "boolean", "link", "url"]) {
         expect(
           astroInspectorFields(
             claimed,
