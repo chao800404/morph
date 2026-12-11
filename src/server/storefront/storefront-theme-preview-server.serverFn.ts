@@ -110,6 +110,7 @@ import {
   isPreviewSyncSkippedPath,
   syncPreviewFiles,
   type FencedPreviewFileWrite,
+  type PreviewFileWrite,
 } from "@/lib/storefront/service/preview-file-sync";
 import {
   PREVIEW_INSTANCE_PATH,
@@ -1219,16 +1220,21 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
     const selection = createServerThemePreviewServer(
       env as unknown as Record<string, unknown>,
     );
-    // The Theme's framework, by its own record, read beside the sync: an
-    // Astro site's Hide plan is regenerated from every snapshot it lays out.
-    // Settled here so a sync that ends before it is needed leaves no
-    // unhandled rejection; a failed read fails the sync, never skips the plan.
-    const themeFrameworkRead = storefrontThemeDal
-      .findEditorContext(storefrontId, themeId)
-      .then(
-        (editor) => ({ ok: true as const, framework: editor?.theme.framework }),
-        (error: unknown) => ({ ok: false as const, error }),
+    // The Theme's framework, by its own record (one owned row, no Document
+    // read: a legacy draft that no longer parses cannot block an unrelated
+    // Start sync; Codex D2 diff review). Only an Astro site's sync derives
+    // its Hide plan; a failed read fails the sync, never skips the plan.
+    let themeFramework: string | null;
+    try {
+      themeFramework = await storefrontThemeFileDal.readOwnedFramework(
+        storefrontId,
+        themeId,
       );
+    } catch (error) {
+      return fail("Could not update the Live Preview server.", {
+        error: error instanceof Error ? error.message : "FRAMEWORK_READ_FAILED",
+      });
+    }
 
     // How the files reach the preview; everything before it — the check
     // against what is saved and the preview passes — is `syncPreviewFiles`.
@@ -1457,22 +1463,23 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
         // any module can make a section unhideable), so any change but a
         // stylesheet's plans again. The parser not answering plans every
         // page unguarded (fail closed), never keeps an older plan.
-        derive: async (snapshotFiles) => {
-          const read = await themeFrameworkRead;
-          if (!read.ok) throw read.error;
-          if (read.framework !== "astro") return [];
-          if (files.every((file) => file.path.endsWith(".css"))) return [];
-          const plan = await planAstroHidePreviewGuards({
-            binding: astroParserBindingFrom(env),
-            files: snapshotFiles,
-          });
-          return [
-            {
-              path: ASTRO_HIDE_PREVIEW_PLAN_PATH,
-              content: astroHidePreviewPlanText(plan),
-            },
-          ];
-        },
+        ...(themeFramework === "astro"
+          ? {
+              derive: async (snapshotFiles: readonly PreviewFileWrite[]) => {
+                if (files.every((file) => file.path.endsWith(".css"))) return [];
+                const plan = await planAstroHidePreviewGuards({
+                  binding: astroParserBindingFrom(env),
+                  files: snapshotFiles,
+                });
+                return [
+                  {
+                    path: ASTRO_HIDE_PREVIEW_PLAN_PATH,
+                    content: astroHidePreviewPlanText(plan),
+                  },
+                ];
+              },
+            }
+          : {}),
         write,
       });
     } catch (error) {

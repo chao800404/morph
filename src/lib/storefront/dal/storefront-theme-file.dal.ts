@@ -808,6 +808,16 @@ export { buildFileTree };
 
 export const storefrontThemeFileDal = {
   /**
+   * The Theme's recorded framework, or null for a Theme this storefront does
+   * not own (or one recording none). One row, no Document read: a source
+   * path (a Live Preview file sync) can ask it without depending on every
+   * draft Document still parsing.
+   */
+  readOwnedFramework(storefrontId: string, themeId: string) {
+    return readOwnedThemeFramework(storefrontId, themeId);
+  },
+
+  /**
    * Strictly verify that the theme belongs to the given storefront and that
    * neither is soft-deleted: a live theme of a deleted storefront is not
    * owned by anyone who can still act on it.
