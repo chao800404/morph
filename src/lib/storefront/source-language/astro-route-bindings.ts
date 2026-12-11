@@ -29,6 +29,7 @@ import {
 } from "../ast/theme-content-binding";
 import {
   analyzeB1AstroRoute,
+  hasAstroServerDefer,
   type B1AstroRoute,
   type B1RouteAnalysis,
   type B1SourceFile,
@@ -299,7 +300,60 @@ export type AstroRouteBindingInstance = Readonly<{
   sourceDefaults?: Readonly<
     Record<string, Readonly<{ value: string; start: number; end: number }>>
   >;
+  /**
+   * The call site is a Server Island (`server:defer`) or inside one: Astro
+   * renders it on a request of its own, after the page, so it claims nothing
+   * (the B1 Astro profile) and Design says why on that instance alone; the
+   * instances beside it keep their claims (D2 design §4, Codex finding 12).
+   */
+  serverIsland?: true;
 }>;
+
+/**
+ * The ranges (`start:end`) of every element of `template` that is a Server
+ * Island or inside one, on the route's own projection.
+ */
+export function astroServerIslandRanges(template: object): ReadonlySet<string> {
+  const ranges = new Set<string>();
+  const seen = new Set<object>();
+  const visit = (node: unknown, inIsland: boolean) => {
+    if (!node || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, inIsland);
+      return;
+    }
+    const record = node as Record<string, unknown> & {
+      type?: unknown;
+      start?: unknown;
+      end?: unknown;
+    };
+    let island = inIsland;
+    if (record.type === "JSXElement") {
+      island = island || hasAstroServerDefer(record);
+      if (
+        island &&
+        typeof record.start === "number" &&
+        typeof record.end === "number"
+      ) {
+        ranges.add(`${record.start}:${record.end}`);
+      }
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (
+        key === "loc" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "extra"
+      ) {
+        continue;
+      }
+      visit(value, island);
+    }
+  };
+  visit(template, false);
+  return ranges;
+}
 
 export type AstroRouteBindingStatus =
   | Readonly<{ kind: "confirmed" }>
@@ -476,6 +530,7 @@ export async function astroRouteBindingsView(args: {
     { files: args.files },
     identityInput,
   );
+  const islands = astroServerIslandRanges(identityInput.projection.template);
   const instances: AstroRouteBindingInstance[] = [];
   for (const { identity, componentDigest } of identities) {
     const instance = analysis.instances.find(
@@ -520,6 +575,9 @@ export async function astroRouteBindingsView(args: {
       claims,
       ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
       ...(Object.keys(sourceDefaults).length > 0 ? { sourceDefaults } : {}),
+      ...(islands.has(`${instance.start}:${instance.end}`)
+        ? { serverIsland: true as const }
+        : {}),
     });
   }
   return { ...base, status: { kind: "confirmed" }, instances };

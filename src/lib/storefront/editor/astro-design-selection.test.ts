@@ -262,6 +262,28 @@ describe("resolveAstroDesignSelection", () => {
     });
   });
 
+  it("says a Server Island is edited in Code, for that click only, with or without a section (D2 design §4)", () => {
+    for (const island of [
+      instance({ section: null, claims: [], serverIsland: true }),
+      instance({ claims: [], serverIsland: true }),
+    ]) {
+      expect(resolve({ view: view({ instances: [island] }) })).toEqual({
+        status: "refused",
+        hint: {
+          class: "controlled-by-code",
+          reason: "server-island",
+          action: "open-code",
+          message:
+            "This is a Server Island (server:defer): Astro renders it on its own request after the page, so it can't be edited in Design. Edit it in Code mode.",
+        },
+      });
+    }
+    // The same page's other instance is selected as before.
+    expect(resolve({ view: view({ instances: [instance({})] }) })).toMatchObject({
+      status: "confirmed",
+    });
+  });
+
   it("is controlled by code (D) when no declared field is proven from the section", () => {
     const unproven = view({ instances: [instance({ claims: [] })] });
     expect(resolve({ view: unproven })).toMatchObject({

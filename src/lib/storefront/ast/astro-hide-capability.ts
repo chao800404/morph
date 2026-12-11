@@ -31,7 +31,10 @@
 import type { AstroRouteReading } from "../source-language/astro-route-bindings";
 import { normalizeThemeSourcePath } from "./theme-content-binding";
 import type { HideRefusalReason } from "./theme-hide-capability";
-import { ASTRO_TRUSTED_MORPH_SOURCE } from "./theme-content-provenance";
+import {
+  ASTRO_TRUSTED_MORPH_SOURCE,
+  hasAstroServerDefer,
+} from "./theme-content-provenance";
 
 type AnyNode = any;
 
@@ -71,14 +74,7 @@ const isFunction = (node: AnyNode) =>
   node?.type === "ObjectMethod" ||
   node?.type === "ClassMethod";
 
-const hasServerDefer = (element: AnyNode) =>
-  (element?.openingElement?.attributes ?? []).some(
-    (attribute: AnyNode) =>
-      attribute.type === "JSXAttribute" &&
-      attribute.name?.type === "JSXNamespacedName" &&
-      attribute.name.namespace?.name === "server" &&
-      attribute.name.name?.name === "defer",
-  );
+const hasServerDefer = hasAstroServerDefer;
 
 type Visit = Readonly<{
   node: AnyNode;

@@ -37,6 +37,7 @@ import { astroSourceDigest } from "@/lib/storefront/source-language/astro-instan
 import {
   astroBindingRefusal,
   astroRouteBindingsView,
+  astroServerIslandRanges,
   readAstroRoute,
   refusedAstroRouteBindingsView,
   type AstroBindingRefusal,
@@ -837,6 +838,21 @@ async function resolveAstroSectionWrite(args: {
 
   const { analysis } = reading.identityInput;
   const instance = verified.instance;
+  // A Server Island, or a call site inside one, renders on a request of its
+  // own after the page: no acknowledgement of the page shows its values, so
+  // Design does not write it (D2 design §4). Refused for this instance only;
+  // the page's other sections are written as before.
+  if (
+    astroServerIslandRanges(reading.identityInput.projection.template).has(
+      `${instance.start}:${instance.end}`,
+    )
+  ) {
+    throw refuse(
+      "controlled-by-code",
+      "server-island",
+      "it is a Server Island (server:defer), which Astro renders on its own request after the page; edit it in Code mode",
+    );
+  }
   const rendering = analysis.instances.filter(
     (candidate) => candidate.section === args.sectionId,
   );

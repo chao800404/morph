@@ -170,6 +170,19 @@ const OUTSIDE_SECTION_HINT: AstroDesignHint = {
     "This element isn't part of a section Design can edit. It is opened in Code mode.",
 };
 
+/**
+ * A Server Island (`server:defer`), or an element inside one: Astro renders
+ * it on its own request after the page, so Design never edits it. Said for
+ * that click only; the sections beside it stay editable (D2 design §4).
+ */
+export const SERVER_ISLAND_HINT: AstroDesignHint = {
+  class: "controlled-by-code",
+  reason: "server-island",
+  action: "open-code",
+  message:
+    "This is a Server Island (server:defer): Astro renders it on its own request after the page, so it can't be edited in Design. Edit it in Code mode.",
+};
+
 type AstroDesignViewArgs = Readonly<{
   /** Core's binding view of the page, or null while it is not read. */
   view: AstroRouteBindingsView | null;
@@ -307,6 +320,9 @@ export function resolveAstroDesignSelection(
         "preview-identity-mismatch",
       ),
     };
+  }
+  if (instance.serverIsland) {
+    return { status: "refused", hint: SERVER_ISLAND_HINT };
   }
   if (instance.section === null) {
     return {
