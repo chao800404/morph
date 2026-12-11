@@ -6,6 +6,7 @@ import {
 import {
   LocalPreviewStagingError,
   LocalVitePreviewServer,
+  localNativePreviewTrusted,
 } from "@/lib/storefront/compiler/local-vite-preview-server";
 import { readLocalPreviewOrigin } from "@/lib/storefront/compiler/local-preview-host";
 import {
@@ -160,6 +161,10 @@ export async function startLocalPreviewSidecar(
     workspacesRoot: options.workspacesRoot,
     toolchainRoot: options.toolchainRoot,
     approvedDependencies: options.approvedDependencies,
+    // A Theme's own build configuration runs here only by the developer's
+    // explicit opt-in (MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED=1); otherwise
+    // such a preview is refused, and runs only in the container.
+    trustNativePreview: localNativePreviewTrusted(env),
   });
 
   const buildPreviews = new LocalBuildPreviewExecutor();

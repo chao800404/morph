@@ -31,7 +31,11 @@ import {
  *
  * Needs the Start preview runtime and the native build switched on
  * (`MORPH_NATIVE_START_BUILD=1` in `.dev.vars`); with it off the preview is
- * refused with `NATIVE_START_BUILD_UNAVAILABLE` and this test fails. Not
+ * refused with `NATIVE_START_BUILD_UNAVAILABLE` and this test fails. On the
+ * local sidecar transport the sidecar must also be started with
+ * `MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED=1` (in `.dev.vars`, or exported for the
+ * runner, whose children inherit it); without it the preview is refused with
+ * `NATIVE_PREVIEW_LOCAL_UNTRUSTED`, by design. Not
  * wired into a CI job or container target yet (owner-gated).
  */
 test.skip(!EDITOR_PATH, "Set E2E_EDITOR_PATH to a seeded editor store.");

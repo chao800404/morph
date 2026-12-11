@@ -12,7 +12,11 @@ import {
 import { STARTER_THEME_FILES } from "../starter-theme-files";
 import { NATIVE_PREVIEW_STAGE } from "../theme-framework/tanstack-start-native-preview";
 
-import { LocalVitePreviewServer } from "./local-vite-preview-server";
+import {
+  LOCAL_NATIVE_PREVIEW_TRUSTED_ENV,
+  LocalVitePreviewServer,
+  localNativePreviewTrusted,
+} from "./local-vite-preview-server";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { previewContentAsCoreWrites } from "./theme-preview-content.test-support";
 
@@ -68,6 +72,9 @@ beforeAll(async () => {
     toolchainRoot: process.cwd(),
     approvedDependencies: DEFAULT_APPROVED_DEPENDENCIES,
     readyTimeoutMs: 120_000,
+    // The developer's explicit opt-in (MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED=1
+    // on the sidecar): this test runs the author's config on purpose.
+    trustNativePreview: true,
   });
 });
 
@@ -77,6 +84,68 @@ afterAll(async () => {
     .rm(WORKSPACES_ROOT, { recursive: true, force: true })
     .catch(() => {});
 }, 60_000);
+
+describe("the local transport runs a Theme's own config only when the developer opted in (Codex A-1 review P0)", () => {
+  it("reads the opt-in from the sidecar's environment, and only an exact 1 turns it on", () => {
+    expect(LOCAL_NATIVE_PREVIEW_TRUSTED_ENV).toBe(
+      "MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED",
+    );
+    expect(localNativePreviewTrusted({})).toBe(false);
+    for (const value of ["0", "true", "yes", " 1", "", undefined]) {
+      expect(
+        localNativePreviewTrusted({ [LOCAL_NATIVE_PREVIEW_TRUSTED_ENV]: value }),
+        String(value),
+      ).toBe(false);
+    }
+    expect(
+      localNativePreviewTrusted({ [LOCAL_NATIVE_PREVIEW_TRUSTED_ENV]: "1" }),
+    ).toBe(true);
+  });
+
+  it("refuses an own-config preview by default with NATIVE_PREVIEW_LOCAL_UNTRUSTED, and lays out nothing", async () => {
+    const root = path.join(WORKSPACES_ROOT, "untrusted");
+    const untrusted = new LocalVitePreviewServer({
+      workspacesRoot: root,
+      toolchainRoot: process.cwd(),
+      approvedDependencies: DEFAULT_APPROVED_DEPENDENCIES,
+    });
+    const refused = await untrusted.start({
+      ...startInput(nativeOfficialThemeFiles(), true),
+      previewId: "native-config-untrusted",
+    });
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.stage).toBe(NATIVE_PREVIEW_STAGE);
+    expect(refused.errorMessage).toMatch(/^NATIVE_PREVIEW_LOCAL_UNTRUSTED: /);
+    expect(refused.errorMessage).toContain("container");
+    expect(refused.errorMessage).toContain(LOCAL_NATIVE_PREVIEW_TRUSTED_ENV);
+    // Not a file of the Theme reached this machine's disk.
+    expect(await fs.readdir(root).catch(() => [])).toEqual([]);
+  });
+
+  it("previews a Starter as before without the opt-in", async () => {
+    // Planned only: a Theme with no config of its own is not native, so the
+    // opt-in is never asked. Checked through the refusal it does not give.
+    const untrusted = new LocalVitePreviewServer({
+      workspacesRoot: path.join(WORKSPACES_ROOT, "untrusted-starter"),
+      toolchainRoot: process.cwd(),
+      approvedDependencies: DEFAULT_APPROVED_DEPENDENCIES,
+      readyTimeoutMs: 120_000,
+    });
+    const started = await untrusted.start({
+      ...startInput(STARTER_THEME_FILES, true),
+      previewId: "native-config-untrusted-starter",
+    });
+    try {
+      if (!started.ok) {
+        expect(started.errorMessage).not.toMatch(/NATIVE_PREVIEW_LOCAL_UNTRUSTED/);
+      }
+      expect(started.ok).toBe(true);
+    } finally {
+      await untrusted.stop("native-config-untrusted-starter").catch(() => {});
+    }
+  }, 240_000);
+});
 
 describe("Live Preview runs a Start Theme's own vite.config (local transport)", () => {
   it("refuses the Theme while the native build is off, and starts nothing", async () => {

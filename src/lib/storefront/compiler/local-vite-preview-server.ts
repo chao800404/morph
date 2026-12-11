@@ -81,6 +81,7 @@ import {
   refuseThemeWorkspacePath,
 } from "./theme-workspace-path";
 import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
+import { NATIVE_PREVIEW_STAGE } from "../theme-framework/tanstack-start-native-preview";
 import {
   loadLocalStartToolchain,
   localPreviewViteCacheDir,
@@ -176,7 +177,43 @@ export type LocalVitePreviewServerOptions = Readonly<{
   stagedTtlMs?: number;
   /** A temporary file this old belongs to a stage that did not finish. */
   staleTempMs?: number;
+  /**
+   * Whether this machine's developer opted in to running a Theme's own
+   * build configuration here (`MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED=1`, read
+   * by the sidecar: `localNativePreviewTrusted`). Off by default; see
+   * `localNativePreviewUntrustedMessage`.
+   */
+  trustNativePreview?: boolean;
 }>;
+
+/**
+ * The developer's opt-in to an own-config Live Preview on this machine, in
+ * the sidecar's environment (its process env, which `pnpm theme:preview`
+ * fills from `.dev.vars`).
+ */
+export const LOCAL_NATIVE_PREVIEW_TRUSTED_ENV =
+  "MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED";
+
+/** Whether `env` holds the opt-in: exactly `1`, nothing else. */
+export function localNativePreviewTrusted(
+  env: Readonly<Record<string, unknown>>,
+): boolean {
+  return env[LOCAL_NATIVE_PREVIEW_TRUSTED_ENV] === "1";
+}
+
+/**
+ * Why the local transport refuses an own-config preview by default (Codex
+ * A-1 review P0). The Theme's `vite.config` is code Vite imports before any
+ * of Morph's guards run, and here it runs as the developer, in an ordinary
+ * Node process: it can read the developer's credentials and other previews'
+ * drafts, change the shared toolchain, and reach the network. The reduced
+ * environment, the loopback listener and Vite's `fs.allow` do not restrict
+ * Node. The container preview is where the build and preview boundary is
+ * (the Cloudflare Sandbox), so that is where such a Theme is previewed.
+ */
+export function localNativePreviewUntrustedMessage(): string {
+  return `NATIVE_PREVIEW_LOCAL_UNTRUSTED: This Theme carries its own build configuration, which runs only in the container Live Preview: on this machine its vite.config would run as you, with your files and credentials. To preview Themes you trust here anyway, set ${LOCAL_NATIVE_PREVIEW_TRUSTED_ENV}=1 for the local preview sidecar (in .dev.vars) and restart it.`;
+}
 
 /** A running dev server, in this process or (Start preview) in a child. */
 type PreviewServerHandle = Readonly<{
@@ -896,8 +933,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly servedSerials = new Map<string, number>();
   /** Per preview, the port its last Start server bound (`portFor`). */
   private readonly boundPorts = new Map<string, number>();
+  /** `LocalVitePreviewServerOptions.trustNativePreview`. */
+  private readonly trustNativePreview: boolean;
 
   constructor(options: LocalVitePreviewServerOptions = {}) {
+    this.trustNativePreview = options.trustNativePreview === true;
     this.workspacesRoot = path.resolve(
       options.workspacesRoot ?? path.join(process.cwd(), ".morph-previews"),
     );
@@ -1085,6 +1125,17 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         ok: false,
         stage: prepared.stage,
         errorMessage: prepared.errorMessage,
+        logs,
+      };
+    }
+    // A Theme's own config runs as the developer here; only by their
+    // explicit opt-in (`localNativePreviewUntrustedMessage`). Refused before
+    // anything is laid out or run.
+    if (prepared.devServer?.kind === "vite-dev" && !this.trustNativePreview) {
+      return {
+        ok: false,
+        stage: NATIVE_PREVIEW_STAGE,
+        errorMessage: localNativePreviewUntrustedMessage(),
         logs,
       };
     }
