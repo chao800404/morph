@@ -11,7 +11,6 @@ import {
   frameShowing,
   liveFrame,
   openEditorAt,
-  openPageFromList,
   recordEditor,
   selectCase,
   withProps,
@@ -339,7 +338,9 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await frameShowing(page, '[data-modes-kind="ssr"]', MODES_LINK_PROBE);
 
     // The dynamic path, through its link from the static page.
-    await openPageFromList(page, "/");
+    // (The editor opened anew: the page list does not move a frame a link
+    // took elsewhere, Mac run d2-modes-a4fee87.)
+    await openAt(page, "/", DRAFTS["/"]!.sections[0]!.props!.title as string);
     await ensureInteract(page);
     frame = await liveFrame(page);
     await frame.locator('a[data-modes-link="blog"]').click();
@@ -355,7 +356,11 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     );
 
     // The Client Island hydrates and answers a click.
-    await openPageFromList(page, "/island");
+    await openAt(
+      page,
+      "/island",
+      DRAFTS["/island"]!.sections[0]!.props!.title as string,
+    );
     await ensureInteract(page);
     await expect
       .poll(
@@ -373,7 +378,11 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     );
 
     // The Server Island's content replaces its fallback.
-    await openPageFromList(page, "/server-island");
+    await openAt(
+      page,
+      "/server-island",
+      DRAFTS["/server-island"]!.sections[0]!.props!.title as string,
+    );
     await expectServerIslandInFrame(page);
   });
 
