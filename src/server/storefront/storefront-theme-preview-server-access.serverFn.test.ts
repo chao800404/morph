@@ -138,6 +138,11 @@ vi.mock("@/lib/storefront/service/theme-preview-workspace-files", () => ({
   }),
   themePreviewEntry: (entry: string) => ({ ok: true, entry }),
 }));
+// The saved build configuration a content sync names its identity from
+// (preview-config-identity.ts): none here, as for a Starter.
+vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
+  storefrontThemeFileDal: { listSavedFiles: async () => new Map() },
+}));
 vi.mock("@/lib/storefront/service/theme-build-service.factory", () => ({
   astroThemesEnabled: () => false,
   nativeStartBuildEnabled: () => false,
