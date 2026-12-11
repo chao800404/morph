@@ -234,9 +234,11 @@ export const NATIVE_ADAPTER_CALLS_PATH = ".morph/records/adapter-calls.json";
  * The wrapper's check, as source: every Cloudflare plugin in the project's
  * resolved plugin list carries the mark the checked call gives it. One the
  * project built some other way (a `require`, the plugin's internals) was not
- * checked, and is refused.
+ * checked, and is refused. Reads `own`, `morphBuildNonce`, `workspaceRoot`,
+ * `fs` and `path` from the config around it (the build's wrapper, and the
+ * own-config Live Preview's, tanstack-start-native-preview.ts).
  */
-function cloudflarePluginMarkCheckSource(configFile: string): string {
+export function cloudflarePluginMarkCheckSource(configFile: string): string {
   return `
   const checkedRegistry = globalThis[Symbol.for("morph.cloudflare.registry:" + morphBuildNonce)];
   const flatten = async (value) => {
@@ -264,14 +266,22 @@ function cloudflarePluginMarkCheckSource(configFile: string): string {
  * (Astro's, byte for byte). With `adapterOptions` (the native Start build),
  * the shimmed `cloudflare(options)` first holds the options to
  * `NATIVE_ADAPTER_OPTION_REFUSALS`, then also forces `remoteBindings: false`.
+ * With `livePreview` as well (a Start Theme previewed with its own config,
+ * tanstack-start-native-preview.ts), it also forces `persistState: false`,
+ * as the platform's Start preview does: a preview keeps no Miniflare state
+ * between restarts.
  */
 export function nativeBuildLoaderSource(
-  options: Readonly<{ adapterOptions?: Readonly<{ configFile: string; nonce: string }> }> = {},
+  options: Readonly<{
+    adapterOptions?: Readonly<{ configFile: string; nonce: string }>;
+    livePreview?: boolean;
+  }> = {},
 ): string {
   if (options.adapterOptions) {
     return nativeStartBuildLoaderSource(
       options.adapterOptions.configFile,
       options.adapterOptions.nonce,
+      options.livePreview === true,
     );
   }
   return `// Written by Morph for this build (tanstack-start-native-wrapper.ts).
@@ -310,13 +320,24 @@ export async function resolve(specifier, context, nextResolve) {
  * adapter-option check and `remoteBindings: false` added to the shimmed
  * call. The shim is a data: module, so it carries its own copy of the check.
  */
-function nativeStartBuildLoaderSource(configFile: string, nonce: string): string {
+function nativeStartBuildLoaderSource(
+  configFile: string,
+  nonce: string,
+  livePreview: boolean,
+): string {
   const check = adapterOptionCheckSource(configFile, nonce);
+  const forced = livePreview
+    ? "inspectorPort: false, remoteBindings: false, persistState: false"
+    : "inspectorPort: false, remoteBindings: false";
   return [
-    "// Written by Morph for this build (tanstack-start-native-wrapper.ts).",
+    livePreview
+      ? "// Written by Morph for this Live Preview (tanstack-start-native-wrapper.ts)."
+      : "// Written by Morph for this build (tanstack-start-native-wrapper.ts).",
     "// An import of the Cloudflare Vite plugin from outside it gets the plugin",
     "// with `cloudflare(options)` held to the options a native Start build",
-    "// accepts, then given `inspectorPort: false` and `remoteBindings: false`;",
+    livePreview
+      ? "// accepts, then given `inspectorPort: false`, `remoteBindings: false` and `persistState: false`;"
+      : "// accepts, then given `inspectorPort: false` and `remoteBindings: false`;",
     "// everything else it exports is its own. The plugin's own imports, and",
     "// the shim's import of the plugin, resolve as they always do.",
     'const PLUGIN = "/node_modules/@cloudflare/vite-plugin/";',
@@ -337,7 +358,7 @@ function nativeStartBuildLoaderSource(configFile: string, nonce: string): string
     "    CHECK,",
     '    "export function cloudflare(options) {",',
     '    "  const checked = morphCheckCloudflareOptions(options);",',
-    '    "  return morphRegisterCloudflarePlugins(projectCloudflare({ ...checked, inspectorPort: false, remoteBindings: false }), checked);",',
+    `    "  return morphRegisterCloudflarePlugins(projectCloudflare({ ...checked, ${forced} }), checked);",`,
     '    "}",',
     '  ].join("\\n");',
     "  return {",

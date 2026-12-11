@@ -6,7 +6,7 @@ import {
 import { THEME_FRAMEWORK_ROUTES } from "./theme-routes";
 import { THEME_START_TOOLCHAIN } from "../compiler/theme-start-toolchain";
 import { THEME_PREVIEW_SERVER_BASE_PATH } from "../compiler/theme-preview-dev-server";
-import { planThemeSandboxWorkspace } from "../compiler/theme-sandbox-workspace";
+import { planStartThemeWorkspace } from "./tanstack-start-native-preview";
 import { withThemeStartBuildIdentity } from "../compiler/theme-morph-sdk";
 import { deriveThemeSourceRouterFramework } from "../theme-source-runtime-contract";
 import type { ThemeFrameworkAdapter } from "./theme-framework.types";
@@ -37,7 +37,10 @@ export const tanstackStartFramework: ThemeFrameworkAdapter = {
   id: "tanstack-start",
   detect: (files) =>
     deriveThemeSourceRouterFramework(files) === "tanstack-start",
-  planWorkspace: planThemeSandboxWorkspace,
+  // A Theme with its own build configuration is previewed with it, or
+  // refused while the native build is off; every other workspace is the
+  // platform's (tanstack-start-native-preview.ts).
+  planWorkspace: planStartThemeWorkspace,
   preview: {
     // A Start preview runs the Start server, at the root of its origin; the
     // browser-only preview is served under the platform base path.

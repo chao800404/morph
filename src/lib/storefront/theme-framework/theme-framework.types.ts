@@ -32,12 +32,22 @@ export type ThemeFrameworkId = (typeof THEME_FRAMEWORK_IDS)[number];
 export const UNRECORDED_THEME_FRAMEWORK: ThemeFrameworkId = "tanstack-start";
 
 /**
- * A framework's own dev server for its Live Preview: `astro dev` with the
- * wrapper config at `configPath` (workspace-relative), in the workspace
- * root, with `env` added to the process's otherwise empty environment.
+ * A dev server a Live Preview runs with a wrapper config at `configPath`
+ * (workspace-relative), in the workspace root, with `env` added to the
+ * process's otherwise empty environment:
+ *
+ * - `astro-dev`: `astro dev`, a framework's own dev server (Astro);
+ * - `vite-dev`: Vite with Morph's wrapper around the project's own
+ *   `vite.config.*` instead of the workspace's generated `vite.config.ts` (a
+ *   TanStack Start Theme that carries its own build configuration;
+ *   tanstack-start-native-preview.ts). Named by the plan, never by the
+ *   framework: the same framework's other Themes keep the generated config.
+ *
+ * `env.NODE_OPTIONS`, when present, is composed with the route manifest's
+ * capture hook by the transports (`composeNodeOptions`), never replaced.
  */
 export type ThemePreviewDevServer = Readonly<{
-  kind: "astro-dev";
+  kind: "astro-dev" | "vite-dev";
   configPath: string;
   env: Readonly<Record<string, string>>;
 }>;

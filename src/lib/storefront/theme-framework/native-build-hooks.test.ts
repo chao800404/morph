@@ -318,6 +318,51 @@ console.log(JSON.stringify({
     expect(existsSync(join(root, NATIVE_ADAPTER_REFUSAL_PATH))).toBe(false);
   });
 
+  it("keeps the native Start build's shim byte for byte when it is not a Live Preview's", () => {
+    const options = {
+      adapterOptions: { configFile: "vite.config.ts", nonce: "pass-nonce" },
+    };
+    // sha256 on 144b273, before the Live Preview option.
+    expect(
+      createHash("sha256")
+        .update(nativeBuildLoaderSource(options))
+        .digest("hex"),
+    ).toBe("5941ec3c0baf54919833b58bd9fef67630fefa2614a06c36ff28e6a63c992b02");
+    expect(nativeBuildLoaderSource({ ...options, livePreview: false })).toBe(
+      nativeBuildLoaderSource(options),
+    );
+  });
+
+  it("forces persistState: false as well for a Live Preview, and refuses the same options", async () => {
+    const { root, env } = pluginWorkspace();
+    writeFileSync(
+      join(root, ".morph/native-build-loader.mjs"),
+      nativeBuildLoaderSource({
+        adapterOptions: { configFile: "vite.config.ts", nonce: "" },
+        livePreview: true,
+      }),
+    );
+    writeFileSync(
+      join(root, "accepted.mjs"),
+      callWith('{ viteEnvironment: { name: "ssr" }, persistState: true }'),
+    );
+    expect(await run(root, "accepted.mjs", env)).toEqual({
+      options: {
+        viteEnvironment: { name: "ssr" },
+        persistState: false,
+        inspectorPort: false,
+        remoteBindings: false,
+      },
+    });
+    writeFileSync(
+      join(root, "refused.mjs"),
+      callWith('{ configPath: "./other.jsonc" }'),
+    );
+    expect((await run(root, "refused.mjs", env)).refused).toMatch(
+      /^NATIVE_ADAPTER_OPTION: vite\.config\.ts passes configPath to cloudflare\(\)/,
+    );
+  });
+
   it("leaves every other native build's shim as it was (Astro's)", () => {
     // sha256 of nativeBuildLoaderSource() on 0a01b30, before the check.
     expect(

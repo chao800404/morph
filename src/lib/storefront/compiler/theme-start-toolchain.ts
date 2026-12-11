@@ -124,6 +124,23 @@ export function isThemeStartConfigPath(path: string): boolean {
 }
 
 /**
+ * Saved files that decide how a Live Preview is served rather than what it
+ * shows: a Theme's own build configuration (`isThemeStartConfigPath`), and
+ * `wrangler.toml`, which a Theme with its own configuration is refused for.
+ * A preview sync never writes them (preview-file-sync.ts skips the first;
+ * the second is refused by the start). Saving one restarts the preview
+ * through a new start instead (adding, renaming and removing a file already
+ * do), which reads the saved source at its source generation and is fenced
+ * like every start (`planFencedStart`, `applyFencedRequest`): it lays out a
+ * workspace no older than the save, or is refused. Root level only, as a
+ * build reads them. Pure, so the editor can ask it too.
+ */
+export function isThemePreviewRestartPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return isThemeStartConfigPath(normalized) || normalized === "wrangler.toml";
+}
+
+/**
  * Kept in Theme source, but never written into a Morph-built workspace: the
  * project's own build configuration, and the route tree Start regenerates
  * (official projects commit it). An author may create, import and save
