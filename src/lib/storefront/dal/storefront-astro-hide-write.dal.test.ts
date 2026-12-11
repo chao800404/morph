@@ -904,3 +904,79 @@ describe("Hide and Code save, both commit orders, with the real Hide write (D5)"
     expect(sourceState()).toEqual(before);
   });
 });
+
+/**
+ * D3 Hide, the editor's eye (design §2.6): the binding view of a page says,
+ * per section an instance renders, whether the Theme's whole Hide plan on
+ * the same source guards it, and why not. A hint only: the write plans
+ * again (above).
+ */
+describe("the binding view's Hide verdicts (the eye's hint)", () => {
+  const viewOfAbout = async () => {
+    const result = await storefrontThemeDal.readRouteBindings({
+      storefrontId: STOREFRONT,
+      themeId: THEME,
+      routePath: "/about",
+      expectedSourceGeneration: sourceGeneration(),
+    });
+    if (result.status !== "view") throw new Error(`no view: ${result.status}`);
+    return result.view;
+  };
+
+  it("says each section on the page is guarded by the plan", async () => {
+    const view = await viewOfAbout();
+    expect(view.status).toEqual({ kind: "confirmed" });
+    expect(view.hide).toEqual({
+      status: "planned",
+      sections: { team: { supported: true }, intro: { supported: true } },
+    });
+  });
+
+  it("names the classifier's reason, with the author's message, for a section the plan does not guard", async () => {
+    sqlite
+      .prepare("UPDATE storefront_theme_files SET content = ? WHERE path = ?")
+      .run(ABOUT_EARLY, ABOUT);
+    const view = await viewOfAbout();
+    expect(view.hide).toMatchObject({
+      status: "planned",
+      sections: {
+        team: {
+          supported: false,
+          reason: "early-computation",
+          message: expect.any(String),
+          detail: expect.any(String),
+        },
+        intro: { supported: true },
+      },
+    });
+    const team = (view.hide as { sections: Record<string, { message?: string }> })
+      .sections.team!;
+    expect(team.message!.length).toBeGreaterThan(10);
+  });
+
+  it("judges the whole Theme, as the write does: another page reading the section makes it unguarded", async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at)
+         VALUES ('file:other', 'storefront-a', 'theme-a', 'src/pages/other.astro', ?, 'now', 'now')`,
+      )
+      .run(`---
+import { morph } from "@morph/sdk/astro";
+const about = await morph.pages.get("/about");
+---
+<p>{about.team.title}</p>
+`);
+    const view = await viewOfAbout();
+    expect(view.hide).toMatchObject({
+      status: "planned",
+      sections: { team: { supported: false, reason: "component-reads-content" } },
+    });
+  });
+
+  it("carries no verdicts on a refused view", async () => {
+    mock.env.ASTRO_PARSER = undefined;
+    const view = await viewOfAbout();
+    expect(view.status.kind).toBe("refused");
+    expect(view.hide).toBeUndefined();
+  });
+});

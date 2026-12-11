@@ -93,6 +93,54 @@ ${cutFunction("readyServedContent")}\n${cutFunction("reportReady")}\nreportReady
     }
   });
 
+  // D3 Hide: the nonce the page's markers carry, so the editor can name a
+  // stored section's basis from Core's instance (Codex review finding 9).
+  it("names its boundary nonce on a document-navigation ready only", () => {
+    const cutFunction = (name: string) => {
+      const start = BRIDGE.indexOf(`function ${name}(`);
+      expect(start, name).toBeGreaterThan(0);
+      return BRIDGE.slice(start, BRIDGE.indexOf("\n}\n", start) + 2);
+    };
+    for (const documentNavigation of [true, false]) {
+      const posted: unknown[] = [];
+      new Function(
+        "channel",
+        "servedInstanceReport",
+        "postPreviewToEditorMessage",
+        "reportStructure",
+        "window",
+        "BRIDGE_CAPABILITIES",
+        "documentNavigation",
+        "previewBoundaryNonce",
+        `let editorSupportsCodeDefault = false; let editorSupportsAstroIdentity = false; let bootstrapNonce = null;
+${cutFunction("readyBoundaryNonce")}
+${cutFunction("reportReady")}
+reportReady();`,
+      )(
+        { previewSession: "s" },
+        () => null,
+        (message: unknown) => posted.push(message),
+        () => {},
+        { dispatchEvent: () => true },
+        ["section-presentation-ack-v1"],
+        documentNavigation,
+        () => "0123456789abcdef",
+      );
+      expect(posted, String(documentNavigation)).toEqual([
+        documentNavigation
+          ? {
+              type: "morph:storefront-preview-ready",
+              capabilities: ["section-presentation-ack-v1"],
+              boundaryNonce: "0123456789abcdef",
+            }
+          : {
+              type: "morph:storefront-preview-ready",
+              capabilities: ["section-presentation-ack-v1"],
+            },
+      ]);
+    }
+  });
+
   it("answers a basis token from the verdict alone", () => {
     const start = BRIDGE.indexOf(
       'if (message?.type === "morph:storefront-preview-confirm-section-basis") {',

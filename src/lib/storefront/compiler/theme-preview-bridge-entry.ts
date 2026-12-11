@@ -2288,6 +2288,15 @@ function readyServedContent() {
   return documentNavigation ? servedContentReport() : null;
 }
 
+/**
+ * D3 Hide: the nonce this page's boundary and hidden-section markers carry,
+ * so the editor can name a stored section's basis from Core's instance.
+ * Only from a page that navigates as documents; null everywhere else.
+ */
+function readyBoundaryNonce() {
+  return documentNavigation ? previewBoundaryNonce() : null;
+}
+
 // When this document began loading: its navigation start on the wall clock
 // (performance.timeOrigin, epoch ms). The editor compares it with the moment
 // it launched a document in this frame, to tell a document that began after
@@ -2317,6 +2326,8 @@ function reportReady() {
       : BRIDGE_CAPABILITIES;
   const servedContent =
     typeof readyServedContent === "function" ? readyServedContent() : null;
+  const boundaryNonce =
+    typeof readyBoundaryNonce === "function" ? readyBoundaryNonce() : null;
   const documentStartedAt =
     typeof readyDocumentStartedAt === "function"
       ? readyDocumentStartedAt()
@@ -2332,6 +2343,7 @@ function reportReady() {
           servedInstance,
           capabilities: [...capabilities],
           ...(servedContent ? { servedContent } : {}),
+          ...(boundaryNonce ? { boundaryNonce } : {}),
           ...(readyNonce ? { bootstrapNonce: readyNonce } : {}),
           ...(documentStartedAt !== null ? { documentStartedAt } : {}),
         }
@@ -2339,6 +2351,7 @@ function reportReady() {
           type: "morph:storefront-preview-ready",
           capabilities: [...capabilities],
           ...(servedContent ? { servedContent } : {}),
+          ...(boundaryNonce ? { boundaryNonce } : {}),
           ...(readyNonce ? { bootstrapNonce: readyNonce } : {}),
           ...(documentStartedAt !== null ? { documentStartedAt } : {}),
         },

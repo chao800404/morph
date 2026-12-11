@@ -227,3 +227,135 @@ describe("astroBasisAckVerdict", () => {
     ).toEqual({ applied: false, cause: "empty-boundary" });
   });
 });
+
+/**
+ * D3 Hide (category D2 design §2.6, Codex review finding 9): a basis the
+ * editor issues from Core's stored section names the visibility the page
+ * must show. Hidden: the preview's Hide guard rendered exactly one
+ * `morph:h2 <identity>` in place of the mount, and no `morph:s2` of it is
+ * on the page. Shown: the boundary once, by the selection rule, and no h2.
+ */
+describe("astroBasisAckVerdict with a visibility expectation", () => {
+  const hiddenMarker = (id: string) => `<!--morph:h2 ${id}-->`;
+  const token = (expect?: "hidden" | "shown"): SectionPresentationToken => ({
+    workspaceKey: "storefront-1:theme-1",
+    templateId: "template-1",
+    routePath: "/",
+    sectionId: "hero",
+    documentBasis: { kind: "existing", draftGeneration: 3 },
+    overlayRevision: 0,
+    presentationRevision: 6,
+    operationId: "section-basis-6",
+    basis: {
+      kind: "astro-boundary",
+      identity: IDENTITY,
+      servedContent: { ticket: 7, instance: INSTANCE },
+      ...(expect ? { expect } : {}),
+    },
+  });
+  const on = (html: string) => ({
+    documentNavigation: true,
+    nonce: NONCE,
+    root: page(html),
+    servedContent: { ticket: 7, instance: INSTANCE },
+  });
+
+  it("hidden: applied for exactly one h2 marker of the identity and no boundary of it", () => {
+    expect(
+      astroBasisAckVerdict({
+        token: token("hidden"),
+        ...on(
+          `${open(OTHER)}<p>other</p>${close(OTHER)}<main>${hiddenMarker(IDENTITY)}</main>`,
+        ),
+      }),
+    ).toEqual({ applied: true });
+  });
+
+  it("hidden: refused with no marker, two markers, or the boundary still there", () => {
+    const cases: Array<[string, string]> = [
+      ["no-hidden-marker", `<main></main>`],
+      ["no-hidden-marker", `${hiddenMarker(OTHER)}`],
+      [
+        "duplicate-hidden-marker",
+        `${hiddenMarker(IDENTITY)}<p>x</p>${hiddenMarker(IDENTITY)}`,
+      ],
+      [
+        "boundary-while-hidden",
+        `${hiddenMarker(IDENTITY)}${open(IDENTITY)}<section>a</section>${close(IDENTITY)}`,
+      ],
+      // A lone closing comment of the boundary counts as the boundary too.
+      ["boundary-while-hidden", `${hiddenMarker(IDENTITY)}${close(IDENTITY)}`],
+    ];
+    for (const [cause, html] of cases) {
+      expect(
+        astroBasisAckVerdict({ token: token("hidden"), ...on(html) }),
+        html,
+      ).toEqual({ applied: false, cause });
+    }
+  });
+
+  it("hidden: never counts a marker of another nonce, and refuses an identity of another one", () => {
+    const foreign = `fedcba9876543210:2:${SRC}:10:42`;
+    expect(
+      astroBasisAckVerdict({
+        token: token("hidden"),
+        ...on(hiddenMarker(foreign)),
+      }),
+    ).toEqual({ applied: false, cause: "no-hidden-marker" });
+    expect(
+      astroBasisAckVerdict({
+        token: token("hidden"),
+        ...on(hiddenMarker(IDENTITY)),
+        nonce: "fedcba9876543210",
+      }),
+    ).toEqual({ applied: false, cause: "wrong-nonce" });
+    expect(
+      astroBasisAckVerdict({
+        token: token("hidden"),
+        ...on(hiddenMarker(IDENTITY)),
+        nonce: null,
+      }),
+    ).toEqual({ applied: false, cause: "wrong-nonce" });
+  });
+
+  it("hidden: still needs a document navigation and the token's snapshot", () => {
+    expect(
+      astroBasisAckVerdict({
+        token: token("hidden"),
+        ...on(hiddenMarker(IDENTITY)),
+        documentNavigation: false,
+      }),
+    ).toEqual({ applied: false, cause: "not-document-navigation" });
+    expect(
+      astroBasisAckVerdict({
+        token: token("hidden"),
+        ...on(hiddenMarker(IDENTITY)),
+        servedContent: { ticket: 8, instance: INSTANCE },
+      }),
+    ).toEqual({ applied: false, cause: "other-snapshot" });
+  });
+
+  it("shown, and a selection's basis with no expectation: the boundary once and no h2 marker", () => {
+    const shown = `${open(IDENTITY)}<section>a</section>${close(IDENTITY)}`;
+    for (const expectation of ["shown", undefined] as const) {
+      expect(
+        astroBasisAckVerdict({ token: token(expectation), ...on(shown) }),
+      ).toEqual({ applied: true });
+      expect(
+        astroBasisAckVerdict({
+          token: token(expectation),
+          ...on(`${shown}${hiddenMarker(IDENTITY)}`),
+        }),
+      ).toEqual({ applied: false, cause: "hidden-marker-while-shown" });
+      expect(
+        astroBasisAckVerdict({
+          token: token(expectation),
+          ...on(hiddenMarker(IDENTITY)),
+        }),
+      ).toEqual({ applied: false, cause: "hidden-marker-while-shown" });
+      expect(
+        astroBasisAckVerdict({ token: token(expectation), ...on("<main></main>") }),
+      ).toEqual({ applied: false, cause: "no-boundary" });
+    }
+  });
+});

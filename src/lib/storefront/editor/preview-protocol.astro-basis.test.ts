@@ -274,3 +274,90 @@ describe("a document-navigation ready", () => {
     ).toEqual({ type: "morph:storefront-preview-ready" });
   });
 });
+
+describe("D3 Hide: a stored section's visibility basis", () => {
+  const visibility = (expect: "hidden" | "shown"): SectionPresentationToken => ({
+    ...basisToken,
+    basis: { ...basisToken.basis!, expect },
+  });
+
+  it("round-trips its expectation through the confirm message and the ack", () => {
+    for (const token of [visibility("hidden"), visibility("shown")]) {
+      expect(
+        parseEditorToPreviewMessage({
+          type: "morph:storefront-preview-confirm-section-basis",
+          presentationToken: token,
+        }),
+      ).toEqual({
+        type: "morph:storefront-preview-confirm-section-basis",
+        presentationToken: token,
+      });
+      expect(
+        parsePreviewToEditorMessage({
+          type: "morph:storefront-preview-section-presentation-ack",
+          operationId: token.operationId,
+          token,
+          status: "applied",
+        }),
+      ).toEqual({
+        type: "morph:storefront-preview-section-presentation-ack",
+        operationId: token.operationId,
+        token,
+        status: "applied",
+      });
+    }
+  });
+
+  it("refuses any other expectation", () => {
+    for (const expectation of ["", "visible", null, 1]) {
+      const token = {
+        ...basisToken,
+        basis: { ...basisToken.basis!, expect: expectation },
+      };
+      expect(
+        parsePreviewToEditorMessage({
+          type: "morph:storefront-preview-section-presentation-ack",
+          operationId: token.operationId,
+          token,
+          status: "applied",
+        }),
+        JSON.stringify(expectation),
+      ).toBe(null);
+    }
+  });
+
+  it("is another token than the same basis with another or no expectation", () => {
+    expect(
+      sameSectionPresentationToken(visibility("hidden"), visibility("hidden")),
+    ).toBe(true);
+    expect(
+      sameSectionPresentationToken(visibility("hidden"), visibility("shown")),
+    ).toBe(false);
+    expect(sameSectionPresentationToken(visibility("shown"), basisToken)).toBe(
+      false,
+    );
+  });
+
+  it("a document-navigation ready may name its boundary nonce; a malformed one refuses the ready", () => {
+    expect(
+      parsePreviewToEditorMessage({
+        type: "morph:storefront-preview-ready",
+        capabilities: ["section-presentation-ack-v1"],
+        boundaryNonce: "0123456789abcdef",
+      }),
+    ).toEqual({
+      type: "morph:storefront-preview-ready",
+      capabilities: ["section-presentation-ack-v1"],
+      boundaryNonce: "0123456789abcdef",
+    });
+    for (const boundaryNonce of ["", "0123", "0123456789ABCDEF", 7, null]) {
+      expect(
+        parsePreviewToEditorMessage({
+          type: "morph:storefront-preview-ready",
+          boundaryNonce,
+        }),
+        JSON.stringify(boundaryNonce),
+      ).toBe(null);
+    }
+  });
+});

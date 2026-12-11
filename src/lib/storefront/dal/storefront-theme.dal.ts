@@ -41,6 +41,8 @@ import {
   refusedAstroRouteBindingsView,
   type AstroBindingRefusal,
   type AstroRouteBindingsView,
+  type AstroRouteHideVerdict,
+  type AstroRouteHideView,
 } from "@/lib/storefront/source-language/astro-route-bindings";
 import { verifyAstroSectionWriteIdentity } from "@/lib/storefront/source-language/astro-instance-identity";
 import { parseAstroInstanceIdentity } from "@/lib/storefront/theme-framework/astro-preview-locate";
@@ -1693,6 +1695,37 @@ async function readPendingSharedLayout(themeId: string, templateId: string) {
  */
 export const PUBLISH_SCOPE_CHANGED = "PUBLISH_SCOPE_CHANGED";
 
+/**
+ * D3 Hide: each section of a page's view judged by the Theme's whole Hide
+ * plan on `files` (`planAstroHideGuards` + `astroHidePlanVerdict`), the plan
+ * a Hide write, the Live Preview, publish and a source save all use. A hint
+ * for the editor's eye; the write plans again on its own snapshot.
+ */
+async function astroRouteHideView(args: {
+  files: readonly Readonly<{ path: string; content: string }>[];
+  routePath: string;
+  sectionIds: readonly string[];
+}): Promise<AstroRouteHideView> {
+  const planned = await planAstroHideGuards({
+    binding: astroParserBindingFrom(env),
+    files: args.files,
+  });
+  if (!planned.ok) return { status: "unavailable", detail: planned.detail };
+  const sections: Record<string, AstroRouteHideVerdict> = {};
+  for (const sectionId of new Set(args.sectionIds)) {
+    const verdict = astroHidePlanVerdict(planned, args.routePath, sectionId);
+    sections[sectionId] = verdict.ok
+      ? { supported: true }
+      : {
+          supported: false,
+          reason: verdict.reason,
+          message: hideRefusalMessage(verdict.reason),
+          detail: verdict.detail,
+        };
+  }
+  return { status: "planned", sections };
+}
+
 export const storefrontThemeDal = {
   /**
    * What a publish of this page would seal besides the page: the shared
@@ -2469,14 +2502,28 @@ export const storefrontThemeDal = {
         }),
       };
     }
+    const view = await astroRouteBindingsView({
+      routePath,
+      sourceGeneration: before,
+      files,
+      reading,
+    });
+    if (view.status.kind !== "confirmed") return { status: "view", view };
+    // D3 Hide: the eye's hint, from the one plan the write judges by, on
+    // the same files this view read (their generation was read before and
+    // after them). Never a grant: the write plans again.
     return {
       status: "view",
-      view: await astroRouteBindingsView({
-        routePath,
-        sourceGeneration: before,
-        files,
-        reading,
-      }),
+      view: {
+        ...view,
+        hide: await astroRouteHideView({
+          files,
+          routePath,
+          sectionIds: view.instances.flatMap((instance) =>
+            instance.section ? [instance.section] : [],
+          ),
+        }),
+      },
     };
   },
 

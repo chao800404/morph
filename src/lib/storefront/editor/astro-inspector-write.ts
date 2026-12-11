@@ -98,7 +98,17 @@ export function astroBasisProofCurrent(args: {
  */
 export function astroWriteIdentityForProof(args: {
   token: SectionPresentationToken;
-  issued: ConfirmedAstroDesignSelection | undefined;
+  /**
+   * What the token was issued for: a confirmed selection, or (D3 Hide) a
+   * stored section's visibility basis named from Core's instance. Only its
+   * section, identity and Core's digest are read.
+   */
+  issued:
+    | Pick<
+        ConfirmedAstroDesignSelection,
+        "sectionId" | "identity" | "componentDigest"
+      >
+    | undefined;
   sectionId: string;
 }): Readonly<{ identity: string; componentDigest: string }> | null {
   const basis = args.token.basis;

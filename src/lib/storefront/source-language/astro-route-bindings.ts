@@ -325,7 +325,35 @@ export type AstroRouteBindingsView = Readonly<{
   boundaryRule: number;
   status: AstroRouteBindingStatus;
   instances: readonly AstroRouteBindingInstance[];
+  /**
+   * D3 Hide: whether the Theme's whole Hide plan on this same source
+   * (`planAstroHideGuards` + `astroHidePlanVerdict`, what the write, the
+   * preview, publish and a source save judge by) guards each section an
+   * instance of this page renders. A hint for the Sections panel's eye only;
+   * the write plans again. Absent on a refused view.
+   */
+  hide?: AstroRouteHideView;
 }>;
+
+/** One section's Hide verdict on the page, as the plan gives it. */
+export type AstroRouteHideVerdict =
+  | Readonly<{ supported: true }>
+  | Readonly<{
+      supported: false;
+      /** The classifier's `HideRefusalReason`. */
+      reason: string;
+      /** What the author is told (`hideRefusalMessage`). */
+      message: string;
+      detail: string;
+    }>;
+
+export type AstroRouteHideView =
+  | Readonly<{
+      status: "planned";
+      sections: Readonly<Record<string, AstroRouteHideVerdict>>;
+    }>
+  /** The plan could not be made now (the parser did not answer). */
+  | Readonly<{ status: "unavailable"; detail: string }>;
 
 /** A view with no instances, for a refusal. */
 export function refusedAstroRouteBindingsView(args: {

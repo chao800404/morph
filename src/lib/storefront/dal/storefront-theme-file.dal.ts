@@ -1,3 +1,8 @@
+import {
+  CONFLICT_HIDDEN_SECTIONS_CHANGED,
+  THEME_HIDDEN_SECTION_UNGUARDED,
+  THEME_HIDDEN_SECTIONS_UNCONFIRMABLE,
+} from "../theme-write-errors";
 import type { ResolvedThemeBinaryCopy } from "../storage/theme-binary-copies";
 import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
@@ -353,11 +358,11 @@ async function readOwnedThemeFramework(
   return row?.framework ?? null;
 }
 
-export const THEME_HIDDEN_SECTION_UNGUARDED = "THEME_HIDDEN_SECTION_UNGUARDED";
-export const THEME_HIDDEN_SECTIONS_UNCONFIRMABLE =
-  "THEME_HIDDEN_SECTIONS_UNCONFIRMABLE";
-export const CONFLICT_HIDDEN_SECTIONS_CHANGED =
-  "CONFLICT_HIDDEN_SECTIONS_CHANGED";
+export {
+  CONFLICT_HIDDEN_SECTIONS_CHANGED,
+  THEME_HIDDEN_SECTION_UNGUARDED,
+  THEME_HIDDEN_SECTIONS_UNCONFIRMABLE,
+};
 
 /** How a refusal names the Document a hidden section belongs to. */
 function hiddenSectionPlace(section: AstroHiddenDraftSection): string {

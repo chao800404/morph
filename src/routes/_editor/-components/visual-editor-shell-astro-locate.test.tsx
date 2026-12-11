@@ -9,6 +9,10 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { toast } from "sonner";
+import {
+  ASTRO_HIDE_PLAN_UNAVAILABLE_MESSAGE,
+  ASTRO_SECTION_VISIBILITY_MIXED_MESSAGE,
+} from "@/lib/storefront/editor/astro-section-visibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import { postEditorToPreviewMessage } from "@/lib/storefront/editor/preview-protocol";
@@ -393,6 +397,8 @@ async function settled(
   extra: {
     serverData?: Record<string, unknown>;
     servedContent?: { ticket: number; instance: string };
+    /** D3 Hide: the page's marker nonce, as a document-navigation ready names it. */
+    boundaryNonce?: string;
   } = {},
 ) {
   const client = new QueryClient({
@@ -452,6 +458,7 @@ async function settled(
     },
     ...(capabilities ? { capabilities } : {}),
     ...(extra.servedContent ? { servedContent: extra.servedContent } : {}),
+    ...(extra.boundaryNonce ? { boundaryNonce: extra.boundaryNonce } : {}),
   });
   await flush();
   const request = log
@@ -1826,6 +1833,253 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
      * basis token, and is sent with the identity the token named and Core's
      * component digest. Core verifies both and both CASes again.
      */
+    // D3 Hide (Codex review finding 9): the eye of a stored section is
+    // proven by a visibility basis issued from Core's records (the stored
+    // Document and Core's one instance), never from a selection, and its
+    // write carries Core's identity and digest.
+    describe("the eye of a stored Astro section", () => {
+      const visibilityContext = (enabled: boolean) =>
+        ({
+          ...context,
+          templates: context.templates.map((template) =>
+            template.id === "template-1"
+              ? {
+                  ...template,
+                  draftGeneration: 4,
+                  document: {
+                    version: 1,
+                    sections: [
+                      {
+                        id: "hero",
+                        type: "hero",
+                        enabled,
+                        props: { title: "Stored title" },
+                      },
+                    ],
+                  },
+                }
+              : template,
+          ),
+        }) as unknown as StorefrontThemeEditorDTO;
+      const PLANNED = {
+        hide: { status: "planned", sections: { hero: { supported: true } } },
+      };
+      const pageSections = () =>
+        within(screen.getByRole("list", { name: "Page sections" }));
+      const comeUp = async (
+        enabled: boolean,
+        view: Record<string, unknown> = PLANNED,
+      ) => {
+        const themeContext = visibilityContext(enabled);
+        getThemeEditor.mockResolvedValue({
+          success: true,
+          message: "ok",
+          data: themeContext,
+        });
+        readRouteBindings.mockResolvedValue(bindingView(view));
+        modelCurrentBridge();
+        await settled(themeContext, HOME, BASIS_READY, {
+          serverData: START_DATA,
+          servedContent: { ticket: 7, instance: INSTANCE },
+          boundaryNonce: NONCE,
+        });
+        await waitFor(() =>
+          expect(vi.mocked(confirmThemePreviewContent)).toHaveBeenCalled(),
+        );
+        await waitFor(() => expect(readRouteBindings).toHaveBeenCalled());
+        await flush();
+      };
+      const sentData = (call: number) =>
+        (updateSectionProps.mock.calls[call]![0] as { data: unknown }).data;
+
+      it("a shown section's basis names Core's instance and asks for its boundary; Hide is sent with Core's identity", async () => {
+        updateSectionProps.mockResolvedValue({
+          success: true,
+          message: "Section updated",
+          data: {
+            draftGeneration: 5,
+            droppedProps: [],
+            document: {
+              version: 1,
+              sections: [
+                { id: "hero", type: "hero", enabled: false, props: {} },
+              ],
+            },
+          },
+        });
+        await comeUp(true);
+
+        await waitFor(() => expect(basisPosts()).toHaveLength(1));
+        const token = basisPosts()[0]!.presentationToken;
+        expect(token).toMatchObject({
+          templateId: "template-1",
+          routePath: "/",
+          sectionId: "hero",
+          documentBasis: { kind: "existing", draftGeneration: 4 },
+          basis: {
+            kind: "astro-boundary",
+            identity: MARKER,
+            servedContent: { ticket: 7, instance: INSTANCE },
+            expect: "shown",
+          },
+        });
+        // Asked once: later messages do not post it again.
+        fromPreview({
+          type: "morph:storefront-preview-structure",
+          nodes: [],
+          routePath: "/",
+        });
+        await flush();
+        expect(basisPosts()).toHaveLength(1);
+        await ackBasis(token);
+
+        fireEvent.click(
+          pageSections().getByRole("button", { name: "Hide section hero" }),
+        );
+        await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+        expect(sentData(0)).toMatchObject({
+          templateId: "template-1",
+          sectionId: "hero",
+          props: { enabled: false },
+          expectedDraftGeneration: 4,
+          routePath: "/",
+          identity: MARKER,
+          componentDigest: DIGEST,
+        });
+      });
+
+      it("a hidden section's basis asks for its hidden mount, and Show is sent on it whatever the plan says", async () => {
+        updateSectionProps.mockResolvedValue({
+          success: true,
+          message: "Section updated",
+          data: {
+            draftGeneration: 5,
+            droppedProps: [],
+            document: {
+              version: 1,
+              sections: [
+                { id: "hero", type: "hero", enabled: true, props: {} },
+              ],
+            },
+          },
+        });
+        await comeUp(false, {
+          hide: { status: "unavailable", detail: "parser busy" },
+        });
+
+        await waitFor(() => expect(basisPosts()).toHaveLength(1));
+        const token = basisPosts()[0]!.presentationToken;
+        expect(token.basis).toMatchObject({ identity: MARKER, expect: "hidden" });
+        await ackBasis(token);
+
+        fireEvent.click(
+          pageSections().getByRole("button", { name: "Show section hero" }),
+        );
+        await waitFor(() => expect(updateSectionProps).toHaveBeenCalledTimes(1));
+        expect(sentData(0)).toMatchObject({
+          sectionId: "hero",
+          props: { enabled: true },
+          identity: MARKER,
+          componentDigest: DIGEST,
+        });
+      });
+
+      it("before the frame acknowledges the basis, the eye is held and nothing is sent", async () => {
+        await comeUp(true);
+        await waitFor(() => expect(basisPosts()).toHaveLength(1));
+
+        fireEvent.click(
+          pageSections().getByRole("button", { name: "Hide section hero" }),
+        );
+        await flush();
+        expect(updateSectionProps).not.toHaveBeenCalled();
+      });
+
+      it("an eye Core's plan refuses stays off and says why; nothing is sent", async () => {
+        await comeUp(true, {
+          hide: {
+            status: "planned",
+            sections: {
+              hero: {
+                supported: false,
+                reason: "early-computation",
+                message: "its content is read before the page renders.",
+                detail: "x",
+              },
+            },
+          },
+        });
+        const eye = await pageSections().findByRole("button", {
+          name: "Hide section hero",
+        });
+        await waitFor(() =>
+          expect((eye as HTMLButtonElement).disabled).toBe(true),
+        );
+        expect(
+          screen.getByText(
+            "This section can't be hidden on this page: its content is read before the page renders. Nothing was changed.",
+          ),
+        ).toBeTruthy();
+        fireEvent.click(eye);
+        await flush();
+        expect(updateSectionProps).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [
+          "SECTION_SOURCE_UNCONFIRMABLE",
+          "hide-plan-unavailable",
+          ASTRO_HIDE_PLAN_UNAVAILABLE_MESSAGE,
+        ],
+        [
+          "SECTION_SOURCE_UNCONFIRMED",
+          "section-visibility-mixed",
+          ASTRO_SECTION_VISIBILITY_MIXED_MESSAGE,
+        ],
+      ])(
+        "Core refusing the Hide (%s, %s) is said for that action",
+        async (error, reason, said) => {
+          updateSectionProps.mockResolvedValue({
+            success: false,
+            error,
+            errors: { reason: [reason] },
+            message: `${error}: raw server words`,
+            data: null,
+          });
+          await comeUp(true);
+          await waitFor(() => expect(basisPosts()).toHaveLength(1));
+          await ackBasis(basisPosts()[0]!.presentationToken);
+
+          fireEvent.click(
+            pageSections().getByRole("button", { name: "Hide section hero" }),
+          );
+          await waitFor(() =>
+            expect(vi.mocked(toast.error)).toHaveBeenCalledWith(said, {
+              id: "section-visibility-refused",
+            }),
+          );
+        },
+      );
+
+      it("no visibility basis is issued on a ready that names no marker nonce", async () => {
+        const themeContext = visibilityContext(true);
+        getThemeEditor.mockResolvedValue({
+          success: true,
+          message: "ok",
+          data: themeContext,
+        });
+        readRouteBindings.mockResolvedValue(bindingView(PLANNED));
+        modelCurrentBridge();
+        await settled(themeContext, HOME, BASIS_READY, {
+          serverData: START_DATA,
+          servedContent: { ticket: 7, instance: INSTANCE },
+        });
+        await waitFor(() => expect(readRouteBindings).toHaveBeenCalled());
+        await flush();
+        expect(basisPosts()).toHaveLength(0);
+      });
+    });
+
     describe("an Inspector write of a confirmed Astro section", () => {
       const WRITE_CONTEXT = {
         ...context,

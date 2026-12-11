@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
+import type { AstroPanelSection } from "@/lib/storefront/editor/astro-section-visibility";
 import { missingSectionComponentPath } from "@/lib/storefront/editor/preview-compile-failure";
 import {
   Collapsible,
@@ -228,6 +229,14 @@ export type EditorSectionsPanelProps = {
    * framework, and only for a notice about a section.
    */
   astroSectionNotice?: AstroDesignNotice | null;
+  /**
+   * D3 Hide on an Astro page: the sections its Document stores, each with
+   * the one action the panel offers on them, the eye
+   * (`onToggleSectionEnabled`), and why it is off when it is. Shown only
+   * while the structure is off for the framework; no add, reorder, rename
+   * or delete.
+   */
+  astroSections?: readonly AstroPanelSection[] | null;
   /**
    * The preview opens a page by its address (a document-navigating preview,
    * D3). A dynamic route is a pattern with no address of its own, so it is
@@ -939,6 +948,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   onOpenThemeRouteCode,
   sectionsUnavailableForFramework = false,
   astroSectionNotice = null,
+  astroSections = null,
   dynamicRoutesNotOpenable = false,
   onAddPage: onAddPageProp,
   onDeletePage: onDeletePageProp,
@@ -1833,6 +1843,81 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                   >
                     {SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE}
                   </div>
+                  {astroSections && astroSections.length > 0 ? (
+                    <SidebarMenu aria-label="Page sections">
+                      {astroSections.map((section) => {
+                        const reasonId = `astro-section-eye-reason-${section.id}`;
+                        const unavailable = section.toggleUnavailable;
+                        const label = section.enabled
+                          ? `Hide section ${section.label}`
+                          : `Show section ${section.label}`;
+                        return (
+                          <SidebarMenuItem key={section.id}>
+                            <div
+                              className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs"
+                              data-astro-section-row={section.id}
+                              data-astro-section-enabled={String(
+                                section.enabled,
+                              )}
+                            >
+                              <Layers3
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                              <span
+                                className={cn(
+                                  "min-w-0 truncate",
+                                  !section.enabled &&
+                                    "text-muted-foreground line-through",
+                                )}
+                              >
+                                {section.label}
+                              </span>
+                              {!section.enabled ? (
+                                <Badge variant="neutral" className="ml-auto">
+                                  Hidden
+                                </Badge>
+                              ) : null}
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className={cn(
+                                  "size-5 shrink-0",
+                                  section.enabled && "ml-auto",
+                                )}
+                                aria-label={label}
+                                aria-describedby={
+                                  unavailable ? reasonId : undefined
+                                }
+                                title={unavailable ?? label}
+                                disabled={
+                                  unavailable !== null ||
+                                  !onToggleSectionEnabled
+                                }
+                                onClick={() =>
+                                  onToggleSectionEnabled?.(
+                                    section.id,
+                                    !section.enabled,
+                                  )
+                                }
+                              >
+                                {section.enabled ? <Eye /> : <EyeOff />}
+                              </Button>
+                            </div>
+                            {unavailable ? (
+                              <p
+                                id={reasonId}
+                                className="px-2 pb-1 text-[11px] leading-relaxed text-muted-foreground"
+                              >
+                                {unavailable}
+                              </p>
+                            ) : null}
+                          </SidebarMenuItem>
+                        );
+                      })}
+                    </SidebarMenu>
+                  ) : null}
                   {astroSectionNotice?.sectionId ? (
                     <SidebarMenu aria-label="Selected section">
                       <SidebarMenuItem>

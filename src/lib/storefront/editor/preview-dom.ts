@@ -456,7 +456,15 @@ export type AstroBasisAckCause =
   | "unpaired-boundary"
   | "split-boundary"
   | "crossing-boundary"
-  | "empty-boundary";
+  | "empty-boundary"
+  /** `expect: "hidden"`: no `morph:h2` of the identity on the page. */
+  | "no-hidden-marker"
+  /** `expect: "hidden"`: more than one `morph:h2` of the identity. */
+  | "duplicate-hidden-marker"
+  /** `expect: "hidden"`: a `morph:s2` of the identity is on the page. */
+  | "boundary-while-hidden"
+  /** Shown (`expect: "shown"` or none): a `morph:h2` of the identity. */
+  | "hidden-marker-while-shown";
 
 export type AstroBasisAckVerdict =
   | Readonly<{ applied: true }>
@@ -546,7 +554,76 @@ export function astroBasisAckVerdict(args: {
   ) {
     return { applied: false, cause: "other-snapshot" };
   }
+  if (!args.nonce || basis.identity.split(":")[0] !== args.nonce) {
+    return { applied: false, cause: "wrong-nonce" };
+  }
+  const hiddenMarkers = astroHiddenMarkerCount(
+    basis.identity,
+    args.nonce,
+    args.root,
+  );
+  if (basis.expect === "hidden") {
+    // D3 Hide: the guard rendered the marker in place of the mount, once,
+    // and nothing of the mount's boundary is on the page.
+    if (hiddenMarkers === 0) {
+      return { applied: false, cause: "no-hidden-marker" };
+    }
+    if (hiddenMarkers > 1) {
+      return { applied: false, cause: "duplicate-hidden-marker" };
+    }
+    if (astroBoundaryMarkerCount(basis.identity, args.nonce, args.root) > 0) {
+      return { applied: false, cause: "boundary-while-hidden" };
+    }
+    return { applied: true };
+  }
+  if (hiddenMarkers > 0) {
+    return { applied: false, cause: "hidden-marker-while-shown" };
+  }
   return astroBasisBoundaryVerdict(basis.identity, args.nonce, args.root);
+}
+
+/**
+ * The hidden-section marker the Astro preview's Hide guard renders in place
+ * of a mount (`astro-preview-locate.ts`): `morph:h2 <nonce>:<rule>:<route
+ * sha256>:<start>:<end>`, the same identity as the mount's boundary.
+ */
+export const PREVIEW_HIDDEN_MARKER =
+  /^morph:h2 ([0-9a-f]{16}):(\d{1,3}):([0-9a-f]{64}):(\d{1,6}):(\d{1,6})$/;
+
+/** How many `morph:h2` comments of `identity` (this `nonce`) the page has. */
+function astroHiddenMarkerCount(
+  identity: string,
+  nonce: string,
+  root: Document,
+): number {
+  let count = 0;
+  const walker = root.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const match = PREVIEW_HIDDEN_MARKER.exec((node as Comment).data);
+    if (
+      match &&
+      match[1] === nonce &&
+      `${match[1]}:${match[2]}:${match[3]}:${match[4]}:${match[5]}` === identity
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/** How many `morph:s2` comments, opening or closing, of `identity` there are. */
+function astroBoundaryMarkerCount(
+  identity: string,
+  nonce: string,
+  root: Document,
+): number {
+  const read = boundaryMarkerReader(nonce);
+  let count = 0;
+  const walker = root.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (read(node)?.id === identity) count++;
+  }
+  return count;
 }
 
 /** This preview's boundary nonce, or null outside a source-selection preview. */
