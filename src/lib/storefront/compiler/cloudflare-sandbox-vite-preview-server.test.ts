@@ -7150,3 +7150,217 @@ describe("the route manifest of an Astro preview (design-route-manifest.md, Astr
     }
   });
 });
+
+describe("explaining a dev server that never served", () => {
+  const STDOUT_HEAD = "STDOUT-HEAD-NOT-KEPT";
+  const STDERR_HEAD = "STDERR-HEAD-NOT-KEPT";
+  const longOutput = (head: string, tail: string) =>
+    `${head}\n${"x".repeat(9_000)}\n${tail}\n`;
+
+  /**
+   * A harness that can answer the failure diagnostics: the process's output
+   * through the sandbox's process-log API, and the listener and process
+   * tree through `exec`. Every answer carries something secret-looking.
+   */
+  const diagnosable = (
+    harness: Harness,
+    answers: {
+      processLogs?: (
+        id: string,
+      ) => Promise<{ stdout: string; stderr: string; processId: string }>;
+      exec?: (
+        command: string,
+      ) => Promise<{
+        success: boolean;
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+      }> | null;
+    } = {},
+  ) => {
+    const asked: string[] = [];
+    const session = harness.session as {
+      getProcessLogs?: unknown;
+      exec: PreviewServerSession["exec"];
+    };
+    session.getProcessLogs =
+      answers.processLogs ??
+      (async (id: string) => {
+        asked.push(`logs:${id}`);
+        return {
+          processId: id,
+          stdout: longOutput(
+            STDOUT_HEAD,
+            "  VITE v8.0.0  optimizing dependencies (Authorization: Bearer abc.def.ghi)",
+          ),
+          stderr: longOutput(
+            STDERR_HEAD,
+            "Error: worker env hung CLOUDFLARE_API_TOKEN=cf-secret-123 ?token=sig-secret-456",
+          ),
+        };
+      });
+    const baseExec = harness.session.exec.bind(harness.session);
+    session.exec = async (command) => {
+      const answered = answers.exec?.(command);
+      if (answered) return answered;
+      if (command.includes("ss -ltnp")) {
+        asked.push("ss");
+        return {
+          success: true,
+          exitCode: 0,
+          stdout:
+            'LISTEN 0 511 0.0.0.0:5173 0.0.0.0:* users:(("node",pid=42,fd=20))\n',
+          stderr: "",
+        };
+      }
+      if (command.includes("ps -eo pid,ppid,stat,etime,args")) {
+        asked.push("ps");
+        return {
+          success: true,
+          exitCode: 0,
+          stdout:
+            "  PID  PPID STAT     ELAPSED COMMAND\n   41     1 S         03:00 sh -c node /tmp/gate.js && exec vite\n   42    41 Sl        03:00 node vite --config /workspace/vite.config.ts --password=hunter2\n",
+          stderr: "",
+        };
+      }
+      return baseExec(command);
+    };
+    return asked;
+  };
+
+  const SECRETS = [
+    "abc.def.ghi",
+    "cf-secret-123",
+    "sig-secret-456",
+    "hunter2",
+  ];
+
+  const expectExplained = (logs: readonly string[], processId: string) => {
+    const all = logs.join("\n");
+    // The tail of each stream, bounded: the head is not kept.
+    expect(all).toContain("optimizing dependencies");
+    expect(all).toContain("Error: worker env hung");
+    expect(all).not.toContain(STDOUT_HEAD);
+    expect(all).not.toContain(STDERR_HEAD);
+    expect(all).toContain(`process ${processId}`);
+    // The request record's state, read on failure too.
+    expect(all).toMatch(/request trace status: "missing"/);
+    expect(all).toMatch(/request trace record: "missing"/);
+    // What listens on the preview port, and the process tree.
+    expect(all).toContain("0.0.0.0:5173");
+    expect(all).toContain("exec vite");
+    for (const secret of SECRETS) expect(all).not.toContain(secret);
+  };
+
+  it("logs the output tail, request record, listener and process tree of a Vite that timed out", async () => {
+    const harness = createSession("silent");
+    const asked = diagnosable(harness);
+    const result = await startWith(
+      harness,
+      {},
+      { readyTimeoutMs: 20, requestTrace: true },
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("preview-server-start");
+    expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
+    expect(asked).toEqual(expect.arrayContaining(["logs:proc-1", "ss", "ps"]));
+    expectExplained(result.logs, "proc-1");
+    // The outcome is what it was: its own process stopped, workspace marked.
+    expect(harness.killed).toEqual(["proc-1"]);
+    expect(
+      isDirtyWorkspaceMarker(
+        harness.written.get(THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH) ?? null,
+      ),
+    ).toBe(true);
+  });
+
+  it("logs the same for a Vite that exited before it served", async () => {
+    const harness = createSession("exit");
+    diagnosable(harness);
+    const result = await startWith(
+      harness,
+      {},
+      { readyTimeoutMs: 10_000, requestTrace: true },
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errorMessage).toContain("PREVIEW_SERVER_EXITED");
+    expectExplained(result.logs, "proc-1");
+  });
+
+  it("logs the same for a reused Vite that never answered", async () => {
+    const harness = createSession("ready");
+    expect((await startWith(harness)).ok).toBe(true);
+    (harness.session as { listProcesses?: unknown }).listProcesses =
+      async () => [
+        {
+          id: "already-running",
+          command: `${START_TOOLCHAIN.root}/node_modules/.bin/vite --config /workspace/vite.config.ts`,
+          status: "running",
+        },
+      ];
+    (harness.session as { getProcess?: unknown }).getProcess = async (
+      id: string,
+    ) => ({ id, waitForPort: () => new Promise<void>(() => {}) });
+    const asked = diagnosable(harness);
+    const result = await startWith(
+      harness,
+      {},
+      { readyTimeoutMs: 20, requestTrace: true },
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
+    expect(asked).toContain("logs:already-running");
+    expectExplained(result.logs, "already-running");
+    // Not this start's process: still never killed.
+    expect(harness.killed).not.toContain("already-running");
+  });
+
+  it("fails the same way, quickly, when every diagnostic step throws or hangs", async () => {
+    const harness = createSession("silent");
+    diagnosable(harness, {
+      processLogs: () => Promise.reject(new Error("RPC broke token=leak-789")),
+      exec: (command) =>
+        command.includes("ss -ltnp") || command.includes("ps -eo")
+          ? new Promise(() => {})
+          : null,
+    });
+    const startedAt = Date.now();
+    const result = await startWith(
+      harness,
+      {},
+      {
+        readyTimeoutMs: 20,
+        requestTrace: true,
+        failureDiagnosticsTimeoutMs: 100,
+      },
+    );
+    const elapsed = Date.now() - startedAt;
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("preview-server-start");
+    expect(result.errorMessage).toContain("PREVIEW_SERVER_TIMEOUT");
+    expect(harness.killed).toEqual(["proc-1"]);
+    expect(elapsed).toBeLessThan(2_000);
+    const all = result.logs.join("\n");
+    expect(all).toMatch(/process logs: failed/);
+    expect(all).toMatch(/listener: timed out after 100 ms/);
+    expect(all).toMatch(/process tree: timed out after 100 ms/);
+    expect(all).not.toContain("leak-789");
+  });
+
+  it("is not asked for on a start that served", async () => {
+    const harness = createSession("ready");
+    const asked = diagnosable(harness);
+    const result = await startWith(harness, {}, { requestTrace: true });
+
+    expect(result.ok).toBe(true);
+    expect(asked).toEqual([]);
+  });
+});
