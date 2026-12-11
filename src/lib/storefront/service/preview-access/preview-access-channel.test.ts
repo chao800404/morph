@@ -693,3 +693,68 @@ describe("activating the grant a flow just redeemed", () => {
     expect(text).toContain("setTimeout");
   });
 });
+
+/**
+ * Codex A-1 review P1: an own-config Theme keeps its `server.cors` and
+ * `server.headers`, and the outer proxy used to pass their CORS answer on.
+ * Another preview host under the same parent shares the cookie jar; with
+ * credentialed CORS a sibling Theme's frame could read this preview's
+ * drafts under the viewer's grant. The proxy holds Morph's own policy for a
+ * credentialed preview answer: no cross-origin read at all.
+ */
+describe("a credentialed preview answer's CORS", () => {
+  const SIBLING = `https://${previewAccessHostname("c".repeat(32), PARENT)}`;
+
+  it("drops every Access-Control-* header the Theme answered with, and keeps its other headers", async () => {
+    const { token } = await framedGrant();
+    await activate(token);
+    const forward = vi.fn(
+      async () =>
+        new Response('{"draft":"unpublished copy"}', {
+          headers: {
+            "content-type": "application/json",
+            "Access-Control-Allow-Origin": SIBLING,
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Expose-Headers": "x-draft",
+            "Access-Control-Allow-Methods": "GET, POST",
+            "Access-Control-Allow-Headers": "*",
+            "Access-Control-Max-Age": "600",
+            "x-author-header": "kept",
+            "Cache-Control": "public, max-age=60",
+          },
+        }),
+    );
+    const response = await handlePreviewAccessRequest(
+      new Request(`https://${HOST}/api/draft`, {
+        headers: {
+          origin: SIBLING,
+          "sec-fetch-site": "same-site",
+          "sec-fetch-mode": "cors",
+          cookie: `${PREVIEW_ACCESS_GRANT_COOKIE_PREFIX}${(await sha256(token)).slice(0, 32)}=${token}`,
+        },
+      }),
+      {
+        previewParentHostname: PARENT,
+        dal,
+        forward,
+        stripCredentials: (request: Request) => request,
+        isAppOrigin: (origin: string) => origin === EDITOR,
+        now: () => later(3000),
+      },
+    );
+    expect(forward).toHaveBeenCalledTimes(1);
+    expect(response?.status).toBe(200);
+    const names = [...(response?.headers.keys() ?? [])];
+    expect(names.filter((name) => name.startsWith("access-control-"))).toEqual(
+      [],
+    );
+    // The Theme's own headers that are not CORS are its to set.
+    expect(response?.headers.get("x-author-header")).toBe("kept");
+    expect(response?.headers.get("content-type")).toBe("application/json");
+    // Morph's security headers win over the Theme's.
+    expect(response?.headers.get("cache-control")).toBe("private, no-store");
+    expect(response?.headers.get("cross-origin-opener-policy")).toBe(
+      "same-origin",
+    );
+  });
+});

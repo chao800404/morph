@@ -178,9 +178,21 @@ function plainResponse(
  * Its document is also cut off from any opener (#214 P3): a preview tab the
  * editor opened lands here, and the Theme it runs must never reach the
  * editor's window. A framed document ignores the header.
+ *
+ * Morph's CORS policy for a credentialed preview answer is that there is no
+ * cross-origin read of it: every `Access-Control-*` header the preview
+ * answered with is dropped, whatever the Theme's `server.cors` or
+ * `server.headers` say (an own-config Theme keeps both). Every preview host
+ * under the parent shares the browser's cookie jar, so a sibling Theme's
+ * page could otherwise read this preview's drafts with the viewer's grant
+ * (Codex A-1 review P1). The Theme's other headers stay its own, except the
+ * ones set here, which Morph's always replace.
  */
 function credentialedResponse(response: Response): Response {
   const headers = new Headers(response.headers);
+  for (const name of [...headers.keys()]) {
+    if (name.toLowerCase().startsWith("access-control-")) headers.delete(name);
+  }
   headers.set("Cache-Control", "private, no-store");
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("Cross-Origin-Opener-Policy", "same-origin");
