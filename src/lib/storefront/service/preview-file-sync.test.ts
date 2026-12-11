@@ -336,9 +336,65 @@ describe("saving a file that stays in the Theme's source only", () => {
     expect(isPreviewSyncSkippedPath(".morph/records/route-manifest.json")).toBe(true);
     expect(isPreviewSyncSkippedPath(".morph/vite-cache/node_modules/.vite/deps/x.js")).toBe(true);
     expect(isPreviewSyncSkippedPath(".morph/vite-cache")).toBe(true);
-    // A name that only starts the same, and a root `.vite`, are the Theme's.
-    expect(isPreviewSyncSkippedPath(".morph/vite-cache-notes.md")).toBe(false);
+    // A root `.vite` and a name that only starts like `.morph` are the Theme's.
     expect(isPreviewSyncSkippedPath(".vite/notes.md")).toBe(false);
+    expect(isPreviewSyncSkippedPath(".morphology/notes.md")).toBe(false);
+  });
+
+  // Codex A-1 review P1: the native planner reserves the whole `.morph/`
+  // (and `.wrangler/`) area, so a sync must too. This replaces an earlier
+  // assertion that `.morph/vite-cache-notes.md` was the Theme's: under the
+  // planner's rule nothing under `.morph/` is.
+  it("skips every Theme file under the reserved .morph/ and .wrangler/ areas, as the native planner reserves them", () => {
+    for (const path of [
+      ".morph/vite.preview.config.ts",
+      ".morph/wrangler.preview.json",
+      ".morph/native-preview-hooks.mjs",
+      ".morph/native-preview-loader.mjs",
+      ".morph/section-gate.ts",
+      ".morph/sdk/start/index.ts",
+      ".morph/vite-cache-notes.md",
+      ".MORPH/vite.preview.config.ts",
+      ".wrangler/state/v3/kv.sqlite",
+    ]) {
+      expect(isPreviewSyncSkippedPath(path), path).toBe(true);
+    }
+  });
+
+  it("never hands a saved .morph/vite.preview.config.ts to the transport write", async () => {
+    const written: string[] = [];
+    const result = await syncPreviewFiles({
+      files: [
+        { path: HERO, content: "edited", baseVersion: 1 },
+        {
+          path: ".morph/vite.preview.config.ts",
+          content: "export default { plugins: [] };",
+          baseVersion: 1,
+        },
+      ],
+      readSaved: async (paths) => ({
+        files: new Map(
+          paths.map(
+            (path) => [path, { version: 1, content: "saved" }] as const,
+          ),
+        ),
+        generation: 1,
+        sourceFiles: paths.map((path) => ({ path, content: "saved" })),
+      }),
+      prepare: (files) => files,
+      isGenerated: isPreviewSyncSkippedPath,
+      write: async (files) => {
+        written.push(...files.map((file) => file.path));
+        return { changed: files.map((file) => file.path), unchanged: [] };
+      },
+    });
+    expect(result).toEqual({
+      ok: true,
+      changed: [HERO],
+      unchanged: [],
+      skipped: [".morph/vite.preview.config.ts"],
+    });
+    expect(written).toEqual([HERO]);
   });
 });
 

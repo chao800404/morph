@@ -55,6 +55,7 @@ import {
 } from "@/lib/storefront/theme-framework/route-manifest-container";
 import {
   newDirtyWorkspaceMarker,
+  refuseReservedPreviewSyncPath,
   refuseThemeWorkspacePath,
 } from "@/lib/storefront/compiler/theme-workspace-path";
 import { prepareChangedSourcesForLivePreview } from "@/lib/storefront/source-language/tsx-source-language";
@@ -1187,6 +1188,14 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       unchanged: string[];
       refused: string[];
     }> => {
+      // The write boundary's own check, as the sidecar's: a sync skips a
+      // Theme file under `.morph/` or `.wrangler/` before it gets here, and
+      // none may ever reach a workspace, where it could replace the
+      // generated config a running preview reloads.
+      for (const file of writable) {
+        const reserved = refuseReservedPreviewSyncPath(file.path);
+        if (reserved) throw new Error(reserved);
+      }
       if (selection.enabled && selection.applyFiles) {
         // A sidecar's filesystem is in another process. It applies the same
         // fence and "only write what differs" rule on its side, because there

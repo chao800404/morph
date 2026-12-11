@@ -73,8 +73,8 @@ import type {
   ThemePreviewServer,
 } from "./theme-preview-server.types";
 import {
-  isMorphWorkspaceStatePath,
   isWorkspaceGeneratedThemePath,
+  refuseReservedPreviewSyncPath,
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
   THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
@@ -2369,12 +2369,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           `RESERVED_THEME_GENERATED_PATH: Theme source cannot replace the generated workspace file "${file.path}"`,
         );
       }
-      // Morph's in every workspace; a sync skips it before it gets here.
-      if (isMorphWorkspaceStatePath(file.path)) {
-        throw new Error(
-          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records or .morph/vite-cache: "${file.path}"`,
-        );
-      }
+      // Morph's (or the native build's) in every workspace, as the native
+      // planner reserves it; a sync skips it before it gets here.
+      const reserved = refuseReservedPreviewSyncPath(file.path);
+      if (reserved) throw new Error(reserved);
     }
 
     const current: Record<string, string | null> = {};

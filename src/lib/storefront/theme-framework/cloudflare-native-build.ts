@@ -1,4 +1,7 @@
-import { isPackageManagerConfigPath } from "../compiler/theme-workspace-path";
+import {
+  isPackageManagerConfigPath,
+  isReservedWorkspaceDirectoryPath,
+} from "../compiler/theme-workspace-path";
 import { parseJsonc } from "./jsonc";
 
 /**
@@ -121,20 +124,16 @@ function declaresSomething(value: unknown): boolean {
  * project's source never supplies them: `.wrangler/` holds the Cloudflare
  * plugin's record of what it built (which the artifact is collected from) and
  * Miniflare's local state (which a prerender would read as its KV, D1 and
- * R2), and `.morph/` holds Morph's wrapper and the build's records.
+ * R2), and `.morph/` holds Morph's wrapper and the build's records. The same
+ * rule a preview sync and both transports' sync writes apply
+ * (`isReservedWorkspaceDirectoryPath`, theme-workspace-path.ts).
  */
-const NATIVE_RESERVED_DIRECTORIES = [".wrangler/", ".morph/"] as const;
-
 export function refuseNativeReservedPaths(
   files: readonly Readonly<{ path: string }>[],
 ): NativeBuildRefusal | null {
   const reserved = files
     .map((file) => file.path)
-    .filter((path) =>
-      NATIVE_RESERVED_DIRECTORIES.some((directory) =>
-        path.toLowerCase().startsWith(directory),
-      ),
-    );
+    .filter(isReservedWorkspaceDirectoryPath);
   return reserved.length > 0
     ? refuseNativeBuild(
         "NATIVE_RESERVED_PATH",
