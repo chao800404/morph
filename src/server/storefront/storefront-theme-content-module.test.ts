@@ -186,6 +186,7 @@ beforeEach(() => {
       source_index_version integer,
       source_index_status text,
       source_index text,
+      framework text,
       preview_runtime text,
       metadata text,
       created_at text NOT NULL,
