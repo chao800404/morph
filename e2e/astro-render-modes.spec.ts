@@ -1,0 +1,526 @@
+import { randomUUID } from "node:crypto";
+
+import { expect, test, type Browser, type Page } from "@playwright/test";
+
+import { EDITOR_PATH } from "./helpers";
+import {
+  astroContent,
+  astroCaseTheme,
+  astroField,
+  ensureSelection,
+  frameShowing,
+  liveFrame,
+  openEditorAt,
+  openPageFromList,
+  recordEditor,
+  selectCase,
+  withProps,
+  writeField,
+  type D3Document,
+} from "./helpers/astro-d3";
+import { execLocalD1 } from "./helpers/editor-writes-paused";
+import {
+  DOMAINS,
+  RELEASES,
+  latestRelease,
+  publishShowingRelease,
+  serverFn,
+  signedInPage,
+  storefrontFetcher,
+} from "./native-acceptance";
+import { themeScopeFromEditorPath, type ThemeScope } from "./native-compat";
+import { D3_DEFAULT_TITLE, d3Row } from "../src/lib/test-utils/astro-d3-cases";
+import {
+  MODES_COUNTER_LABEL,
+  MODES_FALLBACK_MARKER,
+  MODES_ISLAND_MARKER,
+  MODES_LINK_PROBE,
+  MODES_LINK_SLUG,
+  astroModesFiles,
+} from "../src/lib/test-utils/astro-modes-cases";
+
+/**
+ * Astro render modes and the Server Island case (category D2 design §4-§6;
+ * Codex review finding 12; owner's delivery additions of 2026-12-10): one
+ * real Astro Theme (`astro-modes-cases.ts`) with a pure static page, an
+ * on-demand SSR page, a dynamic `[slug]` page, a React Client Island and a
+ * Server Island, through Live Preview, Design, publish and rollback.
+ *
+ * 1. Live Preview runs every kind: the static page, the SSR page with the
+ *    query its link sent, the dynamic path its link opened, the Client
+ *    Island hydrated and answering a click, the Server Island's content
+ *    replacing its fallback. The dynamic route is listed and says why it
+ *    does not open on its own.
+ * 2. Design edits the heading of the static, SSR and Client Island pages;
+ *    each shows in the Live Preview.
+ * 3. The Server Island page: the heading beside the island edits and shows,
+ *    the island arrives again after the reload; a click on the island says
+ *    it is edited in Code and writes nothing.
+ * 4. Publish A (from the static page) and B (from the Server Island page):
+ *    the public site serves each kind: the static page built once, the SSR
+ *    page answering each request, the dynamic path, both islands working in
+ *    a browser.
+ * 5. Rollback to A: A's headings, and every kind still served.
+ *
+ * Container transport only, with Astro on (`MORPH_ASTRO_THEMES=1`) and the
+ * `.astro` parser behind Core's `ASTRO_PARSER` (`MORPH_E2E_ASTRO_PARSER=1`).
+ * Every gate is a file gate: where one does not hold the whole file skips,
+ * and its container acceptance
+ * (scripts/container-acceptance-targets/astro-render-modes.mjs) then fails
+ * for the missing cases rather than passing.
+ */
+const STATE_DIR = process.env.MORPH_E2E_STATE_DIR;
+const TRANSPORT = process.env.E2E_EXPECT_PREVIEW_TRANSPORT;
+test.skip(
+  !EDITOR_PATH || !STATE_DIR,
+  "Run through scripts/run-editor-e2e.mjs: this reads the run's own D1 and R2.",
+);
+test.skip(
+  TRANSPORT !== "cloudflare-sandbox",
+  "The Astro dev server and build run in the Sandbox container; run with MORPH_E2E_TRANSPORT=cloudflare-sandbox.",
+);
+test.skip(
+  process.env.MORPH_ASTRO_THEMES !== "1",
+  "Astro is previewed and built only where the server sets MORPH_ASTRO_THEMES=1.",
+);
+test.skip(
+  process.env.MORPH_E2E_ASTRO_PARSER !== "1",
+  "Core's binding view needs the .astro parser behind ASTRO_PARSER; run with MORPH_E2E_ASTRO_PARSER=1.",
+);
+
+const HOST = "astro-modes.localhost";
+
+/** Said for a click on the Server Island (astro-design-selection.ts). */
+const SERVER_ISLAND_HINT =
+  "This is a Server Island (server:defer): Astro renders it on its own request after the page, so it can't be edited in Design. Edit it in Code mode.";
+/** Said for the dynamic route in the page list (visual-editor-shell.tsx). */
+const ROUTE_PATTERN_NOT_OPENABLE =
+  "This page needs a concrete address (for example a slug) to open in the preview. Open its source in Code instead.";
+
+/** Turns the pointer tool off, so a click in the frame is the page's own. */
+async function ensureInteract(page: Page) {
+  const off = page.getByRole("button", { name: "Disable section selection" });
+  if (await off.isVisible().catch(() => false)) {
+    await off.click();
+    await expect(
+      page.getByRole("button", { name: "Enable section selection" }),
+    ).toBeVisible();
+  }
+}
+
+/** The heading the page's hero renders in a public body, or null. */
+const heroOf = (body: string) => {
+  const at = body.indexOf('data-d3-case="hero"');
+  if (at < 0) return null;
+  return /<h1[^>]*>([^<]*)<\/h1>/.exec(body.slice(at))?.[1] ?? null;
+};
+const attribute = (body: string, name: string) =>
+  new RegExp(`${name}="([^"]*)"`).exec(body)?.[1] ?? null;
+
+test.describe("Astro render modes: static, SSR, dynamic, Client Island and Server Island through preview, Design, publish and rollback", () => {
+  test.describe.configure({ mode: "serial" });
+  // Each publish builds the Astro site in the container.
+  test.setTimeout(30 * 60_000);
+  test.use({ actionTimeout: 60_000 });
+
+  const scope: ThemeScope | null = EDITOR_PATH
+    ? { ...themeScopeFromEditorPath(EDITOR_PATH), themeId: randomUUID() }
+    : null;
+  const theme =
+    EDITOR_PATH && STATE_DIR && scope
+      ? astroCaseTheme({
+          name: "astro-modes",
+          editorPath: EDITOR_PATH,
+          stateDir: STATE_DIR,
+          scope,
+        })
+      : null;
+  const tag = randomUUID();
+  const seeded = (routePath: string): D3Document => ({
+    version: 1,
+    sections: [
+      d3Row("hero", {
+        title: `modes-${routePath}-seeded-${tag}`,
+        desc: `modes-${routePath}-desc-${tag}`,
+      }),
+    ],
+  });
+  const DRAFTS: Record<string, D3Document> = {
+    "/": seeded("/"),
+    "/ssr": seeded("/ssr"),
+    "/island": seeded("/island"),
+    "/server-island": seeded("/server-island"),
+  };
+  const EDITED = {
+    "/": `modes-static-A-${tag}`,
+    "/ssr": `modes-ssr-edit-${tag}`,
+    "/island": `modes-island-edit-${tag}`,
+    "/server-island": `modes-server-island-B-${tag}`,
+  } as const;
+  let origin = "";
+  let domainId: string | null = null;
+  let releaseA = "";
+  let releaseB = "";
+
+  const publicPage = async (path: string) => {
+    const read = await storefrontFetcher(origin)(path);
+    expect(read.status, `${path}: ${read.body.slice(0, 500)}`).toBe(200);
+    return read.body;
+  };
+
+  /** Opens `routePath` in the editor and waits for its heading. */
+  const openAt = async (page: Page, routePath: string, heading: string) => {
+    await openEditorAt(page, theme!.editorPath(routePath));
+    await expect(
+      (await liveFrame(page)).locator('[data-d3-case="hero"] h1'),
+    ).toHaveText(heading, { timeout: 180_000 });
+    await expect(page.getByTestId("preview-document-navigation")).toHaveCount(
+      0,
+      { timeout: 120_000 },
+    );
+  };
+
+  /** The Server Island's content arrived in the frame, its fallback gone. */
+  const expectServerIslandInFrame = async (page: Page) => {
+    await expect
+      .poll(
+        async () => {
+          const frame = await liveFrame(page);
+          const island = await frame
+            .locator('[data-d3-case="clock"]')
+            .innerHTML({ timeout: 5_000 })
+            .catch(() => null);
+          if (island === null) return "unread";
+          if (island.includes(MODES_FALLBACK_MARKER)) return "fallback";
+          return island.includes("data-server-island") &&
+            island.includes(MODES_ISLAND_MARKER)
+            ? "arrived"
+            : "empty";
+        },
+        { timeout: 120_000, message: "the Server Island replaces its fallback" },
+      )
+      .toBe("arrived");
+  };
+
+  /**
+   * Every kind on the public site, in a browser where a kind needs one
+   * (hydration, the Server Island's own request).
+   */
+  const expectPublicKinds = async (
+    browser: Browser,
+    headings: { "/": string; "/server-island": string },
+  ) => {
+    // Pure static: built once, the same bytes on every request.
+    const staticFirst = await publicPage("/");
+    const staticSecond = await publicPage("/");
+    expect(heroOf(staticFirst)).toBe(headings["/"]);
+    const builtAt = attribute(staticFirst, "data-rendered-at");
+    expect(builtAt, "the static page carries its build time").not.toBeNull();
+    expect(attribute(staticSecond, "data-rendered-at")).toBe(builtAt);
+
+    // On-demand SSR: each request rendered with its own query.
+    const probe = `probe-${randomUUID()}`;
+    const ssrFirst = await publicPage(`/ssr?probe=${probe}`);
+    const ssrSecond = await publicPage(`/ssr?probe=${probe}`);
+    expect(attribute(ssrFirst, "data-modes-probe")).toBe(probe);
+    expect(attribute(ssrFirst, "data-request-id")).not.toBeNull();
+    expect(attribute(ssrSecond, "data-request-id")).not.toBe(
+      attribute(ssrFirst, "data-request-id"),
+    );
+
+    // Dynamic path: any slug, from the request.
+    const slug = `post-${randomUUID()}`;
+    expect(attribute(await publicPage(`/blog/${slug}`), "data-modes-slug")).toBe(
+      slug,
+    );
+
+    // The Server Island's page is sent with the fallback, not the island.
+    const islandBody = await publicPage("/server-island");
+    expect(heroOf(islandBody)).toBe(headings["/server-island"]);
+    expect(islandBody).toContain(MODES_FALLBACK_MARKER);
+    expect(islandBody).not.toContain(MODES_ISLAND_MARKER);
+    expect(await publicPage("/island")).toContain("<astro-island");
+
+    const shopper = await browser.newPage();
+    try {
+      // The Client Island hydrates and answers a click.
+      const island = await shopper.goto(`${origin}/island`, {
+        waitUntil: "domcontentloaded",
+      });
+      expect(island?.status(), "/island is served").toBe(200);
+      await expect(
+        shopper.locator("astro-island:not([ssr]) [data-modes-counter]"),
+      ).toBeVisible({ timeout: 60_000 });
+      await shopper.locator("[data-modes-counter]").click();
+      await expect(shopper.locator("[data-modes-counter]")).toHaveText(
+        `${MODES_COUNTER_LABEL} 1`,
+      );
+
+      // The Server Island's own request answers and replaces the fallback.
+      const islandRequests: number[] = [];
+      shopper.on("response", (response) => {
+        if (new URL(response.url()).pathname.startsWith("/_server-islands/")) {
+          islandRequests.push(response.status());
+        }
+      });
+      const deferred = await shopper.goto(`${origin}/server-island`, {
+        waitUntil: "domcontentloaded",
+      });
+      expect(deferred?.status(), "/server-island is served").toBe(200);
+      await expect(
+        shopper.locator('[data-d3-case="clock"] [data-server-island]'),
+      ).toContainText(MODES_ISLAND_MARKER, { timeout: 60_000 });
+      await expect(
+        shopper.locator("[data-server-island-fallback]"),
+      ).toHaveCount(0);
+      await expect(shopper.locator('[data-d3-case="hero"] h1')).toHaveText(
+        headings["/server-island"],
+      );
+      expect(islandRequests).toContain(200);
+    } finally {
+      await shopper.close();
+    }
+  };
+
+  test.beforeAll(async ({ browser }) => {
+    await theme!.setUp(browser, astroModesFiles(), DRAFTS);
+    const page = await signedInPage(browser);
+    try {
+      await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
+      const domain = (await serverFn(page, DOMAINS, "createStorefrontDomain", {
+        storefrontId: scope!.storefrontId,
+        hostname: HOST,
+      })) as { success: boolean; message?: string; data?: { id: string } };
+      expect(domain.success, domain.message).toBe(true);
+      domainId = domain.data!.id;
+      origin = `http://${HOST}:${new URL(test.info().project.use.baseURL!).port}`;
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  test.afterAll(async ({ browser }) => {
+    if (domainId) {
+      const page = await signedInPage(browser);
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        // As astro-design-release-acceptance.spec.ts: the local stand-in
+        // domain has no Cloudflare custom domain, and a primary one cannot
+        // be deleted.
+        execLocalD1(
+          `UPDATE storefront_domains SET is_primary = 0, cloudflare_domain_id = NULL WHERE id = '${domainId}';`,
+        );
+        const removed = (await serverFn(
+          page,
+          DOMAINS,
+          "deleteStorefrontDomains",
+          { ids: [domainId] },
+        )) as { success: boolean; message?: string };
+        expect(removed.success, removed.message).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    }
+    await theme?.tearDown(browser);
+  });
+
+  test("Live Preview runs every kind: static, SSR with its query, the dynamic path, a hydrated Client Island and a Server Island replacing its fallback", async ({
+    page,
+  }) => {
+    await openAt(page, "/", DRAFTS["/"]!.sections[0]!.props!.title as string);
+    await ensureInteract(page);
+    let frame = await liveFrame(page);
+    await expect(frame.locator('[data-modes-kind="static"]')).toHaveText(
+      "static",
+    );
+
+    // The SSR page, through the static page's own link and its query.
+    await frame.locator('a[data-modes-link="ssr"]').click();
+    await frameShowing(page, '[data-modes-kind="ssr"]', MODES_LINK_PROBE);
+
+    // The dynamic path, through its link from the static page.
+    await openPageFromList(page, "/");
+    await ensureInteract(page);
+    frame = await liveFrame(page);
+    await frame.locator('a[data-modes-link="blog"]').click();
+    await frameShowing(page, '[data-modes-kind="dynamic"]', MODES_LINK_SLUG);
+
+    // The route pattern itself is listed, and says why it does not open.
+    await page
+      .getByRole("list", { name: "Theme pages" })
+      .getByRole("button", { name: "/blog/[slug]", exact: true })
+      .click();
+    await expect(page.getByText(ROUTE_PATTERN_NOT_OPENABLE).first()).toBeVisible(
+      { timeout: 30_000 },
+    );
+
+    // The Client Island hydrates and answers a click.
+    await openPageFromList(page, "/island");
+    await ensureInteract(page);
+    await expect
+      .poll(
+        async () =>
+          (await liveFrame(page))
+            .locator("astro-island:not([ssr]) [data-modes-counter]")
+            .count(),
+        { timeout: 120_000, message: "the Client Island hydrates" },
+      )
+      .toBe(1);
+    frame = await liveFrame(page);
+    await frame.locator("[data-modes-counter]").click();
+    await expect(frame.locator("[data-modes-counter]")).toHaveText(
+      `${MODES_COUNTER_LABEL} 1`,
+    );
+
+    // The Server Island's content replaces its fallback.
+    await openPageFromList(page, "/server-island");
+    await expectServerIslandInFrame(page);
+  });
+
+  test("Design edits the heading on the static, SSR and Client Island pages, and each shows in the Live Preview", async ({
+    page,
+  }) => {
+    const record = recordEditor(page);
+    for (const routePath of ["/", "/ssr", "/island"] as const) {
+      await openAt(
+        page,
+        routePath,
+        DRAFTS[routePath]!.sections[0]!.props!.title as string,
+      );
+      const content = await selectCase(page, record, "hero", "hero");
+      await writeField(page, record, astroField(content, "Title"), EDITED[routePath]);
+      await expect
+        .poll(() => theme!.draft(routePath).document, { timeout: 60_000 })
+        .toEqual(withProps(DRAFTS[routePath]!, "hero", { title: EDITED[routePath] }));
+      await frameShowing(page, '[data-d3-case="hero"] h1', EDITED[routePath]);
+    }
+    // The Client Island still hydrates on the page its heading was edited on.
+    await expect
+      .poll(
+        async () =>
+          (await liveFrame(page))
+            .locator("astro-island:not([ssr]) [data-modes-counter]")
+            .count(),
+        { timeout: 120_000, message: "the Client Island hydrates after the edit" },
+      )
+      .toBe(1);
+  });
+
+  test("Server Island: the heading beside it edits and shows, the island arrives again, and a click on the island says it is edited in Code and writes nothing", async ({
+    page,
+  }) => {
+    const record = recordEditor(page);
+    await openAt(
+      page,
+      "/server-island",
+      DRAFTS["/server-island"]!.sections[0]!.props!.title as string,
+    );
+    await expectServerIslandInFrame(page);
+
+    const content = await selectCase(page, record, "hero", "hero");
+    await writeField(
+      page,
+      record,
+      astroField(content, "Title"),
+      EDITED["/server-island"],
+    );
+    await expect
+      .poll(() => theme!.draft("/server-island").document, { timeout: 60_000 })
+      .toEqual(
+        withProps(DRAFTS["/server-island"]!, "hero", {
+          title: EDITED["/server-island"],
+        }),
+      );
+    await frameShowing(page, '[data-d3-case="hero"] h1', EDITED["/server-island"]);
+    await expectServerIslandInFrame(page);
+
+    // The island itself: the reason, for that click only, and no write.
+    const sent = record.writes.length;
+    const before = theme!.draft("/server-island");
+    const frame = await liveFrame(page);
+    await ensureSelection(page, frame);
+    await frame.locator('[data-d3-case="clock"] [data-server-island]').click();
+    await expect(page.getByText(SERVER_ISLAND_HINT).first()).toBeVisible({
+      timeout: 60_000,
+    });
+    await page.waitForTimeout(3_000);
+    expect(record.writes.length, "the island click writes nothing").toBe(sent);
+    expect(theme!.draft("/server-island")).toEqual(before);
+    // The heading beside it is still selected for Design.
+    const again = await selectCase(page, record, "hero", "hero");
+    await expect(astroField(again, "Title")).toHaveValue(EDITED["/server-island"]);
+    await expect(astroContent(page, "clock")).toHaveCount(0);
+  });
+
+  test("publish A from the static page, then B from the Server Island page: the public site serves every kind", async ({
+    page,
+    browser,
+  }) => {
+    // Release A: the static page's heading, built into its HTML.
+    await openAt(page, "/", EDITED["/"]);
+    const shownA = await publishShowingRelease(page);
+    await shownA.close();
+    releaseA = await latestRelease(page, scope!);
+    const publishedA = await theme!.harness.serveActiveRelease(
+      EDITED["/"],
+      releaseA,
+      origin,
+    );
+    expect(publishedA.releaseId).toBe(releaseA);
+    // The Server Island page has no published Document in A: its default.
+    await expectPublicKinds(browser, {
+      "/": EDITED["/"],
+      "/server-island": D3_DEFAULT_TITLE,
+    });
+
+    // Release B: the heading beside the Server Island.
+    await openAt(page, "/server-island", EDITED["/server-island"]);
+    const shownB = await publishShowingRelease(page);
+    await shownB.close();
+    releaseB = await latestRelease(page, scope!);
+    expect(releaseB).not.toBe(releaseA);
+    const publishedB = await theme!.harness.serveActiveRelease(
+      EDITED["/server-island"],
+      releaseB,
+      origin,
+    );
+    expect(publishedB.releaseId).toBe(releaseB);
+    await expectPublicKinds(browser, {
+      "/": EDITED["/"],
+      "/server-island": EDITED["/server-island"],
+    });
+  });
+
+  test("rollback to A: A's headings again, and every kind still served", async ({
+    page,
+    browser,
+  }) => {
+    expect(releaseB, "release B was published").not.toBe("");
+    await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
+    const rolledBack = (await serverFn(
+      page,
+      RELEASES,
+      "activateStorefrontRelease",
+      {
+        storefrontId: scope!.storefrontId,
+        releaseId: releaseA,
+        expectedActiveReleaseId: releaseB,
+      },
+    )) as { success: boolean; message?: string };
+    expect(rolledBack.success, rolledBack.message).toBe(true);
+    expect((await theme!.harness.publishedState()).active).toBe(releaseA);
+    const restored = await theme!.harness.serveActiveRelease(
+      EDITED["/"],
+      releaseA,
+      origin,
+    );
+    expect(restored.releaseId).toBe(releaseA);
+    await expectPublicKinds(browser, {
+      "/": EDITED["/"],
+      "/server-island": D3_DEFAULT_TITLE,
+    });
+    expect(await publicPage("/server-island")).not.toContain(
+      EDITED["/server-island"],
+    );
+  });
+});

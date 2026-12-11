@@ -441,6 +441,9 @@ test("container acceptance targets are exactly wired or explicitly deferred", as
     // Astro M2 D2 (Inspector parity for lists, position, code defaults):
     // local container E2E only, as the other Astro targets (D4).
     "astro-list-parity.mjs",
+    // Astro render modes and the Server Island case (category D2 §4):
+    // local container E2E only, as the other Astro targets (D4).
+    "astro-render-modes.mjs",
     "b1-route-publish-rollback.mjs",
     // A-1 verifies config edits in a local Start container. A-2 extends this
     // same target through publish and rollback for editor-e2e-container-publish.
