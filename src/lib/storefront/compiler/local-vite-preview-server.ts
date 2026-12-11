@@ -673,6 +673,8 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly servedSession = randomUUID();
   /** Per preview, how many servers this session has started for it. */
   private readonly servedSerials = new Map<string, number>();
+  /** Per preview, the port its last Start server bound (`portFor`). */
+  private readonly boundPorts = new Map<string, number>();
 
   constructor(options: LocalVitePreviewServerOptions = {}) {
     this.workspacesRoot = path.resolve(
@@ -1068,7 +1070,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               // started with the capture hook this plan laid out.
               !devServer &&
                 plansRouteManifestCapture(prepared.workspaceFiles),
+              // A framework's own dev server keeps the transport's port as
+              // it always has; a Start child asks for its address back.
+              devServer ? this.port : this.portFor(input.previewId),
             );
+            if (!devServer) this.boundPorts.set(input.previewId, child.port);
             // Registered only when the child confirmed exactly what it was
             // handed; anything else leaves it unknown, and the preview serves.
             const servedInstance =
@@ -1131,6 +1137,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               routeManifest: await routeManifestOf(root, prepared),
             };
           } catch (error) {
+            // The child holds its port strictly: one taken meanwhile fails
+            // this start, and the next one asks for any port.
+            this.boundPorts.delete(input.previewId);
             return {
               ok: false,
               stage: "preview-server-start",
@@ -1175,7 +1184,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             // alone: a green `pnpm test` says nothing about this option.
             server: {
               host: LOCAL_PREVIEW_HOST,
-              port: this.port,
+              port: this.portFor(input.previewId),
               // The generated config is the plan's, never an author's file:
               // a changed one is a changed plan, which this transport answers
               // by stopping this server and starting another. Vite's own
@@ -1239,6 +1248,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             );
           }
 
+          this.boundPorts.set(input.previewId, boundPort);
           const origin = `http://${LOCAL_PREVIEW_HOST}:${boundPort}`;
           const url = withPreviewServerBase(
             origin,
@@ -1344,6 +1354,23 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    */
   servedInstanceFor(previewId: string): PreviewServedInstance | null {
     return this.running.get(previewId)?.servedInstance ?? null;
+  }
+
+  /**
+   * The port a new Start server for `previewId` asks for.
+   *
+   * A frame whose server another start replaced is reloaded in place, at the
+   * address it was loaded from (preview-instance-watch.ts), so the server
+   * that replaces one comes back on the port the last one bound. Vite 7 read
+   * `port: 0` as its default port and so landed there by itself; Vite 8 binds
+   * an ephemeral port for 0, a new one per server. A first server, or a
+   * transport given an explicit port, asks for the transport's own. Not
+   * strict: a port taken meanwhile moves the server on, and the editor's
+   * address probe recovers that frame as it would any lost address.
+   */
+  private portFor(previewId: string): number {
+    if (this.port !== 0) return this.port;
+    return this.boundPorts.get(previewId) ?? 0;
   }
 
   /**
@@ -1773,6 +1800,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     devServer?: ThemePreviewDevServer,
     servedTiming: string | null = null,
     captureRoutes = false,
+    port: number = this.port,
   ): Promise<{
     port: number;
     handle: PreviewServerHandle;
@@ -1784,7 +1812,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         [
           root,
           LOCAL_PREVIEW_HOST,
-          String(this.port),
+          String(port),
           ...(devServer ? [devServer.configPath] : []),
           ...(!devServer && servedTiming ? [servedTiming] : []),
         ],

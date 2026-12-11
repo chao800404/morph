@@ -270,6 +270,37 @@ describe("the local Live Preview transport", () => {
     expect(source).toContain("Goodbye from the local preview");
   }, 180_000);
 
+  // A frame whose server another start replaced is reloaded in place, at the
+  // address it was loaded from (preview-instance-watch.ts): the new server
+  // has to be on that address. Vite 7 read `port: 0` as its default port and
+  // so came back to the same one; Vite 8 binds an ephemeral port for 0, a new
+  // one per server, so the transport states the port itself.
+  it.each([
+    ["in this process", "client"],
+    ["in a Start child", "start"],
+  ] as const)(
+    "serves a replaced server %s on the address the replaced one had",
+    async (_where, previewRuntime) => {
+      const server = newServer({ workspacesRoot });
+      const first = await start(server, { previewRuntime });
+      expectStarted(first);
+
+      const changed = await start(server, {
+        previewRuntime,
+        files: [
+          {
+            path: "src/pages/index.tsx",
+            content: PAGE.replace("Hello", "Replaced"),
+          },
+        ],
+      });
+      expectStarted(changed);
+      expect(changed.timings.reusedProcess).toBe(false);
+      expect(changed.url).toBe(first.url);
+    },
+    240_000,
+  );
+
   it("does not reuse a server started for another runtime, though the files match", async () => {
     // A Theme without Start routes plans the same files for either runtime,
     // so the fingerprint matches; a Theme can now record its runtime, and
