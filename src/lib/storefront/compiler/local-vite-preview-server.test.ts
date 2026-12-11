@@ -23,6 +23,7 @@ import {
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { THEME_PREVIEW_SERVER_BASE_PATH } from "./theme-preview-dev-server";
 import { previewContentAsCoreWrites } from "./theme-preview-content.test-support";
+import { previewContentDigest } from "./theme-preview-content";
 import {
   PREVIEW_ADDRESS_PROBE_BODY,
   PREVIEW_ADDRESS_PROBE_PATH,
@@ -1291,4 +1292,99 @@ describe("a Start workspace left directly under the workspaces root by an earlie
     ).toMatchObject({ outcome: "kept" });
     expect(await exists(path.join(legacy, "vite.config.ts"))).toBe(true);
   });
+});
+
+describe("a running server is bound to the build configuration it was started for (Codex A-1 review P1)", () => {
+  // A config save whose restart has not landed, or was refused, leaves the
+  // server an older config planned. It takes no sync naming another one.
+  it("writes a sync only into a server started for the config identity the sync names", async () => {
+    const server = newServer({ workspacesRoot });
+    const started = await start(server, { previewConfig: "managed:a" });
+    expectStarted(started);
+
+    const edited = PAGE.replace("Hello", "Stale");
+    await expect(
+      server.writeFiles(
+        "theme-a-user-1",
+        [{ path: "src/pages/index.tsx", content: edited }],
+        null,
+        "managed:b",
+      ),
+    ).rejects.toThrow(/^PREVIEW_CONFIG_STALE: /);
+    // Nothing of it was written.
+    const source = await (
+      await fetch(under(started.url, "src/pages/index.tsx"))
+    ).text();
+    expect(source).not.toContain("Stale");
+    const content = await server.writeContent(
+      "theme-a-user-1",
+      await (async () => {
+        const snapshot = previewContentAsCoreWrites();
+        return JSON.stringify({
+          ...snapshot,
+          contentTicket: 7,
+          contentHash: await previewContentDigest(JSON.stringify(snapshot)),
+        });
+      })(),
+      { config: "managed:b" },
+    );
+    expect(content).toEqual({
+      applied: false,
+      reason: "PREVIEW_CONFIG_STALE",
+      ticket: 0,
+    });
+
+    // The same identity, and a caller naming none, are written.
+    const same = await server.writeFiles(
+      "theme-a-user-1",
+      [{ path: "src/pages/index.tsx", content: edited }],
+      null,
+      "managed:a",
+    );
+    expect(same.changed).toEqual(["src/pages/index.tsx"]);
+    const unnamed = await server.writeFiles("theme-a-user-1", [
+      { path: "src/pages/index.tsx", content: PAGE },
+    ]);
+    expect(unnamed.changed).toEqual(["src/pages/index.tsx"]);
+  }, 180_000);
+
+  it("retires the running server when a newer start is refused at planning, but not for an older one", async () => {
+    const server = newServer({ workspacesRoot });
+    const refusedFiles = [
+      { path: "src/pages/index.tsx", content: PAGE },
+      // The Theme's own config, while the native build is off: refused.
+      {
+        path: "vite.config.ts",
+        content: 'import { defineConfig } from "vite";\nexport default defineConfig({});\n',
+      },
+    ];
+    const started = await start(server, { sourceGeneration: 5 });
+    expectStarted(started);
+
+    // Read before the running start: it retires nothing.
+    const older = await start(server, {
+      files: refusedFiles,
+      previewRuntime: "start",
+      nativeStartBuild: false,
+      sourceGeneration: 4,
+    });
+    expect(older.ok).toBe(false);
+    expect(server.servingPreviewIds()).toContain("theme-a-user-1");
+
+    const newer = await start(server, {
+      files: refusedFiles,
+      previewRuntime: "start",
+      nativeStartBuild: false,
+      sourceGeneration: 6,
+    });
+    expect(newer.ok).toBe(false);
+    if (newer.ok) return;
+    expect(newer.logs.join("\n")).toContain("Retired the running Live Preview");
+    expect(server.servingPreviewIds()).not.toContain("theme-a-user-1");
+    await expect(
+      server.writeFiles("theme-a-user-1", [
+        { path: "src/pages/index.tsx", content: PAGE },
+      ]),
+    ).rejects.toThrow(/LOCAL_PREVIEW_NOT_RUNNING/);
+  }, 180_000);
 });

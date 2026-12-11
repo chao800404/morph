@@ -83,6 +83,11 @@ import {
 import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
 import { NATIVE_PREVIEW_STAGE } from "../theme-framework/tanstack-start-native-preview";
 import {
+  PREVIEW_CONFIG_STALE,
+  previewConfigAdmits,
+  previewConfigStaleMessage,
+} from "./preview-config-identity";
+import {
   loadLocalStartToolchain,
   localPreviewViteCacheDir,
   localThemeToolchainModules,
@@ -277,6 +282,13 @@ type RunningPreview = Readonly<{
    * rather than a new reading. Null where the plan's bridge is unknown.
    */
   serving: PreviewServing | null;
+  /**
+   * The build configuration identity the start that laid this server's
+   * workspace out was planned for (`previewConfigIdentity`), or null when it
+   * named none. A sync naming another one is not written into this server
+   * (`PREVIEW_CONFIG_STALE`, `previewConfigAdmits`).
+   */
+  config: string | null;
 }>;
 
 
@@ -1121,6 +1133,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     });
     const workspacePlanMs = Date.now() - workspacePlanStartedAt;
     if (!prepared.ok) {
+      await this.retireRefusedStart(input, addLog);
       return {
         ok: false,
         stage: prepared.stage,
@@ -1132,6 +1145,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     // explicit opt-in (`localNativePreviewUntrustedMessage`). Refused before
     // anything is laid out or run.
     if (prepared.devServer?.kind === "vite-dev" && !this.trustNativePreview) {
+      await this.retireRefusedStart(input, addLog);
       return {
         ok: false,
         stage: NATIVE_PREVIEW_STAGE,
@@ -1203,6 +1217,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           // content; it is written under the rule a content sync is — only a
           // higher ticket replaces what is on disk.
           recordLaidOut();
+          // The same files, planned under this start's identity.
+          this.running.set(input.previewId, {
+            ...existing,
+            config: input.previewConfig ?? null,
+          });
           const plannedContent = plannedContentText(prepared.workspaceFiles);
           if (plannedContent !== null) {
             const written = await this.writeContentNow(
@@ -1464,6 +1483,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               instance,
               servedInstance,
               serving: childServing,
+              config: input.previewConfig ?? null,
             });
             return {
               ok: true,
@@ -1629,6 +1649,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             instance: null,
             servedInstance,
             serving,
+            config: input.previewConfig ?? null,
           });
 
           return {
@@ -1951,7 +1972,14 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   async writeContent(
     previewId: string,
     content: string,
-    options: Readonly<{ confirmTimeoutMs?: number }> = {},
+    options: Readonly<{
+      confirmTimeoutMs?: number;
+      /**
+       * The config identity of the saved source (`previewConfigIdentity`):
+       * the snapshot is written only into a server started for it.
+       */
+      config?: string | null;
+    }> = {},
   ): Promise<PreviewContentWriteResult> {
     if (this.running.has(previewId)) this.touch(previewId);
     const ticket = previewContentTicket(content);
@@ -1965,9 +1993,16 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         "PREVIEW_CONTENT_INVALID: the snapshot's hash is not the hash of its content.",
       );
     }
-    const written = await this.serialised(previewId, () =>
-      this.writeContentNow(previewId, content),
-    );
+    const written = await this.serialised(previewId, async () => {
+      const running = this.running.get(previewId);
+      if (running && !previewConfigAdmits(running.config, options.config)) {
+        return { outcome: "config-stale" as const, ticket: 0 };
+      }
+      return this.writeContentNow(previewId, content);
+    });
+    if (written.outcome === "config-stale") {
+      return { applied: false, reason: PREVIEW_CONFIG_STALE, ticket: 0 };
+    }
     if (written.outcome === "superseded") {
       return {
         applied: false,
@@ -2367,6 +2402,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     files: readonly { path: string; content: string; fence?: number; derived?: boolean }[],
     /** The source generation the sync was checked at; see the sandbox's. */
     generation?: number | null,
+    /**
+     * The config identity of the saved source the sync was checked against
+     * (`previewConfigIdentity`): written only into a server started for it.
+     */
+    config?: string | null,
   ): Promise<{
     changed: readonly string[];
     unchanged: readonly string[];
@@ -2376,8 +2416,50 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     // one step: no other write for this preview — nor a start — can land
     // between them.
     return this.serialised(previewId, () =>
-      this.writeFilesNow(previewId, files, generation ?? null),
+      this.writeFilesNow(previewId, files, generation ?? null, config ?? null),
     );
+  }
+
+  /**
+   * A start refused at planning (a forbidden binding or an invalid config
+   * saved, the native build switched off, a Theme's own config without the
+   * developer's opt-in) stops the server an older plan started, so it
+   * neither keeps serving that plan nor takes another sync (Codex A-1
+   * review P1). In the preview's queue and by the fence's generation, as
+   * every start is ordered: a start read before the one that laid the
+   * running workspace out retires nothing. A start naming no generation is
+   * not ordered by one.
+   */
+  private async retireRefusedStart(
+    input: StartPreviewServerInput,
+    addLog: (line: string) => void,
+  ): Promise<void> {
+    const previewId = input.previewId;
+    await this.serialised(previewId, async () => {
+      const ledger = this.fenceLedgers.get(previewId);
+      const generation = input.sourceGeneration ?? null;
+      if (
+        ledger &&
+        typeof generation === "number" &&
+        generation < ledger.generation
+      ) {
+        addLog("Kept the running Live Preview: a newer start laid it out.");
+        return;
+      }
+      if (typeof generation === "number") {
+        // Raised as a start's would be: a start read before this refusal
+        // cannot lay its older files back out afterwards.
+        this.fenceLedgers.set(previewId, {
+          ...(ledger ?? { files: {}, readAt: {} }),
+          generation: Math.max(ledger?.generation ?? 0, generation),
+        });
+      }
+      if (!this.running.has(previewId)) return;
+      await this.stop(previewId);
+      addLog(
+        "Retired the running Live Preview: this start was refused at planning.",
+      );
+    });
   }
 
   /** Runs `operation` after everything already queued for this preview. */
@@ -2401,6 +2483,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     previewId: string,
     files: readonly { path: string; content: string; fence?: number; derived?: boolean }[],
     generation: number | null,
+    config: string | null,
   ): Promise<{
     changed: readonly string[];
     unchanged: readonly string[];
@@ -2411,6 +2494,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       throw new Error(
         `LOCAL_PREVIEW_NOT_RUNNING: There is no preview server for "${previewId}".`,
       );
+    }
+    // Started for another build configuration: nothing of this sync is
+    // written; the editor reconnects and starts from the saved source.
+    if (!previewConfigAdmits(running.config, config)) {
+      throw new Error(previewConfigStaleMessage());
     }
     for (const file of files) {
       const refusal = refuseThemeWorkspacePath(file.path);

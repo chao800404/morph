@@ -75,7 +75,13 @@ export type PreviewContentSyncDeps = Readonly<{
 export function previewServerGone(error: string): boolean {
   // Through the sidecar it arrives inside its HTTP refusal
   // (LOCAL_PREVIEW_SIDECAR_500: {"error":"LOCAL_PREVIEW_NOT_RUNNING: ..."}).
-  return error.includes("LOCAL_PREVIEW_NOT_RUNNING");
+  // A server started for another build configuration than the saved source
+  // names (preview-config-identity.ts) is as gone: reconnecting starts it
+  // again from the saved source.
+  return (
+    error.includes("LOCAL_PREVIEW_NOT_RUNNING") ||
+    error.includes("PREVIEW_CONFIG_STALE")
+  );
 }
 
 export type PreviewContentSync = Readonly<{

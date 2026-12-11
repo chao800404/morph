@@ -101,7 +101,15 @@ export async function confirmContainerPreviewContent(
  */
 export async function writeContainerPreviewContent(
   deps: PreviewContentConfirmDeps,
-  input: Readonly<{ content: string; instancePath: string }>,
+  input: Readonly<{
+    content: string;
+    instancePath: string;
+    /**
+     * The config identity of the saved source (`previewConfigIdentity`):
+     * written only into a workspace laid out for it.
+     */
+    config?: string | null;
+  }>,
   timeoutMs?: number,
 ): Promise<PreviewContentWriteResult> {
   const result = await deps.run({
@@ -109,8 +117,11 @@ export async function writeContainerPreviewContent(
     path: CONTAINER_CONTENT_PATH,
     instancePath: input.instancePath,
     content: input.content,
+    ...(typeof input.config === "string" ? { config: input.config } : {}),
   });
   switch (result.outcome) {
+    case "config-stale":
+      return { applied: false, reason: "PREVIEW_CONFIG_STALE", ticket: 0 };
     case "superseded":
       return { applied: false, reason: "PREVIEW_CONTENT_SUPERSEDED", ticket: result.ticket };
     case "conflict":

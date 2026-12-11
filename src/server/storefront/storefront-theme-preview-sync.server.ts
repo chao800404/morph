@@ -1,3 +1,4 @@
+import { previewConfigIdentity } from "@/lib/storefront/compiler/preview-config-identity";
 import { env } from "cloudflare:workers";
 import { fail } from "@/lib/db/server-result";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
@@ -350,9 +351,17 @@ export async function tryWarmAddPagePreviewSync(input: {
     }
 
     const startStartedAt = Date.now();
+    const nativeStartBuild = nativeStartBuildEnabled(
+      env as unknown as Record<string, unknown>,
+    );
     const started = await selection.server
       .start({
         previewId,
+        // As every start records it (preview-config-identity.ts).
+        previewConfig: await previewConfigIdentity(
+          workspace.files,
+          nativeStartBuild,
+        ),
         files: workspace.files,
         entry: previewEntry.entry,
         previewHostname: selection.previewHostname,
@@ -368,9 +377,7 @@ export async function tryWarmAddPagePreviewSync(input: {
         astroThemes,
         // A Theme with its own build configuration is planned natively and
         // never takes the warm delta (it restarts); refused while off.
-        nativeStartBuild: nativeStartBuildEnabled(
-          env as unknown as Record<string, unknown>,
-        ),
+        nativeStartBuild,
         warmRouteDeltaOnly: {
           addedSourcePath: input.addedSourcePath,
           addedRoutePath: input.addedRoutePath,

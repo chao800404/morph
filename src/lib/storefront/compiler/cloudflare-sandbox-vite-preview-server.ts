@@ -44,6 +44,7 @@ import {
   type SandboxFileWriter,
 } from "./sandbox-file-writer";
 import { THEME_PREVIEW_SERVER_BASE_PATH } from "./theme-preview-dev-server";
+import { PREVIEW_CONFIG_RETIRED } from "./preview-config-identity";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { boundedPreviewLogAppender } from "./bounded-preview-log";
 import {
@@ -395,6 +396,14 @@ export type StartPreviewServerInput = Readonly<{
    * (tanstack-start-native-preview.ts).
    */
   nativeStartBuild?: boolean;
+  /**
+   * The build configuration identity Core computed for these files and the
+   * native build switch (`previewConfigIdentity`). Recorded with the
+   * workspace this start lays out; a later sync naming another one is not
+   * written into it (`PREVIEW_CONFIG_STALE`). Absent: recorded as unknown,
+   * which judges no sync.
+   */
+  previewConfig?: string;
   /**
    * When set, apply only a single added fixed page directly onto a warm running
    * Full Start preview without staging RPCs or restarting Vite; falls back with
@@ -2642,6 +2651,54 @@ export class CloudflareSandboxVitePreviewServer {
       });
       const workspacePlanMs = Date.now() - workspacePlanStartedAt;
       if (!prepared.ok) {
+        // A start refused at planning (a forbidden binding or an invalid
+        // config saved, the native build switched off) never leaves the
+        // server an older plan started serving and taking syncs (Codex A-1
+        // review P1). Retired under the fence's lock, in the order every
+        // start is: not if a newer claim owns the workspace or a newer
+        // generation laid it out. Best effort; the refusal is the answer.
+        try {
+          await beforeContainerStep();
+          // Listed before the lock is asked, so a server a newer start
+          // launches after it is never among those stopped.
+          const listed =
+            (await session!.listProcesses?.().catch(() => null)) ?? [];
+          const serving = listed.filter(
+            (process): process is typeof process & { id: string } =>
+              typeof process.id === "string" &&
+              isPreviewViteCommand(process.command) &&
+              (process.status === "running" || process.status === "starting"),
+          );
+          const retired = await runFencedWriteInSandbox(
+            session as unknown as FenceSandbox,
+            {
+              op: "retire",
+              ...(claim ? { claim } : {}),
+              generation: input.sourceGeneration ?? null,
+              config: PREVIEW_CONFIG_RETIRED,
+              marker: {
+                path: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
+                content: newDirtyWorkspaceMarker(),
+              },
+            },
+          );
+          if (retired.retired === true) {
+            for (const process of serving) {
+              await session!.killProcess?.(process.id).catch(() => {});
+            }
+            addLog(
+              `Retired the running Live Preview (${serving.length} dev server(s)): this start was refused at planning.`,
+            );
+          } else {
+            addLog(
+              "Kept the running Live Preview: a newer start owns its workspace.",
+            );
+          }
+        } catch (error) {
+          addLog(
+            `PREVIEW_RETIRE_FAILED: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
         return {
           ok: false,
           stage: prepared.stage,
@@ -3125,6 +3182,11 @@ export class CloudflareSandboxVitePreviewServer {
           prune: staged.prune,
           versions: input.fileVersions ?? {},
           generation: input.sourceGeneration ?? null,
+          // What this workspace is laid out for: a sync naming another
+          // config identity is not written into it.
+          ...(typeof input.previewConfig === "string"
+            ? { config: input.previewConfig }
+            : {}),
           marker: {
             path: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
             dirty: newDirtyWorkspaceMarker(),

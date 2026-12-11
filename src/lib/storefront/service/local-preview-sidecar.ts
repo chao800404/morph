@@ -348,7 +348,11 @@ export async function startLocalPreviewSidecar(
         return;
       }
       case "writeContent": {
-        const writeInput = input as { previewId?: unknown; content?: unknown };
+        const writeInput = input as {
+          previewId?: unknown;
+          content?: unknown;
+          config?: unknown;
+        };
         if (
           typeof writeInput.previewId !== "string" ||
           typeof writeInput.content !== "string"
@@ -359,7 +363,11 @@ export async function startLocalPreviewSidecar(
         respond(
           response,
           200,
-          await previews.writeContent(writeInput.previewId, writeInput.content),
+          await previews.writeContent(writeInput.previewId, writeInput.content, {
+            ...(typeof writeInput.config === "string"
+              ? { config: writeInput.config }
+              : {}),
+          }),
         );
         return;
       }
@@ -378,6 +386,7 @@ export async function startLocalPreviewSidecar(
           previewId: string;
           files: readonly { path: string; content: string; fence: number; derived?: boolean }[];
           generation?: unknown;
+          config?: unknown;
         };
         const written = await previews.writeFiles(
           applyInput.previewId,
@@ -386,6 +395,7 @@ export async function startLocalPreviewSidecar(
             Number.isInteger(applyInput.generation)
             ? applyInput.generation
             : null,
+          typeof applyInput.config === "string" ? applyInput.config : null,
         );
         respond(response, 200, {
           ...written,

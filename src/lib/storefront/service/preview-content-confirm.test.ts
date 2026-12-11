@@ -147,3 +147,26 @@ describe("confirming a lost answer without writing", () => {
     ).toEqual({ applied: false, reason: "PREVIEW_CONTENT_UNCONFIRMABLE", ticket: 0 });
   });
 });
+
+describe("a snapshot for another build configuration (Codex A-1 review P1)", () => {
+  it("names the saved source's identity, and reports a workspace laid out for another as PREVIEW_CONFIG_STALE", async () => {
+    const fake = deps({
+      run: { outcome: "config-stale", ticket: 0, instance: null },
+      probes: [{ ticket: 9, instance: "s" }],
+    });
+    expect(
+      await writeContainerPreviewContent(fake.value, {
+        content: "{}",
+        instancePath: "/i",
+        config: "native:a",
+      }),
+    ).toEqual({ applied: false, reason: "PREVIEW_CONFIG_STALE", ticket: 0 });
+    expect(fake.requests[0]).toMatchObject({ op: "content", config: "native:a" });
+    expect(fake.probesAsked()).toBe(0);
+
+    // A caller naming none sends none.
+    const unnamed = deps({ probes: [{ ticket: 5, instance: "server-a" }] });
+    await writeContainerPreviewContent(unnamed.value, { content: "{}", instancePath: "/i" });
+    expect(unnamed.requests[0]).not.toHaveProperty("config");
+  });
+});

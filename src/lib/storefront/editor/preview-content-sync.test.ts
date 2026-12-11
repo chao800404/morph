@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createPreviewContentSync,
+  previewServerGone,
   type PreviewContentBehindReason,
   type PreviewContentSyncAnswer,
 } from "./preview-content-sync";
@@ -340,5 +341,17 @@ describe("syncing saved content into a preview that reads it on the server", () 
     await settle();
     expect(h.gone()).toBe(1);
     expect(h.behind).toEqual([]);
+  });
+});
+
+describe("a preview started for another build configuration (Codex A-1 review P1)", () => {
+  it("reconnects, as for a server that is gone", async () => {
+    expect(previewServerGone("PREVIEW_CONFIG_STALE")).toBe(true);
+    expect(
+      previewServerGone(
+        'LOCAL_PREVIEW_SIDECAR_500: {"error":"PREVIEW_CONFIG_STALE: The running Live Preview was started for another build configuration"}',
+      ),
+    ).toBe(true);
+    expect(previewServerGone("PREVIEW_CONTENT_SUPERSEDED")).toBe(false);
   });
 });

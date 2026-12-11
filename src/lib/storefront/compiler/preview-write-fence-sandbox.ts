@@ -137,10 +137,33 @@ export type FencedWriteRequest =
       id: string;
     }>
   | Readonly<{
+      /**
+       * A start refused at planning retires what runs (Codex A-1 review
+       * P1): unless a newer start owns the workspace (a higher claim is
+       * registered, or, with no claim, any is) or has laid it out from a
+       * newer generation, the ledger's config identity becomes `config`
+       * (one no sync names), the marker is set to `marker` and the commit
+       * is dropped. Nothing else changes; the caller stops the dev server
+       * it listed before asking, only when this answers `retired`.
+       */
+      op: "retire";
+      claim?: PreviewStartClaim;
+      generation?: number | null;
+      config: string;
+      marker: Readonly<{ path: string; content: string }>;
+    }>
+  | Readonly<{
       op: "write";
       /** Directory the paths are relative to. */
       root: string;
       files: readonly FencedFile[];
+      /**
+       * The config identity of the saved source this sync was checked
+       * against (preview-config-identity.ts). Written only into a workspace
+       * a start laid out for the same one; otherwise nothing is written and
+       * the answer is `configStale`. Absent: not judged.
+       */
+      config?: string | null;
       /**
        * The Theme source generation the sync was checked against — read
        * together with the saved files it was checked against, never later.
@@ -173,6 +196,12 @@ export type FencedWriteRequest =
       versions: Readonly<Record<string, number>>;
       /** The source generation the files were read at, together. */
       generation?: number | null;
+      /**
+       * The config identity this start was planned for, recorded with the
+       * workspace it lays out (and replaced, or cleared when absent, by every
+       * start that is applied).
+       */
+      config?: string | null;
       marker: Readonly<{
         path: string;
         /** Set before anything changes, so a start stopped halfway is not trusted. */
@@ -243,6 +272,12 @@ export type PreviewContentRequest =
       /** Where the running instance is kept, absolute. */
       instancePath: string;
       content: string;
+      /**
+       * The config identity of the saved source, as for a file sync: the
+       * snapshot is written only into a workspace laid out for it
+       * (`config-stale` otherwise). Absent: not judged.
+       */
+      config?: string | null;
     }>
   | Readonly<{
       op: "stamp";
@@ -269,7 +304,9 @@ export type PreviewContentResult = Readonly<{
     | "stamped"
     | "read"
     /** A stamp whose claim no longer owns the workspace: nothing written. */
-    | "not-owner";
+    | "not-owner"
+    /** Laid out for another config identity: nothing written. */
+    | "config-stale";
   /** The ticket the file holds after the request. */
   ticket: number;
   /** The running instance, or null when no server has been stamped. */
@@ -306,6 +343,13 @@ export type FencedWriteResult = Readonly<{
     ledger: string | null;
     manifest: string | null;
   }>;
+  /**
+   * For a write: the workspace was laid out for another config identity
+   * than the one the sync names; nothing was written.
+   */
+  configStale?: boolean;
+  /** For `op: "retire"`: whether the workspace was retired. */
+  retired?: boolean;
 }>;
 
 /** The container's disk, as `applyFencedRequest` uses it. */
@@ -376,6 +420,9 @@ export function applyFencedRequest(
     removed: string[];
     removedIds?: Record<string, string>;
   } | null = null;
+  // The config identity the workspace was last laid out (or retired) for;
+  // null when nothing recorded one.
+  let ledgerConfig: string | null = null;
   // Unreadable proves no ownership: a claim judged against it writes nothing.
   let ownershipReadable = true;
   const stored = io.readText(ledgerPath);
@@ -407,6 +454,7 @@ export function applyFencedRequest(
         if (parsed.routeGate && typeof parsed.routeGate === "object") {
           routeGate = parsed.routeGate;
         }
+        if (typeof parsed.config === "string") ledgerConfig = parsed.config;
       } else if (parsed && typeof parsed === "object") {
         ledger = { files: parsed, readAt: {}, generation: 0 };
       } else {
@@ -452,6 +500,7 @@ export function applyFencedRequest(
       ...(routeGate !== null && routeGate.marker === committedMarker
         ? { routeGate }
         : {}),
+      ...(ledgerConfig !== null ? { config: ledgerConfig } : {}),
     });
 
   if (request.op === "claim") {
@@ -503,7 +552,64 @@ export function applyFencedRequest(
     return { refused: [], changed: [], unchanged: [], ownership, marked: true };
   }
 
+  if (request.op === "retire") {
+    let ownership: "owner" | "superseded" | "unknown" | undefined;
+    if (request.claim) {
+      ownership = mayRegister(request.claim);
+      if (ownership !== "owner") {
+        return { refused: [], changed: [], unchanged: [], ownership, retired: false };
+      }
+      owner = { ...request.claim };
+    } else if (owner !== null) {
+      return {
+        refused: [],
+        changed: [],
+        unchanged: [],
+        ownership: "superseded",
+        retired: false,
+      };
+    }
+    const generation =
+      typeof request.generation === "number" ? request.generation : null;
+    if (generation !== null && generation < ledger.generation) {
+      // A newer start laid this workspace out: it is not this one's to retire.
+      return {
+        refused: [],
+        changed: [],
+        unchanged: [],
+        ...(ownership ? { ownership } : {}),
+        retired: false,
+      };
+    }
+    io.writeText(request.marker.path, request.marker.content);
+    committedMarker = null;
+    routeGate = null;
+    ledgerConfig = request.config;
+    const next = { ...ledger };
+    if (generation !== null && generation > next.generation) {
+      next.generation = generation;
+    }
+    io.writeText(ledgerPath, ledgerText(next));
+    return {
+      refused: [],
+      changed: [],
+      unchanged: [],
+      ...(ownership ? { ownership } : {}),
+      retired: true,
+    };
+  }
+
   if (request.op === "write") {
+    // Laid out for another configuration: nothing of this sync is written,
+    // not even the ledger (a sync naming none, or a workspace recorded with
+    // none, is not judged).
+    if (
+      typeof request.config === "string" &&
+      ledgerConfig !== null &&
+      ledgerConfig !== request.config
+    ) {
+      return { refused: [], changed: [], unchanged: [], configStale: true };
+    }
     const current: Record<string, string | null> = {};
     for (const file of request.files) {
       current[file.path] = io.readText(io.within(request.root, file.path));
@@ -678,6 +784,9 @@ export function applyFencedRequest(
         }
       }
     }
+    // What this workspace is now laid out for; a start naming none leaves
+    // it unjudged rather than vouching for an identity it never stated.
+    ledgerConfig = typeof request.config === "string" ? request.config : null;
     // Vouches for the commit below before it is made: a failure between
     // the two leaves a dirty marker the ledger does not name, which proves
     // nothing, so the next start lays out again.
@@ -809,6 +918,20 @@ export function applyPreviewFenceRequest(
   planners: FencePlanners,
   appliers: FenceAppliers = { applyFencedRequest, applyPreviewContentRequest },
 ): FencedWriteResult | PreviewContentResult {
+  if (request.op === "content" && typeof request.config === "string") {
+    // Bound like a file sync: only into a workspace laid out for the config
+    // identity the snapshot was read with. Read here, under the same lock.
+    let recorded: unknown = null;
+    try {
+      const stored = io.readText(ledgerPath);
+      recorded = stored === null ? null : JSON.parse(stored)?.config;
+    } catch {
+      recorded = null;
+    }
+    if (typeof recorded === "string" && recorded !== request.config) {
+      return { outcome: "config-stale", ticket: 0, instance: null };
+    }
+  }
   if (request.op === "content" || request.op === "read") {
     return appliers.applyPreviewContentRequest(io, request);
   }
@@ -1120,6 +1243,8 @@ export async function runFencedWriteInSandbox(
     ...(typeof parsed.marked === "boolean" ? { marked: parsed.marked } : {}),
     ...(parsed.markerMismatch === true ? { markerMismatch: true } : {}),
     ...(parsed.snapshot ? { snapshot: { ...parsed.snapshot } } : {}),
+    ...(parsed.configStale === true ? { configStale: true } : {}),
+    ...(typeof parsed.retired === "boolean" ? { retired: parsed.retired } : {}),
   };
 }
 
