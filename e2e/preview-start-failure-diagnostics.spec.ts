@@ -144,10 +144,16 @@ console.error(${JSON.stringify(`${marker} stderr`)});
 process.exit(3);
 `;
 
-/** (b): says so, binds the preview port, and never answers a request. */
+/**
+ * (b): says so, binds the preview port, and never answers a request. A probe
+ * that gives up resets its connection; that socket error is ignored, or it
+ * would end the process (measured: ECONNRESET, exit 1, on the first run).
+ */
 const silentVite = (marker: string) => `#!/usr/bin/env node
 console.log(${JSON.stringify(`${marker} stdout`)});
-require("net").createServer(() => {}).listen(${DEV_PORT}, "0.0.0.0");
+require("net")
+  .createServer((socket) => socket.on("error", () => {}))
+  .listen(${DEV_PORT}, "0.0.0.0");
 `;
 
 type StartAnswer = { success: boolean; error: string | null; reference: string | null };
