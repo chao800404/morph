@@ -35,6 +35,7 @@ import {
   MODES_ISLAND_MARKER,
   MODES_LINK_PROBE,
   MODES_LINK_SLUG,
+  MODES_PAGES,
   astroModesFiles,
 } from "../src/lib/test-utils/astro-modes-cases";
 
@@ -45,11 +46,9 @@ import {
  * on-demand SSR page, a dynamic `[slug]` page, a React Client Island and a
  * Server Island, through Live Preview, Design, publish and rollback.
  *
- * 1. Live Preview runs every kind: the static page, the SSR page with the
- *    query its link sent, the dynamic path its link opened, the Client
- *    Island hydrated and answering a click, the Server Island's content
- *    replacing its fallback. The dynamic route is listed and says why it
- *    does not open on its own.
+ * 1. Live Preview runs the static page, the SSR page at its link's address
+ *    with its query, the Client Island hydrated and answering a click, the
+ *    Server Island's content replacing its fallback.
  * 2. Design edits the heading of the static, SSR and Client Island pages;
  *    each shows in the Live Preview.
  * 3. The Server Island page: the heading beside the island edits and shows,
@@ -60,6 +59,9 @@ import {
  *    page answering each request, the dynamic path, both islands working in
  *    a browser.
  * 5. Rollback to A: A's headings, and every kind still served.
+ * 6. Last: Live Preview renders the dynamic path at its link's address; the
+ *    route pattern is listed as a pattern, says why it does not open on its
+ *    own, and opens its source in Code.
  *
  * Container transport only, with Astro on (`MORPH_ASTRO_THEMES=1`) and the
  * `.astro` parser behind Core's `ASTRO_PARSER` (`MORPH_E2E_ASTRO_PARSER=1`).
@@ -92,9 +94,9 @@ const HOST = "astro-modes.localhost";
 /** Said for a click on the Server Island (astro-design-selection.ts). */
 const SERVER_ISLAND_HINT =
   "This is a Server Island (server:defer): Astro renders it on its own request after the page, so it can't be edited in Design. Edit it in Code mode.";
-/** Said for the dynamic route in the page list (visual-editor-shell.tsx). */
+/** Said by the dynamic route's row in the page list (editor-sections-panel.tsx). */
 const ROUTE_PATTERN_NOT_OPENABLE =
-  "This page needs a concrete address (for example a slug) to open in the preview. Open its source in Code instead.";
+  "/blog/[slug] needs a concrete address to preview. Open its source instead.";
 
 /** Turns the pointer tool off, so a click in the frame is the page's own. */
 async function ensureInteract(page: Page) {
@@ -590,13 +592,23 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
       MODES_LINK_SLUG,
     );
 
-    // The route pattern itself is listed, and says why it does not open.
-    await page
-      .getByRole("list", { name: "Theme pages" })
-      .getByRole("button", { name: "/blog/[slug]", exact: true })
-      .click();
-    await expect(page.getByText(ROUTE_PATTERN_NOT_OPENABLE).first()).toBeVisible(
-      { timeout: 30_000 },
-    );
+    // The route pattern itself is listed as a pattern (an Astro preview opens
+    // addresses): not openable, saying why, with its source one click away
+    // (editor-sections-panel.tsx; Mac run d2-modes-754b39d found no row
+    // named by the bare path).
+    const pages = page.getByRole("list", { name: "Theme pages" });
+    const pattern = pages.getByRole("button", { name: /^\/blog\/\[slug\]/ });
+    await expect(pattern).toBeDisabled({ timeout: 60_000 });
+    await expect(pattern).toHaveAttribute("title", ROUTE_PATTERN_NOT_OPENABLE);
+    await pages
+      .getByRole("button", {
+        name: `Open ${MODES_PAGES["/blog/[slug]"]}`,
+        exact: true,
+      })
+      .click({ force: true });
+    await expect(
+      page.getByRole("textbox", { name: "Editor content" }),
+      "the pattern's source opens in Code",
+    ).toBeVisible({ timeout: 60_000 });
   });
 });
