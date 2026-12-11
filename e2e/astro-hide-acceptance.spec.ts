@@ -332,7 +332,12 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
     expect(hiddenBody).not.toContain(D3_DEFAULT_TITLE);
     expect(caseMarkup(hiddenBody, "team")).not.toContain("data-d3-hero");
 
-    // 3. Show again: one write, the stored Document as it started.
+    // 3. Show again, from the editor opened anew after the publish (as an
+    //    author comes back to it; the publish moves the draft's generation,
+    //    which the page on screen was not reloaded for): one write, the
+    //    stored Document as it started.
+    await openHome(page);
+    await expectTeamGoneFromPreview(page);
     const hidden = theme!.draft("/");
     await pressTeamEye(page, record, "Show");
     await expect
