@@ -56,14 +56,9 @@ const badgeOf = (html: string) =>
     html,
   )?.[1];
 
+/** The entries of this preview's own workspace (`workspaceRootFor`). */
 async function workspaceFiles(): Promise<string[]> {
-  const found: string[] = [];
-  for (const entry of await fs.readdir(WORKSPACES_ROOT)) {
-    const directory = path.join(WORKSPACES_ROOT, entry);
-    if (!(await fs.stat(directory)).isDirectory()) continue;
-    found.push(...(await fs.readdir(directory)));
-  }
-  return found;
+  return fs.readdir(server.workspaceRootFor(PREVIEW_ID));
 }
 
 beforeAll(async () => {
@@ -175,6 +170,13 @@ describe("Live Preview runs a Start Theme's own vite.config (local transport)", 
       expect(badgeOf(html)).toBe(AUTHOR_BUILD_TAG);
       // The starter's own wrangler.jsonc vars reach `cloudflare:workers`.
       expect(html).toContain("Hello from Cloudflare");
+      // A Start workspace, on the author's config too, lives in the private
+      // toolchain parent and has no node_modules of its own: Tailwind's
+      // scan of the workspace never reaches the toolchain install.
+      expect(
+        path.basename(path.dirname(server.workspaceRootFor(PREVIEW_ID))),
+      ).toMatch(/^\.start-[0-9a-f]{16}$/);
+      expect(await workspaceFiles()).not.toContain("node_modules");
       // The hero, read the official way (`@morph/sdk/start`) from the
       // preview's draft snapshot: rendered, not reported unavailable.
       expect(html).not.toContain('data-morph-content="unavailable"');
