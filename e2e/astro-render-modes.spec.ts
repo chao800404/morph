@@ -323,7 +323,7 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await theme?.tearDown(browser);
   });
 
-  test("Live Preview runs every kind: static, SSR with its query, the dynamic path, a hydrated Client Island and a Server Island replacing its fallback", async ({
+  test("Live Preview runs static, SSR with its query, a hydrated Client Island and a Server Island replacing its fallback", async ({
     page,
   }) => {
     await openAt(page, "/", DRAFTS["/"]!.sections[0]!.props!.title as string);
@@ -336,24 +336,6 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     // The SSR page, through the static page's own link and its query.
     await frame.locator('a[data-modes-link="ssr"]').click();
     await frameShowing(page, '[data-modes-kind="ssr"]', MODES_LINK_PROBE);
-
-    // The dynamic path, through its link from the static page.
-    // (The editor opened anew: the page list does not move a frame a link
-    // took elsewhere, Mac run d2-modes-a4fee87.)
-    await openAt(page, "/", DRAFTS["/"]!.sections[0]!.props!.title as string);
-    await ensureInteract(page);
-    frame = await liveFrame(page);
-    await frame.locator('a[data-modes-link="blog"]').click();
-    await frameShowing(page, '[data-modes-kind="dynamic"]', MODES_LINK_SLUG);
-
-    // The route pattern itself is listed, and says why it does not open.
-    await page
-      .getByRole("list", { name: "Theme pages" })
-      .getByRole("button", { name: "/blog/[slug]", exact: true })
-      .click();
-    await expect(page.getByText(ROUTE_PATTERN_NOT_OPENABLE).first()).toBeVisible(
-      { timeout: 30_000 },
-    );
 
     // The Client Island hydrates and answers a click.
     await openAt(
@@ -530,6 +512,55 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     });
     expect(await publicPage("/server-island")).not.toContain(
       EDITED["/server-island"],
+    );
+  });
+
+  // Last, so a refusal here leaves every other case run (serial mode).
+  test("Live Preview opens the dynamic path from a link, and the route pattern says why it does not open on its own", async ({
+    page,
+  }) => {
+    // The dynamic path, through its link from the static page.
+    await openAt(page, "/", DRAFTS["/"]!.sections[0]!.props!.title as string);
+    await ensureInteract(page);
+    const frame = await liveFrame(page);
+    await frame.locator('a[data-modes-link="blog"]').click();
+    // What the frame shows, its address and text, so a failed wait says what
+    // the preview answered instead of only that it timed out.
+    let shown = "";
+    await expect
+      .poll(
+        async () => {
+          const current = await liveFrame(page);
+          const slug = await current
+            .locator('[data-modes-kind="dynamic"]')
+            .textContent({ timeout: 5_000 })
+            .catch(() => null);
+          const text = await current
+            .locator("body")
+            .innerText({ timeout: 5_000 })
+            .catch(() => "(no body)");
+          shown = `${current.url()} :: ${text.slice(0, 600)}`;
+          return slug;
+        },
+        {
+          timeout: 120_000,
+          message: `the dynamic path renders its slug; the frame showed: ${shown}`,
+        },
+      )
+      .toBe(MODES_LINK_SLUG)
+      .catch((error: unknown) => {
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}\nthe frame showed: ${shown}`,
+        );
+      });
+
+    // The route pattern itself is listed, and says why it does not open.
+    await page
+      .getByRole("list", { name: "Theme pages" })
+      .getByRole("button", { name: "/blog/[slug]", exact: true })
+      .click();
+    await expect(page.getByText(ROUTE_PATTERN_NOT_OPENABLE).first()).toBeVisible(
+      { timeout: 30_000 },
     );
   });
 });
