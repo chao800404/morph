@@ -201,6 +201,12 @@ describe("Live Preview runs a Start Theme's own vite.config (local transport)", 
       expect(badgeOf(await (await fetch(changed.url)).text())).toBe(
         "author-config:changed",
       );
+      // The editor reloads the frame in place, at the address it was loaded
+      // from (preview-instance-watch.ts): the replacement, a Start child on
+      // the author's config, comes back on the replaced server's port, as a
+      // Start child on the generated config does (Vite 8 binds a new
+      // ephemeral port for `port: 0`).
+      expect(changed.url).toBe(started.url);
     },
   );
 

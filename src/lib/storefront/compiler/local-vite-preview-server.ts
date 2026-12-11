@@ -1444,10 +1444,15 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               !frameworkDevServer &&
                 plansRouteManifestCapture(prepared.workspaceFiles),
               // A framework's own dev server keeps the transport's port as
-              // it always has; a Start child asks for its address back.
-              devServer ? this.port : this.portFor(input.previewId),
+              // it always has; a Start child, on the generated config or the
+              // project's own (`vite-dev`), asks for its address back.
+              frameworkDevServer
+                ? this.port
+                : this.portFor(input.previewId),
             );
-            if (!devServer) this.boundPorts.set(input.previewId, child.port);
+            if (!frameworkDevServer) {
+              this.boundPorts.set(input.previewId, child.port);
+            }
             // Registered only when the child confirmed exactly what it was
             // handed; anything else leaves it unknown, and the preview serves.
             const servedInstance =
