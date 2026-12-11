@@ -433,6 +433,9 @@ test("container acceptance targets are exactly wired or explicitly deferred", as
   const deferred = [
     "astro-basis-ack.mjs",
     "astro-design-release.mjs",
+    // Astro M2 D3 Hide (eye, preview, publish, source-save guard): local
+    // container E2E only, as the other Astro targets (D4).
+    "astro-hide.mjs",
     "astro-inspector-write.mjs",
     "astro-layout-inline.mjs",
     // Astro M2 D2 (Inspector parity for lists, position, code defaults):
