@@ -553,27 +553,25 @@ describe("Theme template and layout: Show again", () => {
     expect(await templateState()).toEqual(before);
   });
 
-  it("on an Astro Theme, shows the section again while the field write still refuses `enabled`", async () => {
+  it("on an Astro Theme, shows the section again", async () => {
     await seedTemplate({ framework: "astro" });
-    const before = await templateState();
 
-    // The general section write keeps refusing every visibility change on
-    // an Astro page, shown included.
+    // D3 (M3b): the general section write takes a visibility-only change on
+    // an Astro page as well (storefront-astro-hide-write.dal.test.ts), but
+    // never `enabled` together with a field change.
     await expect(
       storefrontThemeDal.updateSectionProps({
         storefrontId,
         themeId,
         templateId,
         sectionId: "newsletter",
-        props: { enabled: true },
+        props: { enabled: true, title: "Changed" },
         expectedDraftGeneration: 7,
         expectedSourceGeneration: 5,
         createdBy: "merchant",
       }),
-    ).rejects.toThrow("section-visibility-unsupported");
-    expect(await templateState()).toEqual(before);
+    ).rejects.toThrow("section-visibility-mixed");
 
-    // Show again is the one visibility change it takes.
     expect(await show()).toMatchObject({ kind: "shown", draftGeneration: 8 });
     expect((await templateState()).draftDocument).toEqual(expectedShown());
   });

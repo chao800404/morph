@@ -6753,10 +6753,11 @@ function Home() {
     expect(storedState()).toEqual(before);
   });
 
-  // The classifier reads Start source only: until M3 P5 a hide on a Theme
-  // recorded as another framework is refused at the boundary, from the
-  // framework the owned Theme records.
-  for (const framework of ["astro", "next"]) {
+  // The classifier reads Start source only: a hide on a Theme recorded as a
+  // framework that is neither Start nor Astro (D3: Astro has its own Hide
+  // plan, storefront-astro-hide-write.dal.test.ts) is refused at the
+  // boundary, from the framework the owned Theme records.
+  for (const framework of ["next"]) {
     it(`refuses a hide on a Theme recorded as ${framework}, writing nothing`, async () => {
       seed();
       sqlite

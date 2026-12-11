@@ -36,6 +36,7 @@ import {
 } from "@/lib/test-utils/astro-d3-cases";
 
 import { storefrontThemeFileDal } from "./storefront-theme-file.dal";
+import { storefrontThemeDal } from "./storefront-theme.dal";
 
 const mock = vi.hoisted(() => ({
   env: {} as Record<string, unknown>,
@@ -158,6 +159,7 @@ beforeEach(() => {
       name text NOT NULL, status text NOT NULL,
       published_source_revision_id text,
       source_generation integer DEFAULT 1 NOT NULL,
+      release_generation integer DEFAULT 1 NOT NULL,
       source_index_version integer, source_index_status text,
       source_index text, framework text, preview_runtime text,
       metadata text, created_at text NOT NULL, updated_at text NOT NULL,
@@ -201,9 +203,24 @@ beforeEach(() => {
       created_at text NOT NULL
     );
     CREATE TABLE storefront_content_publication_items (
-      id text PRIMARY KEY NOT NULL, item_type text NOT NULL,
-      content_id text NOT NULL, revision_id text,
-      metadata text NOT NULL DEFAULT '{}', deleted_at text
+      id text PRIMARY KEY NOT NULL, publication_id text,
+      item_type text NOT NULL, content_id text NOT NULL, revision_id text,
+      metadata text NOT NULL DEFAULT '{}', created_at text,
+      updated_at text, deleted_at text
+    );
+    CREATE TABLE storefront_theme_builds (
+      id text PRIMARY KEY NOT NULL, storefront_id text NOT NULL,
+      theme_id text NOT NULL, source_revision_id text NOT NULL,
+      status text NOT NULL, artifact_prefix text, manifest_json text,
+      content_publication_id text, content_dependency text, created_by text,
+      created_at text NOT NULL, updated_at text NOT NULL, deleted_at text
+    );
+    CREATE TABLE storefront_releases (
+      id text PRIMARY KEY NOT NULL, storefront_id text NOT NULL,
+      theme_id text NOT NULL, source_revision_id text NOT NULL,
+      theme_build_id text NOT NULL, content_publication_id text,
+      status text NOT NULL, metadata text, created_by text,
+      created_at text NOT NULL, updated_at text NOT NULL, deleted_at text
     );
     INSERT INTO storefronts (id, sales_channel_id, name, status, created_at, updated_at)
     VALUES ('storefront-a', 'channel-a', 'Store A', 'active', 'now', 'now');
@@ -233,7 +250,7 @@ beforeEach(() => {
   sqlite
     .prepare(
       `INSERT INTO storefront_theme_templates (id, theme_id, type, name, route_path, document, draft_revision_id, draft_generation, created_at, updated_at)
-       VALUES ('tpl-about', 'theme-a', 'page', '/about', '/about', ?, 'rev-about', 2, 'now', 'now')`,
+       VALUES ('tpl-about', 'theme-a', 'page', '/about', '/about', ?, '22222222-2222-4222-8222-222222222222', 2, 'now', 'now')`,
     )
     .run(
       JSON.stringify({
@@ -255,7 +272,7 @@ function setAboutDraft(visibility: { team: boolean; intro: boolean }) {
   sqlite
     .prepare(
       `INSERT INTO storefront_theme_template_revisions (id, template_id, version, document, created_at)
-       VALUES ('rev-about', 'tpl-about', 1, ?, 'now')
+       VALUES ('22222222-2222-4222-8222-222222222222', 'tpl-about', 1, ?, 'now')
        ON CONFLICT(id) DO UPDATE SET document = excluded.document`,
     )
     .run(
@@ -572,5 +589,318 @@ describe("a Start Theme's source writes are unchanged (D5 is Astro only)", () =>
     const saved = await saveAbout(ABOUT_EARLY);
     expect(saved).toMatchObject({ sourceGeneration: 4 });
     expect(fetch.calls).toBe(0);
+  });
+});
+
+/** The editor's identity for the instance rendering `sectionId` on /about. */
+async function identityOf(sectionId: string) {
+  const result = await storefrontThemeDal.readRouteBindings({
+    storefrontId: STOREFRONT,
+    themeId: THEME,
+    routePath: "/about",
+    expectedSourceGeneration: sourceGeneration(),
+  });
+  if (result.status !== "view") throw new Error(`no view: ${result.status}`);
+  const instance = result.view.instances.find(
+    (entry) => entry.section === sectionId,
+  );
+  if (!instance) throw new Error(`no instance renders ${sectionId}`);
+  const { rule, src, start, end } = instance.identity;
+  return {
+    identity: `0123456789abcdef:${rule}:${src}:${start}:${end}`,
+    componentDigest: instance.componentDigest,
+  };
+}
+
+function sourceGeneration(): number {
+  return (
+    sqlite
+      .prepare(
+        "SELECT source_generation AS g FROM storefront_themes WHERE id = 'theme-a'",
+      )
+      .get() as { g: number }
+  ).g;
+}
+
+function draftGeneration(): number {
+  return (
+    sqlite
+      .prepare(
+        "SELECT draft_generation AS g FROM storefront_theme_templates WHERE id = 'tpl-about'",
+      )
+      .get() as { g: number }
+  ).g;
+}
+
+/** /about's draft as the editor reads it. */
+function aboutDraft(): Array<{ id: string; enabled: boolean; componentRef?: string }> {
+  const row = sqlite
+    .prepare(
+      `SELECT COALESCE(r.document, t.document) AS document
+         FROM storefront_theme_templates t
+         LEFT JOIN storefront_theme_template_revisions r ON r.id = t.draft_revision_id
+        WHERE t.id = 'tpl-about'`,
+    )
+    .get() as { document: string };
+  return JSON.parse(row.document).sections;
+}
+
+/** Everything a refused visibility write must leave as it was. */
+function contentState() {
+  return {
+    templates: sqlite
+      .prepare("SELECT * FROM storefront_theme_templates ORDER BY id")
+      .all(),
+    revisions: sqlite
+      .prepare("SELECT * FROM storefront_theme_template_revisions ORDER BY id")
+      .all(),
+    source: sourceState(),
+  };
+}
+
+const setVisibility = (
+  sectionId: string,
+  enabled: boolean,
+  overrides: Record<string, unknown> = {},
+) =>
+  storefrontThemeDal.updateSectionProps({
+    storefrontId: STOREFRONT,
+    themeId: THEME,
+    templateId: "tpl-about",
+    sectionId,
+    props: { enabled },
+    expectedDraftGeneration: draftGeneration(),
+    expectedSourceGeneration: sourceGeneration(),
+    createdBy: "user-1",
+    routePath: "/about",
+    ...overrides,
+  });
+
+describe("Hide and Show of an Astro section (D3 design §2.5)", () => {
+  beforeEach(() => setAboutDraft({ team: true, intro: true }));
+
+  it("hides a section the plan guards on its page, then shows it again", async () => {
+    const hidden = await setVisibility("team", false);
+    expect(hidden?.document.sections.find((s) => s.id === "team")).toMatchObject(
+      { enabled: false, componentRef: D3_HERO_REF },
+    );
+    expect(aboutDraft().map((s) => [s.id, s.enabled])).toEqual([
+      ["team", false],
+      ["intro", true],
+    ]);
+    const shown = await setVisibility("team", true);
+    expect(shown?.document.sections.find((s) => s.id === "team")).toMatchObject(
+      { enabled: true },
+    );
+    expect(aboutDraft().map((s) => [s.id, s.enabled])).toEqual([
+      ["team", true],
+      ["intro", true],
+    ]);
+  });
+
+  it("verifies a frame identity when one is sent, and refuses another instance's", async () => {
+    await expect(
+      setVisibility("team", false, await identityOf("team")),
+    ).resolves.toMatchObject({ document: expect.anything() });
+    const before = contentState();
+    await expect(
+      setVisibility("intro", false, await identityOf("team")),
+    ).rejects.toThrow(/^SECTION_SOURCE_UNCONFIRMED: section-mismatch: /);
+    expect(contentState()).toEqual(before);
+  });
+
+  it("refuses a Hide the page cannot guard, with the classifier's reason, and writes nothing", async () => {
+    sqlite
+      .prepare("UPDATE storefront_theme_files SET content = ? WHERE path = ?")
+      .run(ABOUT_EARLY, ABOUT);
+    const before = contentState();
+    await expect(setVisibility("team", false)).rejects.toThrow(
+      /^SECTION_HIDE_UNSUPPORTED: early-computation: /,
+    );
+    expect(contentState()).toEqual(before);
+  });
+
+  it("refuses a Hide of a section another page reads, as publish and the preview would", async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at)
+         VALUES ('file:other', 'storefront-a', 'theme-a', 'src/pages/other.astro', ?, 'now', 'now')`,
+      )
+      .run(`---
+import { morph } from "@morph/sdk/astro";
+const about = await morph.pages.get("/about");
+---
+<p>{about.team.title}</p>
+`);
+    const before = contentState();
+    await expect(setVisibility("team", false)).rejects.toThrow(
+      /^SECTION_HIDE_UNSUPPORTED: component-reads-content: /,
+    );
+    expect(contentState()).toEqual(before);
+  });
+
+  it("refuses a Hide of a section no mount on the page renders", async () => {
+    const before = contentState();
+    await expect(setVisibility("ghost", false)).rejects.toThrow(
+      /^SECTION_HIDE_UNSUPPORTED: no-call-site: /,
+    );
+    expect(contentState()).toEqual(before);
+  });
+
+  it("refuses a Hide of a row stored for another component (section-row-mismatch), and writes nothing", async () => {
+    sqlite
+      .prepare(
+        "UPDATE storefront_theme_template_revisions SET document = ? WHERE id = '22222222-2222-4222-8222-222222222222'",
+      )
+      .run(
+        JSON.stringify({
+          version: 1,
+          sections: [
+            { ...section("team", true), componentRef: "hero.default" },
+            section("intro", true),
+          ],
+        }),
+      );
+    const before = contentState();
+    await expect(setVisibility("team", false)).rejects.toThrow(
+      /^SECTION_SOURCE_UNCONFIRMED: section-row-mismatch: /,
+    );
+    // Show again keeps its own refusal of the same mismatch.
+    await expect(setVisibility("team", true)).rejects.toThrow(
+      /^SECTION_SOURCE_UNCONFIRMED: section-row-mismatch: /,
+    );
+    expect(contentState()).toEqual(before);
+  });
+
+  it("refuses enabled together with a field change or a reset, and writes nothing", async () => {
+    const before = contentState();
+    await expect(
+      setVisibility("team", false, {
+        props: { enabled: false, title: "Changed" },
+      }),
+    ).rejects.toThrow(/^SECTION_SOURCE_UNCONFIRMED: section-visibility-mixed: /);
+    await expect(
+      setVisibility("team", false, { resetProps: ["title"] }),
+    ).rejects.toThrow(/^SECTION_SOURCE_UNCONFIRMED: section-visibility-mixed: /);
+    await expect(
+      setVisibility("team", false, { props: { enabled: "false" } }),
+    ).rejects.toThrow(/^SECTION_SOURCE_UNCONFIRMED: section-visibility-mixed: /);
+    expect(contentState()).toEqual(before);
+  });
+
+  it("refuses the layout's Document on an Astro Theme, and writes nothing", async () => {
+    sqlite.exec(`
+      INSERT INTO storefront_theme_templates (id, theme_id, type, name, document, created_at, updated_at)
+      VALUES ('tpl-layout', 'theme-a', 'layout', 'Layout', '{"version":1,"sections":[]}', 'now', 'now');
+    `);
+    const before = contentState();
+    await expect(
+      setVisibility("team", false, {
+        templateId: "tpl-layout",
+        routePath: undefined,
+        expectedDraftGeneration: 1,
+      }),
+    ).rejects.toThrow(/^SECTION_SOURCE_UNCONFIRMED: template-kind-unsupported: /);
+    expect(contentState()).toEqual(before);
+  });
+
+  it("refuses retryably when the parser is unavailable, never hiding unjudged", async () => {
+    const before = contentState();
+    delete mock.env.ASTRO_PARSER;
+    await expect(setVisibility("team", false)).rejects.toThrow(
+      /^SECTION_SOURCE_UNCONFIRMABLE: /,
+    );
+    expect(contentState()).toEqual(before);
+  });
+});
+
+describe("Hide and Code save, both commit orders, with the real Hide write (D5)", () => {
+  beforeEach(() => setAboutDraft({ team: true, intro: true }));
+
+  it("save first: a save committing while the Hide is judged fails the Hide on its source CAS", async () => {
+    const binding = parser.binding;
+    let saved = false;
+    mock.env.ASTRO_PARSER = {
+      fetch: async (input: string, init: RequestInit) => {
+        if (!saved) {
+          saved = true;
+          // Nothing is hidden yet, so this save needs no plan.
+          await saveAbout(ABOUT_EARLY);
+        }
+        return binding.fetch(input, init);
+      },
+    };
+    const generation = sourceGeneration();
+    await expect(
+      storefrontThemeDal.updateSectionProps({
+        storefrontId: STOREFRONT,
+        themeId: THEME,
+        templateId: "tpl-about",
+        sectionId: "team",
+        props: { enabled: false },
+        expectedDraftGeneration: draftGeneration(),
+        expectedSourceGeneration: generation,
+        createdBy: "user-1",
+        routePath: "/about",
+      }),
+    ).rejects.toThrow(/SELECTION_SOURCE_CONFLICT/);
+    expect(sourceGeneration()).toBe(generation + 1);
+    expect(aboutDraft().every((s) => s.enabled)).toBe(true);
+    // Judged on the saved source, the same Hide is refused for its reason.
+    await expect(setVisibility("team", false)).rejects.toThrow(
+      /^SECTION_HIDE_UNSUPPORTED: early-computation: /,
+    );
+  });
+
+  it("Hide first: a Hide committing between the save's judgement and its batch fails the save", async () => {
+    const before = sourceState();
+    mock.env.DATABASE = {
+      ...database,
+      batch: async (statements: Parameters<typeof database.batch>[0]) => {
+        mock.env.DATABASE = database;
+        await setVisibility("team", false);
+        return database.batch(statements);
+      },
+    };
+    await expect(saveAbout(ABOUT_EARLY)).rejects.toThrow(
+      /^CONFLICT_HIDDEN_SECTIONS_CHANGED: /,
+    );
+    expect(aboutDraft().find((s) => s.id === "team")?.enabled).toBe(false);
+    expect(sourceState()).toEqual(before);
+    await expect(saveAbout(ABOUT_EARLY)).rejects.toThrow(
+      /^THEME_HIDDEN_SECTION_UNGUARDED: The section "team"/,
+    );
+  });
+
+  it("a workspace rollback after a Hide cannot leave the section unguarded", async () => {
+    await setVisibility("team", false);
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_revisions (id, storefront_id, theme_id, revision_number, source_generation, snapshot, created_at, updated_at)
+         VALUES ('revision-early', 'storefront-a', 'theme-a', 7, 2, ?, 'now', 'now')`,
+      )
+      .run(
+        JSON.stringify(
+          (
+            sqlite
+              .prepare(
+                "SELECT path, content FROM storefront_theme_files WHERE deleted_at IS NULL ORDER BY path",
+              )
+              .all() as Array<{ path: string; content: string }>
+          ).map((file) => ({
+            path: file.path,
+            content: file.path === ABOUT ? ABOUT_EARLY : file.content,
+            mimeType: "text/plain",
+            isEntry: false,
+          })),
+        ),
+      );
+    const before = sourceState();
+    await expect(
+      storefrontThemeFileDal.rollbackToRevision(STOREFRONT, THEME, 7, {
+        expectedSourceGeneration: sourceGeneration(),
+      }),
+    ).rejects.toThrow(/^THEME_HIDDEN_SECTION_UNGUARDED: The section "team"/);
+    expect(sourceState()).toEqual(before);
   });
 });

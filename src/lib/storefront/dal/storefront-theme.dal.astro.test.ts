@@ -1088,21 +1088,19 @@ describe("an Astro section write checks instance identity (design v2 section 8)"
     expect(stored("tpl-about")).toEqual(before);
   });
 
-  it("refuses showing or hiding an Astro section (not a section prop), and writes nothing", async () => {
+  it("refuses showing or hiding an Astro section together with a field write, before the parser is asked", async () => {
     const request = await identityOf("/about", "intro");
     const before = stored("tpl-about");
     const fetch = countParserCalls();
-    // M3 Hide: a hide is refused as one Morph cannot carry out on a
-    // non-Start Theme (until M3 P5), before the parser is asked.
+    // D3 (M3b): a visibility write is its own write
+    // (storefront-astro-hide-write.dal.test.ts); one that also writes a
+    // field says two things.
     await expect(
-      write({ ...request, props: { enabled: false } }),
-    ).rejects.toThrow(/^SECTION_HIDE_UNSUPPORTED: framework-not-supported: /);
-    // Show keeps C5's refusal.
+      write({ ...request, props: { enabled: false, title: "x" } }),
+    ).rejects.toThrow(/^SECTION_SOURCE_UNCONFIRMED: section-visibility-mixed: /);
     await expect(
-      write({ ...request, props: { enabled: true } }),
-    ).rejects.toThrow(
-      /^SECTION_SOURCE_UNCONFIRMED: section-visibility-unsupported: /,
-    );
+      write({ ...request, props: { enabled: true, title: "x" } }),
+    ).rejects.toThrow(/^SECTION_SOURCE_UNCONFIRMED: section-visibility-mixed: /);
     expect(fetch.calls).toBe(0);
     expect(stored("tpl-about")).toEqual(before);
   });

@@ -94,6 +94,10 @@ import {
   partitionPublishHiddenItems,
   sectionHideRefusal,
 } from "../content/section-hide-check";
+import {
+  astroHidePlanVerdict,
+  planAstroHideGuards,
+} from "../theme-framework/astro-hide-plan";
 import { hideRefusalMessage } from "../ast/theme-hide-capability";
 import {
   buildAstroHideGuardVersion,
@@ -811,6 +815,66 @@ async function resolveAstroSectionWrite(args: {
       "the write carries no v2 instance identity; reload the preview",
     );
   }
+  const { files, reading } = await readAstroSectionPage(args);
+  const verified = await verifyAstroSectionWriteIdentity({
+    // A missing digest is compared as "" and refused (source-stale).
+    input: {
+      identity: args.identity!,
+      componentDigest: args.componentDigest ?? "",
+    },
+    sectionId: args.sectionId,
+    snapshot: { files },
+    route: reading.identityInput,
+  });
+  if (!verified.ok) {
+    if (verified.reason === "section-mismatch") {
+      throw astroRequestMismatchRefusal(verified.reason, verified.detail);
+    }
+    throw refuse(verified.class, verified.reason, verified.detail);
+  }
+
+  const { analysis } = reading.identityInput;
+  const instance = verified.instance;
+  const rendering = analysis.instances.filter(
+    (candidate) => candidate.section === args.sectionId,
+  );
+  const claims =
+    rendering.length === 1 &&
+    rendering[0] === instance &&
+    analysis.diagnostics.length === 0
+      ? b1ClaimsForSection(instance, args.sectionId)
+      : new Map<string, Extract<B1Claim, { kind: "claim" }> | null>();
+  return {
+    ...astroSectionWriteBase({
+      files,
+      template: args.template,
+      sectionId: args.sectionId,
+      instance,
+    }),
+    claims,
+  };
+}
+
+/**
+ * The page an Astro template holds content for, read on the snapshot a write
+ * reads: the template's page (the layout and other kinds have none), the
+ * request's route checked against it, and the parser's reading.
+ */
+async function readAstroSectionPage(args: {
+  storefrontId: string;
+  themeId: string;
+  template: StorefrontThemeEditorDTO["templates"][number];
+  routePath?: string;
+}): Promise<{
+  files: Awaited<ReturnType<typeof listThemeSourceFiles>>;
+  reading: Extract<Awaited<ReturnType<typeof readAstroRoute>>, { ok: true }>;
+  pagePath: string;
+}> {
+  const refuse = (
+    klass: AstroBindingRefusal["class"],
+    reason: string,
+    detail: string,
+  ) => astroSectionRefusal(astroBindingRefusal(klass, reason, detail));
   const pagePath = args.template.routePath
     ? routeTemplatePathForRequest(args.template.routePath)
     : args.template.type === "index"
@@ -855,40 +919,48 @@ async function resolveAstroSectionWrite(args: {
     },
   });
   if (!reading.ok) throw astroSectionRefusal(reading);
-  const verified = await verifyAstroSectionWriteIdentity({
-    // A missing digest is compared as "" and refused (source-stale).
-    input: {
-      identity: args.identity!,
-      componentDigest: args.componentDigest ?? "",
-    },
-    sectionId: args.sectionId,
-    snapshot: { files },
-    route: reading.identityInput,
-  });
-  if (!verified.ok) {
-    if (verified.reason === "section-mismatch") {
-      throw astroRequestMismatchRefusal(verified.reason, verified.detail);
-    }
-    throw refuse(verified.class, verified.reason, verified.detail);
-  }
+  return { files, reading, pagePath };
+}
 
-  const { analysis } = reading.identityInput;
-  const instance = verified.instance;
+type AstroRouteInstance = Extract<
+  Awaited<ReturnType<typeof readAstroRoute>>,
+  { ok: true }
+>["identityInput"]["analysis"]["instances"][number];
+
+/**
+ * The Document a write to `instance`'s section starts from: the stored row,
+ * which must have been stored for the component that renders it now, or a
+ * new row for its first write.
+ */
+function astroSectionWriteBase(args: {
+  files: Awaited<ReturnType<typeof listThemeSourceFiles>>;
+  template: StorefrontThemeEditorDTO["templates"][number];
+  sectionId: string;
+  instance: AstroRouteInstance;
+}): {
+  baseDocument: StorefrontPageDocument;
+  targetSection: StorefrontPageDocument["sections"][number] | undefined;
+  componentRef: string;
+} {
+  const { files, instance } = args;
+  const refuse = (
+    klass: AstroBindingRefusal["class"],
+    reason: string,
+    detail: string,
+  ) => astroSectionRefusal(astroBindingRefusal(klass, reason, detail));
+  if (!instance.componentPath) {
+    throw refuse(
+      "capability-limit",
+      "source-unconfirmed",
+      `the component that renders "${args.sectionId}" is not a file of this Theme`,
+    );
+  }
   const stored = sourceSectionIdentity({
     files,
-    componentSourcePath: instance.componentPath!,
+    componentSourcePath: instance.componentPath,
     componentExport: instance.componentExport,
     componentName: instance.componentName,
   });
-  const rendering = analysis.instances.filter(
-    (candidate) => candidate.section === args.sectionId,
-  );
-  const claims =
-    rendering.length === 1 &&
-    rendering[0] === instance &&
-    analysis.diagnostics.length === 0
-      ? b1ClaimsForSection(instance, args.sectionId)
-      : new Map<string, Extract<B1Claim, { kind: "claim" }> | null>();
 
   // The section's stored row, or a new one for its first write: the ref and
   // type Core derived for the instance, never the Document's or the
@@ -934,8 +1006,138 @@ async function resolveAstroSectionWrite(args: {
       (section) => section.id === args.sectionId,
     ),
     componentRef: stored.componentRef,
-    claims,
   };
+}
+
+/**
+ * D3 (M3b) Hide and Show on an Astro page (category D2 design §2.5), on the
+ * snapshot this write reads; the source and draft generation CAS of the
+ * write are unchanged.
+ *
+ * - Hide (a shown section becoming hidden): the Theme's one Hide plan must
+ *   guard the section's mount on this page (`planAstroHideGuards` and
+ *   `astroHidePlanVerdict`, the plan publish, the Live Preview and a source
+ *   write apply), else `SECTION_HIDE_UNSUPPORTED` with the classifier's
+ *   reason; the plan not answering is retryable. The instance is Core's own, the section's
+ *   one mount, so no frame identity is needed; one sent is verified as a
+ *   field write's is. The stored row must have been stored for the
+ *   component that mount renders (`section-row-mismatch`).
+ * - Show: the "Show again" rule (`assertShownSectionMatchesSource`).
+ *
+ * Visibility only: a write that also sets or resets a field is refused.
+ */
+async function resolveAstroSectionVisibility(args: {
+  storefrontId: string;
+  themeId: string;
+  template: StorefrontThemeEditorDTO["templates"][number];
+  sectionId: string;
+  enabled: boolean;
+  routePath?: string;
+  identity?: string;
+  componentDigest?: string;
+}): Promise<{
+  baseDocument: StorefrontPageDocument;
+  targetSection: StorefrontPageDocument["sections"][number] | undefined;
+  componentRef: string | null;
+}> {
+  const document = args.template.document;
+  const storedRow = document.sections.find(
+    (section) => section.id === args.sectionId,
+  );
+  if (args.enabled || storedRow?.enabled === false) {
+    // Showing, or keeping a hidden section hidden: never judged as a Hide.
+    if (args.enabled) {
+      await assertShownSectionMatchesSource({
+        storefrontId: args.storefrontId,
+        themeId: args.themeId,
+        framework: "astro",
+        templateType: args.template.type,
+        templateRoutePath: args.template.routePath ?? null,
+        sectionId: args.sectionId,
+        storedComponentRef: storedRow?.componentRef,
+      });
+    }
+    return {
+      baseDocument: document,
+      targetSection: storedRow,
+      componentRef: storedRow?.componentRef ?? null,
+    };
+  }
+
+  const { files, reading, pagePath } = await readAstroSectionPage(args);
+  if (args.identity !== undefined) {
+    const verified = await verifyAstroSectionWriteIdentity({
+      input: {
+        identity: args.identity,
+        componentDigest: args.componentDigest ?? "",
+      },
+      sectionId: args.sectionId,
+      snapshot: { files },
+      route: reading.identityInput,
+    });
+    if (!verified.ok) {
+      if (verified.reason === "section-mismatch") {
+        throw astroRequestMismatchRefusal(verified.reason, verified.detail);
+      }
+      throw astroSectionRefusal(
+        astroBindingRefusal(verified.class, verified.reason, verified.detail),
+      );
+    }
+  }
+  // The Theme's one Hide plan on this snapshot, judged as publish judges it
+  // (`findAstroPublishHiddenSectionProblems`) and as a source write judges
+  // it (`findAstroHiddenSectionsUnguarded`): every page and every reader,
+  // not only this page.
+  const planned = await planAstroHideGuards({
+    binding: astroParserBindingFrom(env),
+    files,
+  });
+  if (!planned.ok) {
+    throw astroSectionRefusal(
+      astroBindingRefusal(
+        "temporarily-unconfirmable",
+        "hide-plan-unavailable",
+        planned.detail,
+      ),
+    );
+  }
+  const verdict = astroHidePlanVerdict(planned, pagePath, args.sectionId);
+  if (!verdict.ok) {
+    throw sectionHideRefusal(
+      verdict.reason,
+      `${hideRefusalMessage(verdict.reason)} (${verdict.detail})`,
+    );
+  }
+  const site = planned.plan.pages
+    .find((page) => page.routePath === pagePath)
+    ?.sites.find((candidate) => candidate.slot === args.sectionId);
+  if (!site) {
+    throw sectionHideRefusal(
+      "source-unconfirmed",
+      `${hideRefusalMessage("source-unconfirmed")} (no guarded mount of ${args.sectionId} on ${pagePath})`,
+    );
+  }
+  // The plan guards exactly one mount of the section: the instance whose
+  // element is the guarded site.
+  const instance = reading.identityInput.analysis.instances.find(
+    (candidate) =>
+      (candidate.section === args.sectionId ||
+        candidate.sourceSlots.includes(args.sectionId)) &&
+      candidate.start === site.start &&
+      candidate.end === site.end,
+  );
+  if (!instance) {
+    throw sectionHideRefusal(
+      "source-unconfirmed",
+      `${hideRefusalMessage("source-unconfirmed")} (the guarded mount of ${args.sectionId} is not an instance of the page's reading)`,
+    );
+  }
+  return astroSectionWriteBase({
+    files,
+    template: args.template,
+    sectionId: args.sectionId,
+    instance,
+  });
 }
 
 /**
@@ -2764,14 +2966,14 @@ export const storefrontThemeDal = {
       context.theme.framework,
       "section-values",
     );
-    // M3 Hide: the hide classifier (`theme-hide-capability.ts`) reads Start
-    // source only (`START_B1_PROFILE`). Until M3 P5, a hide on a Theme whose
-    // recorded framework is not Start — the framework this write's own
-    // capability check reads from the owned Theme — is refused before
+    // M3 Hide: a hide is judged by the classifier of the framework this
+    // write's own capability check reads from the owned Theme: Start's
+    // (`theme-hide-capability.ts`) or, D3, Astro's Hide plan
+    // (`resolveAstroSectionVisibility`). Any other is refused before
     // anything is read or written. Showing a section is not judged here.
     if (
       data.props.enabled === false &&
-      !(capability.ok && capability.via === "start")
+      !(capability.ok && (capability.via === "start" || capability.via === "astro"))
     ) {
       throw sectionHideRefusal(
         "framework-not-supported",
@@ -2783,32 +2985,56 @@ export const storefrontThemeDal = {
       // the snapshot this write reads (`resolveAstroSectionWrite`); the B1
       // field check, the capability allowlist and the CAS below are the
       // same as Start's.
-      // Section props only (C5): showing or hiding a section is another
-      // operation, and nothing proves an Astro page honours it yet.
+      // D3: showing or hiding is its own write, judged on the Hide plan
+      // (`resolveAstroSectionVisibility`); one that also sets or resets a
+      // field says two things and is refused.
       if (Object.prototype.hasOwnProperty.call(data.props, "enabled")) {
-        throw new Error(
-          sectionSourceRefusalMessage(
-            false,
-            "section-visibility-unsupported",
-            "Design cannot show or hide a section of an Astro page yet. Edit it in Code mode.",
-          ),
-        );
+        if (
+          typeof data.props.enabled !== "boolean" ||
+          Object.keys(data.props).length !== 1 ||
+          (data.resetProps?.length ?? 0) > 0
+        ) {
+          throw new Error(
+            sectionSourceRefusalMessage(
+              false,
+              "section-visibility-mixed",
+              "Design shows or hides a section of an Astro page on its own, not together with a field change.",
+            ),
+          );
+        }
+        const astro = await resolveAstroSectionVisibility({
+          storefrontId: data.storefrontId,
+          themeId: data.themeId,
+          template,
+          sectionId: data.sectionId,
+          enabled: data.props.enabled,
+          routePath: data.routePath,
+          identity: data.identity,
+          componentDigest: data.componentDigest,
+        });
+        baseDocument = astro.baseDocument;
+        targetSection = astro.targetSection;
+        sectionComponentRef = astro.componentRef;
+        // No field is written: nothing to claim, every field key refused.
+        b1ProofRequired = true;
+        astroSectionWrite = true;
+      } else {
+        const astro = await resolveAstroSectionWrite({
+          storefrontId: data.storefrontId,
+          themeId: data.themeId,
+          template,
+          sectionId: data.sectionId,
+          routePath: data.routePath,
+          identity: data.identity,
+          componentDigest: data.componentDigest,
+        });
+        baseDocument = astro.baseDocument;
+        targetSection = astro.targetSection;
+        sectionComponentRef = astro.componentRef;
+        b1ProofRequired = true;
+        astroSectionWrite = true;
+        b1Claims = astro.claims;
       }
-      const astro = await resolveAstroSectionWrite({
-        storefrontId: data.storefrontId,
-        themeId: data.themeId,
-        template,
-        sectionId: data.sectionId,
-        routePath: data.routePath,
-        identity: data.identity,
-        componentDigest: data.componentDigest,
-      });
-      baseDocument = astro.baseDocument;
-      targetSection = astro.targetSection;
-      sectionComponentRef = astro.componentRef;
-      b1ProofRequired = true;
-      astroSectionWrite = true;
-      b1Claims = astro.claims;
     } else {
       baseDocument = templateSectionWriteBase(template, data.sectionId);
       targetSection = baseDocument.sections.find(
