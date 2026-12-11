@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
 import { EDITOR_PATH, previewFrame, saveEditedSource } from "./helpers";
-import { signedInPage } from "./native-acceptance";
+import { editHero, openEditor, signedInPage } from "./native-acceptance";
 import {
   removeThemeFiles,
   themeScopeFromEditorPath,
@@ -28,6 +28,8 @@ import {
  * 1. The route shows the badge with the config's tag.
  * 2. Saving `vite.config.ts` in Code with a changed tag restarts the preview
  *    (no file sync applies a config), and the route shows the new tag.
+ * 3. A Design text edit of the home page's hero shows in Live Preview, and
+ *    the author's badge still shows the saved tag afterwards.
  *
  * Needs the Start preview runtime and the native build switched on
  * (`MORPH_NATIVE_START_BUILD=1` in `.dev.vars`); with it off the preview is
@@ -106,6 +108,23 @@ async function openRoute(page: Page, routePath: string) {
   });
 }
 
+/** Code, the editor's own way in, then a root file from its explorer. */
+async function openInCode(page: Page, fileName: string) {
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  await expect(
+    page
+      .locator(".monaco-editor")
+      .first()
+      .or(page.getByText("Select a file from the explorer to begin editing.")),
+  ).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator("span.truncate", {
+      hasText: new RegExp(`^${fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
+    })
+    .first()
+    .click();
+}
+
 test.describe("Live Preview runs the Theme's own vite.config", () => {
   test.describe.configure({ mode: "serial" });
   test.setTimeout(10 * 60_000);
@@ -142,10 +161,26 @@ test.describe("Live Preview runs the Theme's own vite.config", () => {
 
     // 2. Saved through Code: the editor restarts the preview, which runs the
     //    changed config.
-    await page.getByRole("button", { name: "Open vite.config.ts" }).click();
+    //    `vite.config.ts` is not a route, so the Pages panel has no "Open"
+    //    button for it (A-1 E2E 0474bac timed out waiting for one): it is
+    //    opened from Code's file explorer, where it sits at the root.
+    await openInCode(page, "vite.config.ts");
     await saveEditedSource(page, "vite.config.ts", (source) =>
       source.replace(first, second),
     );
+    await expect(
+      previewFrame(page).getByTestId(AUTHOR_BADGE_TEST_ID),
+    ).toHaveText(second, { timeout: 180_000 });
+
+    // 3. One Design text edit on this own-config Theme: the home page's hero,
+    //    which the Starter reads the official way (`morph.pages.get` through
+    //    its content module, `@morph/sdk/start` underneath). `editHero` waits
+    //    until Live Preview shows it. Then the author's config is still the
+    //    one serving: its badge, with the saved tag, on its route.
+    const heroText = `native-design-${randomUUID()}`;
+    await openEditor(page);
+    await editHero(page, heroText);
+    await openRoute(page, ROUTE);
     await expect(
       previewFrame(page).getByTestId(AUTHOR_BADGE_TEST_ID),
     ).toHaveText(second, { timeout: 180_000 });

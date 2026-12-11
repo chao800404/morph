@@ -19,10 +19,15 @@
  *   the starter's ranges are not supported); `scripts`, `postinstall`
  *   included, kept as written and never run;
  * - `vite.config.ts`: the official file plus the two author settings above;
- * - `src/theme-kit/author-badge.tsx`, and the index route importing it.
+ * - `src/theme-kit/author-badge.tsx`, and the index route importing it;
+ * - Morph content, read the official way: `src/components/NativeHero.tsx`
+ *   declares its `contentFields`, and the index route reads the home page's
+ *   `hero` slot through `@morph/sdk/start` (`morph.pages.get("/")`) in a
+ *   server function, so Design can edit it (A-1 review, acceptance fixture).
+ *   A failed read is shown as such (`data-morph-content="unavailable"`),
+ *   never as default content, and does not take the badge down with it.
  *
- * Not in the overlay yet (A-2 / later): Morph content (a Hero read through
- * the Starter's `src/morph/content.ts`) for Design and Hide. Binary `public/`
+ * Binary `public/`
  * files are not in `NATIVE_OFFICIAL_THEME_FILES` (the Theme renders without
  * them); `nativeOfficialThemeBinaryFiles` reads them for a test that stores
  * them.
@@ -116,17 +121,67 @@ export function AuthorBadge() {
 }
 `;
 
-/** The official index route, rendering the badge through the alias. */
+/** The test id of the hero's heading. */
+export const NATIVE_HERO_TEST_ID = "native-official-hero";
+/** Where the hero component lives. */
+export const NATIVE_HERO_PATH = "src/components/NativeHero.tsx";
+
+const NATIVE_HERO = `export const contentFields = {
+  heading: { type: "text", label: "Heading", maxLength: 200 },
+} as const
+
+type NativeHeroProps = { heading?: string }
+
+export default function NativeHero({ heading = "Native official hero" }: NativeHeroProps) {
+  return (
+    <section className="p-2">
+      <h2 data-testid="${NATIVE_HERO_TEST_ID}">{heading}</h2>
+    </section>
+  )
+}
+`;
+
+/**
+ * The official index route, rendering the badge through the alias and the
+ * home page's hero read through `@morph/sdk/start`.
+ */
 function indexRoute(official: string): string {
   const withImport = official.replace(
     "import { env } from 'cloudflare:workers'\n",
-    `import { env } from 'cloudflare:workers'\nimport { AuthorBadge } from '${AUTHOR_BADGE_ALIAS}'\n`,
+    `import { env } from 'cloudflare:workers'\nimport { morph } from '@morph/sdk/start'\nimport { AuthorBadge } from '${AUTHOR_BADGE_ALIAS}'\nimport NativeHero from '../components/NativeHero'\n`,
   );
-  const withBadge = withImport.replace(
+  const withHeroRead = withImport.replace(
+    "export const Route = createFileRoute('/')({\n  loader: () => getData(),\n",
+    `const getHero = createServerFn().handler(async () => {
+  // The official read: a failure is shown as one, never as default content.
+  try {
+    const page = await morph.pages.get('/')
+    return { ok: true as const, hero: page.hero ?? null, hidden: morph.pages.isHidden(page, 'hero') }
+  } catch (error) {
+    return { ok: false as const, error: error instanceof Error ? error.message : 'read failed' }
+  }
+})
+
+export const Route = createFileRoute('/')({
+  loader: async () => ({ ...(await getData()), hero: await getHero() }),
+`,
+  );
+  const withBadge = withHeroRead.replace(
     "      <h3>Welcome Home!!!</h3>\n",
-    "      <h3>Welcome Home!!!</h3>\n      <AuthorBadge />\n",
+    `      {data.hero.ok ? (
+        data.hero.hidden ? null : <NativeHero {...data.hero.hero} />
+      ) : (
+        <p data-morph-content="unavailable">{data.hero.error}</p>
+      )}
+      <h3>Welcome Home!!!</h3>
+      <AuthorBadge />
+`,
   );
-  if (withBadge === official || withImport === withBadge) {
+  if (
+    withImport === official ||
+    withHeroRead === withImport ||
+    withBadge === withHeroRead
+  ) {
     throw new Error(
       "NATIVE_OFFICIAL_THEME: the official index route changed; update the overlay.",
     );
@@ -201,6 +256,7 @@ export function nativeOfficialThemeFiles(
       return { path, content };
     });
   files.push({ path: AUTHOR_BADGE_PATH, content: AUTHOR_BADGE });
+  files.push({ path: NATIVE_HERO_PATH, content: NATIVE_HERO });
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 

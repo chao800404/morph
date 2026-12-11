@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   AUTHOR_BADGE_TEST_ID,
   AUTHOR_BUILD_TAG,
+  NATIVE_HERO_TEST_ID,
   nativeOfficialThemeFiles,
   nativeOfficialViteConfig,
 } from "../compat/native-official-theme";
@@ -174,6 +175,10 @@ describe("Live Preview runs a Start Theme's own vite.config (local transport)", 
       expect(badgeOf(html)).toBe(AUTHOR_BUILD_TAG);
       // The starter's own wrangler.jsonc vars reach `cloudflare:workers`.
       expect(html).toContain("Hello from Cloudflare");
+      // The hero, read the official way (`@morph/sdk/start`) from the
+      // preview's draft snapshot: rendered, not reported unavailable.
+      expect(html).not.toContain('data-morph-content="unavailable"');
+      expect(html).toContain(`data-testid="${NATIVE_HERO_TEST_ID}"`);
       // Codex P1: the capture hook and the dev server's hook both loaded.
       expect(started.routeManifest).toMatchObject({ status: "ok" });
       if (started.routeManifest?.status === "ok") {
