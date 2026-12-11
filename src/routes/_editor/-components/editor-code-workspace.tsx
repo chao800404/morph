@@ -57,7 +57,6 @@ import {
 import { writeThemeBinaryFile, writeThemePublicTextFile } from "../-queries/theme-binary-files";
 import { isEditablePublicTextPath } from "@/lib/storefront/editor/public-text-file";
 import { isThemePublicPath } from "@/lib/storefront/theme-public-files";
-import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
 import {
   isEditorWritePaused,
   refusalOfThemeBinaryWrite,
@@ -1497,10 +1496,12 @@ const EditorCodeWorkspaceContent = forwardRef<
       // consumers without that boundary still need the full restart hook.
       // A Theme's own build configuration never reaches a running preview by
       // sync; saving it starts the preview again, fenced like every start.
+      // With the shell's save boundary that restart is the boundary's: it
+      // records the intent for every save path (undo, redo, resends too) and
+      // keeps it until a start answers for the committed generation.
       if (
         !onSaveFile ||
-        isThemePublicPath(saved.path) ||
-        isThemePreviewRestartPath(saved.path)
+        isThemePublicPath(saved.path)
       ) {
         onRestartPreview?.();
       }

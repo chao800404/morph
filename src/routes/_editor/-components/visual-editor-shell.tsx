@@ -1,3 +1,6 @@
+import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
+import { previewRestartIntentDecision } from "@/lib/storefront/editor/preview-restart-intent";
+import { routeFileTargetingRefusal } from "@/lib/storefront/editor/route-file-targeting";
 import { PREVIEW_SOURCE_SECTION_PREFIX } from "@/lib/storefront/editor/preview-dom";
 import type { StorefrontPageDocument } from "@/db/storefront.schema";
 import {
@@ -6024,6 +6027,61 @@ export function VisualEditorShell({
     themePreviewServerQueries.forTheme(context.storefront.id, context.theme.id),
   );
   const refetchPreviewServer = previewServer.refetch;
+  /**
+   * A saved restart file (a Theme's own vite.config or wrangler config, which
+   * no sync applies) reaches the preview only through a new start. Recorded
+   * at the shared save boundary (`handleUnifiedSaveFile`: Code saves, undo
+   * and redo, resends), and pending until a start answers for the generation
+   * that save committed or a newer one (Codex A-1 review P2). A start already
+   * out when the save landed read the older source: its answer does not
+   * count, and another start is asked for once it is in.
+   */
+  const previewRestartIntentRef = useRef<{
+    /** The committed generation, when the save answer named one. */
+    generation: number | null;
+    /** Answers up to this count were asked for before the save landed. */
+    staleThrough: number;
+    /** The last answer this intent acted on. */
+    actedThrough: number;
+  } | null>(null);
+  const previewServerFetchingRef = useRef(previewServer.isFetching);
+  previewServerFetchingRef.current = previewServer.isFetching;
+  // Each start answer, counted by its arrival (react-query's update time).
+  const previewServerAnswerSeenRef = useRef({
+    at: previewServer.dataUpdatedAt,
+    count: 0,
+  });
+  if (previewServer.dataUpdatedAt !== previewServerAnswerSeenRef.current.at) {
+    previewServerAnswerSeenRef.current = {
+      at: previewServer.dataUpdatedAt,
+      count: previewServerAnswerSeenRef.current.count + 1,
+    };
+  }
+  const previewServerAnswers = previewServerAnswerSeenRef.current.count;
+  const previewServerAnswersRef = useRef(previewServerAnswers);
+  previewServerAnswersRef.current = previewServerAnswers;
+  const notePreviewRestartIntent = useCallback(
+    (committed: unknown) => {
+      const fetching = previewServerFetchingRef.current;
+      const answers = previewServerAnswersRef.current;
+      const generation =
+        typeof committed === "number" && Number.isSafeInteger(committed)
+          ? committed
+          : null;
+      const pending = previewRestartIntentRef.current;
+      previewRestartIntentRef.current = {
+        generation:
+          pending?.generation != null && generation !== null
+            ? Math.max(pending.generation, generation)
+            : (generation ?? pending?.generation ?? null),
+        staleThrough: fetching ? answers + 1 : answers,
+        actedThrough: answers,
+      };
+      // Not joined to a start already out: its answer is judged first.
+      if (!fetching) dispatchPreviewLifecycle({ type: "manual-recovery" });
+    },
+    [dispatchPreviewLifecycle],
+  );
   // What the client-only preview cannot run in this Theme, as the start that
   // is serving it reported when it started; null for the full Start preview.
   // Not recomputed on file apply: the notice says it reflects that start.
@@ -7928,6 +7986,20 @@ export function VisualEditorShell({
   /** For the preview message handler, which is not rebuilt for it. */
   const themeRouteRegistryRef = useRef(themeRouteRegistry);
   themeRouteRegistryRef.current = themeRouteRegistry;
+  /**
+   * Why Design may not rewrite the route file the registry names for a page
+   * (a Theme with its own Start config, whose route map nothing proves yet;
+   * route-file-targeting.ts), or null. Read at the moment of each write.
+   */
+  const routeFileTargetingRefusalRef = useRef<string | null>(null);
+  routeFileTargetingRefusalRef.current = useMemo(
+    () =>
+      routeFileTargetingRefusal({
+        framework: context.theme.framework,
+        files: effectiveThemeFiles,
+      }),
+    [context.theme.framework, effectiveThemeFiles],
+  );
   /** The files an Astro canvas location is checked against; see below. */
   const effectiveThemeFilesRef = useRef(effectiveThemeFiles);
   effectiveThemeFilesRef.current = effectiveThemeFiles;
@@ -10225,6 +10297,31 @@ export function VisualEditorShell({
     previewServer.data?.success === true
       ? previewServer.data.data.sourceGeneration
       : undefined;
+  // The restart a saved config is owed (`notePreviewRestartIntent`), judged
+  // on each start answer.
+  useEffect(() => {
+    const intent = previewRestartIntentRef.current;
+    if (!intent || previewServer.isFetching) return;
+    const answers = previewServerAnswers;
+    if (answers <= intent.actedThrough) return;
+    const decided = previewRestartIntentDecision(intent, {
+      answers,
+      succeeded: previewStartSucceeded,
+      sourceGeneration: previewStartGeneration,
+    });
+    if (decided === "confirmed") {
+      previewRestartIntentRef.current = null;
+      return;
+    }
+    previewRestartIntentRef.current = { ...intent, actedThrough: answers };
+    dispatchPreviewLifecycle({ type: "manual-recovery" });
+  }, [
+    dispatchPreviewLifecycle,
+    previewServerAnswers,
+    previewServer.isFetching,
+    previewStartGeneration,
+    previewStartSucceeded,
+  ]);
   useEffect(() => {
     const waiting = pageAddStartSyncRef.current;
     if (waiting === null) return;
@@ -12587,11 +12684,18 @@ export function VisualEditorShell({
         });
       }
 
+      if (result.file && isThemePreviewRestartPath(filePath)) {
+        notePreviewRestartIntent(
+          (result.file as { sourceGeneration?: unknown }).sourceGeneration,
+        );
+      }
+
       return result.file;
     },
     [
       getScopedOpKey,
       markWorkspaceError,
+      notePreviewRestartIntent,
       saveThemeFileSequentially,
       themeFiles,
       updateWorkspaceLocal,
@@ -17699,6 +17803,12 @@ export function VisualEditorShell({
           message: "The active template has no source-authored route.",
         };
       }
+      if (routeFileTargetingRefusalRef.current) {
+        return {
+          success: false,
+          message: routeFileTargetingRefusalRef.current,
+        };
+      }
       const binding = sectionModel.bindings.get(sectionId);
       if (binding?.owner !== "page") {
         return {
@@ -18012,6 +18122,12 @@ export function VisualEditorShell({
         return {
           success: false,
           message: "The active template has no source-authored route.",
+        };
+      }
+      if (routeFileTargetingRefusalRef.current) {
+        return {
+          success: false,
+          message: routeFileTargetingRefusalRef.current,
         };
       }
       if (activeTemplate) await flushTemplatePendingProps();
@@ -22904,6 +23020,9 @@ export function VisualEditorShell({
       if (!activeThemeRoute) {
         throw new Error("The active template has no source-authored route.");
       }
+      if (routeFileTargetingRefusalRef.current) {
+        throw new Error(routeFileTargetingRefusalRef.current);
+      }
       if (activeTemplate) await flushTemplatePendingProps();
       if (layoutTemplate) await flushTemplatePendingProps(layoutTemplate.id);
       if (!hasCurrentSectionPresentation()) {
@@ -23211,6 +23330,9 @@ export function VisualEditorShell({
       if (!activeThemeRoute) {
         throw new Error("The active template has no source-authored route.");
       }
+      if (routeFileTargetingRefusalRef.current) {
+        throw new Error(routeFileTargetingRefusalRef.current);
+      }
       if (activeTemplate) await flushTemplatePendingProps();
       if (layoutTemplate) await flushTemplatePendingProps(layoutTemplate.id);
       const routeFile = effectiveThemeFiles.find(
@@ -23363,6 +23485,9 @@ export function VisualEditorShell({
 
   const handleBindSection = useCallback(
     async (candidate: ThemeUnboundRouteSection) => {
+      if (routeFileTargetingRefusalRef.current) {
+        throw new Error(routeFileTargetingRefusalRef.current);
+      }
       const isLayoutCandidate =
         layoutSections.some(
           (section) => section.routeSourcePath === candidate.routeSourcePath,

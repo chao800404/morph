@@ -693,7 +693,7 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
   });
 
   it.each(["vite.config.ts", "wrangler.jsonc", "wrangler.toml"])(
-    "restarts the preview after saving the Theme's own %s, which no sync applies",
+    "leaves the restart after saving the Theme's own %s to the shell's save boundary",
     async (path) => {
       const config: StorefrontThemeFileDTO = {
         ...file,
@@ -720,7 +720,10 @@ describe("EditorCodeWorkspace transient Monaco drafts", () => {
       fireEvent.click(screen.getByRole("button", { name: /Save/ }));
 
       await waitFor(() => expect(onSaveFile).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(onRestartPreview).toHaveBeenCalledTimes(1));
+      // The boundary (`handleUnifiedSaveFile`) records and drives it, so a
+      // second restart is not asked for here (Codex A-1 review P2).
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(onRestartPreview).not.toHaveBeenCalled();
     },
   );
 
