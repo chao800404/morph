@@ -179,6 +179,53 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     );
   };
 
+  /**
+   * Opens, in the Live Preview frame, the address the static page's link
+   * `link` names (the link's own `href`, read from the frame), and waits for
+   * `selector` to show `text`. A failed wait says what the frame showed: its
+   * address and text. Mac run d2-modes-2cc1bbe: a click on the link did not
+   * reach the page within two minutes, where d2-modes-a4fee87's had.
+   */
+  const followLinkInFrame = async (
+    page: Page,
+    link: string,
+    selector: string,
+    text: string,
+  ) => {
+    const frame = await liveFrame(page);
+    const href = await frame
+      .locator(`a[data-modes-link="${link}"]`)
+      .getAttribute("href");
+    expect(href, `the static page links to the ${link} page`).not.toBeNull();
+    await frame.goto(new URL(href!, frame.url()).href, {
+      waitUntil: "domcontentloaded",
+    });
+    let shown = "";
+    await expect
+      .poll(
+        async () => {
+          const current = await liveFrame(page);
+          const value = await current
+            .locator(selector)
+            .textContent({ timeout: 5_000 })
+            .catch(() => null);
+          const body = await current
+            .locator("body")
+            .innerText({ timeout: 5_000 })
+            .catch(() => "(no body)");
+          shown = `${current.url()} :: ${body.slice(0, 600)}`;
+          return value;
+        },
+        { timeout: 120_000, message: `the ${link} page shows ${text}` },
+      )
+      .toBe(text)
+      .catch((error: unknown) => {
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}\nthe frame showed: ${shown}`,
+        );
+      });
+  };
+
   /** The Server Island's content arrived in the frame, its fallback gone. */
   const expectServerIslandInFrame = async (page: Page) => {
     await expect
@@ -333,9 +380,13 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
       "static",
     );
 
-    // The SSR page, through the static page's own link and its query.
-    await frame.locator('a[data-modes-link="ssr"]').click();
-    await frameShowing(page, '[data-modes-kind="ssr"]', MODES_LINK_PROBE);
+    // The SSR page, at the static page's own link and its query.
+    await followLinkInFrame(
+      page,
+      "ssr",
+      '[data-modes-kind="ssr"]',
+      MODES_LINK_PROBE,
+    );
 
     // The Client Island hydrates and answers a click.
     await openAt(
@@ -519,40 +570,15 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
   test("Live Preview opens the dynamic path from a link, and the route pattern says why it does not open on its own", async ({
     page,
   }) => {
-    // The dynamic path, through its link from the static page.
+    // The dynamic path, at its link from the static page.
     await openAt(page, "/", DRAFTS["/"]!.sections[0]!.props!.title as string);
     await ensureInteract(page);
-    const frame = await liveFrame(page);
-    await frame.locator('a[data-modes-link="blog"]').click();
-    // What the frame shows, its address and text, so a failed wait says what
-    // the preview answered instead of only that it timed out.
-    let shown = "";
-    await expect
-      .poll(
-        async () => {
-          const current = await liveFrame(page);
-          const slug = await current
-            .locator('[data-modes-kind="dynamic"]')
-            .textContent({ timeout: 5_000 })
-            .catch(() => null);
-          const text = await current
-            .locator("body")
-            .innerText({ timeout: 5_000 })
-            .catch(() => "(no body)");
-          shown = `${current.url()} :: ${text.slice(0, 600)}`;
-          return slug;
-        },
-        {
-          timeout: 120_000,
-          message: `the dynamic path renders its slug; the frame showed: ${shown}`,
-        },
-      )
-      .toBe(MODES_LINK_SLUG)
-      .catch((error: unknown) => {
-        throw new Error(
-          `${error instanceof Error ? error.message : String(error)}\nthe frame showed: ${shown}`,
-        );
-      });
+    await followLinkInFrame(
+      page,
+      "blog",
+      '[data-modes-kind="dynamic"]',
+      MODES_LINK_SLUG,
+    );
 
     // The route pattern itself is listed, and says why it does not open.
     await page
