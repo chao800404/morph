@@ -156,6 +156,13 @@ const STAGE3_JOBS = {
       target: "preview-start-two-tab-race.mjs",
     },
     {
+      label: "preview start failure diagnostics",
+      id: "preview_start_failure_diagnostics",
+      window: "preview-start-failure-diagnostics",
+      spec: "preview-start-failure-diagnostics.spec.ts",
+      target: "preview-start-failure-diagnostics.mjs",
+    },
+    {
       label: "native content dependency",
       id: "native_content_dependency",
       window: "native-content-dependency",
@@ -843,7 +850,7 @@ const E2E_JOBS = {
   "editor-e2e-container-publish": 64,
   "editor-e2e-container-starter-publish": 55,
   "editor-e2e-container-render-modes": 63,
-  "editor-e2e-container-preview": 58,
+  "editor-e2e-container-preview": 68,
 };
 /**
  * The two Docker-free shard jobs run in the pinned Playwright image and have
@@ -893,8 +900,8 @@ test("each E2E job's limit is its setup, Chromium install limit (or image setup 
     const upload = steps.find((step) => /uses: actions\/upload-artifact@v4/.test(step));
     assert.ok(upload && /^ {8}if: always\(\)$/m.test(upload), key + ": the upload runs always");
   }
-  // 2 shard/full Start steps + the Stage 3 jobs' 18 container runs.
-  assert.equal(limits.length, 2 + 18);
+  // 2 shard/full Start steps + the Stage 3 jobs' 19 container runs.
+  assert.equal(limits.length, 2 + 19);
 });
 
 /**

@@ -771,6 +771,10 @@ let teardown = null;
 /** Files the teardown copies out of the state directory before removing it. */
 const keptAfterTeardown = [];
 
+/** A dev server line kept in `preview-start.log` (see where it is written). */
+const PREVIEW_START_RECORD_LINE =
+  /"scope":"storefront\.preview\.start"|\[preview-observe\] (?:start|fail-closed|failure-diagnostics) \{/;
+
 /**
  * Stops everything this run started, once, however the run ends.
  *
@@ -2030,6 +2034,21 @@ async function main() {
   const lateDependencyReoptimizations = [];
   let suiteStarted = false;
 
+  // The dev server's Live Preview start record: the `storefront.preview.start`
+  // failure lines and the `[preview-observe]` start, fail-closed and
+  // failure-diagnostics lines. Echoed as before; also kept in the state
+  // directory, where a container spec reads the failure a start answered
+  // with (its answer carries only a reference), and beside the report so CI
+  // uploads it. Nothing else of the dev server's output is kept.
+  const previewStartLog = path.join(stateDir, "preview-start.log");
+  await writeFile(previewStartLog, "");
+  if (process.env.MORPH_E2E_REPORT_PATH) {
+    keptAfterTeardown.push({
+      from: previewStartLog,
+      to: `${report}.preview-start.log`,
+    });
+  }
+
   log(`starting the dev server on ${DEV_PORT}`);
   start(
     "dev server",
@@ -2046,6 +2065,13 @@ async function main() {
       ...astroParserEnv,
     },
     (line) => {
+      if (PREVIEW_START_RECORD_LINE.test(line)) {
+        try {
+          appendFileSync(previewStartLog, `${line}\n`);
+        } catch {
+          // Evidence only: a line not kept must not stop the output being read.
+        }
+      }
       if (suiteStarted) {
         const event = parseLateDependencyReoptimization(line);
         if (event) {

@@ -7402,6 +7402,10 @@ describe("explaining a dev server that never served", () => {
     // Answers the start's own lookup, then hangs once Vite was launched.
     (harness.session as { listProcesses?: unknown }).listProcesses = () =>
       harness.commands.length > 0 ? new Promise(() => {}) : Promise.resolve([]);
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((line) => {
+      logged.push(String(line));
+    });
     const startedAt = Date.now();
     const result = await startWith(
       harness,
@@ -7411,8 +7415,19 @@ describe("explaining a dev server that never served", () => {
         requestTrace: true,
         failureDiagnosticsTimeoutMs: 100,
       },
-    );
+    ).finally(() => spy.mockRestore());
     const elapsed = Date.now() - startedAt;
+    // The event says how long the diagnostics took, and their bound.
+    const prefix = "[preview-observe] failure-diagnostics ";
+    const event = logged
+      .filter((line) => line.startsWith(prefix))
+      .map((line) => JSON.parse(line.slice(prefix.length)))[0];
+    expect(event).toMatchObject({
+      processId: "proc-1",
+      waitOutcome: "timeout",
+      diagnosticsTimeoutMs: 100,
+    });
+    expect(event.diagnosticsMs).toBeLessThan(1_000);
 
     expect(result.ok).toBe(false);
     if (result.ok) return;

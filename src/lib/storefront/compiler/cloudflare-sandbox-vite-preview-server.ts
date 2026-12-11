@@ -2491,6 +2491,7 @@ export class CloudflareSandboxVitePreviewServer {
         process: PreviewServerProcess | null | undefined,
         waitOutcome: "timeout" | "exited",
       ) => {
+        const diagnosticsStartedAt = Date.now();
         const lines = await collectPreviewServerFailureDiagnostics({
           session: session!,
           processId,
@@ -2518,6 +2519,11 @@ export class CloudflareSandboxVitePreviewServer {
           attemptId: observation.attemptId,
           previewId: input.previewId,
           processId: processId ?? null,
+          waitOutcome,
+          // From the end of the ready wait to here: what the diagnostics
+          // added to the failure's answer, and its bound.
+          diagnosticsMs: Date.now() - diagnosticsStartedAt,
+          diagnosticsTimeoutMs: this.failureDiagnosticsTimeoutMs,
           lines,
         });
       };

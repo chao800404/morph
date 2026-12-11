@@ -53,6 +53,7 @@ export const KNOWN_WINDOWS = Object.freeze([
   "start-container-content-sync",
   "starter-upgrade-case-e",
   "preview-start-two-tab-race",
+  "preview-start-failure-diagnostics",
   "native-content-dependency",
 ]);
 const KNOWN_MARKERS = Object.freeze(
