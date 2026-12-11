@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  finalDocumentRoutePaths,
   planRouteDocumentRollback,
   type PageDocumentPlacement,
 } from "./route-document-moves";
@@ -152,5 +153,24 @@ describe("planRouteDocumentRollback", () => {
       if (plan.ok) return;
       expect(plan.message).toContain("/company");
     });
+  });
+});
+
+describe("finalDocumentRoutePaths", () => {
+  it("places a document moved along a chain at its last hop, not its first", () => {
+    const plan = planRouteDocumentRollback({
+      documents: [routeDocument("about", "/c")],
+      // Newest first: /a -> /b, then /b -> /c.
+      movesSinceRevision: [
+        { fromRoutePath: "/b", toRoutePath: "/c" },
+        { fromRoutePath: "/a", toRoutePath: "/b" },
+      ],
+      revisionRoutePaths: new Set(["/a", "/b"]),
+    });
+    if (!plan.ok) throw new Error(plan.message);
+    expect(plan.documentMoves.map((move) => move.toRoutePath)).toEqual(["/b", "/a"]);
+    expect(finalDocumentRoutePaths(plan.documentMoves)).toEqual(
+      new Map([["about", "/a"]]),
+    );
   });
 });

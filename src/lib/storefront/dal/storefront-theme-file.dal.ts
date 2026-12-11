@@ -37,7 +37,9 @@ import {
   routeSourcePathInfo,
 } from "../theme-framework/theme-routes";
 import {
+  finalDocumentRoutePaths,
   planRouteDocumentRollback,
+  type RouteDocumentMove,
   type RouteDocumentRollbackPlan,
 } from "../route-document-moves";
 import {
@@ -394,6 +396,13 @@ async function prepareAstroHiddenSourceGuard(args: {
     readonly Readonly<{ path: string; content: string | null }>[]
   >;
   routeMoves?: ReadonlyArray<{ fromRoutePath: string; toRoutePath: string }>;
+  /**
+   * A rollback's ordered Document moves (`planRouteDocumentRollback`): each
+   * template is judged where its last move leaves it, so a chain lands at
+   * its final page (Codex D2 diff review, finding 8). Takes the place of
+   * `routeMoves` for the templates it moves.
+   */
+  documentMoves?: readonly RouteDocumentMove[];
 }) {
   if (args.framework !== "astro") return null;
   const hidden = await readThemeHiddenDraftSections(args.themeId);
@@ -402,14 +411,16 @@ async function prepareAstroHiddenSourceGuard(args: {
   const moved = new Map(
     (args.routeMoves ?? []).map((move) => [move.fromRoutePath, move.toRoutePath]),
   );
+  const finalPlacement = finalDocumentRoutePaths(args.documentMoves ?? []);
   const judged = await findAstroHiddenSectionsUnguarded({
     files: await args.prospective(),
     hidden: hidden.map((section) => ({
       ...section,
       templateRoutePath:
-        section.templateRoutePath !== null
+        finalPlacement.get(section.templateId) ??
+        (section.templateRoutePath !== null
           ? (moved.get(section.templateRoutePath) ?? section.templateRoutePath)
-          : null,
+          : null),
     })),
     binding: astroParserBindingFrom(env),
   });
@@ -2608,7 +2619,9 @@ export const storefrontThemeFileDal = {
       storefrontId,
       themeId,
       framework: await readOwnedThemeFramework(storefrontId, themeId),
-      routeMoves: routeDocuments.pathMoves,
+      // A Document's final page after the plan's ordered moves, never one
+      // hop: `pathMoves` chained (/c → /b, /b → /a) would read /b.
+      documentMoves: routeDocuments.documentMoves,
       prospective: async () =>
         snapshot.flatMap((file) =>
           isBinaryThemeFile(file)

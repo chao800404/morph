@@ -47,6 +47,19 @@ export type RouteDocumentRollbackPlan =
     }
   | { ok: false; message: string };
 
+/**
+ * Where each document a plan carries ends up: its last move, by template id,
+ * applying the plan's ordered moves. A chain (`/c → /b`, then `/b → /a`)
+ * lands at `/a`, never at the first hop.
+ */
+export function finalDocumentRoutePaths(
+  documentMoves: readonly RouteDocumentMove[],
+): ReadonlyMap<string, string> {
+  const final = new Map<string, string>();
+  for (const move of documentMoves) final.set(move.templateId, move.toRoutePath);
+  return final;
+}
+
 /** The documents that take `path`, by route or by name, in id order. */
 export function pageDocumentsTakingPath(
   documents: readonly PageDocumentPlacement[],

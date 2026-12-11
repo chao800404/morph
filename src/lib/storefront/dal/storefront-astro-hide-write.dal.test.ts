@@ -566,6 +566,59 @@ describe("workspace rollback after Hide (D5)", () => {
     });
   });
 
+  it("judges a chained move at the Document's final page: /a → /b → /about rolled back lands at /a (finding 8)", async () => {
+    // The revision served /a and /b; the route moved /a → /b, then /b →
+    // /about, carrying tpl-about. Rolling back undoes both moves, so the
+    // Document with the hidden section ends at /a, whose page cannot guard
+    // it, while /b's could.
+    const revisionFiles = (
+      sqlite
+        .prepare(
+          "SELECT path, content FROM storefront_theme_files WHERE deleted_at IS NULL AND path != ? ORDER BY path",
+        )
+        .all(ABOUT) as Array<{ path: string; content: string }>
+    ).concat([
+      {
+        path: "src/pages/a.astro",
+        content: ABOUT_EARLY.replace('pages.get("/about")', 'pages.get("/a")'),
+      },
+      {
+        path: "src/pages/b.astro",
+        content: ABOUT_PAGE.replace('pages.get("/about")', 'pages.get("/b")'),
+      },
+    ]);
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_revisions (id, storefront_id, theme_id, revision_number, source_generation, snapshot, created_at, updated_at)
+         VALUES ('revision-chain', 'storefront-a', 'theme-a', 9, 2, ?, 'now', 'now')`,
+      )
+      .run(
+        JSON.stringify(
+          revisionFiles.map((file) => ({
+            path: file.path,
+            content: file.content,
+            mimeType: "text/plain",
+            isEntry: false,
+          })),
+        ),
+      );
+    const move = sqlite.prepare(
+      `INSERT INTO storefront_theme_route_document_moves (id, theme_id, from_route_path, to_route_path, source_generation, sequence, created_at)
+       VALUES (?, 'theme-a', ?, ?, 3, ?, 'now')`,
+    );
+    move.run("move-1", "/a", "/b", 0);
+    move.run("move-2", "/b", "/about", 1);
+    const before = sourceState();
+    await expect(
+      storefrontThemeFileDal.rollbackToRevision(STOREFRONT, THEME, 9, {
+        expectedSourceGeneration: 3,
+      }),
+    ).rejects.toThrow(
+      /^THEME_HIDDEN_SECTION_UNGUARDED: The section "team" of the \/a page is hidden, .*early-computation/,
+    );
+    expect(sourceState()).toEqual(before);
+  });
+
   it("refuses a rollback a Hide raced, retryably", async () => {
     setAboutDraft({ team: true, intro: true });
     seedRevision(1, ABOUT_EARLY);
