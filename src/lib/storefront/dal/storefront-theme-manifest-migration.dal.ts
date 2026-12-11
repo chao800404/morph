@@ -392,6 +392,21 @@ export async function applyThemeManifestMigration(args: {
   if (!plan.manifestFile || !plan.sourceIndexAfter) {
     throw new Error("MANIFEST_MIGRATION_PLAN_INVALID: plan is not executable.");
   }
+  // An Astro Theme never had a legacy manifest, and this batch writes source
+  // without the D5 hidden-section check every other Astro source write
+  // carries (Codex D2 diff review). Refused here, and again in the batch
+  // (`framework` below) so a record changed meanwhile cannot slip through.
+  const recorded = await env.DATABASE.prepare(
+    `SELECT framework FROM storefront_themes
+      WHERE id = ?1 AND storefront_id = ?2 AND deleted_at IS NULL LIMIT 1`,
+  )
+    .bind(plan.themeId, plan.storefrontId)
+    .first<{ framework: string | null }>();
+  if (recorded?.framework === "astro") {
+    throw new Error(
+      "MANIFEST_MIGRATION_ASTRO_UNSUPPORTED: The legacy morph.theme.json migration is for TanStack Start Themes; an Astro Theme does not read that file, and Morph does not migrate it.",
+    );
+  }
 
   const now = new Date().toISOString();
   const statements = [
@@ -401,6 +416,7 @@ export async function applyThemeManifestMigration(args: {
           SELECT 1 FROM storefront_themes
           WHERE id = ?1 AND storefront_id = ?2
             AND source_generation = ?3 AND deleted_at IS NULL
+            AND (framework IS NULL OR framework <> 'astro')
         ) THEN 1 ELSE json('') END AS ok
       `,
     ).bind(plan.themeId, plan.storefrontId, plan.sourceGeneration),
