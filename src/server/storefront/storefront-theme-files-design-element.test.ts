@@ -241,6 +241,7 @@ beforeEach(() => {
       id text PRIMARY KEY NOT NULL,
       storefront_id text NOT NULL,
       name text NOT NULL,
+      framework text,
       status text NOT NULL,
       published_source_revision_id text,
       source_generation integer DEFAULT 1 NOT NULL,

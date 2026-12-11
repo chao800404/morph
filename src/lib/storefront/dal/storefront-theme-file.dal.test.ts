@@ -157,8 +157,19 @@ beforeEach(() => {
       type text NOT NULL,
       name text NOT NULL,
       route_path text,
+      document text NOT NULL DEFAULT '{"version":1,"sections":[]}',
+      draft_revision_id text,
       updated_at text NOT NULL,
       deleted_at text
+    );
+    CREATE TABLE storefront_theme_template_revisions (
+      id text PRIMARY KEY NOT NULL,
+      template_id text NOT NULL,
+      version integer NOT NULL,
+      document text NOT NULL,
+      created_by text,
+      created_at text NOT NULL,
+      published_at text
     );
     CREATE UNIQUE INDEX storefront_theme_templates_active_name_unique
       ON storefront_theme_templates (theme_id, type, name)
