@@ -36,8 +36,12 @@ const END = START + MOUNT.length;
 const FRONTMATTER_END = PAGE.indexOf("---", 3) + 3;
 const ID = `${NONCE}:2:${sha256(PAGE)}:${START}:${END}`;
 
-const planText = (page: Record<string, unknown>) =>
-  JSON.stringify({ version: ASTRO_HIDE_GUARD_VERSION, pages: [page] });
+/** A plan listing `page`, made of the snapshot `sources` (by default PAGE). */
+const planText = (
+  page: Record<string, unknown>,
+  sources: Record<string, string> = { [FILE]: sha256(PAGE) },
+) =>
+  JSON.stringify({ version: ASTRO_HIDE_GUARD_VERSION, pages: [page], sources });
 const guardedEntry = (overrides: Record<string, unknown> = {}) => ({
   path: FILE,
   routePath: "/",
@@ -152,22 +156,92 @@ describe("the Astro preview locate pass applies the Hide plan (D3)", () => {
       JSON.stringify({
         version: ASTRO_HIDE_GUARD_VERSION,
         pages: [unguardedEntry, unguardedEntry],
+        sources: {},
       }),
+      // No coverage, or coverage that is not a digest per source path.
+      JSON.stringify({ version: ASTRO_HIDE_GUARD_VERSION, pages: [unguardedEntry] }),
+      planText(unguardedEntry, { [FILE]: "x" }),
+      planText(unguardedEntry, { "astro.config.mjs": sha256(PAGE) }),
     ]) {
       await expect(
         runAstroPreviewLocatePlugin(PAGE, FILE, NONCE, text),
         String(text),
       ).rejects.toThrow(/^ASTRO_PREVIEW_HIDE_GUARD_FAILED: /);
     }
-    // Only route files read the plan.
+    // A component reads the plan too (its coverage is the plan's): without
+    // one it is not served either.
+    await expect(
+      runAstroPreviewLocatePlugin(PAGE, "src/components/Card.astro", NONCE, null),
+    ).rejects.toThrow(/^ASTRO_PREVIEW_HIDE_GUARD_FAILED: /);
+  });
+
+  it("fails closed for .astro text the plan was not made of, while any listed Document hides a section (finding 7, third)", async () => {
+    const MIRROR = "src/components/Mirror.astro";
+    const mirror = `---
+import { morph } from "@morph/sdk/astro";
+import Hero from "./Hero.astro";
+const home = await morph.pages.get("/");
+---
+<Hero {...home.hero} />
+`;
+    const uncoveredCheck = (file: string) =>
+      `throw new Error("ASTRO_PREVIEW_HIDE_UNGUARDED: ${file} is not the text this Live Preview's Hide plan was made of, and a section is hidden on " + MorphGateRoute$${NONCE});`;
+    // Another tab's component, absent from the plan's snapshot.
+    const component = await runAstroPreviewLocatePlugin(
+      mirror,
+      MIRROR,
+      NONCE,
+      planText(guardedEntry()),
+    );
+    if (component === null) throw new Error("not annotated");
+    expect(component).toContain(
+      `for (const MorphGateRoute$${NONCE} of [...["/"], Astro.url.pathname]) {`,
+    );
+    expect(component).toContain(uncoveredCheck(MIRROR));
     expect(
-      await runAstroPreviewLocatePlugin(
-        PAGE,
-        "src/components/Card.astro",
-        NONCE,
-        null,
+      compileAstroInNode(component, MIRROR).diagnostics.filter(
+        (d) => d.severity === "error",
       ),
-    ).not.toBeNull();
+    ).toEqual([]);
+    // The same text, covered by the plan: served as before.
+    const covered = await runAstroPreviewLocatePlugin(
+      mirror,
+      MIRROR,
+      NONCE,
+      planText(guardedEntry(), { [FILE]: sha256(PAGE), [MIRROR]: sha256(mirror) }),
+    );
+    expect(covered).not.toContain(GATE);
+    // A page the plan lists, with text another tab synced: no guard, both checks.
+    const PAGE_B = "src/pages/about.astro";
+    const page = await runAstroPreviewLocatePlugin(
+      PAGE,
+      PAGE_B,
+      NONCE,
+      planText(guardedEntry(), { [FILE]: sha256(PAGE), [PAGE_B]: sha256("old") }),
+    );
+    if (page === null) throw new Error("not annotated");
+    expect(page).not.toContain(".pages.isHidden(");
+    expect(page).toContain(uncoveredCheck(PAGE_B));
+    expect(page.split(`import { morph as ${GATE} }`)).toHaveLength(2);
+    const listedChanged = await runAstroPreviewLocatePlugin(
+      PAGE,
+      FILE,
+      NONCE,
+      planText(guardedEntry(), { [FILE]: sha256("old") }),
+    );
+    if (listedChanged === null) throw new Error("not annotated");
+    expect(listedChanged).not.toContain(".pages.isHidden(");
+    expect(listedChanged).toContain(check([]));
+    expect(listedChanged).toContain(uncoveredCheck(FILE));
+    expect(
+      compileAstroInNode(listedChanged, FILE).diagnostics.filter(
+        (d) => d.severity === "error",
+      ),
+    ).toEqual([]);
+    // A plan listing no page has no Document Core would hide: nothing added.
+    expect(
+      await runAstroPreviewLocatePlugin(mirror, MIRROR, NONCE, EMPTY_ASTRO_HIDE_PLAN_TEXT),
+    ).not.toContain(GATE);
   });
 
   it("fails a listed page it cannot transform, instead of serving it unannotated", async () => {

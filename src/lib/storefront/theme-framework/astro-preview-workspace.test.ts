@@ -225,6 +225,8 @@ describe("an Astro Live Preview workspace and Hide (D3)", () => {
     for (const page of failClosed.pages) {
       expect(page).toMatchObject({ sites: [], sha256: null });
     }
+    // Nothing covered either: every .astro file is checked (finding 7).
+    expect((failClosed as unknown as { sources: unknown }).sources).toEqual({});
     const plan = {
       version: ASTRO_HIDE_GUARD_VERSION,
       pages: [
@@ -236,6 +238,7 @@ describe("an Astro Live Preview workspace and Hide (D3)", () => {
           sites: [{ start: 10, end: 20, slot: "hero" }],
         },
       ],
+      sources: { "src/pages/index.astro": "a".repeat(64) },
     } as const;
     const given = planAstroPreviewWorkspace(input(files, { astroHidePlan: plan }));
     if (!given.ok) throw new Error(given.errorMessage);

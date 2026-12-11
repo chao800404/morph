@@ -18,6 +18,7 @@ import {
   astroHidePlanVerdict,
   astroHidePreviewPlanFrom,
   astroHidePreviewPlanText,
+  astroHidePreviewSources,
   planAstroHideGuards,
   planAstroHidePreviewGuards,
 } from "./astro-hide-plan";
@@ -198,14 +199,21 @@ describe("the Live Preview's Hide plan (D3 design §2.4)", () => {
       frontmatterEnd: null,
       sites: [],
     });
-    // The file's text is stable: the same plan is the same bytes.
+    // The file's text is stable: the same snapshot is the same bytes. (It
+    // used to compare a snapshot without the dynamic page; the plan now
+    // records every .astro file it covers, so that is another plan.)
     expect(astroHidePreviewPlanText(plan)).toBe(
       astroHidePreviewPlanText(
         await planAstroHidePreviewGuards({
           binding: parser.binding,
-          files: files([
+          files: [...files([
             { path: "src/pages/plain.astro", content: "<p>plain</p>\n" },
-          ]),
+            {
+              path: "src/pages/[slug].astro",
+              content:
+                "---\nexport function getStaticPaths() { return []; }\n---\n<p />\n",
+            },
+          ])].reverse(),
         }),
       ),
     );
@@ -220,6 +228,23 @@ describe("the Live Preview's Hide plan (D3 design §2.4)", () => {
     for (const page of plan.pages) {
       expect(page).toMatchObject({ sha256: null, frontmatterEnd: null, sites: [] });
     }
-    expect(astroHidePreviewPlanFrom(files(), null)).toEqual(plan);
+    expect(
+      astroHidePreviewPlanFrom(files(), null, await astroHidePreviewSources(files())),
+    ).toEqual(plan);
+  });
+
+  it("records its coverage: the sha256 of every .astro file under src/ it was made of", async () => {
+    const plan = await planAstroHidePreviewGuards({
+      binding: parser.binding,
+      files: files([{ path: "src/lib/read.ts", content: "export {};\n" }]),
+    });
+    expect(plan.sources).toEqual({
+      [D3_HERO_PATH]: await astroSourceDigest(D3_HERO),
+      [ABOUT]: await astroSourceDigest(ABOUT_PAGE),
+      [INDEX]: await astroSourceDigest(INDEX_PAGE),
+    });
+    expect(JSON.parse(astroHidePreviewPlanText(plan)).sources).toEqual(plan.sources);
+    // Without a plan's own files, nothing is covered.
+    expect(astroHidePreviewPlanFrom(files(), null).sources).toEqual({});
   });
 });

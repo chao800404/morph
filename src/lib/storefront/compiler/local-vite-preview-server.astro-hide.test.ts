@@ -220,6 +220,40 @@ describe.skipIf(!available)(
       expectNothingOfTheHero((await home()).html);
     });
 
+    it("fails a page the plan was not made with (another tab's sync) while a section is hidden, and serves it once nothing is", async () => {
+      // Codex D2 diff review, finding 7 (third): a page synced into the
+      // workspace by another tab, absent from the snapshot this plan was
+      // made of, reading the hidden section's Document.
+      const MIRROR = "src/pages/mirror.astro";
+      const mirror = PAGE.replace("data-beside", "data-mirror");
+      const mirrorPage = async () => {
+        const response = await fetch(`${origin}/mirror`);
+        return { status: response.status, html: await response.text() };
+      };
+      await server.writeFiles(PREVIEW_ID, [{ path: MIRROR, content: mirror }]);
+      try {
+        await expect
+          .poll(async () => (await mirrorPage()).status, { timeout: 20_000 })
+          .not.toBe(404);
+        const hidden = await mirrorPage();
+        expect(hidden.status).not.toBe(200);
+        expectNothingOfTheHero(hidden.html);
+        expect(hidden.html).toContain("ASTRO_PREVIEW_HIDE_UNGUARDED");
+        // Nothing hidden: the uncovered page is served as written.
+        expect(
+          await server.writeContent(PREVIEW_ID, await snapshot(false, 10)),
+        ).toMatchObject({ applied: true, ticket: 10 });
+        await expect
+          .poll(async () => (await mirrorPage()).html, { timeout: 10_000 })
+          .toContain(SHOWN_TITLE);
+      } finally {
+        await fs.rm(path.join(workspace, MIRROR), { force: true });
+        expect(
+          await server.writeContent(PREVIEW_ID, await snapshot(true, 11)),
+        ).toMatchObject({ applied: true, ticket: 11 });
+      }
+    });
+
     it("fails the response, showing nothing of the section, with a malformed plan", async () => {
       const planFile = path.join(workspace, ASTRO_HIDE_PREVIEW_PLAN_PATH);
       const plan = await fs.readFile(planFile, "utf8");

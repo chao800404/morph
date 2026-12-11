@@ -27,6 +27,7 @@ import { astroPreviewLocatePluginSource } from "@/lib/storefront/theme-framework
 export const EMPTY_ASTRO_HIDE_PLAN_TEXT = JSON.stringify({
   version: ASTRO_HIDE_GUARD_VERSION,
   pages: [],
+  sources: {},
 });
 
 const HERE = dirname(fileURLToPath(import.meta.url));

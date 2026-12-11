@@ -267,7 +267,33 @@ export type AstroHidePreviewPage = Readonly<{
 export type AstroHidePreviewPlan = Readonly<{
   version: typeof ASTRO_HIDE_GUARD_VERSION;
   pages: readonly AstroHidePreviewPage[];
+  /**
+   * sha256 of every `.astro` file under `src/` in the snapshot the plan was
+   * made of, by path: the plan's coverage. An `.astro` file the dev server
+   * serves with other text (another tab's sync at the same generation, a
+   * page added since) was never judged by the plan, so the locate plugin
+   * fails it while any Document the plan lists hides a section (Codex D2
+   * diff review, finding 7, third). Empty when the plan could not be made.
+   */
+  sources: Readonly<Record<string, string>>;
 }>;
+
+/** The files a preview plan's coverage names: `.astro` under `src/`. */
+const isCoveredAstroSource = (path: string) =>
+  path.startsWith("src/") && path.endsWith(".astro");
+
+/** The plan's coverage of one snapshot: each `src/**.astro` file's sha256. */
+export async function astroHidePreviewSources(
+  files: readonly SourceFile[],
+): Promise<Record<string, string>> {
+  const sources: Record<string, string> = {};
+  for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
+    if (isCoveredAstroSource(file.path)) {
+      sources[file.path] = await astroSourceDigest(file.content);
+    }
+  }
+  return sources;
+}
 
 /**
  * Every static `.astro` page of the registry, a path two files serve
@@ -300,12 +326,15 @@ function astroHidePreviewPages(
 export function astroHidePreviewPlanFrom(
   files: readonly SourceFile[],
   result: AstroHidePlanResult | null,
+  /** `astroHidePreviewSources(files)`; none covers nothing (fail closed). */
+  sources: Readonly<Record<string, string>> = {},
 ): AstroHidePreviewPlan {
   const planned = new Map(
     result?.ok ? result.plan.pages.map((page) => [page.path, page]) : [],
   );
   return {
     version: ASTRO_HIDE_GUARD_VERSION,
+    sources,
     pages: astroHidePreviewPages(files).map((page) => {
       const guarded = planned.get(page.sourcePath);
       return guarded && guarded.routePath === page.path
@@ -339,7 +368,11 @@ export async function planAstroHidePreviewGuards(args: {
     // Anything the plan could not finish is no plan: fail closed.
     result = null;
   }
-  return astroHidePreviewPlanFrom(args.files, result);
+  return astroHidePreviewPlanFrom(
+    args.files,
+    result,
+    await astroHidePreviewSources(args.files),
+  );
 }
 
 /** The plan file's text: stable key order, so an unchanged plan is unchanged bytes. */
@@ -357,6 +390,11 @@ export function astroHidePreviewPlanText(plan: AstroHidePreviewPlan): string {
         slot: site.slot,
       })),
     })),
+    sources: Object.fromEntries(
+      Object.keys(plan.sources)
+        .sort()
+        .map((path) => [path, plan.sources[path]]),
+    ),
   })}\n`;
 }
 
