@@ -13,7 +13,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   boundRouteRecordRead,
   judgeStartRouteManifest,
@@ -180,13 +180,24 @@ describe("the local Start preview records the route manifest", () => {
       await readLocalRouteRecord(path.join(record, "route-manifest.json")),
     ).toEqual({ kind: "absent" });
 
-    // The running preview's own oversized record is refused the same way.
+    // The watcher can atomically replace the live record after the route
+    // sync above. Give this preview's open the oversized file we control,
+    // keeping the real flags, file descriptor, bounded read and close.
     const root = server.workspaceRootFor(PREVIEW_ID);
     const own = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
-    const kept = await fs.readFile(own, "utf8");
-    await fs.writeFile(own, "x".repeat(256 * 1024 + 1));
-    expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
-    await fs.writeFile(own, kept);
+    const open = fs.open;
+    const opens = vi.spyOn(fs, "open").mockImplementation((file, flags, mode) =>
+      open(file === own ? record : file, flags, mode),
+    );
+    try {
+      expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
+      const index = opens.mock.calls.findIndex(([file]) => file === own);
+      expect(index).toBeGreaterThanOrEqual(0);
+      // An open failure would also give null.
+      await expect(opens.mock.results[index].value).resolves.toBeDefined();
+    } finally {
+      opens.mockRestore();
+    }
 
     expect(await boundRouteRecordRead(new Promise(() => {}), 20)).toEqual({
       kind: "timeout",
