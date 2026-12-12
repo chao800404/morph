@@ -1196,26 +1196,26 @@ test.describe("Start preview content sync on the container transport", () => {
       const deleteButtons = page.getByRole("button", {
         name: /^Delete page \/e2e-early-/,
       });
-      while ((await deleteButtons.count()) > 0) {
-        const button = deleteButtons.first();
-        const label = await button.getAttribute("aria-label");
-        await button.evaluate((element) =>
-          (element as HTMLButtonElement).click(),
-        );
+      // A preview restart can briefly restore a deleted row. Snapshot the
+      // targets once so a stale row cannot trigger a third delete.
+      const labels = await deleteButtons.evaluateAll((buttons) =>
+        buttons.map((button) => button.getAttribute("aria-label")),
+      );
+      for (const label of labels) {
+        if (!label) throw new Error("Missing test page delete label");
+        const button = page.getByRole("button", { name: label, exact: true });
+        await button.click();
         const confirmation = page.getByRole("alertdialog");
         await expect(confirmation).toBeVisible();
         await confirmation
           .getByRole("button", { name: "Delete page", exact: true })
           .click();
-        if (label) {
-          await expect(
-            page.getByRole("button", { name: label, exact: true }),
-          ).toHaveCount(0, { timeout: 60_000 });
-        }
+        await expect(button).toHaveCount(0, { timeout: 60_000 });
         await expect(page.getByText("Loading React preview…")).toHaveCount(0, {
           timeout: 120_000,
         });
       }
+      await expect(deleteButtons).toHaveCount(0, { timeout: 60_000 });
     };
 
     const addPage = async (routePath: string) => {
@@ -1378,7 +1378,7 @@ test.describe("Start preview content sync on the container transport", () => {
       holdStarts = false;
       releaseStarts();
       await page.unroute("**/_serverFn/**").catch(() => undefined);
-      await removeTestPages().catch(() => undefined);
+      await removeTestPages();
     }
   });
 });
