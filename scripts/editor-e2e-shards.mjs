@@ -152,6 +152,8 @@ export const EDITOR_SHARDS = [
     "preview-revocation-timeline.spec.ts",
     "native-compat-published.spec.ts",
     "native-content-dependency.spec.ts",
+    // Requires the native Start build and an isolated container or trusted sidecar.
+    "native-official-acceptance.spec.ts",
     "native-publish-acceptance.spec.ts",
     "native-ssr-publish-acceptance.spec.ts",
     "performance.spec.ts",

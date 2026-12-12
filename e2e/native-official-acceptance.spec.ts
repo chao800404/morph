@@ -38,11 +38,13 @@ import {
  * `MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED=1` (in `.dev.vars`, or exported for the
  * runner, whose children inherit it); without it the preview is refused with
  * `NATIVE_PREVIEW_LOCAL_UNTRUSTED`, by design. Not
- * wired into a CI job or container target yet (owner-gated).
+ * wired into a CI job yet. The container target verifies the exact title.
  */
+const PREVIEW_RUNTIME = process.env.MORPH_E2E_PREVIEW_RUNTIME;
+
 test.skip(!EDITOR_PATH, "Set E2E_EDITOR_PATH to a seeded editor store.");
 test.skip(
-  process.env.MORPH_E2E_PREVIEW_RUNTIME !== "start",
+  PREVIEW_RUNTIME !== "start",
   "The author's config runs only in the Start preview runtime.",
 );
 
