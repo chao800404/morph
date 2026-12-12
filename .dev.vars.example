@@ -32,6 +32,10 @@ PUBLIC_URL=http://localhost:3000
 # EMAIL_SUPPORT_ADDRESS=help@your-support-domain
 # Create local secret files with umask 077; verify their mode is 600.
 
+# Local published Start renders need a signing key even with local-direct.
+# Generate a private value with openssl rand -hex 32 and keep it in .dev.vars.
+# THEME_PREVIEW_SECRET=
+
 # Storefront domains and Theme Worker deployment.
 #
 # Leave these UNSET for local work. With real values set, activating a release

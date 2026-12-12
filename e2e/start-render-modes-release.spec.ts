@@ -5,7 +5,6 @@ import {
   RENDER_MODE_RELEASE_PATH,
   renderModeDefault,
   renderModePath,
-  renderModeRendered,
   renderModeSlot,
 } from "../src/lib/storefront/compat/render-modes-theme";
 import { EDITOR_PATH, enableSelection } from "./helpers";
@@ -32,6 +31,7 @@ import {
 } from "./helpers/start-render-modes";
 import {
   DOMAINS,
+  RELEASES,
   latestRelease,
   openEditor,
   openPublish,
@@ -71,7 +71,8 @@ import type { ThemeScope } from "./native-compat";
  *      hydrated DOM, and the build's content answers;
  *   2. publish (every route, SSR), then the public site through Core: each
  *      route's HTML, the content answers, and a visitor's direct load,
- *      reload, client navigation and Back.
+ *      reload, client navigation and Back. Show the SSR section in B,
+ *      then restore A and check the public HTML and content again.
  *
  * Containers only, and the full Start preview only: publishing builds in
  * the Sandbox container, the preview and Build Preview hosts are fronted by
@@ -301,72 +302,9 @@ test.describe("Start render modes keep hidden sections out", () => {
       }
       for (const visit of VISITS.filter((each) => each.mode === mode)) {
         const where = `Build Preview ${visit.label}`;
-        if (visit.mode === "defer") {
-          // Run rm-evidence-8: read chunk by chunk, /rm-defer on the bp- host
-          // never streamed its fallback (so the chunk reader never released
-          // it). Run rm-evidence-9, released after 3 s from a parallel
-          // request: headers and the whole body arrived together, one chunk,
-          // right after the release. Recorded (timings, chunks), not asserted.
-          const probe = await isolated()!.evaluate(
-            async ({ path, releasePath }) => {
-              const started = performance.now();
-              const releasing = new Promise<number>((resolve) =>
-                setTimeout(async () => {
-                  const answer = await fetch(releasePath, { cache: "no-store" })
-                    .then((response) => response.json() as Promise<{ released: number }>)
-                    .catch(() => ({ released: -1 }));
-                  resolve(answer.released);
-                }, 3_000),
-              );
-              const response = await fetch(path, { cache: "no-store" });
-              const headersMs = Math.round(performance.now() - started);
-              const reader = response.body!.getReader();
-              const decoder = new TextDecoder();
-              const chunks: Array<{ ms: number; bytes: number; text: string }> = [];
-              for (;;) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                const text = decoder.decode(value, { stream: true });
-                chunks.push({
-                  ms: Math.round(performance.now() - started),
-                  bytes: value.byteLength,
-                  text,
-                });
-              }
-              return {
-                status: response.status,
-                headersMs,
-                doneMs: Math.round(performance.now() - started),
-                released: await releasing,
-                contentType: response.headers.get("content-type"),
-                chunks,
-              };
-            },
-            { path: visit.path, releasePath: RENDER_MODE_RELEASE_PATH },
-          );
-          const html = probe.chunks.map((chunk) => chunk.text).join("");
-          test.info().annotations.push({
-            type: "build-preview-deferred-stream",
-            description: JSON.stringify({
-              status: probe.status,
-              contentType: probe.contentType,
-              headersMs: probe.headersMs,
-              doneMs: probe.doneMs,
-              released: probe.released,
-              chunks: probe.chunks.map((chunk) => ({ ms: chunk.ms, bytes: chunk.bytes })),
-              bytes: html.length,
-              hasShell: html.includes("rm-defer-shell"),
-              hasFallback: html.includes("rm-defer-pending"),
-              hasDeferredSection: html.includes(renderModeRendered("defer", "loadshown")),
-              hasRouterState: html.includes("$_TSR"),
-            }),
-          });
-          // Whatever the delivery, the document is the route's, hidden
-          // sections absent.
-          expectRouteHtml(html, visit, `${where} (probe)`);
-        } else {
-          expectStreamed(await streamedIn(isolated()!, visit.path), visit, `${where} (streamed)`);
-        }
+        // As on the public origin, release the held value only after the
+        // shell arrives. A buffered response must fail this same assertion.
+        expectStreamed(await streamedIn(isolated()!, visit.path), visit, `${where} (streamed)`);
         const frame = isolated()!;
         const navigated = frame.goto(`${address.origin}${visit.path}`, { waitUntil: "commit" });
         if (visit.mode === "defer") {
@@ -596,5 +534,44 @@ test.describe("Start render modes keep hidden sections out", () => {
       expectNoHiddenSentinel(call.body, `public /_serverFn ${call.method} ${call.url}`);
     }
     expectNoCrash(reads.errors, "public site");
+
+    // Seeding edited this section and hid it before the first publish.
+    const releaseA = release;
+    const slot = renderModeSlot("ssr", "hidden");
+    const path = renderModePath("ssr");
+    const template = theme.routeTemplateIds.get("ssr")!;
+    const checkVisibility = async (visible: boolean) => {
+      const html = await storefront(path);
+      const content = await storefront(`/_morph/content?path=${encodeURIComponent(path)}`);
+      expect(html.status).toBe(200);
+      expect(content.status).toBe(200);
+      const { hiddenSlots } = JSON.parse(content.body) as { hiddenSlots: string[] };
+      expect(hiddenSlots.includes(slot)).toBe(!visible);
+      for (const body of [html.body, content.body]) {
+        expect(body).toContain(stored("ssr", "shown"));
+        expect(body.includes(stored("ssr", "hidden"))).toBe(visible);
+      }
+    };
+    await checkVisibility(false);
+    await theme.writeSection(page, template, slot, { enabled: true }, path);
+    await openEditor(page, editorPathFor("ssr"));
+    await expect(
+      (await previewDocument(page)).getByText(stored("ssr", "hidden")).first(),
+    ).toBeVisible({ timeout: 180_000 });
+    await (await publishShowingRelease(page)).close();
+    const releaseB = await latestRelease(page, scope!);
+    expect(releaseB).not.toBe(releaseA);
+    await harness!.serveActiveRelease(stored("ssr", "hidden"), releaseB, publicOrigin());
+    await checkVisibility(true);
+
+    const rollback = (await serverFn(page, RELEASES, "activateStorefrontRelease", {
+      storefrontId: scope!.storefrontId,
+      releaseId: releaseA,
+      expectedActiveReleaseId: releaseB,
+    })) as { success: boolean; message?: string };
+    expect(rollback.success, rollback.message).toBe(true);
+    await harness!.serveActiveRelease(stored("ssr", "shown"), releaseA, publicOrigin());
+    await checkVisibility(false);
+    expect((await theme.storedSection(page, template, slot))?.enabled).toBe(true);
   });
 });

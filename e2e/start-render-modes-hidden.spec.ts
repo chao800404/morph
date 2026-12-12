@@ -249,6 +249,14 @@ test.describe("Start render modes keep hidden sections out", () => {
         });
         await expect(canvas.getByText(stored(mode, "shown"))).toHaveCount(0);
         await expect(canvas.getByText(renderModeDefault(mode, "shown"))).toHaveCount(0);
+        expect((await storedSection(page, routeTemplateIds.get(mode)!, shownSlot))?.enabled).toBe(false);
+        // Require a visible control on the reloaded route before asserting absence.
+        await openEditor(page, editorPathFor(mode));
+        await expect(canvas.getByText(stored(mode, "loadshown")).first()).toBeVisible({
+          timeout: 180_000,
+        });
+        await expect(section, `${mode}: still hidden after reload`).toHaveCount(0);
+        await expect(canvas.getByText(stored(mode, "shown"))).toHaveCount(0);
       } finally {
         const show = page
           .getByRole("button", { name: `Show section ${sectionType}` })
@@ -293,6 +301,7 @@ test.describe("Start render modes keep hidden sections out", () => {
     );
     await releaseFromSecondTab(page, previewOrigin!);
     const releasedAt = Date.now();
+    expect(bridgeBeforeRelease, "the hydrated shell starts the bridge before release").toBe(true);
     await expect
       .poll(
         () => lines.some((line) => line.at >= reloaded && line.text.includes("bridge loaded")),

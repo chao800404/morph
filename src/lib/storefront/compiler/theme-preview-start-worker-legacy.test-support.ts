@@ -7,7 +7,8 @@
  * generator's output with this copy. Change it only together with a reviewed,
  * intended change to the Start Worker.
  *
- * Changed once since, intentionally: the content read answers through
+ * The client module now loads asynchronously for streaming shell hydration.
+ * Also changed intentionally: the content read answers through
  * `previewContentForQuery` (the SDK's scoped reads, storefront-content-read.ts)
  * in place of `previewContentForPath`, for the Start and the Astro Worker
  * alike. A read without `scope` is answered exactly as before.
@@ -141,7 +142,7 @@ globalThis.fetch = async function morphPreviewFetch(input, init) {
 
 const HEAD_SCRIPTS =
   "<script>" + ${JSON.stringify(themePreviewDiagnosticScriptSource())} + "</script>" +
-  '<script type="module" src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';
+  '<script type="module" async src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';
 
 export default {
   async fetch(request, env, ctx) {

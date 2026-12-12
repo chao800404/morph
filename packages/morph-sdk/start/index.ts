@@ -104,13 +104,20 @@ export function contentOriginFor(
  */
 export const morphForRequest = createServerOnlyFn((): Morph => {
   const request = getRequest();
+  const renderContext = request.headers.get(MORPH_RENDER_CONTEXT_HEADER);
+  // A published render cannot safely fall back to a new active-release
+  // lookup on every deferred read. The release id marks the request only.
+  // Core alone verifies the signed context and chooses the publication.
+  if (request.headers.has("x-morph-release-id") && !renderContext?.trim()) {
+    throw new MorphError("no_content_source", null);
+  }
   return createMorphReader(
     { baseUrl: contentOriginFor(request) },
     // The hosted entry's mode, fixed here: see the comment at the top.
     // The render context keeps this request's page reads on its release.
     {
       mediaUrls: "relative",
-      renderContext: request.headers.get(MORPH_RENDER_CONTEXT_HEADER),
+      renderContext,
     },
   );
 });
