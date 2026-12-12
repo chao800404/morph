@@ -36,7 +36,7 @@ export const ASTRO_HIDE_GUARD_VERSION = "astro-hide-1";
  * in its one pass). Core writes it with every workspace start and again on
  * every source sync; the Theme cannot author it (`RESERVED_THEME_BUILD_PATH`).
  */
-export const ASTRO_HIDE_PREVIEW_PLAN_PATH = ".morph/astro-hide-guards.json";
+export { ASTRO_HIDE_PREVIEW_PLAN_PATH } from "../compiler/theme-start-toolchain";
 
 /** The names the guard binds in the page's frontmatter. */
 export const ASTRO_HIDE_GATE_ALIAS = "$$MorphGate";

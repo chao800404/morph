@@ -1261,7 +1261,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       // none may ever reach a workspace, where it could replace the
       // generated config a running preview reloads.
       for (const file of writable) {
-        const reserved = refuseReservedPreviewSyncPath(file.path);
+        const reserved = refuseReservedPreviewSyncPath(file.path, file, generation);
         if (reserved) throw new Error(reserved);
       }
       if (selection.enabled && selection.applyFiles) {

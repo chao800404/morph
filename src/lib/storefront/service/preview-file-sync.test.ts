@@ -156,7 +156,7 @@ describe("syncPreviewFiles", () => {
       isGenerated: () => false,
       derive: async (snapshot) => {
         received = snapshot;
-        return [{ path: ".morph/astro-hide-guards.json", content: "plan" }];
+        return [{ path: ".morph-astro-hide-guards.json", content: "plan" }];
       },
       write: async (files) => {
         written = files;
@@ -170,7 +170,7 @@ describe("syncPreviewFiles", () => {
     ]);
     expect(written).toEqual([
       { path: "src/pages/index.astro", content: "edited", fence: 1 },
-      { path: ".morph/astro-hide-guards.json", content: "plan", fence: 0, derived: true },
+      { path: ".morph-astro-hide-guards.json", content: "plan", fence: 0, derived: true },
     ]);
   });
 
@@ -411,6 +411,8 @@ describe("saving a file that stays in the Theme's source only", () => {
       ".morph/native-preview-hooks.mjs",
       ".morph/native-preview-loader.mjs",
       ".morph/section-gate.ts",
+      ".morph-astro-hide-guards.json",
+      ".MORPH-ASTRO-HIDE-GUARDS.JSON",
       ".morph/sdk/start/index.ts",
       ".morph/vite-cache-notes.md",
       ".MORPH/vite.preview.config.ts",

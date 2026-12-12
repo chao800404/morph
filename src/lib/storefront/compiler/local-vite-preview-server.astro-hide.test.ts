@@ -153,7 +153,7 @@ beforeAll(async () => {
     );
   }
   origin = new URL(started.url).origin;
-  workspace = server.workspaceRootFor(PREVIEW_ID);
+  workspace = server.workspaceRootFor(PREVIEW_ID, "astro");
 }, 180_000);
 
 afterAll(async () => {

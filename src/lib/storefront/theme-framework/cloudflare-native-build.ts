@@ -1,6 +1,6 @@
 import {
   isPackageManagerConfigPath,
-  isReservedWorkspaceDirectoryPath,
+  isReservedWorkspaceSourcePath,
 } from "../compiler/theme-workspace-path";
 import { parseJsonc } from "./jsonc";
 
@@ -126,18 +126,18 @@ function declaresSomething(value: unknown): boolean {
  * Miniflare's local state (which a prerender would read as its KV, D1 and
  * R2), and `.morph/` holds Morph's wrapper and the build's records. The same
  * rule a preview sync and both transports' sync writes apply
- * (`isReservedWorkspaceDirectoryPath`, theme-workspace-path.ts).
+ * (`isReservedWorkspaceSourcePath`, theme-workspace-path.ts).
  */
 export function refuseNativeReservedPaths(
   files: readonly Readonly<{ path: string }>[],
 ): NativeBuildRefusal | null {
   const reserved = files
     .map((file) => file.path)
-    .filter(isReservedWorkspaceDirectoryPath);
+    .filter(isReservedWorkspaceSourcePath);
   return reserved.length > 0
     ? refuseNativeBuild(
         "NATIVE_RESERVED_PATH",
-        `The project carries ${reserved.slice(0, 5).join(", ")}${reserved.length > 5 ? ", …" : ""}; .wrangler/ and .morph/ are written by the build itself and cannot come from the Theme's source.`,
+        `The project carries ${reserved.slice(0, 5).join(", ")}${reserved.length > 5 ? ", …" : ""}; reserved workspace paths are written by the build itself and cannot come from the Theme's source.`,
       )
     : null;
 }

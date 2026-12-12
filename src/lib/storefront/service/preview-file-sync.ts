@@ -7,7 +7,7 @@ import { fenceFor } from "../compiler/preview-write-fence";
 import { isThemeSourceOnlyPath } from "../compiler/theme-start-toolchain";
 import {
   isMorphWorkspaceStatePath,
-  isReservedWorkspaceDirectoryPath,
+  isReservedWorkspaceSourcePath,
   isWorkspaceGeneratedThemePath,
 } from "../compiler/theme-workspace-path";
 
@@ -20,7 +20,7 @@ import {
  * where Morph's code in the workspace leaves records for the Host and where
  * a local dev server keeps Vite's cache. So is any other Theme file under
  * `.morph/` or `.wrangler/`, which the native planner reserves whole
- * (`isReservedWorkspaceDirectoryPath`): a saved
+ * (`isReservedWorkspaceSourcePath`): a saved
  * `.morph/vite.preview.config.ts` would otherwise replace the generated
  * config of a running own-config preview, and Vite would reload it without
  * any planning.
@@ -30,7 +30,7 @@ export function isPreviewSyncSkippedPath(path: string): boolean {
     isWorkspaceGeneratedThemePath(path) ||
     isThemeSourceOnlyPath(path) ||
     isMorphWorkspaceStatePath(path) ||
-    isReservedWorkspaceDirectoryPath(path)
+    isReservedWorkspaceSourcePath(path)
   );
 }
 

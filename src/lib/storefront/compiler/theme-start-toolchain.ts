@@ -80,6 +80,10 @@ export const PREVIOUS_THEME_START_DEPENDENCY_VERSIONS: Readonly<
   "@cloudflare/vite-plugin": ["1.50.0"],
 };
 
+// Core updates this file through the derived-file fence on each source
+// sync. The .morph/ and .wrangler/ directories never accept sync writes.
+export const ASTRO_HIDE_PREVIEW_PLAN_PATH = ".morph-astro-hide-guards.json";
+
 const PLATFORM_OWNED_THEME_BUILD_PATHS = new Set([
   "__entry.tsx",
   // The Start Live Preview's Worker entry and page module; see
@@ -91,7 +95,7 @@ const PLATFORM_OWNED_THEME_BUILD_PATHS = new Set([
   // An Astro Live Preview's Hide plan (D3): Core's alone, so a Theme save or
   // sync can never put its own guards there. See astro-hide-guard.ts, whose
   // ASTRO_HIDE_PREVIEW_PLAN_PATH names the same path.
-  ".morph/astro-hide-guards.json",
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
   "src/routeTree.gen.ts",
   "vite.config.ts",
   "vite.config.js",

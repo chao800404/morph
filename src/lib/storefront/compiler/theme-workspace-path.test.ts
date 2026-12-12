@@ -25,6 +25,20 @@ describe("the reserved .morph/ and .wrangler/ areas (Codex A-1 review P1)", () =
     "vite.config.ts",
   ];
 
+  it("reserves the Astro plan for an exact, fenced Core write", () => {
+    const plan = ".morph-astro-hide-guards.json";
+    const derived = { derived: true, fence: 0 };
+    expect(refuseReservedPreviewSyncPath(plan, derived, 7)).toBeNull();
+    expect(refuseReservedPreviewSyncPath(plan)).not.toBeNull();
+    expect(refuseReservedPreviewSyncPath(plan, derived, null)).not.toBeNull();
+    expect(refuseReservedPreviewSyncPath(plan, { fence: 0 }, 7)).not.toBeNull();
+    for (const path of [plan.toUpperCase(), plan + "/x", ...reserved]) {
+      expect(refuseReservedPreviewSyncPath(path, derived, 7)).not.toBeNull();
+      expect(refuseNativeReservedPaths([{ path }])).not.toBeNull();
+    }
+    expect(refuseNativeReservedPaths([{ path: plan }])).not.toBeNull();
+  });
+
   it("is one rule for the native planner and both transports' sync writes", () => {
     for (const path of reserved) {
       expect(isReservedWorkspaceDirectoryPath(path), path).toBe(true);

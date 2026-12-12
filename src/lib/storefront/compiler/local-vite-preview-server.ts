@@ -2517,7 +2517,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       }
       // Morph's (or the native build's) in every workspace, as the native
       // planner reserves it; a sync skips it before it gets here.
-      const reserved = refuseReservedPreviewSyncPath(file.path);
+      const reserved = refuseReservedPreviewSyncPath(file.path, file, generation);
       if (reserved) throw new Error(reserved);
     }
 

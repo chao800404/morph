@@ -564,7 +564,7 @@ describe("the runtime startThemePreviewServer starts the preview with", () => {
 });
 
 describe("applyThemePreviewFiles and the Theme's framework (Codex D2 diff review)", () => {
-  const HIDE_PLAN = ".morph/astro-hide-guards.json";
+  const HIDE_PLAN = ".morph-astro-hide-guards.json";
   const css = {
     storefrontId: STOREFRONT,
     themeId: THEME,
