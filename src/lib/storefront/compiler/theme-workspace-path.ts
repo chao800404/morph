@@ -79,6 +79,43 @@ export function isMorphWorkspaceStatePath(path: string): boolean {
   return isRouteManifestRecordsPath(path) || isWorkspaceViteCachePath(path);
 }
 
+/**
+ * The workspace directories the platform and a native build's tools write:
+ * `.morph/` (Morph's preview and build infrastructure: the SDK copy, the
+ * section gate, the records, the Vite cache, and an own-config preview's
+ * generated `.morph/vite.preview.config.ts`, its Wrangler copy and its
+ * module hooks) and `.wrangler/` (the Cloudflare plugin's state).
+ *
+ * One rule for every writer of a Theme file into a workspace: the native
+ * planner refuses a Theme that carries such a path
+ * (`refuseNativeReservedPaths`, cloudflare-native-build.ts), a preview sync
+ * skips it (`isPreviewSyncSkippedPath`), and both transports' sync writes
+ * refuse it, so a saved `.morph/vite.preview.config.ts` can never replace
+ * the generated config a running preview reloads. Any case, as the native
+ * planner compares.
+ */
+const RESERVED_WORKSPACE_DIRECTORIES = [".morph", ".wrangler"] as const;
+
+export function isReservedWorkspaceDirectoryPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/").toLowerCase();
+  return RESERVED_WORKSPACE_DIRECTORIES.some(
+    (directory) =>
+      normalized === directory || normalized.startsWith(`${directory}/`),
+  );
+}
+
+/**
+ * The refusal a transport's sync write gives a Theme file under a reserved
+ * directory, or null. A sync skips these before they reach a transport
+ * (`isPreviewSyncSkippedPath`); this is the write boundary's own check, the
+ * same on both transports.
+ */
+export function refuseReservedPreviewSyncPath(path: string): string | null {
+  return isReservedWorkspaceDirectoryPath(path)
+    ? `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/ or .wrangler/, which the platform and the native build own: "${path}"`
+    : null;
+}
+
 export function newDirtyWorkspaceMarker(): string {
   return `dirty:${crypto.randomUUID().slice(0, 8)}`;
 }

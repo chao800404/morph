@@ -114,12 +114,19 @@ export type LocalPreviewSidecarApplyFilesRequest = Readonly<{
   files: readonly { path: string; content: string; fence: number; derived?: boolean }[];
   /** The source generation the sync was checked at, read with the saved files. */
   generation?: number | null;
+  /**
+   * The config identity of the saved source (`previewConfigIdentity`); the
+   * files are written only into a server started for it.
+   */
+  config?: string | null;
 }>;
 
 export type LocalPreviewSidecarWriteContentRequest = Readonly<{
   previewId: string;
   /** The whole data file as Core built it, carrying its ticket. */
   content: string;
+  /** As for `applyFiles`: written only into a server started for it. */
+  config?: string | null;
 }>;
 
 export type LocalPreviewSidecarApplyFilesResult = Readonly<{

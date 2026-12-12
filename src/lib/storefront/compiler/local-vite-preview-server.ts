@@ -50,6 +50,7 @@ import {
 import { classifyWorkspacePath } from "./preview-server-observation";
 import {
   boundRouteRecordRead,
+  composeNodeOptions,
   judgeRouteRecordRead,
   plannedRouteManifestCapture,
   plansRouteManifestCapture,
@@ -72,14 +73,20 @@ import type {
   ThemePreviewServer,
 } from "./theme-preview-server.types";
 import {
-  isMorphWorkspaceStatePath,
   isWorkspaceGeneratedThemePath,
+  refuseReservedPreviewSyncPath,
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
   THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
   refuseThemeWorkspacePath,
 } from "./theme-workspace-path";
 import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
+import { NATIVE_PREVIEW_STAGE } from "../theme-framework/tanstack-start-native-preview";
+import {
+  PREVIEW_CONFIG_STALE,
+  previewConfigAdmits,
+  previewConfigStaleMessage,
+} from "./preview-config-identity";
 import {
   loadLocalStartToolchain,
   localPreviewViteCacheDir,
@@ -175,7 +182,43 @@ export type LocalVitePreviewServerOptions = Readonly<{
   stagedTtlMs?: number;
   /** A temporary file this old belongs to a stage that did not finish. */
   staleTempMs?: number;
+  /**
+   * Whether this machine's developer opted in to running a Theme's own
+   * build configuration here (`MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED=1`, read
+   * by the sidecar: `localNativePreviewTrusted`). Off by default; see
+   * `localNativePreviewUntrustedMessage`.
+   */
+  trustNativePreview?: boolean;
 }>;
+
+/**
+ * The developer's opt-in to an own-config Live Preview on this machine, in
+ * the sidecar's environment (its process env, which `pnpm theme:preview`
+ * fills from `.dev.vars`).
+ */
+export const LOCAL_NATIVE_PREVIEW_TRUSTED_ENV =
+  "MORPH_LOCAL_NATIVE_PREVIEW_TRUSTED";
+
+/** Whether `env` holds the opt-in: exactly `1`, nothing else. */
+export function localNativePreviewTrusted(
+  env: Readonly<Record<string, unknown>>,
+): boolean {
+  return env[LOCAL_NATIVE_PREVIEW_TRUSTED_ENV] === "1";
+}
+
+/**
+ * Why the local transport refuses an own-config preview by default (Codex
+ * A-1 review P0). The Theme's `vite.config` is code Vite imports before any
+ * of Morph's guards run, and here it runs as the developer, in an ordinary
+ * Node process: it can read the developer's credentials and other previews'
+ * drafts, change the shared toolchain, and reach the network. The reduced
+ * environment, the loopback listener and Vite's `fs.allow` do not restrict
+ * Node. The container preview is where the build and preview boundary is
+ * (the Cloudflare Sandbox), so that is where such a Theme is previewed.
+ */
+export function localNativePreviewUntrustedMessage(): string {
+  return `NATIVE_PREVIEW_LOCAL_UNTRUSTED: This Theme carries its own build configuration, which runs only in the container Live Preview: on this machine its vite.config would run as you, with your files and credentials. To preview Themes you trust here anyway, set ${LOCAL_NATIVE_PREVIEW_TRUSTED_ENV}=1 for the local preview sidecar (in .dev.vars) and restart it.`;
+}
 
 /** A running dev server, in this process or (Start preview) in a child. */
 type PreviewServerHandle = Readonly<{
@@ -239,6 +282,13 @@ type RunningPreview = Readonly<{
    * rather than a new reading. Null where the plan's bridge is unknown.
    */
   serving: PreviewServing | null;
+  /**
+   * The build configuration identity the start that laid this server's
+   * workspace out was planned for (`previewConfigIdentity`), or null when it
+   * named none. A sync naming another one is not written into this server
+   * (`PREVIEW_CONFIG_STALE`, `previewConfigAdmits`).
+   */
+  config: string | null;
 }>;
 
 
@@ -249,6 +299,14 @@ const CONTENT_DATA_PATH = `/workspace/${THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH
 const START_PREVIEW_CHILD = fileURLToPath(
   new URL("./local-vite-preview-child.mjs", import.meta.url),
 );
+
+/**
+ * Names the wrapper config (workspace-relative) a Start child serves instead
+ * of the generated `vite.config.ts`: a Start Theme previewed with its own
+ * configuration (`vite-dev`). Unset for every other Start preview, whose
+ * child is exactly as before.
+ */
+const LOCAL_PREVIEW_CONFIG_FILE_ENV = "MORPH_PREVIEW_CONFIG_FILE";
 
 /**
  * Every process below `pid` (a Start child's workerd, and anything that
@@ -462,9 +520,10 @@ export async function clearStartWorkspaceModules(
  * - its `vite.config.ts` a regular file holding the config a Start plan
  *   generates for that very path: the `@tanstack/react-start` plugin import
  *   and the build output under this host path (`hostPathLiteral("/dist")`,
- *   theme-sandbox-workspace.ts, the same since before the move). A Start
- *   Theme's own `vite.config.ts` never reaches a workspace (platform-owned),
- *   and no Theme could name this machine's workspace path;
+ *   theme-sandbox-workspace.ts, the same since before the move). An
+ *   own-config (`vite-dev`) workspace holds the Theme's own `vite.config.ts`
+ *   (the generated config is `.morph/vite.preview.config.ts`), and no Theme
+ *   could name this machine's workspace path, so one is left;
  * - no `.morph/astro.preview.config.mjs`, which every Astro plan writes and no
  *   Theme may (`NATIVE_RESERVED_PATH`).
  * Anything else is left as it is, as is a workspace `inUse` names (a server
@@ -887,8 +946,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly servedSerials = new Map<string, number>();
   /** Per preview, the port its last Start server bound (`portFor`). */
   private readonly boundPorts = new Map<string, number>();
+  /** `LocalVitePreviewServerOptions.trustNativePreview`. */
+  private readonly trustNativePreview: boolean;
 
   constructor(options: LocalVitePreviewServerOptions = {}) {
+    this.trustNativePreview = options.trustNativePreview === true;
     this.workspacesRoot = path.resolve(
       options.workspacesRoot ?? path.join(process.cwd(), ".morph-previews"),
     );
@@ -1068,13 +1130,27 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       previewRuntime: input.previewRuntime,
       hostWorkspaceRoot,
       toolchainRoot: this.toolchainRootFor(framework).split(path.sep).join("/"),
+      nativeStartBuild: input.nativeStartBuild === true,
     });
     const workspacePlanMs = Date.now() - workspacePlanStartedAt;
     if (!prepared.ok) {
+      await this.retireRefusedStart(input, addLog);
       return {
         ok: false,
         stage: prepared.stage,
         errorMessage: prepared.errorMessage,
+        logs,
+      };
+    }
+    // A Theme's own config runs as the developer here; only by their
+    // explicit opt-in (`localNativePreviewUntrustedMessage`). Refused before
+    // anything is laid out or run.
+    if (prepared.devServer?.kind === "vite-dev" && !this.trustNativePreview) {
+      await this.retireRefusedStart(input, addLog);
+      return {
+        ok: false,
+        stage: NATIVE_PREVIEW_STAGE,
+        errorMessage: localNativePreviewUntrustedMessage(),
         logs,
       };
     }
@@ -1142,6 +1218,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           // content; it is written under the rule a content sync is — only a
           // higher ticket replaces what is on disk.
           recordLaidOut();
+          // The same files, planned under this start's identity.
+          this.running.set(input.previewId, {
+            ...existing,
+            config: input.previewConfig ?? null,
+          });
           const plannedContent = plannedContentText(prepared.workspaceFiles);
           if (plannedContent !== null) {
             const written = await this.writeContentNow(
@@ -1333,7 +1414,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         const workspaceMs = Date.now() - workspaceStartedAt;
 
         const startedAt = Date.now();
-        const devServer = framework.preview.devServer;
+        // The plan names its own dev server when it is not its framework's:
+        // a Start Theme previewed with its own configuration (`vite-dev`).
+        const devServer = prepared.devServer ?? framework.preview.devServer;
+        const frameworkDevServer = devServer?.kind === "astro-dev";
         if (input.previewRuntime === "start" || devServer) {
           try {
             // Stamped into the content file before the server starts, so its
@@ -1342,8 +1426,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             await stampPreviewInstance(root, instance);
             // A Start child names the instance this process mints for it on
             // every response, as the in-process server does, and confirms it
-            // back. A framework's own dev server is handed none.
-            const minted = devServer ? null : this.nextServedInstance(input.previewId);
+            // back; so does a Start child running the project's own config
+            // (`vite-dev`). A framework's own dev server is handed none.
+            const minted = frameworkDevServer
+              ? null
+              : this.nextServedInstance(input.previewId);
             const servedTiming = minted
               ? `${PREVIEW_SERVED_INSTANCE_TIMING};desc="${formatPreviewServedInstance(minted)}"`
               : null;
@@ -1353,14 +1440,20 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               devServer,
               servedTiming,
               // The Start child's Vite runs the route generator: it is
-              // started with the capture hook this plan laid out.
-              !devServer &&
+              // started with the capture hook this plan laid out, on the
+              // generated config or the project's own.
+              !frameworkDevServer &&
                 plansRouteManifestCapture(prepared.workspaceFiles),
               // A framework's own dev server keeps the transport's port as
-              // it always has; a Start child asks for its address back.
-              devServer ? this.port : this.portFor(input.previewId),
+              // it always has; a Start child, on the generated config or the
+              // project's own (`vite-dev`), asks for its address back.
+              frameworkDevServer
+                ? this.port
+                : this.portFor(input.previewId),
             );
-            if (!devServer) this.boundPorts.set(input.previewId, child.port);
+            if (!frameworkDevServer) {
+              this.boundPorts.set(input.previewId, child.port);
+            }
             // Registered only when the child confirmed exactly what it was
             // handed; anything else leaves it unknown, and the preview serves.
             const servedInstance =
@@ -1386,7 +1479,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               previewRuntime,
               // Launched with the Start hook above, or an Astro dev server
               // whose integration records from astro:routes:resolved.
-              capturesRoutes: devServer
+              capturesRoutes: frameworkDevServer
                 ? planned === "astro"
                 : planned === "tanstack-start",
               url,
@@ -1396,6 +1489,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               instance,
               servedInstance,
               serving: childServing,
+              config: input.previewConfig ?? null,
             });
             return {
               ok: true,
@@ -1561,6 +1655,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             instance: null,
             servedInstance,
             serving,
+            config: input.previewConfig ?? null,
           });
 
           return {
@@ -1883,7 +1978,14 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   async writeContent(
     previewId: string,
     content: string,
-    options: Readonly<{ confirmTimeoutMs?: number }> = {},
+    options: Readonly<{
+      confirmTimeoutMs?: number;
+      /**
+       * The config identity of the saved source (`previewConfigIdentity`):
+       * the snapshot is written only into a server started for it.
+       */
+      config?: string | null;
+    }> = {},
   ): Promise<PreviewContentWriteResult> {
     if (this.running.has(previewId)) this.touch(previewId);
     const ticket = previewContentTicket(content);
@@ -1897,9 +1999,16 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         "PREVIEW_CONTENT_INVALID: the snapshot's hash is not the hash of its content.",
       );
     }
-    const written = await this.serialised(previewId, () =>
-      this.writeContentNow(previewId, content),
-    );
+    const written = await this.serialised(previewId, async () => {
+      const running = this.running.get(previewId);
+      if (running && !previewConfigAdmits(running.config, options.config)) {
+        return { outcome: "config-stale" as const, ticket: 0 };
+      }
+      return this.writeContentNow(previewId, content);
+    });
+    if (written.outcome === "config-stale") {
+      return { applied: false, reason: PREVIEW_CONFIG_STALE, ticket: 0 };
+    }
     if (written.outcome === "superseded") {
       return {
         applied: false,
@@ -2092,15 +2201,29 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     handle: PreviewServerHandle;
     servedTiming: unknown;
   }> {
+    // `astro dev` has a child of its own; a Start preview, on the generated
+    // config or on the project's own (`vite-dev`, named to the child by
+    // `LOCAL_PREVIEW_CONFIG_FILE_ENV`), runs in the Start child.
+    const frameworkDevServer = devServer?.kind === "astro-dev" ? devServer : null;
+    // Stated for this launch, never inherited: the route manifest's capture
+    // hook (route-manifest-container.ts), as a file URL so a workspace path
+    // with a space in it is still one option, composed with the dev
+    // server's own hook rather than replaced by it.
+    const nodeOptions = composeNodeOptions(
+      captureRoutes
+        ? `--import=${pathToFileURL(path.join(root, ROUTE_MANIFEST_HOOKS_PATH)).href}`
+        : null,
+      devServer?.env.NODE_OPTIONS,
+    );
     return new Promise((resolve, reject) => {
       const child = fork(
-        devServer ? DEV_SERVER_PREVIEW_CHILD : START_PREVIEW_CHILD,
+        frameworkDevServer ? DEV_SERVER_PREVIEW_CHILD : START_PREVIEW_CHILD,
         [
           root,
           LOCAL_PREVIEW_HOST,
           String(port),
-          ...(devServer ? [devServer.configPath] : []),
-          ...(!devServer && servedTiming ? [servedTiming] : []),
+          ...(frameworkDevServer ? [frameworkDevServer.configPath] : []),
+          ...(!frameworkDevServer && servedTiming ? [servedTiming] : []),
         ],
         {
           cwd: root,
@@ -2108,9 +2231,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           env: {
             PATH: process.env.PATH ?? "",
             NODE_ENV: "development",
-            // The Start child imports Vite from this toolchain by path,
-            // never by a lookup that could reach the Morph app's packages.
-            ...(devServer
+            // The Start child (the generated config or the project's own,
+            // `vite-dev`) imports Vite from this toolchain by path, never by
+            // a lookup that could reach the Morph app's packages.
+            ...(frameworkDevServer
               ? {}
               : {
                   MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES: localThemeToolchainModules(
@@ -2118,15 +2242,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
                     this.toolchainRoot,
                   ),
                 }),
-            // Stated for this launch, never inherited: the route manifest's
-            // capture hook (route-manifest-container.ts), as a file URL so
-            // a workspace path with a space in it is still one option.
-            ...(captureRoutes
-              ? {
-                  NODE_OPTIONS: `--import=${pathToFileURL(path.join(root, ROUTE_MANIFEST_HOOKS_PATH)).href}`,
-                }
-              : {}),
             ...devServer?.env,
+            ...(devServer?.kind === "vite-dev"
+              ? { [LOCAL_PREVIEW_CONFIG_FILE_ENV]: devServer.configPath }
+              : {}),
+            ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),
           },
         },
       );
@@ -2288,6 +2408,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     files: readonly { path: string; content: string; fence?: number; derived?: boolean }[],
     /** The source generation the sync was checked at; see the sandbox's. */
     generation?: number | null,
+    /**
+     * The config identity of the saved source the sync was checked against
+     * (`previewConfigIdentity`): written only into a server started for it.
+     */
+    config?: string | null,
   ): Promise<{
     changed: readonly string[];
     unchanged: readonly string[];
@@ -2297,8 +2422,50 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     // one step: no other write for this preview — nor a start — can land
     // between them.
     return this.serialised(previewId, () =>
-      this.writeFilesNow(previewId, files, generation ?? null),
+      this.writeFilesNow(previewId, files, generation ?? null, config ?? null),
     );
+  }
+
+  /**
+   * A start refused at planning (a forbidden binding or an invalid config
+   * saved, the native build switched off, a Theme's own config without the
+   * developer's opt-in) stops the server an older plan started, so it
+   * neither keeps serving that plan nor takes another sync (Codex A-1
+   * review P1). In the preview's queue and by the fence's generation, as
+   * every start is ordered: a start read before the one that laid the
+   * running workspace out retires nothing. A start naming no generation is
+   * not ordered by one.
+   */
+  private async retireRefusedStart(
+    input: StartPreviewServerInput,
+    addLog: (line: string) => void,
+  ): Promise<void> {
+    const previewId = input.previewId;
+    await this.serialised(previewId, async () => {
+      const ledger = this.fenceLedgers.get(previewId);
+      const generation = input.sourceGeneration ?? null;
+      if (
+        ledger &&
+        typeof generation === "number" &&
+        generation < ledger.generation
+      ) {
+        addLog("Kept the running Live Preview: a newer start laid it out.");
+        return;
+      }
+      if (typeof generation === "number") {
+        // Raised as a start's would be: a start read before this refusal
+        // cannot lay its older files back out afterwards.
+        this.fenceLedgers.set(previewId, {
+          ...(ledger ?? { files: {}, readAt: {} }),
+          generation: Math.max(ledger?.generation ?? 0, generation),
+        });
+      }
+      if (!this.running.has(previewId)) return;
+      await this.stop(previewId);
+      addLog(
+        "Retired the running Live Preview: this start was refused at planning.",
+      );
+    });
   }
 
   /** Runs `operation` after everything already queued for this preview. */
@@ -2322,6 +2489,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     previewId: string,
     files: readonly { path: string; content: string; fence?: number; derived?: boolean }[],
     generation: number | null,
+    config: string | null,
   ): Promise<{
     changed: readonly string[];
     unchanged: readonly string[];
@@ -2333,6 +2501,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         `LOCAL_PREVIEW_NOT_RUNNING: There is no preview server for "${previewId}".`,
       );
     }
+    // Started for another build configuration: nothing of this sync is
+    // written; the editor reconnects and starts from the saved source.
+    if (!previewConfigAdmits(running.config, config)) {
+      throw new Error(previewConfigStaleMessage());
+    }
     for (const file of files) {
       const refusal = refuseThemeWorkspacePath(file.path);
       if (refusal) throw new Error(refusal);
@@ -2341,12 +2514,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           `RESERVED_THEME_GENERATED_PATH: Theme source cannot replace the generated workspace file "${file.path}"`,
         );
       }
-      // Morph's in every workspace; a sync skips it before it gets here.
-      if (isMorphWorkspaceStatePath(file.path)) {
-        throw new Error(
-          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records or .morph/vite-cache: "${file.path}"`,
-        );
-      }
+      // Morph's (or the native build's) in every workspace, as the native
+      // planner reserves it; a sync skips it before it gets here.
+      const reserved = refuseReservedPreviewSyncPath(file.path);
+      if (reserved) throw new Error(reserved);
     }
 
     const current: Record<string, string | null> = {};

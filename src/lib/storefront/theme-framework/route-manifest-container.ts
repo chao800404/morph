@@ -289,6 +289,21 @@ export function routeManifestNodeOption(workspaceRoot: string): string {
   return `--import=${workspaceRoot}/${ROUTE_MANIFEST_HOOKS_PATH}`;
 }
 
+/**
+ * One `NODE_OPTIONS` value from every part a launch needs (the route
+ * manifest's capture hook, a dev server's own module hook), each kept: a
+ * later part never replaces an earlier one, as an object spread of two `env`
+ * maps would. Undefined when no part has anything.
+ */
+export function composeNodeOptions(
+  ...parts: ReadonlyArray<string | null | undefined>
+): string | undefined {
+  const kept = parts
+    .map((part) => part?.trim() ?? "")
+    .filter((part) => part !== "");
+  return kept.length > 0 ? kept.join(" ") : undefined;
+}
+
 /** The pre-pass command, to run with the workspace as working directory. */
 export function routeManifestPrepassCommand(
   workspaceRoot: string,

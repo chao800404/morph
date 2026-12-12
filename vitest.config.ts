@@ -92,6 +92,7 @@ const THEME_BUILD_TESTS = [
   "src/lib/storefront/compiler/local-vite-preview-server.public-isolation.test.ts",
   "src/lib/storefront/compiler/local-vite-preview-server.start-instance.test.ts",
   "src/lib/storefront/compiler/local-vite-preview-server.route-evidence.test.ts",
+  "src/lib/storefront/compiler/local-vite-preview-server.native.test.ts",
 ];
 
 /**

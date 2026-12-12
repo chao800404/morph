@@ -1494,7 +1494,17 @@ const EditorCodeWorkspaceContent = forwardRef<
       // HMR payload. Recreating the iframe here discards component state and
       // makes switching back to Design look like a page reload. Standalone
       // consumers without that boundary still need the full restart hook.
-      if (!onSaveFile || isThemePublicPath(saved.path)) onRestartPreview?.();
+      // A Theme's own build configuration never reaches a running preview by
+      // sync; saving it starts the preview again, fenced like every start.
+      // With the shell's save boundary that restart is the boundary's: it
+      // records the intent for every save path (undo, redo, resends too) and
+      // keeps it until a start answers for the committed generation.
+      if (
+        !onSaveFile ||
+        isThemePublicPath(saved.path)
+      ) {
+        onRestartPreview?.();
+      }
     },
     onSettled: (_saved, error, variables) => {
       const file = useThemeWorkspaceStore

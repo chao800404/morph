@@ -16,6 +16,9 @@
  *   reload expecting it.
  * - PREVIEW_CONTENT_UNCONFIRMABLE: written to a preview with no Worker that
  *   names the snapshot it reads (the client-only preview).
+ * - PREVIEW_CONFIG_STALE: the preview was started for another build
+ *   configuration than the saved source names (preview-config-identity.ts);
+ *   nothing was written, and the editor starts it again.
  *
  * `instance` on an applied answer is the dev server whose Worker named the
  * ticket (the one the probe was matched against), where the transport says
@@ -30,7 +33,8 @@ export type PreviewContentWriteResult =
         | "PREVIEW_CONTENT_SUPERSEDED"
         | "PREVIEW_CONTENT_TICKET_CONFLICT"
         | "PREVIEW_CONTENT_NOT_CONFIRMED"
-        | "PREVIEW_CONTENT_UNCONFIRMABLE";
+        | "PREVIEW_CONTENT_UNCONFIRMABLE"
+        | "PREVIEW_CONFIG_STALE";
       /** The ticket the preview holds or reads. */
       ticket: number;
     }>;

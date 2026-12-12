@@ -1482,3 +1482,170 @@ describe("the fence's one-exec transport", () => {
     },
   );
 });
+
+/**
+ * Codex A-1 review P1, "a refused restart leaves the old server live": a
+ * start records the build configuration identity it was planned for, a sync
+ * is written only into a workspace laid out for the identity it names, and a
+ * start refused at planning retires what runs, under the same lock and
+ * ordering as every start (claims, then the generation watermark).
+ */
+describe("the container's config binding", () => {
+  const MARKER = () => path.join(root, ".morph-preview-workspace");
+  const MANIFEST = () => path.join(root, ".morph-preview-manifest.json");
+  const contentFile = () => path.join(root, ".morph-preview-content.json");
+  const instanceFile = () => path.join(dir, "instance");
+  let stagings = 0;
+  const claim = (seq: number, attemptId: string) => ({
+    seq,
+    attempt: 1,
+    attemptId,
+  });
+
+  function configuredStart(
+    config: string | undefined,
+    generation: number,
+    owner?: ReturnType<typeof claim>,
+  ): FencedWriteRequest {
+    const staging = path.join(dir, `config-staging-${stagings++}`);
+    mkdirSync(path.join(staging, "src"), { recursive: true });
+    writeFileSync(path.join(staging, HERO), `hero at ${generation}`);
+    return {
+      op: "start",
+      root,
+      staging,
+      files: [HERO],
+      prune: [],
+      versions: { [HERO]: generation },
+      generation,
+      marker: { path: MARKER(), dirty: "dirty:start", expected: null },
+      commit: {
+        marker: `fingerprint-${generation}`,
+        manifest: { path: MANIFEST(), content: "manifest" },
+      },
+      ...(owner ? { claim: owner } : {}),
+      ...(config === undefined ? {} : { config }),
+    } as FencedWriteRequest;
+  }
+  const write = (config: string | undefined, content: string) =>
+    run({
+      op: "write",
+      root,
+      files: [{ path: HERO, content, fence: 99 }],
+      generation: 99,
+      ...(config === undefined ? {} : { config }),
+    } as FencedWriteRequest);
+  const retire = (
+    generation: number,
+    owner?: ReturnType<typeof claim>,
+  ): FencedWriteResult =>
+    run({
+      op: "retire",
+      generation,
+      config: "retired",
+      marker: { path: MARKER(), content: "dirty:retired" },
+      ...(owner ? { claim: owner } : {}),
+    } as unknown as FencedWriteRequest);
+  const ledgerConfig = () =>
+    (JSON.parse(readFileSync(ledger, "utf8")) as { config?: unknown }).config;
+
+  it("records the identity a start was planned for, and writes a sync only for that identity", () => {
+    run(configuredStart("native:aaa", 5));
+    expect(ledgerConfig()).toBe("native:aaa");
+    expect(write("native:aaa", "hero synced")).toEqual({
+      refused: [],
+      changed: [HERO],
+      unchanged: [],
+    });
+    const before = readFileSync(ledger, "utf8");
+    expect(write("native:bbb", "hero from a newer config")).toEqual({
+      refused: [],
+      changed: [],
+      unchanged: [],
+      configStale: true,
+    });
+    expect(read(HERO)).toBe("hero synced");
+    // Refused whole: not even the ledger moved.
+    expect(readFileSync(ledger, "utf8")).toBe(before);
+  });
+
+  it("does not judge a sync that names no identity, nor a workspace recorded without one", () => {
+    run(configuredStart(undefined, 5));
+    expect(write("native:aaa", "hero synced")).toMatchObject({
+      changed: [HERO],
+    });
+    run(configuredStart("native:aaa", 6));
+    expect(write(undefined, "hero again")).toMatchObject({ changed: [HERO] });
+  });
+
+  it("retires a workspace for a start refused at planning, and no sync is written into it until a start lays one out", () => {
+    run(configuredStart("native:aaa", 5));
+    const retired = retire(6);
+    expect(retired).toMatchObject({ retired: true });
+    expect(ledgerConfig()).toBe("retired");
+    expect(readFileSync(MARKER(), "utf8")).toBe("dirty:retired");
+    expect(write("native:aaa", "draft for the old server")).toMatchObject({
+      configStale: true,
+      changed: [],
+    });
+    expect(read(HERO)).toBe("hero at 5");
+    // The next start that is planned lays a workspace out and binds it.
+    run(configuredStart("native:ccc", 7));
+    expect(write("native:ccc", "hero synced")).toMatchObject({
+      changed: [HERO],
+    });
+  });
+
+  it("never retires a workspace a newer start laid out", () => {
+    run(configuredStart("native:aaa", 6));
+    expect(retire(5)).toMatchObject({ retired: false });
+    expect(ledgerConfig()).toBe("native:aaa");
+    expect(write("native:aaa", "hero synced")).toMatchObject({
+      changed: [HERO],
+    });
+  });
+
+  it("never retires a workspace a higher claim owns, and registers its own claim when it is the newest", () => {
+    run(configuredStart("native:aaa", 5, claim(4, "newer")));
+    expect(retire(5, claim(3, "older"))).toMatchObject({
+      retired: false,
+      ownership: "superseded",
+    });
+    expect(ledgerConfig()).toBe("native:aaa");
+    expect(retire(5, claim(5, "newest"))).toMatchObject({
+      retired: true,
+      ownership: "owner",
+    });
+    expect(ledgerConfig()).toBe("retired");
+    // An older start can no longer lay out over it.
+    expect(run(configuredStart("native:aaa", 5, claim(4, "newer")))).toMatchObject({
+      ownership: "superseded",
+    });
+  });
+
+  it("refuses a draft content sync into a workspace laid out for another identity", () => {
+    run(configuredStart("native:aaa", 5));
+    writeFileSync(
+      contentFile(),
+      JSON.stringify({ contentTicket: 1, contentHash: "h1", templates: {} }),
+    );
+    writeFileSync(instanceFile(), "server-1");
+    const content = (config: string, ticket: number) =>
+      run({
+        op: "content",
+        path: contentFile(),
+        instancePath: instanceFile(),
+        content: JSON.stringify({
+          contentTicket: ticket,
+          contentHash: `h${ticket}`,
+          templates: {},
+        }),
+        config,
+      } as never) as unknown as { outcome: string; ticket: number };
+    expect(content("native:bbb", 2)).toMatchObject({ outcome: "config-stale" });
+    expect(
+      JSON.parse(readFileSync(contentFile(), "utf8")).contentTicket,
+    ).toBe(1);
+    expect(content("native:aaa", 3)).toMatchObject({ outcome: "written" });
+  });
+});

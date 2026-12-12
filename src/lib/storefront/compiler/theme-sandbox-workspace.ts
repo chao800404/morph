@@ -57,6 +57,7 @@ import {
 import { GENERATED_PREVIEW_BRIDGE_SOURCES } from "./preview-bridge-sources.generated";
 import { previewBridgeIdentity } from "./preview-bridge-identity";
 import type { PreviewBridgeIdentity } from "../editor/preview-serving";
+import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
 import {
   THEME_MORPH_SDK_MODULES,
   themeMorphSdkAliasesSource,
@@ -303,6 +304,17 @@ export type PlanThemeWorkspaceInput = Omit<
      * separate and does not move with it.
      */
     toolchainRoot?: string;
+    /**
+     * Whether a TanStack Start Theme that carries its own build
+     * configuration (`vite.config.*`, `wrangler.json(c)`) is previewed with
+     * it (`MORPH_NATIVE_START_BUILD`, `nativeStartBuildEnabled`; decided by
+     * the Worker that starts the preview). Absent or false, such a Theme's
+     * Live Preview is refused (`NATIVE_START_BUILD_UNAVAILABLE`), as its
+     * build is, rather than served with the platform's configuration.
+     * Read only by the Start adapter's planner
+     * (tanstack-start-native-preview.ts); this planner ignores it.
+     */
+    nativeStartBuild?: boolean;
   }>;
 
 export type ThemeWorkspacePlanFile = ThemeWorkspaceFile;
@@ -334,6 +346,13 @@ export type PrepareThemeWorkspaceResult =
        * from a planner that does not lay one out.
        */
       previewBridge?: PreviewBridgeIdentity | null;
+      /**
+       * How this workspace's dev server is started, when the plan says so
+       * itself rather than its framework (`preview.devServer`): a Start
+       * Theme previewed with its own configuration (`vite-dev`). Absent, the
+       * framework's answer stands. Both transports read it.
+       */
+      devServer?: ThemePreviewDevServer;
     }>
   | Readonly<{
       ok: false;
@@ -423,21 +442,69 @@ function themePostcssConfigFile(
   return null;
 }
 
-export function planThemeSandboxWorkspace({
-  files: authoredFiles,
-  entry,
-  buildId,
-  dependencies,
-  approvedDependencies,
-  mode,
-  contentSnapshot,
-  prerenderContent,
-  buildTarget,
-  previewContent,
-  previewRuntime,
-  hostWorkspaceRoot: requestedHostWorkspaceRoot,
-  toolchainRoot: requestedToolchainRoot,
-}: PlanThemeWorkspaceInput): PrepareThemeWorkspaceResult {
+export function planThemeSandboxWorkspace(
+  input: PlanThemeWorkspaceInput,
+): PrepareThemeWorkspaceResult {
+  return planThemeWorkspace(input, null);
+}
+
+/**
+ * What a Start Live Preview that runs the Theme's own build configuration
+ * takes from Morph's side of the workspace (tanstack-start-native-preview.ts).
+ */
+export type OwnStartConfigPreview = Readonly<{
+  /**
+   * The Theme's server entry as the preview Worker at the workspace root
+   * imports it: the `main` of the project's checked Wrangler config.
+   */
+  serverEntry: string;
+}>;
+
+/**
+ * The editor's part of a full Start Live Preview, for a Theme that brings
+ * its own `vite.config.*` and `wrangler.json(c)`: the file-language passes
+ * (editor identity, `contentFields` lift), the import protection, the
+ * bridge, the draft content, the Morph SDK copy, the route manifest's
+ * capture and the preview Worker around the Theme's own entry.
+ *
+ * None of the managed build's own configuration: no generated
+ * `vite.config.ts`, `wrangler.json` or pinned `package.json` (the Theme's own
+ * `package.json` is kept as written), and none of the managed pipeline's
+ * refusals that the Theme's own configuration answers for itself — a PostCSS
+ * config, a `tsconfig.json` path shape the managed aliases cannot express, an
+ * `index.html`. The caller lays the Theme's configuration and Morph's wrapper
+ * around it out beside these files, and has already run the native build's
+ * own checks (`planNativeStartBuild`). The Theme's configuration files are
+ * not among the files returned.
+ */
+export function planOwnConfigStartPreviewWorkspace(
+  input: PlanThemeWorkspaceInput,
+  own: OwnStartConfigPreview,
+): PrepareThemeWorkspaceResult {
+  return planThemeWorkspace(
+    { ...input, mode: "preview-server", previewRuntime: "start" },
+    own,
+  );
+}
+
+function planThemeWorkspace(
+  {
+    files: authoredFiles,
+    entry,
+    buildId,
+    dependencies,
+    approvedDependencies,
+    mode,
+    contentSnapshot,
+    prerenderContent,
+    buildTarget,
+    previewContent,
+    previewRuntime,
+    hostWorkspaceRoot: requestedHostWorkspaceRoot,
+    toolchainRoot: requestedToolchainRoot,
+  }: PlanThemeWorkspaceInput,
+  own: OwnStartConfigPreview | null,
+): PrepareThemeWorkspaceResult {
   if (entry === null) {
     const errorMessage =
       "THEME_ENTRY_MISSING: This Theme has no entry file to start from.";
@@ -452,7 +519,8 @@ export function planThemeSandboxWorkspace({
   // (Tailwind through @tailwindcss/vite, PostCSS options inline in the
   // generated config) never runs it, so leaving it out would build and show
   // a Theme styled differently from what its author wrote.
-  const postcssConfig = themePostcssConfigFile(authoredFiles);
+  // A Theme with its own build configuration runs its own CSS pipeline.
+  const postcssConfig = own ? null : themePostcssConfigFile(authoredFiles);
   if (postcssConfig) {
     const errorMessage = `THEME_POSTCSS_CONFIG_UNSUPPORTED: Managed builds use Morph's CSS pipeline (Tailwind via @tailwindcss/vite) and do not run a Theme's PostCSS configuration; remove ${postcssConfig} or move the Theme to a native build.`;
     return {
@@ -589,7 +657,10 @@ export function planThemeSandboxWorkspace({
       content: textOf(file),
     })),
   );
-  if (pathAliasConfig.diagnostics.length > 0) {
+  // The managed config renders these aliases; a Theme with its own config
+  // resolves its imports with it, so a shape the managed aliases cannot
+  // express is not this preview's to refuse.
+  if (!own && pathAliasConfig.diagnostics.length > 0) {
     const errors: ThemeBuildDiagnostic[] = pathAliasConfig.diagnostics.map(
       (diagnostic) => ({
         severity: "error",
@@ -643,7 +714,7 @@ export function planThemeSandboxWorkspace({
       errors,
     };
   }
-  if (hasCustomIndexHtml && routeRegistry) {
+  if (hasCustomIndexHtml && routeRegistry && !own) {
     throw new Error(
       "CUSTOM_INDEX_HTML_UNSUPPORTED: TanStack Start Theme routes use the platform-owned preview document.",
     );
@@ -664,6 +735,10 @@ export function planThemeSandboxWorkspace({
         "MISSING_START_ROUTER: TanStack Start Theme requires src/router.tsx exporting getRouter().",
       );
     }
+  }
+  // The platform's Wrangler config; a Theme with its own has Morph's checked
+  // copy of that one instead (tanstack-start-native-preview.ts).
+  if (routeRegistry && !own) {
     queueWorkspaceFile(
       `${workspaceRoot}/wrangler.json`,
       JSON.stringify(
@@ -715,7 +790,7 @@ export function planThemeSandboxWorkspace({
       // render's reads (merged, page-only, layout) never mix two snapshots.
       themePreviewStartWorkerSource(
         buildId,
-        resolveThemeStartServerEntry(files),
+        own ? own.serverEntry : resolveThemeStartServerEntry(files),
         // No stamp: the Start editor reads none, and the Worker's own
         // Server-Timing would replace the dev server's morph-instance.
         {
@@ -822,7 +897,9 @@ export function planThemeSandboxWorkspace({
     null,
     2,
   );
-  queueWorkspaceFile(`${workspaceRoot}/package.json`, packageJson);
+  // A Theme with its own configuration keeps its own package.json, as its
+  // native build does.
+  if (!own) queueWorkspaceFile(`${workspaceRoot}/package.json`, packageJson);
 
   // Write controlled vite.config.ts with Morph dependency enforcer AND host
   // filesystem containment for the toolchain that reads it
@@ -1321,7 +1398,11 @@ sourcemap: false,
 });
 
 `;
-  queueWorkspaceFile(`${workspaceRoot}/vite.config.ts`, viteConfigContent);
+  // The managed config; a Theme with its own runs that one, wrapped by Morph
+  // (tanstack-start-native-preview.ts).
+  if (!own) {
+    queueWorkspaceFile(`${workspaceRoot}/vite.config.ts`, viteConfigContent);
+  }
 
   const workspaceFiles = Array.from(
     pendingWrites,
@@ -1352,6 +1433,18 @@ sourcemap: false,
     previewBridge,
   };
 }
+
+/**
+ * A Theme's own build configuration under a name only a Theme writes: the
+ * platform's own workspace has `vite.config.ts` and `wrangler.json`, never
+ * these. Only a preview of a Theme with its own configuration puts them in a
+ * workspace, so no Starter workspace plans one.
+ */
+const OWN_CONFIG_ONLY_NAMES: ReadonlySet<string> = new Set([
+  "vite.config.js",
+  "vite.config.mjs",
+  "wrangler.jsonc",
+]);
 
 /**
  * Regular files in a workspace listing that a plan does not account for.
@@ -1402,9 +1495,14 @@ export function unplannedWorkspaceFiles(
           keepsRecords &&
           filePath.startsWith(`${workspaceRoot}/${ROUTE_MANIFEST_RECORDS_DIRECTORY}/`)
         ) &&
-        !isPlatformOwnedThemeBuildPath(
+        (!isPlatformOwnedThemeBuildPath(
           filePath.slice(workspaceRoot.length + 1),
-        ) &&
+        ) ||
+          // A Theme's own config under a name the platform never writes,
+          // left by a preview that ran with it (tanstack-start-native-preview.ts).
+          // Once it is no longer planned it is a removed file, and the
+          // Cloudflare plugin would still find it at the root.
+          OWN_CONFIG_ONLY_NAMES.has(filePath.slice(workspaceRoot.length + 1))) &&
         filePath !== fingerprintPath &&
         filePath !== manifestPath &&
         !expectedPaths.has(filePath),

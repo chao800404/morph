@@ -1,9 +1,45 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  isReservedWorkspaceDirectoryPath,
   isWorkspaceGeneratedThemePath,
+  refuseReservedPreviewSyncPath,
   refuseThemeWorkspacePath,
 } from "./theme-workspace-path";
+import { refuseNativeReservedPaths } from "../theme-framework/cloudflare-native-build";
+
+describe("the reserved .morph/ and .wrangler/ areas (Codex A-1 review P1)", () => {
+  const reserved = [
+    ".morph/vite.preview.config.ts",
+    ".morph/wrangler.preview.json",
+    ".morph/native-preview-hooks.mjs",
+    ".morph/sdk/start/index.ts",
+    ".Morph/records/x.json",
+    ".wrangler/state/v3/d1.sqlite",
+    ".morph",
+  ];
+  const themeOwn = [
+    "src/morph/content.ts",
+    ".morphology/notes.md",
+    "src/.morph/x.ts",
+    "vite.config.ts",
+  ];
+
+  it("is one rule for the native planner and both transports' sync writes", () => {
+    for (const path of reserved) {
+      expect(isReservedWorkspaceDirectoryPath(path), path).toBe(true);
+      expect(refuseReservedPreviewSyncPath(path), path).toMatch(
+        /^RESERVED_THEME_PREVIEW_PATH:/,
+      );
+      expect(refuseNativeReservedPaths([{ path }]), path).not.toBeNull();
+    }
+    for (const path of themeOwn) {
+      expect(isReservedWorkspaceDirectoryPath(path), path).toBe(false);
+      expect(refuseReservedPreviewSyncPath(path), path).toBeNull();
+      expect(refuseNativeReservedPaths([{ path }]), path).toBeNull();
+    }
+  });
+});
 
 describe("what may be written into a container workspace", () => {
   it("accepts an ordinary Theme file", () => {

@@ -1,13 +1,25 @@
 import {
   PREVIEW_BRIDGE_SOURCE_HASH,
 } from "@/lib/storefront/compiler/preview-bridge-sources.generated";
+import {
+  PREVIEW_CONFIG_PATHS,
+  previewConfigIdentity,
+  previewConfigStaleMessage,
+} from "@/lib/storefront/compiler/preview-config-identity";
 import { parsePreviewServing } from "@/lib/storefront/editor/preview-serving";
 import { POSSIBLE_SAVE_SOURCES } from "@/lib/storefront/editor/source-saved-elsewhere";
 import {
   parsePreviewServedInstance,
   type PreviewServedInstance,
 } from "@/lib/storefront/editor/preview-protocol";
-import { astroThemesEnabled } from "@/lib/storefront/service/theme-build-service.factory";
+import {
+  astroThemesEnabled,
+  nativeStartBuildEnabled,
+} from "@/lib/storefront/service/theme-build-service.factory";
+import {
+  NATIVE_PREVIEW_STAGE,
+  previewsWithOwnStartConfig,
+} from "@/lib/storefront/theme-framework/tanstack-start-native-preview";
 import { env, waitUntil } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -48,6 +60,7 @@ import {
 } from "@/lib/storefront/theme-framework/route-manifest-container";
 import {
   newDirtyWorkspaceMarker,
+  refuseReservedPreviewSyncPath,
   refuseThemeWorkspacePath,
 } from "@/lib/storefront/compiler/theme-workspace-path";
 import { prepareChangedSourcesForLivePreview } from "@/lib/storefront/source-language/tsx-source-language";
@@ -331,13 +344,34 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       deploymentEnvValue: (env as unknown as PreviewEnv)
         .MORPH_THEME_PREVIEW_RUNTIME,
     });
+    // A Start Theme carrying its own build configuration is previewed with
+    // it while the native build is on (otherwise its start is refused, as
+    // its build is; tanstack-start-native-preview.ts), and only by running
+    // its Start server: a native Theme has no client-only runtime.
+    const nativeStartBuild = nativeStartBuildEnabled(
+      env as unknown as Record<string, unknown>,
+    );
+    const ownStartConfig =
+      framework.ok &&
+      framework.framework.id === "tanstack-start" &&
+      previewsWithOwnStartConfig(workspace.files, nativeStartBuild);
     // `client` is passed as nothing, exactly as before: the transports and
     // `previewContentRefresh` read only `start`.
     const previewRuntime =
-      runtime.runtime === "start" ? ("start" as const) : undefined;
+      runtime.runtime === "start" || ownStartConfig
+        ? ("start" as const)
+        : undefined;
     const server = selection.server;
+    // What this start is planned for; every later sync names the identity of
+    // the source it was checked against, and is written only into a server
+    // started for the same one (preview-config-identity.ts).
+    const previewConfig = await previewConfigIdentity(
+      workspace.files,
+      nativeStartBuild,
+    );
     const started = await server.start({
       previewId,
+      previewConfig,
       files: workspace.files,
       entry,
       previewHostname: selection.previewHostname,
@@ -355,6 +389,7 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       // is previewed at all only where this server turns Astro on.
       framework: editorContext.theme.framework,
       astroThemes,
+      ...(nativeStartBuild ? { nativeStartBuild } : {}),
     })
       // A start may expose the port again under a new address; this
       // isolate's `pv-` proxy asks for it afresh, whatever the outcome.
@@ -370,6 +405,16 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
         themeId,
         previewId,
       });
+      // A Theme's own build configuration that cannot be previewed: the
+      // message names the files, the setting and the remedy, and is about
+      // the author's own source, so it is the author's to read.
+      if (started.stage === NATIVE_PREVIEW_STAGE) {
+        return fail(`${started.errorMessage} (reference ${traceId})`, {
+          error:
+            /^([A-Z][A-Z0-9_]+):/.exec(started.errorMessage)?.[1] ??
+            started.stage,
+        });
+      }
       return fail(
         `Could not start the Live Preview server. (reference ${traceId})`,
         { error: started.stage },
@@ -593,13 +638,26 @@ export const syncThemePreviewContent = createServerFn({ method: "POST" })
     if (contentTicket === null) {
       return fail("Storefront theme not found", { error: "NOT_FOUND" });
     }
-    const read = await readPreviewContent({
-      storefrontId,
-      themeId,
-      contentTicket,
-    });
+    const [read, savedConfig] = await Promise.all([
+      readPreviewContent({
+        storefrontId,
+        themeId,
+        contentTicket,
+      }),
+      // The saved build configuration: the snapshot is written only into a
+      // server started for it (preview-config-identity.ts).
+      storefrontThemeFileDal.listSavedFiles(
+        storefrontId,
+        themeId,
+        PREVIEW_CONFIG_PATHS,
+      ),
+    ]);
     if (!read.ok) return read.failure;
     const content = read.previewContent;
+    const previewConfig = await previewConfigIdentity(
+      [...savedConfig].map(([path, file]) => ({ path, content: file.content })),
+      nativeStartBuildEnabled(env as unknown as Record<string, unknown>),
+    );
     // For the Astro basis ack (option B): Core's generations in this
     // snapshot, and the instance that confirmed it. Said to the editor only;
     // nothing Core checks reads them.
@@ -620,6 +678,7 @@ export const syncThemePreviewContent = createServerFn({ method: "POST" })
               return writeContainerPreviewContent(recorded.deps, {
                 content: JSON.stringify(content),
                 instancePath: PREVIEW_INSTANCE_PATH,
+                config: previewConfig,
               });
             })()
           : selection.writeContent
@@ -627,6 +686,7 @@ export const syncThemePreviewContent = createServerFn({ method: "POST" })
                 await selection.writeContent({
                   previewId,
                   content: JSON.stringify(content),
+                  config: previewConfig,
                 }),
                 (instance) => {
                   confirmingInstance = instance;
@@ -1148,6 +1208,9 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
     // The dev server instance the sidecar wrote for, when it names one: the
     // editor compares it with the one its frame was loaded from.
     let servedInstance: PreviewServedInstance | null = null;
+    // The config identity of the saved source this sync was checked against,
+    // read with it in `readSaved` below (preview-config-identity.ts).
+    let syncedConfig: string | null = null;
     const write = async (
       writable: readonly FencedPreviewFileWrite[],
       generation: number | null,
@@ -1156,6 +1219,14 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       unchanged: string[];
       refused: string[];
     }> => {
+      // The write boundary's own check, as the sidecar's: a sync skips a
+      // Theme file under `.morph/` or `.wrangler/` before it gets here, and
+      // none may ever reach a workspace, where it could replace the
+      // generated config a running preview reloads.
+      for (const file of writable) {
+        const reserved = refuseReservedPreviewSyncPath(file.path);
+        if (reserved) throw new Error(reserved);
+      }
       if (selection.enabled && selection.applyFiles) {
         // A sidecar's filesystem is in another process. It applies the same
         // fence and "only write what differs" rule on its side, because there
@@ -1164,6 +1235,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
           previewId,
           files: writable,
           generation,
+          ...(syncedConfig !== null ? { config: syncedConfig } : {}),
         });
         servedInstance = parsePreviewServedInstance(applied.servedInstance);
         return {
@@ -1197,19 +1269,22 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       // looking at. Before the first one, the workspace marker is set dirty,
       // so a start that runs meanwhile, or after a write that stopped
       // halfway, reads the disk back instead of trusting it.
-      const { changed, unchanged, refused } = await runFencedWriteInSandbox(
-        sandbox,
-        {
-          op: "write",
-          root: "/workspace",
-          files: writable,
-          generation,
-          marker: {
-            path: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
-            content: newDirtyWorkspaceMarker(),
-          },
+      const fenced = await runFencedWriteInSandbox(sandbox, {
+        op: "write",
+        root: "/workspace",
+        files: writable,
+        generation,
+        ...(syncedConfig !== null ? { config: syncedConfig } : {}),
+        marker: {
+          path: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
+          content: newDirtyWorkspaceMarker(),
         },
-      );
+      });
+      // Laid out for another build configuration (a config save whose
+      // restart has not landed, or was refused): nothing was written, and
+      // the editor reconnects.
+      if (fenced.configStale) throw new Error(previewConfigStaleMessage());
+      const { changed, unchanged, refused } = fenced;
       const workspaceFingerprintInvalidated = changed.length > 0;
 
       // Re-exposed through the same selection that chose the transport, so
@@ -1286,6 +1361,16 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
               // to know of a binary file under the routes directory.
               syncedBinaryPaths = workspaceEntries.flatMap((entry) =>
                 isBinaryThemeFile(entry) ? [entry.path] : [],
+              );
+              syncedConfig = await previewConfigIdentity(
+                workspaceEntries.flatMap((entry) =>
+                  isBinaryThemeFile(entry)
+                    ? []
+                    : [{ path: entry.path, content: entry.content }],
+                ),
+                nativeStartBuildEnabled(
+                  env as unknown as Record<string, unknown>,
+                ),
               );
               return {
                 files: savedFiles,

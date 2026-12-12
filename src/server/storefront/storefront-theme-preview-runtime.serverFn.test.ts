@@ -121,6 +121,7 @@ vi.mock("@/lib/storefront/service/theme-preview-workspace-files", () => ({
 }));
 vi.mock("@/lib/storefront/service/theme-build-service.factory", () => ({
   astroThemesEnabled: () => false,
+  nativeStartBuildEnabled: () => false,
 }));
 vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
   createServerThemePreviewServer: () => ({

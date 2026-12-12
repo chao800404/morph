@@ -355,13 +355,13 @@ describe(".morph/records is Morph's: a Theme's file is never placed there", () =
       expect(isRouteManifestRecordsPath(file), file).toBe(true);
       expect(isPreviewSyncSkippedPath(file), file).toBe(true);
     }
-    for (const file of [
-      ".morph/recordsx/a.json",
-      "src/.morph/records/a.json",
-    ]) {
-      expect(isRouteManifestRecordsPath(file), file).toBe(false);
-      expect(isPreviewSyncSkippedPath(file), file).toBe(false);
-    }
+    // Not the records directory. A sibling under `.morph/` is still never
+    // synced: the whole `.morph/` area is reserved at both sync write
+    // boundaries (Codex A-1 review P1, theme-workspace-path.ts).
+    expect(isRouteManifestRecordsPath(".morph/recordsx/a.json")).toBe(false);
+    expect(isPreviewSyncSkippedPath(".morph/recordsx/a.json")).toBe(true);
+    expect(isRouteManifestRecordsPath("src/.morph/records/a.json")).toBe(false);
+    expect(isPreviewSyncSkippedPath("src/.morph/records/a.json")).toBe(false);
     const write = vi.fn(async () => ({ changed: [], unchanged: [] }));
     const result = await syncPreviewFiles({
       files: [
