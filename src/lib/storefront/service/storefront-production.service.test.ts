@@ -988,6 +988,7 @@ describe("ThemeRuntime transports", () => {
       });
     const spoofed = {
       ...invocation,
+      renderContext: "v1.issued.sig",
       request: new Request(`https://${HOST}/about?x=1`, {
         headers: { "x-morph-content-origin": "https://attacker.example" },
       }),

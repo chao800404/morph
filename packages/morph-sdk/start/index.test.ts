@@ -208,6 +208,17 @@ describe("@morph/sdk/start: a render's reads stay on its release (G3)", () => {
     expect(sent).toEqual(["v1.pinned.sig", "v1.pinned.sig"]);
   });
 
+  it.each([undefined, "", " "])("refuses a release without a usable pin (%s)", async (pin) => {
+    const { fetch } = recordingFetch();
+    vi.stubGlobal("fetch", fetch);
+    await expect(serve({
+      "x-morph-content-origin": "https://published.example",
+      "x-morph-release-id": "release-a",
+      ...(pin === undefined ? {} : { "x-morph-render-context": pin }),
+    }, () => morph.pages.get("/"))).rejects.toMatchObject({ code: "no_content_source" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("sends none when the request carries none", async () => {
     const { fetch, sent } = recordingFetch();
     vi.stubGlobal("fetch", fetch);

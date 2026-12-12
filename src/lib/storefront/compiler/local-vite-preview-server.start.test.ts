@@ -281,7 +281,7 @@ describe(
       });
       // The preview's own scripts are added to the document, first in <head>.
       expect(html).toContain(
-        '<script type="module" src="/__morph_preview_client.ts"></script>',
+        '<script type="module" async src="/__morph_preview_client.ts"></script>',
       );
     });
 

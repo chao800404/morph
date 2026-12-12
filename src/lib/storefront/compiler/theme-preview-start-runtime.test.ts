@@ -654,7 +654,7 @@ describe("themePreviewStartClientSource while Start is still hydrating", () => {
   // spec on diag/preview-dup-tree-race, 3/3). Start's bootstrap object,
   // $_TSR, says hydrated once hydrate() has settled (hydrateStart's finally
   // calls $_TSR.h()), and is deleted once the stream has ended as well.
-  function start(tsr: Record<string, unknown> | undefined, now: () => number = () => 0) {
+  function start(tsr: Record<string, unknown> | undefined, now: () => number = () => 0, readyState = "complete") {
     const loadBridge = vi.fn(async () => {});
     const timers: Array<() => void> = [];
     const lines: string[] = [];
@@ -672,7 +672,7 @@ describe("themePreviewStartClientSource while Start is still hydrating", () => {
       {
         window: browser,
         // React has hydrated <body>; only $_TSR is left to wait for.
-        document: { readyState: "complete", body: { "__reactFiber$test": {} } },
+        document: { readyState, body: { "__reactFiber$test": {} } },
         performance: { now },
         setTimeout: (callback: () => void) => {
           timers.push(callback);
@@ -729,7 +729,8 @@ describe("themePreviewStartClientSource while Start is still hydrating", () => {
   });
 
   it("does not wait for the stream to end once hydrate() has settled (a held deferred value)", async () => {
-    const client = start({ buffer: [], hydrated: true });
+    let time = 0;
+    const client = start({ buffer: [], hydrated: true }, () => time += 1_000, "loading");
     await client.settle();
     expect(client.loadBridge).toHaveBeenCalledTimes(1);
     expect(client.lines[0]).toContain("frame hydration waited ");

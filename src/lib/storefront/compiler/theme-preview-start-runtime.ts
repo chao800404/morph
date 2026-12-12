@@ -674,7 +674,7 @@ ${
     ? `  '<link rel="modulepreload" href="/${THEME_PREVIEW_BRIDGE_PATH}">' +
 `
     : ""
-}  '<script type="module" src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';
+}  '<script type="module" async src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';
 
 export default {
   async fetch(request, env, ctx) {
@@ -878,7 +878,9 @@ async function whenHydrated() {
   let timedOut = false;
   while (
     !window.__TSR_ROUTER__ ||
-    document.readyState !== "complete" ||
+    // A held server stream keeps readyState at loading even after
+    // Start and React have both hydrated the shell.
+    (document.readyState !== "complete" && startHydration() !== "hydrated") ||
     !documentHydrated() ||
     startHydration() === "pending"
   ) {

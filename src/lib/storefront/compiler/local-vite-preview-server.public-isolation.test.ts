@@ -227,6 +227,7 @@ beforeAll(async () => {
   // publication. Nothing in it reads a draft.
   const service = new StorefrontProductionService({
     runtime: new LocalDirectThemeRuntime(workerUrl),
+    renderContextSecret: randomUUID(),
     r2Bucket: { get: async () => null } as never,
     resolverDeps: resolverDeps(),
     contentPorts: {
