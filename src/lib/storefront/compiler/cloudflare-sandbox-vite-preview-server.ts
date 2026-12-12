@@ -45,6 +45,10 @@ import {
 import { THEME_PREVIEW_SERVER_BASE_PATH } from "./theme-preview-dev-server";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { boundedPreviewLogAppender } from "./bounded-preview-log";
+import {
+  collectPreviewServerFailureDiagnostics,
+  FAILURE_EVIDENCE_TIMEOUT_MS,
+} from "./preview-server-failure-diagnostics";
 import { START_PREVIEW_ADDRESS_PROBE_PATH } from "../service/preview-address-probe";
 import { resolveThemePreviewServerHost } from "@/lib/storefront/service/theme-preview-server-origin";
 import {
@@ -175,6 +179,8 @@ export type PreviewServerProcess = Readonly<{
     port: number,
     options?: { path?: string; statusMin?: number; statusMax?: number },
   ): Promise<void>;
+  /** Its output so far (`Process.getLogs`); read only to explain a failure. */
+  getLogs?(): Promise<{ stdout: string; stderr: string }>;
 }>;
 
 function withReadyTimeout(
@@ -253,13 +259,24 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
     ): Promise<{ url: string }>;
     /** Processes already running in this container, if it can say. */
     listProcesses?(): Promise<
-      ReadonlyArray<{ id?: string; command?: string; status?: string }>
+      ReadonlyArray<{
+        id?: string;
+        command?: string;
+        status?: string;
+        /** Once it ended; read only to explain a failure. */
+        exitCode?: number | null;
+      }>
     >;
     /**
      * A listed process by id, with its port check; null once the container
      * no longer has it. Older providers may not expose it.
      */
     getProcess?(id: string): Promise<PreviewServerProcess | null>;
+    /**
+     * A process's output so far (`ISandbox.getProcessLogs`). Read only to
+     * explain a dev server that never served (failure diagnostics).
+     */
+    getProcessLogs?(id: string): Promise<{ stdout: string; stderr: string }>;
     killProcess?(id?: string): Promise<void>;
     unexposePort?(port: number): Promise<void>;
     /**
@@ -1220,6 +1237,12 @@ export type CloudflareSandboxVitePreviewServerOptions = Readonly<{
    */
   requestTrace?: boolean;
   /**
+   * Limit of each best-effort step that explains a dev server that never
+   * served (`preview-server-failure-diagnostics.ts`), before the start
+   * fails closed. The steps run side by side.
+   */
+  failureDiagnosticsTimeoutMs?: number;
+  /**
    * The server-side deadline of one start request, shared by its first
    * attempt and its retry (auto-retry v2, §2): each attempt waits for Vite
    * at most what is left of it, and a success that comes back after it is
@@ -1317,6 +1340,7 @@ export class CloudflareSandboxVitePreviewServer {
   private readonly sleepAfter: string | number;
   private readonly maxLogLines: number;
   private readonly requestTrace: boolean;
+  private readonly failureDiagnosticsTimeoutMs: number;
   private readonly startDeadlineMs: number;
   private readonly retryPauseMs: number;
   private readonly retryWindowMs: number;
@@ -1336,6 +1360,8 @@ export class CloudflareSandboxVitePreviewServer {
     this.sleepAfter = options.sleepAfter ?? "10m";
     this.maxLogLines = options.maxLogLines ?? 200;
     this.requestTrace = options.requestTrace === true;
+    this.failureDiagnosticsTimeoutMs =
+      options.failureDiagnosticsTimeoutMs ?? FAILURE_EVIDENCE_TIMEOUT_MS;
     this.startDeadlineMs = options.startDeadlineMs ?? PREVIEW_START_DEADLINE_MS;
     this.retryPauseMs = options.retryPauseMs ?? PREVIEW_START_RETRY_PAUSE_MS;
     this.retryWindowMs = options.retryWindowMs ?? PREVIEW_START_RETRY_WINDOW_MS;
@@ -1794,8 +1820,9 @@ export class CloudflareSandboxVitePreviewServer {
   /**
    * The container-side request record itself, read back the same way and
    * written to this log in parts, so the job log holds what the container's
-   * own log could not. Read only after a start completes, never after a
-   * failed request. Lines already logged by this isolate for the same Vite
+   * own log could not. Read after a start completes, and before a start
+   * whose dev server never served fails closed (failure diagnostics);
+   * never after any other failed request. Lines already logged by this isolate for the same Vite
    * process are left out; one logged twice by another isolate carries the
    * same process id and line number.
    */
@@ -2452,6 +2479,53 @@ export class CloudflareSandboxVitePreviewServer {
         // preview was stopped: nothing shared is attempted.
         if (!(await stillCurrent())) return "left";
         return markUntrusted();
+      };
+      /**
+       * Before a dev server that never served fails closed: its output
+       * tail, the request record, the preview port's listener and the
+       * process tree, into this start's log. Best effort and bounded; the
+       * answer is the same whatever it finds or however it fails.
+       */
+      const explainNotServing = async (
+        processId: string | null | undefined,
+        process: PreviewServerProcess | null | undefined,
+        waitOutcome: "timeout" | "exited",
+      ) => {
+        const diagnosticsStartedAt = Date.now();
+        const lines = await collectPreviewServerFailureDiagnostics({
+          session: session!,
+          processId,
+          process,
+          waitOutcome,
+          port: THEME_PREVIEW_SERVER_PORT,
+          timeoutMs: this.failureDiagnosticsTimeoutMs,
+          ...(this.requestTrace
+            ? {
+                readRequestTrace: async () => {
+                  const [status, record] = await Promise.all([
+                    this.readRequestTraceStatus(input.previewId),
+                    this.readRequestTraceRecord(
+                      input.previewId,
+                      observation.attemptId,
+                    ),
+                  ]);
+                  return { status, record };
+                },
+              }
+            : {}),
+        }).catch(() => [] as string[]);
+        for (const line of lines) addLog(line);
+        logPreviewServerEvent("failure-diagnostics", {
+          attemptId: observation.attemptId,
+          previewId: input.previewId,
+          processId: processId ?? null,
+          waitOutcome,
+          // From the end of the ready wait to here: what the diagnostics
+          // added to the failure's answer, and its bound.
+          diagnosticsMs: Date.now() - diagnosticsStartedAt,
+          diagnosticsTimeoutMs: this.failureDiagnosticsTimeoutMs,
+          lines,
+        });
       };
 
       let firstFilesystemCallMs = 0;
@@ -3459,6 +3533,7 @@ export class CloudflareSandboxVitePreviewServer {
               : ("exited" as const);
             if (reusedOutcome !== "ready") {
               if (clearPendingGate) await clearPendingGate;
+              await explainNotServing(alreadyServing.id, listed, reusedOutcome);
               const closed = await failClosed(`vite-${reusedOutcome}`);
               if (closed === "another-owner") {
                 return { ok: false, ...NOT_CURRENT_START.superseded, logs };
@@ -3716,6 +3791,7 @@ export class CloudflareSandboxVitePreviewServer {
         readyWaitMs,
       );
       if (outcome !== "ready") {
+        await explainNotServing(process.id, process, outcome);
         const closed = await failClosed(`vite-${outcome}`);
         if (closed === "another-owner") {
           // Another start owns the workspace now (or the gate refused this

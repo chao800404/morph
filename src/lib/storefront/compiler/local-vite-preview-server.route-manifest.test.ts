@@ -184,13 +184,27 @@ describe("the local Start preview records the route manifest", () => {
     ).toEqual({ kind: "absent" });
 
     // The running preview's own oversized record is refused the same way.
-    const root = path.join(
-      WORKSPACES_ROOT,
-      (await fs.readdir(WORKSPACES_ROOT)).find(
-        (name) => name !== "bounded-read",
-      )!,
-    );
-    const own = path.join(root, ROUTE_MANIFEST_RECORD_PATH);
+    // The running preview's workspace is the entry that holds a record; the
+    // root may hold other entries, in no particular order.
+    const holders: string[] = [];
+    for (const name of await fs.readdir(WORKSPACES_ROOT)) {
+      if (name === "bounded-read") continue;
+      const candidate = path.join(
+        WORKSPACES_ROOT,
+        name,
+        ROUTE_MANIFEST_RECORD_PATH,
+      );
+      if (
+        await fs.stat(candidate).then(
+          (s) => s.isFile(),
+          () => false,
+        )
+      ) {
+        holders.push(candidate);
+      }
+    }
+    expect(holders).toHaveLength(1);
+    const own = holders[0]!;
     const kept = await fs.readFile(own, "utf8");
     await fs.writeFile(own, "x".repeat(256 * 1024 + 1));
     expect(await server.readRouteManifest(PREVIEW_ID)).toBeNull();
