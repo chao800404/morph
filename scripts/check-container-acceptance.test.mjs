@@ -636,9 +636,6 @@ test("--coverage fails naming each uncovered spec, and passes once a target modu
   // The repository's own lists apply, so the fixture carries their specs.
   for (const file of [
     "m1-container-lifecycle-acceptance.spec.ts",
-    "astro-island-hmr.spec.ts",
-    "astro-preview-container.spec.ts",
-    "astro-publish-acceptance.spec.ts",
     "build-preview-isolated.spec.ts",
     "publish-layout-edit.spec.ts",
     "publish.spec.ts",

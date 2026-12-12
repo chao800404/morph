@@ -2455,6 +2455,11 @@ export function VisualEditorShell({
           ).queryKey,
         }),
       ]);
+      // Publishing seals a new generation even if the visible fields did
+      // not change. Only the reloaded Astro frame can confirm that basis.
+      if (context.theme.framework === "astro") {
+        previewContentSyncRef.current?.requestSync();
+      }
       toast.success(result.message);
       // What went live, as a visitor gets it. Opened on the publish's own
       // success, and for the release it names, which a content-only publish
@@ -3551,12 +3556,16 @@ export function VisualEditorShell({
             scope.themeId,
           ).queryKey,
         });
+        if (context.theme.framework === "astro") {
+          previewContentSyncRef.current?.requestSync();
+        }
       }
       return answer;
     },
     [
       acceptReadTemplates,
       context.storefront.id,
+      context.theme.framework,
       context.theme.id,
       enqueueTemplateMutation,
       queryClient,
@@ -5379,6 +5388,25 @@ export function VisualEditorShell({
             recorder?.(template?.draftGeneration);
           }
         }
+        // A lost response bypassed the normal save callback. A read can
+        // prove the write landed, but only the frame can confirm its display.
+        if (
+          context.theme.framework === "astro" &&
+          (readAdvancedDocument ||
+            resolved.some(([, sent]) => contentEntryVisibilityIntent(sent) !== "none"))
+        ) {
+          previewContentSyncRef.current?.requestSync();
+          if (refusedAt) {
+            // This read deliberately bypassed the shared query. Refresh the
+            // panel from Core without overwriting newer accepted snapshots.
+            void queryClient.invalidateQueries({
+              queryKey: storefrontThemeQueries.detail(
+                context.storefront.id,
+                context.theme.id,
+              ).queryKey,
+            });
+          }
+        }
         if (readAdvancedDocument) {
           // Re-present the accepted generation before another input can use its
           // section token; the page-wide barrier waits for every ack.
@@ -5406,6 +5434,7 @@ export function VisualEditorShell({
       acceptReadTemplates,
       completeResetLink,
       context.storefront.id,
+      context.theme.framework,
       context.theme.id,
       markResetMoved,
       noteSavedListChange,
@@ -18731,7 +18760,7 @@ export function VisualEditorShell({
         sectionPresentationKey(expected.templateId, expected.sectionId),
       );
       return latest
-        ? [{ sectionId: expected.sectionId, operationId: latest.operationId }]
+        ? [{ sectionId: expected.sectionId, operationId: latest.operationId, expected }]
         : [];
     });
   const presentationAckWatchFrame = () => {
@@ -18788,10 +18817,35 @@ export function VisualEditorShell({
         presentationTraceScope(),
         `ack wait expired after=${PREVIEW_PRESENTATION_ACK_RESEND_AFTER_MS}ms; re-sending once sections=${sections} ops=${ops}`,
       );
-      resendUnconfirmedPresentationRef.current(
-        new Set(waiting.map((entry) => entry.sectionId)),
-        () => presentationAckWatchIsCurrent(watch),
-      );
+      const frame = presentationAckWatchFrame();
+      if (frame && isAstroBasisFrame(frame.capabilities, previewContentRefreshRef.current)) {
+        // Astro has no props overlay. Repost only the unanswered request
+        // for this document. The normal ACK checks still decide readiness.
+        for (const { operationId, expected } of waiting) {
+          const pending = pendingSectionPresentationRef.current.get(operationId);
+          if (
+            !pending?.token.basis ||
+            pending.previewKey !== frame.previewKey ||
+            pending.readyRound !== frame.readyRound ||
+            pending.previewDocumentId !== frame.documentId ||
+            !expected.documentBasis ||
+            !presentationShowsWriteBasis(pending.token.documentBasis, [
+              expected.documentBasis.kind === "existing"
+                ? expected.documentBasis.draftGeneration
+                : undefined,
+            ])
+          ) continue;
+          postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
+            type: "morph:storefront-preview-confirm-section-basis",
+            presentationToken: pending.token,
+          });
+        }
+      } else {
+        resendUnconfirmedPresentationRef.current(
+          new Set(waiting.map((entry) => entry.sectionId)),
+          () => presentationAckWatchIsCurrent(watch),
+        );
+      }
       // Waits again from now, whether or not the re-send could post.
       schedulePresentationAckWatchRef.current();
       return;
@@ -19312,6 +19366,7 @@ export function VisualEditorShell({
       type: "morph:storefront-preview-confirm-section-basis",
       presentationToken: token,
     });
+    schedulePresentationAckWatchRef.current();
   };
   // Review finding 2: a click while the ready-time confirm is in flight is
   // refused for want of Core's answer, and the hint would outlive it. When
@@ -19470,6 +19525,7 @@ export function VisualEditorShell({
         type: "morph:storefront-preview-confirm-section-basis",
         presentationToken: token,
       });
+      schedulePresentationAckWatchRef.current();
     }
     refreshSectionPresentationReady();
   };
@@ -22482,6 +22538,15 @@ export function VisualEditorShell({
         return;
       }
       if (!presentationProof) {
+        if (context.theme.framework === "astro") {
+          // No overlay can release a held Astro toggle. Keep the stored
+          // value and let the author press again after the page confirms.
+          previewContentSyncRef.current?.requestSync();
+          toast.warning(presentationHoldMessage(), {
+            id: "preview-presentation-syncing",
+          });
+          return;
+        }
         const key = contentKeyFor(templateId, sectionId);
         const blockedToggle = stageContentFields({
           pending: pendingPropsMapRef.current.get(key),
@@ -22615,6 +22680,7 @@ export function VisualEditorShell({
       handleSectionPropsChange,
       setHistoryStepBasis,
       invalidateSectionHistory,
+      context.theme.framework,
       sectionPropsSnapshot,
       commitSectionPending,
       activeTemplate,

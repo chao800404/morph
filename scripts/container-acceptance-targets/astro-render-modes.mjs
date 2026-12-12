@@ -18,7 +18,7 @@
  * - rollback to A: A's headings again, every kind still served.
  *
  * Every case must run once and pass with zero skip and zero retry: the
- * spec's gates skip the whole file where Astro or the parser is off, and
+ * container setup fails when Astro or its parser is unavailable, and
  * this check then fails for the missing cases instead of passing.
  *
  * `node scripts/check-container-acceptance.mjs <report> <this module>`

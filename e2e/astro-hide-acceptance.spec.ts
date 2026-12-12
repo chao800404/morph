@@ -19,6 +19,7 @@ import {
 import { execLocalD1 } from "./helpers/editor-writes-paused";
 import {
   DOMAINS,
+  RELEASES,
   latestRelease,
   publishShowingRelease,
   serverFn,
@@ -57,10 +58,7 @@ import {
  *
  * Container transport only, with Astro on (`MORPH_ASTRO_THEMES=1`, which
  * also lets the server build Astro) and the `.astro` parser behind Core's
- * `ASTRO_PARSER` (`MORPH_E2E_ASTRO_PARSER=1`). Every gate is a file gate:
- * where one does not hold the whole file skips, and its container
- * acceptance (scripts/container-acceptance-targets/astro-hide.mjs) then
- * fails for the missing cases rather than passing.
+ * `ASTRO_PARSER` (`MORPH_E2E_ASTRO_PARSER=1`). Missing Astro flags fail container setup.
  */
 const STATE_DIR = process.env.MORPH_E2E_STATE_DIR;
 const TRANSPORT = process.env.E2E_EXPECT_PREVIEW_TRANSPORT;
@@ -72,14 +70,12 @@ test.skip(
   TRANSPORT !== "cloudflare-sandbox",
   "The Astro dev server and build run in the Sandbox container; run with MORPH_E2E_TRANSPORT=cloudflare-sandbox.",
 );
-test.skip(
-  process.env.MORPH_ASTRO_THEMES !== "1",
-  "Astro is previewed and built only where the server sets MORPH_ASTRO_THEMES=1.",
-);
-test.skip(
-  process.env.MORPH_E2E_ASTRO_PARSER !== "1",
-  "Core's binding view and Hide plan need the .astro parser behind ASTRO_PARSER; run with MORPH_E2E_ASTRO_PARSER=1.",
-);
+// A selected container run must exercise Astro. A misconfigured runner
+// fails before setup instead of reporting a skipped acceptance suite.
+test.beforeAll(() => {
+  expect(process.env.MORPH_ASTRO_THEMES, "Enable Astro themes").toBe("1");
+  expect(process.env.MORPH_E2E_ASTRO_PARSER, "Bind the Astro parser").toBe("1");
+});
 
 const HOST = "astro-d3-hide.localhost";
 const HOME_PATH = "src/pages/index.astro";
@@ -88,10 +84,12 @@ const EARLY_PATH = "src/pages/early.astro";
 /** A page of two Hero sections, each mounted once from the page object. */
 const twoSectionPage = (
   routePath: string,
-  options: { earlyRead?: boolean } = {},
+  options: { earlyRead?: boolean; prerender?: boolean } = {},
 ) => `---
 import { morph } from "@morph/sdk/astro";
 import Hero from "../components/Hero.astro";
+export const prerender = ${options.prerender === true};
+const renderId = crypto.randomUUID();
 const content = await morph.pages.get("${routePath}");
 ${options.earlyRead ? "const { title: earlyTitle } = content.team;\n" : ""}---
 <html lang="en">
@@ -100,7 +98,7 @@ ${options.earlyRead ? "const { title: earlyTitle } = content.team;\n" : ""}---
     <title>D3 Hide</title>
   </head>
   <body>
-    <main>
+    <main data-render-id={renderId}>
 ${options.earlyRead ? '      <p data-d3-early>{earlyTitle}</p>\n' : ""}      <div data-d3-case="intro"><Hero {...content.intro} /></div>
       <div data-d3-case="team"><Hero {...content.team} /></div>
     </main>
@@ -173,6 +171,13 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
       named(d3Row("team", { title: TEAM, desc: TEAM }), "Team"),
     ],
   };
+  const staticPage: D3Document = {
+    version: 1,
+    sections: [
+      named(d3Row("intro", { title: `${INTRO}-static` }), "Intro"),
+      named(d3Row("team", { title: `${TEAM}-static` }), "Team"),
+    ],
+  };
   const early: D3Document = {
     version: 1,
     sections: [
@@ -242,6 +247,59 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
       .toBe("gone");
   };
 
+  const changeStaticTeam = async (page: Page, action: "Hide" | "Show") => {
+    const record = recordEditor(page);
+    const before = theme!.draft("/static");
+    await openEditorAt(page, theme!.editorPath("/static"));
+    await expect(
+      (await liveFrame(page)).locator('[data-d3-case="intro"] h1'),
+    ).toHaveText(`${INTRO}-static`, { timeout: 180_000 });
+    await basisAckedAt(record, "team", before.generation);
+    const button = eye(page, action, "Team");
+    await expect(button).toBeEnabled({ timeout: 120_000 });
+    await writeAfter(page, record, () => button.click());
+    await expect.poll(() => theme!.draft("/static")).toEqual({
+      generation: before.generation + 1,
+      document: action === "Hide" ? withEnabled(staticPage, "team", false) : staticPage,
+    });
+    if (action === "Hide") await expectTeamGoneFromPreview(page);
+    else {
+      await expect(
+        (await liveFrame(page)).locator('[data-d3-case="team"] h1'),
+      ).toHaveText(`${TEAM}-static`, { timeout: 120_000 });
+    }
+  };
+
+  // Prove both modes on each release. An SSR request renders a fresh id,
+  // while prerendering seals one id into the published HTML.
+  const checkRelease = async (shown: boolean) => {
+    let staticId = "";
+    for (const route of ["/", "/static"]) {
+      const suffix = route === "/" ? "" : "-static";
+      const first = await publicPage(route);
+      const second = await publicPage(route);
+      const renderId = (body: string) => body.match(/data-render-id="([^"]+)"/)?.[1];
+      const id = renderId(first);
+      expect(id).toBeTruthy();
+      expect(renderId(second)).toBeTruthy();
+      if (route === "/") expect(renderId(second)).not.toBe(id);
+      else {
+        expect(renderId(second)).toBe(id);
+        staticId = id!;
+      }
+      for (const body of [first, second]) {
+        expect(body).toContain(INTRO + suffix);
+        if (shown) expect(caseMarkup(body, "team")).toContain(TEAM + suffix);
+        else {
+          expect(body).not.toContain(TEAM);
+          expect(body).not.toContain(D3_DEFAULT_TITLE);
+          expect(caseMarkup(body, "team")).not.toContain("data-d3-hero");
+        }
+      }
+    }
+    return staticId;
+  };
+
   test.beforeAll(async ({ browser }) => {
     await theme!.setUp(
       browser,
@@ -250,9 +308,13 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
         { path: D3_HERO_PATH, content: D3_HERO },
         { path: D3_HERO_FIELDS_PATH, content: d3HeroFields() },
         { path: HOME_PATH, content: HOME_PAGE },
+        {
+          path: "src/pages/static.astro",
+          content: twoSectionPage("/static", { prerender: true }),
+        },
         { path: EARLY_PATH, content: EARLY_PAGE },
       ],
-      { "/": home, "/early": early },
+      { "/": home, "/static": staticPage, "/early": early },
     );
     const page = await signedInPage(browser);
     try {
@@ -297,6 +359,7 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
   test("Hide from the eye: gone from the Live Preview and, published, from the public page; Show again brings it back in both", async ({
     page,
   }) => {
+    await changeStaticTeam(page, "Hide");
     const record = recordEditor(page);
     await openHome(page);
     await expect(
@@ -326,11 +389,7 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
       origin,
     );
     expect(hiddenPublished.releaseId).toBe(hiddenRelease);
-    const hiddenBody = await publicPage("/");
-    expect(hiddenBody).toContain(INTRO);
-    expect(hiddenBody).not.toContain(TEAM);
-    expect(hiddenBody).not.toContain(D3_DEFAULT_TITLE);
-    expect(caseMarkup(hiddenBody, "team")).not.toContain("data-d3-hero");
+    const staticA = await checkRelease(false);
 
     // 3. The same editor must confirm the sealed generation without a
     // manual reopen, then accept exactly one Show write at that generation.
@@ -352,6 +411,7 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
       .toBe(TEAM);
 
     // 4. Published again: team is back on the public page.
+    await changeStaticTeam(page, "Show");
     const shownAgain = await publishShowingRelease(page);
     await shownAgain.close();
     const shownRelease = await latestRelease(page, scope!);
@@ -362,9 +422,19 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
       origin,
     );
     expect(shownPublished.releaseId).toBe(shownRelease);
-    const shownBody = await publicPage("/");
-    expect(shownBody).toContain(INTRO);
-    expect(caseMarkup(shownBody, "team")).toContain(TEAM);
+    expect(await checkRelease(true)).not.toBe(staticA);
+
+    // Roll back with the active release as the CAS precondition.
+    const rollback = (await serverFn(page, RELEASES, "activateStorefrontRelease", {
+      storefrontId: scope!.storefrontId,
+      releaseId: hiddenRelease,
+      expectedActiveReleaseId: shownRelease,
+    })) as { success: boolean; message?: string };
+    expect(rollback.success, rollback.message).toBe(true);
+    expect((await theme!.harness.publishedState()).active).toBe(hiddenRelease);
+    const restored = await theme!.harness.serveActiveRelease(INTRO, hiddenRelease, origin);
+    expect(restored.releaseId).toBe(hiddenRelease);
+    expect(await checkRelease(false)).toBe(staticA);
     expect(acceptedBasisOps(record.lines).length).toBeGreaterThan(0);
   });
 

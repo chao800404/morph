@@ -75,10 +75,7 @@ import {
  *
  * Container transport only, with Astro on (`MORPH_ASTRO_THEMES=1`) and the
  * `.astro` parser behind Core's `ASTRO_PARSER` (`MORPH_E2E_ASTRO_PARSER=1`).
- * Every gate is a file gate: where one does not hold the whole file skips,
- * and its container acceptance
- * (scripts/container-acceptance-targets/astro-list-parity.mjs) then fails
- * for the missing cases rather than passing.
+ * Missing Astro flags fail container setup.
  */
 const STATE_DIR = process.env.MORPH_E2E_STATE_DIR;
 const TRANSPORT = process.env.E2E_EXPECT_PREVIEW_TRANSPORT;
@@ -90,14 +87,12 @@ test.skip(
   TRANSPORT !== "cloudflare-sandbox",
   "The Astro dev server runs in the Sandbox container; run with MORPH_E2E_TRANSPORT=cloudflare-sandbox.",
 );
-test.skip(
-  process.env.MORPH_ASTRO_THEMES !== "1",
-  "Astro is previewed only where the server sets MORPH_ASTRO_THEMES=1.",
-);
-test.skip(
-  process.env.MORPH_E2E_ASTRO_PARSER !== "1",
-  "Core's binding view needs the .astro parser behind ASTRO_PARSER; run with MORPH_E2E_ASTRO_PARSER=1.",
-);
+// A selected container run must exercise Astro. A misconfigured runner
+// fails before setup instead of reporting a skipped acceptance suite.
+test.beforeAll(() => {
+  expect(process.env.MORPH_ASTRO_THEMES, "Enable Astro themes").toBe("1");
+  expect(process.env.MORPH_E2E_ASTRO_PARSER, "Bind the Astro parser").toBe("1");
+});
 
 const SCOPE: ThemeScope | null =
   EDITOR_PATH && STATE_DIR
