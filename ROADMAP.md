@@ -799,19 +799,19 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 6. 以隨附模板雜湊建立 `vite.config` 允許清單，自訂設定給警告或拒絕（僅限過渡期的託管 Start）。
 7. 停止新增只適用託管模式的功能。
 
-**主線計畫 A–D（2026-12-10，使用者核准；進度更新至 2026-12-11）。** 計畫檔 `~/handoff/2026-12-10/mainline-plan-native-render-astro.md`。四大類各一條分支，每類最多 2–3 個 PR；只在 PR 開出、合併、staging 量測時回報。下表只記已合併或已有證據的事；分支上的證據標「分支，未合併」。
+**主線計畫 A–D（2026-12-10，使用者核准；進度更新至 2026-12-13）。** 計畫檔 `~/handoff/2026-12-10/mainline-plan-native-render-astro.md`。四大類各一條分支，每類最多 2–3 個 PR；只在 PR 開出、合併、staging 量測時回報。下表只記已合併或已有證據的事；分支上的證據標「分支，未合併」。
 
-| 類別 | 內容 | 現況（2026-12-11） |
+| 類別 | 內容 | 現況（2026-12-13） |
 |---|---|---|
-| A-0 | Start Theme 工具鏈升到 Vite 8（react-start 1.170、`@cloudflare/vite-plugin` 1.62、wrangler 4.146），與根目錄 app（仍是 Vite 7）分開安裝（`sandbox/toolchains/tanstack-start-1.170`，`pnpm toolchain:start`）；舊工具鏈退役，已封存的 release 仍可回滾。 | PR #583 已開，head `437f6e5`，CI 執行中。Mac 完整驗證通過（14033 tests）；本機 local-preview／完整 Start／容器 E2E 全部 0 retry 通過。已知缺口：A5 閘門的 SDK 改寫攔截（load／transform／renderChunk）、`fromMiddleware` 錯誤、每個 workspace 的 Vite 快取冷啟動時間未與 main 比較。 |
-| A-1 | Live Preview 跑 Theme 自己的 `vite.config`（`vite-dev`）；閘門以下拒絕自備設定（不靜默丟棄）；存 `vite.config`／wrangler 設定會重啟預覽；`npm ci --ignore-scripts`。 | 分支，未合併（疊在 A-0 上）。Codex 審查的 P0（本機 sidecar 會在開發機上執行作者設定）已改為：本機預設拒絕（`NATIVE_PREVIEW_LOCAL_UNTRUSTED`），只在明示信任時執行；其餘 P1（同步覆寫 `.morph/`、拒絕重啟後舊伺服器仍在、CORS、路由對應無法證明）已修或改為拒絕（`PREVIEW_CONFIG_STALE`、`ROUTE_FILE_TARGETING_UNPROVEN`）。Mac 完整驗證通過（14096 tests）；正在 rebase 到 `437f6e5` 並重跑 E2E。等 A-0 合併後開 PR。 |
+| A-0 | Start Theme 工具鏈升到 Vite 8（react-start 1.170、`@cloudflare/vite-plugin` 1.62、wrangler 4.146），與根目錄 app（仍是 Vite 7）分開安裝（`sandbox/toolchains/tanstack-start-1.170`，`pnpm toolchain:start`）；舊工具鏈退役，已封存的 release 仍可回滾。 | #583 已合併（`0a5d7cf`，受測 `bc78e54`）。已知缺口：A5 閘門的 SDK 改寫攔截（load／transform／renderChunk）、`fromMiddleware` 錯誤、每個 workspace 的 Vite 快取冷啟動時間未與 main 比較。 |
+| A-1 | Live Preview 跑 Theme 自己的 `vite.config`（`vite-dev`）；閘門以下拒絕自備設定（不靜默丟棄）；存 `vite.config`／wrangler 設定會重啟預覽；`npm ci --ignore-scripts`。 | #586 已合併（`e14192b`，受測 `c212255`）。本機預設拒絕執行作者設定（`NATIVE_PREVIEW_LOCAL_UNTRUSTED`），須明示信任。設定過期或無法證明路由對應時拒絕相關操作。 |
 | A-2、A5 | 原生建置的 Hide 證明與 static HTML 不得早於 Worker 回應（A-2）；staging 試跑（A5，正式環境開關歸使用者）。 | 未開始。 |
-| B | Start 各渲染模式（streaming、選擇性 SSR、SSG、SPA、ISR），A-1 合併後開始。 | 未開始。 |
+| B | Start 各渲染模式（streaming、選擇性 SSR、SSG、SPA、ISR），A-1 合併後開始。 | B-1 串流與選擇性 SSR 驗證中，尚未合併。 |
 | C | 統一 `@morph/sdk` 與版本範圍。 | 未開始（A 之後）。 |
-| D2+D3 | Astro 與 Start 對齊：清單（第 25、26、27、31 列）、Q4 延後型別由 Core 拒絕、Hide 全流程（預覽、發布、寫入前檢查、編輯器眼睛）、Server Island 旁的區塊仍可編輯。 | 分支，未合併（`feat/astro-parity-d2`，head `58dae9f`）。容器驗收在 Mac 全部 CLEAN（清單、Hide、渲染模式 6 案）；Mac 完整驗證通過（14143 tests）。Codex 全分支審查：無 P0，4 個 P1（作者改 `srcDir`、帶查詢字串的跨頁讀取、兩分頁同步的預覽計畫、連續搬移後回滾）修正中。W5（layout 預設 slot 的執行期記錄）延後。等 A-0 合併後開 PR。 |
-| D4、D5 | Astro 其餘項目。 | 未開始。 |
+| D2+D3 | Astro 與 Start 對齊：清單（第 25、26、27、31 列）、Q4 延後型別由 Core 拒絕、Hide 全流程（預覽、發布、寫入前檢查、編輯器眼睛）、Server Island 旁的區塊仍可編輯。 | #587 已合併（`5e63ea0`，受測 `d07f744`）。Mac 完整驗證通過，10 組容器測試共 37 項通過，無跳過或重試。無法讀取的 island 仍可能導致整頁拒絕（P2-4）。 |
+| D4、D5 | Astro 其餘項目。 | 全站 static 與 W5（layout 預設 slot 執行期記錄）已有設計草稿，尚未實作。 |
 
-時程估計（2026-12-11）：Astro 與 TanStack Start 完整支援約需 3–5 週，約 2027 年 1 月上中旬；A-0 合併後重新估。
+**預覽修正**　#584（`85d0fa7`，受測 `c584830`）記錄容器 Vite 啟動失敗原因。#585（`c9274ad`，受測 `6664d0b`）由 Core 處理 Build Preview 條件式讀取，避免通道中斷。Live Preview 非 JS／CSS 請求、HEAD 和 204 不在這次修正範圍。
 
 **已合併到 `main`，2026-11-30 到 12-10（origin/main `39b4e06`）。** 這段期間主要是 Live Preview 的速度與穩定性，以及 CI 拆分：
 - 預覽新增頁面與同步：#554、#561、#562、#563、#564、#566、#567、#573、#579、#580、#581（新頁面在預覽已啟動時也能到達、路由器還沒有的頁面不先開、刪除的 `ssr:false` 頁面只在確認後才算消失、存檔的暫存檔不算 Theme 檔案、檔案清單與世代一次讀取）。
@@ -879,8 +879,8 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 | 目標 | 能執行（預覽） | 能發布 | Design 能編輯 |
 |---|---|---|---|
 | Start 託管（Starter v32） | 是，完整 Start 預覽；M1 第 4 輪驗收 PASS（本機，`166c058`，本檔 M1 紀錄；Starter v32 為 #461） | 是，SSR（本機，同 M1 驗收）；真實 Cloudflare 未驗證 | 是，經 `content.ts` 或 SDK 讀取（M1 驗收，`166c058`）；SDK 讀取為 #499 |
-| Start 原生（自備 `vite.config`） | 部分：預覽用平台設定，不是作者的（本檔 1.6 的 2026-11-27 審查）；Wrangler 設定契約 #490 | 否：正式環境拒絕（`NATIVE_START_BUILD_UNAVAILABLE`，本檔 2026-11-27 發現），到原生 PR6 為止 | 否：Hide 拒絕 `custom-build`（`theme-hide-capability.ts:1417`，審查檔 `start-render-modes-audit.md`）；信任需原生 PR4；原生 PR2 已合併（#504，SSR 准入）；#510 起三個原生 spec 在容器 CI 實際執行。2026-12-11：工具鏈升到 Vite 8 為 PR #583（A-0，CI 中）；預覽跑作者自己的設定為 A-1 分支，未合併（見上方主線計畫表） |
-| Astro 原生 | 是，預覽（#478、#481、#482 已合併）；真實 Cloudflare 未驗證 | 否：Astro 在正式環境關閉（本檔 1.6 的 2026-11-27 審查） | 點選定位：選取已合併（#482）；M2 案例未驗收。<br>Inspector 修改 Document 欄位：Inspector 已合併（#482）；四項驗收（選到正確欄位、畫布更新、原始值、重載一致）未通過；預設 slot 欄位等執行期記錄，未驗證。<br>修改 `.astro` 樣式／結構原始碼：未驗證（找不到證據）。<br>2026-12-11：清單、Hide、各渲染模式的編輯已在 D2+D3 分支通過容器驗收，未合併（見下方 Astro 渲染模式表） |
+| Start 原生（自備 `vite.config`） | #583 升級工具鏈，#586 可在明示信任的本機預覽執行作者設定 | 正式環境仍拒絕（`NATIVE_START_BUILD_UNAVAILABLE`） | Hide 仍拒絕 `custom-build`，等待 A-2 的原生建置證明 |
+| Astro 原生 | 本機預覽已驗證，真實 Cloudflare 未驗證 | 本機發布與回滾見下表，正式環境仍關閉 | #482 選取與 Inspector，#587 清單及符合條件的 Hide／Show。預設 slot 執行期記錄、直接修改 `.astro` 樣式與結構尚未驗證 |
 
 **Start 渲染模式**（來自 2026-11-28 在 `12969ee` 上的審查，檔案 `start-render-modes-audit.md`；2026-11-29 依 #511 的容器證據更新。S 支援、P 部分、R 拒絕、U 未驗證）。引用的程式位置見審查檔。#511 的證據是本機與容器 CI，不是真實 Cloudflare。
 
@@ -894,20 +894,20 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 | SSG／預先渲染 | 未驗證 | R（`assertRenderingModeReady`，`storefront-theme.dal.ts:1367`）；Core 送出已就緒（本檔 SSG PR1、PR2） | 未驗證 |
 | ISR | 未驗證 | 未接線；Core 送出 `private, no-store`（#487） | 未驗證 |
 
-**Astro 渲染模式。** 2026-12-11 更新：證據全部來自 D2+D3 分支（`feat/astro-parity-d2`，head `58dae9f`，**未合併**），在 Mac 本機容器上跑，不是真實 Cloudflare；驗收表在 `~/handoff/2026-12-11/d2-acceptance.md`。「發布」指本機容器的公開店面；Astro 在正式環境仍關閉。分支合併前，`main` 上這些格子仍視為未驗證。Build Preview 在所有模式都還沒跑。
+**Astro 渲染模式。** 2026-12-13 更新。下表以 #587 的 `d07f744` 在 Mac 本機容器的驗收為準。「發布」指本機公開店面。正式環境仍關閉，跨模式 Build Preview 尚未驗證。
 
 | 模式 | 能執行（預覽） | 能發布 | Design 能編輯 |
 |---|---|---|---|
-| SSR（按需渲染） | 分支 S：`/ssr` 回應每次請求的參數（`d2-modes-58dae9f`） | 分支 S：發布 A → B → 回滾 A 都正確服務 | 分支 S：文字編輯；清單（新增、刪除、排序、Undo/Redo）、圖片位置、程式碼預設值；Hide／Show（預覽與發布都不出現標記與預設文字）。Hide 之後的回滾只有 DAL 測試 |
+| SSR（按需渲染） | S：`/ssr` 回應每次請求的參數（`d2-render-modes-d07f744`） | S：發布 A → B → 回滾 A 都正確服務 | S：文字編輯；清單（新增、刪除、排序、Undo/Redo）、圖片位置、程式碼預設值；Hide／Show（預覽與發布都不出現標記與預設文字）。容器已驗證 A 隱藏 → B 顯示 → 回滾 A 隱藏 |
 | 全站 `output: "static"` | 未驗證 | 未驗證 | 未驗證 |
-| 逐路由 prerender | 分支 S | 分支 S：靜態 HTML 帶發布的標題，A、B、回滾 A 都正確 | 分支 S：文字編輯並寫進靜態 HTML；prerender 頁面上的 Hide 尚未在容器驗證 |
-| 動態路由 `[slug]` | 分支 S | 分支 S | 依設計不可編輯（沒有 Document）：頁面清單顯示停用的「Pattern」列，可開原始碼 |
-| Client Islands | 分支 S：hydrate 並回應點擊 | 分支 S | 分支 S：island 旁的標題可編輯，編輯後 island 仍正常；island 的 HMR 未重跑 |
-| Server Islands | 分支 S：island 的請求取代 fallback | 分支 S：頁面 HTML 帶 fallback，`/_server-islands/*` 回 200 | 分支 P：旁邊的區塊可編輯；island 本身只能在 Code 修改（點擊會說明原因並開原始碼，不寫入） |
+| 逐路由 prerender | S | S：靜態 HTML 帶發布的標題，A、B、回滾 A 都正確 | S：文字編輯並寫進靜態 HTML；Hide 在容器已驗證 A 隱藏 → B 顯示 → 回滾 A 隱藏 |
+| 動態路由 `[slug]` | S | S | 依設計不可編輯（沒有 Document）：頁面清單顯示停用的「Pattern」列，可開原始碼 |
+| Client Islands | S：hydrate 並回應點擊 | S | S：island 旁的標題可編輯，編輯後 island 仍正常；island 的 HMR 未重跑 |
+| Server Islands | S：island 的請求取代 fallback | S：頁面 HTML 帶 fallback，`/_server-islands/*` 回 200 | P：旁邊的區塊可編輯；island 本身只能在 Code 修改（點擊會說明原因並開原始碼，不寫入） |
 | ISR 等效（快取標頭／route 快取規則） | 未驗證 | 未驗證 | 未驗證 |
 | Layout 預設 slot | — | — | 唯讀（W5 執行期記錄延後） |
 
-**驗收案例：部分降級。** 頁面含 Server Island 時，來源能獨立確認的區塊仍然可以編輯：分支上已驗證（`d2-modes-58dae9f`）。island 模組超過 Core 解析上限時仍整頁拒絕，尚未縮小到只影響 island。
+**驗收案例：部分降級。** 頁面含 Server Island 時，來源能獨立確認的區塊仍然可以編輯：本機容器已驗證（`d2-render-modes-d07f744`）。island 模組超過 Core 解析上限時仍整頁拒絕，尚未縮小到只影響 island。
 
 **Start 渲染模式的決定（2026-11-28，使用者核准）。** SPA 排在原生 PR6 之後，使用不含內容的 shell；bridge 從 shell hydration 開始，不等串流結束；Hide 仍以已證明的根路由為前提（含 `defaultSsr`）；初次 `ssr: false` hydration 釘在文件所屬 release；編輯器不強制 `ssr: true`。第一個 PR 是證據測試（Starter 32 fixture、所有模式、隱藏與可見的標記值）。
 
