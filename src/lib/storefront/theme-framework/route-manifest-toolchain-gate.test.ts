@@ -57,7 +57,7 @@ const toolchains = fs
 
 describe("every Sandbox toolchain generates routes with a supported version", () => {
   it("finds the toolchains", () => {
-    expect(toolchains).toEqual(["astro-7.3", "tanstack-start-1.168"]);
+    expect(toolchains).toEqual(["astro-7.3", "tanstack-start-1.170"]);
   });
 
   for (const directory of toolchains) {
@@ -87,24 +87,39 @@ describe("every Sandbox toolchain generates routes with a supported version", ()
         readLock(directory),
         SUPPORTED_ROUTE_GENERATORS[framework].name,
       );
-    expect(pinned("tanstack-start-1.168", "tanstack-start")).toEqual([
-      "1.167.41",
+    expect(pinned("tanstack-start-1.170", "tanstack-start")).toEqual([
+      "1.169.0",
     ]);
     expect(pinned("astro-7.3", "astro")).toEqual(["7.3.5"]);
   });
 });
 
 describe("every supported Start generator has its contract test", () => {
-  it("one installed alias per supported version, at exactly that version", () => {
+  it("one installed generator per supported version, at exactly that version", () => {
     expect(START_GENERATOR_PINS.map((pin) => pin.version)).toEqual([
       ...SUPPORTED_ROUTE_GENERATORS["tanstack-start"].versions,
     ]);
     for (const pin of START_GENERATOR_PINS) {
-      expect(installedPinVersion(pin), pin.alias).toBe(pin.version);
+      expect(installedPinVersion(pin), pin.source).toBe(pin.version);
     }
   });
 
-  it("the second pin is the one the native Start fixture locks", () => {
+  it("the managed toolchain's pin is loaded from the toolchain's own install, never the Morph app's", () => {
+    const managed = START_GENERATOR_PINS[0]!;
+    expect(managed.version).toBe("1.169.0");
+    expect(managed.packageJson()).toBe(
+      path.join(
+        TOOLCHAINS_ROOT,
+        "tanstack-start-1.170/node_modules/@tanstack/router-generator/package.json",
+      ),
+    );
+    expect(managed.modules()).toBe(
+      path.join(TOOLCHAINS_ROOT, "tanstack-start-1.170/node_modules"),
+    );
+  });
+
+  it("the last pin is the one the native Start fixture locks", () => {
+    expect(START_GENERATOR_PINS.at(-1)!.version).toBe("1.167.40");
     const lock = fs.readFileSync(
       path.join(
         process.cwd(),

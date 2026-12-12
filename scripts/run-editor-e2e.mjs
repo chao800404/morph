@@ -371,10 +371,10 @@ let previewWorkspaces = null;
 /**
  * The old sidecar's workspaces in swap mode: a root of this run's own under
  * the old checkout's `.morph-previews/`, removed by the teardown like the one
- * above. A sidecar's toolchain is its own checkout's, and it refuses a
- * workspace that resolves `vite` from another checkout
- * (`LOCAL_PREVIEW_TOOLCHAIN_ROOT_MISMATCH`), so the old sidecar cannot share
- * this checkout's root. Null outside swap mode.
+ * above. A sidecar's toolchain is its own checkout's: it links every
+ * workspace it serves to the toolchain installed under that checkout
+ * (sandbox/toolchains/), so the old sidecar cannot share this checkout's
+ * root. Null outside swap mode.
  */
 let oldPreviewWorkspaces = null;
 /**

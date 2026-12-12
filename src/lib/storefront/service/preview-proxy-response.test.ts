@@ -393,6 +393,9 @@ describe("revalidation headers toward the container", () => {
     "/src/components/Hero.tsx",
     "/@vite/client",
     "/__morph-theme-preview__/src/styles/global.css",
+    "/node_modules/.vite/deps/react.js",
+    // A local Start dev server's own cache (localPreviewViteCacheDir).
+    "/.morph/vite-cache/node_modules/.vite/deps/react.js",
   ])(
     "drops only If-None-Match and If-Modified-Since from the module read %s",
     async (path) => {
@@ -450,6 +453,8 @@ describe("revalidation headers toward the container", () => {
     ["/products/hat", "GET"],
     ["/public/logo.png", "GET"],
     ["/api/item", "GET"],
+    // The cache path round 1 used: a root `.vite` is a Theme's own path.
+    ["/.vite/node_modules/.vite/deps/react.js", "GET"],
     ["/src/components/Hero.tsx", "HEAD"],
     ["/api/item", "POST"],
     ["/api/item", "PUT"],

@@ -331,6 +331,15 @@ describe("saving a file that stays in the Theme's source only", () => {
     expect(isPreviewSyncSkippedPath(HERO)).toBe(false);
     expect(isPreviewSyncSkippedPath("src/routes/index.tsx")).toBe(false);
   });
+
+  it("skips a Theme's own file under Morph's workspace directories, records and the Vite cache", () => {
+    expect(isPreviewSyncSkippedPath(".morph/records/route-manifest.json")).toBe(true);
+    expect(isPreviewSyncSkippedPath(".morph/vite-cache/node_modules/.vite/deps/x.js")).toBe(true);
+    expect(isPreviewSyncSkippedPath(".morph/vite-cache")).toBe(true);
+    // A name that only starts the same, and a root `.vite`, are the Theme's.
+    expect(isPreviewSyncSkippedPath(".morph/vite-cache-notes.md")).toBe(false);
+    expect(isPreviewSyncSkippedPath(".vite/notes.md")).toBe(false);
+  });
 });
 
 // Review P1-3: a module the passes rewrite although the tab did not send it

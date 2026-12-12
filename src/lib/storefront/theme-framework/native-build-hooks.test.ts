@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { localThemeToolchainModules } from "../compiler/local-theme-toolchain";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -329,7 +330,7 @@ console.log(JSON.stringify({
 
   it("reaches the plugin the toolchain installs, where pnpm puts it", async () => {
     const { root, env } = workspace();
-    symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"));
+    symlinkSync(localThemeToolchainModules("tanstack-start"), join(root, "node_modules"));
     writeFileSync(
       join(root, "probe.mjs"),
       `import * as plugin from "@cloudflare/vite-plugin";

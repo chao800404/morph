@@ -20,7 +20,10 @@ import {
   hasEarlierStarterPins,
 } from "./theme-start-toolchain";
 import { themeFramework, type ThemeFrameworkId } from "../theme-framework";
-import { themeToolchainById } from "../theme-framework/theme-toolchains";
+import {
+  themeToolchainById,
+  unregisteredToolchainRefusal,
+} from "../theme-framework/theme-toolchains";
 import { THEME_FRAMEWORK_ROUTES } from "../theme-framework/theme-routes";
 import { normalizeThemeDependencyMap } from "./theme-dependency-policy";
 import { deriveThemeSourceRuntimeContract } from "../theme-source-runtime-contract";
@@ -447,8 +450,9 @@ export function materializeThemeBuildInput({
     }
     const toolchain = themeToolchainById(build.toolchainId);
     if (!toolchain) {
+      const refusal = unregisteredToolchainRefusal(build.toolchainId);
       throw new Error(
-        `THEME_TOOLCHAIN_UNKNOWN: Build "${build.id}" records toolchain ${build.toolchainId}, which is not in this Morph's toolchain registry.`,
+        `${refusal.code}: Build "${build.id}" records a toolchain it cannot be built on: ${refusal.detail}`,
       );
     }
     if (toolchain.framework !== framework) {

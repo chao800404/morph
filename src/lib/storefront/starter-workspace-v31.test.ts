@@ -83,9 +83,9 @@ describe("Starter 31 workspace fixture", () => {
     expect(filesSha256(fixture.files)).toBe(fixture.sha256);
   });
 
-  it("differs from what the init produces at Starter 33 only in the content module, the root route and the package pins", () => {
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
-    expect(produced.metadata.starterTemplateVersion).toBe(33);
+  it("differs from what the init produces at Starter 34 only in the content module, the root route and the package pins", () => {
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(34);
+    expect(produced.metadata.starterTemplateVersion).toBe(34);
 
     expect(produced.files.map((file) => file.path).sort()).toEqual(
       fixture.files.map((file) => file.path).sort(),
@@ -101,6 +101,7 @@ describe("Starter 31 workspace fixture", () => {
     }
     // The content module since Starter 32, and since Starter 33 the router,
     // Start and router plugin pins in package.json and the root route.
+    // Starter 34 moved pins in package.json again (Vite 8), and no source.
     expect(differing.sort()).toEqual([
       "package.json",
       CONTENT_MODULE_PATH,

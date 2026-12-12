@@ -3,7 +3,10 @@ import {
   ROUTE_MANIFEST_RECORD_PATH,
   routeManifestWorkspaceFiles,
 } from "../theme-framework/route-manifest-container";
-import { isRouteManifestRecordsPath } from "./theme-workspace-path";
+import {
+  isMorphWorkspaceStatePath,
+  THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
+} from "./theme-workspace-path";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import { svgIsolationVitePluginSource } from "../theme-svg-isolation";
 import {
@@ -462,12 +465,13 @@ export function planThemeSandboxWorkspace({
   // The project's own build configuration and committed route tree stay in
   // the Theme's source; this workspace uses the platform's configuration and
   // regenerates the route tree, so they are left out rather than refused.
-  // Nor is a Theme's own file under `.morph/records`: that directory is
-  // Morph's in every workspace (`isRouteManifestRecordsPath`).
+  // Nor is a Theme's own file under `.morph/records` or `.morph/vite-cache`:
+  // those directories are Morph's in every workspace
+  // (`isMorphWorkspaceStatePath`).
   const requestedFiles = authoredFiles.filter(
     (file) =>
       !isThemeSourceOnlyPath(file.path) &&
-      !isRouteManifestRecordsPath(file.path),
+      !isMorphWorkspaceStatePath(file.path),
   );
   // A build ships none of the editor's attributes. The Theme's stored source
   // keeps them — that is where a hand-written marker is doing its job — but a
@@ -1352,7 +1356,8 @@ sourcemap: false,
 /**
  * Regular files in a workspace listing that a plan does not account for.
  *
- * Symlinks, directories, the toolchain, Vite's cache, build output, platform
+ * Symlinks, directories, the toolchain, Vite's caches (the toolchain's, and a
+ * local dev server's under `.morph/vite-cache`), build output, platform
  * files and the preview's own markers are never counted. Shared by the full
  * write, which deletes what this returns, and by a start checking a workspace
  * in place, which cannot trust one that has any.
@@ -1375,7 +1380,15 @@ export function unplannedWorkspaceFiles(
         filePath.startsWith(`${workspaceRoot}/`) &&
         !filePath.includes("/../") &&
         !filePath.startsWith(`${workspaceRoot}/node_modules/`) &&
+        // The Astro preview's dependency cache (`depsCacheDir`,
+        // astro-preview-workspace.ts).
         !filePath.startsWith(`${workspaceRoot}/.vite/`) &&
+        // A local Start dev server's own Vite cache, and a legacy
+        // `node_modules` moved aside there (local-vite-preview-server.ts):
+        // Morph's, never a Theme's file (theme-workspace-path.ts).
+        !filePath.startsWith(
+          `${workspaceRoot}/${THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY}/`,
+        ) &&
         // The Cloudflare plugin's scratch space, in a Start preview.
         !filePath.startsWith(`${workspaceRoot}/.wrangler/`) &&
         !filePath.startsWith(`${workspaceRoot}/dist/`) &&

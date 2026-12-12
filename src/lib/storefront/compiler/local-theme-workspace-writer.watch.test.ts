@@ -2,7 +2,12 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import {
+  importToolchainModule,
+  loadLocalStartToolchain,
+  localThemeToolchainModules,
+} from "./local-theme-toolchain";
 import { afterEach, describe, expect, it } from "vitest";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
@@ -64,6 +69,8 @@ async function watching(usePolling: boolean) {
   await writer.mkdir("/workspace/src/routes", { recursive: true });
   await writer.writeFile(ROUTE, "export const v = 1;\n");
 
+  // The Start toolchain's Vite and watcher, as the preview runs them.
+  const { createServer } = (await loadLocalStartToolchain()).vite;
   const server = await createServer({
     root,
     configFile: false,
@@ -168,8 +175,9 @@ describe("TanStack's route generator beside a temporary file", () => {
     await fs.writeFile(temp, route);
 
     // The managed toolchain's pinned generator (route-manifest-start.test-support).
-    const { Generator, getConfig } = (await import(
-      "router-generator-1-167-41"
+    const { Generator, getConfig } = (await importToolchainModule(
+      localThemeToolchainModules("tanstack-start"),
+      "@tanstack/router-generator",
     )) as unknown as {
       getConfig: (
         inline: Record<string, unknown>,

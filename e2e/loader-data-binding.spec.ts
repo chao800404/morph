@@ -1627,6 +1627,18 @@ export const getRetryPage = createServerFn().handler(() =>
     await expect
       .poll(() => sectionOrder(page), { timeout: 60_000 })
       .toEqual(expect.arrayContaining(["retry-hero", "retry-banner"]));
+    // The rows above come from the stored Documents; they become sortable
+    // only once the preview has come up and confirmed the page. This is a
+    // fresh Theme, so that is a cold start of its own workspace (laid out,
+    // a Start child and its Worker started, dependencies optimized into the
+    // workspace's own Vite cache): 9-18 s measured on WSL, longer than the
+    // drag's own 15 s wait. Waited for here with the frame-load budget the
+    // other preview specs use, so the drag below only waits for the drag.
+    await expect(sortableSectionRows(page).nth(0)).toHaveAttribute(
+      "aria-roledescription",
+      "draggable",
+      { timeout: 90_000 },
+    );
     return sent;
   }
 

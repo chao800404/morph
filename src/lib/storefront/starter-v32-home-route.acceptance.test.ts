@@ -120,7 +120,7 @@ function countOf(source: string, pattern: RegExp): number {
 
 describe("Starter 32 (narrow A: the read source only)", () => {
   it("is the current Starter, and ships the content module that reads through the hosted SDK", () => {
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(34);
     expect(fileOf(v32Workspace(), CONTENT)).toBe(
       STARTER_THEME_CONTENT_MODULE_SOURCE,
     );

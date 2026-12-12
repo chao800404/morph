@@ -27,7 +27,7 @@ const outputPath = path.join(
 );
 const TOOLCHAINS = [
   {
-    root: "/opt/morph-toolchain/tanstack-start-1.168",
+    root: "/opt/morph-toolchain/tanstack-start-1.170",
     framework: "tanstack-start",
   },
   { root: "/opt/morph-toolchain/astro-7.3", framework: "astro" },
@@ -112,7 +112,7 @@ const toolchains = TOOLCHAINS.map(entryFor);
 const platform = entryFor(PLATFORM);
 assertRepositoryLockfiles(
   toolchains[0],
-  "sandbox/toolchains/tanstack-start-1.168",
+  "sandbox/toolchains/tanstack-start-1.170",
 );
 assertRepositoryLockfiles(toolchains[1], "sandbox/toolchains/astro-7.3");
 assertRepositoryLockfiles(platform, "sandbox/platform");

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { localThemeToolchainModules, localThemeToolchainRoot } from "./local-theme-toolchain";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -33,7 +34,7 @@ describe("the generated Sandbox static preview config", () => {
         approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
         mode: "build",
         hostWorkspaceRoot: workspace,
-        toolchainRoot: process.cwd(),
+        toolchainRoot: localThemeToolchainRoot("tanstack-start"),
       });
       expect(plan.ok).toBe(true);
       if (!plan.ok) throw new Error(plan.errorMessage);
@@ -49,7 +50,7 @@ describe("the generated Sandbox static preview config", () => {
         plan.workspaceFiles,
       );
       await fs.symlink(
-        path.join(process.cwd(), "node_modules"),
+        localThemeToolchainModules("tanstack-start"),
         path.join(workspace, "node_modules"),
         "dir",
       );
@@ -58,7 +59,7 @@ describe("the generated Sandbox static preview config", () => {
       await promisify(execFile)(
         process.execPath,
         [
-          path.join(process.cwd(), "node_modules/vite/bin/vite.js"),
+          path.join(localThemeToolchainModules("tanstack-start"), "vite/bin/vite.js"),
           "build",
           "--config",
           path.join(workspace, "vite.config.ts"),

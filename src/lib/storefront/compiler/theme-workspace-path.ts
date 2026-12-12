@@ -53,6 +53,32 @@ export function isRouteManifestRecordsPath(path: string): boolean {
   );
 }
 
+/**
+ * `.morph/vite-cache`: where a local Start dev server keeps Vite's cache
+ * (`localPreviewViteCacheDir`, local-theme-toolchain.ts), and where a legacy
+ * `node_modules` directory is moved aside. Morph's in every workspace, like
+ * `.morph/records`: a Theme's own file there is left out of a plan and
+ * skipped by a sync, and a workspace's stale-file cleanup never touches it.
+ */
+export const THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY = ".morph/vite-cache";
+
+export function isWorkspaceViteCachePath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return (
+    normalized === THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY ||
+    normalized.startsWith(`${THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY}/`)
+  );
+}
+
+/**
+ * Morph's own directories in every workspace (`.morph/records`,
+ * `.morph/vite-cache`): never laid out from, or synced from, a Theme's
+ * source.
+ */
+export function isMorphWorkspaceStatePath(path: string): boolean {
+  return isRouteManifestRecordsPath(path) || isWorkspaceViteCachePath(path);
+}
+
 export function newDirtyWorkspaceMarker(): string {
   return `dirty:${crypto.randomUUID().slice(0, 8)}`;
 }
@@ -60,6 +86,32 @@ export function newDirtyWorkspaceMarker(): string {
 /** Whether a marker says the workspace is untrusted (any writer's `dirty`). */
 export function isDirtyWorkspaceMarker(marker: string | null): boolean {
   return marker === "dirty" || (marker?.startsWith("dirty:") ?? false);
+}
+
+/**
+ * A package manager's own configuration: `.npmrc`, `.yarnrc` and
+ * `.yarnrc.yml`, `pnpm-workspace.yaml`, and pnpm's hook file
+ * (`.pnpmfile.cjs`, `.pnpmfile.mjs`), which is code pnpm runs during an
+ * install; at any depth and in any case.
+ *
+ * Morph installs every package a workspace resolves, from its own lockfile
+ * and without install scripts, before any Theme file exists; a workspace runs
+ * no package manager. These files could only matter to an install made on
+ * the Theme's behalf, and there they would choose the registry, the
+ * credentials and whether scripts run. So none ever reaches a workspace: the
+ * rule is in place before the first such install is
+ * (`installThemeDependencies`, compiler/sandbox-toolchain.ts).
+ */
+export function isPackageManagerConfigPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
+  return (
+    base === ".npmrc" ||
+    base === ".yarnrc" ||
+    base.startsWith(".yarnrc.") ||
+    base === "pnpm-workspace.yaml" ||
+    base.startsWith(".pnpmfile.")
+  );
 }
 
 /**
@@ -102,6 +154,10 @@ export function refuseThemeWorkspacePath(
       .some((segment) => segment.toLowerCase() === "node_modules")
   ) {
     return `RESERVED_THEME_PATH: Theme files cannot be created inside node_modules: "${path}"`;
+  }
+
+  if (isPackageManagerConfigPath(normalized)) {
+    return `RESERVED_THEME_PATH: Theme source cannot bring a package manager's configuration into a workspace: "${path}". Morph installs a Theme's packages itself; remove the file.`;
   }
 
   if (

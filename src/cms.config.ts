@@ -84,9 +84,11 @@ export const cmsConfig = defineConfig({
   // Theme dependencies are declared here once. The exact versions are used to
   // build the deterministic sandbox image, authorize Theme imports, and
   // generate Monaco declarations. Add packages only after dependency and
-  // supply-chain review. A package must also exist in package.json so the
-  // generated Dockerfile image contains it; customer requests can only
-  // enable entries from this platform-owned list.
+  // supply-chain review. `pnpm generate:theme-types` writes them into the
+  // Start toolchain's manifest (sandbox/toolchains/), whose lockfile the
+  // Sandbox image and `pnpm toolchain:start` install; the Morph app's own
+  // package.json is separate and may be on other versions. Customer requests
+  // can only enable entries from this platform-owned list.
   theme: {
     dependencies: {
       react: "19.2.1",
@@ -98,14 +100,18 @@ export const cmsConfig = defineConfig({
       "tailwind-merge": "3.4.0",
       "lucide-react": "0.544.0",
       "class-variance-authority": "0.7.1",
-      tailwindcss: "4.1.17",
-      "@tailwindcss/vite": "4.1.17",
+      tailwindcss: "4.3.5",
+      "@tailwindcss/vite": "4.3.5",
       "@vitejs/plugin-react": "5.2.0",
-      vite: "7.3.5",
-      "vite/modulepreload-polyfill": "7.3.5",
-      "@tanstack/react-router": "1.170.42",
-      "@tanstack/react-start": "1.168.61",
-      "@tanstack/router-plugin": "1.168.43",
+      vite: "8.3.3",
+      "vite/modulepreload-polyfill": "8.3.3",
+      "@tanstack/react-router": "1.170.46",
+      // The router's own devtools panel, which the official Start samples
+      // mount in their root route. Reviewed 2026-12-10; see the commit that
+      // added it.
+      "@tanstack/react-router-devtools": "1.167.4",
+      "@tanstack/react-start": "1.170.0",
+      "@tanstack/router-plugin": "1.170.0",
       "@cloudflare/vite-plugin": "1.62.4",
     },
   },

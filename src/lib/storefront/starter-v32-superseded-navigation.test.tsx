@@ -1,9 +1,12 @@
-import { act, render } from "@testing-library/react";
-import * as ReactRouter from "@tanstack/react-router";
-import * as React from "react";
-import * as JsxRuntime from "react/jsx-runtime";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  importToolchainModule,
+  localThemeToolchainModules,
+} from "./compiler/local-theme-toolchain";
+import { THEME_START_TOOLCHAIN } from "./compiler/theme-start-toolchain";
 import {
   STARTER_THEME_CONTENT_MODULE_SOURCE,
   STARTER_THEME_ROOT_ROUTE_SOURCE,
@@ -31,7 +34,80 @@ import {
  * only the page read itself (the server function's handler) is held, so the
  * test decides when each answer arrives. This is a test harness, never an
  * untrusted-source sandbox.
+ *
+ * The router is the Theme's, not the Morph app's: the Start toolchain's
+ * `@tanstack/react-router`, with that toolchain's own React and React DOM
+ * rendering it (the router's hooks belong to the React it imports, so one
+ * React, the toolchain's, runs everything here). The app is on another
+ * router version, and a regression in the Theme's would pass on the app's.
+ * Types are the app's declarations; the values are the toolchain's. No JSX
+ * in this file: an element made here must be made by that same React.
  */
+
+type ReactRouter = typeof import("@tanstack/react-router");
+type ReactModule = typeof import("react");
+type ReactDomClient = typeof import("react-dom/client");
+
+const TOOLCHAIN_MODULES = localThemeToolchainModules("tanstack-start");
+/** A CommonJS package imported as ESM: its exports, named or under default. */
+const interop = <T,>(module: T): T =>
+  ((module as { default?: T }).default ?? module) as T;
+
+let ReactRouter: ReactRouter;
+let React: ReactModule;
+let JsxRuntime: unknown;
+let ReactDom: ReactDomClient;
+let ReactDomVersion: string;
+
+beforeAll(async () => {
+  ReactRouter = await importToolchainModule<ReactRouter>(
+    TOOLCHAIN_MODULES,
+    "@tanstack/react-router",
+  );
+  React = interop(
+    await importToolchainModule<ReactModule>(TOOLCHAIN_MODULES, "react"),
+  );
+  JsxRuntime = interop(
+    await importToolchainModule<unknown>(TOOLCHAIN_MODULES, "react/jsx-runtime"),
+  );
+  ReactDom = interop(
+    await importToolchainModule<ReactDomClient>(
+      TOOLCHAIN_MODULES,
+      "react-dom/client",
+    ),
+  );
+  ReactDomVersion = interop(
+    await importToolchainModule<{ version: string }>(TOOLCHAIN_MODULES, "react-dom"),
+  ).version;
+  // React's `act` asks for this before it will batch a test's updates.
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+    true;
+});
+
+const act = (work: () => Promise<void> | void) =>
+  React.act(async () => {
+    await work();
+  });
+
+const mounted: Array<{ unmount: () => void; container: HTMLElement }> = [];
+
+async function render(element: React.ReactNode) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = ReactDom.createRoot(container);
+  mounted.push({ unmount: () => root.unmount(), container });
+  await act(() => root.render(element));
+}
+
+afterEach(async () => {
+  for (const { unmount, container } of mounted.splice(0)) {
+    await act(() => unmount());
+    container.remove();
+  }
+});
+
+type AnyRouter = import("@tanstack/react-router").AnyRouter;
+type AnyRootRoute = import("@tanstack/react-router").AnyRootRoute;
 
 type Held = { path: string; settle: (page: unknown) => void; settled: boolean };
 
@@ -94,7 +170,7 @@ function starterSite() {
       default: ({ children }: { children: React.ReactNode }) => children,
     },
     "../styles/global.css": {},
-  }) as { Route: ReactRouter.AnyRootRoute };
+  }) as { Route: AnyRootRoute };
   const rootRoute = root.Route;
   // The document shell (<html>, <head>) is not what this test is about and
   // jsdom cannot mount it inside a container.
@@ -102,10 +178,10 @@ function starterSite() {
 
   const Page = ({ path }: { path: string }) => {
     const slot = content.content(`slot${path.replace(/\W/g, "-")}`);
-    return (
-      <main data-page={path}>
-        {(slot.heading as string | undefined) ?? "component default"}
-      </main>
+    return React.createElement(
+      "main",
+      { "data-page": path },
+      (slot.heading as string | undefined) ?? "component default",
     );
   };
   const route = (path: string) =>
@@ -113,11 +189,11 @@ function starterSite() {
       getParentRoute: () => rootRoute,
       path,
       validateSearch: (search: Record<string, unknown>) => search,
-      component: () => <Page path={path} />,
+      component: () => React.createElement(Page, { path }),
     });
   // A Theme's router, not this app's: typed loosely so the app's registered
   // route tree does not apply.
-  const router: ReactRouter.AnyRouter = ReactRouter.createRouter({
+  const router: AnyRouter = ReactRouter.createRouter({
     routeTree: rootRoute.addChildren([
       route("/rm-ssr"),
       route("/rm-fn"),
@@ -141,7 +217,7 @@ function starterSite() {
 
 /** A client navigation, by path: the Theme's routes, not this app's registered ones. */
 const navigate = (
-  router: ReactRouter.AnyRouter,
+  router: AnyRouter,
   options: { to: string; search?: Record<string, unknown> },
 ) =>
   (
@@ -159,9 +235,28 @@ const settle = () =>
   });
 
 describe("Starter 32 root content across overlapping client navigations", () => {
+  it("runs on the Start toolchain's router and React, not the Morph app's", () => {
+    const installed = (name: string) =>
+      (
+        JSON.parse(
+          readFileSync(
+            path.join(TOOLCHAIN_MODULES, ...name.split("/"), "package.json"),
+            "utf8",
+          ),
+        ) as { version: string }
+      ).version;
+    expect(installed("@tanstack/react-router")).toBe(
+      THEME_START_TOOLCHAIN.reactRouter,
+    );
+    // One React: the copy the toolchain's router resolves is the one that
+    // renders here.
+    expect(React.version).toBe(installed("react"));
+    expect(ReactDomVersion).toBe(installed("react-dom"));
+  });
+
   it("renders the latest navigation's page with that page's content when an older navigation's read answers last", async () => {
     const { router, answer, waiting } = starterSite();
-    render(<ReactRouter.RouterProvider router={router} />);
+    await render(React.createElement(ReactRouter.RouterProvider, { router }));
     await settle();
     answer("/rm-ssr");
     await settle();

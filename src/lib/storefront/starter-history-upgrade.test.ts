@@ -302,7 +302,7 @@ describe("upgrading whole Starter workspaces from history", () => {
    * toolchain pins. They moved after v26 and again at 33, so no history
    * fixture has them: every one is corrected by the upgrade.
    */
-  const FIRST_VERSION_WITH_CURRENT_PINS = 33;
+  const FIRST_VERSION_WITH_CURRENT_PINS = 34;
 
   /** Passes that changed something before the workspace stopped changing. */
   const PASSES_TO_SETTLE: Record<number, number> = {
@@ -383,7 +383,7 @@ describe("upgrading whole Starter workspaces from history", () => {
         export: "default",
       });
 
-      // The toolchain pins it ships with moved after v26 and again at 33, so
+      // The toolchain pins it ships with moved after v26, at 33 and at 34, so
       // the old workspace is refused until the upgrade corrects them.
       const old = () =>
         normalizeRevisionSnapshot(snapshot(workspace(v)), "rev");
@@ -393,7 +393,7 @@ describe("upgrading whole Starter workspaces from history", () => {
         // The pins are ones an earlier Starter wrote, so the refusal says
         // what brings them forward, after naming each mismatch as before.
         expect(old).toThrow(
-          /must equal the supported version [0-9.]+\. Apply the Starter upgrade \(Starter 33\) in the editor before building again: package\.json still has toolchain versions an earlier Starter wrote\.$/,
+          /must equal the supported version [0-9.]+\. Apply the Starter upgrade \(Starter 34\) in the editor before building again: package\.json still has toolchain versions an earlier Starter wrote\.$/,
         );
       }
     });

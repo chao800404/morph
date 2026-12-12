@@ -248,7 +248,7 @@ describe("the Live Preview runtime a Starter Theme records", () => {
     // 32 today, the first Starter that records `start`: its content module
     // reads through the hosted SDK on the server (31 and earlier recorded
     // none; storefront.dal.v32-preview-runtime.test.ts).
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(34);
     const db = createNewStorefrontDb();
     mocks.getDb.mockResolvedValue(db);
     mocks.listFiles.mockResolvedValue([]);

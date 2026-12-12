@@ -23,9 +23,11 @@ export const ASTRO_PAGES_DIRECTORY = "src/pages";
 
 /**
  * The exact route generator versions Morph has a contract test for
- * (route-manifest-start-contract.test.ts): 1.167.41 is the managed
- * toolchain's (`sandbox/toolchains/tanstack-start-1.168`), 1.167.40 the
- * `fixtures/tanstack/start-basic-cloudflare` project's. Anything else fails
+ * (route-manifest-start-contract.test.ts): 1.169.0 is the managed
+ * toolchain's (`sandbox/toolchains/tanstack-start-1.170`), 1.167.41 the
+ * toolchain's before it (tanstack-start-1.168; a manifest recorded there is
+ * still read), 1.167.40 the `fixtures/tanstack/start-basic-cloudflare`
+ * project's. Anything else fails
  * closed. Adding a version is its contract test passing plus one entry here;
  * route-manifest-toolchain-gate.test.ts holds the toolchain lockfiles to this
  * list.
@@ -33,7 +35,7 @@ export const ASTRO_PAGES_DIRECTORY = "src/pages";
 export const SUPPORTED_ROUTE_GENERATORS = {
   "tanstack-start": {
     name: "@tanstack/router-generator",
-    versions: ["1.167.41", "1.167.40"],
+    versions: ["1.169.0", "1.167.41", "1.167.40"],
   },
   astro: { name: "astro", versions: ["7.3.5"] },
 } as const satisfies Record<

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { localThemeToolchainModules, localThemeToolchainRoot } from "./local-theme-toolchain";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -40,11 +41,16 @@ function themeWith(
   ];
 }
 
-/** A Footer helper that starts the worker through `?worker`. */
+/**
+ * A Footer helper that starts the worker through `?worker`. Reachable by a
+ * side effect: Rolldown (Vite 8) emits no file for a worker that no code
+ * left in the bundle can start, where Rollup emitted it regardless.
+ */
 const WORKER_IMPORT = `import ProbeWorker from "../workers/probe?worker";
 export function startProbeWorker() {
   return new ProbeWorker();
 }
+Reflect.set(globalThis, "startProbeWorker", startProbeWorker);
 `;
 
 /** The same worker, started through `new Worker(new URL(...))`. */
@@ -127,7 +133,7 @@ async function buildManaged(
       // MORPH_THEME_BUILD_TARGET below as the Sandbox runner chooses it.
       ...(target === "runtime" ? { buildTarget: "runtime" as const } : {}),
       hostWorkspaceRoot: workspace,
-      toolchainRoot: process.cwd(),
+      toolchainRoot: localThemeToolchainRoot("tanstack-start"),
     });
     if (!plan.ok) throw new Error(plan.errorMessage);
     await materializeThemeSandboxWorkspace(
@@ -142,7 +148,7 @@ async function buildManaged(
       plan.workspaceFiles,
     );
     await fs.symlink(
-      path.join(process.cwd(), "node_modules"),
+      localThemeToolchainModules("tanstack-start"),
       path.join(workspace, "node_modules"),
       "dir",
     );
@@ -160,7 +166,7 @@ async function buildManaged(
       await promisify(execFile)(
         process.execPath,
         [
-          path.join(process.cwd(), "node_modules/vite/bin/vite.js"),
+          path.join(localThemeToolchainModules("tanstack-start"), "vite/bin/vite.js"),
           "build",
           "--config",
           configPath,
@@ -321,23 +327,29 @@ self.onmessage = (event: MessageEvent) => self.postMessage(z.string().safeParse(
   it(
     "refuses an unapproved package a resolver ahead of the enforcer handed the worker",
     async () => {
-      const zod = await fs.realpath(
-        path.join(process.cwd(), "node_modules/zod/index.js"),
+      // A package the toolchain installs (a dependency of its own tools)
+      // that is not an approved Theme dependency.
+      expect(DEFAULT_APPROVED_DEPENDENCIES).not.toContain("nanoid");
+      const unapproved = await fs.realpath(
+        path.join(
+          localThemeToolchainModules("tanstack-start"),
+          "nanoid/index.browser.js",
+        ),
       );
       const built = await buildManaged(
         themeWith(
           [
             {
               path: "src/workers/probe.ts",
-              content: `import { z } from "sneaky-package";
-self.onmessage = (event: MessageEvent) => self.postMessage(z.string().safeParse(event.data).success);
+              content: `import { nanoid } from "sneaky-package";
+self.onmessage = () => self.postMessage(nanoid());
 `,
             },
           ],
           WORKER_IMPORT,
         ),
         "preview",
-        { hostile: () => ({ target: zod }) },
+        { hostile: () => ({ target: unapproved }) },
       );
       if (built.ok) await built.cleanup();
       expect(built.ok).toBe(false);
@@ -346,7 +358,7 @@ self.onmessage = (event: MessageEvent) => self.postMessage(z.string().safeParse(
       const output = (built as { output: string }).output;
       expect(output).toContain("UNAPPROVED_DEPENDENCY: Theme worker module");
       expect(output).toContain(
-        'from package "zod", which is not an approved dependency.',
+        'from package "nanoid", which is not an approved dependency.',
       );
     },
     TEST_TIMEOUT_MS,

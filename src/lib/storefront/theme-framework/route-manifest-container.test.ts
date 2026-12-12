@@ -12,6 +12,7 @@
  * one Core accepts against its own config: the effective config Vite used is
  * the one Core judges with.
  */
+import { localThemeToolchainModules, localThemeToolchainRoot } from "../compiler/local-theme-toolchain";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -107,7 +108,7 @@ function layOut(
     approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
     mode,
     hostWorkspaceRoot: root,
-    toolchainRoot: process.cwd(),
+    toolchainRoot: localThemeToolchainRoot("tanstack-start"),
     ...(mode === "preview-server"
       ? { previewContent: { templates: {}, pages: {} } as never }
       : {}),
@@ -121,7 +122,7 @@ function layOut(
     fs.writeFileSync(target, file.content);
   }
   fs.symlinkSync(
-    path.join(process.cwd(), "node_modules"),
+    localThemeToolchainModules("tanstack-start"),
     path.join(root, "node_modules"),
     "dir",
   );

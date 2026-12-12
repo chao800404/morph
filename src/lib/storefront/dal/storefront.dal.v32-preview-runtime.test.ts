@@ -85,7 +85,7 @@ describe("a Theme created from Starter 32", () => {
   });
 
   it("records the full Start preview", async () => {
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(33);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION).toBe(34);
     const { db, values } = createNewStorefrontDb();
     mocks.getDb.mockResolvedValue(db);
 

@@ -135,8 +135,25 @@ export class LocalThemeWorkspaceWriter implements ThemeWorkspaceWriter {
     return this.resolveInRoot(filePath);
   }
 
+  /**
+   * The root, created when absent and refused when it is a symbolic link:
+   * reconciliation deletes every file a plan does not name, and through a
+   * link those would be the files of whatever it points at. Asked once per
+   * writer, before its first read or write.
+   */
   private async ready(): Promise<void> {
-    this.prepared ??= fs.mkdir(this.root, { recursive: true }).then(() => {});
+    this.prepared ??= (async () => {
+      const refuseLink = async () => {
+        if ((await fs.lstat(this.root).catch(() => null))?.isSymbolicLink()) {
+          throw new Error(
+            `LOCAL_PREVIEW_WORKSPACE_ROOT_LINK: "${this.root}" is a symbolic link; a workspace is a directory of its own.`,
+          );
+        }
+      };
+      await refuseLink();
+      await fs.mkdir(this.root, { recursive: true });
+      await refuseLink();
+    })();
     await this.prepared;
   }
 
@@ -207,6 +224,7 @@ export class LocalThemeWorkspaceWriter implements ThemeWorkspaceWriter {
   }
 
   async deleteFile(filePath: string): Promise<void> {
+    await this.ready();
     await fs.rm(this.resolveInRoot(filePath), { force: true });
   }
 }

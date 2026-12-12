@@ -95,8 +95,16 @@ import {
  *     failed read answered 500 where the page simply does not exist. No
  *     page route, layout or component changes, and the preview runtime rule
  *     is 32's.
+ * 34: the managed Start toolchain moved to react-start 1.170.0 on Vite 8.3.3
+ *     (router-core 1.171.39, Tailwind 4.3.5), installed apart from the Morph
+ *     app's own packages. Pins only: a `package.json` still on the versions
+ *     Starter 33 wrote for `@tanstack/react-router`, `@tanstack/react-start`,
+ *     `@tanstack/router-plugin`, `vite`, `tailwindcss` and
+ *     `@tailwindcss/vite` is brought to the new ones; a version the author
+ *     chose stays and the build reports it. No source file changes, and the
+ *     preview runtime rule is 32's.
  */
-export const STOREFRONT_STARTER_TEMPLATE_VERSION = 33;
+export const STOREFRONT_STARTER_TEMPLATE_VERSION = 34;
 
 const imageSrc = "/static/storefront/theme-preview-default.png";
 

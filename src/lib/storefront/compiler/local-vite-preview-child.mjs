@@ -8,8 +8,15 @@
 // never ran its request middleware until the process was new. The container
 // transport already runs one Vite process per start; this is the same shape.
 //
+// Vite is imported by path from the Start toolchain's install, which the
+// parent names in MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES (without it, from
+// `<root>/node_modules`), so this runs the packages a container runs and
+// never the checkout's. The workspace's own imports reach the same install
+// through the link the parent writes in the workspace's own parent directory
+// (startWorkspacesParent in local-vite-preview-server.ts).
+//
 // argv: <root> <host> <port> [<served timing>]. Sends
-// { type: "ready", port, servedTiming } once listening, { type: "error",
+// { type: "ready", port, servedTiming, cacheDir } once listening, { type: "error",
 // message } on failure, and exits when the parent goes away.
 //
 // <served timing> is the `Server-Timing` value naming the instance the parent
@@ -17,7 +24,8 @@
 // the in-process server does, and echoed on the ready so the parent can
 // register it. Only the exact shape a parent mints is used; anything else is
 // neither put on a response nor confirmed (servedTiming: null).
-import { createServer } from "vite";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const [root, host, port, servedTimingArg] = process.argv.slice(2);
 
@@ -28,9 +36,20 @@ const servedTiming =
     : null;
 
 async function main() {
+  const modules =
+    process.env.MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES ||
+    path.join(root, "node_modules");
+  const { createServer } = await import(
+    pathToFileURL(path.join(modules, "vite", "dist", "node", "index.js")).href
+  );
   const server = await createServer({
     configFile: `${root}/vite.config.ts`,
     root,
+    // This preview's own cache. Vite's default is under the workspace's
+    // `node_modules`, the link to the toolchain every preview shares: two
+    // previews would write, and replace, the same optimized chunks. The
+    // path is localPreviewViteCacheDir's (local-theme-toolchain.ts).
+    cacheDir: path.join(root, ".morph", "vite-cache", "node_modules", ".vite"),
     // The same override, and for the same reason, as the in-process server:
     // local writes are filesystem events and polling loses some of them.
     server: {
@@ -78,7 +97,12 @@ async function main() {
   };
   process.on("SIGTERM", close);
   process.on("disconnect", close);
-  process.send?.({ type: "ready", port: boundPort, servedTiming });
+  process.send?.({
+    type: "ready",
+    port: boundPort,
+    servedTiming,
+    cacheDir: server.config.cacheDir,
+  });
 }
 
 main().catch((error) => {

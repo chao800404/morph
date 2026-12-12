@@ -6,7 +6,7 @@ import {
 import { fenceFor } from "../compiler/preview-write-fence";
 import { isThemeSourceOnlyPath } from "../compiler/theme-start-toolchain";
 import {
-  isRouteManifestRecordsPath,
+  isMorphWorkspaceStatePath,
   isWorkspaceGeneratedThemePath,
 } from "../compiler/theme-workspace-path";
 
@@ -15,14 +15,15 @@ import {
  * transport generates itself, and ones that stay in the Theme's source only
  * (its own build configuration, its committed route tree). Saving one is not
  * an error; it never reaches the preview's workspace. A Theme's own file
- * under `.morph/records` is one of them: that directory is where Morph's
- * code in the workspace leaves records for the Host.
+ * under `.morph/records` or `.morph/vite-cache` is one of them: those are
+ * where Morph's code in the workspace leaves records for the Host and where
+ * a local dev server keeps Vite's cache.
  */
 export function isPreviewSyncSkippedPath(path: string): boolean {
   return (
     isWorkspaceGeneratedThemePath(path) ||
     isThemeSourceOnlyPath(path) ||
-    isRouteManifestRecordsPath(path)
+    isMorphWorkspaceStatePath(path)
   );
 }
 

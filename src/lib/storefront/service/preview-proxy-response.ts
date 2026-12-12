@@ -140,6 +140,9 @@ export async function proxyPreviewModuleRequest(
       ((path.startsWith("/src/") ||
         path.startsWith("/@fs/") ||
         path.startsWith("/node_modules/.vite/") ||
+        // The same optimized packages where a local dev server keeps them
+        // (localPreviewViteCacheDir).
+        path.startsWith("/.morph/vite-cache/node_modules/.vite/") ||
         path.startsWith("/@id/")) &&
         /\.(?:[cm]?[jt]sx?|css)$/.test(path)));
   const forwarded = moduleRead ? withoutModuleRevalidation(request) : request;

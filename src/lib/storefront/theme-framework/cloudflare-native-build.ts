@@ -1,3 +1,4 @@
+import { isPackageManagerConfigPath } from "../compiler/theme-workspace-path";
 import { parseJsonc } from "./jsonc";
 
 /**
@@ -966,7 +967,12 @@ function checkNameRegistry(
  *   (from any `envDir` and for any `mode` the project's config names), and
  *   the Cloudflare plugin copies them beside the built Worker for
  *   `vite preview`. Secrets reach a Theme Worker only from Morph, so they
- *   are refused rather than silently left out.
+ *   are refused rather than silently left out;
+ * - `.npmrc`, `.yarnrc*`, `pnpm-workspace.yaml` and `.pnpmfile.*`: a package
+ *   manager's configuration (registry, credentials, whether install scripts
+ *   run, code that runs during an install).
+ *   Morph installs a Theme's packages itself, so none reaches a workspace
+ *   (`isPackageManagerConfigPath`).
  */
 export function refuseNativeProjectFiles(
   paths: readonly string[],
@@ -977,6 +983,12 @@ export function refuseNativeProjectFiles(
       return refuseNativeBuild(
         "NATIVE_WRANGLER_CONFIG",
         `The project has ${path}. Morph reads no TOML, so its settings would reach the build unchecked. Write it as wrangler.jsonc at the project root and remove ${path}.`,
+      );
+    }
+    if (isPackageManagerConfigPath(path)) {
+      return refuseNativeBuild(
+        "NATIVE_PACKAGE_MANAGER_CONFIG",
+        `The project has ${path}, a package manager's configuration. Morph installs a Theme's packages itself, from its own registry settings and without install scripts, so the file would have no effect and is not taken into the build. Remove ${path}.`,
       );
     }
     if (

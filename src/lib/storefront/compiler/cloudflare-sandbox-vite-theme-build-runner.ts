@@ -51,6 +51,7 @@ import {
 import {
   shortToolchainId,
   themeToolchainById,
+  unregisteredToolchainRefusal,
   type ThemeToolchain,
 } from "../theme-framework/theme-toolchains";
 import { prepareSandboxToolchain } from "./sandbox-toolchain";
@@ -430,9 +431,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     }
     const toolchain = themeToolchainById(input.toolchainId);
     if (!toolchain) {
+      const refusal = unregisteredToolchainRefusal(input.toolchainId);
       return toolchainRefusal(
-        "THEME_TOOLCHAIN_UNKNOWN",
-        `Toolchain ${input.toolchainId} is not in this Morph's toolchain registry.`,
+        refusal.code,
+        `The build cannot run: ${refusal.detail}`,
       );
     }
     if (toolchain.framework !== recordedFramework.framework.id) {

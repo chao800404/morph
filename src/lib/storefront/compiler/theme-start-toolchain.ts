@@ -20,13 +20,13 @@ export function resolveThemeStartServerEntry(
 export const THEME_START_TOOLCHAIN = {
   react: "19.2.1",
   reactDom: "19.2.1",
-  reactRouter: "1.170.42",
-  reactStart: "1.168.61",
-  routerPlugin: "1.168.43",
-  vite: "7.3.5",
+  reactRouter: "1.170.46",
+  reactStart: "1.170.0",
+  routerPlugin: "1.170.0",
+  vite: "8.3.3",
   viteReact: "5.2.0",
-  tailwind: "4.1.17",
-  tailwindVite: "4.1.17",
+  tailwind: "4.3.5",
+  tailwindVite: "4.3.5",
   cloudflareVite: "1.62.4",
 } as const;
 
@@ -61,18 +61,22 @@ export const THEME_START_BUILD_DEPENDENCIES: Readonly<Record<string, string>> =
  * it spreads the constants above, whose `vite` was `7.2.7` until 2026-09-05
  * and whose `@cloudflare/vite-plugin` was `1.50.0` until 2026-10-03. The
  * 2026-12-02 move to react-start 1.168.61 (Starter 33) replaced the router,
- * Start and router plugin pins together. Add the old value here whenever a
- * pin above changes.
+ * Start and router plugin pins together. The 2026-12-10 move to react-start
+ * 1.170.0 on Vite 8 (Starter 34) replaced those three again, and `vite`
+ * 7.3.5, `tailwindcss` and `@tailwindcss/vite` 4.1.17 with them. Add the old
+ * value here whenever a pin above changes.
  */
 export const PREVIOUS_THEME_START_DEPENDENCY_VERSIONS: Readonly<
   Record<string, readonly string[]>
 > = {
   react: ["^19.0.0"],
   "react-dom": ["^19.0.0"],
-  "@tanstack/react-router": ["1.170.18"],
-  "@tanstack/react-start": ["1.168.32"],
-  "@tanstack/router-plugin": ["1.168.23"],
-  vite: ["7.2.7"],
+  "@tanstack/react-router": ["1.170.18", "1.170.42"],
+  "@tanstack/react-start": ["1.168.32", "1.168.61"],
+  "@tanstack/router-plugin": ["1.168.23", "1.168.43"],
+  vite: ["7.2.7", "7.3.5"],
+  tailwindcss: ["4.1.17"],
+  "@tailwindcss/vite": ["4.1.17"],
   "@cloudflare/vite-plugin": ["1.50.0"],
 };
 

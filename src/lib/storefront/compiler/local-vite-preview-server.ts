@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
-import fsSync from "node:fs";
+import fsSync, { type Stats } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, fork } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { createLogger, createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "./atomic-write-temp";
 import {
   LocalThemeWorkspaceWriter,
@@ -29,8 +29,10 @@ import {
 } from "./preview-write-fence";
 import {
   resolveThemeFramework,
+  UNRECORDED_THEME_FRAMEWORK,
   type ThemeFrameworkAdapter,
 } from "../theme-framework";
+import { ASTRO_PREVIEW_CONFIG_PATH } from "../theme-framework/astro-preview-workspace";
 import {
   materializeThemeSandboxWorkspace,
   themeWorkspaceFingerprint,
@@ -70,18 +72,21 @@ import type {
   ThemePreviewServer,
 } from "./theme-preview-server.types";
 import {
-  isRouteManifestRecordsPath,
+  isMorphWorkspaceStatePath,
   isWorkspaceGeneratedThemePath,
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
   THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH,
+  THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
   refuseThemeWorkspacePath,
 } from "./theme-workspace-path";
-import type { ThemeFrameworkId } from "../theme-framework";
 import type { ThemePreviewDevServer } from "../theme-framework/theme-framework.types";
-import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
-
-/** The framework whose toolchain a local checkout has: its own packages. */
-const LOCAL_PREVIEW_TOOLCHAIN_FRAMEWORK: ThemeFrameworkId = "tanstack-start";
+import {
+  loadLocalStartToolchain,
+  localPreviewViteCacheDir,
+  localThemeToolchainModules,
+  localThemeToolchainProblem,
+  localThemeToolchainRoot,
+} from "./local-theme-toolchain";
 
 /**
  * The second implementation of `ThemePreviewServer`: a real Vite dev server on
@@ -305,21 +310,255 @@ const DEV_SERVER_PREVIEW_CHILD = fileURLToPath(
   new URL("./local-astro-preview-child.mjs", import.meta.url),
 );
 
+/** What Vite itself writes under a root's `node_modules`: its caches. */
+const VITE_OWN_MODULES_ENTRIES: ReadonlySet<string> = new Set([
+  ".vite",
+  ".vite-temp",
+]);
+
 /**
  * Points `<root>/node_modules` at a toolchain's packages, replacing whatever
- * link was there. A real directory there is never Morph's, so it is refused.
+ * link was there.
+ *
+ * A real directory there is one of two things. Before workspaces were linked
+ * to a toolchain they had no `node_modules`, and Vite made one for its cache;
+ * a workspace laid out then is still on disk under the same preview id, and
+ * a directory holding nothing but Vite's own entries is moved aside, whole,
+ * to a new `node_modules.legacy-<time>-<id>` under the workspace's
+ * `.morph/vite-cache` (Morph's, never a Theme path, never cleaned as stale),
+ * and replaced by the link. Nothing is deleted: a file a user kept in one of
+ * Vite's entries, or one another process added meanwhile, moves with it.
+ * Anything else in it is not Morph's and not Vite's: it is left as it is and
+ * the start is refused, naming what is there. The entries are read again
+ * immediately before the move, and the same rule applies to that reading.
+ *
+ * `afterCheck` is for tests: it runs between the first reading and the
+ * second.
  */
-async function linkToolchainModules(root: string, modules: string): Promise<void> {
+export async function linkToolchainModules(
+  root: string,
+  modules: string,
+  hooks: Readonly<{ afterCheck?: () => Promise<void> }> = {},
+): Promise<void> {
   const link = path.join(root, "node_modules");
-  const existing = await fs.lstat(link).catch(() => null);
-  if (existing && !existing.isSymbolicLink()) {
-    throw new Error(
-      `LOCAL_PREVIEW_WORKSPACE_MODULES: "${link}" is not the toolchain link Morph writes.`,
-    );
-  }
+  const existing = await moveLegacyModulesAside(root, hooks);
   if (existing && (await fs.readlink(link)) === modules) return;
   if (existing) await fs.unlink(link);
   await fs.symlink(modules, link, "dir");
+}
+
+/**
+ * The directory every Start workspace that runs on the toolchain at
+ * `modules` lives in, under `workspacesRoot`: `.start-<id>`, where `<id>` is
+ * named by the toolchain's path. Its `node_modules` is the one link to that
+ * toolchain (`ensureStartToolchainParent`); the workspaces in it have none of
+ * their own.
+ *
+ * Why the toolchain is not linked in the workspace: Tailwind's Vite plugin
+ * finds class names by scanning the whole Vite root, and its scanner follows
+ * symlinks and, outside a git repository, skips no `node_modules`. A
+ * `node_modules` link in the workspace made it read the whole toolchain
+ * install on every scan (measured on 437f6e5: 27,651 files and 3.2 s, against
+ * 87 files and 47 ms without the link), and the first page of a new
+ * workspace waited for it: a cold start of a captured E2E workspace answered
+ * its client entry after 6.7-7.7 s with the link in the workspace and
+ * 0.4-0.5 s with it one level up. Node and Vite find the packages by walking
+ * up from the workspace, and the parent's link is the first `node_modules`
+ * they reach.
+ *
+ * Why a parent of its own, not `workspacesRoot` itself: one link shared by
+ * every workspace under the root could be retargeted by a start from another
+ * checkout with another install while a preview is running on the first (its
+ * later lookups would then resolve the second); and a sibling workspace of
+ * another framework (Astro's, directly under the root) would find Start's
+ * packages by walking up past its own install. Named by the toolchain, a
+ * parent is only ever linked to one install, and nothing but Start
+ * workspaces is under it. Dot-first, so no preview id can name it
+ * (`previewIdProblem`).
+ */
+export function startWorkspacesParent(
+  workspacesRoot: string,
+  modules: string,
+): string {
+  const id = createHash("sha256")
+    .update(path.resolve(modules))
+    .digest("hex")
+    .slice(0, 16);
+  return path.join(workspacesRoot, `.start-${id}`);
+}
+
+/**
+ * Makes `parent` (`startWorkspacesParent`) a real directory whose
+ * `node_modules` links to `modules`, before any workspace in it is laid out.
+ *
+ * The link is written once, by creating it where nothing is (a symlink is
+ * created whole or not at all, and never over an existing name), and never
+ * replaced: a link already there to `modules` is kept as it is, and anything
+ * else there (a link to another install, a real directory) is refused and
+ * left as it is, as is a parent that is not a real directory. Two starts at
+ * once both find the one link.
+ */
+export async function ensureStartToolchainParent(
+  parent: string,
+  modules: string,
+): Promise<void> {
+  const refuse = (what: string): never => {
+    throw new Error(
+      `LOCAL_PREVIEW_TOOLCHAIN_PARENT: ${what}. Morph writes this directory and its one link itself; remove it to have it written again.`,
+    );
+  };
+  const isRealDirectory = async () =>
+    (await fs.lstat(parent).catch(() => null))?.isDirectory() ?? null;
+  if ((await isRealDirectory()) === false) {
+    refuse(`"${parent}" is not a directory`);
+  }
+  await fs.mkdir(parent, { recursive: true });
+  if ((await isRealDirectory()) !== true) {
+    refuse(`"${parent}" is not a directory`);
+  }
+  const link = path.join(parent, "node_modules");
+  try {
+    await fs.symlink(modules, link, "dir");
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const existing = await fs.lstat(link);
+  if (!existing.isSymbolicLink()) {
+    refuse(`"${link}" is not the toolchain link`);
+  }
+  const target = await fs.readlink(link);
+  if (target !== modules) {
+    refuse(`"${link}" links to "${target}", not to "${modules}"`);
+  }
+}
+
+/**
+ * Leaves a Start workspace without a `node_modules` of its own (see
+ * `startWorkspacesParent`): a link an earlier start wrote there is removed
+ * (its target is not touched); a legacy directory is moved aside or refused,
+ * as `linkToolchainModules` does. Only after `ensureStartToolchainParent`, so
+ * the workspace never resolves a package past its parent's link.
+ */
+export async function clearStartWorkspaceModules(
+  root: string,
+  hooks: Readonly<{ afterCheck?: () => Promise<void> }> = {},
+): Promise<void> {
+  if (await moveLegacyModulesAside(root, hooks)) {
+    await fs.unlink(path.join(root, "node_modules"));
+  }
+}
+
+/**
+ * Removes the workspace an earlier version laid a Start preview out in,
+ * directly under the workspaces root (`<workspacesRoot>/<previewId>`), which
+ * nothing reads since Start workspaces moved into their toolchain's parent
+ * (`startWorkspacesParent`). Asked by a Start start of the same id, after its
+ * own workspace is laid out.
+ *
+ * That path is also where an Astro workspace of the same id lives, so it is
+ * removed only when it is provably a Start workspace Morph laid out there:
+ * - a real directory, not a symbolic link (never followed);
+ * - its `vite.config.ts` a regular file holding the config a Start plan
+ *   generates for that very path: the `@tanstack/react-start` plugin import
+ *   and the build output under this host path (`hostPathLiteral("/dist")`,
+ *   theme-sandbox-workspace.ts, the same since before the move). A Start
+ *   Theme's own `vite.config.ts` never reaches a workspace (platform-owned),
+ *   and no Theme could name this machine's workspace path;
+ * - no `.morph/astro.preview.config.mjs`, which every Astro plan writes and no
+ *   Theme may (`NATIVE_RESERVED_PATH`).
+ * Anything else is left as it is, as is a workspace `inUse` names (a server
+ * of this process serving from it). Never throws: what it did, or why it did
+ * nothing, is the answer, for the start's log.
+ */
+export async function removeLegacyStartWorkspace(
+  workspacesRoot: string,
+  previewId: string,
+  options: Readonly<{
+    inUse: (root: string) => boolean;
+    /** For tests: what removes the directory (default `fs.rm`). */
+    remove?: (target: string) => Promise<void>;
+  }>,
+): Promise<{ outcome: "absent" | "removed" | "kept" | "failed"; reason?: string }> {
+  const legacy = path.join(workspacesRoot, previewId);
+  try {
+    const found = await fs.lstat(legacy).catch(() => null);
+    if (!found) return { outcome: "absent" };
+    if (!found.isDirectory()) {
+      return { outcome: "kept", reason: "not a real directory" };
+    }
+    if (options.inUse(legacy)) {
+      return { outcome: "kept", reason: "a running server serves from it" };
+    }
+    const configPath = path.join(legacy, "vite.config.ts");
+    const config = await fs.lstat(configPath).catch(() => null);
+    const text = config?.isFile() ? await fs.readFile(configPath, "utf8") : "";
+    const outDir = JSON.stringify(`${legacy.split(path.sep).join("/")}/dist`);
+    if (
+      !text.includes('from "@tanstack/react-start/plugin/vite"') ||
+      !text.includes(outDir)
+    ) {
+      return { outcome: "kept", reason: "no vite.config.ts a Start plan generated here" };
+    }
+    const astro = await fs
+      .lstat(path.join(legacy, ASTRO_PREVIEW_CONFIG_PATH))
+      .then(() => true)
+      .catch((error: NodeJS.ErrnoException) => error.code !== "ENOENT");
+    if (astro) return { outcome: "kept", reason: "an Astro workspace" };
+    // Removes a link inside as a link; never follows one.
+    await (options.remove ??
+      ((target) => fs.rm(target, { recursive: true, force: true })))(legacy);
+    return { outcome: "removed" };
+  } catch (error) {
+    return {
+      outcome: "failed",
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Makes `<root>/node_modules` safe to link or remove: a real directory of
+ * Vite's own entries is moved aside (see `linkToolchainModules`); anything
+ * else real is refused, left as it is. Returns what is left there: the
+ * stats of a link, or null.
+ */
+async function moveLegacyModulesAside(
+  root: string,
+  hooks: Readonly<{ afterCheck?: () => Promise<void> }>,
+): Promise<Stats | null> {
+  const link = path.join(root, "node_modules");
+  let existing: Stats | null = await fs.lstat(link).catch(() => null);
+  if (existing && !existing.isSymbolicLink()) {
+    const check = async () => {
+      const foreign = (await fs.lstat(link)).isDirectory()
+        ? (await fs.readdir(link)).filter(
+            (entry) => !VITE_OWN_MODULES_ENTRIES.has(entry),
+          )
+        : null;
+      if (foreign === null || foreign.length > 0) {
+        throw new Error(
+          `LOCAL_PREVIEW_WORKSPACE_MODULES: "${link}" is not the toolchain link Morph writes${
+            foreign === null
+              ? ""
+              : ` (it holds ${foreign.slice(0, 3).map((entry) => `"${entry}"`).join(", ")}${foreign.length > 3 ? ", …" : ""})`
+          }. Remove it; Morph links a workspace's packages itself.`,
+        );
+      }
+    };
+    await check();
+    const aside = path.join(
+      root,
+      THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
+      `node_modules.legacy-${Date.now()}-${randomUUID().slice(0, 8)}`,
+    );
+    await fs.mkdir(path.dirname(aside), { recursive: true });
+    await hooks.afterCheck?.();
+    await check();
+    await fs.rename(link, aside);
+    existing = null;
+  }
+  return existing;
 }
 
 /**
@@ -447,16 +686,39 @@ function withReadyTimeout<T>(
   });
 }
 
-/**
- * A preview id as a single directory name.
- *
- * The id is derived server-side, so this is not the boundary that keeps a
- * hostile path out — it is what stops two different ids from landing in one
- * directory, or one id from climbing out of the workspaces root.
- */
 const SHA256_DIGEST = /^[0-9a-f]{64}$/;
-/** Names `workspaceDirectoryName` would leave unchanged. */
-const STAGED_PREVIEW_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
+/**
+ * A preview id that is its own directory name: what Morph derives (32 hex
+ * digits, theme-preview-session-id.ts) and the plain names tests use. Never
+ * dot-first: the directories Morph keeps beside the workspaces
+ * (`.start-<toolchain>`, `.binary-staging`) are, so no id can name one.
+ */
+const PREVIEW_ID_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}$/;
+/**
+ * Names a workspace may never have, compared without case (a macOS checkout
+ * folds it): a `node_modules` among the workspaces is found by every sibling
+ * walking up for a package, and was once the toolchain link itself.
+ */
+const RESERVED_PREVIEW_IDS: ReadonlySet<string> = new Set(["node_modules"]);
+
+/**
+ * Why a preview id cannot name a local workspace, or null.
+ *
+ * Refused, not rewritten: a name that had to be made safe is not the
+ * preview the caller meant, and two ids rewritten alike would share one
+ * workspace. Asked before anything is read or written for the id; an
+ * authenticated sidecar caller can send any string here, even if the editor
+ * only ever sends derived ids.
+ */
+export function previewIdProblem(previewId: string): string | null {
+  if (!PREVIEW_ID_NAME.test(previewId)) {
+    return `${JSON.stringify(previewId.slice(0, 130))} is not a preview id (letters, digits, "-", "_" and ".", not first, at most 120)`;
+  }
+  if (RESERVED_PREVIEW_IDS.has(previewId.toLowerCase())) {
+    return `"${previewId}" is a reserved name`;
+  }
+  return null;
+}
 
 /** The largest staged file: the per-file quota of `public/`. */
 const LOCAL_PREVIEW_MAX_BINARY_BYTES = 5 * 1024 * 1024;
@@ -472,10 +734,11 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** A preview id as its directory name; throws for one `previewIdProblem` refuses. */
 function workspaceDirectoryName(previewId: string): string {
-  const safe = previewId.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^\.+/, "-");
-  if (!safe) throw new Error("A preview needs an id to be addressed by.");
-  return safe.slice(0, 120);
+  const problem = previewIdProblem(previewId);
+  if (problem) throw new Error(`LOCAL_PREVIEW_ID_REFUSED: ${problem}.`);
+  return previewId;
 }
 
 /**
@@ -622,6 +885,8 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private readonly servedSession = randomUUID();
   /** Per preview, how many servers this session has started for it. */
   private readonly servedSerials = new Map<string, number>();
+  /** Per preview, the port its last Start server bound (`portFor`). */
+  private readonly boundPorts = new Map<string, number>();
 
   constructor(options: LocalVitePreviewServerOptions = {}) {
     this.workspacesRoot = path.resolve(
@@ -642,76 +907,61 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     this.stagedGraceMs = options.stagedGraceMs ?? 10 * 60 * 1000;
   }
 
-  /** The host path a preview's workspace lives in. */
-  workspaceRootFor(previewId: string): string {
-    return path.join(this.workspacesRoot, workspaceDirectoryName(previewId));
+  /**
+   * The host path a preview's workspace lives in, for the framework its Theme
+   * records (Start when none): a Start workspace in the private parent of its
+   * toolchain (`startWorkspacesParent`), a framework with its own dev server
+   * (Astro) directly under the workspaces root. Throws for an id
+   * `previewIdProblem` refuses. Everything after a start uses the root that
+   * start recorded (`RunningPreview.root`).
+   */
+  workspaceRootFor(
+    previewId: string,
+    framework: string = UNRECORDED_THEME_FRAMEWORK,
+  ): string {
+    const resolved = resolveThemeFramework(framework, { astroThemes: true });
+    if (!resolved.ok) throw new Error(resolved.message);
+    return this.workspaceRootIn(previewId, resolved.framework);
+  }
+
+  private workspaceRootIn(
+    previewId: string,
+    framework: ThemeFrameworkAdapter,
+  ): string {
+    const name = workspaceDirectoryName(previewId);
+    return framework.preview.devServer
+      ? path.join(this.workspacesRoot, name)
+      : path.join(this.startWorkspacesParentFor(framework), name);
+  }
+
+  /** See `startWorkspacesParent`. */
+  private startWorkspacesParentFor(framework: ThemeFrameworkAdapter): string {
+    return startWorkspacesParent(
+      this.workspacesRoot,
+      path.join(this.toolchainRootFor(framework), "node_modules"),
+    );
   }
 
   /**
-   * Whether the pinned packages would actually resolve from a workspace.
+   * Whether the framework's pinned packages are installed here.
    *
-   * The container's toolchain is at a fixed path and the image guarantees it is
-   * installed. Here it is whatever Node finds by walking up from the workspace,
-   * and the generated config *also* has to be told where that is, because it
-   * states the roots a dev server may read. If those two answers disagree the
-   * failure is a config error several layers down that reads like a Theme bug,
-   * so it is asked here instead and answered in one sentence.
-   *
-   * By framework: TanStack Start's toolchain is the checkout's own packages.
-   * A framework with its own dev server runs the toolchain installed from the
-   * Sandbox image's lockfile into sandbox/toolchains/ (`pnpm toolchain:astro`),
-   * so a local preview runs what a container runs; without it the start is
-   * refused, never served with Start's Vite.
+   * The container's toolchain is at a fixed path and the image guarantees it
+   * is installed. Here it is the same lockfile installed into
+   * sandbox/toolchains/ (`pnpm toolchain:start`, `pnpm toolchain:astro`), so
+   * a local preview runs what a container runs; a workspace reaches it
+   * through the `node_modules` link this transport writes (in the workspace,
+   * or for Start in its private parent), never the Morph app's own packages.
+   * Without it the start is refused in one sentence, instead of failing as a
+   * resolution error several layers down that reads like a Theme bug.
    */
-  private toolchainProblem(
-    root: string,
-    framework: ThemeFrameworkAdapter,
-  ): string | null {
-    if (framework.preview.devServer) {
-      const modules = path.join(
-        this.toolchainRootFor(framework),
-        "node_modules",
-      );
-      return fsSync.existsSync(path.join(modules, "astro", "package.json"))
-        ? null
-        : `LOCAL_PREVIEW_TOOLCHAIN_MISSING: No "${framework.id}" toolchain is installed at "${modules}". Install it with pnpm toolchain:${framework.id}.`;
-    }
-    if (framework.id !== LOCAL_PREVIEW_TOOLCHAIN_FRAMEWORK) {
-      return `LOCAL_PREVIEW_TOOLCHAIN_UNAVAILABLE: A locally-run Live Preview has a toolchain for "${LOCAL_PREVIEW_TOOLCHAIN_FRAMEWORK}" only (this checkout's packages), not for "${framework.id}".`;
-    }
-    let current = root;
-    for (;;) {
-      const candidate = path.join(
-        current,
-        "node_modules",
-        "vite",
-        "package.json",
-      );
-      if (fsSync.existsSync(candidate)) {
-        const found = path.join(current, "node_modules", "vite");
-        const expected = path.join(this.toolchainRoot, "node_modules", "vite");
-        if (path.resolve(found) !== path.resolve(expected)) {
-          return `LOCAL_PREVIEW_TOOLCHAIN_ROOT_MISMATCH: A workspace here resolves "vite" from "${current}/node_modules", but this transport was given toolchainRoot "${this.toolchainRoot}". The generated config names the roots a dev server may read, so the two have to be the same tree.`;
-        }
-        return null;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return `LOCAL_PREVIEW_TOOLCHAIN_MISSING: No "vite" was installed in any node_modules above "${root}". A locally-run Live Preview serves the Theme with the pinned toolchain, so the workspace has to sit under a checkout that has it.`;
-      }
-      current = parent;
-    }
+  private toolchainProblem(framework: ThemeFrameworkAdapter): string | null {
+    const problem = localThemeToolchainProblem(framework.id, this.toolchainRoot);
+    return problem ? `LOCAL_PREVIEW_TOOLCHAIN_MISSING: ${problem}` : null;
   }
 
   /** Where a framework's toolchain is in this checkout; see `toolchainProblem`. */
   private toolchainRootFor(framework: ThemeFrameworkAdapter): string {
-    if (!framework.preview.devServer) return this.toolchainRoot;
-    return path.join(
-      this.toolchainRoot,
-      "sandbox",
-      "toolchains",
-      path.basename(themeToolchainForFramework(framework.id).root),
-    );
+    return localThemeToolchainRoot(framework.id, this.toolchainRoot);
   }
 
   /**
@@ -746,8 +996,19 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     input: StartPreviewServerInput,
   ): Promise<StartPreviewServerResult> {
     const requestStartedAt = Date.now();
-    this.touch(input.previewId);
     const logs: string[] = [];
+    // The id names a directory: refused before anything is read, written or
+    // recorded for it (`previewIdProblem`).
+    const idProblem = previewIdProblem(input.previewId);
+    if (idProblem) {
+      return {
+        ok: false,
+        stage: "preview-id",
+        errorMessage: `LOCAL_PREVIEW_ID_REFUSED: ${idProblem}.`,
+        logs,
+      };
+    }
+    this.touch(input.previewId);
     const addLog = boundedPreviewLogAppender(logs, {
       maxLines: this.maxLogLines,
     });
@@ -780,8 +1041,8 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     }
     const framework = recordedFramework.framework;
 
-    const root = this.workspaceRootFor(input.previewId);
-    const toolchainFailure = this.toolchainProblem(root, framework);
+    const root = this.workspaceRootIn(input.previewId, framework);
+    const toolchainFailure = this.toolchainProblem(framework);
     if (toolchainFailure) {
       return {
         ok: false,
@@ -963,7 +1224,17 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           },
         };
 
+        const toolchainModules = path.join(
+          this.toolchainRootFor(framework),
+          "node_modules",
+        );
         try {
+          // A Start workspace's parent and its one toolchain link, before
+          // anything of the workspace is written: a parent linked elsewhere
+          // is refused here, never laid out under or retargeted.
+          if (!framework.preview.devServer) {
+            await ensureStartToolchainParent(path.dirname(root), toolchainModules);
+          }
           // The marker means one thing: every file of this plan is on disk. It
           // is withdrawn before the first file changes, so a start that fails
           // halfway leaves no marker a later start could trust, and it is
@@ -1010,13 +1281,15 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             `/workspace/${THEME_PREVIEW_WORKSPACE_FINGERPRINT_RELATIVE_PATH}`,
             prepared.workspaceFingerprint,
           );
-          // A framework's own dev server resolves its packages from the
-          // workspace, as a container's does through its toolchain link.
+          // Every dev server resolves the toolchain's packages by walking up
+          // from the workspace: a framework's own dev server through a link
+          // in it, as a container's does; a Start server through its
+          // parent's, checked above, which Tailwind's scan of the workspace
+          // never reads (startWorkspacesParent).
           if (framework.preview.devServer) {
-            await linkToolchainModules(
-              root,
-              path.join(this.toolchainRootFor(framework), "node_modules"),
-            );
+            await linkToolchainModules(root, toolchainModules);
+          } else {
+            await clearStartWorkspaceModules(root);
           }
           // Laid out whole: what the ledger records is now on disk, whether
           // or not the server that follows comes up.
@@ -1033,6 +1306,25 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           };
         }
         const workspaceMaterializeMs = Date.now() - workspaceStartedAt;
+        // This id's Start workspace from before the move, if it is provably
+        // one; a failure is logged, never the start's.
+        if (!framework.preview.devServer) {
+          const legacy = await removeLegacyStartWorkspace(
+            this.workspacesRoot,
+            input.previewId,
+            {
+              inUse: (dir) =>
+                [...this.running.values()].some(
+                  (running) => path.resolve(running.root) === path.resolve(dir),
+                ),
+            },
+          );
+          if (legacy.outcome === "removed" || legacy.outcome === "failed") {
+            addLog(
+              `LOCAL_PREVIEW_LEGACY_WORKSPACE: ${legacy.outcome} "${path.join(this.workspacesRoot, input.previewId)}"${legacy.reason ? `: ${legacy.reason}` : ""}`,
+            );
+          }
+        }
         if (deleteCalls > 0) {
           addLog(
             `Removed ${deleteCalls} file(s) an older workspace plan had left behind.`,
@@ -1064,7 +1356,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               // started with the capture hook this plan laid out.
               !devServer &&
                 plansRouteManifestCapture(prepared.workspaceFiles),
+              // A framework's own dev server keeps the transport's port as
+              // it always has; a Start child asks for its address back.
+              devServer ? this.port : this.portFor(input.previewId),
             );
+            if (!devServer) this.boundPorts.set(input.previewId, child.port);
             // Registered only when the child confirmed exactly what it was
             // handed; anything else leaves it unknown, and the preview serves.
             const servedInstance =
@@ -1127,6 +1423,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               routeManifest: await routeManifestOf(root, prepared),
             };
           } catch (error) {
+            // The child holds its port strictly: one taken meanwhile fails
+            // this start, and the next one asks for any port.
+            this.boundPorts.delete(input.previewId);
             return {
               ok: false,
               stage: "preview-server-start",
@@ -1140,10 +1439,15 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         const servedInstance = this.nextServedInstance(input.previewId);
         const servedTiming = `${PREVIEW_SERVED_INSTANCE_TIMING};desc="${formatPreviewServedInstance(servedInstance)}"`;
         try {
-          server = await createServer({
+          // The Start toolchain's Vite, never the Morph app's.
+          const { vite } = await loadLocalStartToolchain(this.toolchainRoot);
+          server = await vite.createServer({
             // The same generated config the container runs, pointed at this root.
             configFile: path.join(root, "vite.config.ts"),
             root,
+            // This preview's own cache: the default is under the workspace's
+            // `node_modules`, the toolchain link every preview shares.
+            cacheDir: localPreviewViteCacheDir(root),
             // Host and port are this transport's decisions, not the Theme's: the
             // config states what may be served, never where. Inline options merge
             // over the file's, so `server.fs` and `hmr` still come from it — but
@@ -1166,7 +1470,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             // alone: a green `pnpm test` says nothing about this option.
             server: {
               host: LOCAL_PREVIEW_HOST,
-              port: this.port,
+              port: this.portFor(input.previewId),
               // The generated config is the plan's, never an author's file:
               // a changed one is a changed plan, which this transport answers
               // by stopping this server and starting another. Vite's own
@@ -1188,7 +1492,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
               },
             },
             clearScreen: false,
-            customLogger: this.previewLogger(addLog),
+            customLogger: this.previewLogger(vite, addLog),
             // Added here, in this process, rather than to the generated
             // config: the workspace — and so its fingerprint — stays exactly
             // the plan's, while every response says which start served it.
@@ -1230,6 +1534,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
             );
           }
 
+          this.boundPorts.set(input.previewId, boundPort);
           const origin = `http://${LOCAL_PREVIEW_HOST}:${boundPort}`;
           const url = withPreviewServerBase(
             origin,
@@ -1338,6 +1643,23 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   }
 
   /**
+   * The port a new Start server for `previewId` asks for.
+   *
+   * A frame whose server another start replaced is reloaded in place, at the
+   * address it was loaded from (preview-instance-watch.ts), so the server
+   * that replaces one comes back on the port the last one bound. Vite 7 read
+   * `port: 0` as its default port and so landed there by itself; Vite 8 binds
+   * an ephemeral port for 0, a new one per server. A first server, or a
+   * transport given an explicit port, asks for the transport's own. Not
+   * strict: a port taken meanwhile moves the server on, and the editor's
+   * address probe recovers that frame as it would any lost address.
+   */
+  private portFor(previewId: string): number {
+    if (this.port !== 0) return this.port;
+    return this.boundPorts.get(previewId) ?? 0;
+  }
+
+  /**
    * The next instance of `previewId` in this session. Every server this
    * process starts for a preview takes one, in-process or in a child, so a
    * serial is never reused for a different server.
@@ -1398,7 +1720,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     // Refused, not made safe: a name that had to be rewritten is not the
     // preview the caller meant, and staging under another name would hand its
     // bytes to whichever preview that name belongs to.
-    if (!STAGED_PREVIEW_ID.test(input.previewId)) {
+    if (previewIdProblem(input.previewId)) {
       throw new LocalPreviewStagingError("the preview id is not a valid name");
     }
     if (!SHA256_DIGEST.test(input.digest)) {
@@ -1764,6 +2086,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     devServer?: ThemePreviewDevServer,
     servedTiming: string | null = null,
     captureRoutes = false,
+    port: number = this.port,
   ): Promise<{
     port: number;
     handle: PreviewServerHandle;
@@ -1775,7 +2098,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         [
           root,
           LOCAL_PREVIEW_HOST,
-          String(this.port),
+          String(port),
           ...(devServer ? [devServer.configPath] : []),
           ...(!devServer && servedTiming ? [servedTiming] : []),
         ],
@@ -1785,6 +2108,16 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
           env: {
             PATH: process.env.PATH ?? "",
             NODE_ENV: "development",
+            // The Start child imports Vite from this toolchain by path,
+            // never by a lookup that could reach the Morph app's packages.
+            ...(devServer
+              ? {}
+              : {
+                  MORPH_LOCAL_PREVIEW_TOOLCHAIN_MODULES: localThemeToolchainModules(
+                    "tanstack-start",
+                    this.toolchainRoot,
+                  ),
+                }),
             // Stated for this launch, never inherited: the route manifest's
             // capture hook (route-manifest-container.ts), as a file URL so
             // a workspace path with a space in it is still one option.
@@ -2009,9 +2342,9 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         );
       }
       // Morph's in every workspace; a sync skips it before it gets here.
-      if (isRouteManifestRecordsPath(file.path)) {
+      if (isMorphWorkspaceStatePath(file.path)) {
         throw new Error(
-          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records: "${file.path}"`,
+          `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/records or .morph/vite-cache: "${file.path}"`,
         );
       }
     }
@@ -2094,8 +2427,11 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    * `silent` suppresses its printing but not the messages: a failed start has
    * to say why, and the platform's start-failure record is built from these.
    */
-  private previewLogger(addLog: (line: string) => void) {
-    const logger = createLogger("silent");
+  private previewLogger(
+    vite: typeof import("vite"),
+    addLog: (line: string) => void,
+  ) {
+    const logger = vite.createLogger("silent");
     logger.error = (message) => {
       addLog(message);
     };

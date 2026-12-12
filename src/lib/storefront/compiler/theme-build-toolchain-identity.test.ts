@@ -183,9 +183,13 @@ describe("a build's inputHash format", () => {
   // 333ad450... left the registry (one toolchain per framework). A build
   // record naming it stays what it is, a record of a finished build; it is
   // never built again as recorded, and never quietly on the current one.
-  it("refuses to materialize a build recorded under the retired Start toolchain", () => {
-    const RETIRED_START_TOOLCHAIN =
-      "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
+  // The 2026-12-10 move to react-start 1.170.0 on Vite 8 retired 11e23388...
+  // the same way. A retired identity is told apart from one that was never
+  // Morph's: the refusal says the release built on it is still served.
+  it.each([
+    "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922",
+    "11e23388f3c8313ba5a36d8856c27629071a8e211b032f0e2ec378dca49a34a7",
+  ])("refuses to materialize a build recorded under the retired Start toolchain %s", (RETIRED_START_TOOLCHAIN) => {
     expect(START.id).not.toBe(RETIRED_START_TOOLCHAIN);
     expect(() =>
       materializeThemeBuildInput({
@@ -193,7 +197,9 @@ describe("a build's inputHash format", () => {
         revision,
       }),
     ).toThrow(
-      new RegExp(`THEME_TOOLCHAIN_UNKNOWN: .*${RETIRED_START_TOOLCHAIN}`),
+      new RegExp(
+        `THEME_TOOLCHAIN_RETIRED: .*${RETIRED_START_TOOLCHAIN}.*is retired.*still served and can be rolled back to`,
+      ),
     );
     // A build under the current toolchain never verifies against the hash a
     // retired one recorded: the two are different builds.

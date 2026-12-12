@@ -456,7 +456,7 @@ test.describe("Starter upgrade, reviewed by the author", () => {
 
 /**
  * An unrecorded Starter 31 Theme, upgraded to the current Starter (32 when
- * this was written, 33 since) through the review, on the
+ * this was written, 34 since) through the review, on the
  * full Start lane. Starter 32's content module reads through a server
  * function, so the server applies it only to a Theme that records `start`
  * (STARTER_UPGRADE_START_PREVIEW_REQUIRED, nothing written otherwise). The
@@ -589,8 +589,8 @@ test.describe("an unrecorded Starter 31 Theme upgraded through the review", () =
     expect(await documentsOf()).toEqual(documentsBefore);
     expect(applies, "switching applies nothing").toEqual([]);
 
-    // 3. Applying is the author's own action: the current Starter (33 since
-    // the toolchain bump) is recorded and runs.
+    // 3. Applying is the author's own action: the current Starter (34 since
+    // the move to the Vite 8 toolchain) is recorded and runs.
     await applyReview(page, dialog, /^Apply selected$/);
     expect(applies).toHaveLength(1);
     expect(row()).toEqual({

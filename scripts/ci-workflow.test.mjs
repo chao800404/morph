@@ -182,18 +182,22 @@ test("validation runs independently with the complete original commands", () => 
     ["validate-test-shard", VITEST_SHARD_CHECKS],
     ["validate-build", ["Validation build"]],
   ];
+  // `pnpm toolchain:start` first in each: typecheck, test and build all
+  // generate the Theme types from the Start toolchain's own install.
   const commands = [
     [
+      "pnpm toolchain:start",
       "pnpm typecheck",
       "pnpm check:e2e-assertions",
       "pnpm check:sql-timestamps",
     ],
     [
+      "pnpm toolchain:start",
       "pnpm toolchain:astro",
       "node scripts/print-test-runner.mjs",
       SHARD_TEST_COMMAND,
     ],
-    ["pnpm build"],
+    ["pnpm toolchain:start", "pnpm build"],
   ];
   for (const [index, [key, names]] of runners.entries()) {
     const block = withoutComments(jobBlock(workflow, key));
@@ -1379,6 +1383,59 @@ test("the six client shards must be the client lane, and the acceptance job chec
   );
   assert.ok(download >= 0, "the acceptance job downloads every shard's results");
   assert.ok(check > download, "the acceptance job checks the client lane verdicts after downloading them");
+});
+
+test("every job that generates the Theme types or runs a Theme installs the Start toolchain right after the app's dependencies", () => {
+  // `pnpm typecheck`, `test`, `build` and `dev` all run the Theme type
+  // generator, which reads the Start toolchain's own install, and every
+  // local Live Preview and Theme build links a workspace to it. A job that
+  // skipped this step would fail at the generator on a clean runner.
+  const uses = jobKeys(workflow).filter((key) => {
+    const block = withoutComments(jobBlock(workflow, key));
+    return /pnpm (?:typecheck|build|test )|run-editor-e2e\.mjs|run-start-preview-shard\.mjs/.test(
+      block,
+    );
+  });
+  assert.deepEqual(uses.sort(), [
+    "editor-e2e-container",
+    "editor-e2e-container-presentation-ack",
+    "editor-e2e-container-preview",
+    "editor-e2e-container-publish",
+    "editor-e2e-container-render-modes",
+    "editor-e2e-container-starter-publish",
+    "editor-e2e-full-start",
+    "editor-e2e-local-preview",
+    "validate-build",
+    "validate-test-shard",
+    "validate-typecheck",
+  ]);
+  for (const key of jobKeys(workflow)) {
+    const block = withoutComments(jobBlock(workflow, key));
+    const steps = [...block.matchAll(/^ {6}- name: (.+)$/gm)].map((m) => m[1]);
+    const at = steps.indexOf("Install the Start Theme toolchain");
+    if (!uses.includes(key)) {
+      assert.equal(at, -1, `${key} does not need the Start toolchain`);
+      continue;
+    }
+    assert.equal(
+      steps[at - 1],
+      "Install dependencies",
+      `${key} installs the Start toolchain right after pnpm install`,
+    );
+    assert.match(
+      stepBlock(block, "Install the Start Theme toolchain"),
+      /^ {8}run: pnpm toolchain:start$/m,
+      key,
+    );
+  }
+  // The script installs the image's lockfile, and no package's install
+  // script runs (sandbox-install-isolation.test.ts pins the same for every
+  // install Morph makes).
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(
+    pkg.scripts["toolchain:start"],
+    "npm ci --ignore-scripts --prefix sandbox/toolchains/tanstack-start-1.170 --no-audit --no-fund",
+  );
 });
 
 test("the Sandbox prerender smoke is its own job: the repository's launcher, a 15 minute timeout, and none of the container E2E setup", () => {

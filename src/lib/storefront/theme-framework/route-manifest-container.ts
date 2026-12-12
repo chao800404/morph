@@ -78,13 +78,13 @@ export const MANAGED_START_ROUTE_CONFIG: StartRouteManifestConfig = {
 
 /**
  * The route generator of the managed Start toolchain, from Core's own record
- * of it: `sandbox/toolchains/tanstack-start-1.168/package-lock.json`, which
- * the Sandbox image installs with `npm ci`, and this repository's lockfile
- * for the local preview. route-manifest-runtime-freshness.test.ts holds this
- * constant to both. A manifest's own report of its generator is a claim,
+ * of it: `sandbox/toolchains/tanstack-start-1.170/package-lock.json`, which
+ * the Sandbox image installs with `npm ci`, and `pnpm toolchain:start` for
+ * the local preview. route-manifest-runtime-freshness.test.ts holds this
+ * constant to the lockfile and to that install. A manifest's own report of its generator is a claim,
  * checked against this.
  */
-export const MANAGED_START_ROUTE_GENERATOR_VERSION = "1.167.41";
+export const MANAGED_START_ROUTE_GENERATOR_VERSION = "1.169.0";
 
 /**
  * What the pre-pass passes the generator inline, which is what Start's

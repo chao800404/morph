@@ -26,6 +26,7 @@ import {
   isSupportedRouteGenerator,
   ROUTE_MANIFEST_MAX_BYTES,
 } from "./route-manifest";
+import { START_GENERATOR_PINS } from "./route-manifest-start.test-support";
 
 describe("the route manifest's container runtime", () => {
   it("is what the generator script produces from the source", () => {
@@ -112,7 +113,7 @@ describe("Core's record of the managed toolchain's route generator", () => {
       fs.readFileSync(
         path.join(
           process.cwd(),
-          "sandbox/toolchains/tanstack-start-1.168/package-lock.json",
+          "sandbox/toolchains/tanstack-start-1.170/package-lock.json",
         ),
         "utf8",
       ),
@@ -138,9 +139,11 @@ describe("Core's record of the managed toolchain's route generator", () => {
    * The PR1 review's carry-over, for the evidence PR2 accepts. The probe
    * that decides a manifest's pages mounts the workspace's own router, and
    * the contract test (route-manifest-start-contract.test.ts) proves the
-   * adapter against this repository's installed router pair. A managed
-   * workspace's router is the toolchain's, so the two must be the same pair,
-   * or the contract says nothing about a manifest recorded there.
+   * adapter for the managed generator against the toolchain's own install
+   * (`pnpm toolchain:start`), never the Morph app's packages: the app is on
+   * another router. A managed workspace's router is the toolchain's, so that
+   * install must be exactly what the lockfile pins, or the contract says
+   * nothing about a manifest recorded there.
    *
    * Native evidence is not accepted yet: `judgeStartRouteManifest` judges
    * with the managed toolchain's generator version only, and the native
@@ -148,53 +151,56 @@ describe("Core's record of the managed toolchain's route generator", () => {
    * own Babel stack are still to be put under the contract before a native
    * manifest is accepted.
    */
-  it("mounts the probe in the router pair the contract test ran against", () => {
-    const lock = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          process.cwd(),
-          "sandbox/toolchains/tanstack-start-1.168/package-lock.json",
+  const TOOLCHAIN = path.join(
+    process.cwd(),
+    "sandbox/toolchains/tanstack-start-1.170",
+  );
+  const installedInToolchain = (name: string) =>
+    (
+      JSON.parse(
+        fs.readFileSync(
+          path.join(TOOLCHAIN, "node_modules", name, "package.json"),
+          "utf8",
         ),
-        "utf8",
-      ),
+      ) as { version: string }
+    ).version;
+  const lockedInToolchain = (name: string) => {
+    const lock = JSON.parse(
+      fs.readFileSync(path.join(TOOLCHAIN, "package-lock.json"), "utf8"),
     ) as { packages: Record<string, { version?: string }> };
-    const locked = (name: string) =>
-      Object.entries(lock.packages)
-        .filter(([position]) => position.endsWith(`node_modules/${name}`))
-        .map(([, entry]) => entry.version);
-    const fromRoot = createRequire(path.join(process.cwd(), "package.json"));
-    const routerEntry = fromRoot.resolve("@tanstack/react-router");
-    const installed = (name: string, from: NodeJS.Require) => {
-      let directory = path.dirname(from.resolve(name));
-      while (!fs.existsSync(path.join(directory, "package.json"))) {
-        directory = path.dirname(directory);
-      }
-      // The nearest package.json may be a build directory's; the package's
-      // own names it.
-      for (;;) {
-        const manifest = JSON.parse(
-          fs.readFileSync(path.join(directory, "package.json"), "utf8"),
-        ) as { name?: string; version?: string };
-        if (manifest.name === name) return manifest.version;
-        directory = path.dirname(directory);
-        while (!fs.existsSync(path.join(directory, "package.json"))) {
-          directory = path.dirname(directory);
-        }
-      }
-    };
-    expect(locked("@tanstack/react-router")).toEqual([
-      installed("@tanstack/react-router", fromRoot),
-    ]);
-    expect(locked("@tanstack/router-core")).toEqual([
-      installed("@tanstack/router-core", createRequire(routerEntry)),
-    ]);
+    return Object.entries(lock.packages)
+      .filter(([position]) => position.endsWith(`node_modules/${name}`))
+      .map(([, entry]) => entry.version);
+  };
+
+  it("mounts the probe in the router pair the contract test ran against: the toolchain's install is its lockfile's", () => {
+    for (const name of [
+      "@tanstack/react-router",
+      "@tanstack/router-core",
+      "react",
+      "react-dom",
+    ]) {
+      // One position each: no second router or renderer nested anywhere.
+      expect(lockedInToolchain(name), name).toEqual([
+        installedInToolchain(name),
+      ]);
+    }
+    // And the contract test's managed pin reads that same directory.
+    const managed = START_GENERATOR_PINS[0]!;
+    expect(managed.version).toBe(MANAGED_START_ROUTE_GENERATOR_VERSION);
+    expect(managed.modules()).toBe(path.join(TOOLCHAIN, "node_modules"));
   });
 
-  it("is the version the local preview's toolchain (this repository's router plugin) resolves", () => {
-    const fromRoot = createRequire(path.join(process.cwd(), "package.json"));
-    const plugin = fromRoot.resolve("@tanstack/router-plugin");
+  it("is the version the local preview's toolchain (the toolchain's own router plugin) resolves", () => {
+    const plugin = path.join(
+      TOOLCHAIN,
+      "node_modules/@tanstack/router-plugin/package.json",
+    );
     const generator = createRequire(plugin).resolve(
       "@tanstack/router-generator/package.json",
+    );
+    expect(generator.startsWith(path.join(TOOLCHAIN, "node_modules"))).toBe(
+      true,
     );
     expect(
       (JSON.parse(fs.readFileSync(generator, "utf8")) as { version: string })

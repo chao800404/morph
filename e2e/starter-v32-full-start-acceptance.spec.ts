@@ -860,7 +860,7 @@ test.describe("Starter 32 on the full Start runtime", () => {
     expect(layout, "the editor created the layout template").toBeDefined();
     homeTemplateId = home!.id;
     layoutTemplateId = layout!.id;
-    expect(STOREFRONT_STARTER_TEMPLATE_VERSION, "the shipped Starter").toBe(33);
+    expect(STOREFRONT_STARTER_TEMPLATE_VERSION, "the shipped Starter").toBe(34);
     expect(
       JSON.parse(themeRow().metadata ?? "{}").starterTemplateVersion,
       "the Theme records the shipped Starter's version",

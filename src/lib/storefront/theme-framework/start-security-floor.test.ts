@@ -40,7 +40,7 @@ const read = (file: string) =>
 /** Every version of `name` the Sandbox toolchain's npm lockfile installs. */
 function toolchainVersions(name: Floored): string[] {
   const lock = JSON.parse(
-    read("sandbox/toolchains/tanstack-start-1.168/package-lock.json"),
+    read("sandbox/toolchains/tanstack-start-1.170/package-lock.json"),
   ) as { packages: Record<string, { version?: string }> };
   return Object.entries(lock.packages)
     .filter(([key]) => key === `node_modules/${name}` || key.endsWith(`/node_modules/${name}`))

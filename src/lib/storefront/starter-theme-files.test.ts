@@ -255,7 +255,7 @@ describe("starter Principles theme source", () => {
     };
     expect(mergedPackage.dependencies["customer-package"]).toBe("^1.0.0");
     expect(mergedPackage.dependencies["@tanstack/react-start"]).toBe(
-      "1.168.61",
+      "1.170.0",
     );
     expect(mergedPackage.scripts.lint).toBe("eslint .");
     expect(mergedPackage.scripts.build).toBe("vite build");
@@ -392,13 +392,15 @@ describe("starter Principles theme source", () => {
       devDependencies: Record<string, string>;
     };
     expect(packageJson.dependencies).toMatchObject({
-      "@tanstack/react-router": "1.170.42",
-      "@tanstack/react-start": "1.168.61",
+      "@tanstack/react-router": "1.170.46",
+      "@tanstack/react-start": "1.170.0",
     });
     expect(packageJson.devDependencies).toMatchObject({
-      "@tanstack/router-plugin": "1.168.43",
+      "@tanstack/router-plugin": "1.170.0",
       "@cloudflare/vite-plugin": "1.62.4",
-      vite: "7.3.5",
+      "@tailwindcss/vite": "4.3.5",
+      tailwindcss: "4.3.5",
+      vite: "8.3.3",
     });
   });
 
@@ -534,10 +536,10 @@ describe("starter Principles theme source", () => {
     });
     expect(upgradedPackage.dependencies.clsx).toBe("customer-version");
     expect(upgradedPackage.dependencies["@tanstack/react-start"]).toBe(
-      "1.168.61",
+      "1.170.0",
     );
     expect(upgradedPackage.devDependencies["@tanstack/router-plugin"]).toBe(
-      "1.168.43",
+      "1.170.0",
     );
   });
 
@@ -1226,7 +1228,10 @@ describe("platform toolchain version correction", () => {
 
     expect(upgraded.dependencies.react).toBe("19.2.1");
     expect(upgraded.dependencies["react-dom"]).toBe("19.2.1");
-    expect(upgraded.devDependencies.vite).toBe("7.3.5");
+    expect(upgraded.devDependencies.vite).toBe("8.3.3");
+    expect(upgraded.devDependencies.tailwindcss).toBe("4.3.5");
+    expect(upgraded.dependencies["@tanstack/react-router"]).toBe("1.170.46");
+    expect(upgraded.dependencies["@tanstack/react-start"]).toBe("1.170.0");
     // Dependencies the platform does not own keep the customer's choice.
     expect(upgraded.dependencies.clsx).toBe("customer-version");
   });
@@ -1278,13 +1283,13 @@ describe("platform toolchain version correction", () => {
       devDependencies: Record<string, string>;
     };
     expect(upgraded.dependencies).toMatchObject({
-      "@tanstack/react-router": "1.170.42",
-      "@tanstack/react-start": "1.168.61",
+      "@tanstack/react-router": "1.170.46",
+      "@tanstack/react-start": "1.170.0",
     });
     expect(upgraded.devDependencies).toMatchObject({
-      "@tanstack/router-plugin": "1.168.43",
-      "@tailwindcss/vite": "4.1.17",
-      vite: "7.3.5",
+      "@tanstack/router-plugin": "1.170.0",
+      "@tailwindcss/vite": "4.3.5",
+      vite: "8.3.3",
     });
     // The author's own version stays, and the build names it.
     expect(upgraded.devDependencies.tailwindcss).toBe("4.2.0");
@@ -1293,8 +1298,135 @@ describe("platform toolchain version correction", () => {
         { path: "package.json", content: packageUpgrade!.content },
       ]),
     ).toEqual([
-      "package.json devDependencies.tailwindcss must equal the supported version 4.1.17.",
+      "package.json devDependencies.tailwindcss must equal the supported version 4.3.5.",
     ]);
+  });
+
+  it("moves a Starter 33 package.json from the Start 1.168.61 / Vite 7 pins to Starter 34's, keeping and reporting an author's pin", () => {
+    const upgrades = createStarterThemeWorkspaceUpgrade([
+      {
+        id: "manifest",
+        path: "morph.theme.json",
+        content: JSON.stringify({
+          name: "Dawn Starter",
+          entry: "src/routes/index.tsx",
+          router: { framework: "tanstack-start" },
+          components: {},
+        }),
+        version: 1,
+      },
+      {
+        id: "package",
+        path: "package.json",
+        content: JSON.stringify({
+          dependencies: {
+            react: "19.2.1",
+            "react-dom": "19.2.1",
+            // What Starter 33 wrote until the 2026-12-10 toolchain move.
+            "@tanstack/react-router": "1.170.42",
+            "@tanstack/react-start": "1.168.61",
+            // Not a Morph pin at all: the author's own package.
+            "customer-package": "^1.0.0",
+          },
+          devDependencies: {
+            "@tanstack/router-plugin": "1.168.43",
+            "@cloudflare/vite-plugin": "1.62.4",
+            "@vitejs/plugin-react": "5.2.0",
+            "@tailwindcss/vite": "4.1.17",
+            tailwindcss: "4.1.17",
+            // Never a Starter value: the author chose Vite 7.1.
+            vite: "7.1.0",
+          },
+        }),
+        version: 1,
+      },
+    ] as never);
+
+    const packageUpgrade = upgrades.find(
+      (upgrade) => upgrade.path === "package.json",
+    );
+    expect(packageUpgrade).toBeDefined();
+    const upgraded = JSON.parse(packageUpgrade!.content) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    // Every pin Starter 33 wrote is brought to Starter 34's.
+    expect(upgraded.dependencies).toEqual({
+      react: "19.2.1",
+      "react-dom": "19.2.1",
+      "@tanstack/react-router": "1.170.46",
+      "@tanstack/react-start": "1.170.0",
+      "customer-package": "^1.0.0",
+    });
+    expect(upgraded.devDependencies).toMatchObject({
+      "@tanstack/router-plugin": "1.170.0",
+      "@cloudflare/vite-plugin": "1.62.4",
+      "@vitejs/plugin-react": "5.2.0",
+      "@tailwindcss/vite": "4.3.5",
+      tailwindcss: "4.3.5",
+    });
+    // The author's own version stays, and the build names it.
+    expect(upgraded.devDependencies.vite).toBe("7.1.0");
+    expect(
+      validateThemeStartPackageContract([
+        { path: "package.json", content: packageUpgrade!.content },
+      ]),
+    ).toEqual([
+      "package.json devDependencies.vite must equal the supported version 8.3.3.",
+    ]);
+  });
+
+  it("corrects every pin of an untouched Starter 33 package.json, so the build accepts it", () => {
+    const starter33 = {
+      dependencies: {
+        react: "19.2.1",
+        "react-dom": "19.2.1",
+        "@tanstack/react-router": "1.170.42",
+        "@tanstack/react-start": "1.168.61",
+      },
+      devDependencies: {
+        "@tanstack/router-plugin": "1.168.43",
+        "@cloudflare/vite-plugin": "1.62.4",
+        "@vitejs/plugin-react": "5.2.0",
+        "@tailwindcss/vite": "4.1.17",
+        tailwindcss: "4.1.17",
+        vite: "7.3.5",
+      },
+    };
+    // As Starter 33 left it, the build refuses it: each moved pin is named.
+    expect(
+      validateThemeStartPackageContract([
+        { path: "package.json", content: JSON.stringify(starter33) },
+      ]),
+    ).toHaveLength(6);
+    const upgrades = createStarterThemeWorkspaceUpgrade([
+      {
+        id: "manifest",
+        path: "morph.theme.json",
+        content: JSON.stringify({
+          name: "Dawn Starter",
+          entry: "src/routes/index.tsx",
+          router: { framework: "tanstack-start" },
+          components: {},
+        }),
+        version: 1,
+      },
+      {
+        id: "package",
+        path: "package.json",
+        content: JSON.stringify(starter33),
+        version: 1,
+      },
+    ] as never);
+    const packageUpgrade = upgrades.find(
+      (upgrade) => upgrade.path === "package.json",
+    );
+    expect(packageUpgrade).toBeDefined();
+    expect(
+      validateThemeStartPackageContract([
+        { path: "package.json", content: packageUpgrade!.content },
+      ]),
+    ).toEqual([]);
   });
 
   it("leaves a version Morph never wrote, which the author chose", () => {
@@ -1317,15 +1449,15 @@ describe("platform toolchain version correction", () => {
           dependencies: {
             react: "19.2.1",
             "react-dom": "19.2.1",
-            "@tanstack/react-router": "1.170.42",
-            "@tanstack/react-start": "1.168.61",
+            "@tanstack/react-router": "1.170.46",
+            "@tanstack/react-start": "1.170.0",
           },
           devDependencies: {
-            "@tanstack/router-plugin": "1.168.43",
+            "@tanstack/router-plugin": "1.170.0",
             "@cloudflare/vite-plugin": "1.62.4",
             "@vitejs/plugin-react": "5.2.0",
-            "@tailwindcss/vite": "4.1.17",
-            tailwindcss: "4.1.17",
+            "@tailwindcss/vite": "4.3.5",
+            tailwindcss: "4.3.5",
             // Never a Starter value: the author's.
             vite: "7.0.0",
           },

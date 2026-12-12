@@ -151,21 +151,28 @@ export async function save(
 export const OLDER = STOREFRONT_STARTER_TEMPLATE_VERSION - 1;
 
 /**
- * The root a Theme on the older Starter holds, where the shared Theme holds
- * the current Starter's (the full Start lane). Since Starter 33 the root
- * imports `loadLayoutSlots` from the content module, which no pre-pages
- * module exports, so the current root beside one is a workspace no Theme on
- * an older Starter has: neither Starter 32 nor any before it wrote that root,
- * and the upgrade replaces the root only beside the current content module.
- * An empty list where the shared Theme is already on an older Starter (the
- * client lane's Starter 31), whose root is that Starter's own.
+ * The root a Theme still on a pre-pages content module holds, where the
+ * shared Theme holds the current Starter's (the full Start lane). Since
+ * Starter 33 the root imports `loadLayoutSlots` from the content module,
+ * which no pre-pages module exports, so the current root beside one is a
+ * workspace no Theme has: neither Starter 32 nor any before it wrote that
+ * root, and the upgrade replaces the root only beside the current content
+ * module. Starter 34 moved the toolchain pins and no other file, so a Theme
+ * recorded at 33 that kept its own pre-pages module still holds Starter 32's
+ * root. An empty list where the shared Theme is already on an older Starter
+ * (the client lane's Starter 31), whose root is that Starter's own.
  */
 export function olderStarterRoot(
   original: Record<string, string>,
 ): Array<{ path: string; content: string }> {
   if (LANE_STARTER !== STOREFRONT_STARTER_TEMPLATE_VERSION) return [];
   expect(original[ROOT_ROUTE], ROOT_ROUTE).toBe(STARTER_THEME_ROOT_ROUTE_SOURCE);
-  expect(OLDER, "the older Starter whose root this is").toBe(32);
+  // A decision, not a drift: a Starter after 34 that changes the root again
+  // changes which root such a Theme holds.
+  expect(
+    STOREFRONT_STARTER_TEMPLATE_VERSION,
+    "the last Starter known to leave the root as Starter 33 wrote it",
+  ).toBe(34);
   return [{ path: ROOT_ROUTE, content: LEGACY_STARTER_THEME_ROOT_ROUTE_V32_SOURCE }];
 }
 

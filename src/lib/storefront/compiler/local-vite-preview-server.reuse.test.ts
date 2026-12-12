@@ -9,7 +9,9 @@ import { planAstroPreviewWorkspace } from "../theme-framework/astro-preview-work
 import {
   LocalVitePreviewServer,
   localPreviewReuseKey,
+  startWorkspacesParent,
 } from "./local-vite-preview-server";
+import { localThemeToolchainModules } from "./local-theme-toolchain";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import {
   THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
@@ -159,7 +161,12 @@ function ready(prepared: PrepareThemeWorkspaceResult) {
 
 const WORKSPACES_ROOT = path.join(process.cwd(), ".morph-previews-reuse-test");
 const PREVIEW_ID = "start-reuse-test";
-const ROOT = path.join(WORKSPACES_ROOT, PREVIEW_ID);
+/** Where this file's Start workspaces are laid out (startWorkspacesParent). */
+const START_ROOT = startWorkspacesParent(
+  WORKSPACES_ROOT,
+  localThemeToolchainModules("tanstack-start"),
+);
+const ROOT = path.join(START_ROOT, PREVIEW_ID);
 const DATA_FILE = path.join(ROOT, THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH);
 const SNAPSHOT_MODULE = path.join(
   ROOT,

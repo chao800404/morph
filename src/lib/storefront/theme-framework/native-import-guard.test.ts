@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { localThemeToolchainModules } from "../compiler/local-theme-toolchain";
 import { execFile } from "node:child_process";
 import {
   mkdirSync,
@@ -67,7 +68,7 @@ async function build(
     writeFileSync(join(workspace, file.path), file.content);
   }
   symlinkSync(
-    join(process.cwd(), "node_modules"),
+    localThemeToolchainModules("tanstack-start"),
     join(workspace, "node_modules"),
   );
   const [, ...args] = plan.command;
@@ -125,11 +126,11 @@ describe("the native build's import guard", () => {
   it("refuses a package that is installed but not approved", async () => {
     const result = await build(
       () =>
-        `import { betterAuth } from "better-auth";\nexport default betterAuth;\n`,
+        `import { nanoid } from "nanoid";\nexport default nanoid;\n`,
     );
     expect(result.ok).toBe(false);
     expect(result.output).toContain(
-      'UNAPPROVED_DEPENDENCY: Theme imports "better-auth"',
+      'UNAPPROVED_DEPENDENCY: Theme imports "nanoid"',
     );
   }, 90_000);
 

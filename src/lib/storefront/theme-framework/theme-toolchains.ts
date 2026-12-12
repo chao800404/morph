@@ -65,6 +65,70 @@ export function themeToolchainForFramework(
   return matches[0];
 }
 
+/**
+ * Toolchains that were registered once and are no longer installed: each move
+ * of a framework's pins replaces its toolchain (one per framework), and the
+ * identity it had is recorded here.
+ *
+ * A build record or a sealed release that names one stays what it is. Its
+ * artifact was built and stored then, so the release is still served and can
+ * be activated again (a rollback) without a rebuild. What is refused is
+ * building on one: the image no longer holds it, so materializing such a
+ * record answers `THEME_TOOLCHAIN_RETIRED` (theme-build-materializer.ts), and
+ * a publish of a Start build made on one answers
+ * `PUBLISH_BUILD_TOOLCHAIN_STALE` (`toolchainPublishProblem`). An identity in
+ * neither list was never Morph's and answers `THEME_TOOLCHAIN_UNKNOWN`.
+ *
+ * Add the outgoing identity here in the change that replaces a toolchain.
+ */
+export const RETIRED_THEME_TOOLCHAINS: readonly Readonly<{
+  id: string;
+  framework: ThemeFrameworkId;
+  /** What it installed, for a message a person reads. */
+  description: string;
+}>[] = [
+  {
+    id: "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922",
+    framework: "tanstack-start",
+    description: "react-start 1.168.32 on Vite 7.3.5, retired 2026-12-02",
+  },
+  {
+    id: "11e23388f3c8313ba5a36d8856c27629071a8e211b032f0e2ec378dca49a34a7",
+    framework: "tanstack-start",
+    description: "react-start 1.168.61 on Vite 7.3.5, retired 2026-12-10",
+  },
+];
+
+export const RETIRED_THEME_TOOLCHAIN_IDS: readonly string[] =
+  RETIRED_THEME_TOOLCHAINS.map((toolchain) => toolchain.id);
+
+/** The retired toolchain with this identity, or null. */
+export function retiredThemeToolchain(
+  id: string,
+): (typeof RETIRED_THEME_TOOLCHAINS)[number] | null {
+  return RETIRED_THEME_TOOLCHAINS.find((toolchain) => toolchain.id === id) ?? null;
+}
+
+/**
+ * Why a recorded toolchain cannot be built on: retired, or never registered.
+ * Only for an identity `themeToolchainById` does not find.
+ */
+export function unregisteredToolchainRefusal(id: string): {
+  code: "THEME_TOOLCHAIN_RETIRED" | "THEME_TOOLCHAIN_UNKNOWN";
+  detail: string;
+} {
+  const retired = retiredThemeToolchain(id);
+  return retired
+    ? {
+        code: "THEME_TOOLCHAIN_RETIRED",
+        detail: `toolchain ${id} (${retired.description}) is retired: this Morph no longer installs it. A release already built on it is still served and can be rolled back to; a new build needs a new Build Preview on the current toolchain.`,
+      }
+    : {
+        code: "THEME_TOOLCHAIN_UNKNOWN",
+        detail: `toolchain ${id} is not in this Morph's toolchain registry.`,
+      };
+}
+
 /** A short form for logs and screens; never stored or compared. */
 export function shortToolchainId(id: string): string {
   return id.slice(0, 12);

@@ -4,12 +4,16 @@ import { describe, expect, it } from "vitest";
 import { SANDBOX_TOOLCHAIN_ROOT } from "../compiler/theme-preview-dev-server";
 import { GENERATED_SANDBOX_TOOLCHAINS } from "./theme-toolchains.generated";
 import {
+  RETIRED_THEME_TOOLCHAINS,
+  RETIRED_THEME_TOOLCHAIN_IDS,
   SANDBOX_PLATFORM_WRANGLER_BIN,
   registeredThemeToolchains,
+  retiredThemeToolchain,
   shortToolchainId,
   themeToolchainById,
   themeToolchainForFramework,
   toolchainPublishProblem,
+  unregisteredToolchainRefusal,
 } from "./theme-toolchains";
 
 const sha256 = (path: string) =>
@@ -48,7 +52,7 @@ describe("the Sandbox toolchain registry", () => {
       GENERATED_SANDBOX_TOOLCHAINS.map((t) => [t.framework, t]),
     );
     for (const [framework, directory] of [
-      ["tanstack-start", "sandbox/toolchains/tanstack-start-1.168"],
+      ["tanstack-start", "sandbox/toolchains/tanstack-start-1.170"],
       ["astro", "sandbox/toolchains/astro-7.3"],
     ] as const) {
       expect(byFramework[framework].packageJsonSha256).toBe(
@@ -86,6 +90,107 @@ describe("the Sandbox toolchain registry", () => {
           /^\d+\.\d+\.\d+$/,
         );
       }
+    }
+  });
+});
+
+describe("the Start toolchain since 2026-12-10", () => {
+  const START = themeToolchainForFramework("tanstack-start");
+
+  it("lives in its own directory, apart from the Morph app's packages, on the Vite 8 set", () => {
+    expect(START.root).toBe("/opt/morph-toolchain/tanstack-start-1.170");
+    const manifest = JSON.parse(
+      readFileSync("sandbox/toolchains/tanstack-start-1.170/package.json", "utf8"),
+    ) as { dependencies: Record<string, string> };
+    expect(manifest.dependencies).toMatchObject({
+      "@tanstack/react-start": "1.170.0",
+      "@tanstack/react-router": "1.170.46",
+      "@tanstack/router-core": "1.171.39",
+      "@tanstack/router-plugin": "1.170.0",
+      vite: "8.3.3",
+      tailwindcss: "4.3.5",
+      "@tailwindcss/vite": "4.3.5",
+      "@vitejs/plugin-react": "5.2.0",
+      "@cloudflare/vite-plugin": "1.62.4",
+      wrangler: "4.146.0",
+    });
+    // One router-core and one route generator in the whole tree: the
+    // lockfile holds each package name at one version.
+    const lock = JSON.parse(
+      readFileSync(
+        "sandbox/toolchains/tanstack-start-1.170/package-lock.json",
+        "utf8",
+      ),
+    ) as { packages: Record<string, { version?: string }> };
+    const versionsOf = (name: string) => [
+      ...new Set(
+        Object.entries(lock.packages)
+          .filter(([position]) => position.endsWith(`node_modules/${name}`))
+          .map(([, entry]) => entry.version),
+      ),
+    ];
+    expect(versionsOf("@tanstack/router-core")).toEqual(["1.171.39"]);
+    expect(versionsOf("@tanstack/router-generator")).toEqual(["1.169.0"]);
+    expect(versionsOf("vite")).toEqual(["8.3.3"]);
+  });
+
+  it("leaves the Morph app on its own Vite 7 and Start 1.168.61", () => {
+    const app = JSON.parse(readFileSync("package.json", "utf8")) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    const declared = { ...app.dependencies, ...app.devDependencies };
+    expect(declared["@tanstack/react-start"]).toBe("1.168.61");
+    expect(declared.vite).toMatch(/^\^?7\./);
+  });
+});
+
+describe("a toolchain Morph no longer installs", () => {
+  const START = themeToolchainForFramework("tanstack-start");
+  const VITE7_1_168_32 =
+    "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
+  const VITE7_1_168_61 =
+    "11e23388f3c8313ba5a36d8856c27629071a8e211b032f0e2ec378dca49a34a7";
+
+  it("keeps every Start toolchain a release may have been sealed on, and none that is registered", () => {
+    expect(RETIRED_THEME_TOOLCHAIN_IDS).toEqual([VITE7_1_168_32, VITE7_1_168_61]);
+    for (const retired of RETIRED_THEME_TOOLCHAINS) {
+      expect(retired.id).toMatch(/^[0-9a-f]{64}$/);
+      expect(retired.framework).toBe("tanstack-start");
+      expect(themeToolchainById(retired.id)).toBeNull();
+      expect(retired.id).not.toBe(START.id);
+      expect(retiredThemeToolchain(retired.id)).toBe(retired);
+    }
+    // The toolchain replaced on 2026-12-10 is named for what it was.
+    expect(retiredThemeToolchain(VITE7_1_168_61)?.description).toContain(
+      "react-start 1.168.61 on Vite 7.3.5",
+    );
+    expect(retiredThemeToolchain(START.id)).toBeNull();
+    expect(retiredThemeToolchain(VITE7_1_168_61.slice(0, 12))).toBeNull();
+  });
+
+  it("is told apart from an identity that was never Morph's: its release is still served and can be rolled back to", () => {
+    for (const id of [VITE7_1_168_32, VITE7_1_168_61]) {
+      const refusal = unregisteredToolchainRefusal(id);
+      expect(refusal.code).toBe("THEME_TOOLCHAIN_RETIRED");
+      expect(refusal.detail).toContain(id);
+      expect(refusal.detail).toContain(
+        "A release already built on it is still served and can be rolled back to",
+      );
+    }
+    expect(unregisteredToolchainRefusal("0".repeat(64))).toEqual({
+      code: "THEME_TOOLCHAIN_UNKNOWN",
+      detail: `toolchain ${"0".repeat(64)} is not in this Morph's toolchain registry.`,
+    });
+  });
+
+  it("is never one a new publication is made from", () => {
+    for (const id of [VITE7_1_168_32, VITE7_1_168_61]) {
+      expect(
+        toolchainPublishProblem({ framework: "tanstack-start", toolchainId: id }),
+      ).toBe(
+        `it was built with Start toolchain ${id.slice(0, 12)}, not the current ${START.id.slice(0, 12)}`,
+      );
     }
   });
 });
