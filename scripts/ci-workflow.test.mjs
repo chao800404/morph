@@ -436,6 +436,9 @@ test("container acceptance targets are exactly wired or explicitly deferred", as
     "astro-inspector-write.mjs",
     "astro-layout-inline.mjs",
     "b1-route-publish-rollback.mjs",
+    // A-1 verifies config edits in a local Start container. A-2 extends this
+    // same target through publish and rollback for editor-e2e-container-publish.
+    "native-official-acceptance.mjs",
     "preview-revocation-timeline.mjs",
     // M3 stage 1, the newsletter acceptance (#477): run locally on the
     // container transport; its CI step comes in a later change.
