@@ -10,6 +10,7 @@ import { nativeBuildResult } from "./native-build-result";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
 import { withThemeMorphSdkIdentity } from "./theme-morph-sdk";
 import { withThemeWorkerGuardIdentity } from "./theme-worker-guard-version";
+import { ASTRO_HIDE_GUARD_VERSION } from "../theme-framework/astro-hide-guard";
 
 // docs/astro-theme-plan.md A4: Astro is built natively, only where the
 // server's switch is given, and its artifact is refused at build time for
@@ -102,11 +103,12 @@ describe("materializing an Astro build", () => {
       framework: "astro",
       buildMode: "native",
       compilerId: "astro-native",
-      // Astro's own version, naming the SDK copy the build carries and the
-      // Web Worker guard its integration installs.
-      compilerVersion: withThemeWorkerGuardIdentity(
+      // Astro's own version, naming the SDK copy the build carries, the
+      // Web Worker guard its integration installs, and the Hide guards it
+      // applies (`ASTRO_HIDE_GUARD_VERSION`).
+      compilerVersion: `${withThemeWorkerGuardIdentity(
         withThemeMorphSdkIdentity(ASTRO.directDependencies.astro!),
-      ),
+      )}.${ASTRO_HIDE_GUARD_VERSION}`,
       toolchainId: ASTRO.id,
       inputHashFormat: 2,
       entry: "src/pages/index.astro",

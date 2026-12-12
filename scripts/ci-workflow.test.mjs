@@ -433,8 +433,22 @@ test("container acceptance targets are exactly wired or explicitly deferred", as
   const deferred = [
     "astro-basis-ack.mjs",
     "astro-design-release.mjs",
+    // Astro M2 D3 Hide (eye, preview, publish, source-save guard): local
+    // container E2E only, as the other Astro targets (D4).
+    "astro-hide.mjs",
     "astro-inspector-write.mjs",
+    // D2 runs island HMR in a local Astro container. D5 adds the CI job.
+    "astro-island-hmr.mjs",
     "astro-layout-inline.mjs",
+    // Astro M2 D2 (Inspector parity for lists, position, code defaults):
+    // local container E2E only, as the other Astro targets (D4).
+    "astro-list-parity.mjs",
+    // D2 checks preview and publish locally in the same way until D5.
+    "astro-preview-container.mjs",
+    "astro-publish-acceptance.mjs",
+    // Astro render modes and the Server Island case (category D2 §4):
+    // local container E2E only, as the other Astro targets (D4).
+    "astro-render-modes.mjs",
     "b1-route-publish-rollback.mjs",
     // A-1 verifies config edits in a local Start container. A-2 extends this
     // same target through publish and rollback for editor-e2e-container-publish.

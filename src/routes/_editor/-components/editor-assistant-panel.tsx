@@ -520,6 +520,106 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   // content, once per selection; the author's own tab choice after that
   // stands. Comment mode keeps its own tab.
   const astroContentKey = astroContent?.resetKey ?? null;
+  /**
+   * D2 (rows 25 to 27): an Astro section's proven lists and images are
+   * edited by Start's own Inspector controls. The section is the one Core
+   * confirmed (never a Start selection: `inspectorSection` is then absent),
+   * its writes go where every Document write of this panel goes
+   * (`onSectionPropsChange`), and a hidden section opens none.
+   */
+  const astroShared = astroContent?.shared ?? null;
+  const astroSharedSectionId = astroShared ? astroContent!.sectionId : null;
+  const astroSharedHidden =
+    astroSharedSectionId !== null &&
+    sections.find((section) => section.id === astroSharedSectionId)
+      ?.enabled === false;
+  const astroSharedSection = useMemo(
+    () =>
+      astroShared && astroSharedSectionId
+        ? ({
+            id: astroSharedSectionId,
+            type: astroShared.sectionType,
+            componentRef: astroShared.componentRef,
+            enabled: true,
+            props: astroShared.props,
+          } as NonNullable<typeof documentSection>)
+        : null,
+    // The props by identity: the shell hands the accepted copy's own object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      astroSharedSectionId,
+      astroShared?.sectionType,
+      astroShared?.componentRef,
+      astroShared?.props,
+    ],
+  );
+  const astroParity = useMemo(
+    () =>
+      astroShared
+        ? {
+            fields: astroShared.fields,
+            positionFields: astroShared.positionFields,
+            listActionAllowed: astroShared.listActionAllowed,
+          }
+        : null,
+    [astroShared],
+  );
+  const handleAstroSharedPropsChange = useCallback(
+    (
+      nextProps: Record<string, unknown>,
+      options?: InspectorPropsChangeOptions,
+    ) => {
+      if (!astroSharedSectionId || astroSharedHidden) return;
+      onSectionPropsChange?.(astroSharedSectionId, nextProps, options);
+    },
+    [astroSharedHidden, astroSharedSectionId, onSectionPropsChange],
+  );
+  const handleAstroSharedBlur = useCallback(() => {
+    if (astroSharedSectionId) onSectionContentBlur?.(astroSharedSectionId);
+  }, [astroSharedSectionId, onSectionContentBlur]);
+  const astroSharedBasis = useCallback(
+    () =>
+      astroSharedSectionId
+        ? contentBasisForSection?.(astroSharedSectionId)
+        : undefined,
+    [astroSharedSectionId, contentBasisForSection],
+  );
+  const astroSharedHeld = useMemo(
+    () =>
+      astroSharedSectionId && heldContentForSection
+        ? () => heldContentForSection(astroSharedSectionId)
+        : undefined,
+    [astroSharedSectionId, heldContentForSection],
+  );
+  const astroSharedAccepted = useCallback(
+    () =>
+      astroSharedSectionId
+        ? acceptedPropsForSection?.(astroSharedSectionId)
+        : undefined,
+    [acceptedPropsForSection, astroSharedSectionId],
+  );
+  const astroSharedListBehind = useCallback(
+    (listRoot: string, shown: unknown) =>
+      astroSharedSectionId
+        ? (listBehindAcceptedForSection?.(
+            astroSharedSectionId,
+            listRoot,
+            shown,
+          ) ?? null)
+        : null,
+    [astroSharedSectionId, listBehindAcceptedForSection],
+  );
+  const astroSharedValueBehind = useCallback(
+    (contentKey: string, shown: unknown) =>
+      astroSharedSectionId
+        ? (valueBehindAcceptedForSection?.(
+            astroSharedSectionId,
+            contentKey,
+            shown,
+          ) ?? null)
+        : null,
+    [astroSharedSectionId, valueBehindAcceptedForSection],
+  );
   useEffect(() => {
     if (astroContentKey === null) return;
     setTab((current) => (current === "comments" ? current : "content"));
@@ -688,6 +788,42 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
           ) : null}
           {tab === "content" && astroContent ? (
             <EditorAstroContentFields content={astroContent} />
+          ) : null}
+          {tab === "content" &&
+          !inspectorSection &&
+          astroContent &&
+          astroSharedSection &&
+          astroParity &&
+          !astroSharedHidden ? (
+            <div data-astro-inspector-shared={astroContent.sectionId}>
+              <EditorStyleInspector
+                resourceKey={`${context.storefront.id}:${context.theme.id}:${inspectorDocumentKey ?? activeTemplate?.id ?? ""}:astro:${astroContent.resetKey}:${contentResetEpoch}`}
+                view="content"
+                disabled={
+                  !(documentPresentationEstablished ?? documentPresentationReady)
+                }
+                section={astroSharedSection}
+                contentStore="document"
+                themeFiles={themeFiles}
+                framework={context.theme.framework}
+                routeSourcePath={routeSourcePath}
+                selection={null}
+                onPropsChange={handleAstroSharedPropsChange}
+                onContentBlur={handleAstroSharedBlur}
+                listWriteStatuses={listWriteStatuses}
+                listReset={listReset}
+                onListResetApplied={onListResetApplied}
+                historyAnswered={historyAnswered}
+                onDiscardListConflict={onDiscardListConflict}
+                contentBasis={astroSharedBasis}
+                heldContentProps={astroSharedHeld}
+                acceptedContentProps={astroSharedAccepted}
+                listBehindAccepted={astroSharedListBehind}
+                valueBehindAccepted={astroSharedValueBehind}
+                onJumpToCode={onJumpToCode}
+                astroParity={astroParity}
+              />
+            </div>
           ) : null}
           {inspectorSection && !(contentRefused && tab === "content") ? (
             <InspectorCodeDefaultContext.Provider

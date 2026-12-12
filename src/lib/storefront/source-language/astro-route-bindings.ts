@@ -29,11 +29,20 @@ import {
 } from "../ast/theme-content-binding";
 import {
   analyzeB1AstroRoute,
+  hasAstroServerDefer,
   type B1AstroRoute,
   type B1RouteAnalysis,
   type B1SourceFile,
 } from "../ast/theme-content-provenance";
+import { astroListPositionFields } from "../ast/object-position-binding";
+import {
+  analyzeAstroSourceDefaults,
+  astroModuleReader,
+  type AstroModuleReader,
+} from "../editor/astro-source-default";
 import { sourceSectionIdentity } from "../compiler/theme-route-sections";
+import { resolveThemeContentCapabilitiesFromFiles } from "../theme-content-capability-resolver";
+import type { ThemeContentCapabilities } from "../theme-content-capabilities";
 import { ASTRO_BOUNDARY_RULE_VERSION } from "../theme-framework/astro-preview-locate";
 import {
   astroBindingViewIdentities,
@@ -73,6 +82,18 @@ export type AstroRouteReading = Readonly<{
   route: B1AstroRoute;
   /** What the identity checks take: the route's own parse, projection and analysis. */
   identityInput: AstroRouteIdentityInput;
+  /**
+   * The projection of every `.astro` module the page reaches, by path: what
+   * the analysis read. The binding view proves a component's own bindings
+   * on it (D2 row 27, `astroListPositionFields`).
+   */
+  projections?: ReadonlyMap<string, AstroProjection>;
+  /**
+   * This reading's own parser, answering from `projections` first: for the
+   * `.astro` modules the page does not reach but the source-default rule
+   * must read (another page that renders the same component, D2 row 31).
+   */
+  project?: AstroModuleReader;
 }>;
 
 /** Specifiers of `import … from "x"`, `export … from "x"`, `import "x"`. */
@@ -226,6 +247,8 @@ export async function readAstroRoute(args: {
       projection: routeProjection,
       analysis,
     },
+    projections,
+    project: astroModuleReader({ binding: args.binding, known: projections }),
   };
 }
 
@@ -258,7 +281,79 @@ export type AstroRouteBindingInstance = Readonly<{
   declaredFields: readonly string[];
   /** The declared fields this call site proves come from `section`. */
   claims: readonly AstroRouteBindingClaim[];
+  /**
+   * D2 row 27: per declared list, the row field an image in its rows
+   * provably reads its inline `objectPosition` from
+   * (`astroListPositionFields`, on the component's own source). A fact of
+   * the component, whatever the call site passes; the editor offers the
+   * control only for a list `claims` proves. Absent when none is proven.
+   */
+  positionFields?: Readonly<Record<string, string>>;
+  /**
+   * D2 row 31: the declared fields whose value on screen is the component's
+   * own string literal default (`analyzeAstroSourceDefaults`: no call site
+   * in the workspace passes or spreads it), with the default and the
+   * literal's range in the component file of this source generation. A hint
+   * for the Inspector; the write proves it again
+   * (`proveAndPatchAstroSourceDefault`). Absent when there is none.
+   */
+  sourceDefaults?: Readonly<
+    Record<string, Readonly<{ value: string; start: number; end: number }>>
+  >;
+  /**
+   * The call site is a Server Island (`server:defer`) or inside one: Astro
+   * renders it on a request of its own, after the page, so it claims nothing
+   * (the B1 Astro profile) and Design says why on that instance alone; the
+   * instances beside it keep their claims (D2 design §4, Codex finding 12).
+   */
+  serverIsland?: true;
 }>;
+
+/**
+ * The ranges (`start:end`) of every element of `template` that is a Server
+ * Island or inside one, on the route's own projection.
+ */
+export function astroServerIslandRanges(template: object): ReadonlySet<string> {
+  const ranges = new Set<string>();
+  const seen = new Set<object>();
+  const visit = (node: unknown, inIsland: boolean) => {
+    if (!node || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, inIsland);
+      return;
+    }
+    const record = node as Record<string, unknown> & {
+      type?: unknown;
+      start?: unknown;
+      end?: unknown;
+    };
+    let island = inIsland;
+    if (record.type === "JSXElement") {
+      island = island || hasAstroServerDefer(record);
+      if (
+        island &&
+        typeof record.start === "number" &&
+        typeof record.end === "number"
+      ) {
+        ranges.add(`${record.start}:${record.end}`);
+      }
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (
+        key === "loc" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "extra"
+      ) {
+        continue;
+      }
+      visit(value, island);
+    }
+  };
+  visit(template, false);
+  return ranges;
+}
 
 export type AstroRouteBindingStatus =
   | Readonly<{ kind: "confirmed" }>
@@ -284,7 +379,35 @@ export type AstroRouteBindingsView = Readonly<{
   boundaryRule: number;
   status: AstroRouteBindingStatus;
   instances: readonly AstroRouteBindingInstance[];
+  /**
+   * D3 Hide: whether the Theme's whole Hide plan on this same source
+   * (`planAstroHideGuards` + `astroHidePlanVerdict`, what the write, the
+   * preview, publish and a source save judge by) guards each section an
+   * instance of this page renders. A hint for the Sections panel's eye only;
+   * the write plans again. Absent on a refused view.
+   */
+  hide?: AstroRouteHideView;
 }>;
+
+/** One section's Hide verdict on the page, as the plan gives it. */
+export type AstroRouteHideVerdict =
+  | Readonly<{ supported: true }>
+  | Readonly<{
+      supported: false;
+      /** The classifier's `HideRefusalReason`. */
+      reason: string;
+      /** What the author is told (`hideRefusalMessage`). */
+      message: string;
+      detail: string;
+    }>;
+
+export type AstroRouteHideView =
+  | Readonly<{
+      status: "planned";
+      sections: Readonly<Record<string, AstroRouteHideVerdict>>;
+    }>
+  /** The plan could not be made now (the parser did not answer). */
+  | Readonly<{ status: "unavailable"; detail: string }>;
 
 /** A view with no instances, for a refusal. */
 export function refusedAstroRouteBindingsView(args: {
@@ -347,10 +470,67 @@ export async function astroRouteBindingsView(args: {
       ),
     });
   }
+  // Once per component file: the declaration the Inspector reads, and the
+  // projection the analysis read.
+  let capabilities: ThemeContentCapabilities | null = null;
+  const positionsByComponent = new Map<string, Record<string, string>>();
+  const componentPositionFields = (
+    componentPath: string,
+    componentRef: string,
+  ): Record<string, string> => {
+    const known = positionsByComponent.get(componentPath);
+    if (known) return known;
+    const projection = args.reading.projections?.get(componentPath);
+    capabilities ??= resolveThemeContentCapabilitiesFromFiles(args.files, {
+      includeManifestFallback: false,
+    }).capabilities;
+    const declaredFields = capabilities[componentRef]?.fields;
+    const fields =
+      projection && declaredFields
+        ? astroListPositionFields({ ast: projection.ast, declaredFields })
+        : {};
+    positionsByComponent.set(componentPath, fields);
+    return fields;
+  };
+  const defaultsByComponent = new Map<
+    string,
+    Record<string, { value: string; start: number; end: number }>
+  >();
+  const componentSourceDefaults = async (
+    componentPath: string,
+    declared: readonly string[],
+  ) => {
+    const known = defaultsByComponent.get(componentPath);
+    if (known) return known;
+    const defaults: Record<
+      string,
+      { value: string; start: number; end: number }
+    > = {};
+    const project = args.reading.project;
+    if (project && declared.length > 0) {
+      const controls = await analyzeAstroSourceDefaults({
+        files: args.files,
+        componentSourcePath: componentPath,
+        fieldKeys: declared,
+        project,
+      });
+      for (const [field, control] of Object.entries(controls)) {
+        if (control.status !== "default") continue;
+        defaults[field] = {
+          value: control.value,
+          start: control.start,
+          end: control.end,
+        };
+      }
+    }
+    defaultsByComponent.set(componentPath, defaults);
+    return defaults;
+  };
   const identities = await astroBindingViewIdentities(
     { files: args.files },
     identityInput,
   );
+  const islands = astroServerIslandRanges(identityInput.projection.template);
   const instances: AstroRouteBindingInstance[] = [];
   for (const { identity, componentDigest } of identities) {
     const instance = analysis.instances.find(
@@ -375,6 +555,14 @@ export async function astroRouteBindingsView(args: {
       );
     }
     claims.sort((a, b) => a.field.localeCompare(b.field));
+    const sourceDefaults = await componentSourceDefaults(
+      componentPath,
+      instance.declaredFields,
+    );
+    const positionFields = componentPositionFields(
+      componentPath,
+      stored.componentRef,
+    );
     instances.push({
       identity,
       componentDigest,
@@ -385,6 +573,11 @@ export async function astroRouteBindingsView(args: {
       sectionType: stored.sectionType,
       declaredFields: [...instance.declaredFields],
       claims,
+      ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
+      ...(Object.keys(sourceDefaults).length > 0 ? { sourceDefaults } : {}),
+      ...(islands.has(`${instance.start}:${instance.end}`)
+        ? { serverIsland: true as const }
+        : {}),
     });
   }
   return { ...base, status: { kind: "confirmed" }, instances };

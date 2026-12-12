@@ -1,3 +1,8 @@
+import {
+  CONFLICT_HIDDEN_SECTIONS_CHANGED,
+  THEME_HIDDEN_SECTION_UNGUARDED,
+  THEME_HIDDEN_SECTIONS_UNCONFIRMABLE,
+} from "../theme-write-errors";
 import type { ResolvedThemeBinaryCopy } from "../storage/theme-binary-copies";
 import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
@@ -32,9 +37,16 @@ import {
   routeSourcePathInfo,
 } from "../theme-framework/theme-routes";
 import {
+  finalDocumentRoutePaths,
   planRouteDocumentRollback,
+  type RouteDocumentMove,
   type RouteDocumentRollbackPlan,
 } from "../route-document-moves";
+import {
+  findAstroHiddenSectionsUnguarded,
+  type AstroHiddenDraftSection,
+} from "../content/section-hide-check";
+import { astroParserBindingFrom } from "../source-language/astro-parser-client";
 
 type StorefrontThemeRevisionRow = typeof storefrontThemeRevisions.$inferSelect;
 
@@ -246,6 +258,209 @@ export function prepareThemePreviewRuntimeGuard(
     ) THEN 1 ELSE json('') END AS ok
   `,
   ).bind(themeId, storefrontId, previewRuntime);
+}
+
+/**
+ * Every section a draft Document of the Theme stores as hidden: each live
+ * template's draft revision, or its row document when it has none (the
+ * document `findEditorContext` reads). `?1` is the Theme id.
+ */
+const HIDDEN_DRAFT_SECTIONS_SQL = `
+  SELECT t.id AS templateId,
+         t.type AS templateType,
+         t.route_path AS templateRoutePath,
+         json_extract(s.value, '$.id') AS sectionId
+  FROM storefront_theme_templates t,
+       json_each(
+         COALESCE(
+           (SELECT r.document FROM storefront_theme_template_revisions r
+             WHERE r.id = t.draft_revision_id AND r.template_id = t.id),
+           t.document
+         ),
+         '$.sections'
+       ) s
+  WHERE t.theme_id = ?1
+    AND t.deleted_at IS NULL
+    AND json_type(s.value, '$.enabled') = 'false'
+`;
+
+/** One hidden draft section as the guard compares it. */
+function hiddenDraftKey(section: {
+  templateId: string;
+  sectionId: string;
+}): string {
+  return `${section.templateId}\u001f${section.sectionId}`;
+}
+
+/** The Theme's hidden draft sections now, sorted for a stable comparison. */
+async function readThemeHiddenDraftSections(
+  themeId: string,
+): Promise<AstroHiddenDraftSection[]> {
+  const result = await env.DATABASE.prepare(
+    `${HIDDEN_DRAFT_SECTIONS_SQL} ORDER BY t.id, sectionId`,
+  )
+    .bind(themeId)
+    .all<{
+      templateId: string;
+      templateType: string;
+      templateRoutePath: string | null;
+      sectionId: unknown;
+    }>();
+  return (result.results ?? [])
+    .filter(
+      (row): row is typeof row & { sectionId: string } =>
+        typeof row.sectionId === "string",
+    )
+    .map((row) => ({
+      templateId: row.templateId,
+      templateType: row.templateType,
+      templateRoutePath: row.templateRoutePath ?? null,
+      sectionId: row.sectionId,
+    }));
+}
+
+/**
+ * D3 (M3b) D5: raises inside a batch unless the Theme's hidden draft
+ * sections are exactly `expected`, an empty list included ("nothing is
+ * hidden"). Placed beside the source-generation guard, so a source write
+ * judged against one set of hidden sections commits only while that set
+ * stands: a Hide that commits between the judgement and the write fails
+ * the write, and one that commits after it fails on its own source
+ * generation CAS.
+ */
+function prepareThemeHiddenDraftGuard(
+  themeId: string,
+  expected: readonly AstroHiddenDraftSection[],
+) {
+  return env.DATABASE.prepare(
+    `
+    SELECT CASE WHEN
+      (SELECT COUNT(*) FROM (${HIDDEN_DRAFT_SECTIONS_SQL})) = json_array_length(?2)
+      AND NOT EXISTS (
+        SELECT 1 FROM (${HIDDEN_DRAFT_SECTIONS_SQL}) h
+        WHERE (h.templateId || char(31) || h.sectionId)
+          NOT IN (SELECT value FROM json_each(?2))
+      )
+    THEN 1 ELSE json('') END AS ok
+  `,
+  ).bind(themeId, JSON.stringify(expected.map(hiddenDraftKey)));
+}
+
+/** The recorded framework, or null for a Theme this storefront does not own. */
+async function readOwnedThemeFramework(
+  storefrontId: string,
+  themeId: string,
+): Promise<string | null> {
+  const row = await env.DATABASE.prepare(
+    `SELECT framework FROM storefront_themes
+      WHERE id = ?1 AND storefront_id = ?2 AND deleted_at IS NULL LIMIT 1`,
+  )
+    .bind(themeId, storefrontId)
+    .first<{ framework: string | null }>();
+  return row?.framework ?? null;
+}
+
+export {
+  CONFLICT_HIDDEN_SECTIONS_CHANGED,
+  THEME_HIDDEN_SECTION_UNGUARDED,
+  THEME_HIDDEN_SECTIONS_UNCONFIRMABLE,
+};
+
+/** How a refusal names the Document a hidden section belongs to. */
+function hiddenSectionPlace(section: AstroHiddenDraftSection): string {
+  return section.templateRoutePath
+    ? `the ${section.templateRoutePath} page`
+    : section.templateType === "index"
+      ? "the home page"
+      : `the ${section.templateType}`;
+}
+
+/**
+ * D3 (M3b) D5, the source half of Hide on an Astro Theme: a source write
+ * (save, delete, workspace rollback) whose result would leave a hidden
+ * section unguarded is refused, and the write carries a guard that the
+ * hidden sections it was judged against still stand.
+ *
+ * `prospective` is the Theme's text source as the write would leave it,
+ * and `routeMoves` the route Documents it moves (a moved template is judged
+ * at its new page). Returns the batch guard, or null for a Theme that is
+ * not Astro (Start keeps its behaviour: no check on source writes). The
+ * guard is returned even when nothing is hidden, so a Hide racing the write
+ * cannot slip in between.
+ */
+async function prepareAstroHiddenSourceGuard(args: {
+  storefrontId: string;
+  themeId: string;
+  framework: string | null;
+  prospective: () => Promise<
+    readonly Readonly<{ path: string; content: string | null }>[]
+  >;
+  routeMoves?: ReadonlyArray<{ fromRoutePath: string; toRoutePath: string }>;
+  /**
+   * A rollback's ordered Document moves (`planRouteDocumentRollback`): each
+   * template is judged where its last move leaves it, so a chain lands at
+   * its final page (Codex D2 diff review, finding 8). Takes the place of
+   * `routeMoves` for the templates it moves.
+   */
+  documentMoves?: readonly RouteDocumentMove[];
+}) {
+  if (args.framework !== "astro") return null;
+  const hidden = await readThemeHiddenDraftSections(args.themeId);
+  const guard = prepareThemeHiddenDraftGuard(args.themeId, hidden);
+  if (hidden.length === 0) return { guard, hidden };
+  const moved = new Map(
+    (args.routeMoves ?? []).map((move) => [move.fromRoutePath, move.toRoutePath]),
+  );
+  const finalPlacement = finalDocumentRoutePaths(args.documentMoves ?? []);
+  const judged = await findAstroHiddenSectionsUnguarded({
+    files: await args.prospective(),
+    hidden: hidden.map((section) => ({
+      ...section,
+      templateRoutePath:
+        finalPlacement.get(section.templateId) ??
+        (section.templateRoutePath !== null
+          ? (moved.get(section.templateRoutePath) ?? section.templateRoutePath)
+          : null),
+    })),
+    binding: astroParserBindingFrom(env),
+  });
+  if (!judged.ok) {
+    throw new Error(
+      `${THEME_HIDDEN_SECTIONS_UNCONFIRMABLE}: Morph cannot read this Theme's pages right now (${judged.detail}), so it cannot confirm that its hidden sections stay hidden after this change. Nothing was saved. Try again in a moment.`,
+    );
+  }
+  const first = judged.unguarded[0];
+  if (first) {
+    const others = judged.unguarded.length - 1;
+    throw new Error(
+      `${THEME_HIDDEN_SECTION_UNGUARDED}: The section "${first.sectionId}" of ${hiddenSectionPlace(first)} is hidden, and after this change Morph could no longer keep it hidden (${first.reason}: ${first.message})${
+        others > 0 ? `, and ${others} other hidden section${others === 1 ? "" : "s"} likewise` : ""
+      }. Show it again first, or keep the mount guardable. Nothing was saved.`,
+    );
+  }
+  return { guard, hidden };
+}
+
+/**
+ * After a refused batch whose generation stood: whether the hidden sections
+ * it was judged against changed, so the refusal names that, not a file.
+ */
+async function hiddenDraftChangedSince(
+  themeId: string,
+  hiddenSource: { hidden: readonly AstroHiddenDraftSection[] } | null,
+): Promise<boolean> {
+  if (!hiddenSource) return false;
+  const judged = hiddenSource.hidden;
+  const now = await readThemeHiddenDraftSections(themeId);
+  const key = (list: readonly AstroHiddenDraftSection[]) =>
+    list.map(hiddenDraftKey).sort().join("\n");
+  return key(now) !== key(judged);
+}
+
+function hiddenDraftChangedError() {
+  return new Error(
+    `${CONFLICT_HIDDEN_SECTIONS_CHANGED}: A section of this Theme was hidden or shown while this change was being checked. Nothing was saved. Try again.`,
+  );
 }
 
 /** The preview runtime column as stored, to name a refused write. */
@@ -592,6 +807,16 @@ export function prepareRevisionInsert(args: {
 export { buildFileTree };
 
 export const storefrontThemeFileDal = {
+  /**
+   * The Theme's recorded framework, or null for a Theme this storefront does
+   * not own (or one recording none). One row, no Document read: a source
+   * path (a Live Preview file sync) can ask it without depending on every
+   * draft Document still parsing.
+   */
+  readOwnedFramework(storefrontId: string, themeId: string) {
+    return readOwnedThemeFramework(storefrontId, themeId);
+  },
+
   /**
    * Strictly verify that the theme belongs to the given storefront and that
    * neither is soft-deleted: a live theme of a deleted storefront is not
@@ -1255,6 +1480,40 @@ export const storefrontThemeFileDal = {
       return empty;
     }
 
+    // D3 (M3b) D5: on an Astro Theme, judged on the source this write
+    // leaves, against the hidden sections it reads now, and held to them in
+    // this batch. Binary copies add no text the plan reads.
+    const hiddenSource =
+      files.length > 0 || deletions.length > 0
+        ? await prepareAstroHiddenSourceGuard({
+            storefrontId,
+            themeId,
+            framework:
+              framework ??
+              (await readOwnedThemeFramework(storefrontId, themeId)),
+            routeMoves: routePathMoves,
+            prospective: async () => {
+              const written = new Map(
+                files.map((file) => [file.path, file.content]),
+              );
+              const deleted = new Set(deletions.map((entry) => entry.path));
+              const current = await listOwnedThemeFileRows(
+                storefrontId,
+                themeId,
+                { encoding: "utf8" },
+              );
+              return [
+                ...current
+                  .filter(
+                    (row) => !deleted.has(row.path) && !written.has(row.path),
+                  )
+                  .map((row) => ({ path: row.path, content: row.content })),
+                ...[...written].map(([path, content]) => ({ path, content })),
+              ];
+            },
+          })
+        : null;
+
     const now = new Date().toISOString();
     const statements = [
       prepareThemeOwnershipGuard(
@@ -1264,6 +1523,7 @@ export const storefrontThemeFileDal = {
       ),
     ];
     const preconditionStatements = [];
+    if (hiddenSource) preconditionStatements.push(hiddenSource.guard);
     const mutationStatements = [];
     const routeMutationStatements = [];
     let routeMoveSequence = 0;
@@ -1593,6 +1853,9 @@ export const storefrontThemeFileDal = {
             `CONFLICT_SOURCE_GENERATION_MISMATCH: Server source generation is ${currentGen}, but expected ${options.expectedSourceGeneration}.`,
           );
         }
+        if (await hiddenDraftChangedSince(themeId, hiddenSource)) {
+          throw hiddenDraftChangedError();
+        }
         // The generation stood, so the runtime is the condition to name when
         // it no longer holds; a file precondition otherwise.
         if (
@@ -1783,6 +2046,21 @@ export const storefrontThemeFileDal = {
     const isOwner = await this.verifyOwnership(storefrontId, themeId);
     if (!isOwner) return false;
 
+    // D3 (M3b) D5: see `prepareAstroHiddenSourceGuard`.
+    const hiddenSource = await prepareAstroHiddenSourceGuard({
+      storefrontId,
+      themeId,
+      framework: await readOwnedThemeFramework(storefrontId, themeId),
+      prospective: async () =>
+        (
+          await listOwnedThemeFileRows(storefrontId, themeId, {
+            encoding: "utf8",
+          })
+        )
+          .filter((row) => row.path !== path)
+          .map((row) => ({ path: row.path, content: row.content })),
+    });
+
     const now = new Date().toISOString();
     const statements = [
       prepareThemeOwnershipGuard(
@@ -1790,6 +2068,7 @@ export const storefrontThemeFileDal = {
         themeId,
         options.expectedSourceGeneration,
       ),
+      ...(hiddenSource ? [hiddenSource.guard] : []),
       env.DATABASE.prepare(
         `
         SELECT CASE WHEN EXISTS (
@@ -1864,6 +2143,9 @@ export const storefrontThemeFileDal = {
           throw new Error(
             `CONFLICT_SOURCE_GENERATION_MISMATCH: Server source generation is ${currentGen}, but expected ${options.expectedSourceGeneration}.`,
           );
+        }
+        if (await hiddenDraftChangedSince(themeId, hiddenSource)) {
+          throw hiddenDraftChangedError();
         }
         throw new Error(
           `CONFLICT_VERSION_MISMATCH: "${path}" changed, was deleted, or was replaced.`,
@@ -2341,6 +2623,23 @@ export const storefrontThemeFileDal = {
         `ROLLBACK_ROUTE_DOCUMENT_CONFLICT: ${routeDocuments.message}`,
       );
     }
+    // D3 (M3b) D5: the workspace the rollback leaves is the revision's
+    // snapshot, with the route Documents it moves at their new pages.
+    const hiddenSource = await prepareAstroHiddenSourceGuard({
+      storefrontId,
+      themeId,
+      framework: await readOwnedThemeFramework(storefrontId, themeId),
+      // A Document's final page after the plan's ordered moves, never one
+      // hop: `pathMoves` chained (/c → /b, /b → /a) would read /b.
+      documentMoves: routeDocuments.documentMoves,
+      prospective: async () =>
+        snapshot.flatMap((file) =>
+          isBinaryThemeFile(file)
+            ? []
+            : [{ path: file.path, content: file.content }],
+        ),
+    });
+    if (hiddenSource) statements.push(hiddenSource.guard);
     // The plan was read outside the batch. Every path it touches must still
     // be held by the documents it found there, so the apply cannot carry a
     // document the preview never showed, or collide with one created since.
@@ -2461,6 +2760,14 @@ export const storefrontThemeFileDal = {
         message.includes("malformed JSON") ||
         message.includes("constraint")
       ) {
+        if (
+          hiddenSource &&
+          (await this.getSourceGeneration(storefrontId, themeId)) ===
+            options.expectedSourceGeneration &&
+          (await hiddenDraftChangedSince(themeId, hiddenSource))
+        ) {
+          throw hiddenDraftChangedError();
+        }
         if (
           (routeDocuments.pathMoves.length > 0 ||
             rev.sourceGeneration === null) &&

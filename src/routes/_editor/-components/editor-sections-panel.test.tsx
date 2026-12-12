@@ -1529,6 +1529,85 @@ describe("EditorSectionsPanel on a Theme of another framework", () => {
 
     expect(document.querySelector("[data-astro-section-status]")).toBeNull();
   });
+
+  // D3 Hide (Codex review finding 9): an Astro page lists its stored
+  // sections with the eye only; an eye Core's plan refuses says why and
+  // stays off, and the panel stays whole.
+  const astroSections = [
+    { id: "intro", label: "Intro", enabled: true, toggleUnavailable: null },
+    {
+      id: "team",
+      label: "Team",
+      enabled: true,
+      toggleUnavailable:
+        "This section can't be hidden on this page: its content is read before the page renders. Nothing was changed.",
+    },
+    { id: "faq", label: "FAQ", enabled: false, toggleUnavailable: null },
+  ] as const;
+
+  it("lists an Astro page's stored sections with only the eye", () => {
+    const toggle = vi.fn();
+    renderPanel(toggle, vi.fn(), {
+      ...structureProps(true),
+      astroSections,
+    });
+
+    const list = screen.getByRole("list", { name: "Page sections" });
+    expect(
+      within(list)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Hide section Intro", "Hide section Team", "Show section FAQ"]);
+    fireEvent.click(screen.getByRole("button", { name: "Hide section Intro" }));
+    expect(toggle).toHaveBeenCalledWith("intro", false);
+    fireEvent.click(screen.getByRole("button", { name: "Show section FAQ" }));
+    expect(toggle).toHaveBeenCalledWith("faq", true);
+    expect(
+      document
+        .querySelector('[data-astro-section-row="faq"]')
+        ?.getAttribute("data-astro-section-enabled"),
+    ).toBe("false");
+    // Still no structure control.
+    expect(screen.queryByRole("button", { name: "Add section" })).toBeNull();
+    expect(
+      screen.getByText(SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE),
+    ).toBeTruthy();
+  });
+
+  it("keeps a refused eye off and says why, on the row itself", () => {
+    const toggle = vi.fn();
+    renderPanel(toggle, vi.fn(), {
+      ...structureProps(true),
+      astroSections,
+    });
+
+    const eye = screen.getByRole("button", { name: "Hide section Team" });
+    expect((eye as HTMLButtonElement).disabled).toBe(true);
+    const reason = astroSections[1].toggleUnavailable;
+    expect(eye.getAttribute("title")).toBe(reason);
+    const describedBy = eye.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(reason);
+    fireEvent.click(eye);
+    expect(toggle).not.toHaveBeenCalled();
+    // The other rows are unaffected.
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Hide section Intro",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+  });
+
+  it("never lists the Astro rows on TanStack Start", () => {
+    renderPanel(vi.fn(), vi.fn(), {
+      ...structureProps(false),
+      astroSections,
+    });
+
+    expect(screen.queryByRole("list", { name: "Page sections" })).toBeNull();
+  });
 });
 
 describe("EditorSectionsPanel preview sync status slot", () => {

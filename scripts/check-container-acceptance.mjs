@@ -247,12 +247,6 @@ export function isContainerOnlySpec(source) {
 export const CONTAINER_SPEC_EXEMPTIONS = Object.freeze({
   "m1-container-lifecycle-acceptance.spec.ts":
     "Run by editor-e2e-container in file mode: its check is this script's default target, every test of the file passed once with zero skip and zero retry.",
-  "astro-island-hmr.spec.ts":
-    "Astro container E2E is local only for M2 (owner decision D4, 2026-11-26), and no CI job sets MORPH_ASTRO_THEMES=1; the CI job that wires Astro adds its target.",
-  "astro-preview-container.spec.ts":
-    "Astro container E2E is local only for M2 (owner decision D4, 2026-11-26), and no CI job sets MORPH_ASTRO_THEMES=1; the CI job that wires Astro adds its target.",
-  "astro-publish-acceptance.spec.ts":
-    "Astro container E2E is local only for M2 (owner decision D4, 2026-11-26), and no CI job sets MORPH_ASTRO_THEMES=1; the CI job that wires Astro adds its target.",
 });
 
 /**

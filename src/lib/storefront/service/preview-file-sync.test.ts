@@ -139,6 +139,65 @@ describe("syncPreviewFiles", () => {
     expect(receivedSourceFiles).toEqual(sourceFiles);
   });
 
+  it("writes the files derived from the whole snapshot, the tab's files in place, as derived files", async () => {
+    let received: readonly { path: string; content: string }[] = [];
+    let written: readonly { path: string; derived?: boolean; fence: number }[] = [];
+    const result = await syncPreviewFiles({
+      files: [{ path: "src/pages/index.astro", content: "edited", baseVersion: 1 }],
+      readSaved: async () => ({
+        files: new Map([["src/pages/index.astro", { version: 1, content: "edited" }]]),
+        generation: 12,
+        sourceFiles: [
+          { path: "src/pages/index.astro", content: "saved" },
+          { path: "src/components/Hero.astro", content: "hero" },
+        ],
+      }),
+      prepare: (files) => files,
+      isGenerated: () => false,
+      derive: async (snapshot) => {
+        received = snapshot;
+        return [{ path: ".morph-astro-hide-guards.json", content: "plan" }];
+      },
+      write: async (files) => {
+        written = files;
+        return { changed: files.map((file) => file.path), unchanged: [] };
+      },
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(received).toEqual([
+      { path: "src/components/Hero.astro", content: "hero" },
+      { path: "src/pages/index.astro", content: "edited" },
+    ]);
+    expect(written).toEqual([
+      { path: "src/pages/index.astro", content: "edited", fence: 1 },
+      { path: ".morph-astro-hide-guards.json", content: "plan", fence: 0, derived: true },
+    ]);
+  });
+
+  it("writes nothing when deriving fails", async () => {
+    let writes = 0;
+    await expect(
+      syncPreviewFiles({
+        files: [{ path: "src/pages/index.astro", content: "edited", baseVersion: 1 }],
+        readSaved: async () => ({
+          files: new Map([["src/pages/index.astro", { version: 1, content: "edited" }]]),
+          generation: 12,
+          sourceFiles: [],
+        }),
+        prepare: (files) => files,
+        isGenerated: () => false,
+        derive: async () => {
+          throw new Error("theme record unreadable");
+        },
+        write: async () => {
+          writes++;
+          return { changed: [], unchanged: [] };
+        },
+      }),
+    ).rejects.toThrow("theme record unreadable");
+    expect(writes).toBe(0);
+  });
+
   it("writes an edit of the saved version", async () => {
     const w = world({ version: 3, content: "hero v3" });
     expect(await w.sync("hero v3 + edit", 3)).toMatchObject({
@@ -352,6 +411,8 @@ describe("saving a file that stays in the Theme's source only", () => {
       ".morph/native-preview-hooks.mjs",
       ".morph/native-preview-loader.mjs",
       ".morph/section-gate.ts",
+      ".morph-astro-hide-guards.json",
+      ".MORPH-ASTRO-HIDE-GUARDS.JSON",
       ".morph/sdk/start/index.ts",
       ".morph/vite-cache-notes.md",
       ".MORPH/vite.preview.config.ts",

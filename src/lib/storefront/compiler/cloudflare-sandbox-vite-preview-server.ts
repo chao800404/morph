@@ -89,6 +89,7 @@ import {
   type PreviewRouteEvidenceAsk,
 } from "./theme-preview-route-evidence";
 import type { ThemePreviewContentSnapshot } from "./theme-preview-content";
+import type { AstroHidePreviewPlan } from "../theme-framework/astro-hide-plan";
 import type { PlatformHostnameEnv } from "@/lib/storefront/service/storefront-request-routing";
 import {
   diffWorkspaceFileDigests,
@@ -346,6 +347,11 @@ export type StartPreviewServerInput = Readonly<{
   platformHostEnv: PlatformHostnameEnv | undefined;
   /** Authenticated draft content reduced to render-only values. */
   previewContent?: ThemePreviewContentSnapshot;
+  /**
+   * An Astro site's Hide plan of these files (D3), made by Core with the
+   * parser; see `PrepareThemeWorkspaceInput`. JSON, like the rest of a start.
+   */
+  astroHidePlan?: AstroHidePreviewPlan;
   /**
    * The saved version of each file being laid out, recorded as the preview's
    * write fences so a sync made from an older version cannot land afterwards.
@@ -2645,6 +2651,7 @@ export class CloudflareSandboxVitePreviewServer {
         approvedDependencies: this.approvedDependencies,
         mode: "preview-server",
         previewContent: input.previewContent,
+        astroHidePlan: input.astroHidePlan,
         previewRuntime: input.previewRuntime,
         toolchainRoot: toolchain.root,
         nativeStartBuild: input.nativeStartBuild === true,

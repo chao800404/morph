@@ -57,6 +57,14 @@ export type SectionPresentationBasis = Readonly<{
   /** `<nonce>:<rule>:<route sha256>:<start>:<end>`, the v2 boundary id. */
   identity: string;
   servedContent: PreviewServedContent;
+  /**
+   * D3 Hide: the section's visibility the page must show, for a basis the
+   * editor issued from Core's stored section (category D2 design §2.6,
+   * Codex review finding 9). `hidden`: exactly one `morph:h2 <identity>`
+   * and no `morph:s2 <identity>`; `shown`: the boundary once and no h2.
+   * Absent on a selection's basis, which is judged as `shown`.
+   */
+  expect?: "hidden" | "shown";
 }>;
 
 export function sameServedContent(
@@ -77,6 +85,7 @@ function sameSectionPresentationBasis(
   return (
     left.kind === right.kind &&
     left.identity === right.identity &&
+    left.expect === right.expect &&
     sameServedContent(left.servedContent, right.servedContent)
   );
 }
@@ -672,6 +681,14 @@ export type PreviewToEditorMessage =
        * evidence for the basis ack only; absent everywhere else.
        */
       servedContent?: PreviewServedContent;
+      /**
+       * D3 Hide: the boundary nonce this page's `morph:s2`/`morph:h2`
+       * markers carry, from a page that navigates as documents. The editor
+       * builds a stored section's basis identity with it (from Core's
+       * instance), and the page still counts only markers of its own nonce.
+       * Narrowing only, as every frame claim is; absent everywhere else.
+       */
+      boundaryNonce?: string;
       /**
        * Said by a document that got its channel from the editor's verified
        * offer (preview-channel-bootstrap.ts), once, in its first ready. The
@@ -1440,7 +1457,16 @@ function parseSectionPresentationBasis(
     ? parsePreviewServedContent(value.servedContent)
     : null;
   if (!servedContent) return null;
-  return { kind: "astro-boundary", identity: value.identity, servedContent };
+  if (value.expect === undefined) {
+    return { kind: "astro-boundary", identity: value.identity, servedContent };
+  }
+  if (value.expect !== "hidden" && value.expect !== "shown") return null;
+  return {
+    kind: "astro-boundary",
+    identity: value.identity,
+    servedContent,
+    expect: value.expect,
+  };
 }
 
 function isStyleSnapshot(value: unknown): value is PreviewStyleSnapshot {
@@ -1826,11 +1852,23 @@ export function parsePreviewToEditorMessage(
       ) {
         return null;
       }
+      if (
+        value.boundaryNonce !== undefined &&
+        !(
+          typeof value.boundaryNonce === "string" &&
+          /^[0-9a-f]{16}$/.test(value.boundaryNonce)
+        )
+      ) {
+        return null;
+      }
       return {
         type: value.type,
         ...(report ? { servedInstance: report } : {}),
         ...(capabilities.length > 0 ? { capabilities } : {}),
         ...(servedContent ? { servedContent } : {}),
+        ...(value.boundaryNonce !== undefined
+          ? { boundaryNonce: value.boundaryNonce }
+          : {}),
         ...(value.bootstrapNonce !== undefined
           ? { bootstrapNonce: value.bootstrapNonce }
           : {}),

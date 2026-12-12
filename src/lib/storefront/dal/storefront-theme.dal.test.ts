@@ -6753,10 +6753,11 @@ function Home() {
     expect(storedState()).toEqual(before);
   });
 
-  // The classifier reads Start source only: until M3 P5 a hide on a Theme
-  // recorded as another framework is refused at the boundary, from the
-  // framework the owned Theme records.
-  for (const framework of ["astro", "next"]) {
+  // The classifier reads Start source only: a hide on a Theme recorded as a
+  // framework that is neither Start nor Astro (D3: Astro has its own Hide
+  // plan, storefront-astro-hide-write.dal.test.ts) is refused at the
+  // boundary, from the framework the owned Theme records.
+  for (const framework of ["next"]) {
     it(`refuses a hide on a Theme recorded as ${framework}, writing nothing`, async () => {
       seed();
       sqlite
@@ -7620,11 +7621,14 @@ function Home() { return <main><Hero {...content("hero")} /></main>; }`;
     });
   });
 
-  it("refuses an Astro Theme's hidden section until Morph can hide it there, and writes nothing", async () => {
+  it("judges an Astro Theme's hidden section on its build's source, refusing one no .astro page renders, and writes nothing", async () => {
+    // D3: judged by findAstroPublishHiddenSectionProblems
+    // (section-hide-check.astro.test.ts, on the real parser). This
+    // revision has no .astro page, so nothing renders "hero".
     const first = seed({ framework: "astro", templateHidden: true });
     const before = liveState();
     await expect(publish(first)).rejects.toThrow(
-      /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: Morph cannot hide sections on Astro Themes yet.*"hero" on the index page \(framework-not-supported\).*They cannot be shown again from the editor yet; contact support/,
+      /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: Morph cannot find where this Theme's code renders these hidden sections.*"hero" on the index page \(no-call-site\)/,
     );
     expect(liveState()).toEqual(before);
   });
@@ -9511,6 +9515,53 @@ export default function Hero() { return <section />; }`,
       changed: true,
       reason: "page",
     });
+  });
+
+  it("refuses the legacy-manifest migration on an Astro Theme, and deletes nothing (Codex D2 diff review: D5 is not applied there)", async () => {
+    sqlite.exec(
+      "UPDATE storefront_themes SET framework = 'astro' WHERE id = 'theme-a'",
+    );
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_files
+          (id, storefront_id, theme_id, path, content, mime_type, is_entry, version, created_at, updated_at)
+         VALUES ('file-manifest', 'storefront-a', 'theme-a', 'morph.theme.json', '{}', 'application/json', 0, 1, 'now', 'now')`,
+      )
+      .run();
+    const generation = (
+      sqlite
+        .prepare("SELECT source_generation AS g FROM storefront_themes WHERE id = 'theme-a'")
+        .get() as { g: number }
+    ).g;
+    await expect(
+      applyThemeManifestMigration({
+        plan: {
+          status: "ready",
+          storefrontId: "storefront-a",
+          themeId: "theme-a",
+          sourceGeneration: generation,
+          manifestFile: { id: "file-manifest", version: 1 },
+          sourceIndexAfter: { derivationVersion: 1, status: "ok" },
+          documentUpdates: [],
+          sourceFilesBefore: [],
+        } as never,
+        sourceManifest: {} as never,
+        sourceIndexBefore: {} as never,
+        createdBy: "user-a",
+      }),
+    ).rejects.toThrow(/^MANIFEST_MIGRATION_ASTRO_UNSUPPORTED: /);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT deleted_at AS deletedAt FROM storefront_theme_files WHERE id = 'file-manifest'",
+        )
+        .get(),
+    ).toEqual({ deletedAt: null });
+    expect(
+      sqlite
+        .prepare("SELECT source_generation AS g FROM storefront_themes WHERE id = 'theme-a'")
+        .get(),
+    ).toEqual({ g: generation });
   });
 
   it("seals a content-bound build with the same set the publish then checks it against", async () => {

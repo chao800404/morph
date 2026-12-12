@@ -194,7 +194,14 @@ function patchedComponent(
   return { localName: component.localName, isDefault, exportedNames };
 }
 
-type CallSites = { unknown: true } | { unknown: false; elements: AnyNode[] };
+export type CallSites = { unknown: true } | { unknown: false; elements: AnyNode[] };
+
+/** A component other modules reach only as a module's default export. */
+const DEFAULT_ONLY_COMPONENT: PatchedComponent = {
+  localName: null,
+  isDefault: true,
+  exportedNames: new Set<string>(),
+};
 
 /** Whether an identifier sits in a type, which renders nothing. */
 function inTypePosition(
@@ -423,7 +430,29 @@ function callSitesInModule(
   return { unknown: false, elements };
 }
 
-function attributeOverride(
+/**
+ * The call sites of a component a module can only import by its default
+ * export (an `.astro` component, D2 row 31), read by the rule above from
+ * that module's AST. `astro-source-default.ts` asks this of each `.astro`
+ * module's projection.
+ */
+export function importedComponentCallSites(
+  ast: AnyNode,
+  filePath: string,
+  componentPath: string,
+  filePaths: ReadonlySet<string>,
+): CallSites {
+  return callSitesInModule(
+    ast,
+    filePath,
+    DEFAULT_ONLY_COMPONENT,
+    componentPath,
+    filePaths,
+  );
+}
+
+/** Whether one call site sets `fieldKey`, by name or by a spread. */
+export function attributeOverride(
   element: AnyNode,
   fieldKey: string,
 ): SourceDefaultRefusal | null {

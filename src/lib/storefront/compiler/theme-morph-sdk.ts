@@ -171,6 +171,25 @@ export function buildHideGuardVersion(
   );
 }
 
+/**
+ * The Astro Hide guard version a build records in its compiler version
+ * (`nativeAstroCompilerIdentity`, D3), or null when it records none: a build
+ * from before the guard, or not an Astro build. Kept apart from Start's
+ * (`buildHideGuardVersion`): the two guards are different transforms, and a
+ * build of one framework never carries the other's.
+ */
+export function buildAstroHideGuardVersion(
+  compilerVersion: string | null | undefined,
+): string | null {
+  const metadata = compilerVersion?.split("+")[1];
+  if (!metadata) return null;
+  return (
+    metadata
+      .split(".")
+      .find((identifier) => /^astro-hide-\d+$/.test(identifier)) ?? null
+  );
+}
+
 /** The SDK files a workspace carries, at paths relative to its root. */
 export function themeMorphSdkFiles(): ReadonlyArray<{
   path: string;

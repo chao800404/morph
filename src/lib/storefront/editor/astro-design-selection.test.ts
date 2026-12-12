@@ -111,6 +111,49 @@ describe("resolveAstroDesignSelection", () => {
     });
   });
 
+  // D2 rows 27 and 31: what Core proved on the component itself is carried
+  // for the Inspector, narrowed by this call site's claims. A position only
+  // for a list the section provides; a code default only for a declared
+  // field the section does not provide.
+  it("carries the proven image position of a claimed list and the code default of an unclaimed field", () => {
+    const proven = view({
+      instances: [
+        instance({
+          declaredFields: ["desc", "items", "rows", "title"],
+          claims: [
+            { slot: "hero", field: "items" },
+            { slot: "hero", field: "title" },
+          ],
+          positionFields: { items: "imagePosition", rows: "position" },
+          sourceDefaults: {
+            desc: { value: "Default desc", start: 40, end: 54 },
+            title: { value: "Default title", start: 10, end: 25 },
+            undeclared: { value: "x", start: 1, end: 4 },
+          },
+        }),
+      ],
+    });
+    expect(resolve({ view: proven })).toMatchObject({
+      status: "confirmed",
+      fields: ["items", "title"],
+      positionFields: { items: "imagePosition" },
+      sourceDefaults: {
+        componentPath: "src/components/Hero.astro",
+        fields: { desc: { value: "Default desc", start: 40, end: 54 } },
+      },
+    });
+    const result = resolve({ view: proven });
+    if (result.status !== "confirmed") throw new Error("not confirmed");
+    expect(Object.keys(result.sourceDefaults!.fields)).toEqual(["desc"]);
+    expect(Object.keys(result.positionFields!)).toEqual(["items"]);
+  });
+
+  it("carries neither when Core proved none", () => {
+    const result = resolve();
+    expect(result).not.toHaveProperty("positionFields");
+    expect(result).not.toHaveProperty("sourceDefaults");
+  });
+
   it("waits while the view is not read yet", () => {
     expect(resolve({ view: null })).toEqual({ status: "checking" });
   });
@@ -216,6 +259,28 @@ describe("resolveAstroDesignSelection", () => {
     expect(resolve({ view: unbound })).toMatchObject({
       status: "refused",
       hint: { class: "controlled-by-code", reason: "section-unbound" },
+    });
+  });
+
+  it("says a Server Island is edited in Code, for that click only, with or without a section (D2 design §4)", () => {
+    for (const island of [
+      instance({ section: null, claims: [], serverIsland: true }),
+      instance({ claims: [], serverIsland: true }),
+    ]) {
+      expect(resolve({ view: view({ instances: [island] }) })).toEqual({
+        status: "refused",
+        hint: {
+          class: "controlled-by-code",
+          reason: "server-island",
+          action: "open-code",
+          message:
+            "This is a Server Island (server:defer): Astro renders it on its own request after the page, so it can't be edited in Design. Edit it in Code mode.",
+        },
+      });
+    }
+    // The same page's other instance is selected as before.
+    expect(resolve({ view: view({ instances: [instance({})] }) })).toMatchObject({
+      status: "confirmed",
     });
   });
 

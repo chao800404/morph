@@ -23,6 +23,16 @@ const dal = vi.hoisted(() => ({
   verifyThemeOwnership: vi.fn(),
   nextTicket: vi.fn(),
   start: vi.fn(),
+  applyFiles: vi.fn(),
+  listSavedFiles: vi.fn(),
+  readOwnedFramework: vi.fn(),
+}));
+
+vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
+  storefrontThemeFileDal: {
+    listSavedFiles: dal.listSavedFiles,
+    readOwnedFramework: dal.readOwnedFramework,
+  },
 }));
 
 vi.mock("@tanstack/react-start", async (importOriginal) => {
@@ -129,6 +139,7 @@ vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
     kind: "local-sidecar",
     previewHostname: "127.0.0.1",
     server: { start: dal.start, stop: vi.fn() },
+    applyFiles: dal.applyFiles,
     admitAddress: ({ url }: { url: string }) => ({
       ok: true,
       url,
@@ -137,7 +148,7 @@ vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
   }),
 }));
 
-const { setThemePreviewRuntime, startThemePreviewServer } =
+const { applyThemePreviewFiles, setThemePreviewRuntime, startThemePreviewServer } =
   await import("./storefront-theme-preview-server.serverFn");
 
 const STOREFRONT = "11111111-1111-4111-8111-111111111111";
@@ -549,5 +560,76 @@ describe("the runtime startThemePreviewServer starts the preview with", () => {
     expect(second.data?.servingBridge?.bridge.buildId).toBe(
       first.data?.servingBridge?.bridge.buildId,
     );
+  });
+});
+
+describe("applyThemePreviewFiles and the Theme's framework (Codex D2 diff review)", () => {
+  const HIDE_PLAN = ".morph-astro-hide-guards.json";
+  const css = {
+    storefrontId: STOREFRONT,
+    themeId: THEME,
+    files: [{ path: "src/styles.css", content: "a{}", baseVersion: 1 }],
+  };
+  const page = {
+    storefrontId: STOREFRONT,
+    themeId: THEME,
+    files: [
+      { path: "src/pages/index.astro", content: "<p>x</p>\n", baseVersion: 1 },
+    ],
+  };
+  const written = () =>
+    (dal.applyFiles.mock.calls[0]![0] as { files: { path: string }[] }).files.map(
+      (file) => file.path,
+    );
+
+  beforeEach(() => {
+    dal.listSavedFiles.mockImplementation(
+      async (_storefrontId: string, _themeId: string, paths: string[]) =>
+        new Map(paths.map((path) => [path, { version: 1, content: "" }])),
+    );
+    dal.applyFiles.mockImplementation(
+      async ({ files }: { files: { path: string }[] }) => ({
+        changed: files.map((file) => file.path),
+        unchanged: [],
+        refused: [],
+      }),
+    );
+  });
+
+  it("syncs a Start Theme's file by its owned framework record, whatever its draft Documents", async () => {
+    dal.readOwnedFramework.mockResolvedValue("tanstack-start");
+    // A legacy draft that no longer parses: the editor context cannot load.
+    // (The route-manifest record after the answer still asks it; that work
+    // never fails the sync.)
+    dal.findEditorContext.mockRejectedValue(new Error("legacy draft does not parse"));
+    const result = await call(applyThemePreviewFiles, css);
+    expect(result).toMatchObject({ success: true });
+    expect(dal.readOwnedFramework).toHaveBeenCalledWith(STOREFRONT, THEME);
+    expect(written()).toContain("src/styles.css");
+    expect(written()).not.toContain(HIDE_PLAN);
+  });
+
+  it("derives no Hide plan for a Start Theme", async () => {
+    dal.readOwnedFramework.mockResolvedValue("tanstack-start");
+    const result = await call(applyThemePreviewFiles, {
+      ...css,
+      files: [{ path: "src/lib/x.ts", content: "export {};\n", baseVersion: 1 }],
+    });
+    expect(result).toMatchObject({ success: true });
+    expect(written()).not.toContain(HIDE_PLAN);
+  });
+
+  it("writes an Astro Theme's Hide plan with the sync", async () => {
+    dal.readOwnedFramework.mockResolvedValue("astro");
+    const result = await call(applyThemePreviewFiles, page);
+    expect(result).toMatchObject({ success: true });
+    expect(written()).toContain(HIDE_PLAN);
+  });
+
+  it("fails the sync when the framework record cannot be read, writing nothing", async () => {
+    dal.readOwnedFramework.mockRejectedValue(new Error("D1 unavailable"));
+    const result = await call(applyThemePreviewFiles, page);
+    expect(result).toMatchObject({ success: false });
+    expect(dal.applyFiles).not.toHaveBeenCalled();
   });
 });

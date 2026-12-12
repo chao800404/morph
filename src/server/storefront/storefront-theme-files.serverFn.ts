@@ -5,6 +5,7 @@ import {
   parseInput,
   type ServerFailure,
 } from "@/lib/db/server-result";
+import { parseHiddenSectionSourceRefusal } from "@/lib/storefront/theme-write-errors";
 import {
   resolveThemeRollbackPlan,
   rollbackFileOf,
@@ -83,7 +84,13 @@ import { commerceAdminMiddleware } from "../middleware/auth.middleware";
 import { isEditablePublicTextPath, projectPublicTextFile } from "@/lib/storefront/editor/public-text-file";
 import { THEME_PUBLIC_LIMITS } from "@/lib/storefront/theme-public-files";
 import { isThemeAuthoringRefusedPath } from "@/lib/storefront/compiler/theme-start-toolchain";
+import { env } from "cloudflare:workers";
 import { proveAndPatchSourceDefault } from "@/lib/storefront/editor/source-default-control";
+import {
+  astroModuleReader,
+  proveAndPatchAstroSourceDefault,
+} from "@/lib/storefront/editor/astro-source-default";
+import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
 import {
   resolveDesignElementOperation,
   DESIGN_ELEMENT_UNSAVED_MESSAGE,
@@ -417,6 +424,20 @@ async function readSourceFilesWithGeneration(
     if (!isBinaryThemeFile(entry)) files.push(entry);
   }
   return { sourceGeneration: snapshot.sourceGeneration, files };
+}
+
+/**
+ * D3 Hide (D5): a source write refused for an Astro Theme's hidden section,
+ * answered with its own code and the DAL's text (which names the section,
+ * its page and the remedy), never as a generic save failure that shows the
+ * code in front of the words. Null for any other error.
+ */
+function hiddenSectionSourceFailure(error: unknown): ServerFailure | null {
+  const refusal =
+    error instanceof Error
+      ? parseHiddenSectionSourceRefusal(error.message)
+      : null;
+  return refusal ? fail(refusal.text, { error: refusal.code }) : null;
 }
 
 export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
@@ -946,6 +967,8 @@ export const applyStarterThemeWorkspace = createServerFn({ method: "POST" })
         changed: true,
       });
     } catch (error) {
+      const hiddenRefusal = hiddenSectionSourceFailure(error);
+      if (hiddenRefusal) return hiddenRefusal;
       if (isPreviewRuntimeStartRequired(error)) {
         return starterStartPreviewRequired();
       }
@@ -1086,14 +1109,27 @@ export const saveStorefrontThemeFile = createServerFn({ method: "POST" })
           );
         }
 
-        const proof = proveAndPatchSourceDefault({
-          files,
-          componentSourcePath: data.path,
-          componentName: data.codeDefault.componentName,
-          fieldKey: data.codeDefault.fieldKey,
-          expectedCurrentDefault: data.codeDefault.expectedCurrentDefault,
-          value: data.codeDefault.value,
-        });
+        // D2 row 31: an `.astro` component's default is proven on the same
+        // snapshot by the same rules, read through the `.astro` parser.
+        const proof = data.path.endsWith(".astro")
+          ? await proveAndPatchAstroSourceDefault({
+              files,
+              componentSourcePath: data.path,
+              fieldKey: data.codeDefault.fieldKey,
+              expectedCurrentDefault: data.codeDefault.expectedCurrentDefault,
+              value: data.codeDefault.value,
+              project: astroModuleReader({
+                binding: astroParserBindingFrom(env),
+              }),
+            })
+          : proveAndPatchSourceDefault({
+              files,
+              componentSourcePath: data.path,
+              componentName: data.codeDefault.componentName,
+              fieldKey: data.codeDefault.fieldKey,
+              expectedCurrentDefault: data.codeDefault.expectedCurrentDefault,
+              value: data.codeDefault.value,
+            });
         if (proof.status === "refused") {
           return fail(proof.message, { error: proof.error });
         }
@@ -1128,6 +1164,8 @@ export const saveStorefrontThemeFile = createServerFn({ method: "POST" })
         );
         return ok("Theme file saved", saved);
       } catch (error) {
+        const hiddenRefusal = hiddenSectionSourceFailure(error);
+        if (hiddenRefusal) return hiddenRefusal;
         if (
           error instanceof Error &&
           error.message.includes("CONFLICT_SOURCE_GENERATION_MISMATCH")
@@ -1208,6 +1246,8 @@ export const saveStorefrontThemeFile = createServerFn({ method: "POST" })
       );
       return ok("Theme file saved", saved);
     } catch (error) {
+      const hiddenRefusal = hiddenSectionSourceFailure(error);
+      if (hiddenRefusal) return hiddenRefusal;
       if (isPreviewRuntimeStartRequired(error)) {
         return starterStartPreviewRequired();
       }
@@ -1351,6 +1391,8 @@ export const saveStorefrontThemeFilesBatch = createServerFn({ method: "POST" })
         sourceGeneration: saved.sourceGeneration ?? 1,
       });
     } catch (error) {
+      const hiddenRefusal = hiddenSectionSourceFailure(error);
+      if (hiddenRefusal) return hiddenRefusal;
       if (
         error instanceof Error &&
         error.message.includes("CONFLICT_SOURCE_GENERATION_MISMATCH")
@@ -1530,6 +1572,8 @@ export const createStorefrontThemePage = createServerFn({ method: "POST" })
       savedFile = saved;
       sourceGeneration = saved.sourceGeneration;
     } catch (error) {
+      const hiddenRefusal = hiddenSectionSourceFailure(error);
+      if (hiddenRefusal) return hiddenRefusal;
       if (
         error instanceof Error &&
         error.message.includes("CONFLICT_SOURCE_GENERATION_MISMATCH")
@@ -1822,6 +1866,8 @@ export const deleteStorefrontThemePage = createServerFn({ method: "POST" })
         return fail("Could not delete the page.", { error: "DELETE_FAILED" });
       }
     } catch (error) {
+      const hiddenRefusal = hiddenSectionSourceFailure(error);
+      if (hiddenRefusal) return hiddenRefusal;
       if (
         error instanceof Error &&
         error.message.includes("CONFLICT_SOURCE_GENERATION_MISMATCH")
@@ -1901,6 +1947,8 @@ export const deleteStorefrontThemeFile = createServerFn({ method: "POST" })
         sourceGeneration: data.expectedSourceGeneration + 1,
       });
     } catch (error) {
+      const hiddenRefusal = hiddenSectionSourceFailure(error);
+      if (hiddenRefusal) return hiddenRefusal;
       if (
         error instanceof Error &&
         error.message.includes("CONFLICT_SOURCE_GENERATION_MISMATCH")
@@ -2072,6 +2120,8 @@ export const rollbackStorefrontThemeRevision = createServerFn({
         sourceGeneration: data.expectedSourceGeneration + 1,
       });
     } catch (error) {
+      const hiddenRefusal = hiddenSectionSourceFailure(error);
+      if (hiddenRefusal) return hiddenRefusal;
       if (
         error instanceof Error &&
         error.message.includes("ROLLBACK_ROUTE_DOCUMENT_CONFLICT")

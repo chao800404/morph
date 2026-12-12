@@ -309,6 +309,36 @@ export const ASTRO_TRUSTED_MORPH_SOURCE = "@morph/sdk/astro";
 
 const ASTRO_MODULE = /\.astro$/;
 
+/**
+ * Whether an element of an `.astro` template carries `server:defer`: a
+ * Server Island, which Astro renders on a request of its own after the page
+ * (its children, as slots, with it). Read on the projection's attribute.
+ */
+export function hasAstroServerDefer(element: unknown): boolean {
+  const attributes = (
+    element as { openingElement?: { attributes?: unknown } } | null
+  )?.openingElement?.attributes;
+  if (!Array.isArray(attributes)) return false;
+  return attributes.some((attribute) => {
+    const name = (
+      attribute as {
+        type?: unknown;
+        name?: {
+          type?: unknown;
+          namespace?: { name?: unknown };
+          name?: { name?: unknown };
+        };
+      }
+    ).name;
+    return (
+      (attribute as { type?: unknown }).type === "JSXAttribute" &&
+      name?.type === "JSXNamespacedName" &&
+      name.namespace?.name === "server" &&
+      name.name?.name === "defer"
+    );
+  });
+}
+
 function astroB1Profile(args: {
   template: AnyNode;
   routePath: string | null;
@@ -333,13 +363,21 @@ function astroB1Profile(args: {
     // any expression container among its ancestors (a conditional, a loop, an
     // IIFE, a prop value) never claims a field. It still counts for its
     // section and its taints.
+    // The same for a Server Island and everything in it (D2 design §4,
+    // Codex finding 12): it renders on its own request, after the page, so
+    // no acknowledgement of the page can show its values. It claims nothing
+    // and adds no diagnostic, so the sections beside it keep their claims.
     isDirectPosition: (ctx, element, sourceSlots) => {
+      if (hasAstroServerDefer(element)) return false;
       for (
         let node = ctx.oracle.parentOf(element);
         node !== null;
         node = ctx.oracle.parentOf(node)
       ) {
         if (node.type === "JSXExpressionContainer") return false;
+        if (node.type === "JSXElement" && hasAstroServerDefer(node)) {
+          return false;
+        }
       }
       return isDirectPosition(ctx, element, sourceSlots);
     },

@@ -166,6 +166,7 @@ import {
   SECTION_HIDE_UNSUPPORTED,
   SELECTION_SOURCE_CONFLICT,
   TEMPLATE_DRAFT_CONFLICT,
+  isHiddenSectionSourceRefusalCode,
   parseSectionSourceRefusal,
 } from "@/lib/storefront/theme-write-errors";
 import type { ServerResult } from "@/lib/db/server-result";
@@ -517,9 +518,16 @@ import {
 import {
   astroBasisProofCurrent,
   astroInspectorFields,
+  astroSharedInspectorFieldKeys,
   astroWriteIdentityForProof,
+  structuralListReplayPath,
 } from "@/lib/storefront/editor/astro-inspector-write";
 import type { EditorAstroContent } from "./editor-astro-content-fields";
+import {
+  astroPanelSections,
+  astroSectionVisibilityRefusalMessage,
+  astroVisibilityBasisRequests,
+} from "@/lib/storefront/editor/astro-section-visibility";
 import {
   acceptAstroBasisAck,
   astroBasisConfirmKey,
@@ -1362,6 +1370,8 @@ type EditorShellProps = {
 const UNANSWERED_EARLIER_SAVE =
   "An earlier save was not answered. Your changes are kept; check before saving again.";
 /** A content write held, after waiting its turn, by an unanswered earlier one. */
+/** An Astro selection with no proven image position (D2 row 27). */
+const NO_POSITION_FIELDS: Readonly<Record<string, string>> = Object.freeze({});
 const UNANSWERED_EARLIER_SAVE_CODE = "UNANSWERED_EARLIER_SAVE";
 /** An unanswered write read back, or resent and refused, as moved. */
 const UNANSWERED_DOCUMENT_MOVED =
@@ -2445,6 +2455,11 @@ export function VisualEditorShell({
           ).queryKey,
         }),
       ]);
+      // Publishing seals a new generation even if the visible fields did
+      // not change. Only the reloaded Astro frame can confirm that basis.
+      if (context.theme.framework === "astro") {
+        previewContentSyncRef.current?.requestSync();
+      }
       toast.success(result.message);
       // What went live, as a visitor gets it. Opened on the publish's own
       // success, and for the release it names, which a content-only publish
@@ -3059,8 +3074,15 @@ export function VisualEditorShell({
         }
         // The acknowledgement boundary also reports this retained-field
         // refusal. One id updates that notice instead of showing it twice.
+        const visibilityRefusal =
+          context.theme.framework === "astro" &&
+          "enabled" in variables.props
+            ? astroSectionVisibilityRefusalMessage(result)
+            : null;
         if (result.error === "SELECTION_SOURCE_CONFLICT") {
           toast.error(result.message, { id: "selection-source-conflict" });
+        } else if (visibilityRefusal) {
+          toast.error(visibilityRefusal, { id: "section-visibility-refused" });
         } else {
           toast.error(result.message);
         }
@@ -3534,12 +3556,16 @@ export function VisualEditorShell({
             scope.themeId,
           ).queryKey,
         });
+        if (context.theme.framework === "astro") {
+          previewContentSyncRef.current?.requestSync();
+        }
       }
       return answer;
     },
     [
       acceptReadTemplates,
       context.storefront.id,
+      context.theme.framework,
       context.theme.id,
       enqueueTemplateMutation,
       queryClient,
@@ -3658,6 +3684,12 @@ export function VisualEditorShell({
       // the undo silently; writing the drawn defaults would pin them.
       const { restore, reset } = contentUndoSteps(baseline, entry.props);
       const historySourceGeneration = entry.expectedSourceGeneration;
+      // One list action (an Inspector reorder keeps the list's length) is
+      // replayed as the one change to its list it was made as.
+      const structuralPath = structuralListReplayPath(entry);
+      const structuralInput = structuralPath
+        ? { inputFieldPath: structuralPath }
+        : {};
       const entryId = history.record(
         fenceSectionHistory(entry.sectionId, templateId, {
           label: "Content",
@@ -3689,6 +3721,7 @@ export function VisualEditorShell({
               return contentChangeRef.current?.(entry.sectionId, restore, {
                 historySourceGeneration,
                 historyAttempt: attempt,
+                ...structuralInput,
               });
             }
             noteHistoryStepAnswered(attempt, basisDraftGeneration);
@@ -3697,6 +3730,7 @@ export function VisualEditorShell({
             contentChangeRef.current?.(entry.sectionId, entry.props, {
               historySourceGeneration: entry.expectedSourceGeneration,
               historyAttempt: attempt,
+              ...structuralInput,
             }),
         }),
       );
@@ -3830,6 +3864,11 @@ export function VisualEditorShell({
      * is every Start frame.
      */
     servedContent?: PreviewServedContent | null;
+    /**
+     * D3 Hide: the nonce this round's page markers carry, as its ready named
+     * it (document navigation only); null when it named none.
+     */
+    boundaryNonce?: string | null;
   } | null>(null);
   /**
    * Astro basis ack (option B): what Core said about the latest snapshot it
@@ -3865,7 +3904,14 @@ export function VisualEditorShell({
     new Map<
       string,
       {
-        selection: ConfirmedAstroDesignSelection;
+        /**
+         * A confirmed selection, or (D3 Hide) a stored section's record as
+         * Core's binding view renders it once: its id, identity and digest.
+         */
+        selection: Pick<
+          ConfirmedAstroDesignSelection,
+          "sectionId" | "identity" | "componentDigest"
+        >;
         previewKey: string;
         readyRound: number;
       }
@@ -3914,6 +3960,17 @@ export function VisualEditorShell({
    * hint is evaluated again, by issuing its token once more.
    */
   const reissueAstroBasisAfterConfirmRef = useRef<() => void>(() => {});
+  /**
+   * D3 Hide (Codex review finding 9): issues each stored section's
+   * visibility basis on an Astro page, from Core's records; run after every
+   * preview message, on Core's answers and on a new view or Document.
+   * Idempotent per frame round, snapshot and record.
+   */
+  const issueAstroVisibilityBasesRef = useRef<() => void>(() => {});
+  /** The visibility token last issued per section key, and what it named. */
+  const astroVisibilityIssuedRef = useRef(
+    new Map<string, { signature: string; operationId: string }>(),
+  );
   const noteAstroContentBasisEvent = useCallback(
     (event: AstroContentBasisEvent) => {
       astroContentBasisRef.current = noteAstroContentBasis(
@@ -5331,6 +5388,25 @@ export function VisualEditorShell({
             recorder?.(template?.draftGeneration);
           }
         }
+        // A lost response bypassed the normal save callback. A read can
+        // prove the write landed, but only the frame can confirm its display.
+        if (
+          context.theme.framework === "astro" &&
+          (readAdvancedDocument ||
+            resolved.some(([, sent]) => contentEntryVisibilityIntent(sent) !== "none"))
+        ) {
+          previewContentSyncRef.current?.requestSync();
+          if (refusedAt) {
+            // This read deliberately bypassed the shared query. Refresh the
+            // panel from Core without overwriting newer accepted snapshots.
+            void queryClient.invalidateQueries({
+              queryKey: storefrontThemeQueries.detail(
+                context.storefront.id,
+                context.theme.id,
+              ).queryKey,
+            });
+          }
+        }
         if (readAdvancedDocument) {
           // Re-present the accepted generation before another input can use its
           // section token; the page-wide barrier waits for every ack.
@@ -5358,6 +5434,7 @@ export function VisualEditorShell({
       acceptReadTemplates,
       completeResetLink,
       context.storefront.id,
+      context.theme.framework,
       context.theme.id,
       markResetMoved,
       noteSavedListChange,
@@ -8251,6 +8328,31 @@ export function VisualEditorShell({
     astroBindingsQuery.data?.success === true
       ? astroBindingsQuery.data.data
       : null;
+  /**
+   * D3 Hide (Codex review finding 9): an Astro page's Sections panel rows,
+   * the sections its own Document stores, each with the eye and why it is
+   * off, from Core's view of the page. Null on another framework, or while
+   * the page has no Document of its own (nothing is stored to hide).
+   */
+  const astroBindingView = astroBindingViewRef.current;
+  const astroPageSections = useMemo(() => {
+    if (context.theme.framework !== "astro") return null;
+    if (
+      pageTemplateId === null ||
+      !activeTemplate ||
+      activeTemplate.id !== pageTemplateId
+    ) {
+      return null;
+    }
+    return astroPanelSections({
+      stored: activeTemplate.document.sections,
+      view: astroBindingView,
+    });
+  }, [activeTemplate, astroBindingView, context.theme.framework, pageTemplateId]);
+  // A new view or a stored visibility moved: the visibility bases follow.
+  useEffect(() => {
+    issueAstroVisibilityBasesRef.current();
+  }, [astroPageSections]);
   /**
    * Re-reads the view once a new document is on screen (plan v2 §5.1: the
    * reload after an Astro edit re-confirms explicitly). Not on every
@@ -12195,6 +12297,15 @@ export function VisualEditorShell({
                   .markRefused(filePath, res.message, workspaceScope);
                 throw new DesignStructureRefusedError(res.message);
               }
+              if (isHiddenSectionSourceRefusalCode(res.error)) {
+                // D3 Hide (D5): Core refused this source write for an Astro
+                // section the Document hides (its text names the section
+                // and the remedy). An answer: nothing was written, and the
+                // author's draft stays as it is.
+                useThemeWorkspaceStore
+                  .getState()
+                  .markRefused(filePath, res.message, workspaceScope);
+              }
               throw new Error(res.message);
             }
 
@@ -15165,6 +15276,80 @@ export function VisualEditorShell({
     ],
   );
 
+  /**
+   * D2 row 31: a new value for an `.astro` component's own string literal
+   * default, through Start's `code-default` save (`handleUnifiedSaveFile`):
+   * the same OCC (file id and version, source generation) and the same
+   * history. The editor cannot read `.astro` itself, so the literal's range
+   * is the one Core's binding view named for the source generation the
+   * selection was confirmed at. It is used only while the file the editor
+   * holds is that saved source and still has that very literal there; Core
+   * proves the default and its call sites again and writes its own patch.
+   */
+  const handleAstroSourceDefaultChange = useCallback(
+    (
+      target: Readonly<{
+        componentPath: string;
+        fieldKey: string;
+        value: string;
+        start: number;
+        end: number;
+      }>,
+      value: string,
+    ) => {
+      const filePath = target.componentPath;
+      if (refuseSectionTemplateWrite(filePath)) return;
+      const workspaceFile = useThemeWorkspaceStore
+        .getState()
+        .getWorkspaceFiles(workspaceScope.storefrontId, workspaceScope.themeId)[
+        filePath
+      ];
+      const savedSource = themeFiles.find(
+        (file) => file.path === filePath,
+      )?.content;
+      const currentSource = workspaceFile?.localContent ?? savedSource;
+      const literal = currentSource?.slice(target.start, target.end) ?? "";
+      const quote = literal[0];
+      if (
+        !currentSource ||
+        currentSource !== savedSource ||
+        (quote !== '"' && quote !== "'") ||
+        literal.length < 2 ||
+        literal[literal.length - 1] !== quote ||
+        // Only a literal with no escape in it is read here without a parser.
+        literal.includes("\\") ||
+        literal.slice(1, -1) !== target.value
+      ) {
+        toast.error(
+          "Cannot edit this code default: the component's source changed since it was selected. Save or discard code edits, then select the element again.",
+        );
+        return;
+      }
+      if (value === target.value) return;
+      const nextSource = patchStringLiteralAt(
+        currentSource,
+        { start: target.start, end: target.end, quote },
+        value,
+      );
+      void handleUnifiedSaveFile(filePath, nextSource, {
+        preserveCanvasPosition: true,
+        operation: "code-default",
+        codeDefault: {
+          componentPath: filePath,
+          fieldKey: target.fieldKey,
+          expectedCurrentDefault: target.value,
+          value,
+        },
+      });
+    },
+    [
+      handleUnifiedSaveFile,
+      refuseSectionTemplateWrite,
+      themeFiles,
+      workspaceScope,
+    ],
+  );
+
   const handleUpdateThemeFileStyle = useCallback(
     (
       filePath: string,
@@ -16498,6 +16683,7 @@ export function VisualEditorShell({
           ...(message.servedContent
             ? { servedContent: message.servedContent }
             : {}),
+          boundaryNonce: message.boundaryNonce ?? null,
         };
         frameTraceRef.current.say(
           `ready accepted ${presentationTraceScopeFields(presentationTraceScope())} acknowledges=${(message.capabilities ?? []).includes("section-presentation-ack-v1") ? "yes" : "no"} served=${message.servedInstance ? "named" : "unnamed"}`,
@@ -16561,6 +16747,7 @@ export function VisualEditorShell({
               // answered yet is asked about again on the answer (review
               // finding 2); never left saying "reload" on a confirmed basis.
               reissueAstroBasisAfterConfirmRef.current();
+              issueAstroVisibilityBasesRef.current();
             })
             .catch(() => {
               // Unanswered: the basis stays unconfirmed and Design says so.
@@ -17370,8 +17557,12 @@ export function VisualEditorShell({
       setFrameShowsOtherPage(frameOnAnotherRoute());
     // And an Astro re-derive waiting for the frame to say which page it
     // shows (review finding 3) is settled once it has.
-    const resumeAstroRederiveOnPage = () =>
+    const resumeAstroRederiveOnPage = () => {
       resumeAstroRederiveOnPageRef.current();
+      // D3 Hide: the stored sections' visibility bases, once the frame's
+      // round, page and snapshot allow them (idempotent).
+      issueAstroVisibilityBasesRef.current();
+    };
     window.addEventListener("message", handlePreviewSelection);
     window.addEventListener("message", noteFrameShowsOtherPage);
     window.addEventListener("message", resumeAstroRederiveOnPage);
@@ -18569,7 +18760,7 @@ export function VisualEditorShell({
         sectionPresentationKey(expected.templateId, expected.sectionId),
       );
       return latest
-        ? [{ sectionId: expected.sectionId, operationId: latest.operationId }]
+        ? [{ sectionId: expected.sectionId, operationId: latest.operationId, expected }]
         : [];
     });
   const presentationAckWatchFrame = () => {
@@ -18626,10 +18817,35 @@ export function VisualEditorShell({
         presentationTraceScope(),
         `ack wait expired after=${PREVIEW_PRESENTATION_ACK_RESEND_AFTER_MS}ms; re-sending once sections=${sections} ops=${ops}`,
       );
-      resendUnconfirmedPresentationRef.current(
-        new Set(waiting.map((entry) => entry.sectionId)),
-        () => presentationAckWatchIsCurrent(watch),
-      );
+      const frame = presentationAckWatchFrame();
+      if (frame && isAstroBasisFrame(frame.capabilities, previewContentRefreshRef.current)) {
+        // Astro has no props overlay. Repost only the unanswered request
+        // for this document. The normal ACK checks still decide readiness.
+        for (const { operationId, expected } of waiting) {
+          const pending = pendingSectionPresentationRef.current.get(operationId);
+          if (
+            !pending?.token.basis ||
+            pending.previewKey !== frame.previewKey ||
+            pending.readyRound !== frame.readyRound ||
+            pending.previewDocumentId !== frame.documentId ||
+            !expected.documentBasis ||
+            !presentationShowsWriteBasis(pending.token.documentBasis, [
+              expected.documentBasis.kind === "existing"
+                ? expected.documentBasis.draftGeneration
+                : undefined,
+            ])
+          ) continue;
+          postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
+            type: "morph:storefront-preview-confirm-section-basis",
+            presentationToken: pending.token,
+          });
+        }
+      } else {
+        resendUnconfirmedPresentationRef.current(
+          new Set(waiting.map((entry) => entry.sectionId)),
+          () => presentationAckWatchIsCurrent(watch),
+        );
+      }
       // Waits again from now, whether or not the re-send could post.
       schedulePresentationAckWatchRef.current();
       return;
@@ -19150,6 +19366,7 @@ export function VisualEditorShell({
       type: "morph:storefront-preview-confirm-section-basis",
       presentationToken: token,
     });
+    schedulePresentationAckWatchRef.current();
   };
   // Review finding 2: a click while the ready-time confirm is in flight is
   // refused for want of Core's answer, and the hint would outlive it. When
@@ -19171,6 +19388,146 @@ export function VisualEditorShell({
       return;
     }
     issueAstroBasisPresentationRef.current(focus.selection);
+  };
+  // D3 Hide (Codex review finding 9): a stored section's visibility basis,
+  // issued from Core's records, never from a selection. A hidden section has
+  // no boundary to select, so its Show is proven by the frame answering that
+  // its hidden mount (`morph:h2`) stands once and its boundary does not; a
+  // shown one's Hide by its boundary standing once and no hidden mount. The
+  // token is registered as the section's latest, as a selection's is, so the
+  // eye's write is proven and sent with Core's identity and digest exactly
+  // as a Design write is (`astroWriteIdentityForProof`). A shown section that
+  // is the selection is presented by the selection's own token.
+  issueAstroVisibilityBasesRef.current = () => {
+    if (context.theme.framework !== "astro") return;
+    const frame = previewFrameRecordRef.current;
+    if (
+      !frame ||
+      frame.previewKey !== previewKeyRef.current ||
+      frame.readyRound !== previewReadyRoundRef.current ||
+      frame.documentId === null ||
+      !frame.boundaryNonce
+    ) {
+      return;
+    }
+    if (documentNavigationRef.current && !frameShowsEditorPageRef.current()) {
+      return;
+    }
+    if (
+      pageTemplateId === null ||
+      !activeTemplate ||
+      activeTemplate.id !== pageTemplateId
+    ) {
+      return;
+    }
+    const routePath = search.routePath ?? "/";
+    const view = astroBindingViewRef.current;
+    if (!view || view.routePath !== routePath) return;
+    const requests = astroVisibilityBasisRequests({
+      stored: activeTemplate.document.sections,
+      view,
+      nonce: frame.boundaryNonce,
+    });
+    if (requests.length === 0) return;
+    const onPage =
+      astroSectionsOnPageRef.current.get(routePath) ?? new Set<string>();
+    for (const request of requests) onPage.add(request.sectionId);
+    astroSectionsOnPageRef.current.set(routePath, onPage);
+    const templateId =
+      routeTemplateIdsRef.current.get(pageTemplateId) ?? pageTemplateId;
+    const focus = astroDesignFocusRef.current;
+    for (const request of requests) {
+      if (
+        request.expect === "shown" &&
+        focus?.selection?.sectionId === request.sectionId
+      ) {
+        continue;
+      }
+      const sectionKey = sectionPresentationKey(templateId, request.sectionId);
+      const presentationRevision = presentationRevisionRef.current + 1;
+      const issued = astroBasisTokenFor({
+        capabilities: frame.capabilities,
+        contentRefresh: previewContentRefreshRef.current,
+        servedContent: frame.servedContent ?? null,
+        basis: astroContentBasisRef.current,
+        workspaceKey: `${context.storefront.id}:${context.theme.id}`,
+        templateId,
+        routePath,
+        sectionId: request.sectionId,
+        identity: request.identity,
+        presentationRevision,
+        expect: request.expect,
+      });
+      // Refused (no basis frame, or Core has not confirmed the snapshot
+      // yet): nothing is posted; asked again on the next message or answer.
+      if (issued.status !== "token") continue;
+      const token = issued.token;
+      const signature = JSON.stringify([
+        frame.previewKey,
+        frame.readyRound,
+        frame.documentId,
+        token.documentBasis,
+        token.basis,
+        request.componentDigest,
+      ]);
+      const previous = astroVisibilityIssuedRef.current.get(sectionKey);
+      const latest = latestSectionPresentationRef.current.get(sectionKey);
+      if (
+        previous?.signature === signature &&
+        (!latest || latest.operationId === previous.operationId)
+      ) {
+        continue;
+      }
+      presentationRevisionRef.current = presentationRevision;
+      const issuedFor = astroBasisIssuedRef.current;
+      for (const [operationId, entry] of issuedFor) {
+        if (
+          entry.previewKey !== frame.previewKey ||
+          entry.readyRound !== frame.readyRound
+        ) {
+          issuedFor.delete(operationId);
+        }
+      }
+      issuedFor.set(token.operationId, {
+        selection: {
+          sectionId: request.sectionId,
+          identity: request.identity,
+          componentDigest: request.componentDigest,
+        },
+        previewKey: frame.previewKey,
+        readyRound: frame.readyRound,
+      });
+      astroVisibilityIssuedRef.current.set(sectionKey, {
+        signature,
+        operationId: token.operationId,
+      });
+      for (const [operationId, pending] of pendingSectionPresentationRef.current) {
+        if (pending.sectionKey === sectionKey) {
+          pendingSectionPresentationRef.current.delete(operationId);
+        }
+      }
+      latestSectionPresentationRef.current.set(sectionKey, token);
+      acknowledgedSectionPresentationRef.current.delete(sectionKey);
+      pendingSectionPresentationRef.current.set(token.operationId, {
+        token,
+        sectionKey,
+        previewKey: frame.previewKey,
+        readyRound: frame.readyRound,
+        previewDocumentId: frame.documentId,
+      });
+      presentationTraceRef.current.record({
+        type: "posted",
+        scope: presentationTraceScope(),
+        token,
+        via: "edit",
+      });
+      postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
+        type: "morph:storefront-preview-confirm-section-basis",
+        presentationToken: token,
+      });
+      schedulePresentationAckWatchRef.current();
+    }
+    refreshSectionPresentationReady();
   };
   const syncPreviewSectionProps = useCallback(
     (
@@ -21320,15 +21677,42 @@ export function VisualEditorShell({
       },
     );
     const sectionId = selection.sectionId;
+    const accepted = acceptedSectionProps(sectionId);
+    // The accepted copy, not held input: Core checks the stored section.
+    const fields = astroInspectorFields(
+      selection,
+      capability?.fields ?? null,
+      accepted,
+    );
+    const sharedKeys = astroSharedInspectorFieldKeys(fields);
     return {
       sectionId,
       resetKey: `${pageTemplateId ?? ""}:${sectionId}:${selection.identity}`,
-      // The accepted copy, not held input: Core checks the stored section.
-      fields: astroInspectorFields(
-        selection,
-        capability?.fields ?? null,
-        acceptedSectionProps(sectionId),
-      ),
+      fields,
+      // D2 rows 25 to 27: Start's own controls for the proven lists and
+      // images, narrowed by Core's proof for this call site.
+      shared:
+        sharedKeys.size === 0
+          ? null
+          : {
+              sectionType: selection.sectionType,
+              componentRef: selection.componentRef,
+              props: accepted,
+              fields: sharedKeys,
+              positionFields: selection.positionFields ?? NO_POSITION_FIELDS,
+              // The proof an input is staged with (`handleSectionPropsChange`):
+              // the section's acknowledged basis, current for this draft.
+              listActionAllowed: () => {
+                const templateId = templateIdForSection(sectionId);
+                return (
+                  templateId !== null &&
+                  captureCurrentSectionPresentationProof(
+                    templateId,
+                    sectionId,
+                  ) !== null
+                );
+              },
+            },
       values: () => ({
         ...acceptedSectionProps(sectionId),
         ...heldContentForSection(sectionId),
@@ -21351,6 +21735,13 @@ export function VisualEditorShell({
           },
         ),
       onBlur: () => handleSectionContentBlur(sectionId),
+      onSourceDefaultChange: (field, value) => {
+        if (!field.sourceDefault) return;
+        handleAstroSourceDefaultChange(
+          { ...field.sourceDefault, fieldKey: field.key },
+          value,
+        );
+      },
       onOpenInCode: () => {
         const target = astroCodeTargetRef.current;
         if (target && target.identity === selection.identity) {
@@ -21364,6 +21755,9 @@ export function VisualEditorShell({
     acceptedSectionProps,
     astroDesignFocus,
     astroShownGeneration,
+    captureCurrentSectionPresentationProof,
+    templateIdForSection,
+    handleAstroSourceDefaultChange,
     effectiveThemeFiles,
     handleJumpToCode,
     handleSectionContentBlur,
@@ -22144,6 +22538,15 @@ export function VisualEditorShell({
         return;
       }
       if (!presentationProof) {
+        if (context.theme.framework === "astro") {
+          // No overlay can release a held Astro toggle. Keep the stored
+          // value and let the author press again after the page confirms.
+          previewContentSyncRef.current?.requestSync();
+          toast.warning(presentationHoldMessage(), {
+            id: "preview-presentation-syncing",
+          });
+          return;
+        }
         const key = contentKeyFor(templateId, sectionId);
         const blockedToggle = stageContentFields({
           pending: pendingPropsMapRef.current.get(key),
@@ -22277,6 +22680,7 @@ export function VisualEditorShell({
       handleSectionPropsChange,
       setHistoryStepBasis,
       invalidateSectionHistory,
+      context.theme.framework,
       sectionPropsSnapshot,
       commitSectionPending,
       activeTemplate,
@@ -25469,9 +25873,9 @@ export function VisualEditorShell({
               : undefined
           }
           onToggleSectionEnabled={
-            sectionsUnavailableForFramework
-              ? undefined
-              : handleSectionToggleEnabled
+            !sectionsUnavailableForFramework || astroPageSections
+              ? handleSectionToggleEnabled
+              : undefined
           }
           activeRoute={activeThemeRoute}
           routeStructurePending={routeStructurePending}
@@ -25496,6 +25900,7 @@ export function VisualEditorShell({
           onOpenThemeRouteCode={handleOpenThemeRouteCode}
           sectionsUnavailableForFramework={sectionsUnavailableForFramework}
           astroSectionNotice={astroDesignNotice}
+          astroSections={astroPageSections}
           onAddPage={
             sectionsUnavailableForFramework ? undefined : handleAddPage
           }
@@ -26205,7 +26610,9 @@ export function VisualEditorShell({
           themeFiles={effectiveThemeFiles}
           selection={editableSelection}
           listWriteStatuses={(() => {
-            const sectionId = editableSelection?.sectionId;
+            // An Astro section's lists are the confirmed selection's (D2).
+            const sectionId =
+              editableSelection?.sectionId ?? astroInspectorContent?.sectionId;
             const requestedTemplateId = sectionId
               ? templateIdForSection(sectionId)
               : null;

@@ -76,6 +76,11 @@
  * script sub-requests from the compile of that same module.
  */
 
+import {
+  ASTRO_HIDE_GUARD_VERSION,
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
+} from "./astro-hide-guard";
+
 /** The boundary candidate rule the markers and Core's verification share. */
 export const ASTRO_BOUNDARY_RULE_VERSION = 2;
 
@@ -375,23 +380,78 @@ export function astroPreviewLocatePluginSource(nonce: string): string {
           (attribute.name.type === "JSXNamespacedName" &&
             attribute.name.namespace.name + ":" + attribute.name.name.name === wanted)),
     );
-  // Where the alias import goes: on its own line before the closing fence,
-  // or, without a frontmatter, in a new one at the top. Null when the
+  // Where Morph's frontmatter lines go: on their own lines before the closing
+  // fence, or, without a frontmatter, in a new one at the top. Null when the
   // compiler's frontmatter range does not end in a fence.
-  const aliasImportEdit = (ast, source) => {
+  const frontmatterPlace = (ast, source) => {
     const frontmatter = ast.frontmatter;
-    if (!frontmatter || !(frontmatter.end > 0)) {
-      return { at: 0, end: 0, order: -1, text: "---\\n" + ALIAS_IMPORT + "\\n---\\n" };
-    }
+    if (!frontmatter || !(frontmatter.end > 0)) return { at: 0, open: true, lineBreak: "" };
     const at = frontmatter.end - 3;
     if (source.slice(at, frontmatter.end) !== "---") return null;
-    const lineBreak = source[at - 1] === "\\n" ? "" : "\\n";
-    return { at, end: at, order: -1, text: lineBreak + ALIAS_IMPORT + "\\n" };
+    return { at, open: false, lineBreak: source[at - 1] === "\\n" ? "" : "\\n" };
+  };
+  const frontmatterEdit = (place, lines) =>
+    place.open
+      ? { at: 0, end: 0, order: -1, text: "---\\n" + lines.join("\\n") + "\\n---\\n" }
+      : { at: place.at, end: place.at, order: -1, text: place.lineBreak + lines.join("\\n") + "\\n" };
+
+  // D3 Hide (category D2 design §2.4): Core's plan of guarded mounts, a
+  // generated workspace file. A page file it lists gets, in this same pass,
+  // its guards (only on the exact text Core planned them on) and a check
+  // that throws when the page's Document hides any section not guarded here.
+  // A plan that is missing or malformed, or a listed page this pass cannot
+  // transform, fails the response: a hidden section never renders.
+  const HIDE_PLAN_PATH = ${JSON.stringify(ASTRO_HIDE_PREVIEW_PLAN_PATH)};
+  const HIDE_VERSION = ${JSON.stringify(ASTRO_HIDE_GUARD_VERSION)};
+  const GATE = "MorphGate$" + NONCE;
+  const GATE_PAGE = "MorphGatePage$" + NONCE;
+  const GATE_ROUTE = "MorphGateRoute$" + NONCE;
+  const GATE_READ = "MorphGateRead$" + NONCE;
+  const GATE_SDK = "@morph/sdk/astro";
+  const HIDE_FAILED = "ASTRO_PREVIEW_HIDE_GUARD_FAILED: ";
+  const hideFailure = (detail) => new Error(HIDE_FAILED + detail);
+  const isOffset = (value) => Number.isSafeInteger(value) && value >= 0;
+  const validHidePage = (page) =>
+    Boolean(page) && typeof page === "object" &&
+    typeof page.path === "string" && page.path.startsWith("src/pages/") &&
+    typeof page.routePath === "string" && /^\\/[^\\[\\]\\n\\r]*$/.test(page.routePath) &&
+    Array.isArray(page.sites) &&
+    (page.sites.length === 0
+      ? page.sha256 === null && page.frontmatterEnd === null
+      : typeof page.sha256 === "string" && /^[0-9a-f]{64}$/.test(page.sha256) && isOffset(page.frontmatterEnd)) &&
+    page.sites.every(
+      (site) =>
+        Boolean(site) && typeof site === "object" && isOffset(site.start) && isOffset(site.end) &&
+        site.end > site.start && typeof site.slot === "string" && site.slot.length > 0,
+    );
+  const readHidePlan = async () => {
+    let text;
+    try {
+      text = await fs.promises.readFile(path.join(workspaceRoot, HIDE_PLAN_PATH), "utf8");
+    } catch {
+      throw hideFailure("the Live Preview has no Hide plan (" + HIDE_PLAN_PATH + ")");
+    }
+    let plan = null;
+    try {
+      plan = JSON.parse(text);
+    } catch {}
+    const valid =
+      Boolean(plan) && typeof plan === "object" && plan.version === HIDE_VERSION &&
+      Array.isArray(plan.pages) && plan.pages.every(validHidePage) &&
+      new Set(plan.pages.map((page) => page.path)).size === plan.pages.length &&
+      Boolean(plan.sources) && typeof plan.sources === "object" && !Array.isArray(plan.sources) &&
+      Object.entries(plan.sources).every(
+        ([file, digest]) => file.startsWith("src/") && typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest),
+      );
+    if (!valid) throw hideFailure("the Live Preview's Hide plan (" + HIDE_PLAN_PATH + ") is malformed");
+    return plan;
   };
 
   // The annotated copy and the source map of its edits back to the file
-  // \`sourceId\` names, or null for a file the compiler cannot parse.
-  function annotate(parse, source, relativePath, sourceId) {
+  // \`sourceId\` names, or null for a file the compiler cannot parse. \`hide\`
+  // is the file's entry in the Hide plan, or null. \`uncovered\` is null for a
+  // file the plan was made of, else every route path the plan lists.
+  function annotate(parse, source, relativePath, sourceId, hide, uncovered) {
     const { ast, diagnostics } = parse(source);
     if ((diagnostics || []).some((diagnostic) => diagnostic.severity === "error" || diagnostic.severity === 1)) {
       return null;
@@ -456,13 +516,11 @@ export function astroPreviewLocatePluginSource(nonce: string): string {
       }
     };
     visit(ast.body, true, false);
-    const importEdit =
-      relativePath.startsWith("src/pages/") && components.length > 0 && !source.includes(ALIAS)
-        ? aliasImportEdit(ast, source)
-        : null;
-    if (importEdit) {
+    const place = relativePath.startsWith("src/pages/") ? frontmatterPlace(ast, source) : null;
+    // Each marked boundary's id, by its source range.
+    const ids = new Map();
+    if (place && components.length > 0 && !source.includes(ALIAS)) {
       const wanted = new Set(boundaryCandidates(components, boundNames).map((range) => range.start + ":" + range.end));
-      let marked = 0;
       for (const component of components) {
         if (!wanted.has(component.start + ":" + component.end) || component.end > MAX_OFFSET) continue;
         const id = NONCE + ":" + RULE + ":" + sourceDigest + ":" + component.start + ":" + component.end;
@@ -470,16 +528,82 @@ export function astroPreviewLocatePluginSource(nonce: string): string {
         const close = "<" + ALIAS + ' set:html={"<!--/morph:s2 ' + id + '-->"} />';
         edits.push({ at: component.start, end: component.start, order: 1, text: component.inChildren ? open : "<>" + open });
         edits.push({ at: component.end, end: component.end, order: 0, text: component.inChildren ? close : close + "</>" });
-        marked++;
+        ids.set(component.start + ":" + component.end, id);
       }
-      if (marked > 0) edits.push(importEdit);
     }
+    const lines = ids.size > 0 ? [ALIAS_IMPORT] : [];
+    // Where the gate's lines go: a page's frontmatter, or, for a component
+    // the plan does not cover, its own (a new one when it has none).
+    const gatePlace = hide || uncovered ? place || frontmatterPlace(ast, source) : null;
+    if (hide || uncovered) {
+      if (!gatePlace) throw hideFailure(relativePath + " has no frontmatter its Hide check can be added to");
+      if (source.includes(GATE)) throw hideFailure(relativePath + " already uses the name " + GATE);
+      lines.push("import { morph as " + GATE + " } from " + JSON.stringify(GATE_SDK) + ";");
+    }
+    if (uncovered) {
+      // Codex D2 diff review, finding 7 (third): text the plan was not made
+      // of (another tab's sync, a file added since) was never judged as a
+      // reader of any page. While any Document the plan lists, or this
+      // address's own, hides a section, it is not served.
+      lines.push(
+        "for (const " + GATE_ROUTE + " of [..." + JSON.stringify(uncovered) + ", Astro.url.pathname]) {",
+        "  const " + GATE_READ + " = await " + GATE + ".pages.get(" + GATE_ROUTE + ");",
+        "  if (!Array.isArray(" + GATE_READ + "._hidden) || " + GATE_READ + "._hidden.length > 0) throw new Error(" +
+          JSON.stringify("ASTRO_PREVIEW_HIDE_UNGUARDED: " + relativePath + " is not the text this Live Preview's Hide plan was made of, and a section is hidden on ") +
+          " + " + GATE_ROUTE + ");",
+        "}",
+      );
+    }
+    if (hide) {
+      const frontmatterEnd = ast.frontmatter && ast.frontmatter.end > 0 ? ast.frontmatter.end : null;
+      // Guards only on the text Core planned them on, each the whole of one
+      // mount this parse finds where Core's did, at a template child
+      // position, none overlapping. Anything else guards nothing on the
+      // page, and the check below fails it while a section is hidden.
+      let guarded = [];
+      if (!uncovered && hide.sites.length > 0 && hide.sha256 === sourceDigest && hide.frontmatterEnd === frontmatterEnd) {
+        let previousEnd = frontmatterEnd;
+        for (const site of [...hide.sites].sort((a, b) => a.start - b.start)) {
+          const mount = components.find((component) => component.start === site.start && component.end === site.end);
+          if (!mount || !mount.inChildren || site.start < previousEnd) {
+            guarded = [];
+            break;
+          }
+          previousEnd = site.end;
+          guarded.push(site);
+        }
+      }
+      // {hidden ? <h2 marker> : (<>…the mount and its boundary…</>)}: while
+      // hidden the mount's expression is never evaluated. The h2 marker,
+      // only where the mount has a boundary, names the same instance.
+      for (const site of guarded) {
+        const id = ids.get(site.start + ":" + site.end);
+        const shown = id ? "<" + ALIAS + ' set:html={"<!--morph:h2 ' + id + '-->"} />' : "null";
+        edits.push({
+          at: site.start,
+          end: site.start,
+          order: 0.75,
+          text: "{" + GATE + ".pages.isHidden(" + GATE_PAGE + ", " + JSON.stringify(site.slot) + ") ? " + shown + " : (<>",
+        });
+        edits.push({ at: site.end, end: site.end, order: 0.25, text: "</>)}" });
+      }
+      const slots = [...new Set(guarded.map((site) => site.slot))].sort();
+      lines.push(
+        "const " + GATE_PAGE + " = await " + GATE + ".pages.get(" + JSON.stringify(hide.routePath) + ");",
+        "if (!Array.isArray(" + GATE_PAGE + "._hidden) || " + GATE_PAGE + "._hidden.some((id) => !" +
+          JSON.stringify(slots) + ".includes(id))) throw new Error(" +
+          JSON.stringify("ASTRO_PREVIEW_HIDE_UNGUARDED: a section hidden on " + hide.routePath + " has no guard in " + relativePath + " in this Live Preview") +
+          ");",
+      );
+    }
+    if (lines.length > 0) edits.push(frontmatterEdit(place || gatePlace, lines));
     // Every edit is on the unmodified source's offsets, applied through one
     // MagicString so its map follows each of them. Removals first; then, at
     // one offset, insertions in ascending order, each appended after the
-    // last: the alias import (order -1), a closing marker (0), an opening
-    // one (1), a location (3), which reads ...A<close><open>B..., the text
-    // the descending string splice before it produced byte for byte.
+    // last: the frontmatter lines (order -1), a closing marker (0), a Hide
+    // guard's end (0.25), a Hide guard's start (0.75), an opening marker (1),
+    // a location (3), which reads ...A<close>)}{…(<open>B...; without Hide,
+    // the text the descending string splice before it produced byte for byte.
     const text = new MagicString(source);
     for (const edit of edits) if (edit.end > edit.at) text.remove(edit.at, edit.end);
     const inserts = edits.filter((edit) => edit.text !== "").sort((a, b) => a.at - b.at || a.order - b.order);
@@ -504,18 +628,45 @@ export function astroPreviewLocatePluginSource(nonce: string): string {
       const segments = relative.split(path.sep);
       if (segments[0] !== "src" || segments.includes("node_modules")) return null;
       requireMagicString();
+      const relativePath = segments.join("/");
+      // A new plan reloads the file, even when its own text is unchanged:
+      // its coverage, and a page's guards, are the plan's.
+      if (this && typeof this.addWatchFile === "function") {
+        this.addWatchFile(path.join(workspaceRoot, HIDE_PLAN_PATH));
+      }
+      const plan = await readHidePlan();
+      const hide = relativePath.startsWith("src/pages/")
+        ? (plan.pages.find((page) => page.path === relativePath) ?? null)
+        : null;
       let source;
       try {
         source = await fs.promises.readFile(id, "utf8");
       } catch {
         return null;
       }
+      // Checked only where a Document could be hidden: a plan listing no
+      // page has none Core would hide.
+      const uncovered =
+        plan.pages.length > 0 && plan.sources[relativePath] !== sha256(source)
+          ? [...new Set(plan.pages.map((page) => page.routePath))].sort()
+          : null;
       try {
         compiler ??= await import("@astrojs/compiler-rs");
         // { code, map }: Vite starts the module's map chain with this map,
         // so Astro's compile map composes onto the author's file.
-        return annotate(compiler.parse, source, segments.join("/"), id);
-      } catch {
+        const annotated = annotate(compiler.parse, source, relativePath, id, hide, uncovered);
+        if (annotated === null && (hide || uncovered)) {
+          throw hideFailure(relativePath + " could not be parsed, so its Hide check cannot be added");
+        }
+        return annotated;
+      } catch (error) {
+        // A page the Hide plan lists, or a file it does not cover, is never
+        // served without its check.
+        if (hide || uncovered) {
+          throw error instanceof Error && error.message.startsWith(HIDE_FAILED)
+            ? error
+            : hideFailure(relativePath + ": " + (error instanceof Error ? error.message : String(error)));
+        }
         // The preview still runs unannotated; Astro reports its own errors.
         return null;
       }

@@ -436,3 +436,148 @@ export function astroCaseTheme(options: {
     },
   };
 }
+
+// ---------------------------------------------------------------- D2 lists
+// Appended for `e2e/astro-list-parity.spec.ts` (Astro M2 D2, rows 25 to 27
+// and 31): the same steps as above for a case selected by another element,
+// for a write a click makes, and for the Theme's own source file.
+
+/** The save a `code-default` edit goes through (Start's and Astro's). */
+export const FILE_SAVE = "saveStorefrontThemeFile";
+
+/**
+ * Start's own Inspector controls, mounted for an Astro section's proven
+ * lists and images (`data-astro-inspector-shared`).
+ */
+export const astroSharedInspector = (page: Page, sectionId: string) =>
+  page.locator(`[data-astro-inspector-shared="${sectionId}"]`);
+
+/**
+ * `selectCase` for a case whose section is selected by `target` (a list
+ * section has no `h1`): the same waits, the same proof.
+ */
+export async function selectCaseBy(
+  page: Page,
+  record: EditorRecord,
+  caseId: string,
+  sectionId: string,
+  target: string,
+): Promise<Locator> {
+  const frame = await liveFrame(page);
+  await ensureSelection(page, frame);
+  const acceptedBefore = acceptedBasisOps(record.lines).length;
+  await frame.locator(`[data-d3-case="${caseId}"] ${target}`).first().click();
+  const content = astroContent(page, sectionId);
+  await expect(content, `the Inspector opens ${sectionId}'s fields`).toBeVisible(
+    { timeout: 60_000 },
+  );
+  await expect
+    .poll(() => acceptedBasisOps(record.lines).length, {
+      timeout: 120_000,
+      message: `the editor takes the frame's applied ack for ${sectionId}`,
+    })
+    .toBeGreaterThan(acceptedBefore);
+  await page
+    .locator("[data-editor-inspector-panel]")
+    .getByRole("button", { name: "Content", exact: true })
+    .click();
+  return content;
+}
+
+/**
+ * `writeField` for a write an action makes (a list button, a chosen option,
+ * Undo, Redo): exactly one section write, answered by Core, carrying the
+ * identity and Core's digest, and then the reloaded page's own basis ack.
+ * Returns the write's body.
+ */
+export async function writeAfter(
+  page: Page,
+  record: EditorRecord,
+  act: () => Promise<void>,
+): Promise<string> {
+  const sentBefore = record.writes.length;
+  const answered = page.waitForResponse(
+    (response) => isServerFn(response.url(), SECTION_WRITE),
+    { timeout: 120_000 },
+  );
+  await act();
+  const answer = await answered;
+  expect(answer.ok(), "Core answered the write").toBe(true);
+  const acceptedAtAnswer = acceptedBasisOps(record.lines).length;
+  await expect
+    .poll(() => record.writes.length, {
+      timeout: 60_000,
+      message: "exactly one section write sent",
+    })
+    .toBe(sentBefore + 1);
+  const body = record.writes[sentBefore]!;
+  expect(body).toContain("componentDigest");
+  expect(body).toContain("identity");
+  await expect
+    .poll(() => acceptedBasisOps(record.lines).length, {
+      timeout: 120_000,
+      message: "the reloaded page acknowledges its basis again",
+    })
+    .toBeGreaterThan(acceptedAtAnswer);
+  return body;
+}
+
+/** One Theme source file as this run's D1 stores it, and the Theme's source generation. */
+export function storedThemeFile(
+  stateDir: string,
+  scope: ThemeScope,
+  path: string,
+): { content: string; version: number; sourceGeneration: number } {
+  const rows = queryLifecycleD1(
+    stateDir,
+    `SELECT f.content AS content, f.version AS version, t.source_generation AS sourceGeneration
+       FROM storefront_theme_files f
+       JOIN storefront_themes t ON t.id = f.theme_id
+      WHERE f.theme_id = ?1 AND f.path = ?2 AND f.deleted_at IS NULL`,
+    scope.themeId,
+    path,
+  ) as Array<{ content: string; version: number; sourceGeneration: number }>;
+  expect(rows, `${path} is stored once`).toHaveLength(1);
+  return rows[0]!;
+}
+
+/**
+ * The editor took the page's `applied` for `sectionId` on draft generation
+ * `generation`. After a write the page may reload more than once, and an
+ * earlier reload still acknowledges the generation before (Mac run
+ * d2a-list-4ac445b: a Redo pressed between the two was held, as any Astro
+ * write without the current basis is). The next action waits for this.
+ */
+export async function basisAckedAt(
+  record: EditorRecord,
+  sectionId: string,
+  generation: number,
+): Promise<void> {
+  const ack = new RegExp(
+    `ack accepted op=section-basis-[0-9]+ section=${sectionId}.*basis=existing:${generation} .*status=applied`,
+  );
+  try {
+    await expect
+      .poll(() => record.lines.some((line) => ack.test(line)), {
+        timeout: 120_000,
+        message: `the page acknowledges ${sectionId} on draft generation ${generation}`,
+      })
+      .toBe(true);
+  } catch (error) {
+    // What the editor's presentation trace said instead, so a failed wait
+    // names the answer it got (or that none came), not only the timeout.
+    const said = record.lines
+      .filter((line) => line.includes(`section=${sectionId}`))
+      .slice(-12);
+    const recent = record.lines.slice(-12);
+    throw new Error(
+      [
+        error instanceof Error ? error.message : String(error),
+        `presentation trace for ${sectionId} (last ${said.length}):`,
+        ...said,
+        `presentation trace, last ${recent.length} lines:`,
+        ...recent,
+      ].join("\n"),
+    );
+  }
+}

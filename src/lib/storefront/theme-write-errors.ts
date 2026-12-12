@@ -150,3 +150,57 @@ export const SHOW_AGAIN_DOCUMENT_INVALID = "SHOW_AGAIN_DOCUMENT_INVALID";
  * stored twice. Nothing is written (`show-section-again.ts`).
  */
 export const SHOW_AGAIN_VALUE_NOT_PRESERVED = "SHOW_AGAIN_VALUE_NOT_PRESERVED";
+
+/**
+ * D3 Hide (D5) on an Astro Theme: a source write (save, delete, page add or
+ * delete, workspace rollback) refused because a hidden section would be
+ * left unguarded (`THEME_HIDDEN_SECTION_UNGUARDED`, whose text names the
+ * section and the remedy), because the `.astro` parser could not judge it
+ * now (`THEME_HIDDEN_SECTIONS_UNCONFIRMABLE`, retryable), or because a
+ * section was hidden or shown while it was judged
+ * (`CONFLICT_HIDDEN_SECTIONS_CHANGED`, retryable). The DAL raises each as
+ * `CODE: text`.
+ */
+export const THEME_HIDDEN_SECTION_UNGUARDED = "THEME_HIDDEN_SECTION_UNGUARDED";
+export const THEME_HIDDEN_SECTIONS_UNCONFIRMABLE =
+  "THEME_HIDDEN_SECTIONS_UNCONFIRMABLE";
+export const CONFLICT_HIDDEN_SECTIONS_CHANGED =
+  "CONFLICT_HIDDEN_SECTIONS_CHANGED";
+
+export type HiddenSectionSourceRefusalCode =
+  | typeof THEME_HIDDEN_SECTION_UNGUARDED
+  | typeof THEME_HIDDEN_SECTIONS_UNCONFIRMABLE
+  | typeof CONFLICT_HIDDEN_SECTIONS_CHANGED;
+
+/**
+ * Reads one of those refusals out of a source write's error message: its
+ * code and the text the author is shown (the words after the code). Null
+ * for any other message.
+ */
+export function parseHiddenSectionSourceRefusal(
+  message: string,
+): Readonly<{ code: HiddenSectionSourceRefusalCode; text: string }> | null {
+  for (const code of [
+    THEME_HIDDEN_SECTION_UNGUARDED,
+    THEME_HIDDEN_SECTIONS_UNCONFIRMABLE,
+    CONFLICT_HIDDEN_SECTIONS_CHANGED,
+  ] as const) {
+    const at = message.indexOf(`${code}: `);
+    if (at >= 0) {
+      const text = message.slice(at + code.length + 2).trim();
+      if (text) return { code, text };
+    }
+  }
+  return null;
+}
+
+/** Whether a server answer's `error` is one of those refusals. */
+export function isHiddenSectionSourceRefusalCode(
+  code: string | undefined | null,
+): code is HiddenSectionSourceRefusalCode {
+  return (
+    code === THEME_HIDDEN_SECTION_UNGUARDED ||
+    code === THEME_HIDDEN_SECTIONS_UNCONFIRMABLE ||
+    code === CONFLICT_HIDDEN_SECTIONS_CHANGED
+  );
+}

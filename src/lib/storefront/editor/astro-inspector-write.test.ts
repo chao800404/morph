@@ -5,7 +5,9 @@ import type { ConfirmedAstroDesignSelection } from "./astro-design-focus";
 import {
   astroBasisProofCurrent,
   astroInspectorFields,
+  astroSharedInspectorFieldKeys,
   astroWriteIdentityForProof,
+  structuralListReplayPath,
 } from "./astro-inspector-write";
 
 /**
@@ -317,16 +319,168 @@ describe("astroInspectorFields", () => {
     ]);
   });
 
-  it("a field Design cannot edit as text yet is listed for Code, with no input", () => {
+  // D2 (rows 25 to 27). This case used to expect a proven image to be
+  // listed for Code (`unsupported-type`): Design edited only plain text on
+  // Astro then. A proven image now gets Start's own control.
+  it("a proven image gets Start's control, and a type Design does not edit is listed for Code", () => {
     const fields = astroInspectorFields(
-      selection({ fields: ["title", "subtitle", "image"] }),
-      declaration,
+      selection({ fields: ["title", "subtitle", "image", "cta", "body"] }),
+      {
+        ...declaration,
+        cta: { type: "link", label: "CTA" },
+        body: { type: "richtext", label: "Body" },
+      },
     );
     expect(fields).toEqual([
       { key: "title", label: "Title", input: "text", codeOnly: null },
       { key: "subtitle", label: "Subtitle", input: "textarea", codeOnly: null },
-      { key: "image", label: "Image", input: null, codeOnly: "unsupported-type" },
+      { key: "image", label: "Image", input: "image", codeOnly: null },
+      { key: "cta", label: "CTA", input: null, codeOnly: "unsupported-type" },
+      { key: "body", label: "Body", input: null, codeOnly: "unsupported-type" },
     ]);
+  });
+
+  describe("a list (D2 rows 25, 26)", () => {
+    const lists = {
+      items: {
+        type: "array",
+        label: "Items",
+        fields: {
+          title: { type: "text" },
+          image: { type: "image" },
+          imagePosition: { type: "text" },
+        },
+      },
+    } as const;
+    const claimed = selection({ declaredFields: ["items"], fields: ["items"] });
+
+    it("gets Start's list control when Core proves it and the Document stores its rows", () => {
+      expect(astroInspectorFields(claimed, lists, { items: [] })).toEqual([
+        { key: "items", label: "Items", input: "array", codeOnly: null },
+      ]);
+      expect(
+        astroSharedInspectorFieldKeys(
+          astroInspectorFields(claimed, lists, { items: [{ id: "a" }] }),
+        ),
+      ).toEqual(new Set(["items"]));
+    });
+
+    it("is controlled by code when Core does not prove it for this call site", () => {
+      expect(
+        astroInspectorFields(
+          selection({ declaredFields: ["items"], fields: [] }),
+          lists,
+          { items: [] },
+        ),
+      ).toEqual([
+        {
+          key: "items",
+          label: "Items",
+          input: null,
+          codeOnly: "controlled-by-code",
+        },
+      ]);
+    });
+
+    it("gets no control while the Document stores no rows for it: the page shows the component's own", () => {
+      for (const stored of [undefined, null, {}, { items: "x" }]) {
+        expect(astroInspectorFields(claimed, lists, stored)).toEqual([
+          {
+            key: "items",
+            label: "Items",
+            input: null,
+            codeOnly: "unstored-list",
+          },
+        ]);
+      }
+    });
+
+    it("keeps Start's list control when a row declares a select (items[].imagePosition)", () => {
+      const withSelect = {
+        items: {
+          type: "array",
+          label: "Items",
+          fields: {
+            title: { type: "text" },
+            image: { type: "image" },
+            imagePosition: { type: "select" },
+          },
+        },
+      } as const;
+      expect(astroInspectorFields(claimed, withSelect, { items: [] })).toEqual([
+        { key: "items", label: "Items", input: "array", codeOnly: null },
+      ]);
+    });
+
+    it("gets no control when a row holds a field Design does not edit on Astro, or no row shape resolved", () => {
+      const refused = [
+        {
+          key: "items",
+          label: "items",
+          input: null,
+          codeOnly: "unsupported-type",
+        },
+      ];
+      // `select` used to be in this list: a declared `items[].imagePosition`
+      // select then took text edits and reorder away from the whole list.
+      // Design §1.1 includes nested selects, and Q4's refusal is on
+      // top-level fields only (the next case), so a row select is edited
+      // with Start's row control.
+      for (const rowType of ["number", "boolean", "link", "url"]) {
+        expect(
+          astroInspectorFields(
+            claimed,
+            {
+              items: {
+                type: "array",
+                fields: { title: { type: "text" }, other: { type: rowType } },
+              },
+            },
+            { items: [] },
+          ),
+        ).toEqual(refused);
+      }
+      expect(
+        astroInspectorFields(
+          claimed,
+          { items: { type: "array" } },
+          { items: [] },
+        ),
+      ).toEqual(refused);
+    });
+  });
+
+  // Owner decision Q4: on Astro a number, a boolean and a select stay
+  // controlled by code, proven or not, stored or not. No input, so no write.
+  it("number, boolean and select stay deferred: no input, whatever Core proves", () => {
+    const deferred = {
+      count: { type: "number", label: "Count" },
+      featured: { type: "boolean", label: "Featured" },
+      tone: { type: "select", label: "Tone" },
+    } as const;
+    for (const fields of [["count", "featured", "tone"], []]) {
+      expect(
+        astroInspectorFields(selection({ fields }), deferred, {
+          count: 3,
+          featured: true,
+          tone: "loud",
+        }),
+      ).toEqual([
+        { key: "count", label: "Count", input: null, codeOnly: "deferred-type" },
+        {
+          key: "featured",
+          label: "Featured",
+          input: null,
+          codeOnly: "deferred-type",
+        },
+        { key: "tone", label: "Tone", input: null, codeOnly: "deferred-type" },
+      ]);
+    }
+    expect(
+      astroSharedInspectorFieldKeys(
+        astroInspectorFields(selection({ fields: ["count"] }), deferred),
+      ).size,
+    ).toBe(0);
   });
 
   // D3 row 5: `<Hero title="Code literal" {...hero} />` claims `title` only
@@ -376,5 +530,149 @@ describe("astroInspectorFields", () => {
 
   it("no declaration means no input at all", () => {
     expect(astroInspectorFields(selection(), null)).toEqual([]);
+  });
+  // D2 row 31: a declared text field this call site does not take from the
+  // section, whose value on screen Core proved is the component's own
+  // string literal default, gets Start's code-default edit. Never a field
+  // the section provides, and never a deferred or unsupported type.
+  describe("a component code default (D2 row 31)", () => {
+    const sourceDefaults = {
+      componentPath: "src/components/Hero.astro",
+      fields: {
+        subtitle: { value: "Default subtitle", start: 40, end: 58 },
+        title: { value: "Default title", start: 10, end: 25 },
+        image: { value: "/x.png", start: 70, end: 78 },
+        count: { value: "3", start: 80, end: 83 },
+      },
+    };
+    const declared = {
+      ...declaration,
+      count: { type: "number", label: "Count" },
+    } as const;
+
+    it("offers the code default of an unclaimed text field, with its file and range", () => {
+      const fields = astroInspectorFields(
+        selection({ fields: ["title"], sourceDefaults }),
+        declared,
+      );
+      expect(fields).toEqual([
+        // Claimed: this page's content, whatever default the source states.
+        { key: "title", label: "Title", input: "text", codeOnly: null },
+        {
+          key: "subtitle",
+          label: "Subtitle",
+          input: "code-default",
+          codeOnly: null,
+          sourceDefault: {
+            componentPath: "src/components/Hero.astro",
+            value: "Default subtitle",
+            start: 40,
+            end: 58,
+          },
+        },
+        // Not text: controlled by code, as before.
+        {
+          key: "image",
+          label: "Image",
+          input: null,
+          codeOnly: "controlled-by-code",
+        },
+        // Deferred (Q4), default or not.
+        { key: "count", label: "Count", input: null, codeOnly: "deferred-type" },
+      ]);
+    });
+
+    it("stays controlled by code where Core proved no default", () => {
+      expect(
+        astroInspectorFields(selection({ fields: ["title"] }), declaration)[1],
+      ).toEqual({
+        key: "subtitle",
+        label: "Subtitle",
+        input: null,
+        codeOnly: "controlled-by-code",
+      });
+    });
+
+    it("is not offered for a literal before the spread the section does not hold: the literal shows there", () => {
+      const fields = astroInspectorFields(
+        selection({
+          fields: ["title", "subtitle"],
+          ownKeyFields: ["subtitle"],
+          sourceDefaults,
+        }),
+        declaration,
+        { title: "T" },
+      );
+      expect(fields[1]).toEqual({
+        key: "subtitle",
+        label: "Subtitle",
+        input: null,
+        codeOnly: "controlled-by-code",
+      });
+    });
+  });
+});
+
+// D2 row 26: an Inspector reorder is undone and redone as one change to its
+// list. Only a write that was exactly one list action on a top-level list.
+describe("structuralListReplayPath", () => {
+  const field = { value: [], sourceGeneration: 1 };
+  it("names the list of a write that was one list action and nothing else", () => {
+    expect(
+      structuralListReplayPath({
+        props: { items: [{ id: "b" }, { id: "a" }] },
+        fields: { items: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBe("items");
+  });
+
+  it("names nothing for a row field edit, a plain field, or a list no action named", () => {
+    expect(
+      structuralListReplayPath({
+        props: { items: [{ id: "a", title: "x" }] },
+        fields: { "items.0.title": field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { title: "x" },
+        fields: { title: field },
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { items: [] },
+        fields: { items: field },
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({ props: { items: [] }, listActionPaths: ["items"] }),
+    ).toBeUndefined();
+  });
+
+  it("names nothing when the write carried anything besides the list", () => {
+    expect(
+      structuralListReplayPath({
+        props: { items: [], title: "x" },
+        fields: { items: field, title: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { items: [], title: "x" },
+        fields: { items: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
+    expect(
+      structuralListReplayPath({
+        props: { items: "not a list" },
+        fields: { items: field },
+        listActionPaths: ["items"],
+      }),
+    ).toBeUndefined();
   });
 });

@@ -215,9 +215,11 @@ describe("partitionPublishHiddenItems and the publish refusal (M3 Hide step 1)",
     );
   });
 
-  it("refuses every hidden section of a Theme that is not Start, Pages included", () => {
+  // Astro templates are judged on their source since D3
+  // (section-hide-check.astro.test.ts).
+  it("refuses every hidden section of a Theme that is neither Start nor Astro, Pages included", () => {
     const result = partitionPublishHiddenItems({
-      framework: "astro",
+      framework: "other-framework",
       items: [
         item("template", "the index page", ["hero"]),
         item("page", 'the Page "About" (/pages/about)', ["promo"]),
@@ -225,7 +227,7 @@ describe("partitionPublishHiddenItems and the publish refusal (M3 Hide step 1)",
     });
     expect(result.sourceChecked).toEqual([]);
     expect(refusal(result)).toBe(
-      `PUBLISH_HIDDEN_SECTION_UNSUPPORTED: Morph cannot hide sections on Astro Themes yet, so it cannot confirm these hidden sections would be left out of the live site and will not publish them: "hero" on the index page (framework-not-supported); "promo" on the Page "About" (/pages/about) (framework-not-supported). They cannot be shown again from the editor yet; contact support to show them again. The live site is unchanged.`,
+      `PUBLISH_HIDDEN_SECTION_UNSUPPORTED: Morph cannot hide sections on other-framework Themes yet, so it cannot confirm these hidden sections would be left out of the live site and will not publish them: "hero" on the index page (framework-not-supported); "promo" on the Page "About" (/pages/about) (framework-not-supported). They cannot be shown again from the editor yet; contact support to show them again. The live site is unchanged.`,
     );
   });
 

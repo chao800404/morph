@@ -111,9 +111,10 @@ export type HideRefusalReason =
    */
   | "custom-build"
   /**
-   * The Theme's recorded framework is not Start. This classifier reads
-   * Start source only, so the write boundary refuses such a hide before
-   * calling it (until M3 P5).
+   * The Theme's recorded framework is neither Start nor Astro. This
+   * classifier reads Start source; an Astro Theme is judged by its own Hide
+   * plan (`astroHidePlanVerdict`), and any other framework's hide is refused
+   * at the write boundary before anything is read.
    */
   | "framework-not-supported";
 
@@ -197,7 +198,7 @@ const MESSAGES: Readonly<Record<HideRefusalReason, string>> = {
   "legacy-shell": `${PREFIX}: this part of the Theme does not read its sections from the page content, so hiding would have no effect.`,
   "no-call-site": `${PREFIX}: Morph could not find where the page renders it.`,
   "source-unconfirmed": `${PREFIX}: the Theme source has errors Morph cannot analyse.`,
-  "framework-not-supported": `${PREFIX}: hiding is only supported on TanStack Start pages so far. Edit it in Code mode.`,
+  "framework-not-supported": `${PREFIX}: hiding is only supported on TanStack Start and Astro pages so far. Edit it in Code mode.`,
   "starter-upgrade-required": `${PREFIX}: this Theme still has an older Starter's ${THEME_CONTENT_MODULE_PATH}, which shows sections with their defaults when the page content cannot be read. Upgrade the Theme to the current Starter, then hide it.`,
   "custom-build": `${PREFIX}: this Theme changes how it is built, so Morph cannot confirm what the live site would run.`,
   "unguarded-mount": `${PREFIX}: the Theme renders this section's component somewhere without its content, so it would still show there, with its defaults.`,

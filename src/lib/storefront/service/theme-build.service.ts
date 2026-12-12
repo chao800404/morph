@@ -6,6 +6,10 @@ import type { ThemeBuildTerminator } from "@/lib/storefront/compiler/theme-build
 import { isTerminalThemeBuildStatus } from "@/lib/storefront/theme-build-status";
 import { materializeThemeBuildInput } from "@/lib/storefront/compiler/theme-build-materializer";
 import type {
+  AstroHideBuildPlanner,
+  AstroHidePlanResult,
+} from "@/lib/storefront/theme-framework/astro-hide-plan";
+import type {
   ThemeBuildRunner,
   ThemeBuildRunnerResult,
 } from "@/lib/storefront/compiler/theme-build-runner.types";
@@ -83,7 +87,57 @@ export class ThemeBuildService {
     private readonly readBinaryFile: (digest: string) => Promise<Uint8Array> = (
       digest,
     ) => themeSourceStore.readBinaryFile(digest),
+    /**
+     * D3: plans an Astro build's Hide guards with the `.astro` parser
+     * (`planAstroHideGuards`). Absent, an Astro build is refused: its
+     * identity names the guard (`nativeAstroCompilerIdentity`), so it is
+     * never built without one.
+     */
+    private readonly astroHidePlanner?: AstroHideBuildPlanner,
   ) {}
+
+  /**
+   * D3: an Astro build's files with every page the Hide plan guards replaced
+   * by its guarded text (`astro-hide-plan.ts`), planned on these very files,
+   * which the build's input hash already names. The runner's synchronous
+   * plan (`planNativeAstroBuild`) has no parser, so the guards are computed
+   * here. Any doubt refuses the build: never an artifact whose identity
+   * names a guard it does not carry.
+   */
+  private async guardAstroBuildFiles(
+    files: StorefrontThemeBuildInput["files"],
+  ): Promise<
+    | Readonly<{ ok: true; files: StorefrontThemeBuildInput["files"] }>
+    | Readonly<{ ok: false; message: string }>
+  > {
+    const unavailable = (detail: string) => ({
+      ok: false as const,
+      message: `ASTRO_HIDE_PLAN_UNAVAILABLE: Morph could not plan this Theme's hidden sections (${detail}). The source is not at fault: try again.`,
+    });
+    if (!this.astroHidePlanner) {
+      return unavailable("this server has no .astro parser for builds");
+    }
+    let result: AstroHidePlanResult;
+    try {
+      result = await this.astroHidePlanner(
+        files.map(({ path, content }) => ({ path, content })),
+      );
+    } catch (error) {
+      return unavailable(error instanceof Error ? error.message : String(error));
+    }
+    if (!result.ok) return unavailable(result.detail);
+    const paths = new Set(files.map((file) => file.path));
+    for (const path of result.guarded.keys()) {
+      if (!paths.has(path)) return unavailable(`${path} is not in the build`);
+    }
+    return {
+      ok: true,
+      files: files.map((file) => {
+        const guarded = result.guarded.get(file.path);
+        return guarded === undefined ? file : { ...file, content: guarded };
+      }),
+    };
+  }
 
   /**
    * High-level entry point: requests or orchestrates a theme preview build.
@@ -412,6 +466,37 @@ export class ThemeBuildService {
           },
         },
       );
+    }
+
+    // Stage 2b (D3): an Astro build carries the Hide guards its identity
+    // names. Planned after the input hash, which names the source the plan
+    // is a function of, and before the build starts, so a refusal leaves
+    // nothing running.
+    if (buildInput.framework === "astro") {
+      const guarded = await this.guardAstroBuildFiles(buildInput.files);
+      if (!guarded.ok) {
+        const current = await this.dal.getBuild(
+          params.storefrontId,
+          params.themeId,
+          params.buildId,
+        );
+        if (current && current.status !== "queued") {
+          return current;
+        }
+        return await this.dal.markBuildFailed(
+          params.storefrontId,
+          params.themeId,
+          params.buildId,
+          {
+            errorMessage: guarded.message,
+            diagnosticsJson: {
+              stage: "astro-hide-plan",
+              error: guarded.message,
+            },
+          },
+        );
+      }
+      buildInput = { ...buildInput, files: guarded.files };
     }
 
     // Stage 3: Transition queued -> building with atomic identity freeze.

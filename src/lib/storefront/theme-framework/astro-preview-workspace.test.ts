@@ -7,6 +7,12 @@ import {
   THEME_PREVIEW_START_WORKER_PATH,
 } from "../compiler/theme-preview-start-runtime";
 import type { PlanThemeWorkspaceInput } from "../compiler/theme-sandbox-workspace";
+import { refuseThemeWorkspacePath } from "../compiler/theme-workspace-path";
+import {
+  ASTRO_HIDE_GUARD_VERSION,
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
+} from "./astro-hide-guard";
+import { astroHidePreviewPlanText } from "./astro-hide-plan";
 import {
   astroConfig,
   astroThemeFiles,
@@ -203,6 +209,63 @@ describe("an Astro Live Preview workspace", () => {
       }),
     ).plan.workspaceFingerprint;
     expect(one).not.toBe(two);
+  });
+});
+
+describe("an Astro Live Preview workspace and Hide (D3)", () => {
+  it("lays out Core's Hide plan, and without one every page unguarded", () => {
+    const files = astroThemeFiles();
+    const { file } = planned(files);
+    const failClosed = JSON.parse(file(ASTRO_HIDE_PREVIEW_PLAN_PATH)!) as {
+      version: string;
+      pages: { path: string; sites: unknown[]; sha256: unknown }[];
+    };
+    expect(failClosed.version).toBe(ASTRO_HIDE_GUARD_VERSION);
+    expect(failClosed.pages.length).toBeGreaterThan(0);
+    for (const page of failClosed.pages) {
+      expect(page).toMatchObject({ sites: [], sha256: null });
+    }
+    // Nothing covered either: every .astro file is checked (finding 7).
+    expect((failClosed as unknown as { sources: unknown }).sources).toEqual({});
+    const plan = {
+      version: ASTRO_HIDE_GUARD_VERSION,
+      pages: [
+        {
+          path: "src/pages/index.astro",
+          routePath: "/",
+          sha256: "a".repeat(64),
+          frontmatterEnd: 3,
+          sites: [{ start: 10, end: 20, slot: "hero" }],
+        },
+      ],
+      sources: { "src/pages/index.astro": "a".repeat(64) },
+    } as const;
+    const given = planAstroPreviewWorkspace(input(files, { astroHidePlan: plan }));
+    if (!given.ok) throw new Error(given.errorMessage);
+    expect(
+      (
+        given.workspaceFiles.find(
+          (entry) => entry.path === `/workspace/${ASTRO_HIDE_PREVIEW_PLAN_PATH}`,
+        ) as { content: string }
+      ).content,
+    ).toBe(astroHidePreviewPlanText(plan));
+  });
+
+  it("never takes the plan from the Theme", () => {
+    expect(
+      planAstroPreviewWorkspace(
+        input([
+          ...astroThemeFiles(),
+          { path: ASTRO_HIDE_PREVIEW_PLAN_PATH, content: "{}" },
+        ]),
+      ),
+    ).toMatchObject({
+      ok: false,
+      errorMessage: expect.stringMatching(/^NATIVE_RESERVED_PATH: /),
+    });
+    expect(refuseThemeWorkspacePath(ASTRO_HIDE_PREVIEW_PLAN_PATH)).toMatch(
+      /^RESERVED_THEME_BUILD_PATH: /,
+    );
   });
 });
 

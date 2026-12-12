@@ -126,6 +126,11 @@ export const EDITOR_SHARDS = [
     // same file gates, so it skips on every shard. Its exact tests are
     // listed in scripts/container-acceptance-targets/astro-layout-inline.mjs.
     "astro-layout-inline-acceptance.spec.ts",
+    // Astro D2 runs on the container with its parser binding. Each spec
+    // has an exact title target under scripts/container-acceptance-targets.
+    "astro-hide-acceptance.spec.ts",
+    "astro-list-parity.spec.ts",
+    "astro-render-modes.spec.ts",
     "astro-preview-container.spec.ts",
     "astro-publish-acceptance.spec.ts",
     "authored-content.spec.ts",

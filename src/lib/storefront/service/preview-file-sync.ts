@@ -7,7 +7,7 @@ import { fenceFor } from "../compiler/preview-write-fence";
 import { isThemeSourceOnlyPath } from "../compiler/theme-start-toolchain";
 import {
   isMorphWorkspaceStatePath,
-  isReservedWorkspaceDirectoryPath,
+  isReservedWorkspaceSourcePath,
   isWorkspaceGeneratedThemePath,
 } from "../compiler/theme-workspace-path";
 
@@ -20,7 +20,7 @@ import {
  * where Morph's code in the workspace leaves records for the Host and where
  * a local dev server keeps Vite's cache. So is any other Theme file under
  * `.morph/` or `.wrangler/`, which the native planner reserves whole
- * (`isReservedWorkspaceDirectoryPath`): a saved
+ * (`isReservedWorkspaceSourcePath`): a saved
  * `.morph/vite.preview.config.ts` would otherwise replace the generated
  * config of a running own-config preview, and Vite would reload it without
  * any planning.
@@ -30,7 +30,7 @@ export function isPreviewSyncSkippedPath(path: string): boolean {
     isWorkspaceGeneratedThemePath(path) ||
     isThemeSourceOnlyPath(path) ||
     isMorphWorkspaceStatePath(path) ||
-    isReservedWorkspaceDirectoryPath(path)
+    isReservedWorkspaceSourcePath(path)
   );
 }
 
@@ -95,6 +95,15 @@ export async function syncPreviewFiles(args: {
     sourceFiles: readonly PreviewFileWrite[],
   ): readonly { path: string; content: unknown }[];
   isGenerated(path: string): boolean;
+  /**
+   * Files Morph generates from the whole snapshot this sync lays out (an
+   * Astro site's Hide plan), given every saved text file of that snapshot
+   * with the tab's files in place. Written with the sync as derived files,
+   * ordered by its generation like any other derived file.
+   */
+  derive?(
+    snapshot: readonly PreviewFileWrite[],
+  ): Promise<readonly PreviewFileWrite[]>;
   write(
     files: readonly FencedPreviewFileWrite[],
     /** The generation `readSaved` returned with the files checked here. */
@@ -158,6 +167,24 @@ export async function syncPreviewFiles(args: {
             derived: true,
           },
     );
+  }
+
+  if (args.derive) {
+    const sent = new Map(args.files.map((file) => [file.path, file.content]));
+    const snapshot = [
+      ...sourceFiles
+        .filter((file) => !sent.has(file.path))
+        .map(({ path, content }) => ({ path, content })),
+      ...args.files.map(({ path, content }) => ({ path, content })),
+    ];
+    for (const file of await args.derive(snapshot)) {
+      writable.push({
+        path: file.path,
+        content: file.content,
+        fence: 0,
+        derived: true,
+      });
+    }
   }
 
   // The check above is against the database when it was read; the fence is

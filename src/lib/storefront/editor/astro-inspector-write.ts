@@ -98,7 +98,17 @@ export function astroBasisProofCurrent(args: {
  */
 export function astroWriteIdentityForProof(args: {
   token: SectionPresentationToken;
-  issued: ConfirmedAstroDesignSelection | undefined;
+  /**
+   * What the token was issued for: a confirmed selection, or (D3 Hide) a
+   * stored section's visibility basis named from Core's instance. Only its
+   * section, identity and Core's digest are read.
+   */
+  issued:
+    | Pick<
+        ConfirmedAstroDesignSelection,
+        "sectionId" | "identity" | "componentDigest"
+      >
+    | undefined;
   sectionId: string;
 }): Readonly<{ identity: string; componentDigest: string }> | null {
   const basis = args.token.basis;
@@ -118,20 +128,83 @@ export function astroWriteIdentityForProof(args: {
 export type AstroInspectorField = Readonly<{
   key: string;
   label: string;
-  /** The input it gets; null when `codeOnly` says why there is none. */
-  input: "text" | "textarea" | null;
   /**
-   * Why the field has no input: the page's code decides its value here
-   * (`controlled-by-code`: Core proves no CMS write for this call site), or
-   * Design does not edit this type yet (`unsupported-type`). Null with an
-   * input.
+   * The control it gets; null when `codeOnly` says why there is none. `text`
+   * and `textarea` are the labelled inputs of M2 PR 3. `array` and `image`
+   * (D2, rows 25 to 27) are drawn by Start's own Inspector controls
+   * (`EditorStyleInspector`), fed this field's Start definition.
    */
-  codeOnly: "controlled-by-code" | "unsupported-type" | null;
+  input: "text" | "textarea" | "array" | "image" | "code-default" | null;
+  /**
+   * With `code-default` (D2 row 31): the component's own string literal
+   * default this call site shows, and its range in the component file. An
+   * edit rewrites that literal in the source (Start's `code-default` save),
+   * never the Document.
+   */
+  sourceDefault?: Readonly<{
+    componentPath: string;
+    value: string;
+    start: number;
+    end: number;
+  }>;
+  /**
+   * Why the field has no input:
+   *
+   * - `controlled-by-code`: Core proves no CMS write for this call site;
+   * - `deferred-type`: a number, boolean or select (owner decision Q4): its
+   *   value reaches the component through page code Design does not edit
+   *   yet, so it is shown as controlled by code and never written;
+   * - `unsupported-type`: Design does not edit this type on Astro (a link,
+   *   rich text, a list whose rows hold such a field);
+   * - `unstored-list`: a proven list the Document holds no rows for. Its
+   *   rows on the page are the component's own defaults, which the editor
+   *   cannot read from an `.astro` file, and a first write would replace
+   *   them with one row.
+   *
+   * Null with an input.
+   */
+  codeOnly:
+    | "controlled-by-code"
+    | "deferred-type"
+    | "unsupported-type"
+    | "unstored-list"
+    | null;
 }>;
 
 type FieldDeclaration = Readonly<
-  Record<string, Readonly<{ type: string; label?: string }>>
+  Record<
+    string,
+    Readonly<{
+      type: string;
+      label?: string;
+      fields?: Readonly<Record<string, Readonly<{ type: string }>>> | null;
+    }>
+  >
 >;
+
+/**
+ * Q4: shown as controlled by code on Astro, never an input, never a write.
+ * Core refuses a write or reset of these types on an Astro section too
+ * (`updateSectionProps`), so the Inspector is not the only guard.
+ */
+export const ASTRO_DEFERRED_TYPES: ReadonlySet<string> = new Set([
+  "number",
+  "boolean",
+  "select",
+]);
+/**
+ * The row field types an Astro list may hold and still be edited here. A
+ * row `select` (`items[].imagePosition`) is design §1.1's nested select:
+ * Start's row control edits it, and Q4's deferral stays on top-level
+ * fields only (Core refuses those in `updateSectionProps`), so a declared
+ * row select no longer takes the whole list away (Codex D2 diff review).
+ */
+const ASTRO_ROW_TYPES: ReadonlySet<string> = new Set([
+  "text",
+  "textarea",
+  "image",
+  "select",
+]);
 
 /**
  * The fields the Inspector lists for a confirmed Astro selection, in the
@@ -147,8 +220,12 @@ type FieldDeclaration = Readonly<
  * spread, a value through author code, a value the page passes itself) is
  * listed as controlled by code, with no input: rule 02 section 5.3.1 asks
  * the Inspector to say so rather than hide it. A proven field the
- * declaration does not name gets nothing. Only plain text gets an input for
- * now; any other declared type is listed with none, for Code mode.
+ * declaration does not name gets nothing.
+ *
+ * By type (D2): text and textarea get an input; an image, and a list whose
+ * rows are text, textarea, image and select only and that the Document stores, get
+ * Start's control; number, boolean and select stay deferred (Q4); anything
+ * else is listed for Code mode.
  */
 export function astroInspectorFields(
   selection: ConfirmedAstroDesignSelection,
@@ -165,20 +242,102 @@ export function astroInspectorFields(
       !!storedProps &&
       Object.prototype.hasOwnProperty.call(storedProps, key) &&
       storedProps[key] !== undefined;
+    if (ASTRO_DEFERRED_TYPES.has(definition.type)) {
+      fields.push({ key, label, input: null, codeOnly: "deferred-type" });
+      continue;
+    }
     if (!proven.has(key) || (ownKey.has(key) && !stored)) {
+      const sourceDefault = proven.has(key)
+        ? undefined
+        : selection.sourceDefaults?.fields[key];
+      if (
+        sourceDefault &&
+        (definition.type === "text" || definition.type === "textarea")
+      ) {
+        fields.push({
+          key,
+          label,
+          input: "code-default",
+          codeOnly: null,
+          sourceDefault: {
+            componentPath: selection.sourceDefaults!.componentPath,
+            ...sourceDefault,
+          },
+        });
+        continue;
+      }
       fields.push({ key, label, input: null, codeOnly: "controlled-by-code" });
       continue;
     }
-    const input =
-      definition.type === "text" || definition.type === "textarea"
-        ? definition.type
+    if (definition.type === "text" || definition.type === "textarea") {
+      fields.push({ key, label, input: definition.type, codeOnly: null });
+      continue;
+    }
+    if (definition.type === "image") {
+      fields.push({ key, label, input: "image", codeOnly: null });
+      continue;
+    }
+    if (definition.type === "array") {
+      const rowTypes = definition.fields
+        ? Object.values(definition.fields).map((row) => row.type)
         : null;
-    fields.push({
-      key,
-      label,
-      input,
-      codeOnly: input ? null : "unsupported-type",
-    });
+      if (!rowTypes || !rowTypes.every((type) => ASTRO_ROW_TYPES.has(type))) {
+        fields.push({ key, label, input: null, codeOnly: "unsupported-type" });
+        continue;
+      }
+      if (!Array.isArray(storedProps?.[key])) {
+        fields.push({ key, label, input: null, codeOnly: "unstored-list" });
+        continue;
+      }
+      fields.push({ key, label, input: "array", codeOnly: null });
+      continue;
+    }
+    fields.push({ key, label, input: null, codeOnly: "unsupported-type" });
   }
   return fields;
+}
+
+/**
+ * The keys of `fields` Start's shared Inspector controls draw for an Astro
+ * section: its proven lists and images. Empty when there is none, and the
+ * shared Inspector is then not mounted for the section at all.
+ */
+export function astroSharedInspectorFieldKeys(
+  fields: readonly AstroInspectorField[],
+): ReadonlySet<string> {
+  return new Set(
+    fields
+      .filter((field) => field.input === "array" || field.input === "image")
+      .map((field) => field.key),
+  );
+}
+
+/**
+ * D2 row 26: the list a saved write changed as one structural action, if
+ * that is all it was: the path its Undo and Redo are staged on.
+ *
+ * A reorder keeps the list's length. Replayed with no named path, the
+ * history run would be staged leaf by leaf (every field of both moved
+ * rows, each recording the row now at its index) and refused as made on
+ * rows that moved (Mac run d2a-list-2245ede: "Could not undo"). Named, it
+ * is one change to the list, as Start's canvas reorder replays its own
+ * (`inputFieldPath: listPath`). For Add and Remove the length differs and
+ * the staging is this one either way.
+ *
+ * Only a write whose one staged field is a top-level list a list action
+ * named, and which wrote nothing else: anything more is replayed as before.
+ */
+export function structuralListReplayPath(entry: {
+  props: Readonly<Record<string, unknown>>;
+  fields?: Readonly<Record<string, unknown>>;
+  listActionPaths?: readonly string[];
+}): string | undefined {
+  const staged = entry.fields ? Object.keys(entry.fields) : [];
+  if (staged.length !== 1) return undefined;
+  const path = staged[0]!;
+  if (path.includes(".")) return undefined;
+  if (!entry.listActionPaths?.includes(path)) return undefined;
+  const written = Object.keys(entry.props);
+  if (written.length !== 1 || written[0] !== path) return undefined;
+  return Array.isArray(entry.props[path]) ? path : undefined;
 }

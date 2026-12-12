@@ -283,6 +283,12 @@ export function astroBasisTokenFor(args: {
    * of its own yet, and the token's basis is a new document (M2 PR 3).
    */
   newRouteDocument?: boolean;
+  /**
+   * D3 Hide: a stored section's visibility basis (`SectionPresentationBasis
+   * .expect`), issued from Core's stored section and instance rather than a
+   * selection. Absent for a selection's basis.
+   */
+  expect?: "hidden" | "shown";
 }):
   | Readonly<{ status: "token"; token: SectionPresentationToken }>
   | Readonly<{ status: "refused"; reason: AstroBasisRefusal }> {
@@ -330,6 +336,7 @@ export function astroBasisTokenFor(args: {
           ticket: args.servedContent.ticket,
           instance: args.servedContent.instance,
         },
+        ...(args.expect ? { expect: args.expect } : {}),
       },
     },
   };

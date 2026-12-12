@@ -437,6 +437,43 @@ function escapes(
   return false;
 }
 
+/**
+ * Whether every use of the list `local` is the receiver of a `.map`, and in
+ * each of those the row is only read from: nothing reassigns, sorts, aliases
+ * or hands the list or a row to code this cannot see.
+ */
+function listOnlyMappedAndRead(
+  root: AnyNode,
+  local: string,
+  parents: ReadonlyMap<AnyNode, AnyNode>,
+): boolean {
+  for (const use of usesOf(root, local, parents)) {
+    const member = parents.get(use);
+    const mapCall = parents.get(member);
+    if (
+      !isMember(member) ||
+      member.object !== use ||
+      member.computed ||
+      member.property?.name !== "map" ||
+      (mapCall?.type !== "CallExpression" &&
+        mapCall?.type !== "OptionalCallExpression") ||
+      mapCall.callee !== member
+    ) {
+      return false;
+    }
+    const callback = mapCall.arguments?.[0];
+    if (!FUNCTION_TYPES.has(callback?.type)) return false;
+    const param = callback.params?.[0];
+    if (param === undefined) continue;
+    if (param?.type !== "Identifier") return false;
+    if (redeclaredInside(callback.body, param.name)) return false;
+    for (const rowUse of usesOf(callback.body, param.name, parents)) {
+      if (!isRowRead(rowUse, parents)) return false;
+    }
+  }
+  return true;
+}
+
 function isScalarPositionField(
   definition: ThemeContentFieldDefinition | undefined,
 ): definition is ThemeScalarContentFieldDefinition {
@@ -536,36 +573,8 @@ export function resolveObjectPositionTarget(args: {
   if (!list || declarations.get(list.local) !== 1) {
     return unavailable("binding-unproven");
   }
-  // Every use of the list is the receiver of a `.map`, and in each of those
-  // the row is only read from: nothing reassigns, sorts, aliases or hands the
-  // list or a row to code this cannot see.
-  for (const use of usesOf(ast.program, list.local, parents)) {
-    const member = parents.get(use);
-    const mapCall = parents.get(member);
-    if (
-      !isMember(member) ||
-      member.object !== use ||
-      member.computed ||
-      member.property?.name !== "map" ||
-      (mapCall?.type !== "CallExpression" &&
-        mapCall?.type !== "OptionalCallExpression") ||
-      mapCall.callee !== member
-    ) {
-      return unavailable("binding-unproven");
-    }
-    const callback = mapCall.arguments?.[0];
-    if (!FUNCTION_TYPES.has(callback?.type)) {
-      return unavailable("binding-unproven");
-    }
-    const param = callback.params?.[0];
-    if (param === undefined) continue;
-    if (param?.type !== "Identifier") return unavailable("binding-unproven");
-    if (redeclaredInside(callback.body, param.name)) {
-      return unavailable("binding-unproven");
-    }
-    for (const rowUse of usesOf(callback.body, param.name, parents)) {
-      if (!isRowRead(rowUse, parents)) return unavailable("binding-unproven");
-    }
+  if (!listOnlyMappedAndRead(ast.program, list.local, parents)) {
+    return unavailable("binding-unproven");
   }
   // The element is drawn by this map's own callback, not a helper inside it.
   if (enclosingFunction(element, parents) !== inner) {
@@ -597,4 +606,165 @@ export function resolveObjectPositionTarget(args: {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The props an `.astro` component destructures from `Astro.props` in its
+ * frontmatter, local name to prop key: `const { items = [] } = Astro.props`.
+ * Null unless the module has exactly one such top-level declarator, with an
+ * object pattern, and never declares `Astro` itself (the global is then the
+ * one Astro provides).
+ */
+function astroPropLocals(
+  ast: AnyNode,
+  declarations: ReadonlyMap<string, number>,
+): Map<string, string> | null {
+  const pattern = astroPropsObjectPattern(ast, declarations);
+  if (!pattern) return null;
+  const locals = new Map<string, string>();
+  for (const property of pattern.properties ?? []) {
+    if (property?.type !== "ObjectProperty") continue;
+    const key = propertyKeyName(property);
+    if (key === null) continue;
+    const value = property.value;
+    const local =
+      value?.type === "Identifier"
+        ? value.name
+        : value?.type === "AssignmentPattern" &&
+            value.left?.type === "Identifier"
+          ? value.left.name
+          : null;
+    if (local !== null) locals.set(local, key);
+  }
+  return locals;
+}
+
+/**
+ * The object pattern of an `.astro` component's one
+ * `const { … } = Astro.props`, or null: no such top-level declarator, more
+ * than one, not an object pattern, or a module that declares `Astro` itself.
+ * Shared with the source-default rule (`astro-source-default.ts`), which
+ * rewrites a default written in it.
+ */
+export function astroPropsObjectPattern(
+  ast: AnyNode,
+  declarations: ReadonlyMap<string, number>,
+): AnyNode | null {
+  if ((declarations.get("Astro") ?? 0) > 0) return null;
+  const isAstroProps = (node: AnyNode) =>
+    node?.type === "MemberExpression" &&
+    !node.computed &&
+    node.object?.type === "Identifier" &&
+    node.object.name === "Astro" &&
+    node.property?.type === "Identifier" &&
+    node.property.name === "props";
+  const patterns: AnyNode[] = [];
+  for (const statement of ast?.program?.body ?? []) {
+    if (statement?.type !== "VariableDeclaration") continue;
+    for (const declarator of statement.declarations ?? []) {
+      if (isAstroProps(declarator?.init)) patterns.push(declarator.id);
+    }
+  }
+  if (patterns.length !== 1 || patterns[0]?.type !== "ObjectPattern") {
+    return null;
+  }
+  return patterns[0];
+}
+
+/**
+ * D2 row 27, the rule above on an `.astro` component: for each declared list
+ * the component receives, the row field an image in that list's rows
+ * provably reads its inline `objectPosition` from.
+ *
+ * `ast` is the component's projection (`projectAstroTemplate`): its
+ * frontmatter statements and its template as JSX, at the source's own
+ * offsets. Proven only when
+ *
+ * - the list is destructured once from `Astro.props` in the frontmatter and
+ *   declared nowhere else;
+ * - the `<img>` is drawn by the callback of `list.map(...)` written in the
+ *   template itself (in no other function), and its style is
+ *   `style={{ objectPosition: row.field }}` or `row.field ?? "literal"`,
+ *   with no spread on the element;
+ * - every use of the list is such a `.map`, and every use of a row there is
+ *   a plain read (`listOnlyMappedAndRead`, the Start rule);
+ * - the list is a declared array and `field` one of its declared text or
+ *   select row fields.
+ *
+ * A list whose images read two different row fields proves neither. Nothing
+ * here refuses the author's code: an unproven list only has no Position
+ * control.
+ */
+export function astroListPositionFields(args: {
+  ast: AnyNode;
+  declaredFields: Readonly<Record<string, ThemeContentFieldDefinition>>;
+}): Record<string, string> {
+  const { ast } = args;
+  const program = ast?.program;
+  if (!program) return {};
+  const parents = parentMap(ast);
+  const declarations = declarationCounts(ast);
+  const locals = astroPropLocals(ast, declarations);
+  if (!locals) return {};
+  const proven = new Map<string, Set<string>>();
+  const refused = new Set<string>();
+  walk(program, (element) => {
+    if (
+      element?.type !== "JSXElement" ||
+      element.openingElement?.name?.type !== "JSXIdentifier" ||
+      element.openingElement.name.name !== "img"
+    ) {
+      return;
+    }
+    const inner = enclosingFunction(element, parents);
+    if (!inner) return;
+    const call = mapCallOf(inner, parents);
+    const receiver = call?.callee?.object;
+    if (!call || receiver?.type !== "Identifier") return;
+    const listKey = locals.get(receiver.name);
+    if (listKey === undefined) return;
+    // From here the image belongs to a received list: anything unproven
+    // about it leaves the whole list without a control.
+    const refuse = () => void refused.add(listKey);
+    if (enclosingFunction(call, parents) !== null) return refuse();
+    if (declarations.get(receiver.name) !== 1) return refuse();
+    const inline = inlinePositionExpression(element);
+    if ("reason" in inline) {
+      // An image with no inline position reads no field; any other shape
+      // may set a position this cannot read.
+      if (inline.reason !== "no-inline-position") refuse();
+      return;
+    }
+    const split = splitFallback(inline.expression);
+    const rowParam = inner.params?.[0];
+    const read = split?.read;
+    if (
+      rowParam?.type !== "Identifier" ||
+      !isMember(read) ||
+      read.computed ||
+      read.property?.type !== "Identifier" ||
+      read.object?.type !== "Identifier" ||
+      read.object.name !== rowParam.name
+    ) {
+      return refuse();
+    }
+    if (!listOnlyMappedAndRead(program, receiver.name, parents)) {
+      return refuse();
+    }
+    const listDefinition = args.declaredFields[listKey];
+    if (!isArrayContentField(listDefinition)) return refuse();
+    const fieldKey = read.property.name as string;
+    if (!isScalarPositionField(arrayRowFields(listDefinition)?.[fieldKey])) {
+      return refuse();
+    }
+    const fields = proven.get(listKey) ?? new Set<string>();
+    fields.add(fieldKey);
+    proven.set(listKey, fields);
+  });
+  const result: Record<string, string> = {};
+  for (const [listKey, fields] of proven) {
+    if (refused.has(listKey) || fields.size !== 1) continue;
+    result[listKey] = [...fields][0]!;
+  }
+  return result;
 }

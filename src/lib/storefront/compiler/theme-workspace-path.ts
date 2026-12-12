@@ -1,4 +1,5 @@
 import {
+  ASTRO_HIDE_PREVIEW_PLAN_PATH,
   isPlatformOwnedThemeBuildPath,
   isThemeStartConfigPath,
 } from "./theme-start-toolchain";
@@ -104,16 +105,33 @@ export function isReservedWorkspaceDirectoryPath(path: string): boolean {
   );
 }
 
-/**
- * The refusal a transport's sync write gives a Theme file under a reserved
- * directory, or null. A sync skips these before they reach a transport
- * (`isPreviewSyncSkippedPath`); this is the write boundary's own check, the
- * same on both transports.
- */
-export function refuseReservedPreviewSyncPath(path: string): string | null {
-  return isReservedWorkspaceDirectoryPath(path)
-    ? `RESERVED_THEME_PREVIEW_PATH: Theme source cannot be written under .morph/ or .wrangler/, which the platform and the native build own: "${path}"`
-    : null;
+/** Neither a Theme nor its source sync can supply platform state. */
+export function isReservedWorkspaceSourcePath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/").toLowerCase();
+  return (
+    isReservedWorkspaceDirectoryPath(path) ||
+    normalized === ASTRO_HIDE_PREVIEW_PLAN_PATH ||
+    normalized.startsWith(ASTRO_HIDE_PREVIEW_PLAN_PATH + "/")
+  );
+}
+
+export function refuseReservedPreviewSyncPath(
+  path: string,
+  write?: { derived?: boolean; fence?: number },
+  generation?: number | null,
+): string | null {
+  if (!isReservedWorkspaceSourcePath(path)) return null;
+  // A source file never supplies this metadata. Only Core derives the plan
+  // after checking the saved snapshot. The transport still fences the batch.
+  if (
+    path === ASTRO_HIDE_PREVIEW_PLAN_PATH &&
+    write?.derived === true &&
+    write.fence === 0 &&
+    typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0
+  ) return null;
+  return `RESERVED_THEME_PREVIEW_PATH: Theme source cannot replace platform state: "${path}"`;
 }
 
 export function newDirtyWorkspaceMarker(): string {
