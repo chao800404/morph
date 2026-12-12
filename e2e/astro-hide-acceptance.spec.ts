@@ -360,6 +360,9 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
     page,
   }) => {
     await changeStaticTeam(page, "Hide");
+    // Publishing seals the current page. Carry its sealed revision into
+    // the next release when the other page is published.
+    await (await publishShowingRelease(page)).close();
     const record = recordEditor(page);
     await openHome(page);
     await expect(
@@ -411,6 +414,7 @@ test.describe("Astro D3 Hide: a hidden section is gone from preview and publish,
       .toBe(TEAM);
 
     // 4. Published again: team is back on the public page.
+    await (await publishShowingRelease(page)).close();
     await changeStaticTeam(page, "Show");
     const shownAgain = await publishShowingRelease(page);
     await shownAgain.close();
