@@ -1,3 +1,4 @@
+import { independentPublicHtml } from "../theme-framework/native-start-ssg";
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import { matchRegisteredStaticPage, serveStaticAstro } from "./astro-static-response";
@@ -882,21 +883,26 @@ export class StorefrontProductionService {
       return errorResponse(400, "Invalid asset path.");
     }
     if (requestedPath === "") return null;
-    // Unregistered index pages always belong to the Worker. Only releases
-    // with registered pages need the additional document dispatch guard.
-    const mixed = Boolean(resolved.manifest?.runtime?.staticPages?.length);
-    if (requestedPath === "index.html" || requestedPath.endsWith("/index.html") ||
-        (mixed && /\.html?$/i.test(requestedPath))) return null;
-
     const assetsDirectory = readClientAssetsDirectory(resolved);
+    if (!assetsDirectory) return null;
     const candidate = `${assetsDirectory}/${requestedPath}`;
+    const runtime = resolved.manifest?.runtime;
+    const mixed = Boolean(runtime?.staticPages?.length);
+    // The deployed Worker runs first and may never consult ASSETS. Serve
+    // only exact public files verified against all routes at registration.
+    const publicHtml = mixed && resolved.manifest?.compilerId === "tanstack-start-native" &&
+      Array.isArray(runtime?.publicHtml) && runtime.publicHtml.includes(candidate) &&
+      runtime.nativeProof?.html?.some(entry => entry.path === candidate && entry.source === "public") &&
+      independentPublicHtml(candidate, new Set(runtime.staticPages?.map(page => page.path.toLowerCase())));
+    if (!publicHtml && (requestedPath === "index.html" || requestedPath.endsWith("/index.html") ||
+        (mixed && /\.html?$/i.test(requestedPath)))) return null;
 
     const files = Array.isArray(resolved.manifest?.files)
       ? resolved.manifest.files
       : [];
     const matched = files.find((file) => file.path === candidate);
     if (!matched) return null;
-    if (mixed && matched.contentType && isDocumentContentType(matched.contentType)) {
+    if (mixed && !publicHtml && matched.contentType && isDocumentContentType(matched.contentType)) {
       return null;
     }
 
@@ -905,6 +911,7 @@ export class StorefrontProductionService {
       artifactPrefix: resolved.artifactPrefix,
       manifest: resolved.manifest,
       artifactPath: candidate,
+      verifySha256: Boolean(publicHtml),
       r2Bucket: this.options.r2Bucket,
       policy: PRODUCTION_ARTIFACT_POLICY,
     });

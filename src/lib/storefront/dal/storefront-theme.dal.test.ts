@@ -1,3 +1,4 @@
+import { nativeStartPages } from "../theme-framework/native-start-ssg";
 import { createElement } from "react";
 import { THEME_WORKER_DEPLOYMENT_POLICY_VERSION } from "../service/theme-worker-deployment-state";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
@@ -8337,11 +8338,18 @@ function Home() {
         path: "vite.config.ts",
         content: `import { defineConfig } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import react from "@vitejs/plugin-react";
 export default defineConfig({
-  plugins: [tanstackStart({ prerender: { enabled: true }, pages: [{ path: "/" }] })],
+  plugins: [
+    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    tanstackStart({ prerender: { enabled: true, crawlLinks: false, autoStaticPathsDiscovery: false }, pages: [{ path: "/" }] }),
+    react(),
+  ],
 });`,
       },
     ];
+    expect(nativeStartPages(await ssgWrappedRevision())).toEqual(["/"]);
     await expect(publish(ssgWrappedRevision)).rejects.toThrow(
       /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: .*"hero" on the index page \(no-call-site\)/,
     );

@@ -776,7 +776,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       expect(storage.size).toBe(0);
     });
 
-    it("refuses native Start SSG HTML classified as public or spa-shell, naming file and URL", async () => {
+    it("records independent public HTML but refuses public or SPA output at the prerender URL", async () => {
       const ssgViteConfig = `import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -791,12 +791,12 @@ export default defineConfig({
     react(),
   ],
 });`;
-      for (const source of ["public", "spa-shell"] as const) {
+      for (const source of ["public", "spa-shell", "prerender"] as const) {
         const { r2Bucket, storage } = createMockR2();
         const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
         const input = starterInput({ mode: "ssg" }, "index");
-        await expect(
-          store.persistBuildArtifacts({
+        const verification = "runtime/client/google1234.html";
+        const pending = store.persistBuildArtifacts({
             build: {
               ...createDummyBuild(),
               compilerId: "tanstack-start-native",
@@ -811,6 +811,7 @@ export default defineConfig({
               ],
             },
             artifacts: [
+              { path: verification, content: "verify", mimeType: "text/html" },
               { path: "runtime/server/index.js", content: "export default { fetch() {} }", mimeType: "application/javascript" },
               { path: "runtime/client/index.html", content: HOME_HTML, mimeType: "text/html" },
               { path: "runtime/client/assets/app.js", content: "export {};", mimeType: "application/javascript" },
@@ -829,12 +830,17 @@ export default defineConfig({
                       { name: "ssr", output: "server", specifiers: [], edges: 0, sentinelFiles: [] },
                     ],
                   },
-                  html: [{ path: "runtime/client/index.html", source }],
+                  html: [{ path: "runtime/client/index.html", source }, { path: verification, source:"public" }],
                 },
               },
             },
-          }),
-        ).rejects.toThrow(
+          });
+        if (source === "prerender") {
+          const result = await pending;
+          expect(result.manifest.runtime?.publicHtml).toEqual([verification]);
+          continue;
+        }
+        await expect(pending).rejects.toThrow(
           new RegExp(`SSG_PAGE_NOT_ELIGIBLE:.*${source}.*runtime/client/index\\.html.*/`),
         );
         expect(storage.size).toBe(0);

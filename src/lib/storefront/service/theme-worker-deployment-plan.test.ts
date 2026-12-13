@@ -1328,6 +1328,7 @@ describe("the Wrangler key contract's admission boundary", () => {
             ...nativeProof(fixture),
             html: [{ path: aboutPath, source: "prerender" as const }, {path: verification, source:"public" as const}],
           },
+          publicHtml: [verification],
           staticPages: [
             { path: "/about", artifactPath: aboutPath, sha256: "0".repeat(64) },
           ],

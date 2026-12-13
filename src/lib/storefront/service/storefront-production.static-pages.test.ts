@@ -459,6 +459,30 @@ describe("the generic asset entry and prerendered HTML", () => {
     },
   );
 
+  it("serves only verified public HTML on a mixed release", async () => {
+    const base = manifest();
+    const path = "runtime/client/google1234.html";
+    const body = "verification";
+    const manifestJson = {
+      ...base,
+      compilerId: "tanstack-start-native",
+      runtime: {
+        ...base.runtime,
+        publicHtml: [path],
+        nativeProof: { html: [{ path, source: "public" }] },
+      },
+      files: [...base.files, { path, sha256:sha(body), sizeBytes:size(body), contentType:"text/html" }],
+    };
+    const {service: core, theme} = service({manifestJson, bucket:r2({[`${PREFIX}/${path}`]:body})});
+    const res = await core.handleRequest(req("/google1234.html"));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(body);
+    expect(theme.handle).not.toHaveBeenCalled();
+    const unverified = service({manifestJson:{...manifestJson,runtime:{...manifestJson.runtime,publicHtml:[]}}});
+    await unverified.service.handleRequest(req("/google1234.html"));
+    expect(unverified.theme.handle).toHaveBeenCalled();
+  });
+
   it("never serves .html/.htm files or document-MIME entries from tryServeClientAsset", async () => {
     const base = manifest();
     const customManifest = {

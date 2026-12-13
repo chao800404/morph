@@ -430,6 +430,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     // Static pages are registered from the build's own immutable input and
     // the hashes taken above, before anything is written: an ineligible SSG
     // claim leaves no objects behind. The runner's manifest is not consulted.
+    const nativeHtml = readNativeBuildProof(runtimeMetadata?.nativeProof)?.html;
     const staticPages = registerThemeStaticPages({
       nativeAstroStatic,
       buildInput,
@@ -438,7 +439,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         path: file.relPath,
         sha256: file.sha256,
       })),
-      nativeHtml: readNativeBuildProof(runtimeMetadata?.nativeProof)?.html,
+      nativeHtml,
     });
     if (nativeAstroStatic) {
       const pages = new Set(staticPages.map(page => page.artifactPath));
@@ -455,8 +456,13 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         }
       }
     }
-    const withStaticPages =
-      staticPages.length > 0 ? { ...runtime, staticPages } : runtime;
+    // Registration checked every classified output against all routes,
+    // including SSR pages. Only freeze that result, never a runner allowlist.
+    const publicHtml = nativeHtml?.filter(entry => entry.source === "public")
+      .map(entry => entry.path).sort();
+    const withStaticPages = staticPages.length > 0
+      ? { ...runtime, staticPages, ...(publicHtml?.length ? { publicHtml } : {}) }
+      : runtime;
     const canonicalRuntime = withNativeProof(
       withStaticPages,
       runtimeMetadata?.nativeProof,

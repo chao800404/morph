@@ -1938,7 +1938,7 @@ const HTML_SOURCE_LABEL = {
  */
 export function nativeProductionAdmission(
   manifest: {
-    runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string; staticPages?: unknown } | null;
+    runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string; staticPages?: unknown; publicHtml?: unknown } | null;
     files?: ReadonlyArray<{ path: string; sha256?: string }> | null;
   },
   evidence: NativeProofEvidence = "current",
@@ -1991,15 +1991,18 @@ export function nativeProductionAdmission(
   if (html.length > 0) {
     const pages = new Set(registered.pages.map(page => page.artifactPath));
     const routes = new Set(registered.pages.map(page => page.path.toLowerCase()));
+    const verified = manifest.runtime?.publicHtml;
+    const allowed = new Set(Array.isArray(verified) ? verified : []);
     const sources = new Map(proof.html.map(entry => [entry.path, entry.source]));
     if (
       pages.size > 0 &&
+      allowed.size + pages.size === html.length &&
       sources.size === html.length &&
       proof.html.length === html.length &&
       manifest.files?.length === paths.size &&
       html.every(path => pages.has(path)
         ? sources.get(path) === "prerender"
-        : sources.get(path) === "public" && independentPublicHtml(path, routes))
+        : allowed.has(path) && sources.get(path) === "public" && independentPublicHtml(path, routes))
     ) return null;
     const first = html[0]!;
     const source = proof.html.find((entry) => entry.path === first)?.source;

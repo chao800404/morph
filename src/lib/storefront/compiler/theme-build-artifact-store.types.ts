@@ -55,6 +55,8 @@ export type CanonicalThemeBuildManifest = {
      * without SSG pages is byte-identical to one written before they existed.
      */
     staticPages?: CanonicalThemeStaticPage[];
+    /** Public HTML checked against the entire native route registry at build time. */
+    publicHtml?: string[];
     /**
      * A native Start build's proof (theme-framework/native-start-proof.ts),
      * checked by Morph when the build was collected. Absent for every other
