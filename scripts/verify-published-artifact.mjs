@@ -272,8 +272,9 @@ export async function readRunD1WithBusyRetry(
   }
 }
 
-/** Read the lifecycle run's own D1 without starting a second workerd. */
-export function queryLifecycleD1(persistTo, sql, ...params) {
+/** Share the run's exact SQLite file and lock timeout for fixture reads and writes.
+ * A second workerd has no busy timeout and can race the editor's own writes. */
+function withRunStatement(persistTo, sql, params, readonly, execute) {
   if (!persistTo) throw new Error("Lifecycle D1 state directory is required");
   const directory = path.join(persistTo, "v3/d1/miniflare-D1DatabaseObject");
   const files = readdirSync(directory).filter(
@@ -285,49 +286,35 @@ export function queryLifecycleD1(persistTo, sql, ...params) {
     );
   }
   const db = new Database(path.join(directory, files[0]), {
-    readonly: true,
+    readonly,
     fileMustExist: true,
     timeout: 10_000,
   });
   try {
     const statement = db.prepare(sql);
-    if (params.length === 0) return statement.all();
-    // The lifecycle queries use D1's numbered placeholders (?1, ?2, ...).
-    // better-sqlite3 treats those as named bindings, not positional ones.
-    const bindings = Object.fromEntries(
-      params.map((value, index) => [String(index + 1), value]),
-    );
-    return statement.all(bindings);
+    // better-sqlite3 treats D1's numbered placeholders as named bindings.
+    if (params.length && /\?[1-9]/.test(sql)) {
+      statement.bind(Object.fromEntries(
+        params.map((value, index) => [String(index + 1), value]),
+      ));
+    } else if (params.length) {
+      statement.bind(...params);
+    }
+    return execute(statement);
   } finally {
     db.close();
   }
 }
 
-/**
- * Writes one statement to this run's local D1, the same way. Only for a spec
- * that has to put a row into a state the product no longer produces (a build
- * from before a column existed); the run's D1 is thrown away afterwards.
- * Returns the number of rows changed.
- */
-export async function writeRunD1({ persistTo, workDir }, sql, ...params) {
-  const { getPlatformProxy } = await import("wrangler");
-  await mkdir(workDir, { recursive: true });
-  const configPath = path.join(workDir, "d1-writer.wrangler.json");
-  await writeFile(configPath, JSON.stringify(verifierConfig()));
-  const platform = await getPlatformProxy({
-    configPath,
-    persist: { path: path.join(persistTo, "v3") },
-    remoteBindings: false,
-  });
-  try {
-    const result = await platform.env.DATABASE.prepare(sql)
-      .bind(...params)
-      .run();
-    return result.meta.changes;
-  } finally {
-    await platform.dispose();
-    await rm(configPath, { force: true });
-  }
+/** Read the lifecycle run's own D1 without starting a second workerd. */
+export function queryLifecycleD1(persistTo, sql, ...params) {
+  return withRunStatement(persistTo, sql, params, true, (statement) => statement.all());
+}
+
+/** Execute one local fixture statement once. SQLite waits for the write lock
+ * before modifying rows. Never replay a write after an ambiguous failure. */
+export async function writeRunD1({ persistTo }, sql, ...params) {
+  return withRunStatement(persistTo, sql, params, false, (statement) => statement.run().changes);
 }
 
 /**

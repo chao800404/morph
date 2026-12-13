@@ -1,5 +1,5 @@
 // @ts-check
-// Local Astro container acceptance until D5 adds the CI job.
+// The Astro container matrix checks this exact target.
 // Require each full title exactly once with zero skips and zero retries.
 export const TARGET = Object.freeze({
   file: "astro-publish-acceptance.spec.ts",

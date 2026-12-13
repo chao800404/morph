@@ -48,6 +48,20 @@ const jobs = ["validate-typecheck", "validate-test", "validate-build"];
  * targets in this order, one runner invocation and one network window per
  * target, as editor-e2e-container runs lifecycle and preview access.
  */
+const ASTRO_TARGETS = [
+  "astro-basis-ack.mjs",
+  "astro-design-release.mjs",
+  "astro-hide.mjs",
+  "astro-inspector-write.mjs",
+  "astro-island-hmr.mjs",
+  "astro-layout-inline.mjs",
+  "astro-list-parity.mjs",
+  "astro-preview-container.mjs",
+  "astro-publish-acceptance.mjs",
+  "astro-render-modes.mjs",
+  "astro-static-output.mjs",
+];
+
 const STAGE3_JOBS = {
   "editor-e2e-container-publish": [
     {
@@ -405,6 +419,7 @@ test("container acceptance targets are exactly wired or explicitly deferred", as
   // own job, so moving or dropping one fails here rather than passing as
   // "covered".
   const wiredElsewhere = {
+    "editor-e2e-container-astro": ASTRO_TARGETS,
     "editor-e2e-container-presentation-ack": ["presentation-ack-refresh.mjs"],
     ...Object.fromEntries(
       Object.entries(STAGE3_JOBS).map(([job, targets]) => [
@@ -424,32 +439,8 @@ test("container acceptance targets are exactly wired or explicitly deferred", as
   );
   // A target module added without a CI step must be listed here, with the
   // change that will wire it. All six deferred by #396 are wired (M1 1d).
-  // astro-basis-ack.mjs: Astro container E2E is local only for M2 (owner
-  // decision D4, 2026-11-26); a later CI job wires it. The same holds for
-  // astro-inspector-write.mjs (M2 PR 3, extended for M2 D3) and
-  // astro-design-release.mjs (M2 D3, Design edits published and rolled back)
-  // and astro-layout-inline.mjs (M2 D3 batch 2, layout and canvas editing).
   /** @type {string[]} */
   const deferred = [
-    "astro-basis-ack.mjs",
-    "astro-design-release.mjs",
-    // Astro M2 D3 Hide (eye, preview, publish, source-save guard): local
-    // container E2E only, as the other Astro targets (D4).
-    "astro-hide.mjs",
-    "astro-inspector-write.mjs",
-    // D2 runs island HMR in a local Astro container. D5 adds the CI job.
-    "astro-island-hmr.mjs",
-    "astro-layout-inline.mjs",
-    // Astro M2 D2 (Inspector parity for lists, position, code defaults):
-    // local container E2E only, as the other Astro targets (D4).
-    "astro-list-parity.mjs",
-    // D2 checks preview and publish locally in the same way until D5.
-    "astro-preview-container.mjs",
-    "astro-publish-acceptance.mjs",
-    // Astro render modes and the Server Island case (category D2 §4):
-    // local container E2E only, as the other Astro targets (D4).
-    "astro-render-modes.mjs",
-    "astro-static-output.mjs",
     "b1-route-publish-rollback.mjs",
     // A-1 verifies config edits in a local Start container. A-2 extends this
     // same target through publish and rollback for editor-e2e-container-publish.
@@ -868,6 +859,7 @@ const E2E_JOBS = {
   "editor-e2e-local-preview": 34,
   "editor-e2e-full-start": 34,
   "editor-e2e-container": 33,
+  "editor-e2e-container-astro": 63,
   "editor-e2e-container-presentation-ack": 33,
   "editor-e2e-container-publish": 64,
   "editor-e2e-container-starter-publish": 55,
@@ -922,8 +914,8 @@ test("each E2E job's limit is its setup, Chromium install limit (or image setup 
     const upload = steps.find((step) => /uses: actions\/upload-artifact@v4/.test(step));
     assert.ok(upload && /^ {8}if: always\(\)$/m.test(upload), key + ": the upload runs always");
   }
-  // 2 shard/full Start steps + the Stage 3 jobs' 19 container runs.
-  assert.equal(limits.length, 2 + 19);
+  // 2 shard/full Start steps + the Stage 3 jobs' 19 container runs + the Astro matrix step.
+  assert.equal(limits.length, 2 + 19 + 1);
 });
 
 /**
@@ -1097,6 +1089,10 @@ function stepScript(block, name) {
 }
 
 const CONTAINER_JOBS = [
+  {
+    key: "editor-e2e-container-astro",
+    runStepName: "- name: Run Astro container acceptance",
+  },
   {
     key: "editor-e2e-container",
     runStepName: "- name: Run M1 container lifecycle acceptance",
@@ -1416,6 +1412,7 @@ test("every job that generates the Theme types or runs a Theme installs the Star
   });
   assert.deepEqual(uses.sort(), [
     "editor-e2e-container",
+    "editor-e2e-container-astro",
     "editor-e2e-container-presentation-ack",
     "editor-e2e-container-preview",
     "editor-e2e-container-publish",
@@ -1492,12 +1489,13 @@ test("every Chromium install reads only the runner's signed Ubuntu sources, secu
       "- name: Install Chromium for Playwright",
     ),
   );
-  // The six container jobs: the only jobs that still install Chromium on the
+  // The seven container jobs: the only jobs that still install Chromium on the
   // host. The two Docker-free shard jobs run in the Playwright image.
   assert.deepEqual(
     [...installers].sort(),
     [
       "editor-e2e-container",
+      "editor-e2e-container-astro",
       "editor-e2e-container-presentation-ack",
       "editor-e2e-container-preview",
       "editor-e2e-container-publish",
@@ -1591,4 +1589,79 @@ test("no job in the Playwright image runs `playwright install` or apt", () => {
     assert.doesNotMatch(block, /Install Chromium for Playwright|actions\/cache@/, `${key}`);
     assert.doesNotMatch(block, /ms-playwright/, `${key} must not restore or cache browsers`);
   }
+});
+
+test("Astro container matrix runs every exact target with its own report and handover", async () => {
+  const job = withoutComments(jobBlock(workflow, "editor-e2e-container-astro"));
+  const shards = ASTRO_TARGETS.map((file) => file.slice(0, -4));
+  assert.deepEqual(
+    jobCheckNames(workflow, "editor-e2e-container-astro"),
+    shards.map((shard) => "Editor E2E container " + shard),
+  );
+  assert.match(job, /^    needs: validate$/m);
+  assert.match(job, /^      fail-fast: false$/m);
+  assert.match(job, /^      max-parallel: 5$/m);
+  assert.match(
+    jobBlock(workflow, "editor-e2e-local-preview"),
+    /^      max-parallel: 4$/m,
+  );
+  assert.doesNotMatch(job, /continue-on-error|--grep|--retries/);
+  assert.ok(job.includes("run: pnpm toolchain:astro"));
+  assert.ok(job.includes("MORPH_ASTRO_THEMES=1"));
+  for (const flag of [
+    "MORPH_ASTRO_THEMES",
+    "MORPH_E2E_ASTRO_PARSER",
+    "MORPH_E2E_LOCK",
+  ]) {
+    assert.ok(job.includes(flag + ': "1"'));
+  }
+  let count = 0;
+  for (const file of ASTRO_TARGETS) {
+    const { TARGET } = await import("./container-acceptance-targets/" + file);
+    count += TARGET.titles.length;
+    assert.ok(
+      job.includes(
+        [
+          "          - astro: " + file.slice(0, -4),
+          "            spec: e2e/" + TARGET.file,
+          "            target: scripts/container-acceptance-targets/" + file,
+        ].join("\n"),
+      ),
+      file,
+    );
+  }
+  assert.equal(count, 38);
+  const steps = [
+    'exec node scripts/run-container-e2e-isolated.mjs scripts/run-editor-e2e.mjs "${{ matrix.spec }}"',
+    'node scripts/check-container-acceptance.mjs test-results/astro.json "${{ matrix.target }}"',
+    'node scripts/check-container-run-handover.mjs "$RUNNER_TEMP/astro-handover.json" "${{ matrix.spec }}"',
+  ];
+  let previous = -1;
+  for (const step of steps) {
+    const at = job.indexOf(step);
+    assert.ok(at > previous, step);
+    previous = at;
+  }
+});
+
+test("the validation and Astro phases each fit the 20-runner limit", () => {
+  const slots = (key) => {
+    const job = withoutComments(jobBlock(workflow, key));
+    const limit = /^ {6}max-parallel: (\d+)$/m.exec(job);
+    const checks = jobCheckNames(workflow, key).length;
+    return limit ? Math.min(Number(limit[1]), checks) : checks;
+  };
+  const independent = jobKeys(workflow).filter(
+    (key) => !/^ {4}needs:/m.test(withoutComments(jobBlock(workflow, key))),
+  );
+  const total = independent.reduce((sum, key) => sum + slots(key), 0);
+  // Each acceptance job replaces its matrix. The validation aggregate
+  // replaces its predecessors before the Astro jobs can be scheduled.
+  const freed = [
+    "validate-test-shard",
+    "validate-typecheck",
+    "validate-build",
+  ].reduce((sum, key) => sum + slots(key), 0);
+  assert.ok(total <= 20);
+  assert.ok(total - freed + slots("editor-e2e-container-astro") <= 20);
 });

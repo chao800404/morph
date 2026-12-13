@@ -22,10 +22,8 @@
  * this check then fails for the missing cases instead of passing.
  *
  * `node scripts/check-container-acceptance.mjs <report> <this module>`
- * requires exactly these titles. No CI step runs it yet: Astro container
- * E2E is local only for M2 (owner decision D4, 2026-11-26), so it is listed
- * as deferred in scripts/ci-workflow.test.mjs. A renamed case changes this
- * list in the same commit.
+ * requires exactly these titles. The Astro container matrix checks this
+ * list in CI. Update it alongside any renamed case.
  */
 const DESCRIBE =
   "Astro render modes: static, SSR, dynamic, Client Island and Server Island through preview, Design, publish and rollback";

@@ -93,3 +93,48 @@ test("a read with leading space or a CTE is a read", async () => {
     assert.equal(calls, 2, sql);
   }
 });
+
+test("a fixture write waits for the run's local D1 lock and applies once", async (t) => {
+  const { mkdtempSync, mkdirSync, rmSync, readdirSync } =
+    await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { Worker } = await import("node:worker_threads");
+  const { once } = await import("node:events");
+  const { writeRunD1, queryLifecycleD1, queryRunD1 } =
+    await import("./verify-published-artifact.mjs");
+  const persistTo = mkdtempSync(join(tmpdir(), "morph-d1-lock-"));
+  const directory = join(persistTo, "v3/d1/miniflare-D1DatabaseObject");
+  t.after(() => rmSync(persistTo, { recursive: true, force: true }));
+  mkdirSync(directory, { recursive: true });
+  await queryRunD1({ persistTo, workDir: persistTo }, "SELECT 1");
+  const file = readdirSync(directory).find(
+    (name) => name.endsWith(".sqlite") && name !== "metadata.sqlite",
+  );
+  const writer = new Worker(
+    `
+    const { parentPort, workerData } = require("node:worker_threads");
+    const db = new (require("better-sqlite3"))(workerData);
+    db.exec("CREATE TABLE counter (id TEXT PRIMARY KEY, n INTEGER); INSERT INTO counter VALUES ('draft', 0); BEGIN IMMEDIATE");
+    parentPort.postMessage("locked");
+    setTimeout(() => { db.exec("COMMIT"); db.close(); }, 350);
+  `,
+    { eval: true, workerData: join(directory, file) },
+  );
+  t.after(() => writer.terminate());
+  await once(writer, "message");
+  const options = { persistTo, workDir: persistTo };
+  const sql = "UPDATE counter SET n=n+1 WHERE id=?1 AND n=?2";
+  assert.equal(await writeRunD1(options, sql, "draft", 0), 1);
+  assert.equal(await writeRunD1(options, sql, "draft", 0), 0);
+  assert.deepEqual(queryLifecycleD1(persistTo, "SELECT n FROM counter"), [
+    { n: 1 },
+  ]);
+  await assert.rejects(
+    writeRunD1(options, "UPDATE missing SET n=1"),
+    /no such table/,
+  );
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(join(directory, "other.sqlite"), "");
+  await assert.rejects(writeRunD1(options, sql, "draft", 1), /Expected one/);
+});

@@ -47,7 +47,7 @@ export function jobKeys(workflow) {
 
 /**
  * The check names a job reports: its `name:` (its key when it has none), with
- * `${{ matrix.shard }}` expanded over the job's own `shard:` matrix. Other
+ * `${{ matrix.shard }}` or `${{ matrix.astro }}` expanded over the matching matrix. Other
  * expressions stay as written, so a name built from one cannot match a plan.
  * @param {string} workflow
  * @param {string} key
@@ -55,6 +55,13 @@ export function jobKeys(workflow) {
 export function jobCheckNames(workflow, key) {
   const block = withoutComments(jobBlock(workflow, key));
   const name = /^ {4}name:[ \t]*(.+?)[ \t]*$/m.exec(block)?.[1] ?? key;
+  if (name.includes("${{ matrix.astro }}")) {
+    const targets = /^\s+astro:\s*\[([^\]]*)\]/m.exec(block);
+    if (!targets) return [name];
+    return targets[1].split(",").map((target) =>
+      name.replaceAll("${{ matrix.astro }}", target.trim()),
+    );
+  }
   if (!name.includes("${{ matrix.shard }}")) return [name];
   const matrix = /^\s+shard:\s*\[([^\]]*)\]/m.exec(block);
   if (!matrix) return [name];

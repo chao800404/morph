@@ -111,8 +111,8 @@ export const EDITOR_SHARDS = [
     "astro-island-hmr.spec.ts",
     // Container transport, MORPH_ASTRO_THEMES=1 and MORPH_E2E_ASTRO_PARSER=1
     // only (file gates), so it skips on every shard. Its exact tests are
-    // listed in scripts/container-acceptance-targets/astro-basis-ack.mjs; no
-    // CI step runs that check yet.
+    // listed in scripts/container-acceptance-targets/astro-basis-ack.mjs.
+    // The dedicated Astro container matrix checks every Astro target.
     "astro-basis-ack.spec.ts",
     // M2 D3, Astro Design edits published and rolled back: the same file
     // gates, so it skips on every shard. Its exact tests are listed in
