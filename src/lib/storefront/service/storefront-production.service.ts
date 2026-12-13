@@ -10,6 +10,7 @@ import {
   type PublishedMediaPorts,
 } from "./storefront-media-delivery";
 import {
+  isDocumentContentType,
   PRODUCTION_ARTIFACT_POLICY,
   sanitizeArtifactPath,
   serveThemeArtifact,
@@ -782,6 +783,22 @@ export class StorefrontProductionService {
     if (registered.pages.length === 0) return null;
     const page = matchRegisteredStaticPage(registered.pages, url.pathname);
     if (!page) return null;
+    const manifestFile = Array.isArray(resolved.manifest?.files)
+      ? resolved.manifest.files.find((entry) => entry.path === page.artifactPath)
+      : undefined;
+    if (
+      manifestFile?.contentType?.split(";")[0]?.trim().toLowerCase() !==
+      "text/html"
+    ) {
+      console.error(STATIC_PAGE_FAILURE_LOG_LABEL, {
+        storefrontId: resolved.storefrontId,
+        releaseId: resolved.releaseId,
+        themeBuildId: resolved.themeBuildId,
+        reason: "INVALID_CONTENT_TYPE",
+        page: page.path,
+      });
+      return errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE);
+    }
 
     const served = await serveThemeArtifact({
       request,
@@ -830,10 +847,10 @@ export class StorefrontProductionService {
       return errorResponse(400, "Invalid asset path.");
     }
     if (requestedPath === "") return null;
-    // Prerendered page HTML is never a plain asset. A registered page was
-    // answered by the release dispatch above; any other `index.html` is a
-    // page request, so a build's HTML cannot shadow the page's real mode.
-    if (requestedPath === "index.html" || requestedPath.endsWith("/index.html")) {
+    // Prerendered and document HTML are never plain client assets: any `.html`
+    // / `.htm` or document-MIME entry goes to the Theme Worker when it was not
+    // claimed by a registered static page above.
+    if (/\.html?$/i.test(requestedPath)) {
       return null;
     }
 
@@ -843,7 +860,11 @@ export class StorefrontProductionService {
     const files = Array.isArray(resolved.manifest?.files)
       ? resolved.manifest.files
       : [];
-    if (!files.some((file) => file.path === candidate)) return null;
+    const matched = files.find((file) => file.path === candidate);
+    if (!matched) return null;
+    if (matched.contentType && isDocumentContentType(matched.contentType)) {
+      return null;
+    }
 
     const served = await serveThemeArtifact({
       request,

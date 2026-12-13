@@ -775,5 +775,70 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       ).rejects.toThrow(/SSG_PAGE_NOT_ELIGIBLE/);
       expect(storage.size).toBe(0);
     });
+
+    it("refuses native Start SSG HTML classified as public or spa-shell, naming file and URL", async () => {
+      const ssgViteConfig = `import { defineConfig } from "vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import react from "@vitejs/plugin-react";
+export default defineConfig({
+  plugins: [
+    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    tanstackStart({
+      prerender: { enabled: true, crawlLinks: false, autoStaticPathsDiscovery: false },
+      pages: [{ path: "/" }],
+    }),
+    react(),
+  ],
+});`;
+      for (const source of ["public", "spa-shell"] as const) {
+        const { r2Bucket, storage } = createMockR2();
+        const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+        const input = starterInput({ mode: "ssg" }, "index");
+        await expect(
+          store.persistBuildArtifacts({
+            build: {
+              ...createDummyBuild(),
+              compilerId: "tanstack-start-native",
+            },
+            buildInput: {
+              ...input,
+              compilerId: "tanstack-start-native",
+              buildMode: "native",
+              files: [
+                ...input.files.filter((f) => !f.path.startsWith("vite.config.")),
+                { path: "vite.config.ts", content: ssgViteConfig },
+              ],
+            },
+            artifacts: [
+              { path: "runtime/server/index.js", content: "export default { fetch() {} }", mimeType: "application/javascript" },
+              { path: "runtime/client/index.html", content: HOME_HTML, mimeType: "text/html" },
+              { path: "runtime/client/assets/app.js", content: "export {};", mimeType: "application/javascript" },
+            ],
+            runnerManifest: {
+              metadata: {
+                runtime: "cloudflare-worker",
+                workerEntry: "runtime/server/index.js",
+                clientAssetsDirectory: "runtime/client",
+                nativeProof: {
+                  version: "np-2",
+                  toolchain: { vite: "8.3.3" },
+                  sdk: {
+                    environments: [
+                      { name: "client", output: "client", specifiers: [], edges: 0, sentinelFiles: [] },
+                      { name: "ssr", output: "server", specifiers: [], edges: 0, sentinelFiles: [] },
+                    ],
+                  },
+                  html: [{ path: "runtime/client/index.html", source }],
+                },
+              },
+            },
+          }),
+        ).rejects.toThrow(
+          new RegExp(`SSG_PAGE_NOT_ELIGIBLE:.*${source}.*runtime/client/index\\.html.*/`),
+        );
+        expect(storage.size).toBe(0);
+      }
+    });
   });
 });

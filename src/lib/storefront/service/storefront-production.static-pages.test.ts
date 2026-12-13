@@ -344,6 +344,75 @@ describe("the generic asset entry and prerendered HTML", () => {
     expect(theme.handle).toHaveBeenCalledTimes(1);
     expect(bucket.get).not.toHaveBeenCalled();
   });
+
+  it("never serves .html/.htm files or document-MIME entries from tryServeClientAsset", async () => {
+    const base = manifest();
+    const customManifest = {
+      ...base,
+      files: [
+        ...base.files,
+        {
+          path: "runtime/client/promo.html",
+          sha256: sha("<h1>promo</h1>"),
+          sizeBytes: size("<h1>promo</h1>"),
+          contentType: "text/html",
+        },
+        {
+          path: "runtime/client/_shell.html",
+          sha256: sha("<html>shell</html>"),
+          sizeBytes: size("<html>shell</html>"),
+          contentType: "text/html",
+        },
+        {
+          path: "runtime/client/nested/doc.htm",
+          sha256: sha("<html>doc</html>"),
+          sizeBytes: size("<html>doc</html>"),
+          contentType: "text/html",
+        },
+        {
+          path: "runtime/client/doc-payload",
+          sha256: sha("<html>payload</html>"),
+          sizeBytes: size("<html>payload</html>"),
+          contentType: "text/html; charset=utf-8",
+        },
+        {
+          path: "runtime/client/xhtml-payload",
+          sha256: sha("<html/>"),
+          sizeBytes: size("<html/>"),
+          contentType: "application/xhtml+xml",
+        },
+      ],
+    };
+    const { service: core, theme, bucket } = service({ manifestJson: customManifest });
+    for (const path of [
+      "/promo.html",
+      "/_shell.html",
+      "/nested/doc.htm",
+      "/doc-payload",
+      "/xhtml-payload",
+    ]) {
+      const response = await core.handleRequest(req(path));
+      expect(await response.text()).toBe("rendered by the Theme Worker");
+    }
+    expect(theme.handle).toHaveBeenCalledTimes(5);
+    expect(bucket.get).not.toHaveBeenCalled();
+  });
+
+  it("returns /about, /about/ and /about/index.html to the Theme Worker when switched from SSG back to SSR", async () => {
+    const ssg = service();
+    for (const path of ["/about", "/about/", "/about/index.html"]) {
+      const res = await ssg.service.handleRequest(req(path));
+      expect(await res.text()).toBe(ABOUT_HTML);
+    }
+    expect(ssg.theme.handle).not.toHaveBeenCalled();
+
+    const ssr = service({ manifestJson: manifest([]), releaseId: "rel_ssr" });
+    for (const path of ["/about", "/about/", "/about/index.html"]) {
+      const res = await ssr.service.handleRequest(req(path));
+      expect(await res.text()).toBe("rendered by the Theme Worker");
+    }
+    expect(ssr.theme.handle).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("asset-only Astro releases", () => {

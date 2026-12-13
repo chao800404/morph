@@ -438,6 +438,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         path: file.relPath,
         sha256: file.sha256,
       })),
+      nativeHtml: readNativeBuildProof(runtimeMetadata?.nativeProof)?.html,
     });
     if (nativeAstroStatic) {
       const pages = new Set(staticPages.map(page => page.artifactPath));

@@ -477,4 +477,74 @@ react()]});`;
     expect(() => register(config, [])).toThrow(/INCOMPLETE_SSG_ARTIFACT/);
     expect(() => register(config, uploaded)).toThrow(/account/);
   });
+
+  it("uses framework HTML classifications and names both conflicting file and URL on ambiguous dispatch", () => {
+    const aboutSha = "c".repeat(64);
+    const aboutHtmlFile = {
+      path: "runtime/client/about/index.html",
+      sha256: aboutSha,
+    };
+    const aboutConfig = config
+      .replace(`pages:[{path:"/"}]`, `pages:[{path:"/about"}]`);
+    const run = (
+      files: Array<{ path: string; sha256: string }>,
+      nativeHtml?: Array<{ path: string; source: "public" | "spa-shell" | "prerender" }>,
+    ) => {
+      const sources = starterFiles().filter(
+        (f) => !f.path.startsWith("vite.config."),
+      );
+      return registerThemeStaticPages({
+        buildInput: buildInput({
+          compilerId: "tanstack-start-native",
+          buildMode: "native",
+          files: [
+            ...sources,
+            { path: "vite.config.ts", content: aboutConfig, mimeType: "text/typescript" },
+            {
+              path: "src/routes/about.tsx",
+              content:
+                'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/about")({ component: () => null });',
+              mimeType: "text/typescript",
+            },
+          ] as StorefrontThemeBuildInput["files"],
+          contentSnapshot: snapshot([{ templateType: "page", routePath: "/about" }]),
+        }),
+        clientAssetsDirectory: "runtime/client",
+        files,
+        ...(nativeHtml ? { nativeHtml } : {}),
+      });
+    };
+
+    expect(
+      run([aboutHtmlFile], [{ path: aboutHtmlFile.path, source: "prerender" }]),
+    ).toEqual([
+      { path: "/about", artifactPath: aboutHtmlFile.path, sha256: aboutSha },
+    ]);
+
+    for (const source of ["public", "spa-shell"] as const) {
+      expect(() =>
+        run([aboutHtmlFile], [{ path: aboutHtmlFile.path, source }]),
+      ).toThrow(
+        new RegExp(
+          `SSG_PAGE_NOT_ELIGIBLE:.*${source}.*runtime/client/about/index\\.html.*/about`,
+        ),
+      );
+    }
+
+    for (const [conflictFile, expectedUrl] of [
+      [{ path: "runtime/client/about.html", sha256: "d".repeat(64) }, "/about"],
+      [{ path: "runtime/client/_shell.html", sha256: "d".repeat(64) }, "/_shell.html"],
+      [{ path: "runtime/client/promo.html", sha256: "d".repeat(64) }, "/promo.html"],
+      [{ path: "runtime/client/account/index.html", sha256: "d".repeat(64) }, "/account"],
+      [{ path: "runtime/client/about", sha256: "d".repeat(64) }, "/about"],
+    ] as const) {
+      expect(() =>
+        run([aboutHtmlFile, conflictFile]),
+      ).toThrow(
+        new RegExp(
+          `SSG_PAGE_NOT_ELIGIBLE:.*${conflictFile.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*${expectedUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+        ),
+      );
+    }
+  });
 });

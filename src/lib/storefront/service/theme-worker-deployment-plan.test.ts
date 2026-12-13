@@ -1310,5 +1310,45 @@ describe("the Wrangler key contract's admission boundary", () => {
         ),
       });
     });
+
+    it("deploys Start SSG with static HTML excluded and run_worker_first enabled, and deploys clean SSR after switching back", () => {
+      const aboutPath = "runtime/client/about/index.html";
+      const ssgManifest = {
+        ...fixtureManifest(fixture, {
+          proof: {
+            ...nativeProof(fixture),
+            html: [{ path: aboutPath, source: "prerender" }],
+          },
+          extraFiles: [aboutPath],
+        }),
+        runtime: {
+          ...fixtureManifest(fixture).runtime!,
+          nativeProof: {
+            ...nativeProof(fixture),
+            html: [{ path: aboutPath, source: "prerender" as const }],
+          },
+          staticPages: [
+            { path: "/about", artifactPath: aboutPath, sha256: "0".repeat(64) },
+          ],
+        },
+      };
+      const ssg = planThemeWorkerDeployment({
+        target: "production",
+        storefrontId: "sf_fixture",
+        manifest: ssgManifest,
+        workerConfig: JSON.parse(fixture.config),
+      });
+      if (!ssg.success) throw new Error(ssg.message);
+      expect(ssg.plan.assets.map((a) => a.artifactPath)).not.toContain(aboutPath);
+      expect(
+        wranglerDeployConfig(ssg.plan, { themeBuildId: "bld_ssg" }).assets,
+      ).toMatchObject({ run_worker_first: true });
+
+      const ssr = planFor(fixture, "production");
+      if (!ssr.success) throw new Error(ssr.message);
+      expect(
+        wranglerDeployConfig(ssr.plan, { themeBuildId: "bld_ssr" }).assets,
+      ).toMatchObject({ run_worker_first: true });
+    });
   });
 });

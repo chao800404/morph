@@ -33,6 +33,9 @@ export function registerThemeStaticPages(args: {
   nativeAstroStatic?: boolean;
   clientAssetsDirectory: string | undefined;
   files: ReadonlyArray<Readonly<{ path: string; sha256: string }>>;
+  nativeHtml?: ReadonlyArray<
+    Readonly<{ path: string; source: "public" | "spa-shell" | "prerender" }>
+  >;
 }): CanonicalThemeStaticPage[] {
   const { buildInput } = args;
   const snapshot = buildInput.contentSnapshot;
@@ -63,13 +66,31 @@ export function registerThemeStaticPages(args: {
         file.path.toLowerCase(),
       ),
     );
-    const aliases = new Set(
-      paths.map((path) => PRERENDER_CLIENT_DIRECTORY + path.toLowerCase()),
+    const aliases = new Map(
+      paths.map((path) => [
+        (PRERENDER_CLIENT_DIRECTORY + path).toLowerCase(),
+        path,
+      ]),
     );
+    const nativeHtmlSource = new Map(
+      (args.nativeHtml ?? []).map((entry) => [entry.path, entry.source]),
+    );
+    const pathSet = new Set(paths);
+    const urlForHtmlArtifact = (artifactPath: string): string => {
+      const rel = artifactPath.slice(PRERENDER_CLIENT_DIRECTORY.length + 1);
+      if (/^index\.html?$/i.test(rel)) return "/";
+      if (/\/index\.html?$/i.test(rel)) {
+        return `/${rel.replace(/\/index\.html?$/i, "")}`;
+      }
+      const url = `/${rel}`;
+      const clean = `/${rel.replace(/\.html?$/i, "")}`;
+      return pathSet.has(clean) ? `${clean} (asset ${url})` : url;
+    };
     for (const file of args.files) {
-      if (aliases.has(file.path.toLowerCase())) {
+      const shadowedRoute = aliases.get(file.path.toLowerCase());
+      if (shadowedRoute) {
         throw new Error(
-          `SSG_PAGE_NOT_ELIGIBLE: Asset shadows a static route at ${file.path}`,
+          `SSG_PAGE_NOT_ELIGIBLE: Asset ${file.path} shadows static URL ${shadowedRoute}`,
         );
       }
       if (
@@ -77,6 +98,13 @@ export function registerThemeStaticPages(args: {
         !/\.html?$/i.test(file.path)
       )
         continue;
+      const source = nativeHtmlSource.get(file.path);
+      const conflictUrl = urlForHtmlArtifact(file.path);
+      if (source && source !== "prerender") {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${source} HTML file ${file.path} for URL ${conflictUrl}`,
+        );
+      }
       if (
         !expected.has(file.path) ||
         hashes.has(file.path) ||
@@ -85,11 +113,19 @@ export function registerThemeStaticPages(args: {
           file.path.toLowerCase().replace(/^runtime\/client\//, "public/"),
         )
       ) {
+        const classification = source ?? (/\/_shell\.html?$/i.test(file.path) ? "spa-shell" : "HTML");
         throw new Error(
-          `SSG_PAGE_NOT_ELIGIBLE: Conflicting HTML at ${file.path}`,
+          `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${classification} file ${file.path} for URL ${conflictUrl}`,
         );
       }
       hashes.set(file.path, file.sha256);
+    }
+    for (const [artifactPath, source] of nativeHtmlSource) {
+      if (source !== "prerender" || !expected.has(artifactPath)) {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${source} HTML file ${artifactPath} for URL ${urlForHtmlArtifact(artifactPath)}`,
+        );
+      }
     }
     return paths.sort().map((path) => {
       if (
