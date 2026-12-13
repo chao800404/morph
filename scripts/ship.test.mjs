@@ -38,6 +38,7 @@ import {
   CONTAINER_ACCEPTANCE_CHECK,
   CONTAINER_PRESENTATION_ACK_CHECK,
   CONTAINER_STAGE3_CHECKS,
+  ASTRO_CONTAINER_CHECKS,
   SANDBOX_PRERENDER_SMOKE_CHECK,
   EXPECTED_CI_CHECKS,
   START_PREVIEW_SHARD_CHECKS,
@@ -84,6 +85,7 @@ const baseGreen = () => [
   success(CONTAINER_ACCEPTANCE_CHECK),
   success(CONTAINER_PRESENTATION_ACK_CHECK),
   ...CONTAINER_STAGE3_CHECKS.map(success),
+  ...ASTRO_CONTAINER_CHECKS.map(success),
   success(SANDBOX_PRERENDER_SMOKE_CHECK),
 ];
 const without = (checks, name) => checks.filter((check) => check.name !== name);
@@ -109,8 +111,24 @@ describe("the expected set of checks", () => {
       "Editor E2E container Starter upgrade publish acceptance",
       "Editor E2E container Start render modes acceptance",
       "Editor E2E container socket, content sync and case E acceptance",
+      ...ASTRO_CONTAINER_CHECKS,
       SANDBOX_PRERENDER_SMOKE_CHECK,
     ]);
+  });
+
+  it("waits for every Astro shard and refuses a failed or skipped target", () => {
+    for (const name of ASTRO_CONTAINER_CHECKS) {
+      assert.equal(
+        verdict(allGreen().filter((check) => check.name !== name)),
+        "wait",
+      );
+      for (const conclusion of ["FAILURE", "SKIPPED"]) {
+        const checks = allGreen().map((check) =>
+          check.name === name ? { ...check, conclusion } : check,
+        );
+        assert.notEqual(verdict(checks), "merge");
+      }
+    }
   });
 
   it("merges when every expected check is present and green", () => {

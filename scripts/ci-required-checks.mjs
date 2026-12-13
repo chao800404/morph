@@ -56,6 +56,20 @@ export const CONTAINER_STAGE3_CHECKS = [
   "Editor E2E container socket, content sync and case E acceptance",
 ];
 
+export const ASTRO_CONTAINER_CHECKS = [
+  "Editor E2E container astro-basis-ack",
+  "Editor E2E container astro-design-release",
+  "Editor E2E container astro-hide",
+  "Editor E2E container astro-inspector-write",
+  "Editor E2E container astro-island-hmr",
+  "Editor E2E container astro-layout-inline",
+  "Editor E2E container astro-list-parity",
+  "Editor E2E container astro-preview-container",
+  "Editor E2E container astro-publish-acceptance",
+  "Editor E2E container astro-render-modes",
+  "Editor E2E container astro-static-output",
+];
+
 /** The real-image Sandbox prerender smoke: one job, no shards. */
 export const SANDBOX_PRERENDER_SMOKE_CHECK = "Sandbox prerender smoke";
 
@@ -88,6 +102,7 @@ export const EXPECTED_CI_CHECKS = [
   CONTAINER_ACCEPTANCE_CHECK,
   CONTAINER_PRESENTATION_ACK_CHECK,
   ...CONTAINER_STAGE3_CHECKS,
+  ...ASTRO_CONTAINER_CHECKS,
   SANDBOX_PRERENDER_SMOKE_CHECK,
 ];
 
@@ -99,6 +114,12 @@ export const EXPECTED_CI_CHECKS = [
  * @type {Record<string, string[]>}
  */
 export const CHECK_DEPENDENCIES = {
+  ...Object.fromEntries(
+    ASTRO_CONTAINER_CHECKS.map((name) => [
+      name,
+      [VALIDATE_CHECK, ...VALIDATION_CHECKS, ...VITEST_SHARD_CHECKS],
+    ]),
+  ),
   [VALIDATE_CHECK]: VALIDATION_CHECKS,
   [VALIDATION_TEST_CHECK]: VITEST_SHARD_CHECKS,
   [E2E_ACCEPTANCE_CHECK]: EDITOR_SHARD_CHECKS,
