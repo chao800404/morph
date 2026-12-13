@@ -323,6 +323,106 @@ describe("registered static pages on the production storefront", () => {
     expect(await response.text()).toBe("export {};");
     expect(theme.handle).not.toHaveBeenCalled();
   });
+
+  it("answers 304 for weak and multi-tag If-None-Match on /about and /about/index.html, and refuses same-length tampered R2 HTML", async () => {
+    const etag = `"ssg:rel_1:${sha(ABOUT_HTML)}"`;
+    const { service: core } = service();
+    for (const path of ["/about", "/about/index.html"]) {
+      for (const header of [etag, `W/${etag}`, `"other", W/${etag}`]) {
+        const res = await core.handleRequest(
+          req(path, { headers: { "If-None-Match": header } }),
+        );
+        expect(res.status).toBe(304);
+        expect(res.headers.get("etag")).toBe(etag);
+        expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+        expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+      }
+    }
+
+    const tampered = ABOUT_HTML.replace("About", "Xbout");
+    expect(size(tampered)).toBe(size(ABOUT_HTML));
+    const corrupted = service({
+      bucket: r2({
+        [`${PREFIX}/runtime/client/about/index.html`]: tampered,
+      }),
+    });
+    for (const init of [
+      undefined,
+      { method: "HEAD" },
+      { headers: { "If-None-Match": etag } },
+      { headers: { "If-None-Match": "*" } },
+    ] satisfies Array<RequestInit | undefined>) {
+      const res = await corrupted.service.handleRequest(req("/about", init));
+      expect(res.status).toBe(503);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+    }
+    expect(corrupted.theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("bypasses shared edge caches and marks personalized, auth, cart, preview and query requests private, no-store", async () => {
+    const { service: core } = service();
+    const anon = await core.handleRequest(req("/about"));
+    expect(anon.status).toBe(200);
+    expect(anon.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(anon.headers.get("CDN-Cache-Control")).toBe("no-store");
+    expect(anon.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+
+    for (const [path, headers] of [
+      ["/about", { cookie: "session=member-a" }],
+      ["/about", { authorization: "Bearer token-1" }],
+      ["/about", { "x-morph-preview": "1" }],
+      ["/about?cart=1", {}],
+    ] as const) {
+      const res = await core.handleRequest(req(path, { headers }));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+    }
+  });
+
+  it("isolates anonymous, member A and member B responses sequentially on the same URL", async () => {
+    const theme = {
+      kind: "local-direct",
+      handle: vi.fn(async ({ request }: { request: Request }) => {
+        const cookie = request.headers.get("cookie") ?? "anonymous";
+        const body = `identity=${cookie}`;
+        return {
+          success: true as const,
+          response: new Response(body, {
+            headers: {
+              "content-type": "text/html",
+              "cache-control": "public, max-age=3600",
+              "cdn-cache-control": "max-age=3600",
+              "cloudflare-cdn-cache-control": "max-age=3600",
+              ...(cookie === "anonymous" ? {} : { "set-cookie": `${cookie}; Path=/` }),
+            },
+          }),
+        };
+      }),
+    } as unknown as ThemeRuntime & { handle: ReturnType<typeof vi.fn> };
+    const { service: core } = service({ theme });
+
+    for (const [cookie, expectedBody, expectSetCookie] of [
+      [undefined, "identity=anonymous", false],
+      ["session=member-a", "identity=session=member-a", true],
+      ["session=member-b", "identity=session=member-b", true],
+      [undefined, "identity=anonymous", false],
+    ] as const) {
+      const res = await core.handleRequest(
+        req("/account", cookie ? { headers: { cookie } } : undefined),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(expectedBody);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(res.headers.get("CDN-Cache-Control")).toBeNull();
+      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBeNull();
+      if (expectSetCookie) {
+        expect(res.headers.get("Set-Cookie")).toContain(cookie!);
+      }
+    }
+  });
 });
 
 describe("the generic asset entry and prerendered HTML", () => {

@@ -289,6 +289,36 @@ function withThemeResponseCachePolicy(response: Response): Response {
   });
 }
 
+/**
+ * Owner decision 3 for a registered static page Core answers itself: no
+ * shared cache may keep it, and a request carrying an identity (login, cart,
+ * preview, Authorization) or a query, or a response setting a cookie, is
+ * never kept by the browser either. An anonymous page keeps its release-bound
+ * revalidation (`private, no-cache` with the release-scoped ETag).
+ */
+function withStaticPageCachePolicy(
+  request: Request,
+  url: URL,
+  response: Response,
+): Response {
+  const headers = new Headers(response.headers);
+  headers.set("CDN-Cache-Control", "no-store");
+  headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+  const personalized =
+    request.headers.has("cookie") ||
+    request.headers.has("authorization") ||
+    [...request.headers.keys()].some((key) => key.toLowerCase().startsWith("x-morph-")) ||
+    url.search !== "" ||
+    headers.has("set-cookie");
+  if (response.status >= 400) headers.set("Cache-Control", "no-store");
+  else if (personalized) headers.set("Cache-Control", "private, no-store");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export type StorefrontProductionServiceOptions = Readonly<{
   astroThemes?: boolean;
   runtime: ThemeRuntime;
@@ -783,6 +813,8 @@ export class StorefrontProductionService {
     if (registered.pages.length === 0) return null;
     const page = matchRegisteredStaticPage(registered.pages, url.pathname);
     if (!page) return null;
+    const finish = (response: Response) =>
+      withStaticPageCachePolicy(request, url, response);
     const manifestFile = Array.isArray(resolved.manifest?.files)
       ? resolved.manifest.files.find((entry) => entry.path === page.artifactPath)
       : undefined;
@@ -797,7 +829,7 @@ export class StorefrontProductionService {
         reason: "INVALID_CONTENT_TYPE",
         page: page.path,
       });
-      return errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE);
+      return finish(errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE));
     }
 
     const served = await serveThemeArtifact({
@@ -809,6 +841,7 @@ export class StorefrontProductionService {
       policy: PRODUCTION_ARTIFACT_POLICY,
       etagScope: `ssg:${resolved.releaseId}`,
       verifySize: true,
+      verifySha256: true,
     });
     if (!served.success) {
       console.error(STATIC_PAGE_FAILURE_LOG_LABEL, {
@@ -818,15 +851,17 @@ export class StorefrontProductionService {
         reason: served.failure.kind,
         page: page.path,
       });
-      return errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE);
+      return finish(errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE));
     }
     if (request.method === "HEAD") {
-      return new Response(null, {
-        status: served.response.status,
-        headers: served.response.headers,
-      });
+      return finish(
+        new Response(null, {
+          status: served.response.status,
+          headers: served.response.headers,
+        }),
+      );
     }
-    return served.response;
+    return finish(served.response);
   }
 
   /**

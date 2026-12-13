@@ -320,6 +320,7 @@ describe.sequential("the public URL serves the active release's static HTML", ()
     (await core()).handleRequest(new Request(`https://${HOST}${path}`, { headers }));
 
   let etagA = "";
+  let etagB = "";
 
   it("registers each build's page with its own bytes", async () => {
     const a = await seedBuild({
@@ -367,27 +368,53 @@ describe.sequential("the public URL serves the active release's static HTML", ()
     const response = await get("/", { "if-none-match": etagA });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(HTML_B);
-    const etagB = response.headers.get("etag")!;
+    etagB = response.headers.get("etag")!;
     expect(etagB).toMatch(/^"ssg:rel_b:[0-9a-f]{64}"$/);
     expect(etagB).not.toBe(etagA);
+    expect((await get("/", { "if-none-match": etagB })).status).toBe(304);
     expect(await (await get("/index.html")).text()).toBe(HTML_B);
     expect(
       deployed.at(-1)!.plan.assets.map((asset) => asset.artifactPath),
     ).toEqual(["runtime/client/assets/app.js"]);
   });
 
-  it("rollback to A: the URL serves A's HTML again, and A's ETag revalidates", async () => {
+  it("rollback to A: the URL serves A's HTML again, A's ETag revalidates and B's ETag does not", async () => {
     await activate("rel_a", "rel_b");
     const response = await get("/");
     expect(await response.text()).toBe(HTML_A);
     expect(response.headers.get("etag")).toBe(etagA);
+    expect(response.headers.get("cdn-cache-control")).toBe("no-store");
+    expect(response.headers.get("cloudflare-cdn-cache-control")).toBe("no-store");
     expect((await get("/", { "if-none-match": etagA })).status).toBe(304);
+    const staleB = await get("/", { "if-none-match": etagB });
+    expect(staleB.status).toBe(200);
+    expect(await staleB.text()).toBe(HTML_A);
+    expect(staleB.headers.get("etag")).toBe(etagA);
+    const authed = await get("/", { cookie: "session=member-a" });
+    expect(authed.headers.get("cache-control")).toBe("private, no-store");
+    expect(authed.headers.get("cdn-cache-control")).toBe("no-store");
     expect(deployed.map((entry) => entry.releaseId)).toEqual([
       "rel_a",
       "rel_b",
       "rel_a",
     ]);
     expect(ssr).not.toHaveBeenCalled();
+  });
+
+  it("never returns 304 across releases even when two releases produce identical HTML bytes", async () => {
+    await seedBuild({
+      buildId: "bld_same",
+      publicationId: "pub_same",
+      homeHtml: HTML_A,
+      renderPolicy: { mode: "ssg" },
+    });
+    await seedRelease("rel_same", "bld_same", "pub_same");
+    await activate("rel_same", "rel_a");
+    const res = await get("/", { "if-none-match": etagA });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(HTML_A);
+    expect(res.headers.get("etag")).toMatch(/^"ssg:rel_same:[0-9a-f]{64}"$/);
+    await activate("rel_a", "rel_same");
   });
 
   it("a release whose page is SSR: Core hands the URL to the Theme Worker, never an earlier release's HTML", async () => {
