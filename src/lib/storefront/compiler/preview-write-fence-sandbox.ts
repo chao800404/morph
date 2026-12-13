@@ -600,12 +600,11 @@ export function applyFencedRequest(
   }
 
   if (request.op === "write") {
-    // Laid out for another configuration: nothing of this sync is written,
-    // not even the ledger (a sync naming none, or a workspace recorded with
-    // none, is not judged).
+    // Laid out for another configuration, or recorded with none: nothing
+    // of this sync is written, not even the ledger (a sync naming none is
+    // not judged). As previewConfigAdmits (preview-config-identity.ts).
     if (
       typeof request.config === "string" &&
-      ledgerConfig !== null &&
       ledgerConfig !== request.config
     ) {
       return { refused: [], changed: [], unchanged: [], configStale: true };
@@ -928,7 +927,7 @@ export function applyPreviewFenceRequest(
     } catch {
       recorded = null;
     }
-    if (typeof recorded === "string" && recorded !== request.config) {
+    if (recorded !== request.config) {
       return { outcome: "config-stale", ticket: 0, instance: null };
     }
   }

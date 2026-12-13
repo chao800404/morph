@@ -47,12 +47,17 @@ describe("a Live Preview's config identity (Codex A-1 review P1)", () => {
     expect(await previewConfigIdentity([WRANGLER], false)).toBe(managed);
   });
 
-  it("judges a sync only when both sides name one, and the retired identity admits none", () => {
+  it("judges every sync that names one, and the retired identity admits none", () => {
     expect(previewConfigAdmits("native:a", "native:a")).toBe(true);
     expect(previewConfigAdmits("native:a", "native:b")).toBe(false);
     expect(previewConfigAdmits(PREVIEW_CONFIG_RETIRED, "managed:none")).toBe(false);
-    expect(previewConfigAdmits(null, "native:a")).toBe(true);
+    // An instance recorded with none (a start that forgot its identity) is
+    // stale, so the omission fails loudly instead of disabling the check.
+    expect(previewConfigAdmits(null, "native:a")).toBe(false);
+    expect(previewConfigAdmits(undefined, "managed:none")).toBe(false);
+    // A sync naming none is still not judged.
     expect(previewConfigAdmits("native:a", undefined)).toBe(true);
+    expect(previewConfigAdmits(null, null)).toBe(true);
     expect(previewConfigStaleMessage()).toMatch(/^PREVIEW_CONFIG_STALE: /);
   });
 
