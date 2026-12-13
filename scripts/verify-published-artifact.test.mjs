@@ -168,3 +168,21 @@ test("local artifact GET tolerates a transient workerd lock without retrying mis
   await assert.rejects(read(locked), (error) => error === locked);
   assert.equal(calls, 5);
 });
+
+test("placeholder style is judged on the statement's code, not its literals or comments", async () => {
+  const { usesNumberedPlaceholders } = await import("./verify-published-artifact.mjs");
+  assert.equal(usesNumberedPlaceholders("UPDATE t SET a=?1 WHERE b=?2"), true);
+  assert.equal(usesNumberedPlaceholders("INSERT INTO t VALUES (?, ?)"), false);
+  assert.equal(usesNumberedPlaceholders("SELECT * FROM t"), false);
+  // A `?1` inside a literal, quoted name or comment is not a placeholder.
+  assert.equal(usesNumberedPlaceholders("INSERT INTO t (s, n) VALUES ('?1', ?)"), false);
+  assert.equal(usesNumberedPlaceholders('SELECT "?1" FROM t WHERE n=?'), false);
+  assert.equal(usesNumberedPlaceholders("-- ?1\nSELECT * FROM t WHERE n=?"), false);
+  assert.equal(usesNumberedPlaceholders("/* ?2 */ SELECT * FROM t WHERE n=?"), false);
+  assert.equal(usesNumberedPlaceholders("SELECT '?' FROM t WHERE n=?1"), true);
+  // Mixing both is refused rather than bound by a guess.
+  assert.throws(
+    () => usesNumberedPlaceholders("SELECT * FROM t WHERE a=?1 AND b=?"),
+    /mixes numbered and positional/,
+  );
+});

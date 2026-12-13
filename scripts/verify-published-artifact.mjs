@@ -291,6 +291,28 @@ export async function getRunArtifact(
   }
 }
 
+/**
+ * Whether `sql` binds D1's numbered placeholders (`?1`, `?2`, ...) rather
+ * than positional `?`. Judged on the statement's code only: a `?1` inside a
+ * string literal, quoted identifier or comment is not a placeholder. A
+ * statement that mixes both is refused rather than bound by a guess.
+ */
+export function usesNumberedPlaceholders(sql) {
+  const code = sql
+    .replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/"(?:[^"]|"")*"/g, '""')
+    .replace(/`[^`]*`/g, "``")
+    .replace(/\[[^\]]*\]/g, "[]")
+    .replace(/--[^\n]*/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const numbered = /\?[1-9]/.test(code);
+  const positional = /\?(?![0-9])/.test(code);
+  if (numbered && positional) {
+    throw new Error("A fixture statement mixes numbered and positional placeholders");
+  }
+  return numbered;
+}
+
 /** Share the run's exact SQLite file and lock timeout for fixture reads and writes.
  * A second workerd has no busy timeout and can race the editor's own writes. */
 function withRunStatement(persistTo, sql, params, readonly, execute) {
@@ -312,7 +334,7 @@ function withRunStatement(persistTo, sql, params, readonly, execute) {
   try {
     const statement = db.prepare(sql);
     // better-sqlite3 treats D1's numbered placeholders as named bindings.
-    if (params.length && /\?[1-9]/.test(sql)) {
+    if (params.length && usesNumberedPlaceholders(sql)) {
       statement.bind(Object.fromEntries(
         params.map((value, index) => [String(index + 1), value]),
       ));
@@ -331,7 +353,14 @@ export function queryLifecycleD1(persistTo, sql, ...params) {
 }
 
 /** Execute one local fixture statement once. SQLite waits for the write lock
- * before modifying rows. Never replay a write after an ambiguous failure. */
+ * before modifying rows. Never replay a write after an ambiguous failure.
+ *
+ * Assumption: this writes the SQLite file the running workerd's D1 Durable
+ * Object owns, outside workerd. It relies on workerd's SQLite honouring the
+ * file's locks and re-reading pages another connection committed, which
+ * holds today (the lock test below and every E2E read-after-seed). If a
+ * workerd upgrade breaks it, a seed would look written here yet be missing
+ * or stale to the editor: suspect this first when an E2E fails that way. */
 export async function writeRunD1({ persistTo }, sql, ...params) {
   return withRunStatement(persistTo, sql, params, false, (statement) => statement.run().changes);
 }

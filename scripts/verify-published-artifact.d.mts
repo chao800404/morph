@@ -15,6 +15,8 @@ export declare function queryRunD1(
   ...params: unknown[]
 ): Promise<Record<string, unknown>[]>;
 
+export declare function usesNumberedPlaceholders(sql: string): boolean;
+
 export declare function queryLifecycleD1(
   persistTo: string,
   sql: string,
@@ -22,7 +24,7 @@ export declare function queryLifecycleD1(
 ): Record<string, unknown>[];
 
 export declare function writeRunD1(
-  options: { persistTo: string; workDir: string },
+  options: { persistTo: string; workDir?: string },
   sql: string,
   ...params: unknown[]
 ): Promise<number>;
