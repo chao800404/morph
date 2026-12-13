@@ -311,11 +311,7 @@ describe("what a retried module read reports", () => {
     expect(onRetry.mock.calls).toEqual([
       [
         {
-          reasons: [
-            "port-unreachable",
-            "port-unreachable",
-            "port-unreachable",
-          ],
+          reasons: ["port-unreachable", "port-unreachable", "port-unreachable"],
           attempts: 3,
           recovered: false,
           status: PREVIEW_RUNTIME_INTERRUPTED_STATUS,
@@ -340,7 +336,9 @@ describe("what a retried module read reports", () => {
     );
     await proxyPreviewModuleRequest(
       request(),
-      vi.fn().mockResolvedValue(new Response("compiler failed", { status: 500 })),
+      vi
+        .fn()
+        .mockResolvedValue(new Response("compiler failed", { status: 500 })),
       pause(),
       onRetry,
     );
@@ -456,6 +454,80 @@ describe("revalidation headers toward the container", () => {
     // The cache path round 1 used: a root `.vite` is a Theme's own path.
     ["/.vite/node_modules/.vite/deps/react.js", "GET"],
     ["/src/components/Hero.tsx", "HEAD"],
+    ["/src/Header.vue", "GET"],
+    ["/src/index.astro", "GET"],
+  ])("revalidates %s %s at Core without replaying it", async (path, method) => {
+    const request = new Request("https://preview.example" + path, {
+      method,
+      headers: { ...revalidation, ...preconditions, ...kept },
+    });
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), {
+      headers: {
+        ETag: 'W/"v1"',
+        "Content-Length": "10",
+        "Content-Type": "text/plain",
+        Vary: "Origin",
+      },
+    });
+    const proxy = vi.fn().mockResolvedValue(response);
+    const result = await proxyPreviewModuleRequest(request, proxy);
+    expect(proxy).toHaveBeenCalledTimes(1);
+    const [sent] = proxy.mock.calls[0] as [Request];
+    expect(sent.method).toBe(method);
+    for (const key of Object.keys(revalidation))
+      expect(sent.headers.has(key)).toBe(false);
+    for (const [key, value] of Object.entries({ ...preconditions, ...kept }))
+      expect(sent.headers.get(key)).toBe(value);
+    expect(request.headers.get("if-none-match")).toBe('"v1"');
+    expect(result?.status).toBe(304);
+    expect(result?.body).toBeNull();
+    expect(result?.headers.get("vary")).toBe("Origin");
+    expect(result?.headers.has("content-length")).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([204, 205, 304])("keeps upstream %i bodiless", async (status) => {
+    const response = new Response(null, { status });
+    const result = await proxyPreviewModuleRequest(
+      new Request("https://preview.example/logo.png", {
+        headers: revalidation,
+      }),
+      async () => response,
+    );
+    expect(result?.status).toBe(status);
+    expect(result?.body).toBeNull();
+  });
+
+  it("keeps the representation length but discards any body on HEAD", async () => {
+    const result = await proxyPreviewModuleRequest(
+      new Request("https://preview.example/logo.png", { method: "HEAD" }),
+      async () => new Response("data", { headers: { "Content-Length": "4" } }),
+    );
+    expect(result?.headers.get("content-length")).toBe("4");
+    expect(result?.body).toBeNull();
+  });
+
+  it("uses dates only if no entity tag condition was supplied", async () => {
+    const proxy = async () =>
+      new Response("ok", {
+        headers: { "Last-Modified": revalidation["If-Modified-Since"] },
+      });
+    for (const [headers, status] of [
+      [revalidation, 200],
+      [{ "If-Modified-Since": revalidation["If-Modified-Since"] }, 304],
+      [{ "If-None-Match": "*" }, 304],
+    ] as const) {
+      const request = new Request("https://preview.example/public/logo.png", {
+        headers,
+      });
+      expect((await proxyPreviewModuleRequest(request, proxy))?.status).toBe(
+        status,
+      );
+    }
+  });
+
+  it.each([
     ["/api/item", "POST"],
     ["/api/item", "PUT"],
     ["/api/item", "DELETE"],
