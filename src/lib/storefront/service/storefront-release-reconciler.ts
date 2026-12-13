@@ -479,6 +479,61 @@ export async function activateReleaseWithDeployment(args: {
   return held.value;
 }
 
+/**
+ * Points the storefront back at the release that was active before a failed
+ * deployment. A Worker release goes back through the plain CAS. A static
+ * Astro release can only be activated with a verified static activation under
+ * the held lease, so it is verified again and restored the same way it first
+ * went live; if it no longer verifies, this throws and the caller reports
+ * drift rather than point traffic at an unverified site.
+ */
+async function restorePriorActivation(
+  args: {
+    expectedActiveReleaseId: string | null;
+    ports: ReleaseReconcilerPorts;
+    r2Bucket?: R2BucketLike;
+    astroThemes?: boolean;
+  },
+  failed: { id: string; storefrontId: string },
+  owner: string | undefined,
+): Promise<unknown> {
+  if (!args.expectedActiveReleaseId) throw new Error("No prior activation.");
+  const restore = {
+    storefrontId: failed.storefrontId,
+    releaseId: args.expectedActiveReleaseId,
+    expectedActiveReleaseId: failed.id,
+  };
+  const prior = await args.ports.getRelease(args.expectedActiveReleaseId);
+  const priorBuild = prior ? await args.ports.getBuild(prior.themeBuildId) : null;
+  if (!prior || !priorBuild || !requiresStaticAstroVerification(priorBuild)) {
+    return args.ports.activateRelease(restore);
+  }
+  if (
+    !owner ||
+    prior.storefrontId !== failed.storefrontId ||
+    !prior.contentPublicationId ||
+    !prior.sourceRevisionId
+  ) {
+    throw new Error("Missing static activation context.");
+  }
+  await verifyStaticAstroRelease({
+    enabled: args.astroThemes,
+    bucket: args.r2Bucket,
+    build: priorBuild,
+    release: prior,
+  });
+  return args.ports.activateRelease({
+    ...restore,
+    staticActivation: {
+      owner,
+      buildId: priorBuild.id,
+      publicationId: prior.contentPublicationId,
+      themeId: prior.themeId,
+      sourceRevisionId: prior.sourceRevisionId,
+    },
+  });
+}
+
 async function activateReleaseWithDeploymentUnsynchronised(
   args: {
     releaseId: string;
@@ -636,15 +691,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
         releaseId: release.id,
         themeBuildId: build.id,
       }),
-    restore: () => {
-      if (!args.expectedActiveReleaseId)
-        throw new Error("No prior activation.");
-      return args.ports.activateRelease({
-        storefrontId: release.storefrontId,
-        releaseId: args.expectedActiveReleaseId,
-        expectedActiveReleaseId: release.id,
-      });
-    },
+    restore: () => restorePriorActivation(args, release, owner),
   });
 
   if (!deployed.success) {

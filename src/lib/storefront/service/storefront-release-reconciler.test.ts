@@ -1155,4 +1155,91 @@ describe("activating a sealed Astro site", () => {
       expect(activateRelease).not.toHaveBeenCalled();
     },
   );
+
+  // A rollback from the live static site to a Worker release whose deploy
+  // fails must restore the static site through the same verified static
+  // activation, not leave the pointer on the undeployed release (drift).
+  async function rollbackFromStatic(options: { staticBytes?: string } = {}) {
+    const releases = {
+      rel_static: {
+        id: "rel_static", storefrontId: "sf_1", themeId: "th_1", sourceRevisionId: "rev_1",
+        themeBuildId: "bld_1", contentPublicationId: "pub_1",
+      },
+      rel_ssr: {
+        id: "rel_ssr", storefrontId: "sf_1", themeId: "th_1", sourceRevisionId: "rev_0",
+        themeBuildId: "bld_ssr", contentPublicationId: "pub_0",
+      },
+    } as const;
+    const builds = {
+      bld_1: {
+        id: "bld_1", status: "succeeded", artifactPrefix: prefix,
+        compilerId: "astro-native", themeId: "th_1", storefrontId: "sf_1", sourceRevisionId: "rev_1",
+        contentDependency: "dependent", contentPublicationId: "pub_1", manifestJson: site,
+      },
+      bld_ssr: {
+        id: "bld_ssr", storefrontId: "sf_1", status: "succeeded",
+        artifactPrefix: "storefronts/sf_1/themes/th_1/builds/bld_ssr", manifestJson: manifest,
+      },
+    } as const;
+    const bucket = r2();
+    bucket.get.mockImplementation(async (key: string) =>
+      key.startsWith(prefix + "/")
+        ? {
+            text: async () => JSON.stringify(site, null, 2),
+            arrayBuffer: async () => new TextEncoder().encode(key === prefix + "/" + path ? options.staticBytes ?? "abc" : "").buffer,
+          }
+        : { text: async () => JSON.stringify(WORKER_CONFIG) },
+    );
+    const owners: string[] = [];
+    const activateRelease = vi.fn(async (args: any) => {
+      // The DAL refuses a static release without a verified static activation.
+      const isStatic = args.releaseId === "rel_static";
+      if (isStatic !== Boolean(args.staticActivation)) {
+        throw new Error("RELEASE_NOT_ACTIVATABLE: Static activation verification required.");
+      }
+      return {};
+    });
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_ssr", expectedActiveReleaseId: "rel_static",
+      deployer: new UnavailableThemeWorkerDeployer(),
+      r2Bucket: bucket, astroThemes: true,
+      ports: ports({
+        getRelease: async (id) => releases[id as keyof typeof releases] ?? null,
+        getBuild: async (id) => builds[id as keyof typeof builds] ?? null,
+        deploymentLease: {
+          acquire: async ({ owner }: any) => { owners.push(owner); return true; },
+          release: async () => {},
+        } as any,
+        activateRelease,
+      }),
+    });
+    return { result, activateRelease, owners };
+  }
+
+  it("restores the static site with a verified static activation when the rollback deploy fails", async () => {
+    const { result, activateRelease, owners } = await rollbackFromStatic();
+    expect(result).toMatchObject({ success: false, reason: "DEPLOY_FAILED" });
+    if (result.success) return;
+    expect(result.deploymentDrift).toBeUndefined();
+    expect(activateRelease).toHaveBeenCalledTimes(2);
+    expect(activateRelease.mock.calls[1]![0]).toEqual({
+      storefrontId: "sf_1",
+      releaseId: "rel_static",
+      expectedActiveReleaseId: "rel_ssr",
+      staticActivation: {
+        owner: owners[0],
+        buildId: "bld_1",
+        publicationId: "pub_1",
+        themeId: "th_1",
+        sourceRevisionId: "rev_1",
+      },
+    });
+  });
+
+  it("reports drift rather than restore a static site that no longer verifies", async () => {
+    const { result, activateRelease } = await rollbackFromStatic({ staticBytes: "abd" });
+    expect(result).toMatchObject({ success: false, reason: "DEPLOY_FAILED", deploymentDrift: true });
+    // Only the claim: an unverified static site is never pointed at again.
+    expect(activateRelease).toHaveBeenCalledTimes(1);
+  });
 });
