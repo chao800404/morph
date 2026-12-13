@@ -161,6 +161,9 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       { runnerManifest: { artifactEntry: path, metadata: { ...metadata, workerEntry: path } } },
       { runnerManifest: { artifactEntry: path } },
       { artifacts: [...args.artifacts, { path: "runtime/client/fake.js", content: "x", mimeType: "text/html" }] },
+      // The release verifier refuses every document type, so the store must
+      // too: a build that stores must not fail later at publish.
+      { artifacts: [...args.artifacts, { path: "runtime/client/feed.xml", content: "x", mimeType: "application/rss+xml" }] },
     ]) {
       await expect(store.persistBuildArtifacts({ ...args, ...change })).rejects.toThrow(/ASTRO_STATIC/);
       expect(r2Bucket.put).not.toHaveBeenCalled();
