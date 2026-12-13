@@ -504,7 +504,9 @@ export class StorefrontProductionService {
     // (G3). Without a secret to sign it, a render would read whichever
     // release is active at each read, so the remote runtimes refuse here,
     // before signing and before any Theme code runs. Local development
-    // (`local-direct`) keeps rendering unpinned, and the unavailable runtime
+    // (`local-direct`) is let through, but renders no unpinned content
+    // either: the Theme's SDK refuses a published render that carries no
+    // render context (`no_content_source`), and the unavailable runtime
     // answers its own 503 below.
     const renderContextSecret = this.renderContextSecret();
     if (

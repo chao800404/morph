@@ -1328,6 +1328,9 @@ test.describe("Start preview content sync on the container transport", () => {
       return route.fallback();
     });
 
+    // A cleanup failure must not replace the body's own failure in the
+    // report; after a passing body it still fails the test.
+    let bodyPassed = false;
     try {
       await removeTestPages();
 
@@ -1389,12 +1392,14 @@ test.describe("Start preview content sync on the container transport", () => {
       });
       expect(createsFor(second)).toBe(1);
       expect(syncsFor(second)).toBe(1);
+      bodyPassed = true;
     } finally {
       releaseFirst();
       holdStarts = false;
       releaseStarts();
       await page.unroute("**/_serverFn/**").catch(() => undefined);
-      await removeTestPages();
+      if (bodyPassed) await removeTestPages();
+      else await removeTestPages().catch(() => undefined);
     }
   });
 });

@@ -85,7 +85,8 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
   // one is refused: an unsigned pin would be any visitor's choice of release.
   // A deployed Theme runtime (service binding, dispatch namespace) then
   // answers 503 RENDER_CONTEXT_UNCONFIGURED instead of rendering unpinned
-  // (storefront-production.service.ts); only local development renders.
+  // (storefront-production.service.ts); in local development the Theme's
+  // SDK refuses the published render instead (`no_content_source`).
   const renderContextSecret = (bindings: unknown): string | undefined => {
     try {
       return resolveThemePreviewSecret(undefined, bindings);
