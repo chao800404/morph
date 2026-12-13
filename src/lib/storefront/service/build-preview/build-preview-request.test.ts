@@ -506,17 +506,23 @@ describe("a request on a Build Preview host", () => {
       fetch.mock.calls[0]![1].headers;
 
     it("requests an uncompressed upstream shell and forwards it before EOF", async () => {
-      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const { readable, writable } = new TransformStream<
+        Uint8Array,
+        Uint8Array
+      >();
       const writer = writable.getWriter();
-      const fetch = vi.fn(async (_id: string, _request: Request) =>
-        new Response(readable, { headers: { "content-type": "text/html" } }),
+      const fetch = vi.fn(
+        async (_id: string, _request: Request) =>
+          new Response(readable, { headers: { "content-type": "text/html" } }),
       );
       const { deps } = setup({ server: { fetch } });
       const incoming = request("/deferred", {
         headers: { "accept-encoding": "gzip, br", accept: "text/html" },
       });
       const result = await handleBuildPreviewRequest(incoming, deps);
-      expect(fetch.mock.calls[0]![1].headers.get("accept-encoding")).toBe("identity");
+      expect(fetch.mock.calls[0]![1].headers.get("accept-encoding")).toBe(
+        "identity",
+      );
       expect(incoming.headers.get("accept-encoding")).toBe("gzip, br");
       const reader = result!.body!.getReader();
       const shell = new TextEncoder().encode("<main>");
@@ -749,14 +755,27 @@ describe("static Astro preview on the capability host", () => {
     sourceRevisionId: "rev",
     compilerId: "astro-native",
     artifactEntry: path,
-    files: [{ path, sha256, sizeBytes: 3, contentType: "text/html" }],
+    files: [
+      { path, sha256, sizeBytes: 3, contentType: "text/html" },
+      {
+        path: "runtime/client/other.js",
+        sha256,
+        sizeBytes: 3,
+        contentType: "text/javascript",
+      },
+    ],
     runtime: {
       kind: "static",
       clientAssetsDirectory: "runtime/client",
       staticPages: [{ path: "/", artifactPath: path, sha256 }],
     },
   };
-  async function preview(storefrontId: string, text: string, revoked = false) {
+  async function preview(
+    storefrontId: string,
+    text: string,
+    revoked = false,
+    reads: string[] = [],
+  ) {
     const original = record();
     const { deps } = setup({
       server: null,
@@ -782,23 +801,34 @@ describe("static Astro preview on the capability host", () => {
       readBuild,
       env: { ...deps.env, MORPH_ASTRO_THEMES: "1" },
       r2Bucket: {
-        get: async () => ({
-          text: async () => JSON.stringify(manifestJson, null, 2),
-          size: 3,
-          arrayBuffer: async () => new TextEncoder().encode(text).buffer,
-        }),
+        get: async (key: string) => {
+          reads.push(key);
+          return {
+            text: async () => JSON.stringify(manifestJson, null, 2),
+            size: 3,
+            arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+          };
+        },
       } as never,
     });
     if (revoked) expect(readBuild).not.toHaveBeenCalled();
     return response!;
   }
+  it("reads only the requested object after preview issuance", async () => {
+    const reads: string[] = [];
+    const result = await preview("sf-1", "abc", false, reads);
+    expect(result.status).toBe(200);
+    expect(reads).toEqual([
+      "storefronts/sf-1/themes/th-1/builds/build-1/" + path,
+    ]);
+  });
   it("serves only the verified build without a preview executor", async () => {
     const response = await preview("sf-1", "abc");
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.text()).toBe("abc");
     expect((await preview("sf-2", "abc")).status).toBe(409);
-    expect((await preview("sf-1", "abd")).status).toBe(409);
+    expect((await preview("sf-1", "abd")).status).toBe(503);
     expect((await preview("sf-1", "abc", true)).status).toBe(410);
   });
 });

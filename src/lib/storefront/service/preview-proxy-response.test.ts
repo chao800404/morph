@@ -611,3 +611,41 @@ describe("finishPreviewResponse", () => {
     expect(page.headers.get("Content-Security-Policy")).toBeNull();
   });
 });
+
+describe("Core's sandbox filesystem boundary", () => {
+  it.each([
+    "/@fs/outside/file.txt",
+    "/@fs//workspace-sibling/file.txt",
+    "/__morph-theme-preview__/@fs/other/file",
+    "/%40fs%2Foutside/file",
+    "/@fs/workspace/%2e%2e%2foutside/file",
+    "/@fs/workspace/%252e%252e%252foutside/file",
+    "/@fs/workspace/%5c..%5coutside/file",
+    "/@fs/workspace/src/file.server.ts?raw",
+    "/@fs/workspace/%zz",
+    "/%2540%2566%2573%252foutside/file",
+    "/%252540fs%25252Foutside/file",
+    "/@fs/opt/morph-toolchain/other/node_modules/file.js",
+  ])("refuses %s before invoking the sandbox", async (path) => {
+    const proxy = vi.fn().mockResolvedValue(new Response("unreachable"));
+    const result = await proxyPreviewModuleRequest(
+      new Request("https://preview.example" + path),
+      proxy,
+    );
+    expect(result?.status).toBe(403);
+    expect(result?.headers.get("cache-control")).toBe("no-store");
+    expect(proxy).not.toHaveBeenCalled();
+  });
+  it.each([
+    "/@fs/workspace/src/app.tsx",
+    "/@fs//workspace/src/component%20name.vue",
+    "/__morph-theme-preview__/@fs/opt/morph-toolchain/tanstack-start-1.170/node_modules/vite/dist/client/client.mjs",
+    "/@fs/opt/morph-toolchain/astro-7.3/node_modules/astro/client.js",
+    "/about?path=/@fs/outside/file",
+  ])("still forwards %s", async (path) => {
+    const proxy = vi.fn().mockResolvedValue(new Response("ok"));
+    const request = new Request("https://preview.example" + path);
+    expect((await proxyPreviewModuleRequest(request, proxy))?.status).toBe(200);
+    expect(proxy).toHaveBeenCalledWith(request);
+  });
+});

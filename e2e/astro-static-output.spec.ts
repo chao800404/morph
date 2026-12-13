@@ -226,10 +226,16 @@ test.describe("Astro static output", () => {
         return [response.status, (await response.arrayBuffer()).byteLength];
       };
       await new Promise((resolve) => setTimeout(resolve, 6_000));
+      const head = await fetch("/banner.png", { method: "HEAD", cache: "no-store" });
+      const first = [head.status, (await head.arrayBuffer()).byteLength];
+      const next = await read(false);
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
       const burst = () => Promise.all(Array.from({ length: 6 }, () => read(true)));
-      return [...await burst(), ...await burst(), await read(false)];
+      return [first, next, ...await burst(), ...await burst(), await read(false)];
     });
     expect(reads).toEqual([
+      [200, 0],
+      [200, PNG.byteLength],
       ...Array.from({ length: 12 }, () => [304, 0]),
       [200, PNG.byteLength],
     ]);

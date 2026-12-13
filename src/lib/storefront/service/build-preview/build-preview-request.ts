@@ -1,8 +1,12 @@
-import { conditionalPreviewResponse, isPreviewRead, REVALIDATION_HEADERS } from "../preview-revalidation";
+import {
+  conditionalPreviewResponse,
+  isPreviewRead,
+  REVALIDATION_HEADERS,
+} from "../preview-revalidation";
 import { astroThemesEnabled } from "../astro-themes-enabled";
 import {
   requiresStaticAstroVerification,
-  verifyStaticAstroRelease,
+  checkStaticAstroManifest,
 } from "../astro-static-release";
 import { serveStaticAstro } from "../astro-static-response";
 import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
@@ -313,7 +317,7 @@ export async function handleBuildPreviewRequest(
     }
     if (requiresStaticAstroVerification(build)) {
       try {
-        await verifyStaticAstroRelease({
+        checkStaticAstroManifest({
           enabled: true,
           bucket: deps.r2Bucket,
           build,

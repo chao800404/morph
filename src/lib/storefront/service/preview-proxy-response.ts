@@ -1,3 +1,5 @@
+import { themePreviewFsAllowRoots } from "../compiler/theme-preview-dev-server";
+import { registeredThemeToolchains } from "../theme-framework/theme-toolchains";
 import {
   conditionalPreviewResponse,
   isPreviewRead,
@@ -10,6 +12,48 @@ import {
   withoutPlatformCookies,
 } from "./preview-proxy-credentials";
 import { previewRuntimeInterruptedResponse } from "./preview-runtime-interruption";
+
+const previewRoots = new Set(
+  registeredThemeToolchains().flatMap(({ root }) =>
+    themePreviewFsAllowRoots({ toolchainRoot: root }),
+  ),
+);
+
+/** The Theme can change Vite's fs policy. Keep this boundary at Core, before
+ * forwarding a filesystem request to the container, including the client base. */
+function forbiddenFsRead(pathname: string): boolean {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // A malformed escape can hide a marker from a whole-path decoder.
+    return true;
+  }
+  const marker = decoded.replaceAll("\\", "/").match(/\/@fs(?:\/|$)/i);
+  if (!marker) {
+    // Reject ambiguous, multiply encoded filesystem requests. Keep ordinary
+    // paths containing a literal percent sign available.
+    let nested = decoded;
+    for (let depth = 0; depth < 3 && /%[a-f0-9]{2}/i.test(nested); depth++) {
+      try {
+        nested = decodeURIComponent(nested);
+      } catch {
+        return true;
+      }
+      if (/[/\\]@fs(?:[/\\]|$)/i.test(nested)) return true;
+    }
+    return /%[a-f0-9]{2}/i.test(nested);
+  }
+  const rest = decoded.slice(marker.index! + marker[0].length);
+  const path = "/" + rest.replace(/^\/+/, "");
+  if (
+    /[\\%?#\x00-\x1f]/.test(path) ||
+    path.split("/").some((part) => part === "." || part === "..") ||
+    /\.server\.[cm]?[jt]sx?(?:\.map)?$/i.test(path)
+  )
+    return true;
+  return ![...previewRoots].some((root) => path.startsWith(root + "/"));
+}
 
 /** Revalidation applies to all reads. Replay remains restricted to modules. */
 function withoutRevalidation(request: Request): Request {
@@ -104,6 +148,12 @@ export async function proxyPreviewModuleRequest(
     /^\/__morph-theme-preview__(?=\/)/,
     "",
   );
+  if (forbiddenFsRead(path)) {
+    return new Response(null, {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
   const moduleRead =
     request.method === "GET" &&
     (path === "/@react-refresh" ||

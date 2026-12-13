@@ -38,9 +38,12 @@ export function requiresStaticAstroVerification(
   );
 }
 
-/** Verify the immutable publication, canonical manifest and every stored
- * object before making the release visible. No pointer writes on failure. */
-export async function verifyStaticAstroRelease(args: {
+const invalid = () =>
+  new Error(
+    "ASTRO_STATIC_RELEASE_INVALID: Cannot verify the sealed static site.",
+  );
+
+type StaticReleaseInput = {
   enabled?: boolean;
   bucket?: R2BucketLike;
   build: Build;
@@ -51,13 +54,13 @@ export async function verifyStaticAstroRelease(args: {
     themeBuildId: string;
     contentPublicationId: string | null;
   };
-}): Promise<void> {
+};
+
+/** Check the trusted D1 build against the verified capability on every read.
+ * R2 payload checks belong to issuance and to the requested object's server. */
+export function checkStaticAstroManifest(args: StaticReleaseInput) {
   const { build, bucket, release } = args;
   const m = build.manifestJson as CanonicalThemeBuildManifest | null;
-  const invalid = () =>
-    new Error(
-      "ASTRO_STATIC_RELEASE_INVALID: Cannot verify the sealed static site.",
-    );
   if (
     !args.enabled ||
     !bucket ||
@@ -91,9 +94,6 @@ export async function verifyStaticAstroRelease(args: {
   if (!registered.ok || !registered.pages.length) throw invalid();
   const pages = new Set(registered.pages.map((page) => page.artifactPath));
   if (!m.artifactEntry || !pages.has(m.artifactEntry)) throw invalid();
-  const canonical = await bucket.get(build.artifactPrefix + "/manifest.json");
-  if (!canonical || (await canonical.text()) !== JSON.stringify(m, null, 2))
-    throw invalid();
   const seen = new Set<string>();
   for (const file of m.files) {
     const path = file.path;
@@ -111,7 +111,21 @@ export async function verifyStaticAstroRelease(args: {
     )
       throw invalid();
     seen.add(path);
-    const object = await bucket.get(build.artifactPrefix + "/" + path);
+  }
+  return { manifest: m, prefix: build.artifactPrefix, bucket };
+}
+
+/** Issuance, publish and rollback each require the entire immutable snapshot. */
+export async function verifyStaticAstroRelease(
+  args: StaticReleaseInput,
+): Promise<void> {
+  const { manifest: m, prefix, bucket } = checkStaticAstroManifest(args);
+  const canonical = await bucket.get(prefix + "/manifest.json");
+  if (!canonical || (await canonical.text()) !== JSON.stringify(m, null, 2))
+    throw invalid();
+  for (const file of m.files) {
+    const path = file.path;
+    const object = await bucket.get(prefix + "/" + path);
     if (!object) throw invalid();
     const bytes = await object.arrayBuffer();
     if (bytes.byteLength !== file.sizeBytes) throw invalid();
