@@ -1178,6 +1178,16 @@ describe("the native production admission", () => {
       },
     };
     expect(nativeProductionAdmission(manifest)).toBeNull();
+    const mixed = (asset: string) => nativeProductionAdmission({
+      ...manifest,
+      files: [...manifest.files, { path:asset, sha256 }],
+      runtime: {...manifest.runtime, nativeProof:{...PROOF,html:[
+        {path,source:"prerender"}, {path:asset,source:"public"},
+      ]}},
+    });
+    expect(mixed("runtime/client/google1234.html")).toBeNull();
+    expect(mixed("runtime/client/about.html")).not.toBeNull();
+    expect(mixed("runtime/client/_shell.html")).not.toBeNull();
     for (const source of ["spa-shell", "public"]) {
       expect(
         nativeProductionAdmission({

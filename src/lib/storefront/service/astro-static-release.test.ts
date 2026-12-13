@@ -86,6 +86,23 @@ describe("verifyRegisteredStaticPagesArtifact (Start native SSG R2 integrity)", 
     ).resolves.toBeUndefined();
   });
 
+  it.each(["buildId", "storefrontId", "themeId", "sourceRevisionId", "compilerId"])(
+    "refuses missing %s even if both copies of the manifest agree", async key => {
+      const manifestJson = startSsgManifest({ [key]: undefined });
+      await expect(verifyRegisteredStaticPagesArtifact({
+        bucket: r2({
+          [`${PREFIX}/manifest.json`]: JSON.stringify(manifestJson, null, 2),
+          [`${PREFIX}/runtime/client/about/index.html`]: ABOUT_HTML,
+        }),
+        build: {
+          id:"bld_1", storefrontId:"sf_1", themeId:"th_1", sourceRevisionId:"rev_1",
+          compilerId:"tanstack-start-native", status:"succeeded", contentPublicationId:"pub_1",
+          contentDependency:"dependent", artifactPrefix:PREFIX, manifestJson,
+        },
+      })).rejects.toThrow(/STATIC_PAGES_RELEASE_INVALID/);
+    },
+  );
+
   it("refuses when canonical manifest.json in R2 is missing or diverges from D1 manifestJson", async () => {
     const manifestJson = startSsgManifest();
     const tamperedManifest = startSsgManifest({ sourceRevisionId: "rev_other" });

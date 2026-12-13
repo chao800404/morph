@@ -1312,20 +1312,21 @@ describe("the Wrangler key contract's admission boundary", () => {
     });
 
     it("deploys Start SSG with static HTML excluded and run_worker_first enabled, and deploys clean SSR after switching back", () => {
+      const verification = "runtime/client/google1234.html";
       const aboutPath = "runtime/client/about/index.html";
       const ssgManifest = {
         ...fixtureManifest(fixture, {
           proof: {
             ...nativeProof(fixture),
-            html: [{ path: aboutPath, source: "prerender" }],
+            html: [{ path: aboutPath, source: "prerender" }, {path: verification, source:"public"}],
           },
-          extraFiles: [aboutPath],
+          extraFiles: [aboutPath, verification],
         }),
         runtime: {
           ...fixtureManifest(fixture).runtime!,
           nativeProof: {
             ...nativeProof(fixture),
-            html: [{ path: aboutPath, source: "prerender" as const }],
+            html: [{ path: aboutPath, source: "prerender" as const }, {path: verification, source:"public" as const}],
           },
           staticPages: [
             { path: "/about", artifactPath: aboutPath, sha256: "0".repeat(64) },
@@ -1339,6 +1340,7 @@ describe("the Wrangler key contract's admission boundary", () => {
         workerConfig: JSON.parse(fixture.config),
       });
       if (!ssg.success) throw new Error(ssg.message);
+      expect(ssg.plan.assets.map(a=>a.artifactPath)).toContain(verification);
       expect(ssg.plan.assets.map((a) => a.artifactPath)).not.toContain(aboutPath);
       expect(
         wranglerDeployConfig(ssg.plan, { themeBuildId: "bld_ssg" }).assets,

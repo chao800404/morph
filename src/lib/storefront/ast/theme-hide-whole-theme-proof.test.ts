@@ -198,7 +198,12 @@ export default defineConfig({ resolve: { alias: { "~content": "/src/morph/conten
     });
   });
 
-  it("refuses tanstackStart options outside literal prerender/pages", () => {
+  it.each([
+    'srcDirectory: "custom"',
+    'pages: [], prerender: { enabled: true, filter: "custom" }',
+    'pages: [{ path: route }]',
+    'pages: [{ path: "/" }], pages: []',
+  ])("refuses unsupported tanstackStart options %s", (options) => {
     const files = theme(route(), [
       {
         path: "vite.config.ts",
@@ -209,7 +214,7 @@ import viteReact from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [
     cloudflare({ viteEnvironment: { name: "ssr" } }),
-    tanstackStart({ srcDirectory: "custom" }),
+    tanstackStart({ ${options} }),
     viteReact(),
   ],
 });

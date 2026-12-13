@@ -1,3 +1,4 @@
+import { independentPublicHtml } from "./native-start-ssg";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
 import { parse } from "@babel/parser";
@@ -1988,19 +1989,18 @@ export function nativeProductionAdmission(
     };
   }
   if (html.length > 0) {
+    const pages = new Set(registered.pages.map(page => page.artifactPath));
+    const routes = new Set(registered.pages.map(page => page.path.toLowerCase()));
+    const sources = new Map(proof.html.map(entry => [entry.path, entry.source]));
     if (
-      registered.pages.length === html.length &&
+      pages.size > 0 &&
+      sources.size === html.length &&
       proof.html.length === html.length &&
       manifest.files?.length === paths.size &&
-      html.every(
-        (path) =>
-          registered.pages.some((page) => page.artifactPath === path) &&
-          proof.html.some(
-            (entry) => entry.path === path && entry.source === "prerender",
-          ),
-      )
-    )
-      return null;
+      html.every(path => pages.has(path)
+        ? sources.get(path) === "prerender"
+        : sources.get(path) === "public" && independentPublicHtml(path, routes))
+    ) return null;
     const first = html[0]!;
     const source = proof.html.find((entry) => entry.path === first)?.source;
     return {

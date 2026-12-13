@@ -882,12 +882,11 @@ export class StorefrontProductionService {
       return errorResponse(400, "Invalid asset path.");
     }
     if (requestedPath === "") return null;
-    // Prerendered and document HTML are never plain client assets: any `.html`
-    // / `.htm` or document-MIME entry goes to the Theme Worker when it was not
-    // claimed by a registered static page above.
-    if (/\.html?$/i.test(requestedPath)) {
-      return null;
-    }
+    // Unregistered index pages always belong to the Worker. Only releases
+    // with registered pages need the additional document dispatch guard.
+    const mixed = Boolean(resolved.manifest?.runtime?.staticPages?.length);
+    if (requestedPath === "index.html" || requestedPath.endsWith("/index.html") ||
+        (mixed && /\.html?$/i.test(requestedPath))) return null;
 
     const assetsDirectory = readClientAssetsDirectory(resolved);
     const candidate = `${assetsDirectory}/${requestedPath}`;
@@ -897,7 +896,7 @@ export class StorefrontProductionService {
       : [];
     const matched = files.find((file) => file.path === candidate);
     if (!matched) return null;
-    if (matched.contentType && isDocumentContentType(matched.contentType)) {
+    if (mixed && matched.contentType && isDocumentContentType(matched.contentType)) {
       return null;
     }
 

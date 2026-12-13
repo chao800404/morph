@@ -1,3 +1,4 @@
+import { startSsgPaths } from "../theme-framework/native-start-ssg";
 import {
   readThemePathAliases,
   resolveThemeBaseUrlImport,
@@ -556,27 +557,6 @@ const PLAIN_VITE_PLUGINS: Readonly<
   "@vitejs/plugin-react": { name: "default", args: "none" },
 };
 
-const START_PRERENDER_OPTION_KEYS = new Set(["prerender", "pages"]);
-
-function isLiteralObjectWithKeys(
-  node: AnyNode,
-  allowedKeys: ReadonlySet<string>,
-): boolean {
-  if (node?.type !== "ObjectExpression") return false;
-  return (node.properties ?? []).every((property: AnyNode) => {
-    if (property.type !== "ObjectProperty" || property.computed) return false;
-    const key =
-      property.key?.type === "Identifier"
-        ? property.key.name
-        : property.key?.type === "StringLiteral"
-          ? property.key.value
-          : null;
-    return (
-      key !== null && allowedKeys.has(key) && isLiteralValue(property.value)
-    );
-  });
-}
-
 function isLiteralValue(node: AnyNode): boolean {
   switch (node?.type) {
     case "StringLiteral":
@@ -677,7 +657,7 @@ function isPlainStartViteConfig(
         return (
           args.length === 0 ||
           (args.length === 1 &&
-            isLiteralObjectWithKeys(args[0], START_PRERENDER_OPTION_KEYS))
+            startSsgPaths(args[0]) !== null)
         );
       }
       return args.length <= 1 && args.every(isLiteralValue);

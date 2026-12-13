@@ -1,4 +1,4 @@
-import { nativeStartPages } from "../theme-framework/native-start-ssg";
+import { independentPublicHtml, nativeStartPages } from "../theme-framework/native-start-ssg";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
@@ -75,7 +75,9 @@ export function registerThemeStaticPages(args: {
     const nativeHtmlSource = new Map(
       (args.nativeHtml ?? []).map((entry) => [entry.path, entry.source]),
     );
-    const pathSet = new Set(paths);
+    const pathSet = new Set(routes.routes.map(route =>
+      route.path.replace(/\/+$/, "").normalize("NFC").toLowerCase() || "/"));
+    const publicHtml = new Set<string>();
     const urlForHtmlArtifact = (artifactPath: string): string => {
       const rel = artifactPath.slice(PRERENDER_CLIENT_DIRECTORY.length + 1);
       if (/^index\.html?$/i.test(rel)) return "/";
@@ -84,7 +86,7 @@ export function registerThemeStaticPages(args: {
       }
       const url = `/${rel}`;
       const clean = `/${rel.replace(/\.html?$/i, "")}`;
-      return pathSet.has(clean) ? `${clean} (asset ${url})` : url;
+      return pathSet.has(clean.toLowerCase()) ? `${clean} (asset ${url})` : url;
     };
     for (const file of args.files) {
       const shadowedRoute = aliases.get(file.path.toLowerCase());
@@ -100,6 +102,11 @@ export function registerThemeStaticPages(args: {
         continue;
       const source = nativeHtmlSource.get(file.path);
       const conflictUrl = urlForHtmlArtifact(file.path);
+      if (source === "public" && independentPublicHtml(file.path, pathSet) &&
+          !publicHtml.has(file.path) && !expected.has(file.path)) {
+        publicHtml.add(file.path);
+        continue;
+      }
       if (source && source !== "prerender") {
         throw new Error(
           `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${source} HTML file ${file.path} for URL ${conflictUrl}`,
@@ -121,6 +128,7 @@ export function registerThemeStaticPages(args: {
       hashes.set(file.path, file.sha256);
     }
     for (const [artifactPath, source] of nativeHtmlSource) {
+      if (source === "public" && publicHtml.has(artifactPath)) continue;
       if (source !== "prerender" || !expected.has(artifactPath)) {
         throw new Error(
           `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${source} HTML file ${artifactPath} for URL ${urlForHtmlArtifact(artifactPath)}`,

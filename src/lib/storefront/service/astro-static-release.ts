@@ -95,11 +95,11 @@ export async function verifyRegisteredStaticPagesArtifact(args: {
     !build.artifactPrefix ||
     build.contentDependency !== "dependent" ||
     !build.contentPublicationId ||
-    (m.compilerId !== undefined && m.compilerId !== NATIVE_START_COMPILER_ID) ||
-    (m.buildId !== undefined && m.buildId !== build.id) ||
-    (build.storefrontId !== undefined && m.storefrontId !== undefined && m.storefrontId !== build.storefrontId) ||
-    (build.themeId !== undefined && m.themeId !== undefined && m.themeId !== build.themeId) ||
-    (build.sourceRevisionId && m.sourceRevisionId !== undefined && m.sourceRevisionId !== build.sourceRevisionId) ||
+    m.compilerId !== NATIVE_START_COMPILER_ID ||
+    !build.id || m.buildId !== build.id ||
+    !build.storefrontId || m.storefrontId !== build.storefrontId ||
+    !build.themeId || m.themeId !== build.themeId ||
+    !build.sourceRevisionId || m.sourceRevisionId !== build.sourceRevisionId ||
     m.runtime?.kind !== "cloudflare-worker" ||
     m.runtime.clientAssetsDirectory !== "runtime/client" ||
     !Array.isArray(m.files)

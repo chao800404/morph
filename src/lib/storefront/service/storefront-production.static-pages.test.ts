@@ -445,6 +445,20 @@ describe("the generic asset entry and prerendered HTML", () => {
     expect(bucket.get).not.toHaveBeenCalled();
   });
 
+  it.each([["sitemap.xml", "application/xml"], ["verify.html", "text/html"]])(
+    "keeps SSR asset dispatch unchanged for %s", async (name, contentType) => {
+      const base = manifest([]);
+      const path = "runtime/client/" + name;
+      const body = "<verification/>";
+      const {service: core, theme} = service({
+        bucket: r2({[`${PREFIX}/${path}`]: body}),
+        manifestJson: {...base, files:[...base.files, {path, contentType, sha256:sha(body), sizeBytes:size(body)}]},
+      });
+      expect(await (await core.handleRequest(req("/" + name))).text()).toBe(body);
+      expect(theme.handle).not.toHaveBeenCalled();
+    },
+  );
+
   it("never serves .html/.htm files or document-MIME entries from tryServeClientAsset", async () => {
     const base = manifest();
     const customManifest = {

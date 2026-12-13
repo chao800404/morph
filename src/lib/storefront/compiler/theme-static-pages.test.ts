@@ -521,6 +521,16 @@ react()]});`;
       { path: "/about", artifactPath: aboutHtmlFile.path, sha256: aboutSha },
     ]);
 
+    const verification = { path: "runtime/client/google1234.html", sha256: SHA_HOME };
+    const mixed = (file: typeof verification) => run([aboutHtmlFile, file], [
+      {path: aboutHtmlFile.path, source: "prerender"},
+      {path: file.path, source: "public"},
+    ]);
+    expect(mixed(verification)).toEqual([{path:"/about",artifactPath:aboutHtmlFile.path,sha256:aboutSha}]);
+    expect(() => mixed({...verification,path:"runtime/client/ABOUT.html"})).toThrow(/ABOUT.html.*about/i);
+    expect(() => mixed({...verification,path:"runtime/client/index.html"})).toThrow(/index.html.*URL/);
+    expect(() => mixed({...verification,path:"runtime/client/_shell.html"})).toThrow(/_shell.html/);
+
     for (const source of ["public", "spa-shell"] as const) {
       expect(() =>
         run([aboutHtmlFile], [{ path: aboutHtmlFile.path, source }]),

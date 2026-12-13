@@ -1056,10 +1056,8 @@ describe("production deployments and registered static pages", () => {
   it("refuses publish deploy and rollback activation when Start native SSG HTML in R2 is tampered", async () => {
     const html = "<!doctype html><main>Release HTML</main>";
     const tampered = "<!doctype html><main>Forged! HTML</main>";
-    const htmlSha = "600b31f7f7d3616c1b4c14e9f565a18a2a89811e7428c643850c86d5732cc789"; // replaced below using node crypto via helper
     const { createHash } = await import("node:crypto");
     const realSha = createHash("sha256").update(html).digest("hex");
-    expect(realSha).not.toBe(htmlSha);
     const { NATIVE_PROOF_VERSION } = await import("../theme-framework/native-start-proof");
     const { THEME_START_TOOLCHAIN } = await import("../compiler/theme-start-toolchain");
     const nativeManifest = {

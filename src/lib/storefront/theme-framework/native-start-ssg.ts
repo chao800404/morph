@@ -183,3 +183,15 @@ export function startPageEdit(source: string, path: string) {
     return null;
   return { from, to, text };
 }
+
+/** Public HTML can answer both its file URL and Cloudflare's extensionless
+ * spelling. Never let either replace a route or the SPA fallback. */
+export function independentPublicHtml(path: string, routes: ReadonlySet<string>): boolean {
+  if (!path.startsWith("runtime/client/")) return false;
+  const url = path.slice("runtime/client".length).normalize("NFC").toLowerCase();
+  if (!/\.html?$/.test(url) || /\/(?:_shell|404)\.html?$/.test(url) ||
+      /[%?#\\]/.test(url) || url.slice(1).split("/").some(part => !part || part.startsWith("."))) return false;
+  const clean = url.replace(/\.html?$/, "");
+  const index = clean.replace(/\/index$/, "") || "/";
+  return !routes.has(url) && !routes.has(clean) && !routes.has(index);
+}
