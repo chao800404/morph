@@ -151,6 +151,7 @@ export default {
     // context of the release this page request was resolved to.
     const headers = new Headers(request.headers);
     headers.set("x-morph-content-origin", CORE);
+    headers.set("x-morph-release-id", state.active);
     if (url.searchParams.get("context") !== "none") {
       headers.set(CONTEXT, "rc-" + state.active);
     }
@@ -281,12 +282,10 @@ describe("@morph/sdk/start reads while a published page streams (workerd)", () =
     expect(seen.fresh).toBe("FIRST:release-B");
   }, 60_000);
 
-  it("RECORDED: a page request that reaches the Theme without a render context reads the active release, mid-stream too", async () => {
+  it("refuses both reads of a published render without a pin, even across a switch", async () => {
     const seen = await streamAcrossSwitch("/deferred?context=none");
-    // With no context the SDK sends none, and Core answers each read from
-    // the release active at that moment: one page, two releases.
-    expect(seen.first).toBe("FIRST:release-A");
-    expect(seen.late).toBe("LATE:release-B");
+    expect(seen.first).toMatch(/^FIRST:ERROR:no_content_source:/);
+    expect(seen.late).toMatch(/^LATE:ERROR:no_content_source:/);
     expect(seen.fresh).toBe("FIRST:release-B");
   }, 60_000);
 });

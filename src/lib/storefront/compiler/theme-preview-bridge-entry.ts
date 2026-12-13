@@ -3141,7 +3141,9 @@ if (channel) {
 
   // React has to have rendered before there is anything to enumerate, and the
   // editor asks again whenever it needs a fresher answer.
-  if (document.readyState === "complete") {
+  // Start imports the bridge after shell hydration. Its document can
+  // keep streaming, so waiting for load would block editor interaction.
+  if (document.readyState === "complete" || (window.__morphPreviewRouter && window.$_TSR?.hydrated === true)) {
     queueMicrotask(reportReady);
   } else {
     window.addEventListener("load", reportReady, { once: true });

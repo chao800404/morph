@@ -307,6 +307,9 @@ function forwardedRequest(
   contentOrigin: string,
 ): Request {
   const headers = previewRequestHeaders(request.headers);
+  // As on the local published hop, an upstream compressor may buffer a
+  // small HTML shell until the deferred body closes.
+  if (request.method === "GET") headers.set("accept-encoding", "identity");
   if (isRead(request)) {
     for (const name of REVALIDATION_HEADERS) headers.delete(name);
   }

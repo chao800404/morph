@@ -505,6 +505,28 @@ describe("a request on a Build Preview host", () => {
     const sentHeaders = (fetch: ReturnType<typeof instance>["fetch"]) =>
       fetch.mock.calls[0]![1].headers;
 
+    it("requests an uncompressed upstream shell and forwards it before EOF", async () => {
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+      const fetch = vi.fn(async (_id: string, _request: Request) =>
+        new Response(readable, { headers: { "content-type": "text/html" } }),
+      );
+      const { deps } = setup({ server: { fetch } });
+      const incoming = request("/deferred", {
+        headers: { "accept-encoding": "gzip, br", accept: "text/html" },
+      });
+      const result = await handleBuildPreviewRequest(incoming, deps);
+      expect(fetch.mock.calls[0]![1].headers.get("accept-encoding")).toBe("identity");
+      expect(incoming.headers.get("accept-encoding")).toBe("gzip, br");
+      const reader = result!.body!.getReader();
+      const shell = new TextEncoder().encode("<main>");
+      const sent = writer.write(shell);
+      expect(await reader.read()).toEqual({ done: false, value: shell });
+      await sent;
+      await reader.cancel("navigation");
+      await expect(writer.closed).rejects.toBe("navigation");
+    });
+
     it("never carries a cache condition to the instance", async () => {
       const { fetch } = instance();
       const { deps } = setup({ server: { fetch } });
