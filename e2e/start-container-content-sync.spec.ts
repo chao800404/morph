@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
+import { THEME_PREVIEW_BRIDGE_READY_EVENT } from "../src/lib/storefront/compiler/theme-preview-diagnostic-script";
 import { decodeServerFnResult, isServerFunctionCall } from "./helpers";
 import { editHero, openEditor, savedField, serverFn } from "./native-acceptance";
 import {
@@ -752,8 +753,13 @@ test.describe("Start preview content sync on the container transport", () => {
     // Playwright retry. Record, in the frame's own document, the first
     // route-delta page that renders visibly; the editor's client
     // navigation keeps the document, so the record outlives the page.
-    await page.context().addInitScript(() => {
+    await page.context().addInitScript((readyEvent) => {
       if (!/^pv-/.test(location.hostname)) return;
+      // Record the document that announced readiness, even if the editor
+      // immediately routes it home before Playwright can observe the 404.
+      window.addEventListener(readyEvent, () => {
+        Object.assign(window, { __routeDeltaReadyPath: location.pathname });
+      }, { once: true });
       const target = window as unknown as { __routeDeltaSeen?: { slug: string | null } };
       const record = () => {
         if (target.__routeDeltaSeen) return true;
@@ -773,7 +779,7 @@ test.describe("Start preview content sync on the container transport", () => {
       const timer = setInterval(() => {
         if (record()) clearInterval(timer);
       }, 50);
-    });
+    }, THEME_PREVIEW_BRIDGE_READY_EVENT);
     /** The route-delta page this frame document has rendered, if any. */
     const routeDeltaSeen = (frame: Frame) =>
       frame
@@ -1026,7 +1032,17 @@ test.describe("Start preview content sync on the container transport", () => {
         const deleteServed = await renderedDocument(await previewDocument(page), routePath).catch(
           () => ({ status: 0, body: "" }),
         );
-        const afterDelete = await absentInFrame(await previewDocument(page), routeUrl, slug);
+        // Check recovery before homeNow can navigate or accept a new frame.
+        const deletedFrame = await previewDocument(page);
+        const beforeDeadLink = phases.length;
+        const afterDelete = await absentInFrame(deletedFrame, routeUrl, slug);
+        expect.soft(afterDelete.status, routeCase.label).toBe(404);
+        expect.soft(phases.slice(beforeDeadLink), routeCase.label).not.toContain("reconnecting");
+        expect.soft(deletedFrame.isDetached(), routeCase.label).toBe(false);
+        const readyPath = await deletedFrame.evaluate(
+          () => (window as Window & { __routeDeltaReadyPath?: string }).__routeDeltaReadyPath,
+        ).catch(() => null);
+        expect.soft(readyPath, routeCase.label).toBe(routePath);
         const deleteToCheckedMs = Date.now() - deletedAt;
         const homeAfterDelete = await homeNow(deletePhases);
         // Every start since the delete, an editor reconnect's included.
