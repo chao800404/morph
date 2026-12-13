@@ -11,6 +11,14 @@ import type {
   ThemePreviewRuntime,
 } from "../compiler/theme-sandbox-workspace";
 
+export type NativeStaticArtifact = Readonly<{
+  files: NativeThemeArtifact["files"];
+  staticEntry: string;
+  clientAssetsDirectory: "runtime/client";
+  workerEntry?: never;
+  metadata?: never;
+}>;
+
 /**
  * Every framework id Morph knows of. Knowing an id is not supporting it: an
  * id is available only when `THEME_FRAMEWORKS` has an adapter for it
@@ -177,15 +185,17 @@ export type ThemeFrameworkAdapter = Readonly<{
         nonce?: string,
         /** The build's input files, for a framework that checks its sources. */
         files?: ReadonlyArray<Readonly<{ path: string; content: string }>>,
-      ): NativeThemeArtifact;
+      ): NativeThemeArtifact | NativeStaticArtifact;
       artifactEntry: string;
       verifyArtifact(input: {
+        staticEntry?: string;
         artifactPaths: ReadonlySet<string>;
         routeRegistry: ThemeRouteRegistry | null;
         contentSnapshot: ThemeBuildContentSnapshot | undefined;
       }): void;
       manifestMetadata(
         routeRegistry: ThemeRouteRegistry | null,
+        staticEntry?: string,
       ): Record<string, unknown>;
     }>;
   }>;

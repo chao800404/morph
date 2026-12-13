@@ -1,3 +1,5 @@
+import { staticAstroConfig } from "../theme-framework/astro-static-output";
+import { astroStaticPagePaths } from "./astro-route-registry";
 import {
   resolveThemeFramework,
   type ThemeFrameworkOptions,
@@ -41,6 +43,35 @@ export async function runNativeBuildPasses(options: {
     prerenderContent: NativePrerenderContent,
   ): Promise<ThemeBuildRunnerResult>;
 }): Promise<ThemeBuildRunnerResult> {
+  const { input } = options;
+  if (input.framework === "astro" && staticAstroConfig(input.files)) {
+    const snapshot = input.contentSnapshot;
+    if (
+      !snapshot?.publicationId ||
+      snapshot.storefrontId !== input.storefrontId ||
+      snapshot.themeId !== input.themeId
+    ) {
+      return {
+        success: false,
+        errorMessage:
+          "ASTRO_STATIC_SNAPSHOT_REQUIRED: Seal the site before building.",
+      };
+    }
+    try {
+      astroStaticPagePaths(input.files);
+    } catch (error) {
+      return {
+        success: false,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
+    const sealed = await options.pass(
+      await createNativePrerenderContent(snapshot, options.routeRegistry),
+    );
+    return sealed.success
+      ? { ...sealed, contentDependency: "dependent" }
+      : sealed;
+  }
   const first = await options.pass(NATIVE_PRERENDER_WITHOUT_SNAPSHOT);
   if (first.success) return { ...first, contentDependency: "independent" };
   if (
@@ -213,8 +244,11 @@ export function nativeBuildResult(options: {
     );
   }
 
+  const staticEntry =
+    "staticEntry" in collected ? collected.staticEntry : undefined;
   try {
     native.verifyArtifact({
+      staticEntry,
       artifactPaths: new Set(artifacts.map((artifact) => artifact.path)),
       routeRegistry,
       contentSnapshot: input.contentSnapshot,
@@ -228,7 +262,7 @@ export function nativeBuildResult(options: {
 
   const manifest: ThemeBuildArtifactManifest = {
     entry: input.entry,
-    artifactEntry: native.artifactEntry,
+    artifactEntry: staticEntry ?? native.artifactEntry,
     filesCount: input.files.length,
     inputHash: input.inputHash,
     bundleFiles: artifacts.map((artifact) => ({
@@ -245,9 +279,10 @@ export function nativeBuildResult(options: {
     // What the collector proved (a native Start build's `nativeProof`) joins
     // the framework's description; a collector that adds nothing leaves the
     // manifest as it was.
-    metadata: collected.metadata
-      ? { ...native.manifestMetadata(routeRegistry), ...collected.metadata }
-      : native.manifestMetadata(routeRegistry),
+    metadata:
+      "metadata" in collected && collected.metadata
+        ? { ...native.manifestMetadata(routeRegistry), ...collected.metadata }
+        : native.manifestMetadata(routeRegistry, staticEntry),
   };
   addLog(
     "info",

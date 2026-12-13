@@ -94,6 +94,10 @@ function resolverDeps(manifestJson: unknown, releaseId = "rel_1"): StorefrontHos
         themeId: "th_1",
         status: "succeeded",
         artifactPrefix: PREFIX,
+        compilerId: "astro-native",
+        sourceRevisionId: "rev_1",
+        contentDependency: "dependent",
+        contentPublicationId: "pub_1",
         manifestJson,
       }),
     },
@@ -133,18 +137,22 @@ function runtime() {
   } as unknown as ThemeRuntime & { handle: ReturnType<typeof vi.fn> };
 }
 
-function service(options: {
-  manifestJson?: unknown;
-  bucket?: ReturnType<typeof r2>;
-  theme?: ReturnType<typeof runtime>;
-  releaseId?: string;
-} = {}) {
+function service(
+  options: {
+    astroThemes?: boolean;
+    manifestJson?: unknown;
+    bucket?: ReturnType<typeof r2>;
+    theme?: ReturnType<typeof runtime>;
+    releaseId?: string;
+  } = {},
+) {
   const theme = options.theme ?? runtime();
   const bucket = options.bucket ?? r2();
   return {
     theme,
     bucket,
     service: new StorefrontProductionService({
+      astroThemes: options.astroThemes,
       runtime: theme,
       r2Bucket: bucket,
       resolverDeps: resolverDeps(options.manifestJson ?? manifest(), options.releaseId),
@@ -335,5 +343,92 @@ describe("the generic asset entry and prerendered HTML", () => {
     expect(await response.text()).toBe("rendered by the Theme Worker");
     expect(theme.handle).toHaveBeenCalledTimes(1);
     expect(bucket.get).not.toHaveBeenCalled();
+  });
+});
+
+describe("asset-only Astro releases", () => {
+  function staticSite() {
+    const base = manifest();
+    return {
+      buildId: "bld_1",
+      themeId: "th_1",
+      storefrontId: "sf_1",
+      sourceRevisionId: "rev_1",
+      compilerId: "astro-native",
+      artifactEntry: "runtime/client/index.html",
+      runtime: {
+        kind: "static",
+        clientAssetsDirectory: "runtime/client",
+        staticPages: base.runtime.staticPages,
+      },
+      files: [
+        ...base.files.slice(0, 2),
+        {
+          path: "runtime/client/assets/app.js",
+          sha256: sha("export {};"),
+          sizeBytes: size("export {};"),
+          contentType: "application/javascript",
+        },
+      ],
+    };
+  }
+
+  it("closes the Worker fallback on misses, disabled sites and unsafe methods", async () => {
+    for (const [path, method, enabled, status] of [
+      ["/missing", "GET", true, 404],
+      ["/", "POST", true, 405],
+      ["/", "GET", false, 503],
+      ["/landing/index.html", "GET", true, 404],
+    ] as const) {
+      const api = service({ astroThemes: enabled, manifestJson: staticSite() });
+      const response = await api.service.handleRequest(req(path, { method }));
+      expect(response.status).toBe(status);
+      expect(api.theme.handle).not.toHaveBeenCalled();
+    }
+  });
+
+  it("verifies the object even on HEAD and revalidation", async () => {
+    for (const method of ["GET", "HEAD"]) {
+      const api = service({
+        astroThemes: true,
+        manifestJson: staticSite(),
+        bucket: r2({
+          [PREFIX + "/runtime/client/index.html"]: HOME_HTML.replace(
+            "one",
+            "two",
+          ),
+        }),
+      });
+      const response = await api.service.handleRequest(
+        req("/", { method, headers: { "If-None-Match": "*" } }),
+      );
+      expect(response.status).toBe(503);
+      expect(api.theme.handle).not.toHaveBeenCalled();
+    }
+  });
+
+  it("revalidates release-scoped assets and HTML and bypasses shared caches", async () => {
+    const api = service({ astroThemes: true, manifestJson: staticSite() });
+    for (const path of ["/about/index.html", "/assets/app.js"]) {
+      const response = await api.service.handleRequest(req(path));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).not.toContain("immutable");
+      expect(response.headers.get("CDN-Cache-Control")).toBe("no-store");
+      const tag = response.headers.get("etag");
+      expect(tag).toBeTruthy();
+      const conditional = await api.service.handleRequest(
+        req(path, {
+          headers: { "If-None-Match": '"other", W/' + tag },
+        }),
+      );
+      expect(conditional.status).toBe(304);
+      const head = await api.service.handleRequest(
+        req(path, { method: "HEAD", headers: { cookie: "cart=1" } }),
+      );
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe("");
+      expect(head.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(api.theme.handle).not.toHaveBeenCalled();
   });
 });

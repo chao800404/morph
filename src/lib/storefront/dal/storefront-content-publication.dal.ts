@@ -266,7 +266,12 @@ export async function resolveCarriedRevisions(data: {
       .where(
         and(
           eq(storefrontReleases.storefrontId, data.storefrontId),
-          sql`json_extract(${storefrontReleases.metadata}, ${`$.${DEPLOYED_THEME_BUILD_METADATA_KEY}`}) IS NOT NULL`,
+          // Static activation and Worker deployment both establish a
+          // previously served revision for rollback carry-forward.
+          sql`coalesce(
+            json_extract(${storefrontReleases.metadata}, '$.activatedReleaseBuildId'),
+            json_extract(${storefrontReleases.metadata}, ${`$.${DEPLOYED_THEME_BUILD_METADATA_KEY}`})
+          ) IS NOT NULL`,
           inArray(
             storefrontContentPublicationItems.revisionId,
             chunk.map((item) => item.rowRevisionId),

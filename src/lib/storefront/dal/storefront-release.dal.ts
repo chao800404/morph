@@ -1,3 +1,4 @@
+import type { StaticActivation } from "../service/astro-static-release";
 import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
 import { paginationOf, type Pagination } from "@/lib/db/server-result";
@@ -174,6 +175,7 @@ export const storefrontReleaseDal = {
     storefrontId: string;
     releaseId: string;
     expectedActiveReleaseId: string | null;
+    staticActivation?: StaticActivation;
   }): Promise<StorefrontReleaseDTO> {
     const db = await getDb();
     const [target] = await db
@@ -223,10 +225,23 @@ export const storefrontReleaseDal = {
       throw new Error("RELEASE_NOT_ACTIVATABLE: " + message);
     }
 
+    const activation = data.staticActivation;
+    const manifest = target.manifestJson as {
+      compilerId?: string;
+      runtime?: { kind?: string };
+    };
+    const isStatic =
+      manifest.compilerId === "astro-native" &&
+      manifest.runtime?.kind === "static";
+    if (isStatic !== Boolean(activation)) {
+      throw new Error(
+        "RELEASE_NOT_ACTIVATABLE: Static activation verification required.",
+      );
+    }
     const expected = data.expectedActiveReleaseId ?? "";
     const now = new Date().toISOString();
     try {
-      const result = await env.DATABASE.prepare(
+      const switchPointer = env.DATABASE.prepare(
         `
         UPDATE storefronts SET active_release_id = ?1, updated_at = ?2
         WHERE id = ?3 AND deleted_at IS NULL
@@ -262,9 +277,60 @@ export const storefrontReleaseDal = {
               )
           )
       `,
-      )
-        .bind(data.releaseId, now, data.storefrontId, expected, data.releaseId)
-        .run();
+      ).bind(data.releaseId, now, data.storefrontId, expected, data.releaseId);
+      // The same pointer CAS applies to both paths. A static activation must
+      // also record the served build atomically; it never deployed a Worker.
+      const result = activation
+        ? (
+            await env.DATABASE.batch([
+              env.DATABASE.prepare(
+                `
+          SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM storefronts s
+            JOIN storefront_releases r ON r.storefront_id = s.id
+            JOIN storefront_theme_builds b ON b.id = r.theme_build_id
+            WHERE s.id = ?1 AND s.deleted_at IS NULL AND s.deployment_lease_owner = ?2
+              AND s.active_release_id IS ?3 AND r.id = ?4
+              AND r.theme_id = ?5 AND b.theme_id = ?5 AND b.storefront_id = s.id
+              AND r.source_revision_id = ?6 AND b.source_revision_id = ?6
+              AND b.id = ?7 AND r.content_publication_id = ?8
+              AND b.content_publication_id = ?8 AND b.content_dependency = 'dependent'
+              AND b.compiler_id = 'astro-native'
+              AND json_extract(b.manifest_json, '$.runtime.kind') = 'static'
+          ) THEN 1 ELSE json('') END AS ok
+        `,
+              ).bind(
+                data.storefrontId,
+                activation.owner,
+                data.expectedActiveReleaseId,
+                data.releaseId,
+                activation.themeId,
+                activation.sourceRevisionId,
+                activation.buildId,
+                activation.publicationId,
+              ),
+              switchPointer,
+              env.DATABASE.prepare(
+                "SELECT CASE WHEN changes() = ?1 THEN 1 ELSE json('') END AS ok",
+              ).bind(1),
+              env.DATABASE.prepare(
+                `
+          UPDATE storefront_releases SET metadata =
+            json_set(coalesce(metadata, '{}'), '$.activatedReleaseBuildId', ?1), updated_at = ?2
+          WHERE id = ?3 AND storefront_id = ?4 AND theme_build_id = ?1
+        `,
+              ).bind(
+                activation.buildId,
+                now,
+                data.releaseId,
+                data.storefrontId,
+              ),
+              env.DATABASE.prepare(
+                "SELECT CASE WHEN changes() = ?1 THEN 1 ELSE json('') END AS ok",
+              ).bind(1),
+            ])
+          )[1]
+        : await switchPointer.run();
       const changes =
         (result as { meta?: { changes?: number } }).meta?.changes ?? 0;
       if (changes !== 1)

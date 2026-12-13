@@ -1,3 +1,10 @@
+import { astroThemesEnabled } from "../astro-themes-enabled";
+import {
+  requiresStaticAstroVerification,
+  verifyStaticAstroRelease,
+} from "../astro-static-release";
+import { serveStaticAstro } from "../astro-static-response";
+import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
 import { isolateSvgResponse } from "@/lib/storefront/theme-svg-isolation";
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
 import type { StorefrontBuildPreviewCapabilityDAL } from "../../dal/storefront-build-preview-capability.dal";
@@ -355,6 +362,49 @@ export async function handleBuildPreviewRequest(
     );
   }
   const { capability } = verified;
+
+  if (capability.nativeAstro) {
+    if (!astroThemesEnabled(deps.env))
+      return plain(409, "Astro preview unavailable.");
+    const build = await deps.readBuild(capability.buildId);
+    if (
+      !build ||
+      build.compilerId !== "astro-native" ||
+      build.id !== capability.buildId ||
+      build.storefrontId !== capability.storefrontId ||
+      build.themeId !== capability.themeId
+    ) {
+      return plain(409, "Build Preview unavailable.");
+    }
+    if (requiresStaticAstroVerification(build)) {
+      try {
+        await verifyStaticAstroRelease({
+          enabled: true,
+          bucket: deps.r2Bucket,
+          build,
+          release: {
+            storefrontId: capability.storefrontId,
+            themeId: capability.themeId,
+            themeBuildId: capability.buildId,
+            contentPublicationId: capability.contentPublicationId,
+            sourceRevisionId: build.sourceRevisionId,
+          },
+        });
+      } catch {
+        return plain(409, "Static Build Preview unavailable.");
+      }
+      if (url.pathname !== "/_morph/content") {
+        return serveStaticAstro(request, {
+          manifest: build.manifestJson as CanonicalThemeBuildManifest,
+          artifactPrefix: build.artifactPrefix!,
+          bucket: deps.r2Bucket,
+          enabled: true,
+          preview: true,
+          releaseId: capability.releaseId ?? build.id,
+        });
+      }
+    }
+  }
 
   if (url.pathname === "/_morph/content") {
     return serveBuildPreviewContent({

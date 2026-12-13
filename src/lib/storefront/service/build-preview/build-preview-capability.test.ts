@@ -33,7 +33,7 @@ beforeEach(() => {
     );
     CREATE TABLE storefront_theme_builds (
       id text PRIMARY KEY, storefront_id text NOT NULL, theme_id text NOT NULL,
-      status text NOT NULL, artifact_prefix text, content_publication_id text,
+      status text NOT NULL, artifact_prefix text, content_publication_id text, compiler_id text,
       deleted_at text
     );
     CREATE TABLE storefront_releases (
@@ -43,7 +43,7 @@ beforeEach(() => {
     INSERT INTO users VALUES ('admin-1', 'admin', 0), ('guest-1', 'guest', 0);
     INSERT INTO storefronts VALUES ('store-a');
     INSERT INTO storefront_themes VALUES ('theme-a', 'store-a', NULL);
-    INSERT INTO storefront_theme_builds VALUES
+    INSERT INTO storefront_theme_builds (id, storefront_id, theme_id, status, artifact_prefix, content_publication_id, deleted_at) VALUES
       ('build-ok', 'store-a', 'theme-a', 'succeeded', 'builds/ok/', 'pub-1', NULL),
       ('build-running', 'store-a', 'theme-a', 'building', NULL, NULL, NULL),
       ('build-other', 'store-a', 'theme-a', 'succeeded', 'builds/other/', NULL, NULL);

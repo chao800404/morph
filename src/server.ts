@@ -67,11 +67,12 @@ export { ContainerProxy } from "@cloudflare/sandbox";
  * shape that the Start handler comment above depends on.
  */
 async function handleStorefrontRequest(request: Request): Promise<Response> {
-  const [{ StorefrontProductionService }, routing, { env }] = await Promise.all(
+  const [{ StorefrontProductionService }, routing, { env }, { astroThemesEnabled }] = await Promise.all(
     [
       import("@/lib/storefront/service/storefront-production.service"),
       import("@/lib/storefront/service/storefront-request-routing"),
       import("cloudflare:workers"),
+      import("@/lib/storefront/service/astro-themes-enabled"),
     ],
   );
 
@@ -94,6 +95,7 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
   };
 
   const service = new StorefrontProductionService({
+    astroThemes: astroThemesEnabled(env as unknown as Record<string, unknown>),
     runtime: routing.createThemeRuntime(
       env as unknown as Record<string, unknown>,
     ),

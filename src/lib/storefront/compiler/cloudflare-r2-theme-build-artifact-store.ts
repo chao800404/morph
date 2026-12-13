@@ -1,3 +1,5 @@
+import { staticAstroConfig } from "../theme-framework/astro-static-output";
+import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import crypto from "node:crypto";
 import type {
   StorefrontThemeBuildDTO,
@@ -352,6 +354,19 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       );
     }
     const runtimeMetadata = runnerManifest?.metadata;
+    const nativeAstro = buildInput.compilerId === NATIVE_ASTRO_COMPILER_ID;
+    const nativeAstroStatic = nativeAstro && staticAstroConfig(buildInput.files);
+    if (nativeAstro && (runtimeMetadata?.runtime !== (nativeAstroStatic ? "static" : "cloudflare-worker"))) {
+      throw new Error("ASTRO_STATIC_RUNTIME_MISMATCH: The runtime does not match the source configuration.");
+    }
+    if (nativeAstroStatic && (
+      build.framework !== "astro" || runtimeMetadata.framework !== "astro" ||
+      runtimeMetadata.workerEntry !== undefined || runtimeMetadata.previewEntry !== undefined ||
+      runtimeMetadata.clientAssetsDirectory !== "runtime/client" ||
+      !build.contentPublicationId || build.contentPublicationId !== buildInput.contentSnapshot?.publicationId
+    )) {
+      throw new Error("ASTRO_STATIC_INVALID_BUILD: Missing or inconsistent sealed build metadata.");
+    }
     if (
       runtimeMetadata?.runtime === "cloudflare-worker" &&
       typeof runtimeMetadata.workerEntry !== "string"
@@ -380,7 +395,9 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
                   )
                 : undefined,
           }
-        : { kind: "static" as const };
+        : nativeAstroStatic
+          ? { kind: "static" as const, clientAssetsDirectory: validateAndCanonicalizeArtifactDirectory(runtimeMetadata.clientAssetsDirectory) }
+          : { kind: "static" as const };
 
     if (
       runtime.workerEntry &&
@@ -413,6 +430,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     // the hashes taken above, before anything is written: an ineligible SSG
     // claim leaves no objects behind. The runner's manifest is not consulted.
     const staticPages = registerThemeStaticPages({
+      nativeAstroStatic,
       buildInput,
       clientAssetsDirectory: runtime.clientAssetsDirectory,
       files: validatedFiles.map((file) => ({
@@ -420,6 +438,19 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         sha256: file.sha256,
       })),
     });
+    if (nativeAstroStatic) {
+      const pages = new Set(staticPages.map(page => page.artifactPath));
+      if (!requestedArtifactEntry || !pages.has(requestedArtifactEntry)) {
+        throw new Error("ASTRO_STATIC_INVALID_ENTRY: Expected a registered page.");
+      }
+      for (const file of validatedFiles) {
+        const mime = file.mimeType.split(";")[0]!.trim().toLowerCase();
+        if (pages.has(file.relPath) ? mime !== "text/html" :
+            ["text/html", "application/xhtml+xml", "application/xml", "text/xml"].includes(mime)) {
+          throw new Error("ASTRO_STATIC_INVALID_MIME: " + file.relPath);
+        }
+      }
+    }
     const withStaticPages =
       staticPages.length > 0 ? { ...runtime, staticPages } : runtime;
     const canonicalRuntime = withNativeProof(

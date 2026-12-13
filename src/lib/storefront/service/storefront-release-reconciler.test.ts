@@ -1096,3 +1096,63 @@ describe("activation and the release/Worker build match", () => {
     ]);
   });
 });
+
+describe("activating a sealed Astro site", () => {
+  const path = "runtime/client/index.html";
+  const prefix = "storefronts/sf_1/themes/th_1/builds/bld_1";
+  const sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  const site = {
+    compilerId: "astro-native", buildId: "bld_1", themeId: "th_1", storefrontId: "sf_1",
+    sourceRevisionId: "rev_1", artifactEntry: path,
+    files: [{ path, contentType: "text/html", sizeBytes: 3, sha256 }],
+    runtime: { kind: "static", clientAssetsDirectory: "runtime/client",
+      staticPages: [{ path: "/", artifactPath: path, sha256 }] },
+  };
+  async function activate(options: { bytes?: string; enabled?: boolean; lease?: boolean; publication?: string } = {}) {
+    const deployer = okDeployer();
+    const activateRelease = vi.fn(async () => ({}));
+    const bucket = r2();
+    bucket.get.mockImplementation(async (key: string) => ({
+      text: async () => JSON.stringify(site, null, 2),
+      arrayBuffer: async () => new TextEncoder().encode(key === prefix + "/" + path ? options.bytes ?? "abc" : "").buffer,
+    }));
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1", expectedActiveReleaseId: null, deployer,
+      r2Bucket: bucket, astroThemes: options.enabled ?? true,
+      ports: ports({
+        getRelease: async () => ({
+          id: "rel_1", storefrontId: "sf_1", themeId: "th_1", sourceRevisionId: "rev_1",
+          themeBuildId: "bld_1", contentPublicationId: "pub_1",
+        }),
+        getBuild: async () => ({
+          id: "bld_1", status: "succeeded", artifactPrefix: prefix,
+          compilerId: "astro-native", themeId: "th_1", storefrontId: "sf_1", sourceRevisionId: "rev_1",
+          contentDependency: "dependent", contentPublicationId: options.publication ?? "pub_1", manifestJson: site,
+        }),
+        deploymentLease: options.lease === false ? undefined : {
+          acquire: async () => true, release: async () => {},
+        },
+        activateRelease,
+      }),
+    });
+    expect(deployer.deploy).not.toHaveBeenCalled();
+    return { result, activateRelease };
+  }
+
+  it("verifies before CAS and passes the acquired owner without deploying", async () => {
+    const { result, activateRelease } = await activate();
+    expect(result).toMatchObject({ success: true, releaseId: "rel_1", deploymentId: null });
+    expect(activateRelease).toHaveBeenCalledWith(expect.objectContaining({
+      expectedActiveReleaseId: null,
+      staticActivation: expect.objectContaining({ owner: expect.stringMatching(/^activate:/), buildId: "bld_1" }),
+    }));
+  });
+
+  it.each([{ bytes: "abd" }, { enabled: false }, { lease: false }, { publication: "other" }])(
+    "refuses unsafe activation before CAS %j", async (options) => {
+      const { result, activateRelease } = await activate(options);
+      expect(result.success).toBe(false);
+      expect(activateRelease).not.toHaveBeenCalled();
+    },
+  );
+});

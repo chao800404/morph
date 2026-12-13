@@ -43,6 +43,7 @@ export type BuildPreviewCapabilityRefusal =
   | "USER_NOT_AUTHORIZED";
 
 export type VerifiedBuildPreviewCapability = Readonly<{
+  nativeAstro?: true;
   id: string;
   storefrontId: string;
   themeId: string;
@@ -231,6 +232,9 @@ export async function verifyBuildPreviewCapability(input: {
   return {
     ok: true,
     capability: {
+      ...(record.build?.compilerId === "astro-native"
+        ? { nativeAstro: true as const }
+        : {}),
       id: record.id,
       storefrontId: record.storefrontId,
       themeId: record.themeId,

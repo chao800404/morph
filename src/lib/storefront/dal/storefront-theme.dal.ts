@@ -1,3 +1,7 @@
+import {
+  requiresStaticAstroVerification,
+  type verifyStaticAstroRelease,
+} from "../service/astro-static-release";
 import { env } from "cloudflare:workers";
 import {
   PUBLISH_HIDDEN_SECTION_UNSUPPORTED,
@@ -3480,6 +3484,15 @@ export const storefrontThemeDal = {
      * active release; throwing refuses the publish with nothing written.
      * Required for the same reason as `verifySourceRevision`.
      */
+    staticPublish?: {
+      owner: string;
+      verify: (
+        input: Pick<
+          Parameters<typeof verifyStaticAstroRelease>[0],
+          "build" | "release"
+        >,
+      ) => Promise<void>;
+    };
     verifyProductionBuild: (build: {
       themeBuildId: string;
       artifactPrefix: string;
@@ -3668,8 +3681,7 @@ export const storefrontThemeDal = {
     // editor address can still name it (by id, or by its stored path): it is
     // refused, never published as a live page nothing serves.
     let sealedSourceTextFiles:
-      | readonly { path: string; content: string }[]
-      | null = null;
+      readonly { path: string; content: string }[] | null = null;
     /**
      * Whether `routePath` is a page of the source revision this publish
      * seals, by the one page rule (`routePageInThemeSource`). `judged` is
@@ -3832,7 +3844,44 @@ export const storefrontThemeDal = {
     // publish would report "already published" without ever deploying again,
     // leaving the active pointer naming a build the Worker never got. There is
     // then no way back short of editing the content to force a difference.
+    const staticSite = requiresStaticAstroVerification(build);
+    const sealedId = build.contentPublicationId;
+    if (staticSite) {
+      if (
+        !data.staticPublish?.owner ||
+        !sealedId ||
+        template.framework !== "astro" ||
+        build.framework !== "astro"
+      ) {
+        throw new Error(
+          "PUBLISH_BUILD_MISMATCH: Missing static publication or deployment lease.",
+        );
+      }
+      // Verify before either the unchanged shortcut or the pointer write.
+      await data.staticPublish.verify({
+        build: {
+          ...build,
+          id: themeBuildId,
+          storefrontId: data.storefrontId,
+          themeId: data.themeId,
+        },
+        release: {
+          storefrontId: data.storefrontId,
+          themeId: data.themeId,
+          sourceRevisionId,
+          themeBuildId,
+          contentPublicationId: sealedId,
+        },
+      });
+    }
     const alreadyLive = isPublishAlreadyLive({
+      verifiedStaticActivation: staticSite
+        ? activeRelease?.contentPublicationId === sealedId &&
+          (activeRelease?.metadata as Record<string, unknown> | null)
+            ?.activatedReleaseBuildId === themeBuildId
+          ? themeBuildId
+          : null
+        : undefined,
       templateUnchanged,
       sourceUnchanged,
       activeReleaseSourceRevisionId: activeRelease?.sourceRevisionId,
@@ -3981,6 +4030,7 @@ export const storefrontThemeDal = {
       // content-only publish of it must not fail on an R2 read it does not
       // need.
       if (
+        !staticSite &&
         !(
           activeRelease?.themeBuildId === themeBuildId &&
           isDeployedUnderCurrentPolicy(
@@ -4316,7 +4366,36 @@ export const storefrontThemeDal = {
 
     if (sealedRoutePathsGuard) statements.push(sealedRoutePathsGuard);
 
-    if (contentPublication) {
+    if (staticSite) {
+      // The build's sealed publication was compared with every target
+      // document above. Keep that exact id for activation and rollback.
+      statements.unshift(
+        env.DATABASE.prepare(
+          `
+        SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM storefronts s
+          JOIN storefront_theme_builds b ON b.storefront_id = s.id
+          JOIN storefront_content_publications p ON p.id = b.content_publication_id
+          WHERE s.id = ?1 AND s.active_release_id IS ?2 AND s.deployment_lease_owner = ?3
+            AND b.id = ?4 AND b.source_revision_id = ?5 AND b.theme_id = ?6
+            AND b.content_dependency = 'dependent' AND b.content_publication_id = ?7
+            AND b.status = 'succeeded' AND b.deleted_at IS NULL
+            AND p.storefront_id = s.id AND p.deleted_at IS NULL
+            AND b.compiler_id = 'astro-native'
+            AND json_extract(b.manifest_json, '$.runtime.kind') = 'static'
+        ) THEN 1 ELSE json('') END AS ok
+      `,
+        ).bind(
+          data.storefrontId,
+          template.activeReleaseId ?? null,
+          data.staticPublish!.owner,
+          themeBuildId,
+          sourceRevisionId,
+          data.themeId,
+          sealedId,
+        ),
+      );
+    } else if (contentPublication) {
       statements.push(
         ...storefrontContentPublicationDal.insertStatements(contentPublication),
       );
@@ -4423,10 +4502,17 @@ export const storefrontThemeDal = {
           data.themeId,
           sourceRevisionId,
           themeBuildId,
-          contentPublication?.id ?? null,
+          staticSite ? sealedId : (contentPublication?.id ?? null),
           // Stored as the release's metadata so the history can show what a
           // person wrote instead of only an id fragment and a timestamp.
-          releaseMetadata ? JSON.stringify(releaseMetadata) : null,
+          staticSite
+            ? JSON.stringify({
+                ...releaseMetadata,
+                activatedReleaseBuildId: themeBuildId,
+              })
+            : releaseMetadata
+              ? JSON.stringify(releaseMetadata)
+              : null,
           data.createdBy ?? null,
           now,
         ),
@@ -4530,6 +4616,7 @@ export const storefrontThemeDal = {
       themeBuildId,
       /** `true` when this publish created and activated a new release. */
       releaseCreated: !unchanged,
+      ...(staticSite ? { staticSite: true } : {}),
       /**
        * Build the Theme Worker was last recorded as actually running, read from
        * the release that was active before this publish. Lets the caller skip a

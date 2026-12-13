@@ -118,6 +118,28 @@ const file = (result: ThemeBuildRunnerResult, path: string) => {
 };
 
 describe.skipIf(!astroToolchainInstalled)("a native Astro build in the build runner", () => {
+  it("emits a sealed static site without a Worker or deployment files", BUILD, async () => {
+    const config = astroConfig().replace('output: "server"', 'output: "static"');
+    const result = await run(astroInput(
+      "astro-static", astroThemeFiles({ config, plain: true }).filter(({ path }) => path !== "src/pages/ssr.astro"), ["/about"],
+    ));
+    if (!result.success) throw new Error(result.errorMessage);
+    expect(result.contentDependency).toBe("dependent");
+    expect(result.manifestJson.artifactEntry).toBe("runtime/client/index.html");
+    expect(result.manifestJson.metadata).toMatchObject({
+      framework: "astro", runtime: "static", clientAssetsDirectory: "runtime/client",
+    });
+    expect(result.manifestJson.metadata).not.toHaveProperty("workerEntry");
+    for (const page of ["runtime/client/index.html", "runtime/client/about/index.html"]) {
+      expect(file(result, page)).toContain(VALUE_SEALED);
+      expect(file(result, page)).not.toContain(VALUE_DEFAULT);
+    }
+    for (const artifact of result.artifacts) {
+      expect(artifact.path).toMatch(/^runtime\/client\//);
+      expect(artifact.path).not.toMatch(/wrangler|_headers|\.prerender/);
+    }
+  });
+
   it(
     "prerenders the sealed content and proves the artifact depends on it",
     BUILD,

@@ -131,9 +131,6 @@ export class ThemeBuildPreviewService {
       ...baseCorsHeaders,
     };
 
-
-
-
     // 1. Validate buildId parameter
     const buildId = params.buildId?.trim();
     if (!buildId) {
@@ -291,6 +288,18 @@ export class ThemeBuildPreviewService {
           headers: noStoreHeaders,
         },
       );
+    }
+
+    if (
+      build.framework === "astro" ||
+      build.compilerId === "astro-native" ||
+      (build.manifestJson as CanonicalThemeBuildManifest).compilerId ===
+        "astro-native"
+    ) {
+      return new Response("Use the isolated preview host.", {
+        status: 404,
+        headers: noStoreHeaders,
+      });
     }
 
     // 6-11. Manifest boundary enforcement, path sanitization, R2 resolution

@@ -1,3 +1,8 @@
+import {
+  requiresStaticAstroVerification,
+  verifyStaticAstroRelease,
+  type StaticActivation,
+} from "./astro-static-release";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
@@ -74,7 +79,7 @@ export type ReleaseActivationResult =
   | {
       success: true;
       releaseId: string;
-      scriptName: string;
+      scriptName: string | null;
       deploymentId: string | null;
       /**
        * Set when the release went live but its deployment record could not
@@ -104,6 +109,7 @@ export type ReleaseReconcilerPorts = Readonly<{
     id: string;
     storefrontId: string;
     themeId: string;
+    sourceRevisionId?: string;
     themeBuildId: string;
     /**
      * The release's content publication. Required so every caller states
@@ -116,6 +122,9 @@ export type ReleaseReconcilerPorts = Readonly<{
     id: string;
     storefrontId: string;
     status: string;
+    themeId?: string;
+    compilerId?: string | null;
+    sourceRevisionId?: string;
     artifactPrefix: string | null;
     manifestJson: unknown;
     contentPublicationId?: string | null;
@@ -125,6 +134,7 @@ export type ReleaseReconcilerPorts = Readonly<{
     storefrontId: string;
     releaseId: string;
     expectedActiveReleaseId: string | null;
+    staticActivation?: StaticActivation;
   }): Promise<unknown>;
   /**
    * Serialises deployments for one storefront.
@@ -436,6 +446,7 @@ export async function activateReleaseWithDeployment(args: {
   deployer: ThemeWorkerDeployer;
   ports: ReleaseReconcilerPorts;
   r2Bucket?: R2BucketLike;
+  astroThemes?: boolean;
 }): Promise<ReleaseActivationResult> {
   const lease = args.ports.deploymentLease;
   if (!lease) return activateReleaseWithDeploymentUnsynchronised(args);
@@ -449,11 +460,12 @@ export async function activateReleaseWithDeployment(args: {
     };
   }
 
+  const owner = `activate:${args.releaseId}:${crypto.randomUUID()}`;
   const held = await withDeploymentLease({
     storefrontId: release.storefrontId,
-    owner: `activate:${args.releaseId}:${crypto.randomUUID()}`,
+    owner,
     ports: lease,
-    operation: () => activateReleaseWithDeploymentUnsynchronised(args),
+    operation: () => activateReleaseWithDeploymentUnsynchronised(args, owner),
   });
 
   if (!held.acquired) {
@@ -467,13 +479,17 @@ export async function activateReleaseWithDeployment(args: {
   return held.value;
 }
 
-async function activateReleaseWithDeploymentUnsynchronised(args: {
-  releaseId: string;
-  expectedActiveReleaseId: string | null;
-  deployer: ThemeWorkerDeployer;
-  ports: ReleaseReconcilerPorts;
-  r2Bucket?: R2BucketLike;
-}): Promise<ReleaseActivationResult> {
+async function activateReleaseWithDeploymentUnsynchronised(
+  args: {
+    releaseId: string;
+    expectedActiveReleaseId: string | null;
+    deployer: ThemeWorkerDeployer;
+    ports: ReleaseReconcilerPorts;
+    r2Bucket?: R2BucketLike;
+    astroThemes?: boolean;
+  },
+  owner?: string,
+): Promise<ReleaseActivationResult> {
   const release = await args.ports.getRelease(args.releaseId);
   if (!release) {
     return {
@@ -512,6 +528,56 @@ async function activateReleaseWithDeploymentUnsynchronised(args: {
       success: false,
       reason: "BUILD_NOT_DEPLOYABLE",
       message: contentMismatch,
+    };
+  }
+
+  if (requiresStaticAstroVerification(build)) {
+    if (!owner || !release.contentPublicationId || !release.sourceRevisionId) {
+      return {
+        success: false,
+        reason: "BUILD_NOT_DEPLOYABLE",
+        message: "Missing static activation context.",
+      };
+    }
+    try {
+      await verifyStaticAstroRelease({
+        enabled: args.astroThemes,
+        bucket: args.r2Bucket,
+        build,
+        release,
+      });
+    } catch {
+      return {
+        success: false,
+        reason: "BUILD_NOT_DEPLOYABLE",
+        message: "Cannot verify the sealed static site.",
+      };
+    }
+    try {
+      await args.ports.activateRelease({
+        storefrontId: release.storefrontId,
+        releaseId: release.id,
+        expectedActiveReleaseId: args.expectedActiveReleaseId,
+        staticActivation: {
+          owner,
+          buildId: build.id,
+          publicationId: release.contentPublicationId,
+          themeId: release.themeId,
+          sourceRevisionId: release.sourceRevisionId,
+        },
+      });
+    } catch {
+      return {
+        success: false,
+        reason: "ACTIVATION_CONFLICT",
+        message: "The static release could not be activated.",
+      };
+    }
+    return {
+      success: true,
+      releaseId: release.id,
+      scriptName: null,
+      deploymentId: null,
     };
   }
 
@@ -604,18 +670,20 @@ async function activateReleaseWithDeploymentUnsynchronised(args: {
   //    is bookkeeping, not a failed activation: logged with fixed fields and
   //    reported as a warning. A missing record fails safe: the next publish
   //    of this build uploads again.
-  const bookkeepingWarning = await recordDeploymentOrWarn(() =>
-    args.ports.recordDeployedThemeBuild?.({
+  const bookkeepingWarning = await recordDeploymentOrWarn(
+    () =>
+      args.ports.recordDeployedThemeBuild?.({
+        storefrontId: release.storefrontId,
+        releaseId: release.id,
+        themeBuildId: build.id,
+        deploymentPolicyApplied: deployerUploadsPlan(args.deployer),
+      }),
+    {
       storefrontId: release.storefrontId,
       releaseId: release.id,
       themeBuildId: build.id,
-      deploymentPolicyApplied: deployerUploadsPlan(args.deployer),
-    }),
-  {
-    storefrontId: release.storefrontId,
-    releaseId: release.id,
-    themeBuildId: build.id,
-  });
+    },
+  );
 
   return {
     success: true,

@@ -12409,6 +12409,7 @@ export function VisualEditorShell({
    * published (`buildContentCurrent`).
    */
   const buildContentSealRef = useRef<{
+    releaseGeneration: number;
     buildId: string;
     templateId: string;
     draftRevisionId: string;
@@ -13580,10 +13581,18 @@ export function VisualEditorShell({
       // it stands in for this publish only while that is the content now.
       const seal = buildContentSealRef.current;
       const buildContentCurrent =
-        !activeBuildPreview?.contentPublicationId ||
+        !activeBuildPreview ||
+        (!activeBuildPreview.contentPublicationId &&
+          activeBuildPreview.compilerId !== "astro-native") ||
         // Proven to hold none of its sealed content: any content may go out.
         activeBuildPreview.contentDependency === "independent" ||
         (seal !== null &&
+          // The server seals the sibling pages at this release generation.
+          // It checks the full publication again under the publish lease.
+          (activeBuildPreview.compilerId !== "astro-native" ||
+            (Boolean(activeBuildPreview.contentPublicationId) &&
+              activeBuildPreview.contentDependency === "dependent" &&
+              seal.releaseGeneration === (context.theme.releaseGeneration ?? 1))) &&
           seal.buildId === activeBuildPreview.id &&
           seal.templateId === publishTemplate.id &&
           seal.draftRevisionId === publishDraftRevisionId &&
@@ -13652,6 +13661,7 @@ export function VisualEditorShell({
           }
           publishBuild = attempt.build;
           buildContentSealRef.current = {
+            releaseGeneration: context.theme.releaseGeneration ?? 1,
             buildId: attempt.build.id,
             templateId: publishTemplate.id,
             draftRevisionId: publishDraftRevisionId,
@@ -15027,6 +15037,11 @@ export function VisualEditorShell({
             isolatedUrl ? { buildId: build.id, url: isolatedUrl } : null,
           );
 
+          if (!isolatedUrl && context.theme.framework === "astro") {
+            setActivePreviewToken(null);
+            toast.error("Astro requires an isolated preview host.");
+            return { ok: false };
+          }
           if (!token && !isolatedUrl) {
             const tokenResult = await getPreviewBuildToken({
               data: {
@@ -15167,6 +15182,7 @@ export function VisualEditorShell({
     });
     if (attempt.ok && attempt.build) {
       buildContentSealRef.current = {
+        releaseGeneration: context.theme.releaseGeneration ?? 1,
         buildId: attempt.build.id,
         templateId: prepared.templateId,
         draftRevisionId: prepared.draftRevisionId,
@@ -25749,7 +25765,7 @@ export function VisualEditorShell({
               data-build-preview="isolated"
               className="block size-full flex-1 border-0 bg-stone-50"
             />
-          ) : activePreviewToken ? (
+          ) : activePreviewToken && context.theme.framework !== "astro" ? (
             <iframe
               key={`build-preview-${activeBuildPreview.id}`}
               src={`/preview-build/${encodeURIComponent(activeBuildPreview.id)}/${encodeURIComponent(activePreviewToken)}/`}

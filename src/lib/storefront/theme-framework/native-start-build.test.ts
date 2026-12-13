@@ -669,6 +669,7 @@ async function buildTampered(
 function manifestFor(
   artifact: Extract<Awaited<ReturnType<typeof buildTampered>>, { ok: true }>["artifact"],
 ): CanonicalThemeBuildManifest {
+  if (!artifact.workerEntry) throw new Error("Expected a Start Worker entry");
   return {
     buildId: "bld_native_proof",
     storefrontId: "sf_native_proof",

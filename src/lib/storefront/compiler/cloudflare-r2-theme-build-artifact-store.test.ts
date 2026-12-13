@@ -1,3 +1,4 @@
+import { astroConfig } from "../theme-framework/astro-native-prerender.fixtures";
 import { describe, expect, it, vi } from "vitest";
 import type {
   StorefrontThemeBuildDTO,
@@ -129,6 +130,46 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
     inputHash: "hash-12345",
     compilerId: "tailwind-v4-build",
     compilerVersion: "4.1.17",
+  });
+
+  it("recomputes static Astro pages and rejects mismatched inputs before uploading", async () => {
+    const { r2Bucket } = createMockR2();
+    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const build = createDummyBuild({
+      compilerId: "astro-native", framework: "astro", contentPublicationId: "pub",
+    });
+    const buildInput: StorefrontThemeBuildInput = {
+      ...createDummyBuildInput(), compilerId: "astro-native", framework: "astro",
+      files: [
+        { path: "astro.config.mjs", content: astroConfig().replace('"server"', '"static"') },
+        { path: "src/pages/index.astro", content: "<main/>" },
+      ],
+      contentSnapshot: { publicationId: "pub", storefrontId: "store-1", themeId: "theme-1", documents: [] },
+    };
+    const path = "runtime/client/index.html";
+    const metadata = {
+      framework: "astro", runtime: "static", clientAssetsDirectory: "runtime/client",
+      staticPages: [{ path: "/forged" }],
+    };
+    const args = {
+      build, buildInput, runnerManifest: { artifactEntry: path, metadata },
+      artifacts: [{ path, content: "sealed", mimeType: "text/html" }],
+    };
+    for (const change of [
+      { build: { ...build, contentPublicationId: "other" } },
+      { buildInput: { ...buildInput, files: buildInput.files.slice(1) } },
+      { runnerManifest: { artifactEntry: path, metadata: { ...metadata, workerEntry: path } } },
+      { runnerManifest: { artifactEntry: path } },
+      { artifacts: [...args.artifacts, { path: "runtime/client/fake.js", content: "x", mimeType: "text/html" }] },
+    ]) {
+      await expect(store.persistBuildArtifacts({ ...args, ...change })).rejects.toThrow(/ASTRO_STATIC/);
+      expect(r2Bucket.put).not.toHaveBeenCalled();
+    }
+    const { manifest } = await store.persistBuildArtifacts(args);
+    expect(manifest.runtime).toEqual({
+      kind: "static", clientAssetsDirectory: "runtime/client",
+      staticPages: [{ path: "/", artifactPath: path, sha256: manifest.files[0]!.sha256 }],
+    });
   });
 
   it("persists dist artifacts and commits canonical manifest to R2", async () => {

@@ -22,7 +22,11 @@ function starterFiles() {
 }
 
 function snapshot(
-  documents: Array<{ templateType: string; renderPolicy?: unknown; routePath?: string }>,
+  documents: Array<{
+    templateType: string;
+    renderPolicy?: unknown;
+    routePath?: string;
+  }>,
 ): ThemeBuildContentSnapshot {
   return {
     publicationId: "pub",
@@ -331,5 +335,94 @@ describe("frameworks outside the allow list", () => {
         files: uploaded,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("native Astro static registration", () => {
+  const routes = ["index.astro", "關於/index.astro"];
+  const html = [
+    uploaded[0]!,
+    { path: "runtime/client/關於/index.html", sha256: SHA_ACCOUNT },
+  ];
+  function register(
+    names = routes,
+    files = html,
+    overrides: Partial<StorefrontThemeBuildInput> = {},
+  ) {
+    return registerThemeStaticPages({
+      buildInput: buildInput({
+        framework: "astro",
+        compilerId: "astro-native",
+        files: names.map((name) => ({
+          path: "src/pages/" + name,
+          content: "<main/>",
+        })),
+        contentSnapshot: snapshot([]),
+        ...overrides,
+      }),
+      nativeAstroStatic: true,
+      clientAssetsDirectory: "runtime/client",
+      files,
+    });
+  }
+
+  it("maps encoded route keys to decoded public HTML and retains Core hashes", () => {
+    expect(register()).toEqual([
+      { path: "/", artifactPath: html[0]!.path, sha256: SHA_HOME },
+      { path: "/關於", artifactPath: html[1]!.path, sha256: SHA_ACCOUNT },
+    ]);
+  });
+
+  it.each([
+    "關於.astro",
+    "[page].astro",
+    "404.astro",
+    "500.astro",
+    "account.mjs",
+    "test.markdown",
+    "%2f.astro",
+    "a#b.astro",
+    "a?b.astro",
+    "index/index.astro",
+    "INDEX.astro",
+    "../outside.astro",
+  ])("rejects a conflicting or unsupported source %s", (name) => {
+    expect(() => register([...routes, name])).toThrow(/ASTRO_STATIC/);
+  });
+
+  it.each([
+    "extra.html",
+    "about.HTM",
+    "wrangler.json",
+    ".env",
+    "_headers",
+    "../server/entry.mjs",
+    "關於",
+    "關於/index.html",
+    "bad.map",
+  ])("rejects unexpected or duplicate output %s", (path) => {
+    expect(() =>
+      register(routes, [
+        ...html,
+        { path: "runtime/client/" + path, sha256: SHA_ACCOUNT },
+      ]),
+    ).toThrow(/ASTRO_STATIC/);
+  });
+
+  it("requires a nonempty exact set and a snapshot for this store and theme", () => {
+    expect(() => register([], [])).toThrow(/ASTRO_STATIC/);
+    expect(() => register(routes, html.slice(1))).toThrow(/ASTRO_STATIC/);
+    expect(() =>
+      register(routes, html, { contentSnapshot: undefined }),
+    ).toThrow(/ASTRO_STATIC/);
+    expect(() => register(routes, html, { storefrontId: "other" })).toThrow(
+      /ASTRO_STATIC/,
+    );
+    expect(() => register(routes, html, { themeId: "other" })).toThrow(
+      /ASTRO_STATIC/,
+    );
+    expect(() => register(routes, html, { compilerId: "other" })).toThrow(
+      /ASTRO_STATIC/,
+    );
   });
 });
