@@ -272,6 +272,25 @@ export async function readRunD1WithBusyRetry(
   }
 }
 
+// The local R2 proxy shares SQLite with the dev server. On SQLITE_BUSY
+// workerd sometimes exposes only an opaque reference. Bound retries to
+// this immutable GET. Missing objects and all integrity checks stay final.
+export async function getRunArtifact(
+  bucket,
+  key,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await bucket.get(key);
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      if (attempt >= 3 || !/SQLITE_BUSY|SQLITE_LOCKED|database is locked|^internal error; reference = [a-z0-9]+$/i.test(message)) throw error;
+      await sleep(500 * attempt);
+    }
+  }
+}
+
 /** Share the run's exact SQLite file and lock timeout for fixture reads and writes.
  * A second workerd has no busy timeout and can race the editor's own writes. */
 function withRunStatement(persistTo, sql, params, readonly, execute) {
@@ -498,7 +517,7 @@ export async function verifyPublishedArtifact({ handoffPath, persistTo, outDir }
 
     const bucket = platform.env.R2_BUCKET;
     const manifestKey = `${state.artifact_prefix}/manifest.json`;
-    const manifestObject = await bucket.get(manifestKey);
+    const manifestObject = await getRunArtifact(bucket, manifestKey);
     if (!manifestObject) {
       throw new Error(`MANIFEST_MISSING: ${manifestKey} is not in the bucket.`);
     }
@@ -515,7 +534,7 @@ export async function verifyPublishedArtifact({ handoffPath, persistTo, outDir }
     await Promise.all(
       manifest.files.map(async (entry) => {
         const destination = containedPath(outDir, entry.path);
-        const object = await bucket.get(`${state.artifact_prefix}/${entry.path}`);
+        const object = await getRunArtifact(bucket, `${state.artifact_prefix}/${entry.path}`);
         if (!object) {
           throw new Error(
             `ARTIFACT_OBJECT_MISSING: the manifest declares ${entry.path} and the bucket does not have it.`,

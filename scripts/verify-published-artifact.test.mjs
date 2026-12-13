@@ -138,3 +138,33 @@ test("a fixture write waits for the run's local D1 lock and applies once", async
   writeFileSync(join(directory, "other.sqlite"), "");
   await assert.rejects(writeRunD1(options, sql, "draft", 1), /Expected one/);
 });
+
+test("local artifact GET tolerates a transient workerd lock without retrying missing files or other failures", async () => {
+  const { getRunArtifact } = await import("./verify-published-artifact.mjs");
+  const locked = new Error("internal error; reference = 3tgm5f1ofm2ctp3k5oa7ktjf");
+  const object = { size: 13 };
+  const keys = [];
+  const bucket = {
+    async get(key) {
+      keys.push(key);
+      if (keys.length === 1) throw locked;
+      return object;
+    },
+  };
+  assert.equal(await getRunArtifact(bucket, "manifest.json", noSleep), object);
+  assert.deepEqual(keys, ["manifest.json", "manifest.json"]);
+  let calls = 0;
+  const read = (error) => getRunArtifact({
+    async get() {
+      calls++;
+      if (error) throw error;
+      return null;
+    },
+  }, "file.js", noSleep);
+  assert.equal(await read(), null);
+  assert.equal(calls, 1);
+  await assert.rejects(read(new Error("denied")), /denied/);
+  assert.equal(calls, 2);
+  await assert.rejects(read(locked), (error) => error === locked);
+  assert.equal(calls, 5);
+});
