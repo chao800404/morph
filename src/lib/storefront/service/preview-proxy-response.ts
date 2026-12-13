@@ -19,8 +19,20 @@ const previewRoots = new Set(
   ),
 );
 
-/** The Theme can change Vite's fs policy. Keep this boundary at Core, before
- * forwarding a filesystem request to the container, including the client base. */
+/** Vite's explicit filesystem URLs: `/@fs/<abs>`, and `/@id/` followed by an
+ * absolute file id (`/@id//etc/passwd`). A virtual or bare id (`/@id/react`,
+ * `/@id/__x00__...`, `/@id/virtual:...`) is not a file path. */
+const FS_MARKER = /\/@fs(?:\/|$)|\/@id\/(?=\/)/i;
+const NESTED_FS_MARKER = /[/\\]@fs(?:[/\\]|$)|[/\\]@id[/\\]{2}/i;
+
+/** Defence in depth, not the boundary. The Theme's own Vite config can widen
+ * `server.fs` and its plugins can serve any file themselves, so the Sandbox
+ * is what keeps author code from the host. Core still refuses Vite's
+ * explicit filesystem URLs outside the preview roots before forwarding,
+ * including under the client base, so a widened `server.fs` alone does not
+ * expose the container to a preview-link holder. A root-relative path Vite
+ * falls back to the filesystem for (`/etc/passwd?raw`) cannot be told from
+ * a Theme route here and is not refused. */
 function forbiddenFsRead(pathname: string): boolean {
   let decoded: string;
   try {
@@ -29,7 +41,7 @@ function forbiddenFsRead(pathname: string): boolean {
     // A malformed escape can hide a marker from a whole-path decoder.
     return true;
   }
-  const marker = decoded.replaceAll("\\", "/").match(/\/@fs(?:\/|$)/i);
+  const marker = decoded.replaceAll("\\", "/").match(FS_MARKER);
   if (!marker) {
     // Reject ambiguous, multiply encoded filesystem requests. Keep ordinary
     // paths containing a literal percent sign available.
@@ -40,7 +52,7 @@ function forbiddenFsRead(pathname: string): boolean {
       } catch {
         return true;
       }
-      if (/[/\\]@fs(?:[/\\]|$)/i.test(nested)) return true;
+      if (NESTED_FS_MARKER.test(nested)) return true;
     }
     return /%[a-f0-9]{2}/i.test(nested);
   }

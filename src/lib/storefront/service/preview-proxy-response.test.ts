@@ -626,6 +626,13 @@ describe("Core's sandbox filesystem boundary", () => {
     "/%2540%2566%2573%252foutside/file",
     "/%252540fs%25252Foutside/file",
     "/@fs/opt/morph-toolchain/other/node_modules/file.js",
+    // Vite also serves an absolute file id under /@id/.
+    "/@id//etc/passwd?import",
+    "/__morph-theme-preview__/@id//outside/file",
+    "/@id/%2Fetc%2Fpasswd",
+    "/%40id//etc/passwd",
+    "/@ID//etc/passwd",
+    "/@id//workspace/%2e%2e/outside/file",
   ])("refuses %s before invoking the sandbox", async (path) => {
     const proxy = vi.fn().mockResolvedValue(new Response("unreachable"));
     const result = await proxyPreviewModuleRequest(
@@ -642,6 +649,11 @@ describe("Core's sandbox filesystem boundary", () => {
     "/__morph-theme-preview__/@fs/opt/morph-toolchain/tanstack-start-1.170/node_modules/vite/dist/client/client.mjs",
     "/@fs/opt/morph-toolchain/astro-7.3/node_modules/astro/client.js",
     "/about?path=/@fs/outside/file",
+    // Virtual and bare ids under /@id/ are not file paths.
+    "/@id/virtual:tanstack-start-dev-client-entry",
+    "/@id/__x00__theme-own-virtual-module",
+    "/@id/react",
+    "/@id//workspace/src/app.tsx",
   ])("still forwards %s", async (path) => {
     const proxy = vi.fn().mockResolvedValue(new Response("ok"));
     const request = new Request("https://preview.example" + path);
