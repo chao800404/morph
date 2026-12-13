@@ -732,6 +732,29 @@ const setVisibility = (
 describe("Hide and Show of an Astro section (D3 design §2.5)", () => {
   beforeEach(() => setAboutDraft({ team: true, intro: true }));
 
+  it.each([0, 2])(
+    "cannot strand a hidden draft by changing to %i mounts in either order",
+    async (count) => {
+      const mount = "<Hero {...about.team} />";
+      const changed = ABOUT_PAGE.replace(mount, mount.repeat(count));
+
+      await setVisibility("team", false);
+      const hidden = contentState();
+      await expect(saveAbout(changed)).rejects.toThrow(
+        /^THEME_HIDDEN_SECTION_UNGUARDED/,
+      );
+      expect(contentState()).toEqual(hidden);
+
+      await setVisibility("team", true);
+      await saveAbout(changed);
+      const shown = contentState();
+      await expect(setVisibility("team", false)).rejects.toThrow(
+        /^SECTION_HIDE_UNSUPPORTED/,
+      );
+      expect(contentState()).toEqual(shown);
+    },
+  );
+
   it("hides a section the plan guards on its page, then shows it again", async () => {
     const hidden = await setVisibility("team", false);
     expect(hidden?.document.sections.find((s) => s.id === "team")).toMatchObject(

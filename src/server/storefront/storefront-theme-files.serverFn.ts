@@ -1,4 +1,8 @@
 import {
+  ROUTE_FILE_TARGETING_UNPROVEN,
+  routeFileTargetingRefusal,
+} from "@/lib/storefront/editor/route-file-targeting";
+import {
   fail,
   failure,
   ok,
@@ -305,6 +309,11 @@ async function saveDesignStructureWrite(
     if (snapshot.sourceGeneration !== data.expectedSourceGeneration) {
       return sourceGenerationConflict(snapshot.sourceGeneration);
     }
+    const refusal = routeFileTargetingRefusal({
+      framework: snapshot.framework,
+      files: [...snapshot.files, data],
+    });
+    if (refusal) return fail(refusal, { error: ROUTE_FILE_TARGETING_UNPROVEN });
     const judged = judgeDesignStructureWrite(
       snapshot.files,
       [{ path: data.path, content: data.content }],
@@ -1341,6 +1350,11 @@ export const saveStorefrontThemeFilesBatch = createServerFn({ method: "POST" })
       if (snapshot.sourceGeneration !== data.expectedSourceGeneration) {
         return sourceGenerationConflict(snapshot.sourceGeneration);
       }
+      const refusal = routeFileTargetingRefusal({
+        framework: snapshot.framework,
+        files: [...snapshot.files, ...data.files],
+      });
+      if (refusal) return fail(refusal, { error: ROUTE_FILE_TARGETING_UNPROVEN });
       const judged = judgeDesignStructureWrite(
         snapshot.files,
         data.files,
