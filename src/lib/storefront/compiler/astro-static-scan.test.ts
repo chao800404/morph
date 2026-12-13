@@ -10,7 +10,40 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect } from "vitest";
-import { collectStaticFiles, staticScan } from "./astro-static-scan";
+import {
+  collectStaticFiles,
+  staticCollectionFailure,
+  staticScan,
+  StaticWorkspaceLimitError,
+} from "./astro-static-scan";
+
+it("reports a workspace over budget as a limit, with counts", async () => {
+  const files = collectStaticFiles({
+    scan: async () =>
+      JSON.stringify([
+        ["a.js", 60, "1", "1"],
+        ["b.js", 60, "2", "1"],
+      ]),
+    read: async () => new Uint8Array(),
+    maxBytes: 100,
+    maxFiles: 5,
+  });
+  const error = await files.catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(StaticWorkspaceLimitError);
+  expect(staticCollectionFailure(error)).toEqual({
+    stage: "output-limits",
+    message:
+      "LIMIT_EXCEEDED: The native build left 2 files (120 bytes) in the workspace.",
+  });
+});
+
+it("still fails closed on other collection errors, naming the reason", () => {
+  expect(staticCollectionFailure(new Error("workspace changed"))).toEqual({
+    stage: "output-collection",
+    message:
+      "DIST_SCAN_FAILED: the static workspace could not be collected (workspace changed).",
+  });
+});
 
 it.each(["link", "symlink", "newline", "replacement", "ok"])(
   "static output scan %s",

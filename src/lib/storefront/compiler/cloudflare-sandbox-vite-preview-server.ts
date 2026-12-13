@@ -406,8 +406,8 @@ export type StartPreviewServerInput = Readonly<{
    * The build configuration identity Core computed for these files and the
    * native build switch (`previewConfigIdentity`). Recorded with the
    * workspace this start lays out; a later sync naming another one is not
-   * written into it (`PREVIEW_CONFIG_STALE`). Absent: recorded as unknown,
-   * which judges no sync.
+   * written into it (`PREVIEW_CONFIG_STALE`). Absent: recorded as none,
+   * which every sync naming an identity finds stale (`previewConfigAdmits`).
    */
   previewConfig?: string;
   /**

@@ -1,4 +1,8 @@
-import { collectStaticFiles, staticScan } from "./astro-static-scan";
+import {
+  collectStaticFiles,
+  staticCollectionFailure,
+  staticScan,
+} from "./astro-static-scan";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import {
@@ -1428,11 +1432,9 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
             new Uint8Array(await fs.readFile(path.join(tempDir, relative))),
         });
         for (const [key, value] of files) outputs.set(key, value);
-      } catch {
-        return fail(
-          "output-collection",
-          "DIST_SCAN_FAILED: unsafe or changing static workspace.",
-        );
+      } catch (error) {
+        const failure = staticCollectionFailure(error);
+        return fail(failure.stage, failure.message);
       }
     } else {
       await walk(tempDir);

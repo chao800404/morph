@@ -317,8 +317,8 @@ function previewImportGuardSource(): string {
  *
  * - its Live Preview plugins, first, so their endpoints answer before the
  *   Worker, with the import guard ahead of every project resolver;
- * - the SDK aliases, which `mergeConfig` puts before the project's own, so a
- *   project alias cannot claim them;
+ * - the SDK aliases, which `mergeConfig` puts before the project's own
+ *   `resolve.alias` entries;
  * - `__MORPH_START_LIVE_PREVIEW__`;
  *
  * and sets only what the preview host must control: `root`, `base: "/"`
@@ -326,6 +326,14 @@ function previewImportGuardSource(): string {
  * under `.morph/vite-cache`), and of `server` the port's strictness, the
  * file-system allow list, the watcher and the HMR path. Host and port are
  * the launch's (`--host`, `--port`).
+ *
+ * These are defaults for a well-behaved project, not a security boundary.
+ * Vite runs every project plugin's `config()` and `configResolved()` hooks
+ * after this wrapper returns, so a project plugin can still re-alias the
+ * SDK, widen `server.fs`, change the HMR path or drop the import guard. The
+ * project config is arbitrary code in the preview container anyway: the
+ * boundary is the Sandbox, and everything inside it (files, tokens, served
+ * confirmations) must be treated as author-controlled by Core.
  */
 export function nativePreviewConfigSource(options: {
   themeConfigPath: string;

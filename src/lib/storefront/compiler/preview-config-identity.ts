@@ -46,15 +46,17 @@ export function previewConfigStaleMessage(): string {
 
 /**
  * Whether a sync carrying `requested` may be written into an instance
- * recorded as `recorded`. A sync that names none (an older caller) and an
- * instance recorded before identities were kept are not judged.
+ * recorded as `recorded`. A sync that names none (an older caller) is not
+ * judged. An instance recorded with none is stale to any sync that names
+ * one: a start path that forgot its identity then fails loudly
+ * (`PREVIEW_CONFIG_STALE`, and the editor reconnects from the saved source)
+ * instead of silently turning the stale-config check off.
  */
 export function previewConfigAdmits(
   recorded: string | null | undefined,
   requested: string | null | undefined,
 ): boolean {
   if (typeof requested !== "string") return true;
-  if (typeof recorded !== "string") return true;
   return recorded === requested;
 }
 

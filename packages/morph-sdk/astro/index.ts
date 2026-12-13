@@ -85,13 +85,20 @@ export function contentOriginFor(request: Request): string {
 export function morphForRequest(): Morph {
   const request = renders?.getStore();
   if (!request) throw new MorphError("no_content_source", null);
+  const renderContext = request.headers.get(MORPH_RENDER_CONTEXT_HEADER);
+  // As `@morph/sdk/start`: a published render (the release id marks it)
+  // never falls back to unpinned reads, which could mix two releases across
+  // a publish. Core alone verifies the signed context.
+  if (request.headers.has("x-morph-release-id") && !renderContext?.trim()) {
+    throw new MorphError("no_content_source", null);
+  }
   return createMorphReader(
     { baseUrl: contentOriginFor(request) },
     // The hosted entry's mode, as `@morph/sdk/start`'s: see the comment above.
     // The render context keeps this render's page reads on its release.
     {
       mediaUrls: "relative",
-      renderContext: request.headers.get(MORPH_RENDER_CONTEXT_HEADER),
+      renderContext,
     },
   );
 }

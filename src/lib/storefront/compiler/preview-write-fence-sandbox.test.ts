@@ -1569,11 +1569,16 @@ describe("the container's config binding", () => {
     expect(readFileSync(ledger, "utf8")).toBe(before);
   });
 
-  it("does not judge a sync that names no identity, nor a workspace recorded without one", () => {
+  it("finds a workspace recorded without an identity stale, so a start that forgot it fails loudly", () => {
     run(configuredStart(undefined, 5));
     expect(write("native:aaa", "hero synced")).toMatchObject({
-      changed: [HERO],
+      configStale: true,
+      changed: [],
     });
+    expect(read(HERO)).toBe("hero at 5");
+  });
+
+  it("does not judge a sync that names no identity", () => {
     run(configuredStart("native:aaa", 6));
     expect(write(undefined, "hero again")).toMatchObject({ changed: [HERO] });
   });

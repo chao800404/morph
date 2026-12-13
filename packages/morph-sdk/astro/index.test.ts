@@ -135,4 +135,24 @@ describe("@morph/sdk/astro", () => {
       contentOriginFor(new Request("https://theme.invalid/")),
     ).toThrow(MorphError);
   });
+
+  it.each([undefined, "", " "])(
+    "a published render without a usable pin (%s) fails, as in @morph/sdk/start",
+    async (pin) => {
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+
+      const error = await render(
+        {
+          "x-morph-content-origin": "https://published.example",
+          "x-morph-release-id": "release-a",
+          ...(pin === undefined ? {} : { "x-morph-render-context": pin }),
+        },
+        () => morph.pages.get("/"),
+      ).catch((caught) => caught);
+
+      expect((error as MorphError).code).toBe("no_content_source");
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 });

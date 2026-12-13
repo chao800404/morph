@@ -13,6 +13,7 @@ import type {
 } from "./theme-build-artifact-store.types";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 import { registerThemeStaticPages } from "./theme-static-pages";
+import { isDocumentContentType } from "../service/theme-artifact-server";
 import { readNativeBuildProof } from "../theme-framework/native-start-proof";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 
@@ -445,8 +446,10 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       }
       for (const file of validatedFiles) {
         const mime = file.mimeType.split(";")[0]!.trim().toLowerCase();
+        // One document predicate with the release verifier and the static
+        // server, so a build that stores cannot fail later at publish.
         if (pages.has(file.relPath) ? mime !== "text/html" :
-            ["text/html", "application/xhtml+xml", "application/xml", "text/xml"].includes(mime)) {
+            isDocumentContentType(mime)) {
           throw new Error("ASTRO_STATIC_INVALID_MIME: " + file.relPath);
         }
       }

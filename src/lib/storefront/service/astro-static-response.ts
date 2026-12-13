@@ -109,9 +109,16 @@ export async function serveStaticAstro(
     if (/%(?:2f|5c|25|00)/i.test(url.pathname))
       return finish(errorResponse(400, "Invalid path."));
     const page = matchRegisteredStaticPage(registration.pages, url.pathname);
-    const path =
-      page?.artifactPath ??
-      "runtime/client/" + sanitizeArtifactPath(url.pathname);
+    let path: string;
+    if (page) path = page.artifactPath;
+    else {
+      // A malformed request path is the client's error, not an outage.
+      try {
+        path = "runtime/client/" + sanitizeArtifactPath(url.pathname);
+      } catch {
+        return finish(errorResponse(400, "Invalid path."));
+      }
+    }
     const file = manifest.files.find((entry) => entry.path === path);
     if (!file) return finish(errorResponse(404, "Not found."));
     if (

@@ -40,6 +40,39 @@ export function staticFiles(scan: string): { path: string; size: number }[] {
   });
 }
 
+/** The workspace is over its file or byte budget: a limit, not a safety refusal. */
+export class StaticWorkspaceLimitError extends Error {
+  constructor(
+    readonly files: number,
+    readonly bytes: number,
+  ) {
+    super("workspace limit exceeded");
+    this.name = "StaticWorkspaceLimitError";
+  }
+}
+
+/** How a runner reports a failed static collection: a limit keeps the
+ * `output-limits` stage and counts every other build reports; anything else
+ * still fails closed, but says why. */
+export function staticCollectionFailure(error: unknown): {
+  stage: "output-limits" | "output-collection";
+  message: string;
+} {
+  if (error instanceof StaticWorkspaceLimitError) {
+    return {
+      stage: "output-limits",
+      message: `LIMIT_EXCEEDED: The native build left ${error.files} files (${error.bytes} bytes) in the workspace.`,
+    };
+  }
+  const reason = (error instanceof Error ? error.message : String(error))
+    .replace(/[\x00-\x1f]+/g, " ")
+    .slice(0, 200);
+  return {
+    stage: "output-collection",
+    message: `DIST_SCAN_FAILED: the static workspace could not be collected (${reason || "unknown error"}).`,
+  };
+}
+
 export async function collectStaticFiles(opts: {
   scan(): Promise<string>;
   read(path: string): Promise<Uint8Array>;
@@ -51,11 +84,9 @@ export async function collectStaticFiles(opts: {
   const files = staticFiles(before).filter(
     (file) => file.path !== opts.exclude,
   );
-  if (
-    files.length > opts.maxFiles ||
-    files.reduce((sum, file) => sum + file.size, 0) > opts.maxBytes
-  ) {
-    throw Error("workspace limit exceeded");
+  const bytes = files.reduce((sum, file) => sum + file.size, 0);
+  if (files.length > opts.maxFiles || bytes > opts.maxBytes) {
+    throw new StaticWorkspaceLimitError(files.length, bytes);
   }
   const outputs = new Map<string, Uint8Array>();
   for (const file of files) {
