@@ -1160,7 +1160,7 @@ describe("the Wrangler key contract's admission boundary", () => {
         success: false,
         reason: "NATIVE_HTML_ASSET_UNAVAILABLE",
         message:
-          "NATIVE_HTML_ASSET_UNAVAILABLE: The build would serve runtime/client/about/index.html (prerendered) as /about/index.html, and 1 more HTML file(s). Static HTML is not published yet: the asset layer would answer it before the Theme Worker and Core. Remove the prerender setting, the SPA shell or the file.",
+          "NATIVE_HTML_ASSET_UNAVAILABLE: The build would serve runtime/client/about/index.html (prerendered) as /about/index.html, and 1 more HTML file(s). Only verified fixed pages can be published as static HTML. Check the prerender configuration or remove the conflicting HTML file.",
       });
       // From the files, even when the proof's list says nothing.
       expect(

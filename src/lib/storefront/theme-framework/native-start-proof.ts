@@ -1,3 +1,4 @@
+import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
 import { parse } from "@babel/parser";
 import {
@@ -1936,8 +1937,8 @@ const HTML_SOURCE_LABEL = {
  */
 export function nativeProductionAdmission(
   manifest: {
-    runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string } | null;
-    files?: ReadonlyArray<{ path: string }> | null;
+    runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string; staticPages?: unknown } | null;
+    files?: ReadonlyArray<{ path: string; sha256?: string }> | null;
   },
   evidence: NativeProofEvidence = "current",
 ): { code: NativeAdmissionCode; message: string } | null {
@@ -1975,7 +1976,31 @@ export function nativeProductionAdmission(
         /\.html?$/i.test(path),
     )
     .sort();
+  const registered = readRegisteredStaticPages(manifest);
+  if (
+    !registered.ok ||
+    (!html.length && (registered.pages.length || proof.html.length))
+  ) {
+    return {
+      code: "NATIVE_HTML_ASSET_UNAVAILABLE",
+      message:
+        "NATIVE_HTML_ASSET_UNAVAILABLE: Static registration does not match the artifact.",
+    };
+  }
   if (html.length > 0) {
+    if (
+      registered.pages.length === html.length &&
+      proof.html.length === html.length &&
+      manifest.files?.length === paths.size &&
+      html.every(
+        (path) =>
+          registered.pages.some((page) => page.artifactPath === path) &&
+          proof.html.some(
+            (entry) => entry.path === path && entry.source === "prerender",
+          ),
+      )
+    )
+      return null;
     const first = html[0]!;
     const source = proof.html.find((entry) => entry.path === first)?.source;
     return {
@@ -1984,7 +2009,7 @@ export function nativeProductionAdmission(
         source ? ` (${HTML_SOURCE_LABEL[source]})` : ""
       } as /${first.slice(clientDirectory.length + 1)}${
         html.length > 1 ? `, and ${html.length - 1} more HTML file(s)` : ""
-      }. Static HTML is not published yet: the asset layer would answer it before the Theme Worker and Core. Remove the prerender setting, the SPA shell or the file.`,
+      }. Only verified fixed pages can be published as static HTML. Check the prerender configuration or remove the conflicting HTML file.`,
     };
   }
   return null;

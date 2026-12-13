@@ -1,3 +1,4 @@
+import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
   requiresStaticAstroVerification,
   type verifyStaticAstroRelease,
@@ -3846,6 +3847,20 @@ export const storefrontThemeDal = {
     // then no way back short of editing the content to force a difference.
     const staticSite = requiresStaticAstroVerification(build);
     const sealedId = build.contentPublicationId;
+    const registered = readRegisteredStaticPages(
+      build.manifestJson as Parameters<typeof readRegisteredStaticPages>[0],
+    );
+    const nativePages =
+      isNativeWranglerContractArtifact({
+        compilerId: build.compilerId ?? "",
+      }) &&
+      registered.ok &&
+      registered.pages.length > 0;
+    if (nativePages && (!sealedId || build.contentDependency !== "dependent")) {
+      throw new Error(
+        "STATIC_PAGES_CONTENT_MISMATCH: Native HTML requires sealed content.",
+      );
+    }
     if (staticSite) {
       if (
         !data.staticPublish?.owner ||
@@ -3998,7 +4013,7 @@ export const storefrontThemeDal = {
       }
 
       // A native Start build is admitted to production (its SDK resolution
-      // proof, no static HTML) here, before the batch below writes anything,
+      // proof, only registered prerendered HTML) here, before the batch below writes anything,
       // so a refused build never becomes the active release, not even until
       // a failed deployment is rolled back. After the content check, so a
       // stale build is still told it is stale. The same check runs where the
@@ -4395,6 +4410,31 @@ export const storefrontThemeDal = {
           sealedId,
         ),
       );
+    } else if (nativePages) {
+      // The Worker still needs deployment. Bind only the publication to
+      // the build, without recording an Astro static activation.
+      statements.unshift(
+        env.DATABASE.prepare(
+          `
+          SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM storefront_theme_builds b
+            JOIN storefront_content_publications p
+              ON p.id = b.content_publication_id AND p.storefront_id = b.storefront_id
+            WHERE b.storefront_id = ?1 AND b.theme_id = ?2 AND b.id = ?3
+              AND b.source_revision_id = ?4 AND b.content_publication_id = ?5
+              AND b.status = 'succeeded' AND b.content_dependency = 'dependent'
+              AND b.compiler_id = ?6 AND b.deleted_at IS NULL AND p.deleted_at IS NULL
+          ) THEN 1 ELSE json('') END AS ok
+          `,
+        ).bind(
+          data.storefrontId,
+          data.themeId,
+          themeBuildId,
+          sourceRevisionId,
+          sealedId,
+          build.compilerId,
+        ),
+      );
     } else if (contentPublication) {
       statements.push(
         ...storefrontContentPublicationDal.insertStatements(contentPublication),
@@ -4502,7 +4542,7 @@ export const storefrontThemeDal = {
           data.themeId,
           sourceRevisionId,
           themeBuildId,
-          staticSite ? sealedId : (contentPublication?.id ?? null),
+          staticSite || nativePages ? sealedId : (contentPublication?.id ?? null),
           // Stored as the release's metadata so the history can show what a
           // person wrote instead of only an id fragment and a timestamp.
           staticSite

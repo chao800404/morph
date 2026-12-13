@@ -1,3 +1,4 @@
+import { nativeStartPages } from "../theme-framework/native-start-ssg";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import {
@@ -44,7 +45,12 @@ export async function runNativeBuildPasses(options: {
   ): Promise<ThemeBuildRunnerResult>;
 }): Promise<ThemeBuildRunnerResult> {
   const { input } = options;
-  if (input.framework === "astro" && staticAstroConfig(input.files)) {
+  const staticAstro =
+    input.framework === "astro" && staticAstroConfig(input.files);
+  const staticStart =
+    (input.framework ?? "tanstack-start") === "tanstack-start" &&
+    nativeStartPages(input.files).length > 0;
+  if (staticAstro || staticStart) {
     const snapshot = input.contentSnapshot;
     if (
       !snapshot?.publicationId ||
@@ -53,12 +59,13 @@ export async function runNativeBuildPasses(options: {
     ) {
       return {
         success: false,
-        errorMessage:
-          "ASTRO_STATIC_SNAPSHOT_REQUIRED: Seal the site before building.",
+        errorMessage: staticAstro
+          ? "ASTRO_STATIC_SNAPSHOT_REQUIRED: Seal the site before building."
+          : "START_STATIC_SNAPSHOT_REQUIRED: Seal the site before building.",
       };
     }
     try {
-      astroStaticPagePaths(input.files);
+      if (staticAstro) astroStaticPagePaths(input.files);
     } catch (error) {
       return {
         success: false,

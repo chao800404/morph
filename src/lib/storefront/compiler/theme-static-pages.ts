@@ -1,3 +1,5 @@
+import { nativeStartPages } from "../theme-framework/native-start-ssg";
+import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import type { StorefrontThemeBuildInput } from "../dto/storefront-theme-build.dto";
@@ -8,6 +10,7 @@ import type { CanonicalThemeStaticPage } from "./theme-build-artifact-store.type
 import {
   PRERENDER_CLIENT_DIRECTORY,
   prerenderedHtmlArtifactPath,
+  isStaticPageRoute,
   themePrerenderOptions,
 } from "./theme-prerender";
 
@@ -36,13 +39,75 @@ export function registerThemeStaticPages(args: {
   if (args.nativeAstroStatic) return registerAstroPages(args);
   if (!snapshot) return [];
 
-  // Static pages are a TanStack Start platform-build capability. Another
-  // framework, or a Start Theme built with its own build config, behaves as
-  // it did before registration existed: its HTML is not registered (so Core
-  // never serves it from the artifact) and its build is not refused here.
   const framework = buildInput.framework ?? "tanstack-start";
-  if (framework !== "tanstack-start" || buildInput.buildMode === "native") {
-    return [];
+  if (framework !== "tanstack-start") return [];
+  if (buildInput.buildMode === "native") {
+    if (buildInput.compilerId !== NATIVE_START_COMPILER_ID) return [];
+    const paths = nativeStartPages(buildInput.files);
+    if (!paths.length) return [];
+    if (
+      !snapshot.publicationId ||
+      snapshot.storefrontId !== buildInput.storefrontId ||
+      snapshot.themeId !== buildInput.themeId ||
+      args.clientAssetsDirectory !== PRERENDER_CLIENT_DIRECTORY
+    ) {
+      throw new Error(
+        "SSG_PAGE_NOT_ELIGIBLE: Missing sealed native build identity.",
+      );
+    }
+    const routes = THEME_FRAMEWORK_ROUTES[framework](buildInput.files);
+    const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
+    const hashes = new Map<string, string>();
+    const publicPaths = new Set(
+      [...buildInput.files, ...(buildInput.binaryFiles ?? [])].map((file) =>
+        file.path.toLowerCase(),
+      ),
+    );
+    const aliases = new Set(
+      paths.map((path) => PRERENDER_CLIENT_DIRECTORY + path.toLowerCase()),
+    );
+    for (const file of args.files) {
+      if (aliases.has(file.path.toLowerCase())) {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Asset shadows a static route at ${file.path}`,
+        );
+      }
+      if (
+        !file.path.startsWith(PRERENDER_CLIENT_DIRECTORY + "/") ||
+        !/\.html?$/i.test(file.path)
+      )
+        continue;
+      if (
+        !expected.has(file.path) ||
+        hashes.has(file.path) ||
+        !/^[a-f0-9]{64}$/.test(file.sha256) ||
+        publicPaths.has(
+          file.path.toLowerCase().replace(/^runtime\/client\//, "public/"),
+        )
+      ) {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Conflicting HTML at ${file.path}`,
+        );
+      }
+      hashes.set(file.path, file.sha256);
+    }
+    return paths.sort().map((path) => {
+      if (
+        !routes.valid ||
+        routes.routes.filter(
+          (route) => route.path === path && isStaticPageRoute(route),
+        ).length !== 1
+      ) {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: No unique fixed page for ${path}`,
+        );
+      }
+      const artifactPath = prerenderedHtmlArtifactPath(path);
+      const sha256 = hashes.get(artifactPath);
+      if (!sha256)
+        throw new Error(`INCOMPLETE_SSG_ARTIFACT: Missing HTML for ${path}`);
+      return { path, artifactPath, sha256 };
+    });
   }
   const registry = THEME_FRAMEWORK_ROUTES[framework](buildInput.files);
   if (!registry.valid) {

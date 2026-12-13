@@ -1,3 +1,4 @@
+import { EditorStartPages } from "./editor-start-pages";
 import {
   planDropMoves,
   planThemeFileMove,
@@ -4757,6 +4758,18 @@ const EditorCodeWorkspaceContent = forwardRef<
                   ? "Unsaved"
                   : "Saved"}
             </span>
+            {startRoutes && /^vite\.config\.(ts|js|mjs)$/.test(activeFilePath) && (
+              <EditorStartPages
+                key={activeFilePath}
+                files={sourceFiles}
+                disabled={saveMutation.isPending || Boolean(activeFileConflict) || monacoLoad.status !== "ready"}
+                editor={() => {
+                  const editor = editorRef.current;
+                  const uri = monacoRef.current?.Uri.parse(getThemeModelUri(workspaceScope, activeFilePath));
+                  return editor && uri && editor.getModel()?.uri.toString() === uri.toString() ? editor : null;
+                }}
+              />
+            )}
             <Button
               variant="form"
               size="xs"

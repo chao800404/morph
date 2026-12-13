@@ -5113,6 +5113,58 @@ describe("publish build resolution", () => {
       ).toEqual({ active: null });
     };
 
+    function seedStaticStart() {
+      const path = "runtime/client/about/index.html";
+      const build = manifest({
+        nativeProof: { ...proof, html: [{ path, source: "prerender" }] },
+        extraFiles: [path],
+      });
+      seedNative({
+        ...build,
+        runtime: {
+          ...build.runtime,
+          staticPages: [
+            { path: "/about", artifactPath: path, sha256: "0".repeat(64) },
+          ],
+        },
+      });
+    }
+
+    it("rejects native prerendered pages without a sealed publication before activation", async () => {
+      seedStaticStart();
+      await expect(publishNative()).rejects.toThrow(
+        /STATIC_PAGES_CONTENT_MISMATCH/,
+      );
+      nothingWritten();
+    });
+
+    it("keeps the exact publication that produced native HTML for deployment and rollback", async () => {
+      seedStaticStart();
+      const sealed = await storefrontContentPublicationDal.sealForThemeBuild({
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        sourceRevisionId: "22222222-2222-4222-8222-222222222222",
+        templateId: "template-a",
+        expectedDraftRevisionId: "11111111-1111-4111-8111-111111111111",
+        expectedDraftGeneration: 1,
+        expectedSourceGeneration: 1,
+        expectedReleaseGeneration: 1,
+      });
+      sqlite
+        .prepare(
+          "UPDATE storefront_theme_builds SET content_dependency = 'dependent', content_publication_id = ? WHERE id = ?",
+        )
+        .run(sealed.id, NATIVE_BUILD);
+      await publishNative();
+      expect(
+        sqlite
+          .prepare(
+            "SELECT content_publication_id AS id FROM storefront_releases WHERE theme_build_id = ?",
+          )
+          .get(NATIVE_BUILD),
+      ).toEqual({ id: sealed.id });
+    });
+
     it("refuses a native build without a proof before anything is written", async () => {
       seedNative(manifest({}));
       await expect(publishNative()).rejects.toThrow(/^NATIVE_PROOF_MISSING: /);

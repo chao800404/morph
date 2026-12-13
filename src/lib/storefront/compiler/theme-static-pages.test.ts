@@ -426,3 +426,55 @@ describe("native Astro static registration", () => {
     );
   });
 });
+
+describe("native Start sealed prerender registration", () => {
+  const config = `import {defineConfig} from "vite";
+import {cloudflare} from "@cloudflare/vite-plugin";
+import {tanstackStart} from "@tanstack/react-start/plugin/vite";
+import react from "@vitejs/plugin-react";
+export default defineConfig({plugins:[
+cloudflare({viteEnvironment:{name:"ssr"}}),
+tanstackStart({prerender:{enabled:true,crawlLinks:false,autoStaticPathsDiscovery:false},pages:[{path:"/"}]}),
+react()]});`;
+  const register = (content = config, files = uploaded.slice(0, 1)) => {
+    const sources = starterFiles().filter(
+      (f) => !f.path.startsWith("vite.config."),
+    );
+    return registerThemeStaticPages({
+      buildInput: buildInput({
+        compilerId: "tanstack-start-native",
+        buildMode: "native",
+        files: [
+          ...sources,
+          { path: "vite.config.ts", content, mimeType: "text/typescript" },
+        ] as StorefrontThemeBuildInput["files"],
+        contentSnapshot: snapshot([{ templateType: "home", routePath: "/" }]),
+      }),
+      clientAssetsDirectory: "runtime/client",
+      files,
+    });
+  };
+  it("binds a fixed route to exactly the output the immutable config requests", () => {
+    expect(register()).toEqual([
+      {
+        path: "/",
+        artifactPath: "runtime/client/index.html",
+        sha256: SHA_HOME,
+      },
+    ]);
+  });
+  it.each([
+    "spa:{enabled:true},",
+    "srcDirectory:'other',",
+    "...opts,",
+    "pages:[],",
+  ])("does not certify %s", (option) => {
+    expect(
+      register(config.replace("prerender:", option + "prerender:")),
+    ).toEqual([]);
+  });
+  it("does not silently admit a missing or surplus output", () => {
+    expect(() => register(config, [])).toThrow(/INCOMPLETE_SSG_ARTIFACT/);
+    expect(() => register(config, uploaded)).toThrow(/account/);
+  });
+});
