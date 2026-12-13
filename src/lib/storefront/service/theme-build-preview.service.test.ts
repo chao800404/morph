@@ -286,6 +286,32 @@ describe("ThemeBuildPreviewService (Phase 4B-7)", () => {
       expect(verified.error).toContain("expired");
     });
 
+    it("never serves native Astro output on the dashboard even with a valid token", async () => {
+      const { r2Bucket } = createMockR2();
+      const token = await generatePreviewCapabilityToken(
+        {
+          buildId: "build-1",
+          storefrontId: "store-1",
+          themeId: "theme-1",
+        },
+        TEST_SECRET,
+      );
+      const service = new ThemeBuildPreviewService({
+        r2Bucket,
+        dal: createMockDAL(
+          createDummyBuild({ compilerId: "astro-native", framework: "astro" }),
+        ),
+        tokenSecret: TEST_SECRET,
+        sessionResolver: async () => null,
+      });
+      const response = await service.handlePreviewRequest(
+        new Request("https://example.com/preview-build/build-1/token/"),
+        { buildId: "build-1", token, artifactPath: "" },
+      );
+      expect(response.status).toBe(404);
+      expect(r2Bucket.get).not.toHaveBeenCalled();
+    });
+
     it("serves HTML entry and sub-resources under opaque sandbox without session cookies when valid token is present", async () => {
       const { r2Bucket, storage } = createMockR2();
       const prefix = "storefronts/store-1/themes/theme-1/builds/build-1";
@@ -385,7 +411,6 @@ describe("ThemeBuildPreviewService (Phase 4B-7)", () => {
       expect(res.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
     });
 
-
     it("supports CORS preflight OPTIONS request for opaque sandbox", async () => {
       const { r2Bucket } = createMockR2();
       const service = new ThemeBuildPreviewService({
@@ -413,7 +438,6 @@ describe("ThemeBuildPreviewService (Phase 4B-7)", () => {
       expect(optionsRes.headers.get("Access-Control-Allow-Methods")).toContain(
         "GET",
       );
-
     });
 
     it("fails closed with 500 when secret key is missing (zero hardcoded fallback secrets)", async () => {
@@ -454,7 +478,6 @@ describe("ThemeBuildPreviewService (Phase 4B-7)", () => {
       expect(res.headers.get("Cache-Control")).toBe("private, no-store");
     });
   });
-
 
   describe("Direct Session Authentication & Authorization (Admin-Only Model)", () => {
     it("returns 401 when request has neither capability token nor valid session", async () => {
@@ -681,7 +704,6 @@ describe("ThemeBuildPreviewService (Phase 4B-7)", () => {
     });
 
     it("strictly rejects entry point if not listed in canonical manifest.files (absolute fail-closed boundary)", async () => {
-
       const { r2Bucket, storage } = createMockR2();
       const prefix = "storefronts/store-1/themes/theme-1/builds/build-1";
       storage.set(`${prefix}/index.html`, {
@@ -723,7 +745,6 @@ describe("ThemeBuildPreviewService (Phase 4B-7)", () => {
   });
 
   describe("Build Immutability & Scope Isolation", () => {
-
     it("ensures Build B1 URL strictly serves B1 artifacts and Build B2 serves B2 artifacts", async () => {
       const { r2Bucket, storage } = createMockR2();
       const prefixB1 = "storefronts/store-1/themes/theme-1/builds/build-1";

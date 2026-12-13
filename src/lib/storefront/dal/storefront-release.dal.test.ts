@@ -629,7 +629,72 @@ describe("renameRelease", () => {
         releaseId: targetReleaseId,
         preview: { desktopKey: "x", mobileKey: "y", capturedAt: "z" },
       });
-      expect(readMetadata(targetReleaseId)).toEqual({ note: "Launch", ...stamped });
+      expect(readMetadata(targetReleaseId)).toEqual({
+        note: "Launch",
+        ...stamped,
+      });
     });
   });
+});
+
+describe("static activation under the storefront lease", () => {
+  beforeEach(() => {
+    insertValidPublicationItems();
+    sqlite.exec(`
+      UPDATE storefronts SET deployment_lease_owner = 'own';
+      ALTER TABLE storefront_theme_builds ADD COLUMN compiler_id TEXT;
+      ALTER TABLE storefront_theme_builds ADD COLUMN content_publication_id TEXT;
+      ALTER TABLE storefront_theme_builds ADD COLUMN content_dependency TEXT;
+      ALTER TABLE storefront_theme_builds ADD COLUMN source_revision_id TEXT;
+      ALTER TABLE storefront_theme_builds ADD COLUMN theme_id TEXT;
+      ALTER TABLE storefront_theme_builds ADD COLUMN storefront_id TEXT;
+      UPDATE storefront_theme_builds SET compiler_id='astro-native', content_publication_id='publication-b',
+        content_dependency='dependent', source_revision_id='source-b', theme_id='theme-a', storefront_id='storefront-a',
+        manifest_json='{"compilerId":"astro-native","runtime":{"kind":"static"}}' WHERE id='build-b';
+    `);
+  });
+
+  function activate(owner: string, expected: string | null) {
+    return storefrontReleaseDal.activateRelease({
+      storefrontId: "storefront-a",
+      releaseId: targetReleaseId,
+      expectedActiveReleaseId: expected,
+      staticActivation: {
+        owner,
+        buildId: "build-b",
+        themeId: "theme-a",
+        sourceRevisionId: "source-b",
+        publicationId: "publication-b",
+      },
+    });
+  }
+
+  it("records a live static release without claiming a Worker deployment", async () => {
+    const release = await activate("own", null);
+    expect(release.metadata).toEqual({ activatedReleaseBuildId: "build-b" });
+  });
+
+  it.each([
+    ["lost", null],
+    ["own", "changed"],
+  ] as const)(
+    "leaves both rows alone on conflict %s %s",
+    async (owner, expected) => {
+      await expect(activate(owner, expected)).rejects.toThrow(
+        "RELEASE_ACTIVATION_CONFLICT",
+      );
+      expect(
+        sqlite
+          .prepare("SELECT active_release_id FROM storefronts")
+          .pluck()
+          .get(),
+      ).toBeNull();
+      expect(
+        sqlite
+          .prepare("SELECT metadata FROM storefront_releases WHERE id=?")
+          .pluck()
+          .get(targetReleaseId),
+      ).toBeNull();
+    },
+  );
 });

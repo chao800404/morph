@@ -86,6 +86,10 @@ export type HostResolverBuildPort = Readonly<{
     status: string;
     artifactPrefix: string | null;
     manifestJson: unknown;
+    compilerId?: string | null;
+    sourceRevisionId?: string;
+    contentDependency?: string | null;
+    contentPublicationId?: string | null;
   } | null>;
 }>;
 
@@ -196,6 +200,35 @@ export async function resolveStorefrontHost(
       503,
       `Active release for "${hostname}" references a build outside the storefront.`,
     );
+  }
+
+  const manifest = build.manifestJson as CanonicalThemeBuildManifest;
+  if (
+    (manifest.compilerId === "astro-native" ||
+      build.compilerId === "astro-native") &&
+    manifest.runtime?.kind !== "cloudflare-worker"
+  ) {
+    if (
+      build.compilerId !== "astro-native" ||
+      manifest.compilerId !== build.compilerId ||
+      build.id !== release.themeBuildId ||
+      manifest.buildId !== build.id ||
+      manifest.storefrontId !== storefront.id ||
+      manifest.themeId !== release.themeId ||
+      build.sourceRevisionId !== release.sourceRevisionId ||
+      manifest.sourceRevisionId !== release.sourceRevisionId ||
+      build.contentDependency !== "dependent" ||
+      !release.contentPublicationId ||
+      build.contentPublicationId !== release.contentPublicationId ||
+      build.artifactPrefix !==
+        `storefronts/${storefront.id}/themes/${release.themeId}/builds/${build.id}`
+    ) {
+      return failure(
+        "RELEASE_BUILD_UNAVAILABLE",
+        503,
+        "Inconsistent static build.",
+      );
+    }
   }
 
   return {

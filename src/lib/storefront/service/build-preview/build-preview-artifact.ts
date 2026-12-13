@@ -67,6 +67,10 @@ export type BuildPreviewArtifactResult =
     }>;
 
 export type BuildPreviewBuildRecord = Readonly<{
+  compilerId?: string | null;
+  sourceRevisionId?: string;
+  contentPublicationId?: string | null;
+  contentDependency?: string | null;
   id: string;
   storefrontId: string;
   themeId: string;

@@ -38,7 +38,6 @@ export const THEME_WORKER_DEPLOYMENT_POLICY_VERSION = 1;
 
 export type StorefrontDeploymentMetadata = Record<string, unknown>;
 
-
 /** Build the Worker was last successfully given, or `null` if never recorded. */
 export function readDeployedThemeBuildId(
   metadata: StorefrontDeploymentMetadata | null | undefined,
@@ -168,6 +167,7 @@ export function withDeployedThemeBuildId<
  * settings existed is not live in the sense a publish promises.
  */
 export function isPublishAlreadyLive(args: {
+  verifiedStaticActivation?: string | null;
   templateUnchanged: boolean;
   sourceUnchanged: boolean;
   activeReleaseSourceRevisionId: string | null | undefined;
@@ -184,11 +184,16 @@ export function isPublishAlreadyLive(args: {
     args.sourceUnchanged &&
     args.activeReleaseSourceRevisionId === args.sourceRevisionId &&
     args.activeReleaseThemeBuildId === args.themeBuildId &&
-    canSkipThemeWorkerDeployment({
-      deployedThemeBuildId: args.deployedThemeBuildId,
-      deployedPolicyVersion: args.deployedPolicyVersion,
-      releaseThemeBuildId: args.themeBuildId,
-      deploymentPolicyRequired: args.deploymentPolicyRequired,
-    })
+    (args.verifiedStaticActivation !== undefined
+      ? Boolean(
+          args.verifiedStaticActivation &&
+          args.verifiedStaticActivation === args.themeBuildId,
+        )
+      : canSkipThemeWorkerDeployment({
+          deployedThemeBuildId: args.deployedThemeBuildId,
+          deployedPolicyVersion: args.deployedPolicyVersion,
+          releaseThemeBuildId: args.themeBuildId,
+          deploymentPolicyRequired: args.deploymentPolicyRequired,
+        }))
   );
 }

@@ -171,6 +171,8 @@ export type ThemeArtifactRequest = Readonly<{
    * bytes that are visibly not those must not be served under it.
    */
   verifySize?: boolean;
+  /** Verify before returning bytes or acknowledging a cached representation. */
+  verifySha256?: boolean;
 }>;
 
 export type ThemeArtifactFailure = Readonly<{
@@ -365,6 +367,31 @@ export async function serveThemeArtifact(
     }
   }
 
+  let verified: ArrayBuffer | undefined;
+  if (args.verifySha256) {
+    verified = await object.arrayBuffer();
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", verified),
+    );
+    const actual = Array.from(digest, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    if (
+      verified.byteLength !== manifestFile.sizeBytes ||
+      actual !== manifestFile.sha256
+    ) {
+      return {
+        success: false,
+        failure: {
+          kind: "OBJECT_MISMATCH",
+          status: 500,
+          message: "Artifact does not match the sealed manifest.",
+          canonicalPath,
+        },
+      };
+    }
+  }
+
   // What the browser will be told this is. `nosniff` is always sent, so this
   // alone decides whether a direct navigation renders a document.
   const contentType =
@@ -399,7 +426,16 @@ export async function serveThemeArtifact(
     : immutableCacheControl(policy.cacheVisibility);
 
   const ifNoneMatch = request.headers.get("if-none-match");
-  if (ifNoneMatch && etag && ifNoneMatch === etag) {
+  if (
+    ifNoneMatch &&
+    etag &&
+    (ifNoneMatch === etag ||
+      (args.verifySha256 &&
+        (ifNoneMatch.trim() === "*" ||
+          ifNoneMatch
+            .split(",")
+            .some((tag) => tag.trim().replace(/^W\//, "") === etag))))
+  ) {
     return {
       success: true,
       response: new Response(null, {
@@ -441,7 +477,7 @@ export async function serveThemeArtifact(
     }
   }
 
-  let bodyStream: any = object.body;
+  let bodyStream: any = verified ?? object.body;
   if (!bodyStream && typeof (object as any).arrayBuffer === "function") {
     const buf = await (object as any).arrayBuffer();
     bodyStream = new Uint8Array(buf);

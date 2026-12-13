@@ -198,6 +198,13 @@ describe("isPublishAlreadyLive (REL-02)", () => {
     deploymentPolicyRequired: true,
   } as const;
 
+  it("checks the verified static activation instead of a deployment record", () => {
+    const verified = { ...live, deployedThemeBuildId: null, verifiedStaticActivation: "bld_1" };
+    expect(isPublishAlreadyLive(verified)).toBe(true);
+    expect(isPublishAlreadyLive({ ...verified, activeReleaseThemeBuildId: "changed" })).toBe(false);
+    expect(isPublishAlreadyLive({ ...live, verifiedStaticActivation: null })).toBe(false);
+  });
+
   it("is true only when the Worker is running this exact build", () => {
     expect(isPublishAlreadyLive(live)).toBe(true);
   });

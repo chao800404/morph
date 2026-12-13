@@ -1,3 +1,7 @@
+import type { NativeStaticArtifact } from "./theme-framework.types";
+import { staticAstroConfig } from "./astro-static-output";
+import { astroStaticPagePaths } from "../compiler/astro-route-registry";
+import { prerenderedHtmlArtifactPath } from "../compiler/theme-prerender";
 import { withThemeMorphSdkIdentity } from "../compiler/theme-morph-sdk";
 import { withThemeWorkerGuardIdentity } from "../compiler/theme-worker-guard-version";
 import { ASTRO_HIDE_GUARD_VERSION } from "./astro-hide-guard";
@@ -251,7 +255,7 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
       )
     ) {
       throw new Error(
-        'ASTRO_SESSION_BINDING_UNSUPPORTED: The build adds a SESSION KV binding for Astro sessions, which Morph cannot provide yet. Set `session: false` in astro.config if the Theme does not use sessions.',
+        "ASTRO_SESSION_BINDING_UNSUPPORTED: The build adds a SESSION KV binding for Astro sessions, which Morph cannot provide yet. Set `session: false` in astro.config if the Theme does not use sessions.",
       );
     }
     if (section.images !== undefined && section.images !== null) {
@@ -278,7 +282,10 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
  */
 export function collectNativeAstroArtifact(
   outputs: ReadonlyMap<string, Uint8Array | string>,
-): NativeThemeArtifact {
+  _nonce?: string,
+  sources: readonly SourceFile[] = [],
+): NativeThemeArtifact | NativeStaticArtifact {
+  const isStatic = staticAstroConfig(sources);
   const deploy = outputs.get(NATIVE_DEPLOY_CONFIG_PATH);
   if (deploy !== undefined) {
     const configPath = (JSON.parse(text(deploy)) as { configPath?: unknown })
@@ -312,6 +319,52 @@ export function collectNativeAstroArtifact(
         }
       }
     }
+  }
+  if (isStatic) {
+    const config = outputs.get("dist/client/wrangler.json");
+    const worker = config && parseJsonc(text(config));
+    if (
+      !deploy ||
+      JSON.parse(text(deploy)).configPath !==
+        "../../dist/client/wrangler.json" ||
+      !worker ||
+      typeof worker !== "object" ||
+      "main" in worker ||
+      !("assets" in worker) ||
+      JSON.stringify(worker.assets) !== '{"directory":"."}' ||
+      text(outputs.get("dist/client/.assetsignore") ?? "") !==
+        "wrangler.json\n.dev.vars\n" ||
+      text(outputs.get("dist/client/_headers") ?? "") !==
+        "/_astro/*\n  Cache-Control: public, max-age=31536000, immutable\n"
+    ) {
+      throw new Error(
+        "ASTRO_STATIC_CONFIG_INVALID: Expected a client-only deployment.",
+      );
+    }
+    const pages = astroStaticPagePaths(sources)
+      .sort()
+      .map(prerenderedHtmlArtifactPath);
+    const files = new Map<string, Uint8Array | string>();
+    for (const [key, value] of outputs) {
+      if (!key.startsWith("dist/")) continue;
+      if (!key.startsWith("dist/client/"))
+        throw new Error("ASTRO_STATIC_UNEXPECTED_OUTPUT: " + key);
+      const name = key.slice("dist/client/".length);
+      if (["wrangler.json", ".assetsignore", "_headers"].includes(name))
+        continue;
+      const path = "runtime/client/" + name;
+      if (/\.html?$/i.test(name) && !pages.includes(path)) {
+        throw new Error("ASTRO_STATIC_UNREGISTERED_HTML: " + name);
+      }
+      files.set(path, value);
+    }
+    if (pages.some((page) => !files.has(page)))
+      throw new Error("ASTRO_STATIC_HTML_MISSING");
+    return {
+      files,
+      staticEntry: pages[0]!,
+      clientAssetsDirectory: "runtime/client",
+    };
   }
   const artifact = collectNativeCloudflareArtifact(outputs);
   for (const [path, content] of artifact.files) {

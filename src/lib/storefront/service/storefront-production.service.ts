@@ -1,8 +1,7 @@
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
-import type { CanonicalThemeStaticPage } from "../compiler/theme-build-artifact-store.types";
+import { matchRegisteredStaticPage, serveStaticAstro } from "./astro-static-response";
 import {
-  normalizedPagePath,
   readRegisteredStaticPages,
 } from "../compiler/theme-static-page-reader";
 import {
@@ -228,28 +227,6 @@ export const STATIC_PAGE_FAILURE_LOG_LABEL =
 export const STATIC_PAGE_UNAVAILABLE_MESSAGE =
   "SSG_ARTIFACT_UNAVAILABLE: This page is temporarily unavailable. Please try again later.";
 
-/**
- * The registered page a request path names: `/about`, `/about/` and
- * `/about/index.html` are one page, as are `/` and `/index.html`.
- */
-function matchRegisteredStaticPage(
-  pages: readonly CanonicalThemeStaticPage[],
-  pathname: string,
-): CanonicalThemeStaticPage | null {
-  let path: string;
-  try {
-    path = sanitizeArtifactPath(pathname);
-  } catch {
-    return null;
-  }
-  if (path === "index.html") path = "";
-  else if (path.endsWith("/index.html")) {
-    path = path.slice(0, -"/index.html".length);
-  }
-  const key = path === "" ? "/" : `/${path}`;
-  return pages.find((page) => normalizedPagePath(page.path) === key) ?? null;
-}
-
 function privateSameOriginResponse(response: Response): Response {
   const headers = new Headers(response.headers);
   for (const name of Array.from(headers.keys())) {
@@ -312,6 +289,7 @@ function withThemeResponseCachePolicy(response: Response): Response {
 }
 
 export type StorefrontProductionServiceOptions = Readonly<{
+  astroThemes?: boolean;
   runtime: ThemeRuntime;
   r2Bucket?: R2BucketLike;
   resolverDeps?: StorefrontHostResolverDeps;
@@ -505,6 +483,13 @@ export class StorefrontProductionService {
     const mediaAssetId = parsePublishedMediaPath(url.pathname);
     if (mediaAssetId) {
       return this.servePublishedMedia(request, mediaAssetId, resolved);
+    }
+
+    if (resolved.manifest.compilerId === "astro-native" &&
+        resolved.manifest.runtime?.kind !== "cloudflare-worker") {
+      return serveStaticAstro(request, {
+        ...resolved, enabled: this.options.astroThemes, bucket: this.options.r2Bucket,
+      });
     }
 
     if (request.method === "GET" || request.method === "HEAD") {
@@ -756,6 +741,7 @@ export class StorefrontProductionService {
       headers,
     });
   }
+
 
   /**
    * Serves a page the active release registered as static HTML, or returns

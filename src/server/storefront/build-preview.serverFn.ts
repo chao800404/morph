@@ -1,3 +1,9 @@
+import {
+  requiresStaticAstroVerification,
+  verifyStaticAstroRelease,
+} from "@/lib/storefront/service/astro-static-release";
+import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enabled";
+import type { StorefrontThemeBuildDTO } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
@@ -22,7 +28,11 @@ import { commerceAdminMiddleware } from "../middleware/auth.middleware";
  * The preview hostname, or the refusal that says this environment cannot run
  * a Build Preview at all.
  */
-function buildPreviewHost(errorTitle: string) {
+async function buildPreviewHost(
+  errorTitle: string,
+  build: StorefrontThemeBuildDTO,
+  publicationId: string | null,
+) {
   const bindings = env as unknown as Record<string, unknown>;
   const host = resolveThemePreviewServerHost({
     configuredPreviewHostname:
@@ -41,6 +51,21 @@ function buildPreviewHost(errorTitle: string) {
         "Build Preview needs a preview hostname (THEME_PREVIEW_HOSTNAME) that is not itself a Morph hostname.",
       ),
     };
+  }
+  if (requiresStaticAstroVerification(build)) {
+    await verifyStaticAstroRelease({
+      enabled: astroThemesEnabled(bindings),
+      bucket: bindings.R2_BUCKET as never,
+      build,
+      release: {
+        storefrontId: build.storefrontId,
+        themeId: build.themeId,
+        themeBuildId: build.id,
+        sourceRevisionId: build.sourceRevisionId,
+        contentPublicationId: publicationId,
+      },
+    });
+    return { ok: true as const, hostname: host.hostname };
   }
   const executor = createBuildPreviewServer(bindings);
   if (!executor.enabled) {
@@ -89,8 +114,6 @@ export const openBuildPreview = createServerFn({ method: "POST" })
     if (!input.success) return input;
     const data = input.data;
     try {
-      const host = buildPreviewHost("Open Build Preview error");
-      if (!host.ok) return host.result;
       // Scoped to the store and Theme in the request, so a build of another
       // Theme cannot be opened by naming it.
       const build = await createServerThemeBuildService().getThemeBuild({
@@ -106,6 +129,12 @@ export const openBuildPreview = createServerFn({ method: "POST" })
           "Theme build not found",
         );
       }
+      const host = await buildPreviewHost(
+        "Open Build Preview error",
+        build,
+        build.contentPublicationId ?? null,
+      );
+      if (!host.ok) return host.result;
       const issued = await issueBuildPreviewCapability({
         dal: storefrontBuildPreviewCapabilityDal,
         storefrontId: build.storefrontId,
@@ -153,8 +182,6 @@ export const openReleasePreview = createServerFn({ method: "POST" })
     if (!input.success) return input;
     const data = input.data;
     try {
-      const host = buildPreviewHost("Open release preview error");
-      if (!host.ok) return host.result;
       // Scoped to the store by the query and to the Theme here, so a release
       // of another Theme cannot be opened by naming it.
       const release = await storefrontReleaseDal.getById(
@@ -169,6 +196,25 @@ export const openReleasePreview = createServerFn({ method: "POST" })
           "Release not found",
         );
       }
+      const build = await createServerThemeBuildService().getThemeBuild({
+        storefrontId: data.storefrontId,
+        themeId: data.themeId,
+        buildId: release.themeBuildId,
+      });
+      if (!build || build.sourceRevisionId !== release.sourceRevisionId) {
+        return failure(
+          "Open release preview error",
+          new Error("Build unavailable"),
+          "NOT_FOUND",
+          "Build unavailable",
+        );
+      }
+      const host = await buildPreviewHost(
+        "Open release preview error",
+        build,
+        release.contentPublicationId ?? null,
+      );
+      if (!host.ok) return host.result;
       const issued = await issueBuildPreviewCapability({
         dal: storefrontBuildPreviewCapabilityDal,
         storefrontId: release.storefrontId,

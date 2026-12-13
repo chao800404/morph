@@ -1,3 +1,5 @@
+import { astroStaticPagePaths } from "./astro-route-registry";
+import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import type { StorefrontThemeBuildInput } from "../dto/storefront-theme-build.dto";
 import { resolveSsgPageEligibility } from "../ssg-eligibility";
 import { THEME_FRAMEWORK_ROUTES } from "../theme-framework/theme-routes";
@@ -25,11 +27,13 @@ import {
  */
 export function registerThemeStaticPages(args: {
   buildInput: StorefrontThemeBuildInput;
+  nativeAstroStatic?: boolean;
   clientAssetsDirectory: string | undefined;
   files: ReadonlyArray<Readonly<{ path: string; sha256: string }>>;
 }): CanonicalThemeStaticPage[] {
   const { buildInput } = args;
   const snapshot = buildInput.contentSnapshot;
+  if (args.nativeAstroStatic) return registerAstroPages(args);
   if (!snapshot) return [];
 
   // Static pages are a TanStack Start platform-build capability. Another
@@ -81,6 +85,73 @@ export function registerThemeStaticPages(args: {
     pages.push({ path, artifactPath, sha256 });
   }
   return pages.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+function registerAstroPages({
+  buildInput,
+  clientAssetsDirectory,
+  files,
+}: Parameters<typeof registerThemeStaticPages>[0]): CanonicalThemeStaticPage[] {
+  const snapshot = buildInput.contentSnapshot;
+  if (
+    buildInput.framework !== "astro" ||
+    buildInput.compilerId !== NATIVE_ASTRO_COMPILER_ID ||
+    clientAssetsDirectory !== PRERENDER_CLIENT_DIRECTORY ||
+    !snapshot?.publicationId ||
+    snapshot.storefrontId !== buildInput.storefrontId ||
+    snapshot.themeId !== buildInput.themeId
+  ) {
+    throw new Error(
+      "ASTRO_STATIC_INPUT_INVALID: Expected a sealed Astro site.",
+    );
+  }
+  const paths = astroStaticPagePaths(buildInput.files);
+  const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
+  const pageAliases = new Set(
+    paths.map((path) => (clientAssetsDirectory + path).toLowerCase()),
+  );
+  const hashes = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const { path } of [
+    ...buildInput.files,
+    ...(buildInput.binaryFiles ?? []),
+  ]) {
+    if (path.startsWith("public/") && /\.html?$/i.test(path)) {
+      throw new Error("ASTRO_STATIC_PUBLIC_HTML: " + path);
+    }
+  }
+  for (const { path, sha256 } of files) {
+    const key = path.normalize("NFC").toLowerCase();
+    if (
+      !path.startsWith(clientAssetsDirectory + "/") ||
+      seen.has(key) ||
+      pageAliases.has(key) ||
+      !/^[a-f0-9]{64}$/.test(sha256) ||
+      /[\\%?#\x00-\x1f\x7f]/.test(path) ||
+      path
+        .split("/")
+        .some(
+          (part) =>
+            !part ||
+            part.startsWith(".") ||
+            /^(?:node_modules|wrangler(?:\..*)?|_headers|_redirects|_worker\.js|_routes\.json)$/i.test(
+              part,
+            ),
+        ) ||
+      /\.map$/i.test(path) ||
+      (/\.html?$/i.test(path) && !expected.has(path))
+    ) {
+      throw new Error("ASTRO_STATIC_ARTIFACT_INVALID: " + path);
+    }
+    seen.add(key);
+    hashes.set(path, sha256);
+  }
+  return paths.sort().map((path) => {
+    const artifactPath = prerenderedHtmlArtifactPath(path);
+    const sha256 = hashes.get(artifactPath);
+    if (!sha256) throw new Error("ASTRO_STATIC_HTML_MISSING: " + artifactPath);
+    return { path, artifactPath, sha256 };
+  });
 }
 
 function claimsStaticHtml(

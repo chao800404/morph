@@ -1,3 +1,5 @@
+import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enabled";
+import { verifyStaticAstroRelease } from "@/lib/storefront/service/astro-static-release";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import {
   SECTION_SOURCE_UNCONFIRMED,
@@ -675,9 +677,10 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
       // the storefront naming release B while the Worker still ran A — the
       // exact drift the lease exists to prevent, reached through the door it
       // was not guarding.
+      const owner = `publish:${crypto.randomUUID()}`;
       const held = await withDeploymentLease({
         storefrontId: data.storefrontId,
-        owner: `publish:${crypto.randomUUID()}`,
+        owner,
         ports: {
           acquire: (leaseArgs) =>
             storefrontReleaseDal.acquireDeploymentLease(leaseArgs),
@@ -712,6 +715,18 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               ),
             // Under the lease, before activation: a build the production
             // deployment would refuse never becomes the active release.
+            staticPublish: {
+              owner,
+              verify: (input) =>
+                verifyStaticAstroRelease({
+                  ...input,
+                  enabled: astroThemesEnabled(
+                    cloudflareEnv as unknown as Record<string, unknown>,
+                  ),
+                  bucket: (cloudflareEnv as unknown as { R2_BUCKET?: unknown })
+                    .R2_BUCKET as never,
+                }),
+            },
             verifyProductionBuild: (build) =>
               assertProductionCompatibilityFlags({
                 r2Bucket: (cloudflareEnv as unknown as { R2_BUCKET?: unknown })
@@ -738,6 +753,15 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
 
           if (result.unchanged) {
             return ok("Theme is already published", result);
+          }
+
+          if (result.staticSite) {
+            // No Worker upload. Do not mint an interactive preview capability
+            // for background capture: it would revoke the editor's session.
+            return ok("Theme published", {
+              ...result,
+              previewCapture: "skipped" as const,
+            });
           }
 
           // D1 activation is written atomically by publishTemplate, but the Theme

@@ -64,7 +64,12 @@ export const astroFramework: ThemeFrameworkAdapter = {
       plan: planNativeAstroBuild,
       collect: collectNativeAstroArtifact,
       artifactEntry: "runtime/server/entry.mjs",
-      verifyArtifact({ artifactPaths, routeRegistry, contentSnapshot }) {
+      verifyArtifact({
+        artifactPaths,
+        routeRegistry,
+        contentSnapshot,
+        staticEntry,
+      }) {
         if (routeRegistry) {
           assertThemePrerenderArtifacts(
             contentSnapshot,
@@ -72,7 +77,7 @@ export const astroFramework: ThemeFrameworkAdapter = {
             artifactPaths,
           );
         }
-        if (!artifactPaths.has("runtime/server/entry.mjs")) {
+        if (!artifactPaths.has(staticEntry ?? "runtime/server/entry.mjs")) {
           throw new Error(
             "INCOMPLETE_ASTRO_ARTIFACT: The native build did not produce runtime/server/entry.mjs.",
           );
@@ -87,11 +92,11 @@ export const astroFramework: ThemeFrameworkAdapter = {
           );
         }
       },
-      manifestMetadata: (routeRegistry) => ({
+      manifestMetadata: (routeRegistry, staticEntry) => ({
         framework: "astro",
-        runtime: "cloudflare-worker",
+        runtime: staticEntry ? "static" : "cloudflare-worker",
         build: "native",
-        workerEntry: "runtime/server/entry.mjs",
+        ...(staticEntry ? {} : { workerEntry: "runtime/server/entry.mjs" }),
         clientAssetsDirectory: CLIENT_ASSETS_DIRECTORY,
         ...(routeRegistry ? { routes: routeRegistry.routes } : {}),
       }),

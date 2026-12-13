@@ -1,3 +1,5 @@
+import { validateStaticSources } from "../theme-framework/astro-static-source";
+import { astroThemesEnabled } from "./astro-themes-enabled";
 import { env } from "cloudflare:workers";
 import { cmsConfig } from "@/cms.config";
 import { CloudflareR2ThemeBuildArtifactStore } from "@/lib/storefront/compiler/cloudflare-r2-theme-build-artifact-store";
@@ -30,19 +32,7 @@ export function nativeStartBuildEnabled(
   );
 }
 
-/**
- * Whether a build recorded as Astro is built (docs/astro-theme-plan.md 8.2).
- * Off unless the server sets `MORPH_ASTRO_THEMES=1`, and never in production
- * until Astro is certified (A8); while off, such a build is refused with
- * `THEME_FRAMEWORK_UNAVAILABLE`, by the materializer and by the runner alike.
- */
-export function astroThemesEnabled(
-  bindings: Record<string, unknown>,
-): boolean {
-  return (
-    bindings.MORPH_ASTRO_THEMES === "1" && !isProductionEnvironment(bindings)
-  );
-}
+export { astroThemesEnabled };
 
 /**
  * Server composition root for ThemeBuildService.
@@ -104,7 +94,10 @@ export function createServerThemeBuildService(options?: {
       : undefined,
     undefined,
     // D3: an Astro build's Hide guards, planned with the `.astro` parser.
-    (files) =>
-      planAstroHideGuards({ binding: astroParserBindingFrom(env), files }),
+    async (files) => {
+      const binding = astroParserBindingFrom(env);
+      await validateStaticSources(binding, files);
+      return planAstroHideGuards({ binding, files });
+    },
   );
 }

@@ -737,3 +737,68 @@ describe("a request on a Build Preview host", () => {
     );
   });
 });
+
+describe("static Astro preview on the capability host", () => {
+  const path = "runtime/client/index.html";
+  const sha256 =
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  const manifestJson = {
+    buildId: "build-1",
+    storefrontId: "sf-1",
+    themeId: "th-1",
+    sourceRevisionId: "rev",
+    compilerId: "astro-native",
+    artifactEntry: path,
+    files: [{ path, sha256, sizeBytes: 3, contentType: "text/html" }],
+    runtime: {
+      kind: "static",
+      clientAssetsDirectory: "runtime/client",
+      staticPages: [{ path: "/", artifactPath: path, sha256 }],
+    },
+  };
+  async function preview(storefrontId: string, text: string, revoked = false) {
+    const original = record();
+    const { deps } = setup({
+      server: null,
+      record: record({
+        build: { ...original.build!, compilerId: "astro-native" },
+        revokedAt: revoked ? "2026-10-06T00:00:00Z" : null,
+      }),
+    });
+    const readBuild = vi.fn(async () => ({
+      id: "build-1",
+      storefrontId,
+      themeId: "th-1",
+      compilerId: "astro-native",
+      contentPublicationId: "pub-1",
+      contentDependency: "dependent",
+      sourceRevisionId: "rev",
+      artifactPrefix: "storefronts/sf-1/themes/th-1/builds/build-1",
+      status: "succeeded",
+      manifestJson,
+    }));
+    const response = await handleBuildPreviewRequest(request("/"), {
+      ...deps,
+      readBuild,
+      env: { ...deps.env, MORPH_ASTRO_THEMES: "1" },
+      r2Bucket: {
+        get: async () => ({
+          text: async () => JSON.stringify(manifestJson, null, 2),
+          size: 3,
+          arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+        }),
+      } as never,
+    });
+    if (revoked) expect(readBuild).not.toHaveBeenCalled();
+    return response!;
+  }
+  it("serves only the verified build without a preview executor", async () => {
+    const response = await preview("sf-1", "abc");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.text()).toBe("abc");
+    expect((await preview("sf-2", "abc")).status).toBe(409);
+    expect((await preview("sf-1", "abd")).status).toBe(409);
+    expect((await preview("sf-1", "abc", true)).status).toBe(410);
+  });
+});

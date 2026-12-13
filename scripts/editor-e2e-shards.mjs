@@ -129,6 +129,7 @@ export const EDITOR_SHARDS = [
     // Astro D2 runs on the container with its parser binding. Each spec
     // has an exact title target under scripts/container-acceptance-targets.
     "astro-hide-acceptance.spec.ts",
+    "astro-static-output.spec.ts",
     "astro-list-parity.spec.ts",
     "astro-render-modes.spec.ts",
     "astro-preview-container.spec.ts",

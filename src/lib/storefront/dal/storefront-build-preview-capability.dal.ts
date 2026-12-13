@@ -26,6 +26,7 @@ export type BuildPreviewCapabilityRecord = Readonly<{
   expiresAt: string;
   revokedAt: string | null;
   build: Readonly<{
+    compilerId?: string | null;
     storefrontId: string;
     themeId: string;
     status: StorefrontThemeBuildStatus;
@@ -103,6 +104,7 @@ export const storefrontBuildPreviewCapabilityDal = {
           storefrontId: storefrontThemeBuilds.storefrontId,
           themeId: storefrontThemeBuilds.themeId,
           status: storefrontThemeBuilds.status,
+          compilerId: storefrontThemeBuilds.compilerId,
           artifactPrefix: storefrontThemeBuilds.artifactPrefix,
           contentPublicationId: storefrontThemeBuilds.contentPublicationId,
         },
@@ -172,6 +174,7 @@ export const storefrontBuildPreviewCapabilityDal = {
             storefrontId: build.storefrontId,
             themeId: build.themeId,
             status: build.status,
+            compilerId: build.compilerId,
             artifactPrefix: build.artifactPrefix,
             contentPublicationId: build.contentPublicationId,
           }

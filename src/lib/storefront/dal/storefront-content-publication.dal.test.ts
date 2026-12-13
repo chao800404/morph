@@ -324,7 +324,7 @@ describe("listDocumentsForPublish", () => {
     ]);
   });
 
-  it("carries the rest from the active release, keeping only never-served rows", async () => {
+  it.each(["deployedThemeBuildId", "activatedReleaseBuildId"])("carries the active release after rollback from %s, keeping only never-served rows", async (marker) => {
     // Release `old` is active again after a rollback from `new`, which served
     // about-new and shell-new. faq-pending was published from the Dashboard
     // and no deployed release has served it; `failed` sealed it but its
@@ -338,7 +338,7 @@ describe("listDocumentsForPublish", () => {
       );
       INSERT INTO storefront_releases VALUES
         ('old', 'storefront-a', 'theme-a', 'pub-old', '{"deployedThemeBuildId":"b"}', NULL),
-        ('new', 'storefront-a', 'theme-a', 'pub-new', '{"deployedThemeBuildId":"b"}', NULL),
+        ('new', 'storefront-a', 'theme-a', 'pub-new', '{"${marker}":"b"}', NULL),
         ('failed', 'storefront-a', 'theme-a', 'pub-failed', NULL, NULL);
       CREATE TABLE storefront_content_publication_items (
         id text, publication_id text, item_type text, content_id text,

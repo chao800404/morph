@@ -1,3 +1,4 @@
+import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enabled";
 import { env } from "cloudflare:workers";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
@@ -99,6 +100,9 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
       const result = await activateReleaseWithDeployment({
         releaseId: data.releaseId,
         expectedActiveReleaseId: data.expectedActiveReleaseId,
+        astroThemes: astroThemesEnabled(
+          env as unknown as Record<string, unknown>,
+        ),
         deployer: createServerThemeWorkerDeployer(),
         r2Bucket: (env as unknown as { R2_BUCKET?: unknown })
           .R2_BUCKET as never,
@@ -113,6 +117,7 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
                   id: release.id,
                   storefrontId: data.storefrontId,
                   themeId: release.themeId,
+                  sourceRevisionId: release.sourceRevisionId,
                   themeBuildId: release.themeBuildId,
                   contentPublicationId: release.contentPublicationId ?? null,
                 }

@@ -1,3 +1,5 @@
+import { collectStaticFiles, staticScan } from "./astro-static-scan";
+import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import {
   boundRouteRecordRead,
   judgeRouteRecordRead,
@@ -1388,20 +1390,19 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
     const built = await sandbox.exec(commandLine, {
-        cwd: root,
-        timeout: this.maxDurationMs,
-        timeoutMs: this.maxDurationMs,
-        // Zero Morph server secrets: only what the build itself needs.
-        env: {
-          NODE_ENV: "production",
-          ...plan.env,
-          // The plan's options (its module hook) and this runner's own.
-          NODE_OPTIONS: ["--unhandled-rejections=strict", plan.env.NODE_OPTIONS]
-            .filter(Boolean)
-            .join(" "),
-        },
+      cwd: root,
+      timeout: this.maxDurationMs,
+      timeoutMs: this.maxDurationMs,
+      // Zero Morph server secrets: only what the build itself needs.
+      env: {
+        NODE_ENV: "production",
+        ...plan.env,
+        // The plan's options (its module hook) and this runner's own.
+        NODE_OPTIONS: ["--unhandled-rejections=strict", plan.env.NODE_OPTIONS]
+          .filter(Boolean)
+          .join(" "),
       },
-    );
+    });
     if (built.stdout) addLog("info", built.stdout);
     if (!(built.success ?? built.exitCode === 0)) {
       const buildFailure = {
@@ -1449,57 +1450,96 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
 
     // Everything the build left in the workspace but the toolchain, bounded
     // before any body is read: the sources plus at most the output limit.
-    const listed = await sandbox.exec(
-      `find ${root} -path ${root}/node_modules -prune -o -type f -exec stat -c "%s %n" {} +`,
-      { timeout: 10_000, timeoutMs: 10_000 },
-    );
-    if (!(listed.success ?? listed.exitCode === 0)) {
-      return fail(
-        "output-collection",
-        `DIST_SCAN_FAILED: ${listed.stderr || listed.stdout || "could not list the workspace"}`,
-      );
-    }
-    const entries: Array<{ fullPath: string; relPath: string; size: number }> =
-      [];
-    for (const line of (listed.stdout || "").split("\n")) {
-      const match = line.trim().match(/^(\d+)\s+(.+)$/);
-      if (!match) continue;
-      const fullPath = match[2]!.trim();
-      if (!fullPath.startsWith(`${root}/`)) continue;
-      // The route manifest record is shadow evidence, read only by its own
-      // bounded read below: never build output, so it never counts toward
-      // the limits and its read never fails the build. Only that one file:
-      // the native build's own proof records beside it are collected.
-      if (fullPath.slice(root.length + 1) === ROUTE_MANIFEST_RECORD_PATH) {
-        continue;
-      }
-      entries.push({
-        fullPath,
-        relPath: fullPath.slice(root.length + 1),
-        size: Number.parseInt(match[1]!, 10),
-      });
-    }
-    const readBudget = this.maxSourceSizeBytes + this.maxOutputSizeBytes;
-    const listedBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
-    if (
-      entries.length > this.maxSourceFiles + 2 * this.maxOutputFiles ||
-      listedBytes > readBudget
-    ) {
-      return fail(
-        "output-limits",
-        `LIMIT_EXCEEDED: The native build left ${entries.length} files (${listedBytes} bytes) in the workspace.`,
-      );
-    }
     const outputs = new Map<string, Uint8Array>();
-    for (const entry of entries) {
-      const read = await sandbox.readFile(entry.fullPath, { encoding: "none" });
-      const raw =
-        read && typeof read === "object" && "content" in read
-          ? read.content
-          : read;
-      outputs.set(entry.relPath, await fileContentToUint8Array(raw));
+    if (input.framework === "astro" && staticAstroConfig(input.files)) {
+      try {
+        const files = await collectStaticFiles({
+          maxBytes: this.maxSourceSizeBytes + this.maxOutputSizeBytes,
+          maxFiles: this.maxSourceFiles + 2 * this.maxOutputFiles,
+          exclude: ROUTE_MANIFEST_RECORD_PATH,
+          scan: async () => {
+            const result = await sandbox.exec(
+              `cd ${root} && node -e '${staticScan}' ${root}`,
+              { timeout: 10000, timeoutMs: 10000 },
+            );
+            if (!(result.success ?? result.exitCode === 0))
+              throw Error("workspace scan failed");
+            return result.stdout || "";
+          },
+          read: async (relative) => {
+            const read = await sandbox.readFile(`${root}/${relative}`, {
+              encoding: "none",
+            });
+            return fileContentToUint8Array(
+              read && typeof read === "object" && "content" in read
+                ? read.content
+                : read,
+            );
+          },
+        });
+        for (const [key, value] of files) outputs.set(key, value);
+      } catch {
+        return fail(
+          "output-collection",
+          "DIST_SCAN_FAILED: unsafe or changing static workspace.",
+        );
+      }
+    } else {
+      const listed = await sandbox.exec(
+        `find ${root} -path ${root}/node_modules -prune -o -type f -exec stat -c "%s %n" {} +`,
+        { timeout: 10_000, timeoutMs: 10_000 },
+      );
+      if (!(listed.success ?? listed.exitCode === 0)) {
+        return fail(
+          "output-collection",
+          `DIST_SCAN_FAILED: ${listed.stderr || listed.stdout || "could not list the workspace"}`,
+        );
+      }
+      const entries: Array<{
+        fullPath: string;
+        relPath: string;
+        size: number;
+      }> = [];
+      for (const line of (listed.stdout || "").split("\n")) {
+        const match = line.trim().match(/^(\d+)\s+(.+)$/);
+        if (!match) continue;
+        const fullPath = match[2]!.trim();
+        if (!fullPath.startsWith(`${root}/`)) continue;
+        // The route manifest record is shadow evidence, read only by its own
+        // bounded read below: never build output, so it never counts toward
+        // the limits and its read never fails the build. Only that one file:
+        // the native build's own proof records beside it are collected.
+        if (fullPath.slice(root.length + 1) === ROUTE_MANIFEST_RECORD_PATH) {
+          continue;
+        }
+        entries.push({
+          fullPath,
+          relPath: fullPath.slice(root.length + 1),
+          size: Number.parseInt(match[1]!, 10),
+        });
+      }
+      const readBudget = this.maxSourceSizeBytes + this.maxOutputSizeBytes;
+      const listedBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
+      if (
+        entries.length > this.maxSourceFiles + 2 * this.maxOutputFiles ||
+        listedBytes > readBudget
+      ) {
+        return fail(
+          "output-limits",
+          `LIMIT_EXCEEDED: The native build left ${entries.length} files (${listedBytes} bytes) in the workspace.`,
+        );
+      }
+      for (const entry of entries) {
+        const read = await sandbox.readFile(entry.fullPath, {
+          encoding: "none",
+        });
+        const raw =
+          read && typeof read === "object" && "content" in read
+            ? read.content
+            : read;
+        outputs.set(entry.relPath, await fileContentToUint8Array(raw));
+      }
     }
-
     // Read by the bounded read, never from the outputs above, and judged
     // against the files this pass laid out, with Core's own Astro version.
     // Shadow mode: a record Core does not accept is not stored, and the

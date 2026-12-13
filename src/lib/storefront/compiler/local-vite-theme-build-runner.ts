@@ -1,3 +1,5 @@
+import { collectStaticFiles, staticScan } from "./astro-static-scan";
+import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import {
   themeMorphSdkAliases,
@@ -397,7 +399,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     const buildsBaseDir = path.resolve(process.cwd(), this.workDirPrefix);
     await fs.mkdir(buildsBaseDir, { recursive: true });
     const tempDir = await fs.mkdtemp(
-      path.join(buildsBaseDir, `${input.buildId}-`),
+      path.join(await fs.realpath(buildsBaseDir), `${input.buildId}-`),
     );
 
     try {
@@ -1409,7 +1411,33 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         }
       }
     };
-    await walk(tempDir);
+    if (input.framework === "astro" && staticAstroConfig(input.files)) {
+      try {
+        const files = await collectStaticFiles({
+          maxBytes: this.maxSourceSizeBytes + this.maxOutputSizeBytes,
+          maxFiles: this.maxSourceFiles + 2 * this.maxOutputFiles,
+          scan: async () =>
+            (
+              await promisify(execFile)(
+                process.execPath,
+                ["-e", staticScan, tempDir],
+                { cwd: tempDir, timeout: 10000 },
+              )
+            ).stdout,
+          read: async (relative) =>
+            new Uint8Array(await fs.readFile(path.join(tempDir, relative))),
+        });
+        for (const [key, value] of files) outputs.set(key, value);
+      } catch {
+        return fail(
+          "output-collection",
+          "DIST_SCAN_FAILED: unsafe or changing static workspace.",
+        );
+      }
+    } else {
+      await walk(tempDir);
+    }
+
     return nativeBuildResult({
       input,
       outputs,
