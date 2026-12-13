@@ -3497,6 +3497,14 @@ export const storefrontThemeDal = {
     verifyProductionBuild: (build: {
       themeBuildId: string;
       artifactPrefix: string;
+      storefrontId?: string;
+      themeId?: string;
+      sourceRevisionId?: string | null;
+      compilerId?: string | null;
+      status?: string;
+      contentPublicationId?: string | null;
+      contentDependency?: string | null;
+      manifestJson?: unknown;
     }) => Promise<void>;
     /**
      * Whether this server's deployer uploads (`deployerUploadsPlan`), which
@@ -4057,6 +4065,18 @@ export const storefrontThemeDal = {
         await data.verifyProductionBuild({
           themeBuildId,
           artifactPrefix: build.artifactPrefix,
+          ...(build.compilerId === "tanstack-start-native"
+            ? {
+                storefrontId: data.storefrontId,
+                themeId: data.themeId,
+                sourceRevisionId,
+                compilerId: build.compilerId,
+                status: build.status,
+                contentPublicationId: build.contentPublicationId,
+                contentDependency: build.contentDependency,
+                manifestJson: build.manifestJson,
+              }
+            : {}),
         });
       }
 

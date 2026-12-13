@@ -198,6 +198,31 @@ export default defineConfig({ resolve: { alias: { "~content": "/src/morph/conten
     });
   });
 
+  it("refuses tanstackStart options outside literal prerender/pages", () => {
+    const files = theme(route(), [
+      {
+        path: "vite.config.ts",
+        content: `import { defineConfig } from "vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+export default defineConfig({
+  plugins: [
+    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    tanstackStart({ srcDirectory: "custom" }),
+    viteReact(),
+  ],
+});
+`,
+      },
+    ]);
+    expect(classify(files)).toMatchObject({
+      kind: "unsupported",
+      reason: "source-unconfirmed",
+      at: { file: "vite.config.ts" },
+    });
+  });
+
   it("refuses an imported .vue, .svelte or .astro module, which only a plugin can execute", () => {
     for (const extension of ["vue", "svelte", "astro"]) {
       const files = theme(

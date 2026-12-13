@@ -1,4 +1,5 @@
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
+import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
 import { previewRestartIntentDecision } from "@/lib/storefront/editor/preview-restart-intent";
 import { routeFileTargetingRefusal } from "@/lib/storefront/editor/route-file-targeting";
 import { PREVIEW_SOURCE_SECTION_PREFIX } from "@/lib/storefront/editor/preview-dom";
@@ -13580,28 +13581,19 @@ export function VisualEditorShell({
       // A build carrying a content snapshot is the store as it was sealed;
       // it stands in for this publish only while that is the content now.
       const seal = buildContentSealRef.current;
-      const buildContentCurrent =
-        !activeBuildPreview ||
-        (!activeBuildPreview.contentPublicationId &&
-          activeBuildPreview.compilerId !== "astro-native") ||
-        // Proven to hold none of its sealed content: any content may go out.
-        activeBuildPreview.contentDependency === "independent" ||
-        (seal !== null &&
-          // The server seals the sibling pages at this release generation.
-          // It checks the full publication again under the publish lease.
-          (activeBuildPreview.compilerId !== "astro-native" ||
-            (Boolean(activeBuildPreview.contentPublicationId) &&
-              activeBuildPreview.contentDependency === "dependent" &&
-              seal.releaseGeneration === (context.theme.releaseGeneration ?? 1))) &&
-          seal.buildId === activeBuildPreview.id &&
-          seal.templateId === publishTemplate.id &&
-          seal.draftRevisionId === publishDraftRevisionId &&
-          seal.layoutDraftRevisionId ===
-            (layoutTemplate
-              ? (templateDraftRevisionIdRef.current.get(layoutTemplate.id) ??
-                layoutTemplate.draftRevisionId ??
-                null)
-              : null));
+      const buildContentCurrent = isBuildContentCurrentForPublish({
+        files: effectiveThemeFiles,
+        activeBuildPreview,
+        seal,
+        publishTemplateId: publishTemplate.id,
+        publishDraftRevisionId,
+        layoutDraftRevisionId: layoutTemplate
+          ? (templateDraftRevisionIdRef.current.get(layoutTemplate.id) ??
+            layoutTemplate.draftRevisionId ??
+            null)
+          : null,
+        currentReleaseGeneration: context.theme.releaseGeneration ?? 1,
+      });
       const plan: ReturnType<typeof buildPlan> = options.rebuild
         ? { action: "build" }
         : buildPlan(buildContentCurrent);

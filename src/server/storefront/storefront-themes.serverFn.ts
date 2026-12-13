@@ -732,6 +732,18 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 r2Bucket: (cloudflareEnv as unknown as { R2_BUCKET?: unknown })
                   .R2_BUCKET as never,
                 artifactPrefix: build.artifactPrefix,
+                build: {
+                  id: build.themeBuildId,
+                  artifactPrefix: build.artifactPrefix,
+                  storefrontId: build.storefrontId,
+                  themeId: build.themeId,
+                  sourceRevisionId: build.sourceRevisionId,
+                  compilerId: build.compilerId,
+                  status: build.status,
+                  contentPublicationId: build.contentPublicationId,
+                  contentDependency: build.contentDependency,
+                  manifestJson: build.manifestJson,
+                },
               }),
             readSourceRevisionFiles: async (sourceRevisionId) =>
               (

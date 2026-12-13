@@ -8319,6 +8319,35 @@ function Home() {
     });
   }
 
+  it("refuses a Start SSG revision when an unguarded wrapper renders a hidden section", async () => {
+    seed({
+      document: {
+        version: 1,
+        sections: [section("hero", false), section("other", true)],
+      },
+      compilerVersion: withThemeStartBuildIdentity("1.168.32"),
+    });
+    const ssgWrappedRevision = async () => [
+      ...(await wrappedRevision()),
+      {
+        path: "wrangler.jsonc",
+        content: JSON.stringify({ name: "test-theme" }),
+      },
+      {
+        path: "vite.config.ts",
+        content: `import { defineConfig } from "vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+export default defineConfig({
+  plugins: [tanstackStart({ prerender: { enabled: true }, pages: [{ path: "/" }] })],
+});`,
+      },
+    ];
+    await expect(publish(ssgWrappedRevision)).rejects.toThrow(
+      /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: .*"hero" on the index page \(no-call-site\)/,
+    );
+    expect(releases()).toEqual([]);
+  });
+
   // A build of a compiler that carries the Web Worker guard is published
   // only when it records the current guard; its frozen record is kept.
   for (const [label, compilerId, compilerVersion, published] of [

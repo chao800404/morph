@@ -1,6 +1,7 @@
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
+import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import {
   isDocumentContentType,
   sanitizeArtifactPath,
@@ -27,6 +28,25 @@ type Build = {
   artifactPrefix: string | null;
 };
 
+async function verifyStoredR2ArtifactObject(args: {
+  bucket: R2BucketLike;
+  artifactPrefix: string;
+  path: string;
+  expectedSizeBytes: number;
+  expectedSha256: string;
+  fail: () => Error;
+}): Promise<void> {
+  const object = await args.bucket.get(`${args.artifactPrefix}/${args.path}`);
+  if (!object) throw args.fail();
+  const bytes = await object.arrayBuffer();
+  if (bytes.byteLength !== args.expectedSizeBytes) throw args.fail();
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const actual = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join(
+    "",
+  );
+  if (actual !== args.expectedSha256) throw args.fail();
+}
+
 export function requiresStaticAstroVerification(
   build: Pick<Build, "compilerId" | "manifestJson">,
 ) {
@@ -36,6 +56,81 @@ export function requiresStaticAstroVerification(
       build.compilerId === "astro-native") &&
     manifest?.runtime?.kind !== "cloudflare-worker"
   );
+}
+
+/**
+ * Verifies canonical R2 manifest consistency and stored static HTML bytes
+ * (length + SHA-256) for native Start builds that register prerendered pages.
+ * Shares object hashing with `verifyStaticAstroRelease` so both static modes
+ * validate sealed bytes from R2 before publish or rollback activates them.
+ */
+export async function verifyRegisteredStaticPagesArtifact(args: {
+  bucket?: R2BucketLike;
+  build: Pick<
+    Build,
+    "id" | "themeId" | "sourceRevisionId" | "compilerId" | "contentPublicationId" | "contentDependency" | "manifestJson" | "artifactPrefix"
+  > & {
+    storefrontId?: string;
+    status?: string;
+  };
+}): Promise<void> {
+  const { bucket, build } = args;
+  const m = build.manifestJson as CanonicalThemeBuildManifest | null;
+  const compilerId = build.compilerId ?? m?.compilerId ?? null;
+  if (compilerId !== NATIVE_START_COMPILER_ID) return;
+  const registered = readRegisteredStaticPages(m);
+  if (registered.ok && registered.pages.length === 0) return;
+
+  const invalid = (detail?: string) =>
+    new Error(
+      `STATIC_PAGES_RELEASE_INVALID: ${detail ?? "Cannot verify the sealed static pages in storage."}`,
+    );
+
+  if (
+    !bucket ||
+    !m ||
+    !registered.ok ||
+    registered.pages.length === 0 ||
+    (build.status !== undefined && build.status !== "succeeded") ||
+    !build.artifactPrefix ||
+    build.contentDependency !== "dependent" ||
+    !build.contentPublicationId ||
+    (m.compilerId !== undefined && m.compilerId !== NATIVE_START_COMPILER_ID) ||
+    (m.buildId !== undefined && m.buildId !== build.id) ||
+    (build.storefrontId !== undefined && m.storefrontId !== undefined && m.storefrontId !== build.storefrontId) ||
+    (build.themeId !== undefined && m.themeId !== undefined && m.themeId !== build.themeId) ||
+    (build.sourceRevisionId && m.sourceRevisionId !== undefined && m.sourceRevisionId !== build.sourceRevisionId) ||
+    m.runtime?.kind !== "cloudflare-worker" ||
+    m.runtime.clientAssetsDirectory !== "runtime/client" ||
+    !Array.isArray(m.files)
+  ) {
+    throw invalid();
+  }
+
+  const canonical = await bucket.get(`${build.artifactPrefix}/manifest.json`);
+  if (!canonical || (await canonical.text()) !== JSON.stringify(m, null, 2)) {
+    throw invalid("Canonical manifest in storage does not match the build record.");
+  }
+
+  for (const page of registered.pages) {
+    const file = m.files.find((entry) => entry.path === page.artifactPath);
+    if (
+      !file ||
+      file.sha256 !== page.sha256 ||
+      file.contentType?.split(";")[0]?.trim().toLowerCase() !== "text/html"
+    ) {
+      throw invalid(`Static page "${page.path}" does not match the manifest file list.`);
+    }
+    await verifyStoredR2ArtifactObject({
+      bucket,
+      artifactPrefix: build.artifactPrefix,
+      path: page.artifactPath,
+      expectedSizeBytes: file.sizeBytes,
+      expectedSha256: page.sha256,
+      fail: () =>
+        invalid(`Static page "${page.path}" bytes in storage failed integrity verification.`),
+    });
+  }
 }
 
 const invalid = () =>
@@ -125,15 +220,13 @@ export async function verifyStaticAstroRelease(
     throw invalid();
   for (const file of m.files) {
     const path = file.path;
-    const object = await bucket.get(prefix + "/" + path);
-    if (!object) throw invalid();
-    const bytes = await object.arrayBuffer();
-    if (bytes.byteLength !== file.sizeBytes) throw invalid();
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    if (
-      Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("") !==
-      file.sha256
-    )
-      throw invalid();
+    await verifyStoredR2ArtifactObject({
+      bucket,
+      artifactPrefix: prefix,
+      path,
+      expectedSizeBytes: file.sizeBytes,
+      expectedSha256: file.sha256,
+      fail: invalid,
+    });
   }
 }

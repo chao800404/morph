@@ -1052,6 +1052,117 @@ describe("production deployments and registered static pages", () => {
     });
     expect(result.success).toBe(true);
   });
+
+  it("refuses publish deploy and rollback activation when Start native SSG HTML in R2 is tampered", async () => {
+    const html = "<!doctype html><main>Release HTML</main>";
+    const tampered = "<!doctype html><main>Forged! HTML</main>";
+    const htmlSha = "600b31f7f7d3616c1b4c14e9f565a18a2a89811e7428c643850c86d5732cc789"; // replaced below using node crypto via helper
+    const { createHash } = await import("node:crypto");
+    const realSha = createHash("sha256").update(html).digest("hex");
+    expect(realSha).not.toBe(htmlSha);
+    const { NATIVE_PROOF_VERSION } = await import("../theme-framework/native-start-proof");
+    const { THEME_START_TOOLCHAIN } = await import("../compiler/theme-start-toolchain");
+    const nativeManifest = {
+      buildId: "bld_1",
+      storefrontId: "sf_1",
+      themeId: "th_1",
+      sourceRevisionId: "rev_1",
+      compilerId: "tanstack-start-native",
+      artifactEntry: "runtime/server/index.js",
+      runtime: {
+        kind: "cloudflare-worker",
+        workerEntry: "runtime/server/index.js",
+        clientAssetsDirectory: "runtime/client",
+        nativeProof: {
+          version: NATIVE_PROOF_VERSION,
+          sdk: {
+            environments: [
+              { name: "ssr", output: "server", specifiers: ["@morph/sdk"], edges: 1, sentinelFiles: ["runtime/server/index.js"] },
+              { name: "client", output: "client", specifiers: [], edges: 0, sentinelFiles: [] },
+            ],
+          },
+          toolchain: { vite: THEME_START_TOOLCHAIN.vite },
+          html: [{ path: "runtime/client/about/index.html", source: "prerender" }],
+        },
+        staticPages: [
+          {
+            path: "/about",
+            artifactPath: "runtime/client/about/index.html",
+            sha256: realSha,
+          },
+        ],
+      },
+      files: [
+        { path: "runtime/server/index.js", contentType: "application/javascript", sizeBytes: 195, sha256: "0".repeat(64) },
+        { path: "runtime/server/wrangler.json", contentType: "application/json", sizeBytes: 100, sha256: "0".repeat(64) },
+        { path: "runtime/client/assets/app.js", contentType: "application/javascript", sizeBytes: 10, sha256: "0".repeat(64) },
+        { path: "runtime/client/about/index.html", contentType: "text/html", sizeBytes: Buffer.byteLength(html), sha256: realSha },
+      ],
+    };
+    const tamperedBucket = {
+      get: vi.fn(async (key: string) => {
+        if (key.endsWith("/manifest.json")) {
+          const text = JSON.stringify(nativeManifest, null, 2);
+          return { text: async () => text, arrayBuffer: async () => new TextEncoder().encode(text).buffer };
+        }
+        if (key.endsWith("/runtime/client/about/index.html")) {
+          return { size: Buffer.byteLength(tampered), arrayBuffer: async () => new TextEncoder().encode(tampered).buffer };
+        }
+        return { text: async () => JSON.stringify(WORKER_CONFIG) };
+      }),
+    } as any;
+    const nativePorts = ports({
+      getRelease: async () => ({
+        id: "rel_1",
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        sourceRevisionId: "rev_1",
+        themeBuildId: "bld_1",
+        contentPublicationId: "pub_1",
+      }),
+      getBuild: async () => ({
+        id: "bld_1",
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        sourceRevisionId: "rev_1",
+        compilerId: "tanstack-start-native",
+        status: "succeeded",
+        contentDependency: "dependent",
+        contentPublicationId: "pub_1",
+        artifactPrefix: "storefronts/sf_1/themes/th_1/builds/bld_1",
+        manifestJson: nativeManifest,
+      }),
+    });
+    const deployer = okDeployer();
+    const deployRes = await deployReleaseArtifact({
+      releaseId: "rel_1",
+      deployer,
+      r2Bucket: tamperedBucket,
+      ports: { getRelease: nativePorts.getRelease, getBuild: nativePorts.getBuild },
+    });
+    expect(deployRes).toMatchObject({
+      success: false,
+      reason: "BUILD_NOT_DEPLOYABLE",
+      message: expect.stringMatching(/STATIC_PAGES_RELEASE_INVALID/),
+    });
+    expect(deployer.deploy).not.toHaveBeenCalled();
+
+    const activateRelease = vi.fn(async () => ({}));
+    const rollbackRes = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer,
+      r2Bucket: tamperedBucket,
+      ports: { ...nativePorts, activateRelease },
+    });
+    expect(rollbackRes).toMatchObject({
+      success: false,
+      reason: "BUILD_NOT_DEPLOYABLE",
+      message: expect.stringMatching(/STATIC_PAGES_RELEASE_INVALID/),
+    });
+    expect(activateRelease).not.toHaveBeenCalled();
+    expect(deployer.deploy).not.toHaveBeenCalled();
+  });
 });
 
 /**

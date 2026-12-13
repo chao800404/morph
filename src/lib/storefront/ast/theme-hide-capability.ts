@@ -543,12 +543,39 @@ type ResolvedSpecifier =
  * what runs); `"literal"` takes plain data only.
  */
 const PLAIN_VITE_PLUGINS: Readonly<
-  Record<string, Readonly<{ name: string; args: "none" | "literal" }>>
+  Record<
+    string,
+    Readonly<{ name: string; args: "none" | "literal" | "prerender-literal" }>
+  >
 > = {
   "@cloudflare/vite-plugin": { name: "cloudflare", args: "literal" },
-  "@tanstack/react-start/plugin/vite": { name: "tanstackStart", args: "none" },
+  "@tanstack/react-start/plugin/vite": {
+    name: "tanstackStart",
+    args: "prerender-literal",
+  },
   "@vitejs/plugin-react": { name: "default", args: "none" },
 };
+
+const START_PRERENDER_OPTION_KEYS = new Set(["prerender", "pages"]);
+
+function isLiteralObjectWithKeys(
+  node: AnyNode,
+  allowedKeys: ReadonlySet<string>,
+): boolean {
+  if (node?.type !== "ObjectExpression") return false;
+  return (node.properties ?? []).every((property: AnyNode) => {
+    if (property.type !== "ObjectProperty" || property.computed) return false;
+    const key =
+      property.key?.type === "Identifier"
+        ? property.key.name
+        : property.key?.type === "StringLiteral"
+          ? property.key.value
+          : null;
+    return (
+      key !== null && allowedKeys.has(key) && isLiteralValue(property.value)
+    );
+  });
+}
 
 function isLiteralValue(node: AnyNode): boolean {
   switch (node?.type) {
@@ -645,9 +672,15 @@ function isPlainStartViteConfig(
       const plugin = PLAIN_VITE_PLUGINS[locals.get(element.callee.name) ?? ""];
       if (!plugin) return false;
       const args = element.arguments ?? [];
-      return plugin.args === "none"
-        ? args.length === 0
-        : args.length <= 1 && args.every(isLiteralValue);
+      if (plugin.args === "none") return args.length === 0;
+      if (plugin.args === "prerender-literal") {
+        return (
+          args.length === 0 ||
+          (args.length === 1 &&
+            isLiteralObjectWithKeys(args[0], START_PRERENDER_OPTION_KEYS))
+        );
+      }
+      return args.length <= 1 && args.every(isLiteralValue);
     });
   });
 }
