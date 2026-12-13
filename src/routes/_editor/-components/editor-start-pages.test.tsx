@@ -24,6 +24,11 @@ const files = [
     content:
       'import { createFileRoute } from "@tanstack/react-router"; export const Route=createFileRoute("/about")({component:()=>null})',
   },
+  {
+    path: "src/routes/contact.tsx",
+    content:
+      'import { createFileRoute } from "@tanstack/react-router"; export const Route=createFileRoute("/contact")({component:()=>null})',
+  },
 ];
 
 function open() {
@@ -64,8 +69,8 @@ function open() {
       screen.getByRole("button", { name: "Static pages" }),
       { button: 0, ctrlKey: false },
     );
-  const toggle = () =>
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "/about" }));
+  const toggle = (name = "/about") =>
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name }));
   menu();
   return {
     menu,
@@ -83,6 +88,7 @@ it("edits the active buffer with undo boundaries, preserving aliases and surroun
   toggle();
   expect(startPrerenderConfig(model.getValue())?.paths).toEqual(["/about"]);
   expect(instance.pushUndoStop).toHaveBeenCalledTimes(2);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   menu();
   expect(
     screen
@@ -97,6 +103,45 @@ it("refuses stale selections", () => {
   change();
   toggle();
   expect(instance.executeEdits).not.toHaveBeenCalled();
+});
+it("toggles several pages in one open menu, each from the buffer its previous edit produced", () => {
+  const { toggle, model, instance } = open();
+  toggle("/about");
+  // The menu stays open, and its state follows the edit just made.
+  expect(
+    screen
+      .getByRole("menuitemcheckbox", { name: "/about" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  toggle("/contact");
+  expect(instance.executeEdits).toHaveBeenCalledTimes(2);
+  expect(startPrerenderConfig(model.getValue())?.paths).toEqual([
+    "/about",
+    "/contact",
+  ]);
+  toggle("/about");
+  expect(startPrerenderConfig(model.getValue())?.paths).toEqual(["/contact"]);
+});
+it("still refuses, without writing, when the buffer changes under an open menu", () => {
+  const { toggle, change, model, instance } = open();
+  toggle("/about");
+  const afterOwnEdit = model.getValue();
+  change();
+  toggle("/contact");
+  expect(instance.executeEdits).toHaveBeenCalledTimes(1);
+  expect(model.getValue()).toBe(afterOwnEdit + "\n");
+});
+it("cannot be opened while a save is pending or the file is in conflict", () => {
+  render(
+    <EditorStartPages
+      files={files}
+      disabled
+      editor={() => null}
+    />,
+  );
+  expect(
+    screen.getAllByRole("button", { name: "Static pages" }).at(-1)!.hasAttribute("disabled"),
+  ).toBe(true);
 });
 it.each(["start(custom)", "start(/* keep */)", "start({spa:{enabled:true}})"])(
   "preserves %s",

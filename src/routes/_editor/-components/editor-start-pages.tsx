@@ -32,8 +32,7 @@ export function EditorStartPages({
     [],
   );
   const [source, setSource] = useState("");
-  function open() {
-    const value = editor()?.getModel()?.getValue() ?? "";
+  function read(value: string) {
     setSource(value);
     const config = startPrerenderConfig(value);
     const routes = buildThemeRouteRegistry(files);
@@ -49,6 +48,9 @@ export function EditorStartPages({
             .map((path) => ({ path, checked: config.paths.includes(path) }))
         : [],
     );
+  }
+  function open() {
+    read(editor()?.getModel()?.getValue() ?? "");
   }
   function toggle(path: string) {
     const instance = editor();
@@ -73,6 +75,9 @@ export function EditorStartPages({
       },
     ]);
     instance.pushUndoStop();
+    // The next toggle in this open menu starts from the buffer this edit
+    // produced; any other change to the buffer is still refused above.
+    read(model.getValue());
   }
   return (
     <DropdownMenu
@@ -95,6 +100,8 @@ export function EditorStartPages({
           <DropdownMenuCheckboxItem
             key={path}
             checked={checked}
+            disabled={disabled}
+            onSelect={(event) => event.preventDefault()}
             onCheckedChange={() => toggle(path)}
           >
             {path}
