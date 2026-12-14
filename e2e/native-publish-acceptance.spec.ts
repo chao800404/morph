@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
-import { EDITOR_PATH } from "./helpers";
+import { EDITOR_PATH, previewFrame } from "./helpers";
 import {
   DOMAINS, RELEASES, latestRelease, publish, storefrontRequest, storefrontFetcher,
   BUILDS,
@@ -629,6 +629,11 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     ]);
     expect(saved.success, JSON.stringify(saved)).toBe(true);
     await openEditor(page);
+    // Changing the plugin and restoring both probe routes restarts Start.
+    // Require the rendered page before testing the pointer handshake.
+    await expect(
+      previewFrame(page).locator("h1[data-storefront-field]").first(),
+    ).toBeVisible({ timeout: 120_000 });
     await editHero(page, content);
     await publish(page);
     await harness!.serveActiveRelease(
