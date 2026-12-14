@@ -459,7 +459,11 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       return { id, body, tag: html.headers.get("etag") };
     };
     await changeConfig(
-      OWN_VITE_CONFIG.replace("pages: [", 'pages: [{ path: "/" }, '),
+      // Hide requires the plain Start config. The custom build above still
+      // exercises the Tailwind plugin and its unsupported build override.
+      OWN_VITE_CONFIG.replace('import tailwindcss from "@tailwindcss/vite";', "")
+        .replace("tailwindcss(),", "")
+        .replace("pages: [", 'pages: [{ path: "/" }, '),
     );
     await writeNewsletter({ heading });
     expect((await newsletterDraft()).section?.props?.heading).toBe(heading);
