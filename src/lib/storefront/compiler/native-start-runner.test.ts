@@ -344,6 +344,53 @@ describe("a native Start build in the build runner", () => {
   );
 
   it(
+    "builds the default SPA shell with public root loader data only",
+    { timeout: 240_000 },
+    async () => {
+      const input = nativeInput(
+        "native-runner-spa-default",
+        [],
+        { renderPolicy: "ssr", title: "unread-spa-private-marker" },
+        [
+          {
+            path: "src/routes/__root.tsx",
+            content: PLAIN_ROOT.replace(
+              "  component:",
+              '  loader: () => ({ label: "author-loader-label" }),\n  component:',
+            ),
+          },
+        ],
+      );
+      const result = await run({
+        ...input,
+        files: input.files.map((file) =>
+          file.path === "vite.config.ts"
+            ? {
+                ...file,
+                content: file.content.replace(
+                  /tanstackStart\(\{[\s\S]*?\}\),/,
+                  "tanstackStart({ spa: {} }),",
+                ),
+              }
+            : file,
+        ),
+      });
+      if (!result.success) throw new Error(result.errorMessage);
+      const documents = result.artifacts.filter((file) =>
+        file.path.endsWith(".html"),
+      );
+      expect(documents.map((file) => file.path)).toEqual([
+        "runtime/client/_shell.html",
+      ]);
+      expect(text(documents[0]!.content)).toContain("author-loader-label");
+      expect(result.contentDependency).toBe("dependent");
+      for (const file of result.artifacts) {
+        expect(text(file.content)).not.toContain("unread-spa-private-marker");
+      }
+    },
+  );
+
+  it(
     "retains an author SPA shell and a fixed page without exposing unread sealed data",
     { timeout: 240_000 },
     async () => {
