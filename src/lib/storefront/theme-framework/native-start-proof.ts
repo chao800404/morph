@@ -1,5 +1,5 @@
-import { independentPublicHtml } from "./native-start-ssg";
-import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
+import { independentPublicHtml, type NativeStartSpa } from "./native-start-ssg";
+import { spaShellConflict, readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
 import { parse } from "@babel/parser";
 import {
@@ -1778,12 +1778,35 @@ export function nativeHtmlAssets(args: {
   artifactFiles: ReadonlyMap<string, Bytes>;
   outputs: ReadonlyMap<string, Bytes>;
   publicDir?: string | null;
+  spa?: NativeStartSpa | null;
+  routePaths?: readonly string[];
 }): NativeBuildProof["html"] {
   const publicDir = args.publicDir === undefined ? "public" : args.publicDir;
+  const shell = args.spa?.artifactPath;
+  if (shell && !args.artifactFiles.has(shell)) {
+    throw new Error(
+      `INCOMPLETE_SPA_ARTIFACT: Missing ${shell} for mask URL ${args.spa?.maskPath}`,
+    );
+  }
+  if (shell) {
+    const conflict = spaShellConflict(shell, args.routePaths ?? [], args.artifactFiles.keys());
+    if (conflict) throw new Error(conflict);
+  }
   const html: Array<{ path: string; source: NativeHtmlSource }> = [];
   for (const path of [...args.artifactFiles.keys()].sort()) {
-    if (!path.startsWith("runtime/client/") || !/\.html?$/i.test(path)) continue;
+    if (!path.startsWith("runtime/client/") || !/\.html?$/i.test(path))
+      continue;
     const served = path.slice("runtime/client/".length);
+    if (path === shell) {
+      const url = "/" + served.slice(0, -5);
+      if (publicDir !== null && args.outputs.has(`${publicDir}/${served}`)) {
+        throw new Error(
+          `SPA_HTML_CONFLICT: Public file ${path} conflicts with SPA shell at URL ${url}`,
+        );
+      }
+      html.push({ path, source: "spa-shell" });
+      continue;
+    }
     const source: NativeHtmlSource =
       publicDir !== null && args.outputs.has(`${publicDir}/${served}`)
         ? "public"
@@ -1938,6 +1961,7 @@ const HTML_SOURCE_LABEL = {
  */
 export function nativeProductionAdmission(
   manifest: {
+    compilerId?: string;
     runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string; staticPages?: unknown; publicHtml?: unknown } | null;
     files?: ReadonlyArray<{ path: string; sha256?: string }> | null;
   },
@@ -1989,21 +2013,37 @@ export function nativeProductionAdmission(
     };
   }
   if (html.length > 0) {
-    const pages = new Set(registered.pages.map(page => page.artifactPath));
-    const routes = new Set(registered.pages.map(page => page.path.toLowerCase()));
+    const pages = new Map(
+      registered.pages.map((page) => [
+        page.artifactPath,
+        page.spaRoutes ? "spa-shell" : "prerender",
+      ]),
+    );
+    const routes = new Set(
+      registered.pages
+        .flatMap((page) => [page.path, ...(page.spaRoutes ?? [])])
+        .map((path) => path.toLowerCase()),
+    );
     const verified = manifest.runtime?.publicHtml;
     const allowed = new Set(Array.isArray(verified) ? verified : []);
-    const sources = new Map(proof.html.map(entry => [entry.path, entry.source]));
+    const sources = new Map(
+      proof.html.map((entry) => [entry.path, entry.source]),
+    );
     if (
       pages.size > 0 &&
       allowed.size + pages.size === html.length &&
       sources.size === html.length &&
       proof.html.length === html.length &&
       manifest.files?.length === paths.size &&
-      html.every(path => pages.has(path)
-        ? sources.get(path) === "prerender"
-        : allowed.has(path) && sources.get(path) === "public" && independentPublicHtml(path, routes))
-    ) return null;
+      html.every((path) =>
+        pages.has(path)
+          ? sources.get(path) === pages.get(path)
+          : allowed.has(path) &&
+            sources.get(path) === "public" &&
+            independentPublicHtml(path, routes),
+      )
+    )
+      return null;
     const first = html[0]!;
     const source = proof.html.find((entry) => entry.path === first)?.source;
     return {

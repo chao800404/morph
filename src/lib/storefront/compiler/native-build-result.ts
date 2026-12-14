@@ -1,4 +1,4 @@
-import { nativeStartPages } from "../theme-framework/native-start-ssg";
+import { startBuildNeedsSeal } from "../theme-framework/native-start-ssg";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import {
@@ -54,7 +54,7 @@ export async function runNativeBuildPasses(options: {
     input.framework === "astro" && staticAstroConfig(input.files);
   const staticStart =
     (input.framework ?? "tanstack-start") === "tanstack-start" &&
-    nativeStartPages(input.files).length > 0;
+    startBuildNeedsSeal(input.files);
   if (staticAstro || (staticStart && input.contentSnapshot)) {
     const snapshot = input.contentSnapshot;
     if (

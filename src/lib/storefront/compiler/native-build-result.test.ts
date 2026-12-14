@@ -112,52 +112,60 @@ export const Route = createFileRoute("/landing")({ component: () => null });
   } as unknown as ThemeBuildRunnerInput;
   const routeRegistry = themeFramework().build.native.routeRegistry(files);
 
-  it("uses the matching publication from the first pass even if a fixed page reads no content", async () => {
-    const config = {
-      path: "vite.config.ts",
-      content: `import {defineConfig} from "vite";
+  it.each([
+    [
+      "a fixed page",
+      'prerender:{enabled:true,crawlLinks:false,autoStaticPathsDiscovery:false},pages:[{path:"/landing"}]',
+    ],
+    ["an SPA shell", "spa:{enabled:true}"],
+  ] as const)(
+    "uses the matching publication from the first pass even if %s reads no content",
+    async (_, options) => {
+      const config = {
+        path: "vite.config.ts",
+        content: `import {defineConfig} from "vite";
 import {cloudflare} from "@cloudflare/vite-plugin";
 import {tanstackStart} from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
 export default defineConfig({plugins:[cloudflare(), tanstackStart({
-  prerender:{enabled:true,crawlLinks:false,autoStaticPathsDiscovery:false},
-  pages:[{path:"/landing"}]
+  ${options}
 }),react()]});`,
-    };
-    const pass = vi.fn(async (content: NativePrerenderContent) => {
-      expect(content.refusedAll).toBeUndefined();
-      return {
-        success: true as const,
-        artifacts: [],
-        manifestJson: {
-          entry: "index.js",
-          filesCount: 0,
-          inputHash: input.inputHash,
-        },
-        durationMs: 0,
       };
-    });
-    const fixed = {
-      ...input,
-      files: [...input.files, config],
-    } as ThemeBuildRunnerInput;
-    const build = (candidate: ThemeBuildRunnerInput) =>
-      runNativeBuildPasses({
-        input: candidate,
-        routeRegistry,
-        addLog: () => {},
-        pass,
+      const pass = vi.fn(async (content: NativePrerenderContent) => {
+        expect(content.refusedAll).toBeUndefined();
+        return {
+          success: true as const,
+          artifacts: [],
+          manifestJson: {
+            entry: "index.js",
+            filesCount: 0,
+            inputHash: input.inputHash,
+          },
+          durationMs: 0,
+        };
       });
-    expect(await build({ ...fixed, themeId: "other" })).toMatchObject({
-      success: false,
-    });
-    expect(pass).not.toHaveBeenCalled();
-    expect(await build(fixed)).toMatchObject({
-      success: true,
-      contentDependency: "dependent",
-    });
-    expect(pass).toHaveBeenCalledTimes(1);
-  });
+      const fixed = {
+        ...input,
+        files: [...input.files, config],
+      } as ThemeBuildRunnerInput;
+      const build = (candidate: ThemeBuildRunnerInput) =>
+        runNativeBuildPasses({
+          input: candidate,
+          routeRegistry,
+          addLog: () => {},
+          pass,
+        });
+      expect(await build({ ...fixed, themeId: "other" })).toMatchObject({
+        success: false,
+      });
+      expect(pass).not.toHaveBeenCalled();
+      expect(await build(fixed)).toMatchObject({
+        success: true,
+        contentDependency: "dependent",
+      });
+      expect(pass).toHaveBeenCalledTimes(1);
+    },
+  );
 
   /** What the prerender server records for a read it cannot answer. */
   const refusedRecord = (reason: string) =>

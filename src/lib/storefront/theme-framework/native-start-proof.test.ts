@@ -1166,6 +1166,52 @@ describe("the native production admission", () => {
       ...extra,
     ].map((path) => ({ path }));
 
+  it("requires the SPA classification, native compiler, registration and file hash together", () => {
+    const path = "runtime/client/_shell.html";
+    const sha256 = "a".repeat(64);
+    const manifest = {
+      compilerId: "tanstack-start-native",
+      files: [...files(), { path, sha256 }],
+      runtime: {
+        clientAssetsDirectory: "runtime/client",
+        nativeProof: { ...PROOF, html: [{ path, source: "spa-shell" }] },
+        staticPages: [
+          {
+            path: "/_shell.html",
+            artifactPath: path,
+            sha256,
+            spaRoutes: ["/", "/deep"],
+          },
+        ],
+      },
+    };
+    expect(nativeProductionAdmission(manifest)).toBeNull();
+    expect(
+      nativeProductionAdmission({ ...manifest, compilerId: "astro-native" }),
+    ).not.toBeNull();
+    expect(
+      nativeProductionAdmission({
+        ...manifest,
+        files: [...files(), { path, sha256: "b".repeat(64) }],
+      }),
+    ).not.toBeNull();
+    expect(
+      nativeProductionAdmission({
+        ...manifest,
+        runtime: {
+          ...manifest.runtime,
+          nativeProof: { ...PROOF, html: [{ path, source: "prerender" }] },
+        },
+      }),
+    ).not.toBeNull();
+    expect(
+      nativeProductionAdmission({
+        ...manifest,
+        files: [...manifest.files, { path: "runtime/client/_shell", sha256 }],
+      }),
+    ).not.toBeNull();
+  });
+
   it("admits only exact registered prerender outputs with verified hashes", () => {
     const path = "runtime/client/about/index.html";
     const sha256 = "a".repeat(64);

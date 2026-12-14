@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
-import { EDITOR_PATH } from "./helpers";
+import { EDITOR_PATH, previewFrame } from "./helpers";
 import {
   DOMAINS, RELEASES, latestRelease, publish, storefrontRequest, storefrontFetcher,
   BUILDS,
@@ -578,7 +578,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect((await newsletterDraft()).section?.props?.heading).toBe(heading);
     const shown = await releaseHome("shown-" + randomUUID());
     expect(shown.html).toContain(heading);
-    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Keep the hydrated editor and its loaded RPC module for this write.
     await writeNewsletter({ enabled: false });
     expect((await newsletterDraft()).section?.enabled).toBe(false);
     const hidden = await releaseHome("hidden-" + randomUUID());
@@ -606,5 +606,64 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       shown.html,
     );
     await writeNewsletter({ enabled: true });
+  });
+
+  test("hydrates the published SPA on a direct visit and reload with working server functions", async ({
+    page,
+    browser,
+  }) => {
+    const origin = `http://native-ssg.localhost:${new URL(test.info().project.use.baseURL!).port}`;
+    const code = "spa-code-" + randomUUID();
+    const content = "spa-content-" + randomUUID();
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const saved = await writeThemeFiles(page, scope!, [
+      {
+        path: "vite.config.ts",
+        content: OWN_VITE_CONFIG.replace(
+          "tanstackStart({",
+          'tanstackStart({spa:{enabled:true,prerender:{outputPath:"/app/base"}},',
+        ),
+      },
+      { path: `src/routes${ROUTE}.tsx`, content: nativeRoute(code) },
+      { path: `src/routes${SSG_ROUTE}.tsx`, content: SSG_PAGE },
+    ]);
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
+    await openEditor(page);
+    // Changing the plugin and restoring both probe routes restarts Start.
+    // Require the rendered page before testing the pointer handshake.
+    await expect(
+      previewFrame(page).locator("h1[data-storefront-field]").first(),
+    ).toBeVisible({ timeout: 120_000 });
+    await editHero(page, content);
+    await publish(page);
+    await harness!.serveActiveRelease(
+      content,
+      await latestRelease(page, scope!),
+      origin,
+    );
+    const visitor = await browser.newPage({
+      storageState: { cookies: [], origins: [] },
+    });
+    try {
+      for (const reload of [false, true]) {
+        const response = reload
+          ? await visitor.reload()
+          : await visitor.goto(origin + ROUTE);
+        expect(response?.status()).toBe(200);
+        const html = await response!.text();
+        expect(html).not.toContain(`data-native-check="${code}"`);
+        const view = visitor.locator(`main[data-native-check="${code}"]`);
+        await expect(view).toHaveAttribute(
+          "data-home-content",
+          new RegExp(content),
+          { timeout: 30000 },
+        );
+      }
+      expect((await storefrontFetcher(origin)(SSG_ROUTE)).body).toContain(
+        content,
+      );
+    } finally {
+      await visitor.context().close();
+    }
   });
 });

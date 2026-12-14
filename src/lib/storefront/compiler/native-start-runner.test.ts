@@ -343,6 +343,103 @@ describe("a native Start build in the build runner", () => {
     },
   );
 
+  it(
+    "builds the default SPA shell with public root loader data only",
+    { timeout: 240_000 },
+    async () => {
+      const input = nativeInput(
+        "native-runner-spa-default",
+        [],
+        { renderPolicy: "ssr", title: "unread-spa-private-marker" },
+        [
+          {
+            path: "src/routes/__root.tsx",
+            content: PLAIN_ROOT.replace(
+              "  component:",
+              '  loader: () => ({ label: "author-loader-label" }),\n  component:',
+            ),
+          },
+        ],
+      );
+      const result = await run({
+        ...input,
+        files: input.files.map((file) =>
+          file.path === "vite.config.ts"
+            ? {
+                ...file,
+                content: file.content.replace(
+                  /tanstackStart\(\{[\s\S]*?\}\),/,
+                  "tanstackStart({ spa: {} }),",
+                ),
+              }
+            : file,
+        ),
+      });
+      if (!result.success) throw new Error(result.errorMessage);
+      const documents = result.artifacts.filter((file) =>
+        file.path.endsWith(".html"),
+      );
+      expect(documents.map((file) => file.path)).toEqual([
+        "runtime/client/_shell.html",
+      ]);
+      expect(text(documents[0]!.content)).toContain("author-loader-label");
+      expect(result.contentDependency).toBe("dependent");
+      for (const file of result.artifacts) {
+        expect(text(file.content)).not.toContain("unread-spa-private-marker");
+      }
+    },
+  );
+
+  it(
+    "retains an author SPA shell and a fixed page without exposing unread sealed data",
+    { timeout: 240_000 },
+    async () => {
+      const input = nativeInput(
+        "native-runner-spa",
+        ["/plain"],
+        { renderPolicy: "ssr", title: "unread-spa-content" },
+        [
+          {
+            path: "src/routes/__root.tsx",
+            content: PLAIN_ROOT.replace(
+              "<body>",
+              "<body><header>author-shell-sentinel</header>",
+            ),
+          },
+          { path: "src/routes/plain.tsx", content: PLAIN },
+        ],
+      );
+      const result = await run({
+        ...input,
+        files: input.files.map((file) =>
+          file.path === "vite.config.ts"
+            ? {
+                ...file,
+                content: file.content.replace(
+                  "tanstackStart({",
+                  'tanstackStart({spa:{enabled:true,prerender:{outputPath:"/app/base"}},',
+                ),
+              }
+            : file,
+        ),
+      });
+      expect(page(result, "/plain")).toContain("plain-static-page");
+      if (!result.success) return;
+      expect(result.contentDependency).toBe("dependent");
+      const path = "runtime/client/app/base.html";
+      const shell = result.artifacts.find((file) => file.path === path);
+      expect(shell && text(shell.content)).toContain("author-shell-sentinel");
+      expect(result.manifestJson.metadata).toMatchObject({
+        nativeProof: {
+          html: expect.arrayContaining([{ path, source: "spa-shell" }]),
+        },
+      });
+      for (const file of result.artifacts) {
+        expect(text(file.content)).not.toContain("unread-spa-content");
+      }
+    },
+  );
+
   it.each(["dependent", "independent"] as const)(
     "keeps unread content out of a sealed %s artifact",
     { timeout: 240_000 },

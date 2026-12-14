@@ -1,4 +1,5 @@
-import { independentPublicHtml, nativeStartPages } from "../theme-framework/native-start-ssg";
+import { spaShellConflict, validSpaRoutes } from "./theme-static-page-reader";
+import { independentPublicHtml, nativeStartPages, nativeStartSpa } from "../theme-framework/native-start-ssg";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
@@ -46,8 +47,9 @@ export function registerThemeStaticPages(args: {
   if (framework !== "tanstack-start") return [];
   if (buildInput.buildMode === "native") {
     if (buildInput.compilerId !== NATIVE_START_COMPILER_ID) return [];
-    const paths = nativeStartPages(buildInput.files);
-    if (!paths.length) return [];
+    const spa = nativeStartSpa(buildInput.files);
+    const paths = spa?.paths ?? nativeStartPages(buildInput.files);
+    if (!spa && !paths.length) return [];
     if (
       !snapshot.publicationId ||
       snapshot.storefrontId !== buildInput.storefrontId ||
@@ -77,6 +79,7 @@ export function registerThemeStaticPages(args: {
     );
     const pathSet = new Set(routes.routes.map(route =>
       route.path.replace(/\/+$/, "").normalize("NFC").toLowerCase() || "/"));
+    let shell: CanonicalThemeStaticPage | undefined;
     const publicHtml = new Set<string>();
     const urlForHtmlArtifact = (artifactPath: string): string => {
       const rel = artifactPath.slice(PRERENDER_CLIENT_DIRECTORY.length + 1);
@@ -102,6 +105,44 @@ export function registerThemeStaticPages(args: {
         continue;
       const source = nativeHtmlSource.get(file.path);
       const conflictUrl = urlForHtmlArtifact(file.path);
+      if (spa && file.path === spa.artifactPath) {
+        const url = file.path.slice(PRERENDER_CLIENT_DIRECTORY.length);
+        const conflict = spaShellConflict(
+          file.path,
+          [...pathSet],
+          args.files.map((item) => item.path),
+        );
+        if (conflict) throw new Error(conflict);
+        if (
+          !routes.valid ||
+          shell ||
+          source !== "spa-shell" ||
+          nativeHtmlSource.size !== args.nativeHtml?.length ||
+          !/^[a-f0-9]{64}$/.test(file.sha256) ||
+          publicPaths.has("public" + url.toLowerCase())
+        ) {
+          throw new Error(
+            `SPA_HTML_CONFLICT: ${file.path} conflicts at URL ${url}`,
+          );
+        }
+        const spaRoutes = routes.routes
+          .filter(isStaticPageRoute)
+          .map((route) => route.path.replace(/\/+$/, "") || "/")
+          .filter((route) => !paths.includes(route))
+          .sort();
+        if (!validSpaRoutes(spaRoutes)) {
+          throw new Error(
+            `SPA_HTML_CONFLICT: ${file.path} has ambiguous page destinations for URL ${url}`,
+          );
+        }
+        shell = {
+          path: url,
+          artifactPath: file.path,
+          sha256: file.sha256,
+          spaRoutes,
+        };
+        continue;
+      }
       if (source === "public" && independentPublicHtml(file.path, pathSet) &&
           !publicHtml.has(file.path) && !expected.has(file.path)) {
         publicHtml.add(file.path);
@@ -128,6 +169,7 @@ export function registerThemeStaticPages(args: {
       hashes.set(file.path, file.sha256);
     }
     for (const [artifactPath, source] of nativeHtmlSource) {
+      if (source === "spa-shell" && shell?.artifactPath === artifactPath) continue;
       if (source === "public" && publicHtml.has(artifactPath)) continue;
       if (source !== "prerender" || !expected.has(artifactPath)) {
         throw new Error(
@@ -135,7 +177,8 @@ export function registerThemeStaticPages(args: {
         );
       }
     }
-    return paths.sort().map((path) => {
+    if (spa && !shell) throw new Error(`INCOMPLETE_SPA_ARTIFACT: Missing ${spa.artifactPath}`);
+    const pages = [...paths].sort().map((path) => {
       if (
         !routes.valid ||
         routes.routes.filter(
@@ -152,6 +195,7 @@ export function registerThemeStaticPages(args: {
         throw new Error(`INCOMPLETE_SSG_ARTIFACT: Missing HTML for ${path}`);
       return { path, artifactPath, sha256 };
     });
+    return shell ? [...pages,shell] : pages;
   }
   const registry = THEME_FRAMEWORK_ROUTES[framework](buildInput.files);
   if (!registry.valid) {

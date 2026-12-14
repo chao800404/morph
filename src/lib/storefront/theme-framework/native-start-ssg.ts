@@ -12,6 +12,10 @@ const allowed = new Map([
 
 export function startSsgPaths(node: Node | undefined): string[] | null {
   const opts = literalOptions(node, ["prerender", "pages"]);
+  return fixedPages(opts);
+}
+
+function fixedPages(opts: Map<string, Node> | null): string[] | null {
   const prerender = literalOptions(opts?.get("prerender"), [
     "enabled",
     "crawlLinks",
@@ -42,7 +46,7 @@ export function startSsgPaths(node: Node | undefined): string[] | null {
 
 /** The same literal Start plugin call supplies both the editor range and
  * the immutable page list. Custom plugins and computed config remain author-owned. */
-export function startPrerenderConfig(source: string) {
+function literalStartCall(source: string) {
   try {
     const { program } = parse(source, {
       sourceType: "module",
@@ -121,18 +125,14 @@ export function startPrerenderConfig(source: string) {
       !used.has("@vitejs/plugin-react")
     )
       return null;
-    const paths = start.arguments.length
-      ? startSsgPaths(start.arguments[0])
-      : [];
     if (
-      !paths ||
       start.start == null ||
       start.end == null ||
       start.callee.type !== "Identifier"
     )
       return null;
     return {
-      paths,
+      options: start.arguments[0],
       from: start.start,
       to: start.end,
       callee: start.callee.name,
@@ -142,16 +142,96 @@ export function startPrerenderConfig(source: string) {
   }
 }
 
-export function nativeStartPages(
+export function startPrerenderConfig(source: string) {
+  const call = literalStartCall(source);
+  if (!call) return null;
+  const { options, ...range } = call;
+  const paths = options ? startSsgPaths(options) : [];
+  return paths ? { ...range, paths } : null;
+}
+
+export type NativeStartSpa = Readonly<{
+  maskPath: string;
+  artifactPath: string;
+  paths: readonly string[];
+}>;
+
+// Start adds the mask to its prerender queue but writes outputPath + ".html".
+// Never let the fixed-page editor rewrite a call containing SPA options.
+export function nativeStartSpa(
+  files: readonly { path: string; content: string }[],
+): NativeStartSpa | null {
+  const config = uniqueStartConfig(files);
+  if (!config) return null;
+  return startSpaOptions(literalStartCall(config.content)?.options);
+}
+
+export function startSpaOptions(node: Node | undefined): NativeStartSpa | null {
+  const options = literalOptions(node, [
+    "spa",
+    "prerender",
+    "pages",
+  ]);
+  const spa = literalOptions(options?.get("spa"), [
+    "enabled",
+    "maskPath",
+    "prerender",
+  ]);
+  if (!spa || !options) return null;
+  const enabled = spa.get("enabled");
+  if (enabled && (enabled.type !== "BooleanLiteral" || !enabled.value))
+    return null;
+  const prerender = spa.has("prerender")
+    ? literalOptions(spa.get("prerender"), ["outputPath"])
+    : new Map<string, Node>();
+  if (!prerender) return null;
+  const mask = spa.get("maskPath");
+  const output = prerender.get("outputPath");
+  if (
+    (mask && mask.type !== "StringLiteral") ||
+    (output && output.type !== "StringLiteral")
+  )
+    return null;
+  const maskPath = mask?.value ?? "/";
+  const outputPath = output?.value ?? "/_shell";
+  const safePath = /^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/;
+  if (
+    (maskPath !== "/" && !safePath.test(maskPath)) ||
+    !safePath.test(outputPath)
+  )
+    return null;
+  const paths = options.size === 1 ? [] : fixedPages(options);
+  if (!paths) return null;
+  return {
+    maskPath,
+    artifactPath: "runtime/client" + outputPath + ".html",
+    paths,
+  };
+}
+
+function uniqueStartConfig(
   files: readonly { path: string; content: string }[],
 ) {
-  const configs = files.filter((f) => /^vite\.config\./.test(f.path));
+  const configs = files.filter((file) => /^vite\.config\./.test(file.path));
   const config = configs[0];
   return configs.length === 1 &&
     config &&
     /^vite\.config\.(ts|js|mjs)$/.test(config.path)
-    ? (startPrerenderConfig(config.content)?.paths ?? [])
-    : [];
+    ? config
+    : null;
+}
+
+export function nativeStartPages(
+  files: readonly { path: string; content: string }[],
+) {
+  const config = uniqueStartConfig(files);
+  return config ? (startPrerenderConfig(config.content)?.paths ?? []) : [];
+}
+
+export function startBuildNeedsSeal(
+  files: readonly { path: string; content: string }[],
+) {
+  return nativeStartPages(files).length > 0 || nativeStartSpa(files) !== null;
 }
 
 /** Change only the supported plugin call. Never replace custom options or comments. */
