@@ -1,3 +1,5 @@
+import { independentPublicHtml, nativeStartPages } from "../theme-framework/native-start-ssg";
+import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import type { StorefrontThemeBuildInput } from "../dto/storefront-theme-build.dto";
@@ -8,6 +10,7 @@ import type { CanonicalThemeStaticPage } from "./theme-build-artifact-store.type
 import {
   PRERENDER_CLIENT_DIRECTORY,
   prerenderedHtmlArtifactPath,
+  isStaticPageRoute,
   themePrerenderOptions,
 } from "./theme-prerender";
 
@@ -30,19 +33,125 @@ export function registerThemeStaticPages(args: {
   nativeAstroStatic?: boolean;
   clientAssetsDirectory: string | undefined;
   files: ReadonlyArray<Readonly<{ path: string; sha256: string }>>;
+  nativeHtml?: ReadonlyArray<
+    Readonly<{ path: string; source: "public" | "spa-shell" | "prerender" }>
+  >;
 }): CanonicalThemeStaticPage[] {
   const { buildInput } = args;
   const snapshot = buildInput.contentSnapshot;
   if (args.nativeAstroStatic) return registerAstroPages(args);
   if (!snapshot) return [];
 
-  // Static pages are a TanStack Start platform-build capability. Another
-  // framework, or a Start Theme built with its own build config, behaves as
-  // it did before registration existed: its HTML is not registered (so Core
-  // never serves it from the artifact) and its build is not refused here.
   const framework = buildInput.framework ?? "tanstack-start";
-  if (framework !== "tanstack-start" || buildInput.buildMode === "native") {
-    return [];
+  if (framework !== "tanstack-start") return [];
+  if (buildInput.buildMode === "native") {
+    if (buildInput.compilerId !== NATIVE_START_COMPILER_ID) return [];
+    const paths = nativeStartPages(buildInput.files);
+    if (!paths.length) return [];
+    if (
+      !snapshot.publicationId ||
+      snapshot.storefrontId !== buildInput.storefrontId ||
+      snapshot.themeId !== buildInput.themeId ||
+      args.clientAssetsDirectory !== PRERENDER_CLIENT_DIRECTORY
+    ) {
+      throw new Error(
+        "SSG_PAGE_NOT_ELIGIBLE: Missing sealed native build identity.",
+      );
+    }
+    const routes = THEME_FRAMEWORK_ROUTES[framework](buildInput.files);
+    const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
+    const hashes = new Map<string, string>();
+    const publicPaths = new Set(
+      [...buildInput.files, ...(buildInput.binaryFiles ?? [])].map((file) =>
+        file.path.toLowerCase(),
+      ),
+    );
+    const aliases = new Map(
+      paths.map((path) => [
+        (PRERENDER_CLIENT_DIRECTORY + path).toLowerCase(),
+        path,
+      ]),
+    );
+    const nativeHtmlSource = new Map(
+      (args.nativeHtml ?? []).map((entry) => [entry.path, entry.source]),
+    );
+    const pathSet = new Set(routes.routes.map(route =>
+      route.path.replace(/\/+$/, "").normalize("NFC").toLowerCase() || "/"));
+    const publicHtml = new Set<string>();
+    const urlForHtmlArtifact = (artifactPath: string): string => {
+      const rel = artifactPath.slice(PRERENDER_CLIENT_DIRECTORY.length + 1);
+      if (/^index\.html?$/i.test(rel)) return "/";
+      if (/\/index\.html?$/i.test(rel)) {
+        return `/${rel.replace(/\/index\.html?$/i, "")}`;
+      }
+      const url = `/${rel}`;
+      const clean = `/${rel.replace(/\.html?$/i, "")}`;
+      return pathSet.has(clean.toLowerCase()) ? `${clean} (asset ${url})` : url;
+    };
+    for (const file of args.files) {
+      const shadowedRoute = aliases.get(file.path.toLowerCase());
+      if (shadowedRoute) {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Asset ${file.path} shadows static URL ${shadowedRoute}`,
+        );
+      }
+      if (
+        !file.path.startsWith(PRERENDER_CLIENT_DIRECTORY + "/") ||
+        !/\.html?$/i.test(file.path)
+      )
+        continue;
+      const source = nativeHtmlSource.get(file.path);
+      const conflictUrl = urlForHtmlArtifact(file.path);
+      if (source === "public" && independentPublicHtml(file.path, pathSet) &&
+          !publicHtml.has(file.path) && !expected.has(file.path)) {
+        publicHtml.add(file.path);
+        continue;
+      }
+      if (source && source !== "prerender") {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${source} HTML file ${file.path} for URL ${conflictUrl}`,
+        );
+      }
+      if (
+        !expected.has(file.path) ||
+        hashes.has(file.path) ||
+        !/^[a-f0-9]{64}$/.test(file.sha256) ||
+        publicPaths.has(
+          file.path.toLowerCase().replace(/^runtime\/client\//, "public/"),
+        )
+      ) {
+        const classification = source ?? (/\/_shell\.html?$/i.test(file.path) ? "spa-shell" : "HTML");
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${classification} file ${file.path} for URL ${conflictUrl}`,
+        );
+      }
+      hashes.set(file.path, file.sha256);
+    }
+    for (const [artifactPath, source] of nativeHtmlSource) {
+      if (source === "public" && publicHtml.has(artifactPath)) continue;
+      if (source !== "prerender" || !expected.has(artifactPath)) {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: Conflicting ${source} HTML file ${artifactPath} for URL ${urlForHtmlArtifact(artifactPath)}`,
+        );
+      }
+    }
+    return paths.sort().map((path) => {
+      if (
+        !routes.valid ||
+        routes.routes.filter(
+          (route) => route.path === path && isStaticPageRoute(route),
+        ).length !== 1
+      ) {
+        throw new Error(
+          `SSG_PAGE_NOT_ELIGIBLE: No unique fixed page for ${path}`,
+        );
+      }
+      const artifactPath = prerenderedHtmlArtifactPath(path);
+      const sha256 = hashes.get(artifactPath);
+      if (!sha256)
+        throw new Error(`INCOMPLETE_SSG_ARTIFACT: Missing HTML for ${path}`);
+      return { path, artifactPath, sha256 };
+    });
   }
   const registry = THEME_FRAMEWORK_ROUTES[framework](buildInput.files);
   if (!registry.valid) {

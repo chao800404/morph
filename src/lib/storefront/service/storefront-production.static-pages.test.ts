@@ -323,6 +323,106 @@ describe("registered static pages on the production storefront", () => {
     expect(await response.text()).toBe("export {};");
     expect(theme.handle).not.toHaveBeenCalled();
   });
+
+  it("answers 304 for weak and multi-tag If-None-Match on /about and /about/index.html, and refuses same-length tampered R2 HTML", async () => {
+    const etag = `"ssg:rel_1:${sha(ABOUT_HTML)}"`;
+    const { service: core } = service();
+    for (const path of ["/about", "/about/index.html"]) {
+      for (const header of [etag, `W/${etag}`, `"other", W/${etag}`]) {
+        const res = await core.handleRequest(
+          req(path, { headers: { "If-None-Match": header } }),
+        );
+        expect(res.status).toBe(304);
+        expect(res.headers.get("etag")).toBe(etag);
+        expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+        expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+      }
+    }
+
+    const tampered = ABOUT_HTML.replace("About", "Xbout");
+    expect(size(tampered)).toBe(size(ABOUT_HTML));
+    const corrupted = service({
+      bucket: r2({
+        [`${PREFIX}/runtime/client/about/index.html`]: tampered,
+      }),
+    });
+    for (const init of [
+      undefined,
+      { method: "HEAD" },
+      { headers: { "If-None-Match": etag } },
+      { headers: { "If-None-Match": "*" } },
+    ] satisfies Array<RequestInit | undefined>) {
+      const res = await corrupted.service.handleRequest(req("/about", init));
+      expect(res.status).toBe(503);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+    }
+    expect(corrupted.theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("bypasses shared edge caches and marks personalized, auth, cart, preview and query requests private, no-store", async () => {
+    const { service: core } = service();
+    const anon = await core.handleRequest(req("/about"));
+    expect(anon.status).toBe(200);
+    expect(anon.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(anon.headers.get("CDN-Cache-Control")).toBe("no-store");
+    expect(anon.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+
+    for (const [path, headers] of [
+      ["/about", { cookie: "session=member-a" }],
+      ["/about", { authorization: "Bearer token-1" }],
+      ["/about", { "x-morph-preview": "1" }],
+      ["/about?cart=1", {}],
+    ] as const) {
+      const res = await core.handleRequest(req(path, { headers }));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+    }
+  });
+
+  it("isolates anonymous, member A and member B responses sequentially on the same URL", async () => {
+    const theme = {
+      kind: "local-direct",
+      handle: vi.fn(async ({ request }: { request: Request }) => {
+        const cookie = request.headers.get("cookie") ?? "anonymous";
+        const body = `identity=${cookie}`;
+        return {
+          success: true as const,
+          response: new Response(body, {
+            headers: {
+              "content-type": "text/html",
+              "cache-control": "public, max-age=3600",
+              "cdn-cache-control": "max-age=3600",
+              "cloudflare-cdn-cache-control": "max-age=3600",
+              ...(cookie === "anonymous" ? {} : { "set-cookie": `${cookie}; Path=/` }),
+            },
+          }),
+        };
+      }),
+    } as unknown as ThemeRuntime & { handle: ReturnType<typeof vi.fn> };
+    const { service: core } = service({ theme });
+
+    for (const [cookie, expectedBody, expectSetCookie] of [
+      [undefined, "identity=anonymous", false],
+      ["session=member-a", "identity=session=member-a", true],
+      ["session=member-b", "identity=session=member-b", true],
+      [undefined, "identity=anonymous", false],
+    ] as const) {
+      const res = await core.handleRequest(
+        req("/account", cookie ? { headers: { cookie } } : undefined),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(expectedBody);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(res.headers.get("CDN-Cache-Control")).toBeNull();
+      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBeNull();
+      if (expectSetCookie) {
+        expect(res.headers.get("Set-Cookie")).toContain(cookie!);
+      }
+    }
+  });
 });
 
 describe("the generic asset entry and prerendered HTML", () => {
@@ -343,6 +443,113 @@ describe("the generic asset entry and prerendered HTML", () => {
     expect(await response.text()).toBe("rendered by the Theme Worker");
     expect(theme.handle).toHaveBeenCalledTimes(1);
     expect(bucket.get).not.toHaveBeenCalled();
+  });
+
+  it.each([["sitemap.xml", "application/xml"], ["verify.html", "text/html"]])(
+    "keeps SSR asset dispatch unchanged for %s", async (name, contentType) => {
+      const base = manifest([]);
+      const path = "runtime/client/" + name;
+      const body = "<verification/>";
+      const {service: core, theme} = service({
+        bucket: r2({[`${PREFIX}/${path}`]: body}),
+        manifestJson: {...base, files:[...base.files, {path, contentType, sha256:sha(body), sizeBytes:size(body)}]},
+      });
+      expect(await (await core.handleRequest(req("/" + name))).text()).toBe(body);
+      expect(theme.handle).not.toHaveBeenCalled();
+    },
+  );
+
+  it("serves only verified public HTML on a mixed release", async () => {
+    const base = manifest();
+    const path = "runtime/client/google1234.html";
+    const body = "verification";
+    const manifestJson = {
+      ...base,
+      compilerId: "tanstack-start-native",
+      runtime: {
+        ...base.runtime,
+        publicHtml: [path],
+        nativeProof: { html: [{ path, source: "public" }] },
+      },
+      files: [...base.files, { path, sha256:sha(body), sizeBytes:size(body), contentType:"text/html" }],
+    };
+    const {service: core, theme} = service({manifestJson, bucket:r2({[`${PREFIX}/${path}`]:body})});
+    const res = await core.handleRequest(req("/google1234.html"));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(body);
+    expect(theme.handle).not.toHaveBeenCalled();
+    const unverified = service({manifestJson:{...manifestJson,runtime:{...manifestJson.runtime,publicHtml:[]}}});
+    await unverified.service.handleRequest(req("/google1234.html"));
+    expect(unverified.theme.handle).toHaveBeenCalled();
+  });
+
+  it("never serves .html/.htm files or document-MIME entries from tryServeClientAsset", async () => {
+    const base = manifest();
+    const customManifest = {
+      ...base,
+      files: [
+        ...base.files,
+        {
+          path: "runtime/client/promo.html",
+          sha256: sha("<h1>promo</h1>"),
+          sizeBytes: size("<h1>promo</h1>"),
+          contentType: "text/html",
+        },
+        {
+          path: "runtime/client/_shell.html",
+          sha256: sha("<html>shell</html>"),
+          sizeBytes: size("<html>shell</html>"),
+          contentType: "text/html",
+        },
+        {
+          path: "runtime/client/nested/doc.htm",
+          sha256: sha("<html>doc</html>"),
+          sizeBytes: size("<html>doc</html>"),
+          contentType: "text/html",
+        },
+        {
+          path: "runtime/client/doc-payload",
+          sha256: sha("<html>payload</html>"),
+          sizeBytes: size("<html>payload</html>"),
+          contentType: "text/html; charset=utf-8",
+        },
+        {
+          path: "runtime/client/xhtml-payload",
+          sha256: sha("<html/>"),
+          sizeBytes: size("<html/>"),
+          contentType: "application/xhtml+xml",
+        },
+      ],
+    };
+    const { service: core, theme, bucket } = service({ manifestJson: customManifest });
+    for (const path of [
+      "/promo.html",
+      "/_shell.html",
+      "/nested/doc.htm",
+      "/doc-payload",
+      "/xhtml-payload",
+    ]) {
+      const response = await core.handleRequest(req(path));
+      expect(await response.text()).toBe("rendered by the Theme Worker");
+    }
+    expect(theme.handle).toHaveBeenCalledTimes(5);
+    expect(bucket.get).not.toHaveBeenCalled();
+  });
+
+  it("returns /about, /about/ and /about/index.html to the Theme Worker when switched from SSG back to SSR", async () => {
+    const ssg = service();
+    for (const path of ["/about", "/about/", "/about/index.html"]) {
+      const res = await ssg.service.handleRequest(req(path));
+      expect(await res.text()).toBe(ABOUT_HTML);
+    }
+    expect(ssg.theme.handle).not.toHaveBeenCalled();
+
+    const ssr = service({ manifestJson: manifest([]), releaseId: "rel_ssr" });
+    for (const path of ["/about", "/about/", "/about/index.html"]) {
+      const res = await ssr.service.handleRequest(req(path));
+      expect(await res.text()).toBe("rendered by the Theme Worker");
+    }
+    expect(ssr.theme.handle).toHaveBeenCalledTimes(3);
   });
 });
 

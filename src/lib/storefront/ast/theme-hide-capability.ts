@@ -1,3 +1,4 @@
+import { startSsgPaths } from "../theme-framework/native-start-ssg";
 import {
   readThemePathAliases,
   resolveThemeBaseUrlImport,
@@ -543,10 +544,16 @@ type ResolvedSpecifier =
  * what runs); `"literal"` takes plain data only.
  */
 const PLAIN_VITE_PLUGINS: Readonly<
-  Record<string, Readonly<{ name: string; args: "none" | "literal" }>>
+  Record<
+    string,
+    Readonly<{ name: string; args: "none" | "literal" | "prerender-literal" }>
+  >
 > = {
   "@cloudflare/vite-plugin": { name: "cloudflare", args: "literal" },
-  "@tanstack/react-start/plugin/vite": { name: "tanstackStart", args: "none" },
+  "@tanstack/react-start/plugin/vite": {
+    name: "tanstackStart",
+    args: "prerender-literal",
+  },
   "@vitejs/plugin-react": { name: "default", args: "none" },
 };
 
@@ -645,9 +652,15 @@ function isPlainStartViteConfig(
       const plugin = PLAIN_VITE_PLUGINS[locals.get(element.callee.name) ?? ""];
       if (!plugin) return false;
       const args = element.arguments ?? [];
-      return plugin.args === "none"
-        ? args.length === 0
-        : args.length <= 1 && args.every(isLiteralValue);
+      if (plugin.args === "none") return args.length === 0;
+      if (plugin.args === "prerender-literal") {
+        return (
+          args.length === 0 ||
+          (args.length === 1 &&
+            startSsgPaths(args[0]) !== null)
+        );
+      }
+      return args.length <= 1 && args.every(isLiteralValue);
     });
   });
 }

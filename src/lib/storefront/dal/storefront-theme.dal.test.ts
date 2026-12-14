@@ -1,3 +1,4 @@
+import { nativeStartPages } from "../theme-framework/native-start-ssg";
 import { createElement } from "react";
 import { THEME_WORKER_DEPLOYMENT_POLICY_VERSION } from "../service/theme-worker-deployment-state";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
@@ -5113,6 +5114,58 @@ describe("publish build resolution", () => {
       ).toEqual({ active: null });
     };
 
+    function seedStaticStart() {
+      const path = "runtime/client/about/index.html";
+      const build = manifest({
+        nativeProof: { ...proof, html: [{ path, source: "prerender" }] },
+        extraFiles: [path],
+      });
+      seedNative({
+        ...build,
+        runtime: {
+          ...build.runtime,
+          staticPages: [
+            { path: "/about", artifactPath: path, sha256: "0".repeat(64) },
+          ],
+        },
+      });
+    }
+
+    it("rejects native prerendered pages without a sealed publication before activation", async () => {
+      seedStaticStart();
+      await expect(publishNative()).rejects.toThrow(
+        /STATIC_PAGES_CONTENT_MISMATCH/,
+      );
+      nothingWritten();
+    });
+
+    it("keeps the exact publication that produced native HTML for deployment and rollback", async () => {
+      seedStaticStart();
+      const sealed = await storefrontContentPublicationDal.sealForThemeBuild({
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        sourceRevisionId: "22222222-2222-4222-8222-222222222222",
+        templateId: "template-a",
+        expectedDraftRevisionId: "11111111-1111-4111-8111-111111111111",
+        expectedDraftGeneration: 1,
+        expectedSourceGeneration: 1,
+        expectedReleaseGeneration: 1,
+      });
+      sqlite
+        .prepare(
+          "UPDATE storefront_theme_builds SET content_dependency = 'dependent', content_publication_id = ? WHERE id = ?",
+        )
+        .run(sealed.id, NATIVE_BUILD);
+      await publishNative();
+      expect(
+        sqlite
+          .prepare(
+            "SELECT content_publication_id AS id FROM storefront_releases WHERE theme_build_id = ?",
+          )
+          .get(NATIVE_BUILD),
+      ).toEqual({ id: sealed.id });
+    });
+
     it("refuses a native build without a proof before anything is written", async () => {
       seedNative(manifest({}));
       await expect(publishNative()).rejects.toThrow(/^NATIVE_PROOF_MISSING: /);
@@ -8266,6 +8319,42 @@ function Home() {
       });
     });
   }
+
+  it("refuses a Start SSG revision when an unguarded wrapper renders a hidden section", async () => {
+    seed({
+      document: {
+        version: 1,
+        sections: [section("hero", false), section("other", true)],
+      },
+      compilerVersion: withThemeStartBuildIdentity("1.168.32"),
+    });
+    const ssgWrappedRevision = async () => [
+      ...(await wrappedRevision()),
+      {
+        path: "wrangler.jsonc",
+        content: JSON.stringify({ name: "test-theme" }),
+      },
+      {
+        path: "vite.config.ts",
+        content: `import { defineConfig } from "vite";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import react from "@vitejs/plugin-react";
+export default defineConfig({
+  plugins: [
+    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    tanstackStart({ prerender: { enabled: true, crawlLinks: false, autoStaticPathsDiscovery: false }, pages: [{ path: "/" }] }),
+    react(),
+  ],
+});`,
+      },
+    ];
+    expect(nativeStartPages(await ssgWrappedRevision())).toEqual(["/"]);
+    await expect(publish(ssgWrappedRevision)).rejects.toThrow(
+      /^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: .*"hero" on the index page \(no-call-site\)/,
+    );
+    expect(releases()).toEqual([]);
+  });
 
   // A build of a compiler that carries the Web Worker guard is published
   // only when it records the current guard; its frozen record is kept.

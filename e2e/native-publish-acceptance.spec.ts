@@ -1,9 +1,11 @@
+import { execLocalD1 } from "./helpers/editor-writes-paused";
 import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
 import { EDITOR_PATH } from "./helpers";
 import {
+  DOMAINS, RELEASES, latestRelease, publish, storefrontRequest, storefrontFetcher,
   BUILDS,
   BUILD_PREVIEW,
   THEMES,
@@ -29,13 +31,8 @@ import {
  * A native Start build that prerenders, accepted end to end on this machine
  * (docs/start-native-import-plan.md, step 1b-2 item 3): the build and the
  * CMS content it was sealed with stay paired through Build Preview and a
- * refused stale publish, and its production deployment is refused, because
- * step 1 of the native build contract is SSR only
- * (`NATIVE_HTML_ASSET_UNAVAILABLE`, render plan v2, design section 1): the
- * asset layer would answer the prerendered page before the Theme Worker and
- * Core. Publishing, a concurrent draft change and rollback of such a build
- * come back with native SSG (step 3); an SSR-only native Theme's publishing
- * is native-content-dependency.spec.ts.
+ * refused stale publish. Custom build options remain unverified. A literal
+ * fixed-page configuration also goes through publication and rollback.
  *
  * A Theme that carries its own `vite.config.ts` and `wrangler.jsonc`, saved
  * through Code, with the native build switched on for this run
@@ -43,7 +40,7 @@ import {
  * home page's CMS content:
  * - `/native-check`, server-rendered per request, whose loader also calls a
  *   server function carrying the code marker;
- * - `/native-ssg`, prerendered by the project's own config at build time,
+ * - `/about`, prerendered by the project's own config at build time,
  *   which makes every build of this Theme depend on its content.
  * Each is read together with Core's `/_morph/content` for the home page.
  *
@@ -68,7 +65,7 @@ test.skip(
 
 const scope = EDITOR_PATH ? themeScopeFromEditorPath(EDITOR_PATH) : null;
 const ROUTE = "/native-check";
-const SSG_ROUTE = "/native-ssg";
+const SSG_ROUTE = "/about";
 const HOME_CONTENT = "/_morph/content?path=%2F";
 
 /** The project's own build configuration; it prerenders `SSG_ROUTE`. */
@@ -144,7 +141,7 @@ const OWN_PATHS = [
   `src/routes${SSG_ROUTE}.tsx`,
 ];
 const themeFiles = (marker: string) => [
-  { path: "vite.config.ts", content: OWN_VITE_CONFIG },
+  { path: "vite.config.ts", content: OWN_VITE_CONFIG.replace("plugins: [", "build: { sourcemap: false }, plugins: [") },
   { path: "wrangler.jsonc", content: OWN_WRANGLER },
   { path: `src/routes${ROUTE}.tsx`, content: nativeRoute(marker) },
   { path: `src/routes${SSG_ROUTE}.tsx`, content: SSG_PAGE },
@@ -209,10 +206,20 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     ? storefrontHarness({ scope: scope!, stateDir: STATE_DIR })
     : null;
 
+  let domainId: string | undefined;
   test.afterAll(async ({ browser }) => {
     await harness?.dispose();
     const page = await signedInPage(browser);
     await page.goto("/", { waitUntil: "domcontentloaded" });
+    if (domainId) {
+      execLocalD1(
+        `UPDATE storefront_domains SET is_primary = 0, cloudflare_domain_id = NULL WHERE id = '${domainId}';`,
+      );
+      const result = await serverFn(page, DOMAINS, "deleteStorefrontDomains", {
+        ids: [domainId],
+      });
+      expect(result).toMatchObject({ success: true });
+    }
     const removed = await removeThemeFiles(page, scope!, OWN_PATHS);
     expect(removed.success, JSON.stringify(removed)).toBe(true);
     await page.context().close();
@@ -318,12 +325,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       source: "prerender",
     });
 
-    // 3. Published from the toolbar: the publish reuses build A, which is
-    //    refused before the publish writes anything. Step 1 of the native
-    //    build is SSR only: the asset layer would answer the prerendered page
-    //    before the Theme Worker and Core (native SSG is step 3). No release,
-    //    no content publication, and the active pointer never moves (the
-    //    DAL test watches the pointer itself: storefront-theme.dal.test.ts).
+    // Custom build options outside the certified subset cannot authorize HTML.
     const beforePublish = await publishedState();
     const refusedPublish = page.waitForResponse(
       (response) =>
@@ -390,5 +392,78 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       error: "PUBLISH_BUILD_CONTENT_MISMATCH",
     });
     expect(await publishedState()).toEqual(beforeStale);
+  });
+
+  test("publishes sealed fixed pages, rolls back, and returns about to SSR", async ({
+    page,
+  }) => {
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const host = "native-ssg.localhost";
+    const origin = `http://${host}:${new URL(test.info().project.use.baseURL!).port}`;
+    const domain = (await serverFn(page, DOMAINS, "createStorefrontDomain", {
+      storefrontId: scope!.storefrontId,
+      hostname: host,
+    })) as { success: boolean; message?: string; data?: { id: string } };
+    expect(domain.success, domain.message).toBe(true);
+    domainId = domain.data!.id;
+    const changeConfig = async (content: string) => {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const saved = await writeThemeFiles(page, scope!, [
+        { path: "vite.config.ts", content },
+      ]);
+      expect(saved.success, JSON.stringify(saved)).toBe(true);
+      await openEditor(page);
+    };
+    const site = storefrontFetcher(origin);
+    const release = async (marker: string) => {
+      await editHero(page, marker);
+      await publish(page);
+      const id = await latestRelease(page, scope!);
+      await harness!.serveActiveRelease(marker, id, origin);
+      const html = await storefrontRequest(origin, SSG_ROUTE);
+      expect(html.status).toBe(200);
+      const body = await html.text();
+      expect(body).toContain(marker);
+      expect((await site(ROUTE)).body).toContain(marker);
+      return { id, body, tag: html.headers.get("etag") };
+    };
+    await changeConfig(OWN_VITE_CONFIG);
+    const first = "fixed-a-" + randomUUID();
+    const a = await release(first);
+    expect(a.tag).toBeTruthy();
+    expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
+      304,
+    );
+    expect((await site("/about/index.html")).body).toBe(a.body);
+    const b = await release("fixed-b-" + randomUUID());
+    expect(b.tag).not.toBe(a.tag);
+    expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
+      200,
+    );
+    const rollback = await serverFn(
+      page,
+      RELEASES,
+      "activateStorefrontRelease",
+      {
+        storefrontId: scope!.storefrontId,
+        releaseId: a.id,
+        expectedActiveReleaseId: b.id,
+      },
+    );
+    expect(rollback).toMatchObject({ success: true });
+    await harness!.serveActiveRelease(first, a.id, origin);
+    expect((await site(SSG_ROUTE)).body).toBe(a.body);
+    await changeConfig(
+      OWN_VITE_CONFIG.replace(
+        /tanstackStart\(\{[\s\S]*?\}\),/,
+        "tanstackStart(),",
+      ),
+    );
+    const ssr = await release("dynamic-" + randomUUID());
+    expect(renderedAt(ssr.body)).not.toBeNull();
+    expect(renderedAt((await site(SSG_ROUTE)).body)).not.toBe(
+      renderedAt(ssr.body),
+    );
+    expect((await site("/about/index.html")).body).not.toContain(first);
   });
 });

@@ -1,5 +1,4 @@
 import type {
-  CanonicalThemeBuildManifest,
   CanonicalThemeStaticPage,
 } from "./theme-build-artifact-store.types";
 import {
@@ -38,7 +37,16 @@ function isContainedArtifactPath(path: string): boolean {
  * deploy its HTML to the Theme Worker.
  */
 export function readRegisteredStaticPages(
-  manifest: CanonicalThemeBuildManifest | null | undefined,
+  manifest:
+    | {
+        runtime?: {
+          staticPages?: unknown;
+          clientAssetsDirectory?: string;
+        } | null;
+        files?: ReadonlyArray<{ path: string; sha256?: string }> | null;
+      }
+    | null
+    | undefined,
 ): RegisteredStaticPagesRead {
   const value = manifest?.runtime?.staticPages as unknown;
   if (value === undefined) return { ok: true, pages: [] };

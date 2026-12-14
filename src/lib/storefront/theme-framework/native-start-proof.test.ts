@@ -1166,6 +1166,48 @@ describe("the native production admission", () => {
       ...extra,
     ].map((path) => ({ path }));
 
+  it("admits only exact registered prerender outputs with verified hashes", () => {
+    const path = "runtime/client/about/index.html";
+    const sha256 = "a".repeat(64);
+    const manifest = {
+      files: [...files(), { path, sha256 }],
+      runtime: {
+        clientAssetsDirectory: "runtime/client",
+        nativeProof: { ...PROOF, html: [{ path, source: "prerender" }] },
+        staticPages: [{ path: "/about", artifactPath: path, sha256 }],
+      },
+    };
+    expect(nativeProductionAdmission(manifest)).toBeNull();
+    const mixed = (asset: string, publicHtml = [asset]) => nativeProductionAdmission({
+      ...manifest,
+      files: [...manifest.files, { path:asset, sha256 }],
+      runtime: {...manifest.runtime, publicHtml, nativeProof:{...PROOF,html:[
+        {path,source:"prerender"}, {path:asset,source:"public"},
+      ]}},
+    });
+    expect(mixed("runtime/client/google1234.html")).toBeNull();
+    expect(mixed("runtime/client/contact.html", [])).not.toBeNull();
+    expect(mixed("runtime/client/about.html")).not.toBeNull();
+    expect(mixed("runtime/client/_shell.html")).not.toBeNull();
+    for (const source of ["spa-shell", "public"]) {
+      expect(
+        nativeProductionAdmission({
+          ...manifest,
+          runtime: {
+            ...manifest.runtime,
+            nativeProof: { ...PROOF, html: [{ path, source }] },
+          },
+        }),
+      ).not.toBeNull();
+    }
+    expect(
+      nativeProductionAdmission({
+        ...manifest,
+        files: [...files(), { path, sha256: "b".repeat(64) }],
+      }),
+    ).not.toBeNull();
+  });
+
   it("admits a consistent proof with its files and no HTML", () => {
     expect(
       nativeProductionAdmission({ runtime: { nativeProof: PROOF }, files: files() }),
@@ -1197,7 +1239,7 @@ describe("the native production admission", () => {
     ).toEqual({
       code: "NATIVE_HTML_ASSET_UNAVAILABLE",
       message:
-        "NATIVE_HTML_ASSET_UNAVAILABLE: The build would serve runtime/client/a/B.HTM as /a/B.HTM. Static HTML is not published yet: the asset layer would answer it before the Theme Worker and Core. Remove the prerender setting, the SPA shell or the file.",
+        "NATIVE_HTML_ASSET_UNAVAILABLE: The build would serve runtime/client/a/B.HTM as /a/B.HTM. Only verified fixed pages can be published as static HTML. Check the prerender configuration or remove the conflicting HTML file.",
     });
   });
 });

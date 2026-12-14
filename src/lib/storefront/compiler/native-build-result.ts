@@ -1,3 +1,4 @@
+import { nativeStartPages } from "../theme-framework/native-start-ssg";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import {
@@ -24,7 +25,12 @@ import type {
  * A native build, run so that its result says whether the artifact carries
  * CMS content — proven by the build, not declared by the Theme.
  *
- * The first pass gets no content at all: the sealed snapshot is not in the
+ * Static Astro and fixed Start pages with a publication bind to the
+ * snapshot immediately, even when a component does not read it. Unsealed
+ * Start builds can still preview content-free pages. Registration requires
+ * the snapshot, so those outputs cannot become published static pages.
+ *
+ * For other builds the first pass gets no content at all: the sealed snapshot is not in the
  * build's process, so whatever it produces cannot contain it, whatever the
  * project's own config does at build time. If that pass succeeds the
  * artifact is `independent`. If its prerender read Morph content (refused,
@@ -44,7 +50,12 @@ export async function runNativeBuildPasses(options: {
   ): Promise<ThemeBuildRunnerResult>;
 }): Promise<ThemeBuildRunnerResult> {
   const { input } = options;
-  if (input.framework === "astro" && staticAstroConfig(input.files)) {
+  const staticAstro =
+    input.framework === "astro" && staticAstroConfig(input.files);
+  const staticStart =
+    (input.framework ?? "tanstack-start") === "tanstack-start" &&
+    nativeStartPages(input.files).length > 0;
+  if (staticAstro || (staticStart && input.contentSnapshot)) {
     const snapshot = input.contentSnapshot;
     if (
       !snapshot?.publicationId ||
@@ -53,12 +64,13 @@ export async function runNativeBuildPasses(options: {
     ) {
       return {
         success: false,
-        errorMessage:
-          "ASTRO_STATIC_SNAPSHOT_REQUIRED: Seal the site before building.",
+        errorMessage: staticAstro
+          ? "ASTRO_STATIC_SNAPSHOT_REQUIRED: Seal the site before building."
+          : "START_STATIC_SNAPSHOT_REQUIRED: Seal the site before building.",
       };
     }
     try {
-      astroStaticPagePaths(input.files);
+      if (staticAstro) astroStaticPagePaths(input.files);
     } catch (error) {
       return {
         success: false,

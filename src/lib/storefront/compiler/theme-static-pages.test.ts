@@ -426,3 +426,135 @@ describe("native Astro static registration", () => {
     );
   });
 });
+
+describe("native Start sealed prerender registration", () => {
+  const config = `import {defineConfig} from "vite";
+import {cloudflare} from "@cloudflare/vite-plugin";
+import {tanstackStart} from "@tanstack/react-start/plugin/vite";
+import react from "@vitejs/plugin-react";
+export default defineConfig({plugins:[
+cloudflare({viteEnvironment:{name:"ssr"}}),
+tanstackStart({prerender:{enabled:true,crawlLinks:false,autoStaticPathsDiscovery:false},pages:[{path:"/"}]}),
+react()]});`;
+  const register = (content = config, files = uploaded.slice(0, 1)) => {
+    const sources = starterFiles().filter(
+      (f) => !f.path.startsWith("vite.config."),
+    );
+    return registerThemeStaticPages({
+      buildInput: buildInput({
+        compilerId: "tanstack-start-native",
+        buildMode: "native",
+        files: [
+          ...sources,
+          { path: "vite.config.ts", content, mimeType: "text/typescript" },
+        ] as StorefrontThemeBuildInput["files"],
+        contentSnapshot: snapshot([{ templateType: "home", routePath: "/" }]),
+      }),
+      clientAssetsDirectory: "runtime/client",
+      files,
+    });
+  };
+  it("binds a fixed route to exactly the output the immutable config requests", () => {
+    expect(register()).toEqual([
+      {
+        path: "/",
+        artifactPath: "runtime/client/index.html",
+        sha256: SHA_HOME,
+      },
+    ]);
+  });
+  it.each([
+    "spa:{enabled:true},",
+    "srcDirectory:'other',",
+    "...opts,",
+    "pages:[],",
+  ])("does not certify %s", (option) => {
+    expect(
+      register(config.replace("prerender:", option + "prerender:")),
+    ).toEqual([]);
+  });
+  it("does not silently admit a missing or surplus output", () => {
+    expect(() => register(config, [])).toThrow(/INCOMPLETE_SSG_ARTIFACT/);
+    expect(() => register(config, uploaded)).toThrow(/account/);
+  });
+
+  it("uses framework HTML classifications and names both conflicting file and URL on ambiguous dispatch", () => {
+    const aboutSha = "c".repeat(64);
+    const aboutHtmlFile = {
+      path: "runtime/client/about/index.html",
+      sha256: aboutSha,
+    };
+    const aboutConfig = config
+      .replace(`pages:[{path:"/"}]`, `pages:[{path:"/about"}]`);
+    const run = (
+      files: Array<{ path: string; sha256: string }>,
+      nativeHtml?: Array<{ path: string; source: "public" | "spa-shell" | "prerender" }>,
+    ) => {
+      const sources = starterFiles().filter(
+        (f) => !f.path.startsWith("vite.config."),
+      );
+      return registerThemeStaticPages({
+        buildInput: buildInput({
+          compilerId: "tanstack-start-native",
+          buildMode: "native",
+          files: [
+            ...sources,
+            { path: "vite.config.ts", content: aboutConfig, mimeType: "text/typescript" },
+            {
+              path: "src/routes/about.tsx",
+              content:
+                'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/about")({ component: () => null });',
+              mimeType: "text/typescript",
+            },
+          ] as StorefrontThemeBuildInput["files"],
+          contentSnapshot: snapshot([{ templateType: "page", routePath: "/about" }]),
+        }),
+        clientAssetsDirectory: "runtime/client",
+        files,
+        ...(nativeHtml ? { nativeHtml } : {}),
+      });
+    };
+
+    expect(
+      run([aboutHtmlFile], [{ path: aboutHtmlFile.path, source: "prerender" }]),
+    ).toEqual([
+      { path: "/about", artifactPath: aboutHtmlFile.path, sha256: aboutSha },
+    ]);
+
+    const verification = { path: "runtime/client/google1234.html", sha256: SHA_HOME };
+    const mixed = (file: typeof verification) => run([aboutHtmlFile, file], [
+      {path: aboutHtmlFile.path, source: "prerender"},
+      {path: file.path, source: "public"},
+    ]);
+    expect(mixed(verification)).toEqual([{path:"/about",artifactPath:aboutHtmlFile.path,sha256:aboutSha}]);
+    expect(() => mixed({...verification,path:"runtime/client/ABOUT.html"})).toThrow(/ABOUT.html.*about/i);
+    expect(() => mixed({...verification,path:"runtime/client/index.html"})).toThrow(/index.html.*URL/);
+    expect(() => mixed({...verification,path:"runtime/client/_shell.html"})).toThrow(/_shell.html/);
+
+    for (const source of ["public", "spa-shell"] as const) {
+      expect(() =>
+        run([aboutHtmlFile], [{ path: aboutHtmlFile.path, source }]),
+      ).toThrow(
+        new RegExp(
+          `SSG_PAGE_NOT_ELIGIBLE:.*${source}.*runtime/client/about/index\\.html.*/about`,
+        ),
+      );
+    }
+
+    for (const [conflictFile, expectedUrl] of [
+      [{ path: "runtime/client/about.html", sha256: "d".repeat(64) }, "/about"],
+      [{ path: "runtime/client/_shell.html", sha256: "d".repeat(64) }, "/_shell.html"],
+      [{ path: "runtime/client/promo.html", sha256: "d".repeat(64) }, "/promo.html"],
+      [{ path: "runtime/client/account/index.html", sha256: "d".repeat(64) }, "/account"],
+      [{ path: "runtime/client/about", sha256: "d".repeat(64) }, "/about"],
+    ] as const) {
+      expect(() =>
+        run([aboutHtmlFile, conflictFile]),
+      ).toThrow(
+        new RegExp(
+          `SSG_PAGE_NOT_ELIGIBLE:.*${conflictFile.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*${expectedUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+        ),
+      );
+    }
+  });
+});

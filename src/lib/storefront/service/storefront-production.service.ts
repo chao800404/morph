@@ -1,3 +1,4 @@
+import { independentPublicHtml } from "../theme-framework/native-start-ssg";
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import { matchRegisteredStaticPage, serveStaticAstro } from "./astro-static-response";
@@ -10,6 +11,7 @@ import {
   type PublishedMediaPorts,
 } from "./storefront-media-delivery";
 import {
+  isDocumentContentType,
   PRODUCTION_ARTIFACT_POLICY,
   sanitizeArtifactPath,
   serveThemeArtifact,
@@ -281,6 +283,36 @@ function withThemeResponseCachePolicy(response: Response): Response {
   const headers = new Headers(response.headers);
   for (const name of THEME_CDN_CACHE_HEADERS) headers.delete(name);
   headers.set("Cache-Control", THEME_RESPONSE_CACHE_CONTROL);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/**
+ * Owner decision 3 for a registered static page Core answers itself: no
+ * shared cache may keep it, and a request carrying an identity (login, cart,
+ * preview, Authorization) or a query, or a response setting a cookie, is
+ * never kept by the browser either. An anonymous page keeps its release-bound
+ * revalidation (`private, no-cache` with the release-scoped ETag).
+ */
+function withStaticPageCachePolicy(
+  request: Request,
+  url: URL,
+  response: Response,
+): Response {
+  const headers = new Headers(response.headers);
+  headers.set("CDN-Cache-Control", "no-store");
+  headers.set("Cloudflare-CDN-Cache-Control", "no-store");
+  const personalized =
+    request.headers.has("cookie") ||
+    request.headers.has("authorization") ||
+    [...request.headers.keys()].some((key) => key.toLowerCase().startsWith("x-morph-")) ||
+    url.search !== "" ||
+    headers.has("set-cookie");
+  if (response.status >= 400) headers.set("Cache-Control", "no-store");
+  else if (personalized) headers.set("Cache-Control", "private, no-store");
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -782,6 +814,24 @@ export class StorefrontProductionService {
     if (registered.pages.length === 0) return null;
     const page = matchRegisteredStaticPage(registered.pages, url.pathname);
     if (!page) return null;
+    const finish = (response: Response) =>
+      withStaticPageCachePolicy(request, url, response);
+    const manifestFile = Array.isArray(resolved.manifest?.files)
+      ? resolved.manifest.files.find((entry) => entry.path === page.artifactPath)
+      : undefined;
+    if (
+      manifestFile?.contentType?.split(";")[0]?.trim().toLowerCase() !==
+      "text/html"
+    ) {
+      console.error(STATIC_PAGE_FAILURE_LOG_LABEL, {
+        storefrontId: resolved.storefrontId,
+        releaseId: resolved.releaseId,
+        themeBuildId: resolved.themeBuildId,
+        reason: "INVALID_CONTENT_TYPE",
+        page: page.path,
+      });
+      return finish(errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE));
+    }
 
     const served = await serveThemeArtifact({
       request,
@@ -792,6 +842,7 @@ export class StorefrontProductionService {
       policy: PRODUCTION_ARTIFACT_POLICY,
       etagScope: `ssg:${resolved.releaseId}`,
       verifySize: true,
+      verifySha256: true,
     });
     if (!served.success) {
       console.error(STATIC_PAGE_FAILURE_LOG_LABEL, {
@@ -801,15 +852,17 @@ export class StorefrontProductionService {
         reason: served.failure.kind,
         page: page.path,
       });
-      return errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE);
+      return finish(errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE));
     }
     if (request.method === "HEAD") {
-      return new Response(null, {
-        status: served.response.status,
-        headers: served.response.headers,
-      });
+      return finish(
+        new Response(null, {
+          status: served.response.status,
+          headers: served.response.headers,
+        }),
+      );
     }
-    return served.response;
+    return finish(served.response);
   }
 
   /**
@@ -830,26 +883,35 @@ export class StorefrontProductionService {
       return errorResponse(400, "Invalid asset path.");
     }
     if (requestedPath === "") return null;
-    // Prerendered page HTML is never a plain asset. A registered page was
-    // answered by the release dispatch above; any other `index.html` is a
-    // page request, so a build's HTML cannot shadow the page's real mode.
-    if (requestedPath === "index.html" || requestedPath.endsWith("/index.html")) {
-      return null;
-    }
-
     const assetsDirectory = readClientAssetsDirectory(resolved);
+    if (!assetsDirectory) return null;
     const candidate = `${assetsDirectory}/${requestedPath}`;
+    const runtime = resolved.manifest?.runtime;
+    const mixed = Boolean(runtime?.staticPages?.length);
+    // The deployed Worker runs first and may never consult ASSETS. Serve
+    // only exact public files verified against all routes at registration.
+    const publicHtml = mixed && resolved.manifest?.compilerId === "tanstack-start-native" &&
+      Array.isArray(runtime?.publicHtml) && runtime.publicHtml.includes(candidate) &&
+      runtime.nativeProof?.html?.some(entry => entry.path === candidate && entry.source === "public") &&
+      independentPublicHtml(candidate, new Set(runtime.staticPages?.map(page => page.path.toLowerCase())));
+    if (!publicHtml && (requestedPath === "index.html" || requestedPath.endsWith("/index.html") ||
+        (mixed && /\.html?$/i.test(requestedPath)))) return null;
 
     const files = Array.isArray(resolved.manifest?.files)
       ? resolved.manifest.files
       : [];
-    if (!files.some((file) => file.path === candidate)) return null;
+    const matched = files.find((file) => file.path === candidate);
+    if (!matched) return null;
+    if (mixed && !publicHtml && matched.contentType && isDocumentContentType(matched.contentType)) {
+      return null;
+    }
 
     const served = await serveThemeArtifact({
       request,
       artifactPrefix: resolved.artifactPrefix,
       manifest: resolved.manifest,
       artifactPath: candidate,
+      verifySha256: Boolean(publicHtml),
       r2Bucket: this.options.r2Bucket,
       policy: PRODUCTION_ARTIFACT_POLICY,
     });

@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vitest";
+import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
+
+const STATIC_VITE_CONFIG = `import { defineConfig } from "vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import react from "@vitejs/plugin-react";
+export default defineConfig({
+  plugins: [
+    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    tanstackStart({
+      prerender: { enabled: true, crawlLinks: false, autoStaticPathsDiscovery: false },
+      pages: [{ path: "/about" }],
+    }),
+    react(),
+  ],
+});`;
+
+const SSR_VITE_CONFIG = STATIC_VITE_CONFIG.replace(
+  /tanstackStart\([\s\S]*?\),/,
+  "tanstackStart(),",
+);
+
+const sealedManifest = (compilerId: string) => ({
+  runtime: {
+    staticPages: [{ path: "/about", artifactPath: "runtime/client/about/index.html", sha256: "a".repeat(64) }],
+  },
+  compilerId,
+});
+
+describe("isBuildContentCurrentForPublish (W8 content seal for Start SSG)", () => {
+  const baseArgs = {
+    publishTemplateId: "tpl_about",
+    publishDraftRevisionId: "rev_about_1",
+    layoutDraftRevisionId: "rev_layout_1",
+    currentReleaseGeneration: 3,
+    seal: {
+      buildId: "bld_1",
+      templateId: "tpl_about",
+      draftRevisionId: "rev_about_1",
+      layoutDraftRevisionId: "rev_layout_1",
+      releaseGeneration: 3,
+    },
+  };
+
+  it("reuses a matching sealed Start SSG build when nothing changed", () => {
+    expect(
+      isBuildContentCurrentForPublish({
+        ...baseArgs,
+        files: [{ path: "vite.config.ts", content: STATIC_VITE_CONFIG }],
+        activeBuildPreview: {
+          id: "bld_1",
+          compilerId: "tanstack-start-native",
+          contentPublicationId: "pub_1",
+          contentDependency: "dependent",
+          manifestJson: sealedManifest("tanstack-start-native"),
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("forces a fresh sealed build on content-only sibling change (releaseGeneration advanced) for Start SSG", () => {
+    expect(
+      isBuildContentCurrentForPublish({
+        ...baseArgs,
+        currentReleaseGeneration: 4,
+        files: [{ path: "vite.config.ts", content: STATIC_VITE_CONFIG }],
+        activeBuildPreview: {
+          id: "bld_1",
+          compilerId: "tanstack-start-native",
+          contentPublicationId: "pub_1",
+          contentDependency: "dependent",
+          manifestJson: sealedManifest("tanstack-start-native"),
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("forces a fresh sealed build when Start SSG build lacks contentPublicationId or dependent proof", () => {
+    for (const build of [
+      { id: "bld_1", compilerId: "tanstack-start-native", contentPublicationId: null, contentDependency: null, manifestJson: null },
+      { id: "bld_1", compilerId: "tanstack-start-native", contentPublicationId: "pub_1", contentDependency: "independent", manifestJson: sealedManifest("tanstack-start-native") },
+    ]) {
+      expect(
+        isBuildContentCurrentForPublish({
+          ...baseArgs,
+          files: [{ path: "vite.config.ts", content: STATIC_VITE_CONFIG }],
+          activeBuildPreview: build,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it("still refuses reuse for an independent Start SSG build detected via manifest staticPages even after vite.config was switched", () => {
+    expect(
+      isBuildContentCurrentForPublish({
+        ...baseArgs,
+        currentReleaseGeneration: 4,
+        files: [{ path: "vite.config.ts", content: SSR_VITE_CONFIG }],
+        activeBuildPreview: {
+          id: "bld_1",
+          compilerId: "tanstack-start-native",
+          contentPublicationId: "pub_1",
+          contentDependency: "dependent",
+          manifestJson: sealedManifest("tanstack-start-native"),
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps allowing SSR native Start builds without static pages when sibling releaseGeneration changed", () => {
+    expect(
+      isBuildContentCurrentForPublish({
+        ...baseArgs,
+        currentReleaseGeneration: 4,
+        files: [{ path: "vite.config.ts", content: SSR_VITE_CONFIG }],
+        activeBuildPreview: {
+          id: "bld_1",
+          compilerId: "tanstack-start-native",
+          contentPublicationId: null,
+          contentDependency: "independent",
+          manifestJson: { runtime: { kind: "cloudflare-worker" } },
+        },
+      }),
+    ).toBe(true);
+  });
+});

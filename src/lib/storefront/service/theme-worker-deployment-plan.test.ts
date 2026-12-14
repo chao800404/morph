@@ -1160,7 +1160,7 @@ describe("the Wrangler key contract's admission boundary", () => {
         success: false,
         reason: "NATIVE_HTML_ASSET_UNAVAILABLE",
         message:
-          "NATIVE_HTML_ASSET_UNAVAILABLE: The build would serve runtime/client/about/index.html (prerendered) as /about/index.html, and 1 more HTML file(s). Static HTML is not published yet: the asset layer would answer it before the Theme Worker and Core. Remove the prerender setting, the SPA shell or the file.",
+          "NATIVE_HTML_ASSET_UNAVAILABLE: The build would serve runtime/client/about/index.html (prerendered) as /about/index.html, and 1 more HTML file(s). Only verified fixed pages can be published as static HTML. Check the prerender configuration or remove the conflicting HTML file.",
       });
       // From the files, even when the proof's list says nothing.
       expect(
@@ -1309,6 +1309,49 @@ describe("the Wrangler key contract's admission boundary", () => {
           new RegExp(`^${code}: runtime/server/wrangler\\.json`),
         ),
       });
+    });
+
+    it("deploys Start SSG with static HTML excluded and run_worker_first enabled, and deploys clean SSR after switching back", () => {
+      const verification = "runtime/client/google1234.html";
+      const aboutPath = "runtime/client/about/index.html";
+      const ssgManifest = {
+        ...fixtureManifest(fixture, {
+          proof: {
+            ...nativeProof(fixture),
+            html: [{ path: aboutPath, source: "prerender" }, {path: verification, source:"public"}],
+          },
+          extraFiles: [aboutPath, verification],
+        }),
+        runtime: {
+          ...fixtureManifest(fixture).runtime!,
+          nativeProof: {
+            ...nativeProof(fixture),
+            html: [{ path: aboutPath, source: "prerender" as const }, {path: verification, source:"public" as const}],
+          },
+          publicHtml: [verification],
+          staticPages: [
+            { path: "/about", artifactPath: aboutPath, sha256: "0".repeat(64) },
+          ],
+        },
+      };
+      const ssg = planThemeWorkerDeployment({
+        target: "production",
+        storefrontId: "sf_fixture",
+        manifest: ssgManifest,
+        workerConfig: JSON.parse(fixture.config),
+      });
+      if (!ssg.success) throw new Error(ssg.message);
+      expect(ssg.plan.assets.map(a=>a.artifactPath)).toContain(verification);
+      expect(ssg.plan.assets.map((a) => a.artifactPath)).not.toContain(aboutPath);
+      expect(
+        wranglerDeployConfig(ssg.plan, { themeBuildId: "bld_ssg" }).assets,
+      ).toMatchObject({ run_worker_first: true });
+
+      const ssr = planFor(fixture, "production");
+      if (!ssr.success) throw new Error(ssr.message);
+      expect(
+        wranglerDeployConfig(ssr.plan, { themeBuildId: "bld_ssr" }).assets,
+      ).toMatchObject({ run_worker_first: true });
     });
   });
 });

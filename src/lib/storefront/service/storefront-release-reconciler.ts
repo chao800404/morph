@@ -1,5 +1,6 @@
 import {
   requiresStaticAstroVerification,
+  verifyRegisteredStaticPagesArtifact,
   verifyStaticAstroRelease,
   type StaticActivation,
 } from "./astro-static-release";
@@ -209,7 +210,14 @@ export function staticPagesContentMismatch(
 export async function assertProductionCompatibilityFlags(args: {
   r2Bucket: R2BucketLike | undefined;
   artifactPrefix: string;
+  build?: Parameters<typeof verifyRegisteredStaticPagesArtifact>[0]["build"];
 }): Promise<void> {
+  if (args.build) {
+    await verifyRegisteredStaticPagesArtifact({
+      bucket: args.r2Bucket,
+      build: args.build,
+    });
+  }
   const workerConfig = await readGeneratedWorkerConfig(
     args.r2Bucket,
     args.artifactPrefix,
@@ -357,6 +365,22 @@ export async function deployReleaseArtifact(args: {
       success: false,
       reason: "BUILD_NOT_DEPLOYABLE",
       message: contentMismatch,
+    };
+  }
+
+  try {
+    await verifyRegisteredStaticPagesArtifact({
+      bucket: args.r2Bucket,
+      build,
+    });
+  } catch (error) {
+    return {
+      success: false,
+      reason: "BUILD_NOT_DEPLOYABLE",
+      message:
+        error instanceof Error
+          ? error.message
+          : "Cannot verify the sealed static pages.",
     };
   }
 
@@ -633,6 +657,22 @@ async function activateReleaseWithDeploymentUnsynchronised(
       releaseId: release.id,
       scriptName: null,
       deploymentId: null,
+    };
+  }
+
+  try {
+    await verifyRegisteredStaticPagesArtifact({
+      bucket: args.r2Bucket,
+      build,
+    });
+  } catch (error) {
+    return {
+      success: false,
+      reason: "BUILD_NOT_DEPLOYABLE",
+      message:
+        error instanceof Error
+          ? error.message
+          : "Cannot verify the sealed static pages.",
     };
   }
 
