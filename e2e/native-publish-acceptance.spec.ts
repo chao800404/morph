@@ -691,7 +691,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect(config.success, JSON.stringify(config)).toBe(true);
     const { heading, newsletterDraft, writeNewsletter } = newsletterControls(page);
     const shell = (tag?: string) =>
-      storefrontRequest(origin, "/", tag, undefined, "text/html");
+      storefrontRequest(origin, "/", tag, undefined, true);
     const release = async (marker: string, previous?: string) => {
       await openEditor(page);
       await expect(
@@ -701,10 +701,21 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       await publish(page);
       const id = await latestRelease(page, scope!);
       await harness!.serveActiveRelease(marker, id, origin);
+      const builds = await serverFn(page, BUILDS, "listThemeBuilds", {
+        ...scope!,
+        limit: 1,
+      }) as {
+        data: { manifestJson: { runtime: { staticPages?: { sha256: string; spaRoutes?: string[] }[] } } }[];
+      };
+      const pages = builds.data[0]!.manifestJson.runtime.staticPages;
+      const registered = pages?.find((entry) => entry.spaRoutes?.includes("/"));
+      expect(registered, JSON.stringify(pages)).toBeDefined();
       const response = await shell(previous);
       expect(response.status).toBe(200);
       const body = await response.text();
-      const tag = '"ssg:' + id + ':' + createHash("sha256").update(body).digest("hex") + '"';
+      const hash = createHash("sha256").update(body).digest("hex");
+      expect(hash).toBe(registered!.sha256);
+      const tag = '"ssg:' + id + ':' + hash + '"';
       expect(response.headers.get("etag")).toBe(tag);
       expect((await shell(tag)).status).toBe(304);
       expect(body).toContain(marker);
