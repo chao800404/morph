@@ -301,12 +301,14 @@ export type AstroRouteBindingInstance = Readonly<{
     Record<string, Readonly<{ value: string; start: number; end: number }>>
   >;
   /**
-   * The call site is a Server Island (`server:defer`) or inside one: Astro
-   * renders it on a request of its own, after the page, so it claims nothing
-   * (the B1 Astro profile) and Design says why on that instance alone; the
-   * instances beside it keep their claims (D2 design §4, Codex finding 12).
+   * Deferred output has no ordinary claims. Only pageInput can identify
+   * editable page fields on a Server Island or inside its fallback.
    */
   serverIsland?: true;
+  pageInput?: Readonly<{
+    kind: "input" | "fallback";
+    claims: readonly AstroRouteBindingClaim[];
+  }>;
 }>;
 
 /**
@@ -546,7 +548,9 @@ export async function astroRouteBindingsView(args: {
       componentName: instance.componentName,
     });
     const claims: AstroRouteBindingClaim[] = [];
-    for (const claim of Object.values(instance.claims)) {
+    for (const claim of Object.values(
+      instance.pageInput?.claims ?? instance.claims,
+    )) {
       if (claim.kind !== "claim" || claim.slot !== instance.section) continue;
       claims.push(
         claim.conditional?.requiresOwnKey
@@ -572,7 +576,12 @@ export async function astroRouteBindingsView(args: {
       componentRef: stored.componentRef,
       sectionType: stored.sectionType,
       declaredFields: [...instance.declaredFields],
-      claims,
+      claims: instance.pageInput ? [] : claims,
+      ...(instance.pageInput &&
+      claims.length > 0 &&
+      analysis.diagnostics.length === 0
+        ? { pageInput: { kind: instance.pageInput.kind, claims } }
+        : {}),
       ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
       ...(Object.keys(sourceDefaults).length > 0 ? { sourceDefaults } : {}),
       ...(islands.has(`${instance.start}:${instance.end}`)

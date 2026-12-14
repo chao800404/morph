@@ -145,7 +145,13 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     "/": seeded("/"),
     "/ssr": seeded("/ssr"),
     "/island": seeded("/island"),
-    "/server-island": seeded("/server-island"),
+    "/server-island": {
+      version: 1,
+      sections: [
+        ...seeded("/server-island").sections,
+        d3Row("offer", { title: "Page offer", desc: "Deferred" }),
+      ],
+    },
   };
   const EDITED = {
     "/": `modes-static-A-${tag}`,
@@ -326,7 +332,18 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
   };
 
   test.beforeAll(async ({ browser }) => {
-    await theme!.setUp(browser, astroModesFiles(), DRAFTS);
+    const files = astroModesFiles().map((file) =>
+      file.path === MODES_PAGES["/server-island"]
+        ? {
+            ...file,
+            content: file.content.replace(
+              "</main>",
+              '<div data-d3-case="offer"><Hero server:defer {...content.offer} /></div></main>',
+            ),
+          }
+        : file,
+    );
+    await theme!.setUp(browser, files, DRAFTS);
     const page = await signedInPage(browser);
     try {
       await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
@@ -496,8 +513,26 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await expectServerIslandInFrame(page);
     // The heading beside it is still selected for Design.
     const again = await selectCase(page, record, "hero", "hero");
-    await expect(astroField(again, "Title")).toHaveValue(EDITED["/server-island"]);
+    await expect(astroField(again, "Title")).toHaveValue(
+      EDITED["/server-island"],
+    );
     await expect(astroContent(page, "clock")).toHaveCount(0);
+
+    // A distinct island takes a verifiable input from the page. The
+    // Inspector edits the page field, never the delayed response text.
+    await frameShowing(page, '[data-d3-case="offer"] h1', "Page offer");
+    const offer = await selectCase(page, record, "offer", "offer");
+    await expect(
+      offer.locator('[data-astro-page-input="input"]'),
+    ).toBeVisible();
+    const updated = "Offer-" + tag;
+    await writeField(page, record, astroField(offer, "Title"), updated);
+    await frameShowing(page, '[data-d3-case="offer"] h1', updated);
+    await frameShowing(
+      page,
+      '[data-d3-case="hero"] h1',
+      EDITED["/server-island"],
+    );
   });
 
   test("publish A from the static page, then B from the Server Island page: the public site serves every kind", async ({

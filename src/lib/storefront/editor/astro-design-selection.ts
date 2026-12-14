@@ -243,6 +243,8 @@ export type AstroDesignSelection =
       componentRef: string;
       sectionType: string;
       declaredFields: readonly string[];
+      /** A form for page inputs. No claim about the deferred response text. */
+      pageInput?: "input" | "fallback";
       /** Declared fields this call site proves come from the section. */
       fields: readonly string[];
       /**
@@ -321,7 +323,8 @@ export function resolveAstroDesignSelection(
       ),
     };
   }
-  if (instance.serverIsland) {
+  const pageInput = instance.serverIsland ? instance.pageInput : undefined;
+  if (instance.serverIsland && !pageInput) {
     return { status: "refused", hint: SERVER_ISLAND_HINT };
   }
   if (instance.section === null) {
@@ -331,7 +334,7 @@ export function resolveAstroDesignSelection(
     };
   }
   const declared = new Set(instance.declaredFields);
-  const proven = instance.claims.filter(
+  const proven = (pageInput?.claims ?? instance.claims).filter(
     (claim) => claim.slot === instance.section && declared.has(claim.field),
   );
   const fields = proven.map((claim) => claim.field);
@@ -365,8 +368,12 @@ export function resolveAstroDesignSelection(
     declaredFields: [...instance.declaredFields],
     fields,
     ownKeyFields,
-    ...(Object.keys(positionFields).length > 0 ? { positionFields } : {}),
-    ...(Object.keys(defaultFields).length > 0
+    ...(pageInput
+      ? { pageInput: pageInput.kind }
+      : Object.keys(positionFields).length > 0
+        ? { positionFields }
+        : {}),
+    ...(!pageInput && Object.keys(defaultFields).length > 0
       ? {
           sourceDefaults: {
             componentPath: instance.componentPath,

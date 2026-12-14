@@ -262,6 +262,26 @@ describe("resolveAstroDesignSelection", () => {
     });
   });
 
+  it.each(["input", "fallback"] as const)(
+    "offers only proven %s fields, never defaults or rendered output",
+    (kind) => {
+      const island = instance({
+        serverIsland: true,
+        claims: [],
+        pageInput: { kind, claims: [{ slot: "hero", field: "title" }] },
+        sourceDefaults: { desc: { value: "Code", start: 1, end: 5 } },
+      });
+      const selection = resolve({ view: view({ instances: [island] }) });
+      expect(selection).toMatchObject({
+        status: "confirmed",
+        sectionId: "hero",
+        fields: ["title"],
+        pageInput: kind,
+      });
+      expect(selection).not.toHaveProperty("sourceDefaults");
+    },
+  );
+
   it("says a Server Island is edited in Code, for that click only, with or without a section (D2 design §4)", () => {
     for (const island of [
       instance({ section: null, claims: [], serverIsland: true }),

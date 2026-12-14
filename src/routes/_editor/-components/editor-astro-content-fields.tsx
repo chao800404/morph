@@ -21,6 +21,7 @@ import {
  * hide) is offered for an Astro page, and Core refuses them as well.
  */
 export type EditorAstroContent = Readonly<{
+  pageInput?: "input" | "fallback";
   sectionId: string;
   /** Changes when the selection or its document does; inputs start again. */
   resetKey: string;
@@ -104,6 +105,16 @@ export function EditorAstroContentFields({
           Open in Code
         </Button>
       </div>
+      {content.pageInput && (
+        <p
+          className="text-muted-foreground text-xs"
+          data-astro-page-input={content.pageInput}
+        >
+          {content.pageInput === "fallback"
+            ? "Loading content appears until the Server Island arrives."
+            : "Edit the values this page sends to the Server Island. The island can format them differently."}
+        </p>
+      )}
       <AstroContentInputs key={content.resetKey} content={content} />
     </section>
   );
