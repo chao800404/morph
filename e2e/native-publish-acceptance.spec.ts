@@ -407,6 +407,124 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     })) as { success: boolean; message?: string; data?: { id: string } };
     expect(domain.success, domain.message).toBe(true);
     domainId = domain.data!.id;
+    const changeConfig = async (content: string) => {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const saved = await writeThemeFiles(page, scope!, [
+        { path: "vite.config.ts", content },
+      ]);
+      expect(saved.success, JSON.stringify(saved)).toBe(true);
+      await openEditor(page);
+    };
+    const site = storefrontFetcher(origin);
+    const release = async (marker: string) => {
+      await editHero(page, marker);
+      await publish(page);
+      const id = await latestRelease(page, scope!);
+      await harness!.serveActiveRelease(marker, id, origin);
+      const html = await storefrontRequest(origin, SSG_ROUTE);
+      expect(html.status).toBe(200);
+      const body = await html.text();
+      expect(body).toContain(marker);
+      expect((await site(ROUTE)).body).toContain(marker);
+      return { id, body, tag: html.headers.get("etag") };
+    };
+    await changeConfig(OWN_VITE_CONFIG);
+    const first = "fixed-a-" + randomUUID();
+    const a = await release(first);
+    expect(a.tag).toBeTruthy();
+    expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
+      304,
+    );
+    expect((await site("/about/index.html")).body).toBe(a.body);
+    for (const cookie of [
+      undefined,
+      "session=member-a",
+      "session=member-b",
+      undefined,
+    ]) {
+      const response = await storefrontRequest(
+        origin,
+        SSG_ROUTE,
+        undefined,
+        cookie,
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(a.body);
+      expect(response.headers.get("cache-control")).toBe(
+        cookie ? "private, no-store" : "private, no-cache",
+      );
+      expect(response.headers.get("cdn-cache-control")).toBe("no-store");
+      expect(response.headers.get("cloudflare-cdn-cache-control")).toBe(
+        "no-store",
+      );
+      expect(response.headers.has("set-cookie")).toBe(false);
+    }
+    const second = "fixed-b-" + randomUUID();
+    const b = await release(second);
+    expect(b.tag).not.toBe(a.tag);
+    expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
+      200,
+    );
+    const rollback = await serverFn(
+      page,
+      RELEASES,
+      "activateStorefrontRelease",
+      {
+        storefrontId: scope!.storefrontId,
+        releaseId: a.id,
+        expectedActiveReleaseId: b.id,
+      },
+    );
+    expect(rollback).toMatchObject({ success: true });
+    await harness!.serveActiveRelease(first, a.id, origin);
+    expect((await site(SSG_ROUTE)).body).toBe(a.body);
+    await changeConfig(
+      OWN_VITE_CONFIG.replace(
+        /tanstackStart\(\{[\s\S]*?\}\),/,
+        "tanstackStart(),",
+      ),
+    );
+    const ssr = await release("dynamic-" + randomUUID());
+    expect(renderedAt(ssr.body)).not.toBeNull();
+    expect(renderedAt((await site(SSG_ROUTE)).body)).not.toBe(
+      renderedAt(ssr.body),
+    );
+    for (const tag of [a.tag, b.tag]) {
+      expect(tag).toBeTruthy();
+      const fresh = await storefrontRequest(origin, SSG_ROUTE, tag!);
+      expect(fresh.status).toBe(200);
+      expect(fresh.headers.get("etag")).not.toBe(tag);
+    }
+    const index = await site("/about/index.html");
+    expect(index.body).not.toContain(first);
+    expect(index.body).not.toContain(second);
+  });
+
+  test("omits a hidden newsletter from published SSG HTML and restores it on rollback", async ({
+    page,
+  }) => {
+    const origin = `http://native-ssg.localhost:${new URL(test.info().project.use.baseURL!).port}`;
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Hide traces all content reads. Use only the Starter routes here;
+    // the probes above intentionally serialize the complete slots object.
+    const removed = await removeThemeFiles(
+      page,
+      scope!,
+      OWN_PATHS.filter((path) => path.startsWith("src/routes/")),
+    );
+    expect(removed.success, JSON.stringify(removed)).toBe(true);
+    const saved = await writeThemeFiles(page, scope!, [
+      {
+        path: "vite.config.ts",
+        content: OWN_VITE_CONFIG.replace(
+          'import tailwindcss from "@tailwindcss/vite";',
+          "",
+        )
+          .replace("tailwindcss(),", "")
+          .replace(JSON.stringify(SSG_ROUTE), '"/"'),
+      },
+    ]);
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
     const newsletter = "starter-newsletter";
     const heading = "newsletter-" + randomUUID();
     const newsletterDraft = async () => {
@@ -437,126 +555,56 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       );
       expect(result, JSON.stringify(result)).toMatchObject({ success: true });
     };
-    const changeConfig = async (content: string) => {
-      await page.goto("/", { waitUntil: "domcontentloaded" });
-      const saved = await writeThemeFiles(page, scope!, [
-        { path: "vite.config.ts", content },
-      ]);
-      expect(saved.success, JSON.stringify(saved)).toBe(true);
+
+    const releaseHome = async (marker: string) => {
       await openEditor(page);
-    };
-    const site = storefrontFetcher(origin);
-    const release = async (marker: string) => {
       await editHero(page, marker);
       await publish(page);
       const id = await latestRelease(page, scope!);
       await harness!.serveActiveRelease(marker, id, origin);
-      const html = await storefrontRequest(origin, SSG_ROUTE);
-      expect(html.status).toBe(200);
-      const body = await html.text();
-      expect(body).toContain(marker);
-      expect((await site(ROUTE)).body).toContain(marker);
-      return { id, body, tag: html.headers.get("etag") };
+      const index = await storefrontRequest(origin, "/index.html");
+      expect(index.status).toBe(200);
+      const html = await index.text();
+      expect(html).toContain(marker);
+      expect((await storefrontFetcher(origin)("/")).body).toBe(html);
+      expect(index.headers.get("etag")).toBeTruthy();
+      expect(
+        (await storefrontRequest(origin, "/", index.headers.get("etag")!))
+          .status,
+      ).toBe(304);
+      return { id, html, marker };
     };
-    await changeConfig(
-      // Hide requires the plain Start config. The custom build above still
-      // exercises the Tailwind plugin and its unsupported build override.
-      OWN_VITE_CONFIG.replace('import tailwindcss from "@tailwindcss/vite";', "")
-        .replace("tailwindcss(),", "")
-        .replace("pages: [", 'pages: [{ path: "/" }, '),
-    );
     await writeNewsletter({ heading });
     expect((await newsletterDraft()).section?.props?.heading).toBe(heading);
-    await openEditor(page);
-    const first = "fixed-a-" + randomUUID();
-    const a = await release(first);
-    expect(a.tag).toBeTruthy();
-    expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
-      304,
-    );
-    expect((await site("/about/index.html")).body).toBe(a.body);
-    const visible = await storefrontRequest(origin, "/index.html");
-    expect(visible.status).toBe(200);
-    expect(await visible.text()).toContain(heading);
-    for (const cookie of [
-      undefined,
-      "session=member-a",
-      "session=member-b",
-      undefined,
-    ]) {
-      const response = await storefrontRequest(
-        origin,
-        SSG_ROUTE,
-        undefined,
-        cookie,
-      );
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe(a.body);
-      expect(response.headers.get("cache-control")).toBe(
-        cookie ? "private, no-store" : "private, no-cache",
-      );
-      expect(response.headers.get("cdn-cache-control")).toBe("no-store");
-      expect(response.headers.get("cloudflare-cdn-cache-control")).toBe(
-        "no-store",
-      );
-      expect(response.headers.has("set-cookie")).toBe(false);
-    }
+    const shown = await releaseHome("shown-" + randomUUID());
+    expect(shown.html).toContain(heading);
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await writeNewsletter({ enabled: false });
     expect((await newsletterDraft()).section?.enabled).toBe(false);
-    await openEditor(page);
-    const second = "fixed-b-" + randomUUID();
-    const b = await release(second);
-    const hidden = await storefrontRequest(origin, "/index.html");
-    expect(hidden.status).toBe(200);
-    const hiddenHtml = await hidden.text();
-    expect(hiddenHtml).toContain(second);
+    const hidden = await releaseHome("hidden-" + randomUUID());
     for (const text of [
       heading,
       "Stay connected",
       "Join our newsletter",
       "Enter your email",
     ]) {
-      expect(hiddenHtml).not.toContain(text);
+      expect(hidden.html).not.toContain(text);
     }
-    expect((await site("/")).body).toBe(hiddenHtml);
-    expect(b.tag).not.toBe(a.tag);
-    expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
-      200,
-    );
     const rollback = await serverFn(
       page,
       RELEASES,
       "activateStorefrontRelease",
       {
         storefrontId: scope!.storefrontId,
-        releaseId: a.id,
-        expectedActiveReleaseId: b.id,
+        releaseId: shown.id,
+        expectedActiveReleaseId: hidden.id,
       },
     );
     expect(rollback).toMatchObject({ success: true });
-    await harness!.serveActiveRelease(first, a.id, origin);
-    expect((await site(SSG_ROUTE)).body).toBe(a.body);
-    expect((await site("/index.html")).body).toContain(heading);
-    await changeConfig(
-      OWN_VITE_CONFIG.replace(
-        /tanstackStart\(\{[\s\S]*?\}\),/,
-        "tanstackStart(),",
-      ),
+    await harness!.serveActiveRelease(shown.marker, shown.id, origin);
+    expect((await storefrontFetcher(origin)("/index.html")).body).toBe(
+      shown.html,
     );
-    const ssr = await release("dynamic-" + randomUUID());
-    expect(renderedAt(ssr.body)).not.toBeNull();
-    expect(renderedAt((await site(SSG_ROUTE)).body)).not.toBe(
-      renderedAt(ssr.body),
-    );
-    for (const tag of [a.tag, b.tag]) {
-      expect(tag).toBeTruthy();
-      const fresh = await storefrontRequest(origin, SSG_ROUTE, tag!);
-      expect(fresh.status).toBe(200);
-      expect(fresh.headers.get("etag")).not.toBe(tag);
-    }
-    const index = await site("/about/index.html");
-    expect(index.body).not.toContain(first);
-    expect(index.body).not.toContain(second);
+    await writeNewsletter({ enabled: true });
   });
 });
