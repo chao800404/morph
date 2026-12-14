@@ -3,6 +3,11 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { StorefrontProductionService } from "./storefront-production.service";
 import type { StorefrontHostResolverDeps } from "./storefront-host-resolver";
+import { ServiceBindingThemeRuntime } from "./theme-runtimes";
+import {
+  EXPECTED_THEME_BUILD_HEADER,
+  releaseWorkerMatchEnabled,
+} from "./theme-worker-build-match";
 import type { ThemeRuntime } from "./theme-runtime.types";
 
 /**
@@ -484,6 +489,90 @@ describe("the generic asset entry and prerendered HTML", () => {
     },
   );
 
+  it.each([
+    ["sitemap.xml", "application/xml"],
+    ["rss.xml", "application/rss+xml; charset=utf-8"],
+    ["feeds/news.xml", "text/xml"],
+    ["atom.xml", "application/atom+xml"],
+  ])(
+    "serves %s from Core alongside registered SSG pages",
+    async (name, contentType) => {
+      const base = manifest();
+      const path = "runtime/client/" + name;
+      const body = "<feed>published</feed>";
+      const { service: core, theme } = service({
+        manifestJson: {
+          ...base,
+          compilerId: "tanstack-start-native",
+          files: [
+            ...base.files,
+            { path, contentType, sha256: sha(body), sizeBytes: size(body) },
+          ],
+        },
+        bucket: r2({ [`${PREFIX}/${path}`]: body }),
+      });
+      const response = await core.handleRequest(req("/" + name));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("cache-control")).toBe("private, no-cache");
+      const head = await core.handleRequest(
+        req("/" + name, { method: "HEAD" }),
+      );
+      expect(head.status).toBe(200);
+      expect(head.body).toBeNull();
+      expect(theme.handle).not.toHaveBeenCalled();
+      expect(response.headers.get("content-type")?.split(";")[0]).toBe(
+        contentType.split(";")[0],
+      );
+      expect(await response.text()).toBe(body);
+    },
+  );
+
+  it("serves the SSG sitemap with build match enabled and no Worker asset fallback", async () => {
+    const releaseWorkerMatch = releaseWorkerMatchEnabled({
+      ENVIRONMENT: "staging",
+      MORPH_RELEASE_WORKER_MATCH: "1",
+    });
+    expect(releaseWorkerMatch).toBe(true);
+    const workerFetch = vi.fn(
+      async (_request: Request) => new Response("No route", { status: 404 }),
+    );
+    const base = manifest();
+    const path = "runtime/client/sitemap.xml";
+    const body = "<urlset/>";
+    const core = new StorefrontProductionService({
+      runtime: new ServiceBindingThemeRuntime(
+        () => ({ ok: true, binding: { fetch: workerFetch } }),
+        { releaseWorkerMatch },
+      ),
+      resolverDeps: resolverDeps({
+        ...base,
+        compilerId: "tanstack-start-native",
+        files: [
+          ...base.files,
+          {
+            path,
+            contentType: "application/xml",
+            sha256: sha(body),
+            sizeBytes: size(body),
+          },
+        ],
+      }),
+      r2Bucket: r2({ [`${PREFIX}/${path}`]: body }),
+      renderContextSecret: "test-only-render-context",
+    });
+
+    // A real miss reaches the Worker with the release's build identity.
+    expect((await core.handleRequest(req("/missing.xml"))).status).toBe(404);
+    expect(
+      workerFetch.mock.calls[0]?.[0].headers.get(EXPECTED_THEME_BUILD_HEADER),
+    ).toBe("bld_1");
+    const response = await core.handleRequest(req("/sitemap.xml"));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(body);
+    expect(workerFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("serves only verified public HTML on a mixed release", async () => {
     const base = manifest();
     const path = "runtime/client/google1234.html";
@@ -508,7 +597,7 @@ describe("the generic asset entry and prerendered HTML", () => {
     expect(unverified.theme.handle).toHaveBeenCalled();
   });
 
-  it("never serves .html/.htm files or document-MIME entries from tryServeClientAsset", async () => {
+  it("never serves unverified .html/.htm files or HTML/XHTML payloads from tryServeClientAsset", async () => {
     const base = manifest();
     const customManifest = {
       ...base,
@@ -539,6 +628,12 @@ describe("the generic asset entry and prerendered HTML", () => {
           contentType: "text/html; charset=utf-8",
         },
         {
+          path: "runtime/client/xhtml.xml",
+          sha256: sha("<html/>"),
+          sizeBytes: size("<html/>"),
+          contentType: "Application/XHTML+XML; charset=UTF-8",
+        },
+        {
           path: "runtime/client/xhtml-payload",
           sha256: sha("<html/>"),
           sizeBytes: size("<html/>"),
@@ -553,11 +648,12 @@ describe("the generic asset entry and prerendered HTML", () => {
       "/nested/doc.htm",
       "/doc-payload",
       "/xhtml-payload",
+      "/xhtml.xml",
     ]) {
       const response = await core.handleRequest(req(path));
       expect(await response.text()).toBe("rendered by the Theme Worker");
     }
-    expect(theme.handle).toHaveBeenCalledTimes(5);
+    expect(theme.handle).toHaveBeenCalledTimes(6);
     expect(bucket.get).not.toHaveBeenCalled();
   });
 
