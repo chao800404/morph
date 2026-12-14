@@ -843,11 +843,10 @@ async function resolveAstroSectionWrite(args: {
 
   const { analysis } = reading.identityInput;
   const instance = verified.instance;
-  // A Server Island, or a call site inside one, renders on a request of its
-  // own after the page: no acknowledgement of the page shows its values, so
-  // Design does not write it (D2 design §4). Refused for this instance only;
-  // the page's other sections are written as before.
+  // Only write page inputs re-proven on this owned revision. The delayed
+  // response and its rendered values never authorize a write.
   if (
+    !instance.pageInput &&
     astroServerIslandRanges(reading.identityInput.projection.template).has(
       `${instance.start}:${instance.end}`,
     )
@@ -865,7 +864,12 @@ async function resolveAstroSectionWrite(args: {
     rendering.length === 1 &&
     rendering[0] === instance &&
     analysis.diagnostics.length === 0
-      ? b1ClaimsForSection(instance, args.sectionId)
+      ? b1ClaimsForSection(
+          instance.pageInput
+            ? { ...instance, claims: instance.pageInput.claims }
+            : instance,
+          args.sectionId,
+        )
       : new Map<string, Extract<B1Claim, { kind: "claim" }> | null>();
   return {
     ...astroSectionWriteBase({

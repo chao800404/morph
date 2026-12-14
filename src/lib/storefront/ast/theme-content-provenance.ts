@@ -198,6 +198,11 @@ export type B1Instance = Readonly<{
   props: Readonly<Record<string, B1PropValue>>;
   /** The section this instance is wrapped as, or null. */
   section: string | null;
+  /** A page-supplied prop is not proof of the deferred response's DOM. */
+  pageInput?: Readonly<{
+    kind: "input" | "fallback";
+    claims: Readonly<Record<string, B1Claim>>;
+  }>;
   claims: Readonly<Record<string, B1Claim>>;
 }>;
 
@@ -266,6 +271,7 @@ type B1FrameworkProfile = Readonly<{
   instanceRoot: (ast: ParsedThemeAst) => AnyNode;
   /** A built-in element that is not a component instance. */
   isBuiltInElement: (oracle: B1ScopeOracle, name: AnyNode) => boolean;
+  pageInputKind?: (ctx: ModuleContext, element: AnyNode) => "input" | "fallback" | null;
   /** Whether a call site renders exactly once where it stands. */
   isDirectPosition: (
     ctx: ModuleContext,
@@ -363,10 +369,52 @@ function astroB1Profile(args: {
     // any expression container among its ancestors (a conditional, a loop, an
     // IIFE, a prop value) never claims a field. It still counts for its
     // section and its taints.
-    // The same for a Server Island and everything in it (D2 design §4,
-    // Codex finding 12): it renders on its own request, after the page, so
-    // no acknowledgement of the page can show its values. It claims nothing
-    // and adds no diagnostic, so the sections beside it keep their claims.
+    // Deferred output has no page claims. Track page inputs separately.
+    // Only the page's own direct call and explicit fallback slot. A
+    // component nested in a deferred subtree cannot inherit this proof.
+    pageInputKind: (ctx, element) => {
+      const parent = ctx.oracle.parentOf(element);
+      const input = hasAstroServerDefer(element);
+      // A slotted element itself has no v2 identity. Only accept a
+      // marked component within a native fallback wrapper.
+      const island = input ? element : parent && ctx.oracle.parentOf(parent);
+      if (!island || !hasAstroServerDefer(island)) return null;
+      if (!input) {
+        if (
+          parent?.type !== "JSXElement" ||
+          parent.openingElement.name.type !== "JSXIdentifier" ||
+          !/^[a-z]/.test(parent.openingElement.name.name) ||
+          parent.openingElement.attributes.some(
+            (attr: AnyNode) => attr.type === "JSXSpreadAttribute",
+          )
+        )
+          return null;
+        const slots = parent.openingElement.attributes.filter(
+          (attr: AnyNode) =>
+            attr.type === "JSXAttribute" && attr.name?.name === "slot",
+        );
+        if (
+          slots.length !== 1 ||
+          slots[0].type !== "JSXAttribute" ||
+          slots[0].value?.type !== "StringLiteral" ||
+          slots[0].value.value !== "fallback"
+        )
+          return null;
+      }
+      for (
+        let node = ctx.oracle.parentOf(island);
+        node;
+        node = ctx.oracle.parentOf(node)
+      ) {
+        if (node.type === "JSXExpressionContainer" || hasAstroServerDefer(node))
+          return null;
+      }
+      return isDirectPosition(ctx, island, [])
+        ? input
+          ? "input"
+          : "fallback"
+        : null;
+    },
     isDirectPosition: (ctx, element, sourceSlots) => {
       if (hasAstroServerDefer(element)) return false;
       for (
@@ -2540,7 +2588,7 @@ function analyzeRouteModule(
 
   // Call sites.
   const instances: Array<
-    Omit<B1Instance, "section" | "claims"> & { direct: boolean }
+    Omit<B1Instance, "section" | "claims"> & { direct: boolean; pageInputKind?: "input" | "fallback" | null }
   > = [];
   const nameCounts = new Map<string, number>();
   const visit = (node: AnyNode) => {
@@ -2629,6 +2677,7 @@ function analyzeRouteModule(
             taints,
             hasSuspensionOutsideNestedFunction(node),
           ),
+          pageInputKind: profile.pageInputKind?.(ctx, node),
           direct: profile.isDirectPosition(ctx, node, [
             ...new Set(sourceSlots),
           ]),
@@ -2702,7 +2751,7 @@ function analyzeRouteModule(
       const value = instance.props[field] ?? { kind: "unset" as const };
       let claim = claimFor(value);
       if (claim.kind === "claim") {
-        if (!instance.direct) {
+        if (!instance.direct && !instance.pageInputKind) {
           claim = {
             kind: "none",
             state: "unknown",
@@ -2739,14 +2788,18 @@ function analyzeRouteModule(
       }
       claims[field] = claim;
     }
-    const { direct: _direct, ...rest } = instance;
+    const { direct: _direct, pageInputKind, ...rest } = instance;
+    const pageInput =
+      pageInputKind &&
+      Object.values(claims).some((claim) => claim.kind === "claim")
+        ? { kind: pageInputKind, claims }
+        : undefined;
     return {
       ...rest,
       section:
-        section !== null && (slotUses.get(section) ?? 0) === 1
-          ? section
-          : null,
-      claims,
+        section !== null && (slotUses.get(section) ?? 0) === 1 ? section : null,
+      ...(pageInput ? { pageInput } : {}),
+      claims: pageInput ? {} : claims,
     };
   });
 

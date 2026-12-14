@@ -21695,6 +21695,7 @@ export function VisualEditorShell({
     const sharedKeys = astroSharedInspectorFieldKeys(fields);
     return {
       sectionId,
+      pageInput: selection.pageInput,
       resetKey: `${pageTemplateId ?? ""}:${sectionId}:${selection.identity}`,
       fields,
       // D2 rows 25 to 27: Start's own controls for the proven lists and

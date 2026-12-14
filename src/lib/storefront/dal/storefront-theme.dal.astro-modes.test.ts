@@ -5,11 +5,8 @@
  * parser Worker: Core's binding view and section write of each fixed page,
  * and the island-sibling B1 rule.
  *
- * - A `server:defer` call site is a boundary candidate that claims nothing:
- *   the island renders on a request of its own, after the page, so no frame
- *   ack of the page can show its values. Its instance is marked
- *   `serverIsland` and a write naming it is refused; the heading beside it
- *   on the same page stays claimed and writable.
+ * - Deferred output has no claims. Only verified page inputs and fallback
+ *   fields can be written. An unbound island leaves its neighbors editable.
  * - A Client Island beside a heading: the heading stays editable.
  * - The dynamic `[slug]` page has no Document (`dynamic-route`).
  *
@@ -382,19 +379,94 @@ describe("the astro-modes Theme as Core reads and writes it (D2 design §4)", ()
     });
   });
 
-  it("an island passed a section claims none of it, the write naming the island is refused and writes nothing; the heading beside it still writes", async () => {
-    seed(withIslandSection());
-    const view = await readView("/server-island");
-    expect(view.status).toEqual({ kind: "confirmed" });
-    const clock = clockOf(view);
-    expect(clock.section).toBe("clock");
-    expect(clock.declaredFields).toEqual(["label"]);
-    expect(clock.claims).toEqual([]);
-    expect(clock.serverIsland).toBe(true);
-    expect(heroOf(view).claims.map((claim) => claim.field)).toEqual([
-      "desc",
-      "title",
-    ]);
+  it.each(["input", "fallback"] as const)(
+    "writes a declared %s field from the page without claiming rendered island output",
+    async (kind) => {
+      const files = withIslandSection().map((file) => {
+        if (file.path === MODES_CLOCK_PATH)
+          return {
+            ...file,
+            content: file.content.replace(" {label}", " {label.toUpperCase()}"),
+          };
+        if (kind !== "fallback" || file.path !== MODES_PAGES["/server-island"])
+          return file;
+        return {
+          ...file,
+          content: file.content
+            .replace(
+              "<Clock server:defer {...content.clock}>",
+              "<Clock server:defer>",
+            )
+            .replace(
+              /<p slot="fallback".*?<\/p>/,
+              '<div slot="fallback"><Clock {...content.clock} /></div>',
+            ),
+        };
+      });
+      seed(files);
+      const select = (view: Awaited<ReturnType<typeof readView>>) =>
+        view.instances.find((instance) => instance.section === "clock")!;
+      const view = await readView("/server-island");
+      expect(view.status).toEqual({ kind: "confirmed" });
+      expect(view.instances.map((i) => i.section)).toContain("clock");
+      const clock = select(view);
+      expect(clock.serverIsland).toBe(true);
+      expect(clock.claims).toEqual([]);
+      expect(clock.pageInput?.kind).toBe(kind);
+      expect(clock.pageInput?.claims.map((c) => c.field)).toEqual(["label"]);
+      // The stored Document has a `clock` section for the island to read.
+      const withClock = JSON.stringify({
+        version: 1,
+        sections: [
+          ...documentOf("/server-island").sections,
+          {
+            id: "clock",
+            type: clock.sectionType,
+            componentRef: clock.componentRef,
+            enabled: true,
+            props: { label: "stored label" },
+          },
+        ],
+      });
+      sqlite
+        .prepare(
+          "UPDATE storefront_theme_template_revisions SET document = ? WHERE template_id = ?",
+        )
+        .run(withClock, templateId("/server-island"));
+      sqlite
+        .prepare(
+          "UPDATE storefront_theme_templates SET document = ? WHERE id = ?",
+        )
+        .run(withClock, templateId("/server-island"));
+      const result = await write(
+        "/server-island",
+        "clock",
+        { label: "island text" },
+        select,
+      );
+      expect(result).toMatchObject({ draftGeneration: 3, droppedProps: [] });
+      expect(draftDocument("/server-island").sections[1]?.props).toEqual({
+        label: "island text",
+      });
+    },
+  );
+
+  it("refuses an unproved deferred prop and still lets the neighboring heading write", async () => {
+    seed(
+      withIslandSection().map((file) =>
+        file.path === MODES_PAGES["/server-island"]
+          ? {
+              ...file,
+              content: file.content.replace(
+                "{...content.clock}",
+                '{...content.clock} label="controlled"',
+              ),
+            }
+          : file,
+      ),
+    );
+    const clock = clockOf(await readView("/server-island"));
+    expect(clock.pageInput).toBeUndefined();
     // The stored Document has a `clock` section for the island to read.
     const withClock = JSON.stringify({
       version: 1,
@@ -415,14 +487,23 @@ describe("the astro-modes Theme as Core reads and writes it (D2 design §4)", ()
       )
       .run(withClock, templateId("/server-island"));
     sqlite
-      .prepare("UPDATE storefront_theme_templates SET document = ? WHERE id = ?")
+      .prepare(
+        "UPDATE storefront_theme_templates SET document = ? WHERE id = ?",
+      )
       .run(withClock, templateId("/server-island"));
     const before = stored("/server-island");
     await expect(
       write("/server-island", "clock", { label: "island text" }, clockOf),
-    ).rejects.toThrow(/SECTION_SOURCE_UNCONFIRMED.*server-island.*Server Island/);
+    ).rejects.toThrow(
+      /SECTION_SOURCE_UNCONFIRMED.*server-island.*Server Island/,
+    );
     expect(stored("/server-island")).toEqual(before);
-    const result = await write("/server-island", "hero", { title: "still editable" }, heroOf);
+    const result = await write(
+      "/server-island",
+      "hero",
+      { title: "still editable" },
+      heroOf,
+    );
     expect(result).toMatchObject({ draftGeneration: 3 });
   });
 
