@@ -321,6 +321,7 @@ export function planThemeWorkerDeployment(args: {
     if (args.target === "production") {
       const admission = nativeProductionAdmission(
         {
+          compilerId: args.manifest.compilerId,
           runtime: {
             ...args.manifest.runtime,
             clientAssetsDirectory: clientDirectory,

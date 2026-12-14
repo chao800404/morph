@@ -760,3 +760,71 @@ describe("asset-only Astro releases", () => {
     expect(api.theme.handle).not.toHaveBeenCalled();
   });
 });
+
+describe("native SPA document routing", () => {
+  const artifactPath = "runtime/client/_shell.html";
+  const shell = "<html>author shell</html>";
+  function setup(routes: string[], body = shell) {
+    const m = manifest([
+      {
+        path: "/_shell.html",
+        artifactPath,
+        sha256: sha(shell),
+        spaRoutes: routes,
+      },
+    ]);
+    const manifestJson = {
+      ...m,
+      compilerId: "tanstack-start-native",
+      files: [
+        {
+          ...m.files[0]!,
+          path: artifactPath,
+          sha256: sha(shell),
+          sizeBytes: size(shell),
+        },
+      ],
+    };
+    return service({
+      manifestJson,
+      bucket: r2({ [`${PREFIX}/${artifactPath}`]: body }),
+    });
+  }
+  it("serves a verified document on direct visit and reload and preserves server requests", async () => {
+    const { service: core, theme } = setup(["/", "/deep/path"]);
+    for (const path of ["/", "/deep/path", "/deep/path/?utm=example"]) {
+      const response = await core.handleRequest(
+        req(path, { headers: { accept: "text/html" } }),
+      );
+      expect(await response.text()).toBe(shell);
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+    for (const request of [
+      req("/_serverFn/id", { method: "POST" }),
+      req("/deep/path", { headers: { accept: "application/json" } }),
+      req("/deep/path", { headers: { accept: "text/html;q=0" } }),
+      req("/deep/path", {
+        headers: { accept: "text/html", "sec-fetch-mode": "cors" },
+      }),
+      req("/api/unknown", { headers: { accept: "text/html" } }),
+    ])
+      expect(await (await core.handleRequest(request)).text()).toBe(
+        "rendered by the Theme Worker",
+      );
+  });
+  it("never falls through on a corrupt shell or an invalid route list", async () => {
+    for (const { service: core, theme } of [
+      setup(["/"], "bad"),
+      setup(["/", "/../unsafe"]),
+    ]) {
+      expect(
+        (
+          await core.handleRequest(
+            req("/", { headers: { accept: "text/html" } }),
+          )
+        ).status,
+      ).toBe(503);
+      expect(theme.handle).not.toHaveBeenCalled();
+    }
+  });
+});

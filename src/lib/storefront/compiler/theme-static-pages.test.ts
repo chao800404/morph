@@ -464,7 +464,7 @@ react()]});`;
     ]);
   });
   it.each([
-    "spa:{enabled:true},",
+    "spa:{enabled:flag},",
     "srcDirectory:'other',",
     "...opts,",
     "pages:[],",
@@ -472,6 +472,9 @@ react()]});`;
     expect(
       register(config.replace("prerender:", option + "prerender:")),
     ).toEqual([]);
+  });
+  it("also requires a separate shell when fixed pages are present", () => {
+    expect(() => register(config.replace("prerender:", "spa:{enabled:true},prerender:"))).toThrow(/INCOMPLETE_SPA_ARTIFACT/);
   });
   it("does not silently admit a missing or surplus output", () => {
     expect(() => register(config, [])).toThrow(/INCOMPLETE_SSG_ARTIFACT/);
@@ -556,5 +559,53 @@ react()]});`;
         ),
       );
     }
+  });
+});
+
+describe("sealed native SPA registration", () => {
+  const config = `import {defineConfig} from "vite";
+import {cloudflare} from "@cloudflare/vite-plugin";
+import {tanstackStart} from "@tanstack/react-start/plugin/vite";
+import react from "@vitejs/plugin-react";
+export default defineConfig({plugins:[cloudflare(),tanstackStart({spa:{}}), react()]});`;
+  const path = "runtime/client/_shell.html";
+  const register = (
+    source: "spa-shell" | "public" | "prerender",
+    output = path,
+  ) =>
+    registerThemeStaticPages({
+      buildInput: buildInput({
+        compilerId: "tanstack-start-native",
+        buildMode: "native",
+        files: [
+          ...starterFiles().filter((f) => !f.path.startsWith("vite.config.")),
+          {
+            path: "vite.config.ts",
+            content: config,
+            mimeType: "text/typescript",
+          },
+        ] as StorefrontThemeBuildInput["files"],
+        contentSnapshot: snapshot([{ templateType: "home", routePath: "/" }]),
+      }),
+      clientAssetsDirectory: "runtime/client",
+      files: [{ path: output, sha256: SHA_HOME }],
+      nativeHtml: [{ path: output, source }],
+    });
+  it("registers one hashed shell with verified page destinations", () => {
+    expect(register("spa-shell")).toEqual([
+      {
+        path: "/_shell.html",
+        artifactPath: path,
+        sha256: SHA_HOME,
+        spaRoutes: expect.arrayContaining(["/"]),
+      },
+    ]);
+  });
+  it("refuses a forged or absent shell output", () => {
+    expect(() => register("public")).toThrow(/_shell/);
+    expect(() => register("prerender")).toThrow(/_shell/);
+    expect(() => register("spa-shell", "runtime/client/other.html")).toThrow(
+      /other/,
+    );
   });
 });

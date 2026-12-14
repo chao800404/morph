@@ -39,6 +39,7 @@ function isContainedArtifactPath(path: string): boolean {
 export function readRegisteredStaticPages(
   manifest:
     | {
+        compilerId?: string;
         runtime?: {
           staticPages?: unknown;
           clientAssetsDirectory?: string;
@@ -63,6 +64,7 @@ export function readRegisteredStaticPages(
   const pages: CanonicalThemeStaticPage[] = [];
   const seen = new Set<string>();
   const artifactPaths = new Set<string>();
+  let shellRoutes: string[] | undefined;
   for (const entry of value as unknown[]) {
     const page = entry as Partial<CanonicalThemeStaticPage> | null;
     if (
@@ -75,6 +77,18 @@ export function readRegisteredStaticPages(
     ) {
       return { ok: false, message: "A registered static page is malformed." };
     }
+    if (page.spaRoutes !== undefined) {
+      if (
+        manifest?.compilerId !== "tanstack-start-native" ||
+        shellRoutes ||
+        !validSpaRoutes(page.spaRoutes) ||
+        !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.html$/.test(page.path) ||
+        /\/(index|404)\.html$/i.test(page.path)
+      ) {
+        return { ok: false, message: "Invalid native SPA registration." };
+      }
+      shellRoutes = page.spaRoutes;
+    }
     // A page's HTML is exactly where the prerender writes that page, so a
     // registration cannot point one URL at another page's (or any other)
     // file.
@@ -82,7 +96,9 @@ export function readRegisteredStaticPages(
       clientDirectory !== PRERENDER_CLIENT_DIRECTORY ||
       !isContainedArtifactPath(page.artifactPath) ||
       page.artifactPath !==
-        prerenderedHtmlArtifactPath(normalizedPagePath(page.path))
+        (page.spaRoutes
+          ? PRERENDER_CLIENT_DIRECTORY + page.path
+          : prerenderedHtmlArtifactPath(normalizedPagePath(page.path)))
     ) {
       return {
         ok: false,
@@ -111,10 +127,37 @@ export function readRegisteredStaticPages(
     }
     seen.add(key);
     pages.push({
+      ...(page.spaRoutes ? { spaRoutes: page.spaRoutes } : {}),
       path: page.path,
       artifactPath: page.artifactPath,
       sha256: page.sha256,
     });
+  }
+  if (shellRoutes) {
+    const shell = pages.find((page) => page.spaRoutes)!;
+    const conflict = spaShellConflict(
+      shell.artifactPath,
+      [
+        ...shellRoutes,
+        ...pages.filter((page) => !page.spaRoutes).map((page) => page.path),
+      ],
+      files.keys(),
+    );
+    if (conflict) return { ok: false, message: conflict };
+    const occupied = new Set(
+      pages.map((page) =>
+        (page.spaRoutes
+          ? page.path.slice(0, -5)
+          : normalizedPagePath(page.path)
+        ).toLowerCase(),
+      ),
+    );
+    if (shellRoutes.some((route) => occupied.has(route.toLowerCase()))) {
+      return {
+        ok: false,
+        message: "An SPA route conflicts with a registered page.",
+      };
+    }
   }
   return { ok: true, pages };
 }
@@ -123,4 +166,45 @@ export function readRegisteredStaticPages(
 export function normalizedPagePath(path: string): string {
   const trimmed = path.replace(/\/+$/, "");
   return trimmed === "" ? "/" : trimmed;
+}
+
+/** The asset router resolves both the clean URL and its file spelling. */
+export function spaShellConflict(
+  shell: string,
+  routes: readonly string[],
+  files: Iterable<string>,
+): string | null {
+  const client = "runtime/client";
+  const url = shell.slice(client.length, -5);
+  const bare = url.toLowerCase();
+  const aliases = new Set([
+    bare,
+    bare + ".html",
+    bare + ".htm",
+    bare + "/index.html",
+    bare + "/index.htm",
+  ]);
+  const route = routes.find((path) =>
+    aliases.has(path.toLowerCase().replace(/\/+$/, "") || "/"),
+  );
+  const asset = [...files].find(
+    (path) =>
+      path !== shell &&
+      path.startsWith(client + "/") &&
+      aliases.has(path.slice(client.length).toLowerCase()),
+  );
+  if (!route && !asset && !/\/(?:index|404)$/i.test(url)) return null;
+  return `SPA_HTML_CONFLICT: Shell ${shell} conflicts at URL ${url} (${route ?? asset ?? "reserved HTML name"})`;
+}
+
+export function validSpaRoutes(routes: unknown): routes is string[] {
+  return (
+    Array.isArray(routes) &&
+    routes.every(
+      (route) =>
+        typeof route === "string" &&
+        /^\/(?:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*)?$/.test(route),
+    ) &&
+    new Set(routes.map((route) => route.toLowerCase())).size === routes.length
+  );
 }

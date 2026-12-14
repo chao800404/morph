@@ -163,7 +163,11 @@ export function nativeStartSpa(
 ): NativeStartSpa | null {
   const config = uniqueStartConfig(files);
   if (!config) return null;
-  const options = literalOptions(literalStartCall(config.content)?.options, [
+  return startSpaOptions(literalStartCall(config.content)?.options);
+}
+
+export function startSpaOptions(node: Node | undefined): NativeStartSpa | null {
+  const options = literalOptions(node, [
     "spa",
     "prerender",
     "pages",

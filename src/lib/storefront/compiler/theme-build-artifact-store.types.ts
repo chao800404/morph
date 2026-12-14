@@ -22,6 +22,8 @@ export type CanonicalThemeBuildManifestFile = {
  * uploaded HTML's, so a response can name exactly the bytes it carries.
  */
 export type CanonicalThemeStaticPage = {
+  /** Native Start only. Exact page destinations for a single sealed SPA shell. */
+  spaRoutes?: string[];
   /** The page's URL path, e.g. `/` or `/about`. */
   path: string;
   /** The HTML file in this artifact, e.g. `runtime/client/about/index.html`. */

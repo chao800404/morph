@@ -1,4 +1,4 @@
-import { startSsgPaths } from "../theme-framework/native-start-ssg";
+import { startSpaOptions, startSsgPaths } from "../theme-framework/native-start-ssg";
 import {
   readThemePathAliases,
   resolveThemeBaseUrlImport,
@@ -657,7 +657,7 @@ function isPlainStartViteConfig(
         return (
           args.length === 0 ||
           (args.length === 1 &&
-            startSsgPaths(args[0]) !== null)
+            (startSsgPaths(args[0]) !== null || startSpaOptions(args[0]) !== null))
         );
       }
       return args.length <= 1 && args.every(isLiteralValue);

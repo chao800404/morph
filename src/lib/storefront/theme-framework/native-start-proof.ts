@@ -1,5 +1,5 @@
 import { independentPublicHtml, type NativeStartSpa } from "./native-start-ssg";
-import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
+import { spaShellConflict, readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
 import { parse } from "@babel/parser";
 import {
@@ -1789,30 +1789,8 @@ export function nativeHtmlAssets(args: {
     );
   }
   if (shell) {
-    const client = "runtime/client";
-    const url = shell.slice(client.length, -5);
-    const bare = url.toLowerCase();
-    const aliases = new Set([
-      bare,
-      bare + ".html",
-      bare + ".htm",
-      bare + "/index.html",
-      bare + "/index.htm",
-    ]);
-    const route = args.routePaths?.find((path) =>
-      aliases.has(path.toLowerCase().replace(/\/+$/, "") || "/"),
-    );
-    const asset = [...args.artifactFiles.keys()].find(
-      (path) =>
-        path !== shell &&
-        path.startsWith(client + "/") &&
-        aliases.has(path.slice(client.length).toLowerCase()),
-    );
-    if (route || asset || /\/(?:index|404)$/i.test(url)) {
-      throw new Error(
-        `SPA_HTML_CONFLICT: Shell ${shell} conflicts at URL ${url} (${route ?? asset ?? "reserved HTML name"})`,
-      );
-    }
+    const conflict = spaShellConflict(shell, args.routePaths ?? [], args.artifactFiles.keys());
+    if (conflict) throw new Error(conflict);
   }
   const html: Array<{ path: string; source: NativeHtmlSource }> = [];
   for (const path of [...args.artifactFiles.keys()].sort()) {
@@ -1983,6 +1961,7 @@ const HTML_SOURCE_LABEL = {
  */
 export function nativeProductionAdmission(
   manifest: {
+    compilerId?: string;
     runtime?: { nativeProof?: unknown; clientAssetsDirectory?: string; staticPages?: unknown; publicHtml?: unknown } | null;
     files?: ReadonlyArray<{ path: string; sha256?: string }> | null;
   },
@@ -2034,21 +2013,37 @@ export function nativeProductionAdmission(
     };
   }
   if (html.length > 0) {
-    const pages = new Set(registered.pages.map(page => page.artifactPath));
-    const routes = new Set(registered.pages.map(page => page.path.toLowerCase()));
+    const pages = new Map(
+      registered.pages.map((page) => [
+        page.artifactPath,
+        page.spaRoutes ? "spa-shell" : "prerender",
+      ]),
+    );
+    const routes = new Set(
+      registered.pages
+        .flatMap((page) => [page.path, ...(page.spaRoutes ?? [])])
+        .map((path) => path.toLowerCase()),
+    );
     const verified = manifest.runtime?.publicHtml;
     const allowed = new Set(Array.isArray(verified) ? verified : []);
-    const sources = new Map(proof.html.map(entry => [entry.path, entry.source]));
+    const sources = new Map(
+      proof.html.map((entry) => [entry.path, entry.source]),
+    );
     if (
       pages.size > 0 &&
       allowed.size + pages.size === html.length &&
       sources.size === html.length &&
       proof.html.length === html.length &&
       manifest.files?.length === paths.size &&
-      html.every(path => pages.has(path)
-        ? sources.get(path) === "prerender"
-        : allowed.has(path) && sources.get(path) === "public" && independentPublicHtml(path, routes))
-    ) return null;
+      html.every((path) =>
+        pages.has(path)
+          ? sources.get(path) === pages.get(path)
+          : allowed.has(path) &&
+            sources.get(path) === "public" &&
+            independentPublicHtml(path, routes),
+      )
+    )
+      return null;
     const first = html[0]!;
     const source = proof.html.find((entry) => entry.path === first)?.source;
     return {

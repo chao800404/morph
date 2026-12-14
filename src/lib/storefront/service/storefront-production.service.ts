@@ -811,7 +811,28 @@ export class StorefrontProductionService {
       return errorResponse(503, STATIC_PAGE_UNAVAILABLE_MESSAGE);
     }
     if (registered.pages.length === 0) return null;
-    const page = matchRegisteredStaticPage(registered.pages, url.pathname);
+    let page = matchRegisteredStaticPage(registered.pages, url.pathname);
+    // Only document navigations to a known page may use the shell.
+    // A data request, missing asset or server function must reach its handler.
+    const shell =
+      !page && registered.pages.find((candidate) => candidate.spaRoutes);
+    if (
+      shell &&
+      (request.headers.get("sec-fetch-mode") ?? "navigate") === "navigate" &&
+      request.headers
+        .get("accept")
+        ?.split(",")
+        .some((item) => {
+          const [type, ...params] = item.toLowerCase().split(";");
+          return (
+            type?.trim() === "text/html" &&
+            !params.some((param) => /^q\s*=\s*0(?:\.0*)?$/.test(param.trim()))
+          );
+        })
+    ) {
+      const route = url.pathname.replace(/\/+$/, "") || "/";
+      if (shell.spaRoutes?.includes(route)) page = shell;
+    }
     if (!page) return null;
     const finish = (response: Response) =>
       withStaticPageCachePolicy(request, url, response);

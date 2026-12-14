@@ -642,3 +642,33 @@ describe("classifyHideCapability: reverse checks (one variable each)", () => {
     expect(JSON.stringify(files)).toBe(before);
   });
 });
+
+describe("Start SPA Hide capability", () => {
+  const withPlugin = (options: string) =>
+    theme(H1, [
+      {
+        path: "vite.config.ts",
+        content: `import {defineConfig} from "vite";
+import {cloudflare} from "@cloudflare/vite-plugin";
+import {tanstackStart} from "@tanstack/react-start/plugin/vite";
+import react from "@vitejs/plugin-react";
+export default defineConfig({plugins:[cloudflare(),tanstackStart({${options}}),react()]});`,
+      },
+    ]);
+
+  it("accepts literal shell options without relaxing dynamic config checks", () => {
+    expect(
+      classify(
+        withPlugin('spa:{enabled:true,prerender:{outputPath:"/app/base"}}'),
+        "h1",
+      ).kind,
+    ).toBe("supported");
+    for (const config of [
+      "spa:{enabled:flag}",
+      "spa:{...opts}",
+      "spa:{},...opts",
+    ]) {
+      expect(classify(withPlugin(config), "h1").kind).not.toBe("supported");
+    }
+  });
+});
