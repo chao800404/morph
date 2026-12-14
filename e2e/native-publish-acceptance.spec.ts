@@ -675,7 +675,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
 
     // The probe routes serialize all slots, which deliberately rules out
     // Hide. Exercise the Starter alone, with its real root content read.
-    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Keep the hydrated editor and its client RPC module for source writes.
     const removed = await removeThemeFiles(
       page, scope!, OWN_PATHS.filter((path) => path.startsWith("src/routes/")),
     );
