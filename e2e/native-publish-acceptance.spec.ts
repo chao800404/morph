@@ -1,5 +1,5 @@
 import { execLocalD1 } from "./helpers/editor-writes-paused";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
@@ -500,31 +500,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect(index.body).not.toContain(second);
   });
 
-  test("omits a hidden newsletter from published SSG HTML and restores it on rollback", async ({
-    page,
-  }) => {
-    const origin = `http://native-ssg.localhost:${new URL(test.info().project.use.baseURL!).port}`;
-    await page.goto("/", { waitUntil: "domcontentloaded" });
-    // Hide traces all content reads. Use only the Starter routes here;
-    // the probes above intentionally serialize the complete slots object.
-    const removed = await removeThemeFiles(
-      page,
-      scope!,
-      OWN_PATHS.filter((path) => path.startsWith("src/routes/")),
-    );
-    expect(removed.success, JSON.stringify(removed)).toBe(true);
-    const saved = await writeThemeFiles(page, scope!, [
-      {
-        path: "vite.config.ts",
-        content: OWN_VITE_CONFIG.replace(
-          'import tailwindcss from "@tailwindcss/vite";',
-          "",
-        )
-          .replace("tailwindcss(),", "")
-          .replace(JSON.stringify(SSG_ROUTE), '"/"'),
-      },
-    ]);
-    expect(saved.success, JSON.stringify(saved)).toBe(true);
+  function newsletterControls(page: Page) {
     const newsletter = "starter-newsletter";
     const heading = "newsletter-" + randomUUID();
     const newsletterDraft = async () => {
@@ -555,6 +531,36 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       );
       expect(result, JSON.stringify(result)).toMatchObject({ success: true });
     };
+
+    return { heading, newsletterDraft, writeNewsletter };
+  }
+
+  test("omits a hidden newsletter from published SSG HTML and restores it on rollback", async ({
+    page,
+  }) => {
+    const origin = `http://native-ssg.localhost:${new URL(test.info().project.use.baseURL!).port}`;
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Hide traces all content reads. Use only the Starter routes here;
+    // the probes above intentionally serialize the complete slots object.
+    const removed = await removeThemeFiles(
+      page,
+      scope!,
+      OWN_PATHS.filter((path) => path.startsWith("src/routes/")),
+    );
+    expect(removed.success, JSON.stringify(removed)).toBe(true);
+    const saved = await writeThemeFiles(page, scope!, [
+      {
+        path: "vite.config.ts",
+        content: OWN_VITE_CONFIG.replace(
+          'import tailwindcss from "@tailwindcss/vite";',
+          "",
+        )
+          .replace("tailwindcss(),", "")
+          .replace(JSON.stringify(SSG_ROUTE), '"/"'),
+      },
+    ]);
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
+    const { heading, newsletterDraft, writeNewsletter } = newsletterControls(page);
 
     const releaseHome = async (marker: string) => {
       await openEditor(page);
@@ -616,6 +622,8 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     const code = "spa-code-" + randomUUID();
     const content = "spa-content-" + randomUUID();
     await page.goto("/", { waitUntil: "domcontentloaded" });
+    const { heading, newsletterDraft, writeNewsletter } = newsletterControls(page);
+    await writeNewsletter({ heading });
     const saved = await writeThemeFiles(page, scope!, [
       {
         path: "vite.config.ts",
@@ -628,19 +636,39 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       { path: `src/routes${SSG_ROUTE}.tsx`, content: SSG_PAGE },
     ]);
     expect(saved.success, JSON.stringify(saved)).toBe(true);
-    await openEditor(page);
-    // Changing the plugin and restoring both probe routes restarts Start.
-    // Require the rendered page before testing the pointer handshake.
-    await expect(
-      previewFrame(page).locator("h1[data-storefront-field]").first(),
-    ).toBeVisible({ timeout: 120_000 });
-    await editHero(page, content);
-    await publish(page);
-    await harness!.serveActiveRelease(
-      content,
-      await latestRelease(page, scope!),
-      origin,
-    );
+    const shell = (tag?: string) =>
+      storefrontRequest(origin, "/", tag, undefined, true);
+    const release = async (marker: string, previous?: string) => {
+      await openEditor(page);
+      await expect(
+        previewFrame(page).locator("h1[data-storefront-field]").first(),
+      ).toBeVisible({ timeout: 120_000 });
+      await editHero(page, marker);
+      await publish(page);
+      const id = await latestRelease(page, scope!);
+      await harness!.serveActiveRelease(marker, id, origin);
+      const builds = await serverFn(page, BUILDS, "listThemeBuilds", {
+        ...scope!,
+        limit: 1,
+      }) as {
+        data: { manifestJson: { runtime: { staticPages?: { sha256: string; spaRoutes?: string[] }[] } } }[];
+      };
+      const pages = builds.data[0]!.manifestJson.runtime.staticPages;
+      const registered = pages?.find((entry) => entry.spaRoutes?.includes("/"));
+      expect(registered, JSON.stringify(pages)).toBeDefined();
+      const response = await shell(previous);
+      expect(response.status).toBe(200);
+      const body = await response.text();
+      const hash = createHash("sha256").update(body).digest("hex");
+      expect(hash).toBe(registered!.sha256);
+      const tag = '"ssg:' + id + ':' + hash + '"';
+      expect(response.headers.get("etag")).toBe(tag);
+      expect((await shell(tag)).status).toBe(304);
+      expect(body).toContain(marker);
+      return { marker, id, tag, body };
+    };
+    const a = await release(content);
+    expect(a.body).toContain(heading);
     const visitor = await browser.newPage({
       storageState: { cookies: [], origins: [] },
     });
@@ -651,6 +679,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
           : await visitor.goto(origin + ROUTE);
         expect(response?.status()).toBe(200);
         const html = await response!.text();
+        expect(response!.headers().etag).toBe(a.tag);
         expect(html).not.toContain(`data-native-check="${code}"`);
         const view = visitor.locator(`main[data-native-check="${code}"]`);
         await expect(view).toHaveAttribute(
@@ -665,5 +694,42 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     } finally {
       await visitor.context().close();
     }
+
+    // The probe routes serialize all slots, which deliberately rules out
+    // Hide. Exercise the Starter alone, with its real root content read.
+    // Keep the hydrated editor and its client RPC module for source writes.
+    const removed = await removeThemeFiles(
+      page, scope!, OWN_PATHS.filter((path) => path.startsWith("src/routes/")),
+    );
+    expect(removed.success, JSON.stringify(removed)).toBe(true);
+    const config = await writeThemeFiles(page, scope!, [{
+      path: "vite.config.ts",
+      content: OWN_VITE_CONFIG.replace(
+        'import tailwindcss from "@tailwindcss/vite";', "",
+      ).replace("tailwindcss(),", "").replace(
+        /tanstackStart\(\{[\s\S]*?\}\),/, "tanstackStart({ spa: {} }),",
+      ),
+    }]);
+    expect(config.success, JSON.stringify(config)).toBe(true);
+    await writeNewsletter({ enabled: false });
+    expect((await newsletterDraft()).section?.enabled).toBe(false);
+    const b = await release("spa-hidden-" + randomUUID(), a.tag);
+    expect(b.id).not.toBe(a.id);
+    for (const text of [a.marker, heading, "Stay connected", "Join our newsletter", "Enter your email"]) {
+      expect(b.body).not.toContain(text);
+    }
+    const rollback = await serverFn(page, RELEASES, "activateStorefrontRelease", {
+      storefrontId: scope!.storefrontId,
+      releaseId: a.id,
+      expectedActiveReleaseId: b.id,
+    });
+    expect(rollback).toMatchObject({ success: true });
+    await harness!.serveActiveRelease(a.marker, a.id, origin);
+    const restored = await shell(b.tag);
+    expect(restored.status).toBe(200);
+    expect(restored.headers.get("etag")).toBe(a.tag);
+    expect(await restored.text()).toBe(a.body);
+    expect((await shell(a.tag)).status).toBe(304);
+    await writeNewsletter({ enabled: true });
   });
 });

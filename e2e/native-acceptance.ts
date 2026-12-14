@@ -54,7 +54,7 @@ export type Fetched = { status: number; body: string };
 export type Fetcher = (path: string) => Promise<Fetched>;
 
 /** A storefront request: to 127.0.0.1 (falling back to ::1 if IPv6 loopback only), naming the hostname in Host. */
-export function storefrontRequest(origin: string, path: string, ifNoneMatch?: string, cookie?: string): Promise<Response> {
+export function storefrontRequest(origin: string, path: string, ifNoneMatch?: string, cookie?: string, documentNavigation = false): Promise<Response> {
   const url = new URL(path, origin);
   const send = (host: string) =>
     new Promise<Response>((resolve, reject) => {
@@ -63,7 +63,7 @@ export function storefrontRequest(origin: string, path: string, ifNoneMatch?: st
           host,
           port: url.port,
           path: url.pathname + url.search,
-          headers: { host: url.host, ...(cookie ? { cookie } : {}), ...(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : {}) },
+          headers: { host: url.host, ...(documentNavigation ? { accept: "text/html", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } : {}), ...(cookie ? { cookie } : {}), ...(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : {}) },
         },
         (incoming) => {
           const chunks: Buffer[] = [];
