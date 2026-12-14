@@ -578,7 +578,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect((await newsletterDraft()).section?.props?.heading).toBe(heading);
     const shown = await releaseHome("shown-" + randomUUID());
     expect(shown.html).toContain(heading);
-    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Keep the hydrated editor and its loaded RPC module for this write.
     await writeNewsletter({ enabled: false });
     expect((await newsletterDraft()).section?.enabled).toBe(false);
     const hidden = await releaseHome("hidden-" + randomUUID());
