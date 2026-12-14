@@ -165,7 +165,7 @@ describe("a native Start build in the build runner", () => {
       expect(html).toContain("<h1>native-sealed-sentinel</h1>");
       expect(html).not.toContain("COMPONENT_DEFAULT");
       if (!result.success) return;
-      // Its prerender read content, so it was built again with the content.
+      // The registered page is bound to its sealed content.
       expect(result.contentDependency).toBe("dependent");
 
       // Described as the native artifact it is, previewed by its Worker.
@@ -343,25 +343,29 @@ describe("a native Start build in the build runner", () => {
     },
   );
 
-  it(
-    "proves an artifact independent when content is sealed but nothing reads it",
+  it.each(["dependent", "independent"] as const)(
+    "keeps unread content out of a sealed %s artifact",
     { timeout: 240_000 },
-    async () => {
-      // Content is sealed with the build, yet its prerender reads none: the
-      // first pass, which holds no content at all, already succeeds.
-      const result = await run(
-        nativeInput(
-          "native-runner-sealed-unread",
+    async (dependency) => {
+      const input = nativeInput(
+          "native-runner-sealed-unread-" + dependency,
           ["/plain"],
           { renderPolicy: "ssr", title: "never-read-sentinel" },
           [
             { path: "src/routes/__root.tsx", content: PLAIN_ROOT },
             { path: "src/routes/plain.tsx", content: PLAIN },
           ],
-        ),
       );
+      // Only the supported fixed-page config binds the publication up
+      // front. A custom config still proves independence on the first pass.
+      const result = await run(dependency === "dependent" ? input : {
+        ...input,
+        files: input.files.map(file => file.path === "vite.config.ts"
+          ? { ...file, content: file.content.replace("plugins: [", "build: { sourcemap: false }, plugins: [") }
+          : file),
+      });
       expect(page(result, "/plain")).toContain("<h1>plain-static-page</h1>");
-      expect(result.success && result.contentDependency).toBe("independent");
+      expect(result.success && result.contentDependency).toBe(dependency);
       if (!result.success) return;
       const everything = result.artifacts
         .map((file) => text(file.content))
