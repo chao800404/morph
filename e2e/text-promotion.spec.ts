@@ -98,14 +98,14 @@ async function describeExposure(page: Page) {
   };
 }
 
-async function selectFixedText(page: Page, location: string) {
+async function selectFixedText(page: Page, sourceLocation: string) {
   await expect(previewFrame(page).getByText(FIXED)).toBeVisible({
     timeout: 45_000,
   });
   const fixed = previewFrame(page).getByText(FIXED, { exact: true });
   // A matching label can still belong to the pre-format preview. Selection
   // must resolve to the paragraph in the saved source, not merely its text.
-  await expect(fixed).toHaveAttribute("data-morph-loc", location, {
+  await expect(fixed).toHaveAttribute("data-morph-loc", sourceLocation, {
     timeout: 45_000,
   });
   // Opening a section from the tree can leave the pointer tool on already.
@@ -278,7 +278,7 @@ test("fixed text in a component becomes a field of this page", async ({
       throw new Error("Missing saved paragraph");
     }
     const before = saved.slice(0, saved.indexOf(paragraph)).split("\n");
-    const location =
+    const sourceLocation =
       hero + ":" + before.length + ":" + (before.at(-1)!.length + 1);
     // By keyboard, not by pointer. The save's toast sits over the toolbar, and
     // a toast the pointer rests on pauses its own timer. Waiting for "no toast"
@@ -291,7 +291,7 @@ test("fixed text in a component becomes a field of this page", async ({
     await page.keyboard.press("Enter");
     mark("design");
 
-    const notice = await selectFixedText(page, location);
+    const notice = await selectFixedText(page, sourceLocation);
     mark("fixed-text-selected");
     // What the server renders now, after the save. The frame's first
     // document may predate the save; a document asked for now must not.
