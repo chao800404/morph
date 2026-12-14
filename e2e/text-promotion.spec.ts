@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
+import { readMonacoModel } from "./helpers/monaco-models";
 import {
   EDITOR_PATH,
   SAMPLE_OFFSETS,
@@ -97,8 +98,14 @@ async function describeExposure(page: Page) {
   };
 }
 
-async function selectFixedText(page: Page) {
+async function selectFixedText(page: Page, location: string) {
   await expect(previewFrame(page).getByText(FIXED)).toBeVisible({
+    timeout: 45_000,
+  });
+  const fixed = previewFrame(page).getByText(FIXED, { exact: true });
+  // A matching label can still belong to the pre-format preview. Selection
+  // must resolve to the paragraph in the saved source, not merely its text.
+  await expect(fixed).toHaveAttribute("data-morph-loc", location, {
     timeout: 45_000,
   });
   // Opening a section from the tree can leave the pointer tool on already.
@@ -256,10 +263,23 @@ test("fixed text in a component becomes a field of this page", async ({
     expect(hero).toMatch(/^src\/components\/page-sections\/index\//);
     await openInCode.click();
     await saveEditedSource(page, hero, (source) => {
+      // Preview sync can send the edit before format-on-save. Keep the
+      // paragraph at the same column in both versions of the Starter.
       const end = source.lastIndexOf("</section>");
-      return `${source.slice(0, end)}<p>${FIXED}</p>\n${source.slice(end)}`;
+      const indent = source.slice(source.lastIndexOf("\n", end) + 1, end);
+      expect(end).toBeGreaterThan(0);
+      expect(indent).toMatch(/^ *$/);
+      return `${source.slice(0, end)}  <p>${FIXED}</p>\n${indent}${source.slice(end)}`;
     });
     mark("code-saved");
+    const saved = await readMonacoModel(page, hero);
+    const paragraph = "<p>" + FIXED + "</p>";
+    if (!saved || !saved.includes(paragraph)) {
+      throw new Error("Missing saved paragraph");
+    }
+    const before = saved.slice(0, saved.indexOf(paragraph)).split("\n");
+    const location =
+      hero + ":" + before.length + ":" + (before.at(-1)!.length + 1);
     // By keyboard, not by pointer. The save's toast sits over the toolbar, and
     // a toast the pointer rests on pauses its own timer. Waiting for "no toast"
     // first was not enough: it can pass before the toast appears, and the click
@@ -271,7 +291,7 @@ test("fixed text in a component becomes a field of this page", async ({
     await page.keyboard.press("Enter");
     mark("design");
 
-    const notice = await selectFixedText(page);
+    const notice = await selectFixedText(page, location);
     mark("fixed-text-selected");
     // What the server renders now, after the save. The frame's first
     // document may predate the save; a document asked for now must not.
