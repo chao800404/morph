@@ -1,4 +1,4 @@
-import { independentPublicHtml } from "./native-start-ssg";
+import { independentPublicHtml, type NativeStartSpa } from "./native-start-ssg";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { createHash } from "node:crypto";
 import { parse } from "@babel/parser";
@@ -1778,12 +1778,57 @@ export function nativeHtmlAssets(args: {
   artifactFiles: ReadonlyMap<string, Bytes>;
   outputs: ReadonlyMap<string, Bytes>;
   publicDir?: string | null;
+  spa?: NativeStartSpa | null;
+  routePaths?: readonly string[];
 }): NativeBuildProof["html"] {
   const publicDir = args.publicDir === undefined ? "public" : args.publicDir;
+  const shell = args.spa?.artifactPath;
+  if (shell && !args.artifactFiles.has(shell)) {
+    throw new Error(
+      `INCOMPLETE_SPA_ARTIFACT: Missing ${shell} for mask URL ${args.spa?.maskPath}`,
+    );
+  }
+  if (shell) {
+    const client = "runtime/client";
+    const url = shell.slice(client.length, -5);
+    const bare = url.toLowerCase();
+    const aliases = new Set([
+      bare,
+      bare + ".html",
+      bare + ".htm",
+      bare + "/index.html",
+      bare + "/index.htm",
+    ]);
+    const route = args.routePaths?.find((path) =>
+      aliases.has(path.toLowerCase().replace(/\/+$/, "") || "/"),
+    );
+    const asset = [...args.artifactFiles.keys()].find(
+      (path) =>
+        path !== shell &&
+        path.startsWith(client + "/") &&
+        aliases.has(path.slice(client.length).toLowerCase()),
+    );
+    if (route || asset || /\/(?:index|404)$/i.test(url)) {
+      throw new Error(
+        `SPA_HTML_CONFLICT: Shell ${shell} conflicts at URL ${url} (${route ?? asset ?? "reserved HTML name"})`,
+      );
+    }
+  }
   const html: Array<{ path: string; source: NativeHtmlSource }> = [];
   for (const path of [...args.artifactFiles.keys()].sort()) {
-    if (!path.startsWith("runtime/client/") || !/\.html?$/i.test(path)) continue;
+    if (!path.startsWith("runtime/client/") || !/\.html?$/i.test(path))
+      continue;
     const served = path.slice("runtime/client/".length);
+    if (path === shell) {
+      const url = "/" + served.slice(0, -5);
+      if (publicDir !== null && args.outputs.has(`${publicDir}/${served}`)) {
+        throw new Error(
+          `SPA_HTML_CONFLICT: Public file ${path} conflicts with SPA shell at URL ${url}`,
+        );
+      }
+      html.push({ path, source: "spa-shell" });
+      continue;
+    }
     const source: NativeHtmlSource =
       publicDir !== null && args.outputs.has(`${publicDir}/${served}`)
         ? "public"

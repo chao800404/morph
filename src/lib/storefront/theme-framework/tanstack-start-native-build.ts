@@ -1,3 +1,5 @@
+import { buildThemeRouteRegistry } from "../compiler/theme-route-registry";
+import { nativeStartSpa } from "./native-start-ssg";
 import {
   NATIVE_PRERENDER_REFUSED_READS_PATH,
   NATIVE_PRERENDER_WITHOUT_SNAPSHOT,
@@ -370,11 +372,16 @@ export function collectNativeStartArtifact(
       `NATIVE_ADAPTER_OPTION: ${configFile ?? "vite.config.ts"} ${unchecked}`,
     );
   }
+  const spa = nativeStartSpa(files);
   const nativeProof: NativeBuildProof = {
     version: NATIVE_PROOF_VERSION,
     sdk: { environments: sdk.environments },
     toolchain: { vite: sdk.vite },
     html: nativeHtmlAssets({
+      spa,
+      routePaths: spa
+        ? buildThemeRouteRegistry(files).routes.map((route) => route.path)
+        : undefined,
       artifactFiles: artifact.files,
       outputs,
       publicDir: sdk.publicDir,

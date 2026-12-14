@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
+import { isBuildContentCurrentForPublish, requiresSealedContentBuild } from "./editor-publish-build-seal";
 
 const STATIC_VITE_CONFIG = `import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
@@ -124,4 +124,11 @@ describe("isBuildContentCurrentForPublish (W8 content seal for Start SSG)", () =
       }),
     ).toBe(true);
   });
+});
+
+it("requires a sealed build for an SPA even without fixed page registrations", () => {
+  const content = SSR_VITE_CONFIG.replace("tanstackStart()", "tanstackStart({spa:{}})");
+  expect(requiresSealedContentBuild([{path:"vite.config.ts", content}], {
+    compilerId: "tanstack-start-native", manifestJson: {runtime:{}},
+  })).toBe(true);
 });

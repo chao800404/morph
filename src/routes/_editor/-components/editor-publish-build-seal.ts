@@ -1,5 +1,5 @@
 import { readRegisteredStaticPages } from "@/lib/storefront/compiler/theme-static-page-reader";
-import { nativeStartPages } from "@/lib/storefront/theme-framework/native-start-ssg";
+import { startBuildNeedsSeal } from "@/lib/storefront/theme-framework/native-start-ssg";
 
 export type PublishBuildSeal = Readonly<{
   buildId: string;
@@ -18,7 +18,7 @@ export function requiresSealedContentBuild(
     build.manifestJson as Parameters<typeof readRegisteredStaticPages>[0],
   );
   if (!registered.ok || registered.pages.length > 0) return true;
-  return nativeStartPages(files).length > 0;
+  return startBuildNeedsSeal(files);
 }
 
 /**
