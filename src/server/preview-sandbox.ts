@@ -1,3 +1,4 @@
+import { reservePreviewTunnelSlots } from "./preview-tunnel";
 import { env } from "cloudflare:workers";
 import { Sandbox } from "@cloudflare/sandbox";
 import { storefrontPreviewAccessDal } from "@/lib/storefront/dal/storefront-preview-access.dal";
@@ -51,6 +52,19 @@ import {
  * These touch no container.
  */
 export class PreviewSandbox extends Sandbox {
+  constructor(...args: ConstructorParameters<typeof Sandbox>) {
+    // Reattaching to a running container does not call onStart.
+    if (args[0]?.container?.running)
+      reservePreviewTunnelSlots(args[0].container);
+    super(...args);
+  }
+
+  override async onStart() {
+    // Starting a container invalidates any previous port handles.
+    reservePreviewTunnelSlots(this.ctx.container);
+    await super.onStart();
+  }
+
   enableInternet = false;
   interceptHttps = true;
 

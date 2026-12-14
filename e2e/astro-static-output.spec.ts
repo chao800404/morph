@@ -215,6 +215,30 @@ test.describe("Astro static output", () => {
     await expect((await liveFrame(page)).getByText(TEAM).first()).toBeVisible({
       timeout: 180_000,
     });
+    // Exercise conditional reads on fresh container tunnels after the
+    // five-second idle window in the workerd #7597 reproduction.
+    const reads = await (await liveFrame(page)).evaluate(async () => {
+      const read = async (conditional: boolean) => {
+        const response = await fetch("/banner.png", {
+          cache: "no-store",
+          headers: conditional ? { "If-None-Match": "*" } : {},
+        });
+        return [response.status, (await response.arrayBuffer()).byteLength];
+      };
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      const head = await fetch("/banner.png", { method: "HEAD", cache: "no-store" });
+      const first = [head.status, (await head.arrayBuffer()).byteLength];
+      const next = await read(false);
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      const burst = () => Promise.all(Array.from({ length: 6 }, () => read(true)));
+      return [first, next, ...await burst(), ...await burst(), await read(false)];
+    });
+    expect(reads).toEqual([
+      [200, 0],
+      [200, PNG.byteLength],
+      ...Array.from({ length: 12 }, () => [304, 0]),
+      [200, PNG.byteLength],
+    ]);
     const intro = await selectCase(page, record, "intro", "intro");
     await writeField(page, record, astroField(intro, "Title"), EDITED);
     await selectCaseBy(page, record, "gallery", "gallery", "h2");

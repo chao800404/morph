@@ -96,6 +96,8 @@ const READER = `export async function homeSlots(request: Request): Promise<unkno
 const ssrPage = (marker: string) => `---
 import { homeSlots } from "../morph/astro-acceptance";
 export const prerender = false;
+if (Astro.url.searchParams.get("idle") === "empty") return new Response(null, { status: 204 });
+if (Astro.url.searchParams.get("idle") === "redirect") return new Response(null, {status:302,headers:{Location:"/astro-check"}});
 const slots = await homeSlots(Astro.request);
 ---
 <html><body><main data-astro-check=${JSON.stringify(marker)} data-home-content={JSON.stringify(slots)}>${marker}</main></body></html>
@@ -302,11 +304,43 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     const isolated = () =>
       page.frame({ url: (url) => url.hostname === previewHost });
     await expect.poll(isolated, { timeout: 120_000 }).toBeTruthy();
-    await expectServed(previewFetcher(() => isolated()!), {
-      code: v1,
-      content: contentA,
-      absent: [],
-    });
+    await expectServed(
+      previewFetcher(() => isolated()!),
+      {
+        code: v1,
+        content: contentA,
+        absent: [],
+      },
+    );
+    // workerd #7597: let the container tunnel expire before the first
+    // response, then immediately reuse the connection for a normal read.
+    for (const first of ["head", "redirect", "empty"] as const) {
+      const result = await isolated()!.evaluate(
+        async ({ route, first }) => {
+          await new Promise((resolve) => setTimeout(resolve, 6000));
+          const probe = await fetch(route + "?idle=" + first, {
+            method: first === "head" ? "HEAD" : "GET",
+            cache: "no-store",
+            redirect: "manual",
+          });
+          const bytes = (await probe.arrayBuffer()).byteLength;
+          const next = await fetch(route, { cache: "no-store" });
+          return {
+            status: probe.status,
+            type: probe.type,
+            bytes,
+            nextStatus: next.status,
+            body: await next.text(),
+          };
+        },
+        { route: ROUTE, first },
+      );
+      if (first === "redirect") expect(result.type).toBe("opaqueredirect");
+      else expect(result.status).toBe(first === "empty" ? 204 : 200);
+      expect(result.bytes).toBe(0);
+      expect(result.nextStatus, first).toBe(200);
+      expect(result.body).toContain(v1);
+    }
     await page.keyboard.press("Escape");
     await expect(frame).toBeHidden({ timeout: 30_000 });
 

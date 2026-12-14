@@ -589,3 +589,64 @@ describe("the Design structure guard on a batch (real SQL)", () => {
     expect(seededData).toBe(DATA_OPEN);
   });
 });
+
+describe("Core verifies Design route targeting on the stored source generation", () => {
+  function ownConfig() {
+    seedTheme(DATA_OPEN);
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_files
+        (id, storefront_id, theme_id, path, content, mime_type, is_entry, version, created_at, updated_at)
+      VALUES (?, ?, ?, 'vite.config.ts', 'export default {}', 'text/typescript', 0, 1, 'now', 'now')`,
+      )
+      .run("00000000-0000-4000-8000-000000000070", STORE, THEME);
+  }
+
+  it.each(["single", "batch"])(
+    "refuses a %s structural edit when the route is not proven",
+    async (mode) => {
+      ownConfig();
+      const api = await serverFns();
+      const before = stateNow();
+      const content = reordered();
+      const result =
+        mode === "single"
+          ? await api.saveStorefrontThemeFile({ data: single(content) })
+          : await api.saveStorefrontThemeFilesBatch({
+              data: batch({ files: [routeWrite(content)] }),
+            });
+      expect(result.success).toBe(false);
+      expect(result.error).toBe("ROUTE_FILE_TARGETING_UNPROVEN");
+      expect(stateNow()).toEqual(before);
+    },
+  );
+
+  it("checks configuration introduced alongside a route in the same batch", async () => {
+    seedTheme(DATA_OPEN);
+    const before = stateNow();
+    const { saveStorefrontThemeFilesBatch } = await serverFns();
+    const result = await saveStorefrontThemeFilesBatch({
+      data: batch({
+        files: [
+          routeWrite(reordered()),
+          {
+            path: "vite.config.ts",
+            content: "export default {}",
+            expectMissing: true,
+          },
+        ],
+      }),
+    });
+    expect(result.error).toBe("ROUTE_FILE_TARGETING_UNPROVEN");
+    expect(stateNow()).toEqual(before);
+  });
+
+  it("does not block an explicit Code save with the usual preconditions", async () => {
+    ownConfig();
+    const { saveStorefrontThemeFile } = await serverFns();
+    const result = await saveStorefrontThemeFile({
+      data: single(reordered(), { operation: undefined }),
+    });
+    expect(result.success, result.message).toBe(true);
+  });
+});

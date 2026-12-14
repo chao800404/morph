@@ -1,3 +1,10 @@
+import { themePreviewFsAllowRoots } from "../compiler/theme-preview-dev-server";
+import { registeredThemeToolchains } from "../theme-framework/theme-toolchains";
+import {
+  conditionalPreviewResponse,
+  isPreviewRead,
+  REVALIDATION_HEADERS,
+} from "./preview-revalidation";
 import { THEME_PREVIEW_STUB_MODULE_PATHS } from "../compiler/theme-preview-server-stub";
 import { isolateSvgResponse } from "../theme-svg-isolation";
 import {
@@ -6,38 +13,70 @@ import {
 } from "./preview-proxy-credentials";
 import { previewRuntimeInterruptedResponse } from "./preview-runtime-interruption";
 
-/**
- * The two request headers that make Vite answer a module read with an empty
- * 304. Only these: `If-Match`, `If-Unmodified-Since` and `If-Range` are not a
- * cache shortcut (dropping `If-Range` while `Range` stays would change what a
- * partial read returns), and they are never removed.
- */
-const MODULE_REVALIDATION_HEADERS = ["if-none-match", "if-modified-since"];
+const previewRoots = new Set(
+  registeredThemeToolchains().flatMap(({ root }) =>
+    themePreviewFsAllowRoots({ toolchainRoot: root }),
+  ),
+);
 
-/**
- * A module read sent on to the container without its revalidation headers,
- * so Vite answers 200 with the body rather than an empty 304.
- *
- * workerd pools the tunnels behind `getTcpPort().fetch`; when a fresh
- * tunnel's first response has no body, the next request on it is closed right
- * after it is written ("Container port connection closed unexpectedly";
- * cloudflare/workerd#7597, open, reported on our workerd 1.20261001.1). Every
- * proxy rejection in CI run 41169951961 was the second request on a tunnel
- * whose first answer was a 304 or a 204: a strong candidate, not a proven
- * cause. The cost: a browser revalidating a module now gets the full module
- * instead of a 304. Vite's hashed dependencies are immutable and never
- * revalidated, so this is the Theme's own sources and Vite's client modules.
- *
- * Module GETs only (`moduleRead` below). The Theme's own routes, pages and
- * files keep every condition they were sent with; a HEAD is bodiless whatever
- * it is sent with, so this does nothing for HEAD.
- */
-function withoutModuleRevalidation(request: Request): Request {
-  if (!MODULE_REVALIDATION_HEADERS.some((name) => request.headers.has(name))) {
-    return request;
+/** Vite's explicit filesystem URLs: `/@fs/<abs>`, and `/@id/` followed by an
+ * absolute file id (`/@id//etc/passwd`). A virtual or bare id (`/@id/react`,
+ * `/@id/__x00__...`, `/@id/virtual:...`) is not a file path. */
+const FS_MARKER = /\/@fs(?:\/|$)|\/@id\/(?=\/)/i;
+const NESTED_FS_MARKER = /[/\\]@fs(?:[/\\]|$)|[/\\]@id[/\\]{2}/i;
+
+/** Defence in depth, not the boundary. The Theme's own Vite config can widen
+ * `server.fs` and its plugins can serve any file themselves, so the Sandbox
+ * is what keeps author code from the host. Core still refuses Vite's
+ * explicit filesystem URLs outside the preview roots before forwarding,
+ * including under the client base, so a widened `server.fs` alone does not
+ * expose the container to a preview-link holder. A root-relative path Vite
+ * falls back to the filesystem for (`/etc/passwd?raw`) cannot be told from
+ * a Theme route here and is not refused. */
+function forbiddenFsRead(pathname: string): boolean {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // A malformed escape can hide a marker from a whole-path decoder.
+    return true;
   }
+  const marker = decoded.replaceAll("\\", "/").match(FS_MARKER);
+  if (!marker) {
+    // Reject ambiguous, multiply encoded filesystem requests. Keep ordinary
+    // paths containing a literal percent sign available.
+    let nested = decoded;
+    for (let depth = 0; depth < 3 && /%[a-f0-9]{2}/i.test(nested); depth++) {
+      try {
+        nested = decodeURIComponent(nested);
+      } catch {
+        return true;
+      }
+      if (NESTED_FS_MARKER.test(nested)) return true;
+    }
+    return /%[a-f0-9]{2}/i.test(nested);
+  }
+  const rest = decoded.slice(marker.index! + marker[0].length);
+  const path = "/" + rest.replace(/^\/+/, "");
+  if (
+    /[\\%?#\x00-\x1f]/.test(path) ||
+    path.split("/").some((part) => part === "." || part === "..") ||
+    /\.server\.[cm]?[jt]sx?(?:\.map)?$/i.test(path)
+  )
+    return true;
+  return ![...previewRoots].some((root) => path.startsWith(root + "/"));
+}
+
+/** Revalidation applies to all reads. Replay remains restricted to modules. */
+function withoutRevalidation(request: Request): Request {
+  if (
+    !isPreviewRead(request) ||
+    request.headers.has("upgrade") ||
+    !REVALIDATION_HEADERS.some((name) => request.headers.has(name))
+  )
+    return request;
   const headers = new Headers(request.headers);
-  for (const name of MODULE_REVALIDATION_HEADERS) headers.delete(name);
+  for (const name of REVALIDATION_HEADERS) headers.delete(name);
   return new Request(request, { headers });
 }
 
@@ -121,6 +160,12 @@ export async function proxyPreviewModuleRequest(
     /^\/__morph-theme-preview__(?=\/)/,
     "",
   );
+  if (forbiddenFsRead(path)) {
+    return new Response(null, {
+      status: 403,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
   const moduleRead =
     request.method === "GET" &&
     (path === "/@react-refresh" ||
@@ -145,7 +190,7 @@ export async function proxyPreviewModuleRequest(
         path.startsWith("/.morph/vite-cache/node_modules/.vite/") ||
         path.startsWith("/@id/")) &&
         /\.(?:[cm]?[jt]sx?|css)$/.test(path)));
-  const forwarded = moduleRead ? withoutModuleRevalidation(request) : request;
+  const forwarded = withoutRevalidation(request);
   const reasons: SdkRoutingFailureReason[] = [];
   const answer = (
     response: Response | null,
@@ -163,14 +208,13 @@ export async function proxyPreviewModuleRequest(
         // Observation never changes the answer.
       }
     }
-    return response;
+    if (!response || request.headers.has("upgrade")) return response;
+    return conditionalPreviewResponse(request, response);
   };
   for (let attempt = 0; ; attempt++) {
     const response = await proxy(forwarded);
     const candidates = moduleRead
-      ? SDK_ROUTING_FAILURES.filter(
-          ({ status }) => status === response?.status,
-        )
+      ? SDK_ROUTING_FAILURES.filter(({ status }) => status === response?.status)
       : [];
     if (!response || candidates.length === 0)
       return answer(response, response !== null);
@@ -200,9 +244,7 @@ export async function proxyPreviewModuleRequest(
           offset += chunk.byteLength;
         }
         const text = new TextDecoder().decode(bytes);
-        return (
-          candidates.find(({ body }) => body.test(text))?.reason ?? false
-        );
+        return candidates.find(({ body }) => body.test(text))?.reason ?? false;
       })(),
       new Promise<false>((resolve) => {
         timer = setTimeout(() => resolve(false), 250);

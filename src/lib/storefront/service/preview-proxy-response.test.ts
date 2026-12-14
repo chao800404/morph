@@ -311,11 +311,7 @@ describe("what a retried module read reports", () => {
     expect(onRetry.mock.calls).toEqual([
       [
         {
-          reasons: [
-            "port-unreachable",
-            "port-unreachable",
-            "port-unreachable",
-          ],
+          reasons: ["port-unreachable", "port-unreachable", "port-unreachable"],
           attempts: 3,
           recovered: false,
           status: PREVIEW_RUNTIME_INTERRUPTED_STATUS,
@@ -340,7 +336,9 @@ describe("what a retried module read reports", () => {
     );
     await proxyPreviewModuleRequest(
       request(),
-      vi.fn().mockResolvedValue(new Response("compiler failed", { status: 500 })),
+      vi
+        .fn()
+        .mockResolvedValue(new Response("compiler failed", { status: 500 })),
       pause(),
       onRetry,
     );
@@ -456,6 +454,80 @@ describe("revalidation headers toward the container", () => {
     // The cache path round 1 used: a root `.vite` is a Theme's own path.
     ["/.vite/node_modules/.vite/deps/react.js", "GET"],
     ["/src/components/Hero.tsx", "HEAD"],
+    ["/src/Header.vue", "GET"],
+    ["/src/index.astro", "GET"],
+  ])("revalidates %s %s at Core without replaying it", async (path, method) => {
+    const request = new Request("https://preview.example" + path, {
+      method,
+      headers: { ...revalidation, ...preconditions, ...kept },
+    });
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), {
+      headers: {
+        ETag: 'W/"v1"',
+        "Content-Length": "10",
+        "Content-Type": "text/plain",
+        Vary: "Origin",
+      },
+    });
+    const proxy = vi.fn().mockResolvedValue(response);
+    const result = await proxyPreviewModuleRequest(request, proxy);
+    expect(proxy).toHaveBeenCalledTimes(1);
+    const [sent] = proxy.mock.calls[0] as [Request];
+    expect(sent.method).toBe(method);
+    for (const key of Object.keys(revalidation))
+      expect(sent.headers.has(key)).toBe(false);
+    for (const [key, value] of Object.entries({ ...preconditions, ...kept }))
+      expect(sent.headers.get(key)).toBe(value);
+    expect(request.headers.get("if-none-match")).toBe('"v1"');
+    expect(result?.status).toBe(304);
+    expect(result?.body).toBeNull();
+    expect(result?.headers.get("vary")).toBe("Origin");
+    expect(result?.headers.has("content-length")).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([204, 205, 304])("keeps upstream %i bodiless", async (status) => {
+    const response = new Response(null, { status });
+    const result = await proxyPreviewModuleRequest(
+      new Request("https://preview.example/logo.png", {
+        headers: revalidation,
+      }),
+      async () => response,
+    );
+    expect(result?.status).toBe(status);
+    expect(result?.body).toBeNull();
+  });
+
+  it("keeps the representation length but discards any body on HEAD", async () => {
+    const result = await proxyPreviewModuleRequest(
+      new Request("https://preview.example/logo.png", { method: "HEAD" }),
+      async () => new Response("data", { headers: { "Content-Length": "4" } }),
+    );
+    expect(result?.headers.get("content-length")).toBe("4");
+    expect(result?.body).toBeNull();
+  });
+
+  it("uses dates only if no entity tag condition was supplied", async () => {
+    const proxy = async () =>
+      new Response("ok", {
+        headers: { "Last-Modified": revalidation["If-Modified-Since"] },
+      });
+    for (const [headers, status] of [
+      [revalidation, 200],
+      [{ "If-Modified-Since": revalidation["If-Modified-Since"] }, 304],
+      [{ "If-None-Match": "*" }, 304],
+    ] as const) {
+      const request = new Request("https://preview.example/public/logo.png", {
+        headers,
+      });
+      expect((await proxyPreviewModuleRequest(request, proxy))?.status).toBe(
+        status,
+      );
+    }
+  });
+
+  it.each([
     ["/api/item", "POST"],
     ["/api/item", "PUT"],
     ["/api/item", "DELETE"],
@@ -537,5 +609,55 @@ describe("finishPreviewResponse", () => {
       new Response("<p>", { headers: { "Content-Type": "text/html" } }),
     );
     expect(page.headers.get("Content-Security-Policy")).toBeNull();
+  });
+});
+
+describe("Core's sandbox filesystem boundary", () => {
+  it.each([
+    "/@fs/outside/file.txt",
+    "/@fs//workspace-sibling/file.txt",
+    "/__morph-theme-preview__/@fs/other/file",
+    "/%40fs%2Foutside/file",
+    "/@fs/workspace/%2e%2e%2foutside/file",
+    "/@fs/workspace/%252e%252e%252foutside/file",
+    "/@fs/workspace/%5c..%5coutside/file",
+    "/@fs/workspace/src/file.server.ts?raw",
+    "/@fs/workspace/%zz",
+    "/%2540%2566%2573%252foutside/file",
+    "/%252540fs%25252Foutside/file",
+    "/@fs/opt/morph-toolchain/other/node_modules/file.js",
+    // Vite also serves an absolute file id under /@id/.
+    "/@id//etc/passwd?import",
+    "/__morph-theme-preview__/@id//outside/file",
+    "/@id/%2Fetc%2Fpasswd",
+    "/%40id//etc/passwd",
+    "/@ID//etc/passwd",
+    "/@id//workspace/%2e%2e/outside/file",
+  ])("refuses %s before invoking the sandbox", async (path) => {
+    const proxy = vi.fn().mockResolvedValue(new Response("unreachable"));
+    const result = await proxyPreviewModuleRequest(
+      new Request("https://preview.example" + path),
+      proxy,
+    );
+    expect(result?.status).toBe(403);
+    expect(result?.headers.get("cache-control")).toBe("no-store");
+    expect(proxy).not.toHaveBeenCalled();
+  });
+  it.each([
+    "/@fs/workspace/src/app.tsx",
+    "/@fs//workspace/src/component%20name.vue",
+    "/__morph-theme-preview__/@fs/opt/morph-toolchain/tanstack-start-1.170/node_modules/vite/dist/client/client.mjs",
+    "/@fs/opt/morph-toolchain/astro-7.3/node_modules/astro/client.js",
+    "/about?path=/@fs/outside/file",
+    // Virtual and bare ids under /@id/ are not file paths.
+    "/@id/virtual:tanstack-start-dev-client-entry",
+    "/@id/__x00__theme-own-virtual-module",
+    "/@id/react",
+    "/@id//workspace/src/app.tsx",
+  ])("still forwards %s", async (path) => {
+    const proxy = vi.fn().mockResolvedValue(new Response("ok"));
+    const request = new Request("https://preview.example" + path);
+    expect((await proxyPreviewModuleRequest(request, proxy))?.status).toBe(200);
+    expect(proxy).toHaveBeenCalledWith(request);
   });
 });

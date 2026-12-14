@@ -28,6 +28,7 @@ vi.mock("@cloudflare/sandbox", () => {
     };
   };
   class Sandbox {
+    async onStart() {}
     ctx: { storage: ReturnType<typeof memoryStorage> };
     constructor(ctx?: { storage: ReturnType<typeof memoryStorage> }) {
       this.ctx = ctx ?? { storage: memoryStorage() };
@@ -608,4 +609,15 @@ describe("the Live Preview DO names the current preview start", () => {
       "superseded",
     );
   });
+});
+
+it("reserves fresh preview tunnels on attachment and after restart", async () => {
+  const getTcpPort = vi.fn();
+  const sandbox = new PreviewSandbox({
+    container: { running: true, getTcpPort },
+  } as unknown as ConstructorParameters<typeof PreviewSandbox>[0], {} as ConstructorParameters<typeof PreviewSandbox>[1]);
+  expect(getTcpPort.mock.calls).toEqual([[1], [2], [3], [4]]);
+  getTcpPort.mockClear();
+  await sandbox.onStart();
+  expect(getTcpPort.mock.calls).toEqual([[1], [2], [3], [4]]);
 });

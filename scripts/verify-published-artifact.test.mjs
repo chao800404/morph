@@ -138,3 +138,51 @@ test("a fixture write waits for the run's local D1 lock and applies once", async
   writeFileSync(join(directory, "other.sqlite"), "");
   await assert.rejects(writeRunD1(options, sql, "draft", 1), /Expected one/);
 });
+
+test("local artifact GET tolerates a transient workerd lock without retrying missing files or other failures", async () => {
+  const { getRunArtifact } = await import("./verify-published-artifact.mjs");
+  const locked = new Error("internal error; reference = 3tgm5f1ofm2ctp3k5oa7ktjf");
+  const object = { size: 13 };
+  const keys = [];
+  const bucket = {
+    async get(key) {
+      keys.push(key);
+      if (keys.length === 1) throw locked;
+      return object;
+    },
+  };
+  assert.equal(await getRunArtifact(bucket, "manifest.json", noSleep), object);
+  assert.deepEqual(keys, ["manifest.json", "manifest.json"]);
+  let calls = 0;
+  const read = (error) => getRunArtifact({
+    async get() {
+      calls++;
+      if (error) throw error;
+      return null;
+    },
+  }, "file.js", noSleep);
+  assert.equal(await read(), null);
+  assert.equal(calls, 1);
+  await assert.rejects(read(new Error("denied")), /denied/);
+  assert.equal(calls, 2);
+  await assert.rejects(read(locked), (error) => error === locked);
+  assert.equal(calls, 5);
+});
+
+test("placeholder style is judged on the statement's code, not its literals or comments", async () => {
+  const { usesNumberedPlaceholders } = await import("./verify-published-artifact.mjs");
+  assert.equal(usesNumberedPlaceholders("UPDATE t SET a=?1 WHERE b=?2"), true);
+  assert.equal(usesNumberedPlaceholders("INSERT INTO t VALUES (?, ?)"), false);
+  assert.equal(usesNumberedPlaceholders("SELECT * FROM t"), false);
+  // A `?1` inside a literal, quoted name or comment is not a placeholder.
+  assert.equal(usesNumberedPlaceholders("INSERT INTO t (s, n) VALUES ('?1', ?)"), false);
+  assert.equal(usesNumberedPlaceholders('SELECT "?1" FROM t WHERE n=?'), false);
+  assert.equal(usesNumberedPlaceholders("-- ?1\nSELECT * FROM t WHERE n=?"), false);
+  assert.equal(usesNumberedPlaceholders("/* ?2 */ SELECT * FROM t WHERE n=?"), false);
+  assert.equal(usesNumberedPlaceholders("SELECT '?' FROM t WHERE n=?1"), true);
+  // Mixing both is refused rather than bound by a guess.
+  assert.throws(
+    () => usesNumberedPlaceholders("SELECT * FROM t WHERE a=?1 AND b=?"),
+    /mixes numbered and positional/,
+  );
+});

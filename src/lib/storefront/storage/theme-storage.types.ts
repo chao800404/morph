@@ -265,6 +265,7 @@ export interface ThemeSourceStore {
     storefrontId: string,
     themeId: string,
   ): Promise<{
+    framework: string | null;
     sourceGeneration: number;
     files: StorefrontThemeFileDTO[];
   } | null>;

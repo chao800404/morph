@@ -2299,12 +2299,13 @@ export const storefrontThemeFileDal = {
     storefrontId: string,
     themeId: string,
   ): Promise<{
+    framework: string | null;
     sourceGeneration: number;
     files: StorefrontThemeFileDTO[];
   } | null> {
     const [themeResult, filesResult] = await env.DATABASE.batch([
       env.DATABASE.prepare(
-        `SELECT source_generation AS sourceGeneration
+        `SELECT framework, source_generation AS sourceGeneration
          FROM storefront_themes
          WHERE id = ?1 AND storefront_id = ?2 AND deleted_at IS NULL
          LIMIT 1`,
@@ -2325,7 +2326,7 @@ export const storefrontThemeFileDal = {
       ).bind(storefrontId, themeId),
     ]);
     const theme = (themeResult?.results ?? [])[0] as
-      { sourceGeneration: number | null } | undefined;
+      { framework: string | null; sourceGeneration: number | null } | undefined;
     if (!theme || typeof theme.sourceGeneration !== "number") return null;
     const rows = (filesResult?.results ?? []) as Array<{
       id: string;
@@ -2340,6 +2341,7 @@ export const storefrontThemeFileDal = {
       updatedAt: string;
     }>;
     return {
+      framework: theme.framework,
       sourceGeneration: theme.sourceGeneration,
       files: rows.map((row) => ({
         id: row.id,
