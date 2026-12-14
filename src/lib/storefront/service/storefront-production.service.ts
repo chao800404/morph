@@ -11,7 +11,6 @@ import {
   type PublishedMediaPorts,
 } from "./storefront-media-delivery";
 import {
-  isDocumentContentType,
   PRODUCTION_ARTIFACT_POLICY,
   sanitizeArtifactPath,
   serveThemeArtifact,
@@ -888,8 +887,9 @@ export class StorefrontProductionService {
     const candidate = `${assetsDirectory}/${requestedPath}`;
     const runtime = resolved.manifest?.runtime;
     const mixed = Boolean(runtime?.staticPages?.length);
-    // The deployed Worker runs first and may never consult ASSETS. Serve
-    // only exact public files verified against all routes at registration.
+    // Production currently serves assets first. With build match enabled,
+    // the Worker runs first and may never consult ASSETS. Serve public HTML
+    // here only when registration verified the exact file against all routes.
     const publicHtml = mixed && resolved.manifest?.compilerId === "tanstack-start-native" &&
       Array.isArray(runtime?.publicHtml) && runtime.publicHtml.includes(candidate) &&
       runtime.nativeProof?.html?.some(entry => entry.path === candidate && entry.source === "public") &&
@@ -902,8 +902,11 @@ export class StorefrontProductionService {
       : [];
     const matched = files.find((file) => file.path === candidate);
     if (!matched) return null;
-    if (mixed && !publicHtml && matched.contentType && isDocumentContentType(matched.contentType)) {
-      return null;
+    // Keep HTML and XHTML behind the page checks. Sitemaps and feeds
+    // still get the artifact server's document headers when Core serves them.
+    if (mixed && !publicHtml) {
+      const mime = matched.contentType?.split(";")[0]?.trim().toLowerCase();
+      if (mime === "text/html" || mime === "application/xhtml+xml") return null;
     }
 
     const served = await serveThemeArtifact({
@@ -918,6 +921,12 @@ export class StorefrontProductionService {
 
     if (!served.success) {
       return errorResponse(served.failure.status, served.failure.message);
+    }
+    if (request.method === "HEAD") {
+      return new Response(null, {
+        status: served.response.status,
+        headers: served.response.headers,
+      });
     }
     return served.response;
   }
