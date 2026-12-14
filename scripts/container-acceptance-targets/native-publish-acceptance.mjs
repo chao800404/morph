@@ -10,14 +10,15 @@
  * this target is the container run, where it may not skip.
  *
  * `node scripts/check-container-acceptance.mjs <report> <this module>`
- * requires both titles, once, passed with zero skip and zero retry.
+ * requires all three titles, once, passed with zero skip and zero retry.
  * The editor-e2e-container-publish job runs that check after its own
  * container step. A renamed test changes this list in the same commit.
  */
 export const TARGET = Object.freeze({
   file: "native-publish-acceptance.spec.ts",
   titles: Object.freeze([
-    "a native Start build that prerenders, from Code to a refused publish › keeps the build paired with its sealed content in Build Preview, and refuses to publish its static HTML",
+    "a native Start build that prerenders, from Code to a refused publish › keeps Build Preview sealed and refuses static HTML from an uncertified custom build config",
     "a native Start build that prerenders, from Code to a refused publish › publishes sealed fixed pages, rolls back, and returns about to SSR",
+    "a native Start build that prerenders, from Code to a refused publish › omits a hidden newsletter from published SSG HTML and restores it on rollback",
   ]),
 });

@@ -379,6 +379,61 @@ describe("the astro-modes Theme as Core reads and writes it (D2 design §4)", ()
     });
   });
 
+  const direct = "<Clock server:defer {...content.clock} />";
+  const child = "<Clock {...content.clock} />";
+  it.each([
+    ["conditional", `{true && ${direct}}`],
+    ["loop", `{[1].map(() => ${direct})}`],
+    [
+      "nested deferred fallback",
+      `<Clock server:defer><div slot="fallback">${direct}</div></Clock>`,
+    ],
+    [
+      "second level",
+      `<Clock server:defer><div slot="fallback"><span>${child}</span></div></Clock>`,
+    ],
+    [
+      "expression slot",
+      `<Clock server:defer><div slot={"fallback"}>${child}</div></Clock>`,
+    ],
+    [
+      "wrapper spread",
+      `<Clock server:defer><div slot="fallback" {...{}}>${child}</div></Clock>`,
+    ],
+    [
+      "fragment",
+      `<Clock server:defer><Fragment slot="fallback">${child}</Fragment></Clock>`,
+    ],
+    [
+      "shared input",
+      `<Clock server:defer {...content.clock}><div slot="fallback">${child}</div></Clock>`,
+    ],
+  ])("does not grant page input for %s", async (_, source) => {
+    seed(
+      withIslandSection().map((file) =>
+        file.path === MODES_PAGES["/server-island"]
+          ? {
+              ...file,
+              content: file.content.replace(
+                /<Clock server:defer[\s\S]*?<\/Clock>/,
+                source,
+              ),
+            }
+          : file,
+      ),
+    );
+    const view = await readView("/server-island");
+    const clocks = view.instances.filter(
+      (instance) => instance.componentPath === MODES_CLOCK_PATH,
+    );
+    expect(clocks.length).toBeGreaterThan(0);
+    for (const clock of clocks) {
+      expect(clock.pageInput).toBeUndefined();
+      expect(clock.claims).toEqual([]);
+    }
+    expect(heroOf(view).claims.length).toBeGreaterThan(0);
+  });
+
   it.each(["input", "fallback"] as const)(
     "writes a declared %s field from the page without claiming rendered island output",
     async (kind) => {
@@ -438,6 +493,33 @@ describe("the astro-modes Theme as Core reads and writes it (D2 design §4)", ()
           "UPDATE storefront_theme_templates SET document = ? WHERE id = ?",
         )
         .run(withClock, templateId("/server-island"));
+      const before = stored("/server-island");
+      const request = {
+        storefrontId: STOREFRONT,
+        themeId: THEME,
+        templateId: templateId("/server-island"),
+        sectionId: "clock",
+        props: { label: "stale" },
+        createdBy: "user-1",
+        routePath: "/server-island",
+        expectedDraftGeneration: 2,
+        expectedSourceGeneration: 3,
+        ...identityFor(clock),
+      };
+      await expect(
+        storefrontThemeDal.updateSectionProps({
+          ...request,
+          componentDigest: "0".repeat(64),
+        }),
+      ).rejects.toThrow(/SECTION_SOURCE_UNCONFIRMABLE: source-stale/);
+      expect(stored("/server-island")).toEqual(before);
+      await expect(
+        storefrontThemeDal.updateSectionProps({
+          ...request,
+          expectedSourceGeneration: 2,
+        }),
+      ).rejects.toThrow(/source/i);
+      expect(stored("/server-island")).toEqual(before);
       const result = await write(
         "/server-island",
         "clock",
@@ -445,6 +527,11 @@ describe("the astro-modes Theme as Core reads and writes it (D2 design §4)", ()
         select,
       );
       expect(result).toMatchObject({ draftGeneration: 3, droppedProps: [] });
+      const after = stored("/server-island");
+      await expect(
+        storefrontThemeDal.updateSectionProps(request),
+      ).rejects.toThrow(/CONFLICT_DRAFT_GENERATION_MISMATCH/);
+      expect(stored("/server-island")).toEqual(after);
       expect(draftDocument("/server-island").sections[1]?.props).toEqual({
         label: "island text",
       });

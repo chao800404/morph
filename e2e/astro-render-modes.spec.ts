@@ -28,8 +28,9 @@ import {
   storefrontFetcher,
 } from "./native-acceptance";
 import { themeScopeFromEditorPath, type ThemeScope } from "./native-compat";
-import { D3_DEFAULT_TITLE, d3Row } from "../src/lib/test-utils/astro-d3-cases";
+import { D3_DEFAULT_TITLE, D3_HERO_PATH, d3Row } from "../src/lib/test-utils/astro-d3-cases";
 import {
+  MODES_CLOCK_PATH,
   MODES_COUNTER_LABEL,
   MODES_FALLBACK_MARKER,
   MODES_ISLAND_MARKER,
@@ -132,6 +133,7 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
         })
       : null;
   const tag = randomUUID();
+  const editedOffer = "Offer-" + tag;
   const seeded = (routePath: string): D3Document => ({
     version: 1,
     sections: [
@@ -150,6 +152,8 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
       sections: [
         ...seeded("/server-island").sections,
         d3Row("offer", { title: "Page offer", desc: "Deferred" }),
+        d3Row("other", { title: "Separate offer", desc: "Other" }),
+        d3Row("pending", { title: "Loading the offer", desc: "Pending" }),
       ],
     },
   };
@@ -312,10 +316,67 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
           islandRequests.push(response.status());
         }
       });
-      const deferred = await shopper.goto(`${origin}/server-island`, {
-        waitUntil: "domcontentloaded",
+      const published = headings["/server-island"] === EDITED["/server-island"];
+      const offerTitle = published
+        ? editedOffer.toUpperCase()
+        : D3_DEFAULT_TITLE;
+      const otherTitle = published ? "Separate offer" : D3_DEFAULT_TITLE;
+      const visitor = "member-" + randomUUID();
+      await shopper
+        .context()
+        .addCookies([{ name: "modes-visitor", value: visitor, url: origin }]);
+      // Observe the actual fallback DOM, then let the original requests proceed.
+      let resume!: () => void;
+      const held = new Promise<void>((resolve) => {
+        resume = resolve;
       });
-      expect(deferred?.status(), "/server-island is served").toBe(200);
+      await shopper.route("**/_server-islands/**", async (route) => {
+        await held;
+        await route.continue();
+      });
+      try {
+        const deferred = await shopper.goto(`${origin}/server-island`, {
+          waitUntil: "commit",
+        });
+        expect(deferred?.status(), "/server-island is served").toBe(200);
+        await expect(
+          shopper.locator("[data-server-island-fallback]"),
+        ).toContainText(MODES_FALLBACK_MARKER);
+        await expect(shopper.locator("[data-offer-fallback] h1")).toHaveText(
+          published ? "Loading the offer" : D3_DEFAULT_TITLE,
+        );
+        await expect(shopper.locator("[data-server-island]")).toHaveCount(0);
+      } finally {
+        resume();
+      }
+      await expect(shopper.locator("[data-offer-fallback]")).toHaveCount(0);
+      await expect(shopper.locator('[data-d3-case="offer"] h1')).toHaveText(
+        offerTitle,
+      );
+      await expect(shopper.locator('[data-d3-case="other"] h1')).toHaveText(
+        otherTitle,
+      );
+      await expect(shopper.locator("[data-server-island]")).toHaveAttribute(
+        "data-visitor",
+        visitor,
+      );
+      expect(islandBody).not.toContain(visitor);
+      const anonymous = await browser.newPage({
+        storageState: { cookies: [], origins: [] },
+      });
+      try {
+        await anonymous.goto(`${origin}/server-island`);
+        await expect(anonymous.locator("[data-server-island]")).toHaveAttribute(
+          "data-visitor",
+          "anonymous",
+        );
+        await expect(anonymous.locator('[data-d3-case="offer"] h1')).toHaveText(
+          offerTitle,
+        );
+        expect(await anonymous.content()).not.toContain(visitor);
+      } finally {
+        await anonymous.context().close();
+      }
       await expect(
         shopper.locator('[data-d3-case="clock"] [data-server-island]'),
       ).toContainText(MODES_ISLAND_MARKER, { timeout: 60_000 });
@@ -332,17 +393,37 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
   };
 
   test.beforeAll(async ({ browser }) => {
-    const files = astroModesFiles().map((file) =>
-      file.path === MODES_PAGES["/server-island"]
-        ? {
-            ...file,
-            content: file.content.replace(
-              "</main>",
-              '<div data-d3-case="offer"><Hero server:defer {...content.offer} /></div></main>',
-            ),
-          }
-        : file,
-    );
+    const files = astroModesFiles().map((file) => {
+      if (file.path === D3_HERO_PATH)
+        return {
+          ...file,
+          content: file.content.replace(
+            "<h1>{title}</h1>",
+            '<h1>{desc === "Deferred" ? title.toUpperCase() : title}</h1>',
+          ),
+        };
+      if (file.path === MODES_CLOCK_PATH)
+        return {
+          ...file,
+          content: file.content.replace(
+            "<p data-server-island ",
+            '<p data-server-island data-visitor={Astro.cookies.get("modes-visitor")?.value ?? "anonymous"} ',
+          ),
+        };
+      if (file.path !== MODES_PAGES["/server-island"]) return file;
+      return {
+        ...file,
+        content: file.content.replace(
+          "</main>",
+          `
+        <div data-d3-case="offer"><Hero server:defer {...content.offer}>
+          <div slot="fallback" data-offer-fallback><Hero {...content.pending} /></div>
+        </Hero></div>
+        <div data-d3-case="other"><Hero server:defer {...content.other} /></div>
+      </main>`,
+        ),
+      };
+    });
     await theme!.setUp(browser, files, DRAFTS);
     const page = await signedInPage(browser);
     try {
@@ -520,14 +601,31 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
 
     // A distinct island takes a verifiable input from the page. The
     // Inspector edits the page field, never the delayed response text.
-    await frameShowing(page, '[data-d3-case="offer"] h1', "Page offer");
+    await frameShowing(page, '[data-d3-case="offer"] h1', "PAGE OFFER");
+    await frameShowing(page, '[data-d3-case="other"] h1', "Separate offer");
     const offer = await selectCase(page, record, "offer", "offer");
     await expect(
       offer.locator('[data-astro-page-input="input"]'),
     ).toBeVisible();
-    const updated = "Offer-" + tag;
+    await expect(astroField(offer,"Title")).toHaveValue("Page offer");
+    const updated = editedOffer;
     await writeField(page, record, astroField(offer, "Title"), updated);
-    await frameShowing(page, '[data-d3-case="offer"] h1', updated);
+    await frameShowing(
+      page,
+      '[data-d3-case="offer"] h1',
+      updated.toUpperCase(),
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await frameShowing(
+      page,
+      '[data-d3-case="offer"] h1',
+      updated.toUpperCase(),
+    );
+    await frameShowing(page, '[data-d3-case="other"] h1', "Separate offer");
+    const reopened = await selectCase(page, record, "offer", "offer");
+    await expect(astroField(reopened, "Title")).toHaveValue(updated);
+    const other = await selectCase(page, record, "other", "other");
+    await expect(astroField(other, "Title")).toHaveValue("Separate offer");
     await frameShowing(
       page,
       '[data-d3-case="hero"] h1',

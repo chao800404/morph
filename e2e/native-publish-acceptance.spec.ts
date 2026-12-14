@@ -24,6 +24,7 @@ import {
 import {
   removeThemeFiles,
   themeScopeFromEditorPath,
+  themeSourceGeneration,
   writeThemeFiles,
 } from "./native-compat";
 
@@ -225,7 +226,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     await page.context().close();
   });
 
-  test("keeps the build paired with its sealed content in Build Preview, and refuses to publish its static HTML", async ({
+  test("keeps Build Preview sealed and refuses static HTML from an uncertified custom build config", async ({
     page,
     browser,
   }) => {
@@ -435,7 +436,31 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       304,
     );
     expect((await site("/about/index.html")).body).toBe(a.body);
-    const b = await release("fixed-b-" + randomUUID());
+    for (const cookie of [
+      undefined,
+      "session=member-a",
+      "session=member-b",
+      undefined,
+    ]) {
+      const response = await storefrontRequest(
+        origin,
+        SSG_ROUTE,
+        undefined,
+        cookie,
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(a.body);
+      expect(response.headers.get("cache-control")).toBe(
+        cookie ? "private, no-store" : "private, no-cache",
+      );
+      expect(response.headers.get("cdn-cache-control")).toBe("no-store");
+      expect(response.headers.get("cloudflare-cdn-cache-control")).toBe(
+        "no-store",
+      );
+      expect(response.headers.has("set-cookie")).toBe(false);
+    }
+    const second = "fixed-b-" + randomUUID();
+    const b = await release(second);
     expect(b.tag).not.toBe(a.tag);
     expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
       200,
@@ -464,6 +489,122 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect(renderedAt((await site(SSG_ROUTE)).body)).not.toBe(
       renderedAt(ssr.body),
     );
-    expect((await site("/about/index.html")).body).not.toContain(first);
+    for (const tag of [a.tag, b.tag]) {
+      expect(tag).toBeTruthy();
+      const fresh = await storefrontRequest(origin, SSG_ROUTE, tag!);
+      expect(fresh.status).toBe(200);
+      expect(fresh.headers.get("etag")).not.toBe(tag);
+    }
+    const index = await site("/about/index.html");
+    expect(index.body).not.toContain(first);
+    expect(index.body).not.toContain(second);
+  });
+
+  test("omits a hidden newsletter from published SSG HTML and restores it on rollback", async ({
+    page,
+  }) => {
+    const origin = `http://native-ssg.localhost:${new URL(test.info().project.use.baseURL!).port}`;
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Hide traces all content reads. Use only the Starter routes here;
+    // the probes above intentionally serialize the complete slots object.
+    const removed = await removeThemeFiles(
+      page,
+      scope!,
+      OWN_PATHS.filter((path) => path.startsWith("src/routes/")),
+    );
+    expect(removed.success, JSON.stringify(removed)).toBe(true);
+    const saved = await writeThemeFiles(page, scope!, [
+      {
+        path: "vite.config.ts",
+        content: OWN_VITE_CONFIG.replace(
+          'import tailwindcss from "@tailwindcss/vite";',
+          "",
+        )
+          .replace("tailwindcss(),", "")
+          .replace(JSON.stringify(SSG_ROUTE), '"/"'),
+      },
+    ]);
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
+    const newsletter = "starter-newsletter";
+    const heading = "newsletter-" + randomUUID();
+    const newsletterDraft = async () => {
+      const { templates } = await editorContext(page, scope!);
+      const home = templates.find((t) =>
+        t.document.sections.some((s) => s.id === "starter-hero"),
+      );
+      if (!home) throw new Error("Missing home draft");
+      return {
+        home,
+        section: home.document.sections.find((s) => s.id === newsletter),
+      };
+    };
+    const writeNewsletter = async (props: Record<string, unknown>) => {
+      const { home } = await newsletterDraft();
+      const result = await serverFn(
+        page,
+        THEMES,
+        "updateStorefrontThemeSectionProps",
+        {
+          ...scope!,
+          templateId: home.id,
+          sectionId: newsletter,
+          props,
+          expectedDraftGeneration: home.draftGeneration,
+          expectedSourceGeneration: await themeSourceGeneration(page, scope!),
+        },
+      );
+      expect(result, JSON.stringify(result)).toMatchObject({ success: true });
+    };
+
+    const releaseHome = async (marker: string) => {
+      await openEditor(page);
+      await editHero(page, marker);
+      await publish(page);
+      const id = await latestRelease(page, scope!);
+      await harness!.serveActiveRelease(marker, id, origin);
+      const index = await storefrontRequest(origin, "/index.html");
+      expect(index.status).toBe(200);
+      const html = await index.text();
+      expect(html).toContain(marker);
+      expect((await storefrontFetcher(origin)("/")).body).toBe(html);
+      expect(index.headers.get("etag")).toBeTruthy();
+      expect(
+        (await storefrontRequest(origin, "/", index.headers.get("etag")!))
+          .status,
+      ).toBe(304);
+      return { id, html, marker };
+    };
+    await writeNewsletter({ heading });
+    expect((await newsletterDraft()).section?.props?.heading).toBe(heading);
+    const shown = await releaseHome("shown-" + randomUUID());
+    expect(shown.html).toContain(heading);
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await writeNewsletter({ enabled: false });
+    expect((await newsletterDraft()).section?.enabled).toBe(false);
+    const hidden = await releaseHome("hidden-" + randomUUID());
+    for (const text of [
+      heading,
+      "Stay connected",
+      "Join our newsletter",
+      "Enter your email",
+    ]) {
+      expect(hidden.html).not.toContain(text);
+    }
+    const rollback = await serverFn(
+      page,
+      RELEASES,
+      "activateStorefrontRelease",
+      {
+        storefrontId: scope!.storefrontId,
+        releaseId: shown.id,
+        expectedActiveReleaseId: hidden.id,
+      },
+    );
+    expect(rollback).toMatchObject({ success: true });
+    await harness!.serveActiveRelease(shown.marker, shown.id, origin);
+    expect((await storefrontFetcher(origin)("/index.html")).body).toBe(
+      shown.html,
+    );
+    await writeNewsletter({ enabled: true });
   });
 });
