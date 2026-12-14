@@ -24,6 +24,7 @@ import {
 import {
   removeThemeFiles,
   themeScopeFromEditorPath,
+  themeSourceGeneration,
   writeThemeFiles,
 } from "./native-compat";
 
@@ -225,7 +226,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     await page.context().close();
   });
 
-  test("keeps the build paired with its sealed content in Build Preview, and refuses to publish its static HTML", async ({
+  test("keeps Build Preview sealed and refuses static HTML from an uncertified custom build config", async ({
     page,
     browser,
   }) => {
@@ -406,6 +407,36 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     })) as { success: boolean; message?: string; data?: { id: string } };
     expect(domain.success, domain.message).toBe(true);
     domainId = domain.data!.id;
+    const newsletter = "starter-newsletter";
+    const heading = "newsletter-" + randomUUID();
+    const newsletterDraft = async () => {
+      const { templates } = await editorContext(page, scope!);
+      const home = templates.find((t) =>
+        t.document.sections.some((s) => s.id === "starter-hero"),
+      );
+      if (!home) throw new Error("Missing home draft");
+      return {
+        home,
+        section: home.document.sections.find((s) => s.id === newsletter),
+      };
+    };
+    const writeNewsletter = async (props: Record<string, unknown>) => {
+      const { home } = await newsletterDraft();
+      const result = await serverFn(
+        page,
+        THEMES,
+        "updateStorefrontThemeSectionProps",
+        {
+          ...scope!,
+          templateId: home.id,
+          sectionId: newsletter,
+          props,
+          expectedDraftGeneration: home.draftGeneration,
+          expectedSourceGeneration: await themeSourceGeneration(page, scope!),
+        },
+      );
+      expect(result, JSON.stringify(result)).toMatchObject({ success: true });
+    };
     const changeConfig = async (content: string) => {
       await page.goto("/", { waitUntil: "domcontentloaded" });
       const saved = await writeThemeFiles(page, scope!, [
@@ -427,7 +458,12 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       expect((await site(ROUTE)).body).toContain(marker);
       return { id, body, tag: html.headers.get("etag") };
     };
-    await changeConfig(OWN_VITE_CONFIG);
+    await changeConfig(
+      OWN_VITE_CONFIG.replace("pages: [", 'pages: [{ path: "/" }, '),
+    );
+    await writeNewsletter({ heading });
+    expect((await newsletterDraft()).section?.props?.heading).toBe(heading);
+    await openEditor(page);
     const first = "fixed-a-" + randomUUID();
     const a = await release(first);
     expect(a.tag).toBeTruthy();
@@ -435,7 +471,51 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       304,
     );
     expect((await site("/about/index.html")).body).toBe(a.body);
-    const b = await release("fixed-b-" + randomUUID());
+    const visible = await storefrontRequest(origin, "/index.html");
+    expect(visible.status).toBe(200);
+    expect(await visible.text()).toContain(heading);
+    for (const cookie of [
+      undefined,
+      "session=member-a",
+      "session=member-b",
+      undefined,
+    ]) {
+      const response = await storefrontRequest(
+        origin,
+        SSG_ROUTE,
+        undefined,
+        cookie,
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(a.body);
+      expect(response.headers.get("cache-control")).toBe(
+        cookie ? "private, no-store" : "private, no-cache",
+      );
+      expect(response.headers.get("cdn-cache-control")).toBe("no-store");
+      expect(response.headers.get("cloudflare-cdn-cache-control")).toBe(
+        "no-store",
+      );
+      expect(response.headers.has("set-cookie")).toBe(false);
+    }
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await writeNewsletter({ enabled: false });
+    expect((await newsletterDraft()).section?.enabled).toBe(false);
+    await openEditor(page);
+    const second = "fixed-b-" + randomUUID();
+    const b = await release(second);
+    const hidden = await storefrontRequest(origin, "/index.html");
+    expect(hidden.status).toBe(200);
+    const hiddenHtml = await hidden.text();
+    expect(hiddenHtml).toContain(second);
+    for (const text of [
+      heading,
+      "Stay connected",
+      "Join our newsletter",
+      "Enter your email",
+    ]) {
+      expect(hiddenHtml).not.toContain(text);
+    }
+    expect((await site("/")).body).toBe(hiddenHtml);
     expect(b.tag).not.toBe(a.tag);
     expect((await storefrontRequest(origin, SSG_ROUTE, a.tag!)).status).toBe(
       200,
@@ -453,6 +533,7 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect(rollback).toMatchObject({ success: true });
     await harness!.serveActiveRelease(first, a.id, origin);
     expect((await site(SSG_ROUTE)).body).toBe(a.body);
+    expect((await site("/index.html")).body).toContain(heading);
     await changeConfig(
       OWN_VITE_CONFIG.replace(
         /tanstackStart\(\{[\s\S]*?\}\),/,
@@ -464,6 +545,14 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect(renderedAt((await site(SSG_ROUTE)).body)).not.toBe(
       renderedAt(ssr.body),
     );
-    expect((await site("/about/index.html")).body).not.toContain(first);
+    for (const tag of [a.tag, b.tag]) {
+      expect(tag).toBeTruthy();
+      const fresh = await storefrontRequest(origin, SSG_ROUTE, tag!);
+      expect(fresh.status).toBe(200);
+      expect(fresh.headers.get("etag")).not.toBe(tag);
+    }
+    const index = await site("/about/index.html");
+    expect(index.body).not.toContain(first);
+    expect(index.body).not.toContain(second);
   });
 });

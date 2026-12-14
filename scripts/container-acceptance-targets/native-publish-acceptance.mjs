@@ -17,7 +17,7 @@
 export const TARGET = Object.freeze({
   file: "native-publish-acceptance.spec.ts",
   titles: Object.freeze([
-    "a native Start build that prerenders, from Code to a refused publish › keeps the build paired with its sealed content in Build Preview, and refuses to publish its static HTML",
+    "a native Start build that prerenders, from Code to a refused publish › keeps Build Preview sealed and refuses static HTML from an uncertified custom build config",
     "a native Start build that prerenders, from Code to a refused publish › publishes sealed fixed pages, rolls back, and returns about to SSR",
   ]),
 });

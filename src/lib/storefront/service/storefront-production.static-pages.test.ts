@@ -382,7 +382,30 @@ describe("registered static pages on the production storefront", () => {
     }
   });
 
-  it("isolates anonymous, member A and member B responses sequentially on the same URL", async () => {
+  it("keeps the registered page private across anonymous, member A and member B visits", async () => {
+    const { service: core, theme } = service();
+    for (const cookie of [
+      undefined,
+      "session=member-a",
+      "session=member-b",
+      undefined,
+    ]) {
+      const res = await core.handleRequest(
+        req("/about", cookie ? { headers: { cookie } } : undefined),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe(ABOUT_HTML);
+      expect(res.headers.get("Cache-Control")).toBe(
+        cookie ? "private, no-store" : "private, no-cache",
+      );
+      expect(res.headers.get("CDN-Cache-Control")).toBe("no-store");
+      expect(res.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
+      expect(res.headers.has("Set-Cookie")).toBe(false);
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("isolates anonymous and member responses on the SSR account route", async () => {
     const theme = {
       kind: "local-direct",
       handle: vi.fn(async ({ request }: { request: Request }) => {
@@ -396,7 +419,9 @@ describe("registered static pages on the production storefront", () => {
               "cache-control": "public, max-age=3600",
               "cdn-cache-control": "max-age=3600",
               "cloudflare-cdn-cache-control": "max-age=3600",
-              ...(cookie === "anonymous" ? {} : { "set-cookie": `${cookie}; Path=/` }),
+              ...(cookie === "anonymous"
+                ? {}
+                : { "set-cookie": `${cookie}; Path=/` }),
             },
           }),
         };

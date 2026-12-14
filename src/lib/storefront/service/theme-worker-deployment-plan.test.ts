@@ -1,3 +1,4 @@
+import { releaseWorkerMatchEnabled } from "./theme-worker-build-match";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
@@ -1311,7 +1312,7 @@ describe("the Wrangler key contract's admission boundary", () => {
       });
     });
 
-    it("deploys Start SSG with static HTML excluded and run_worker_first enabled, and deploys clean SSR after switching back", () => {
+    it("excludes registered SSG HTML and only enables Worker-first dispatch with build match", () => {
       const verification = "runtime/client/google1234.html";
       const aboutPath = "runtime/client/about/index.html";
       const ssgManifest = {
@@ -1343,15 +1344,31 @@ describe("the Wrangler key contract's admission boundary", () => {
       if (!ssg.success) throw new Error(ssg.message);
       expect(ssg.plan.assets.map(a=>a.artifactPath)).toContain(verification);
       expect(ssg.plan.assets.map((a) => a.artifactPath)).not.toContain(aboutPath);
-      expect(
-        wranglerDeployConfig(ssg.plan, { themeBuildId: "bld_ssg" }).assets,
-      ).toMatchObject({ run_worker_first: true });
-
       const ssr = planFor(fixture, "production");
       if (!ssr.success) throw new Error(ssr.message);
-      expect(
-        wranglerDeployConfig(ssr.plan, { themeBuildId: "bld_ssr" }).assets,
-      ).toMatchObject({ run_worker_first: true });
+      expect(ssr.plan.assets.map((a) => a.artifactPath)).not.toContain(
+        aboutPath,
+      );
+      for (const plan of [ssg.plan, ssr.plan]) {
+        for (const [environment, flag, expected] of [
+          ["production", "1", false],
+          ["staging", "0", false],
+          ["staging", "1", true],
+        ] as const) {
+          const enabled = releaseWorkerMatchEnabled({
+            ENVIRONMENT: environment,
+            MORPH_RELEASE_WORKER_MATCH: flag,
+          });
+          expect(enabled).toBe(expected);
+          const config = wranglerDeployConfig(
+            plan,
+            enabled ? { themeBuildId: "bld_fixture" } : undefined,
+          );
+          if (expected)
+            expect(config.assets).toMatchObject({ run_worker_first: true });
+          else expect(config.assets).not.toHaveProperty("run_worker_first");
+        }
+      }
     });
   });
 });
