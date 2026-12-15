@@ -915,6 +915,87 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 
 ---
 
+### 1.8 支援所有原生寫法、集合 v1 與 Cloudflare 能力範圍（2026-12-15，使用者決定）
+
+**方向（使用者 2026-12-15）。** Astro 與 TanStack Start 的所有框架原生寫法都要支援。`docs/astro-theme-plan.md` §1 的「不包含」與 §4.3 的已知缺口，從可以接受的限制改為待辦；原本「有實際需求再做」的分類作廢。本節延伸 1.2 與 1.6，不取代它們。細節與交付順序在 handoff `2026-12-12/codex-handoff-3days.md` §10.10、§10.11（不在 repo）；決策紀錄 `2026-11-29/decisions-2026-12-10-followups.md`。
+
+**範圍定義：原生寫法 ≠ Wrangler 設定全開（範圍 A）。**
+
+- 原生寫法指框架的原生語法。Cloudflare 能執行的框架寫法與平台能力都要支援。
+- 帳號、資源、網域與密鑰值由 Morph 配置。Theme 可以宣告需求（例如一個 KV binding、一個 secret 名稱），由 Morph 建立並綁定。
+- Theme 不指定 `account_id`、外部 `configPath` 或密鑰值。
+- 不做「BYO Cloudflare 帳號」（範圍 B）：在一個商家一個部署的模式下，資源本來就在商家自己的帳號裡；B 只會繞過版本、回滾、隔離與內容封存的檢查。
+
+**拒絕的三分類（原生寫法對照表，handoff `2026-12-15/native-syntax-matrix.md`）。**
+
+| 類別 | 判斷標準 | 誰決定 |
+|---|---|---|
+| ① 要支援 | 框架原生寫法或 Cloudflare 能力，Morph 尚未接上。實作前可以保留「先驗證輸出正確」的暫時檢查 | 排程 |
+| ② 保留拒絕 | **放行會造成越權或發布錯誤**，不是「現在不支援」。包括帳號與密鑰、隔離、內容快照、Hide、產物與證明、保留路徑、工具鏈夾具 | 使用者已同意此版全部 ②，新增或改動要重新確認 |
+| ③ 平台做不到 | 必須附 Cloudflare 官方文件或最小可重現實測；能用其他 Cloudflare 服務替代的不算；記錄重審日期 | 使用者逐項確認 |
+
+- experimental adapter 選項、未知 Wrangler 鍵、`shape`／`viteEnvironment`、部分 `configPath`、`triggers`、`queues`、`limits`、`placement` 從 ② 移到 ①。
+- `tail_consumers`、`logpush`（日誌去向）由使用者決定。
+- 目前沒有任何項目被歸為 ③。
+- ISR 是延後，不是 ③。延後條件：Start 與 Astro 都有可信的渲染完成信號（失敗時不回 200），並且有單一商家可用的版本驗證方案（build match）。
+
+**已同意的三項修正。**
+
+- `vite.server.proxy`／`preview.proxy` 只加非阻擋警告；預覽容器的出站拒絕不變。目前 Live Preview 拒絕所有對外 HTTP／HTTPS，所以 Theme 正常呼叫外部 API 時，在預覽中會失敗、在正式環境可以用。另立待辦「預覽對外允許清單」：預設全擋，每個目的地由使用者核准。
+- `.env.example`／`.sample`／`.template` 不納入建置、不擋建置；`.npmrc` 改成平台忽略並警告，不列出內容。
+- 拒絕檢查不用純文字比對（例如 `configPath`），改用 AST，避免誤判註解。
+
+**平台服務。** 先排 Images → Sessions → Worker cache → auxiliaryWorkers（auxiliaryWorkers 視需求）。每項實作前先交設計：資源、配額、費用上限、隔離、回滾；配額在正式開放前定案。
+
+- Images：區分建置期轉圖（Astro `compile`，需要 Theme 依賴安裝）與執行期的計費 binding。
+- Sessions：設計先評估 Astro 官方 Cloudflare 做法（KV），要偏離必須寫出理由。
+- 其他 Cloudflare 能力（D1、R2、KV、Durable Objects、Queues、Cron、Hyperdrive、Vectorize、Service Bindings、AI、Workflows 等）先做完整的「Cloudflare 能力 × Astro／Start 寫法」盤點，分成 v1、後續、需要使用者決定，**盤點後再排期，不承諾同時做**。
+
+**集合 v1（2026-12-15 凍結）。** 網站內容（案例、部落格等）由 Morph 提供，Theme 中的 JSON 資料檔之後可以移除。
+
+- **兩層 API，不是兩套**：
+  - 核心 `@morph/sdk` 的 `morph.collections`（Start 直接使用）；
+  - Astro 轉接 `morphLoader()`，作者使用官方 `defineCollection` 與 `getCollection`；
+  - 兩者讀同一份封存資料。
+- **schema 只定義一次**：在 Theme 程式碼中，使用和 `.fields.ts` 相同的欄位型別，loader 自動提供 Astro schema。
+- **後台**：Online Store 底下依宣告動態列出集合，列表與表單自動產生，表單重用 Design 的欄位編輯元件。
+- **資料模型規則**：
+  - 集合資料是唯一來源，寫入路徑和頁面覆寫分開；
+  - 預覽讀草稿，發布讀封存，草稿不進線上網站；
+  - 清單改變後，舊建置必須被拒；
+  - 第一版只支援新增欄位與可自動轉換的變更，破壞性的 schema 變更一律拒絕，不做遷移引擎。
+- **先打通一條最窄的完整流程**：一個 `cases` 集合，在不需要外部套件的測試 Theme 上走完：
+  1. schema；
+  2. 後台表單；
+  3. 草稿／發布；
+  4. 封存；
+  5. `getStaticPaths`；
+  6. 發布；
+  7. Design 單筆編輯；
+  8. 清單改變；
+  9. 回滾。
+
+  跑通後才做第二個集合。
+- **JSON 資料**：Theme 自己的 JSON（`import` 加上 `getStaticPaths`）仍是支援的寫法，只能在 Code 修改。Design 顯示「來自 JSON 檔」並提供在 Code 打開檔案的按鈕；追不到來源時不猜。
+- **估時**：原本的「約一週」只涵蓋 `getStaticPaths` 讀封存，已作廢；集合 v1 加上依賴安裝是數週級，設計完成後重新估。
+
+**新前置項目：Theme 依賴安裝。** 實際網站試做（2026-12-15，本機副本）在載入設定檔時就失敗：建置容器不安裝 Theme 自己的 `package.json` 依賴。這是原生寫法最基本的缺口，列入 ①，要先交設計：
+
+- 依 lockfile 精確安裝，在有網路的隔離階段下載；
+- postinstall 與 GitHub 依賴的安全邊界；
+- 快取與上限；
+- 依賴納入 build match 與 revision。
+
+**交付順序（2026-12-15）。**
+
+1. 上述三項修正。
+2. 集合 v1 設計、依賴安裝設計、JSON 正面建置測試，三者並行；設計審查通過後才實作。
+3. 對照表補上 ② 的性質與移回條件。
+4. Cloudflare 能力盤點，交使用者排期。
+5. 集合 v1 完整流程。
+6. 依賴安裝，之後以實際網站驗收。
+7. 平台服務依序處理，每項先交設計。
+
 ## 2. Architecture Direction
 
 Morph 不採用「所有 storefront presentation 都由固定 section schema 決定」的架構。
