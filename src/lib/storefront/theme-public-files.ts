@@ -94,7 +94,11 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
   },
   ico: {
     mimeType: "image/x-icon",
-    matches: (bytes) => startsWith(bytes, [0x00, 0x00, 0x01, 0x00]),
+    // An icon directory, or a PNG saved under the .ico name: favicon tools
+    // write the latter and browsers decode an icon by its bytes. A PNG is a
+    // format this table already holds, so nothing new is admitted.
+    matches: (bytes) =>
+      startsWith(bytes, [0x00, 0x00, 0x01, 0x00]) || PNG.matches(bytes),
   },
   woff: {
     mimeType: "font/woff",

@@ -158,6 +158,22 @@ describe("themePublicBytesMatch", () => {
     );
   });
 
+  it("accepts a favicon.ico that is a PNG, which tools write and browsers show", () => {
+    // Favicon generators and editors save a PNG under the .ico name; every
+    // browser decodes an icon by its bytes. A PNG is a format public/
+    // already holds, so the file is as inert under this name as under .png.
+    expect(themePublicBytesMatch("public/favicon.ico", PNG)).toBe(true);
+    expect(
+      themePublicBytesMatch("public/favicon.ico", bytes(0, 0, 1, 0, 1, 0)),
+    ).toBe(true);
+    expect(
+      themePublicBytesMatch("public/favicon.ico", text("<svg onload=x>")),
+    ).toBe(false);
+    expect(
+      themePublicBytesMatch("public/favicon.ico", bytes(0xff, 0xd8, 0xff)),
+    ).toBe(false);
+  });
+
   it("refuses bytes that are something else under an image's name", () => {
     expect(themePublicBytesMatch("public/a.jpg", PNG)).toBe(false);
     expect(themePublicBytesMatch("public/a.png", text("<svg onload=x>"))).toBe(
