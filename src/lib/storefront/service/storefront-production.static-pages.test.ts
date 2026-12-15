@@ -883,3 +883,38 @@ it("prevents a Theme script from expanding its service worker scope", async () =
   expect(response.status).toBe(200);
   expect(response.headers.has("Service-Worker-Allowed")).toBe(false);
 });
+
+it("guards release prefixes before serving assets or rendering the Theme", async () => {
+  const deps = resolverDeps(manifest(null));
+  const active = await deps.releaseDal!.getActive("sf_1");
+  const releaseDal = {
+    getActive: async () => ({
+      ...active!,
+      metadata: { staffPaths: ["/member"] },
+    }),
+  };
+  const theme = runtime(),
+    bucket = r2();
+  const core = new StorefrontProductionService({
+    runtime: theme,
+    r2Bucket: bucket,
+    resolverDeps: { ...deps, releaseDal },
+  });
+  for (const path of [
+    "/member",
+    "/%6dember/a",
+    "//member/a.js",
+    "/member%2Fprivate.png",
+  ]) {
+    const res = await core.handleRequest(req(path));
+    expect(res.status).toBe(401);
+  }
+  const page = await core.handleRequest(
+    req("/member", { headers: { "sec-fetch-mode": "navigate" } }),
+  );
+  expect(page.status).toBe(303);
+  expect(page.headers.get("location")).toContain("/__morph/staff-auth/begin?");
+  expect(theme.handle).not.toHaveBeenCalled();
+  expect(bucket.get).not.toHaveBeenCalled();
+  expect((await core.handleRequest(req("/membership"))).status).toBe(200);
+});

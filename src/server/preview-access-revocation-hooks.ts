@@ -53,39 +53,35 @@ async function settle(run: () => Promise<unknown>): Promise<void> {
   }
 }
 
+async function revokeAccess(by: { sessionId: string } | { userId: string }) {
+  await Promise.all([
+    settle(async () => {
+      const { staffAccessDal } = await import("@/lib/storefront/dal/staff-access.dal");
+      await staffAccessDal.revoke(by);
+    }),
+    settle(() => revokePreviewAccessAndClose({
+      by,
+      dal: storefrontPreviewAccessDal,
+      push: pushPreviewGrantClosures,
+    })),
+  ]);
+}
+
 export function previewAccessAfterSessionDeleted(
   session: Readonly<{ id: string }>,
 ): Promise<void> {
-  return settle(() =>
-    revokePreviewAccessAndClose({
-      by: { sessionId: session.id },
-      dal: storefrontPreviewAccessDal,
-      push: pushPreviewGrantClosures,
-    }),
-  );
+  return revokeAccess({ sessionId: session.id });
 }
 
 export function previewAccessAfterUserUpdated(
   user: Readonly<{ id: string; role?: string | null; banned?: boolean | null }>,
 ): Promise<void> {
   if (!userUpdateEndsPreviewAccess(user)) return Promise.resolve();
-  return settle(() =>
-    revokePreviewAccessAndClose({
-      by: { userId: user.id },
-      dal: storefrontPreviewAccessDal,
-      push: pushPreviewGrantClosures,
-    }),
-  );
+  return revokeAccess({ userId: user.id });
 }
 
 export function previewAccessAfterUserDeleted(
   user: Readonly<{ id: string }>,
 ): Promise<void> {
-  return settle(() =>
-    revokePreviewAccessAndClose({
-      by: { userId: user.id },
-      dal: storefrontPreviewAccessDal,
-      push: pushPreviewGrantClosures,
-    }),
-  );
+  return revokeAccess({ userId: user.id });
 }

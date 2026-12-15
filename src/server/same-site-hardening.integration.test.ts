@@ -627,7 +627,7 @@ describe("customer writes on the production storefront host", () => {
     expect(await customerRows("Bare")).toBe(0);
   });
 
-  it("refuses an order transfer request from a sibling origin", async () => {
+  it.each([false, true])("refuses sibling order transfers with staff credentials (%s)", async (staff) => {
     const { service, transferHandler } = await storefrontService();
     const response = await service.handleRequest(
       new Request(
@@ -635,7 +635,7 @@ describe("customer writes on the production storefront host", () => {
         {
           method: "POST",
           headers: {
-            cookie: customerCookie,
+            cookie: staff ? "__Host-morph-staff=grant" : customerCookie,
             "sec-fetch-site": "same-site",
             origin: ADMIN_ORIGIN,
           },
@@ -680,6 +680,14 @@ describe("/api/store/* writes that carry the session cookie", () => {
     });
     expect(response.status).toBe(403);
     expect(await count("customers")).toBe(before);
+  });
+
+  it("checks the origin of a staff grant on the platform Store API", async () => {
+    const response = await claim({
+      ...sameSiteStorefront,
+      cookie: "__Host-morph-staff=grant",
+    });
+    expect(response.status).toBe(403);
   });
 
   it("does not check a write that carries no platform cookie", async () => {
@@ -1045,4 +1053,82 @@ describe("/api/store/* same-site GET allowlist through the real Store handler", 
       state.activeRequest = undefined;
     }
   });
+});
+it("binds the staff confirmation to the signed-in CMS session and revokes the grant on logout", async () => {
+  const { serveStaffAuthorization } = await import("./staff-authorization");
+  const { staffRequest } =
+    await import("@/lib/storefront/service/staff-access");
+  const host = "staff-shop.example.test";
+  const site = "staff-real-session";
+  const origin = "https://" + host;
+  const now = new Date().toISOString();
+  await d1.batch([
+    d1
+      .prepare(
+        "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES (?,?,?,'published',?,?)",
+      )
+      .bind(site, site, site, now, now),
+    d1
+      .prepare(
+        "INSERT INTO storefront_domains (id,storefront_id,hostname,status,created_at,updated_at) VALUES (?,?,?,'active',?,?)",
+      )
+      .bind(site, site, host, now, now),
+  ]);
+  const begin = await staffRequest(
+    new Request(origin + "/__morph/staff-auth/begin?return=/member", {
+      headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+    }),
+    site,
+    ADMIN_ORIGIN,
+  );
+  const binder = begin.headers.getSetCookie()[0]!.split(";")[0]!;
+  const url = begin.headers.get("location")!;
+  const confirm = (cookie: string, proof?: string) =>
+    serveStaffAuthorization(
+      new Request(url, {
+        method: proof ? "POST" : "GET",
+        headers: { cookie, origin: ADMIN_ORIGIN },
+        body: proof ? new URLSearchParams({ proof }) : undefined,
+      }),
+      state.env as never,
+    );
+  expect(new URL((await confirm("")).headers.get("location")!).pathname).toBe(
+    "/sign-in",
+  );
+  const adminCookie = sessionCookieOf(await signInOnCms(accounts.admin.email));
+  const editorCookie = sessionCookieOf(
+    await signInOnCms(accounts.editor.email),
+  );
+  expect((await confirm(editorCookie)).status).toBe(403);
+  const proof = (await (await confirm(adminCookie)).text()).match(
+    /name="proof" value="([a-f0-9]+)"/,
+  )?.[1];
+  if (!proof) throw Error("missing confirmation");
+  const other = sessionCookieOf(await signInOnCms(accounts.admin.email));
+  expect((await confirm(other, proof)).status).toBe(403);
+  const code = await confirm(adminCookie, proof);
+  expect(code.status).toBe(303);
+  const redeemed = await staffRequest(
+    new Request(code.headers.get("location")!, { headers: { cookie: binder } }),
+    site,
+    ADMIN_ORIGIN,
+  );
+  const cookie = redeemed.headers
+    .getSetCookie()
+    .find((line) => line.startsWith("__Host-morph-staff="))!
+    .split(";")[0]!;
+  const viewer = () =>
+    staffRequest(
+      new Request(origin + "/__morph/api/v1/auth/viewer", {
+        headers: { cookie, origin, "X-Morph-Request": "1" },
+      }),
+      site,
+      ADMIN_ORIGIN,
+    );
+  expect(await (await viewer()).json()).toEqual({ id: accounts.admin.id });
+  const { createAuth } = await import("@/auth");
+  await createAuth(state.env as never, ADMIN_ORIGIN).api.signOut({
+    headers: new Headers({ cookie: adminCookie }),
+  });
+  expect((await viewer()).status).toBe(401);
 });

@@ -1085,3 +1085,43 @@ export const storefrontContentPublicationItems = sqliteTable(
     ),
   ],
 );
+
+// Staff access is distinct from preview authority. All times are Unix ms.
+export const staffExchanges = sqliteTable(
+  "storefront_staff_access_exchanges",
+  {
+    flow: text("flow").primaryKey(),
+    codeHash: text("code_hash").notNull().unique(),
+    binderHash: text("binder_hash").notNull(),
+    sessionId: text("session_id").notNull(),
+    userId: text("user_id").notNull(),
+    domainId: text("domain_id").notNull(),
+    storefrontId: text("storefront_id").notNull(),
+    hostname: text("hostname").notNull(),
+    returnPath: text("return_path").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    consumedAt: integer("consumed_at"),
+    revokedAt: integer("revoked_at"),
+  },
+  (table) => [
+    index("staff_exchange_user").on(table.userId),
+    index("staff_exchange_session").on(table.sessionId),
+    index("staff_exchange_expiry").on(table.expiresAt),
+  ],
+);
+
+export const staffGrants = sqliteTable(
+  "storefront_staff_access_grants",
+  {
+    id: text("id").primaryKey(),
+    flow: text("flow")
+      .notNull()
+      .unique()
+      .references(() => staffExchanges.flow, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    sessionId: text("session_id").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    revokedAt: integer("revoked_at"),
+  },
+  (table) => [index("staff_grant_expiry").on(table.expiresAt)],
+);

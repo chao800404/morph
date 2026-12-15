@@ -1,5 +1,6 @@
+import { protectedPath } from "../staff-paths";
 import { isRootServiceWorkerRequest, isPlatformPath, retireRootServiceWorker } from "../storefront-path";
-import { dispatchApi } from "./storefront-api";
+import { dispatchApi, grantCookie } from "./storefront-api";
 import { independentPublicHtml } from "../theme-framework/native-start-ssg";
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
@@ -322,6 +323,8 @@ function withStaticPageCachePolicy(
 }
 
 export type StorefrontProductionServiceOptions = Readonly<{
+  verifyStaff?: (token: string, site: string, host: string) => Promise<import("./storefront-api").StaffPrincipal | null>;
+  staffHandler?: (request: Request, site: string) => Promise<Response>;
   astroThemes?: boolean;
   runtime: ThemeRuntime;
   r2Bucket?: R2BucketLike;
@@ -402,6 +405,16 @@ export class StorefrontProductionService {
 
     const resolved = resolution.value;
     if (isPlatformPath(url.pathname)) {
+      if (this.options.staffHandler && resolved.hostname === url.hostname) {
+        try {
+          return await this.options.staffHandler(request, resolved.storefrontId);
+        } catch {
+          return Response.json({ code: "unavailable", message: "Service unavailable." }, {
+            status: 503,
+            headers: { "Cache-Control": "private, no-store", Vary: "Cookie, Authorization" },
+          });
+        }
+      }
       return dispatchApi(request, { storefrontId: resolved.storefrontId });
     }
     if (isRootServiceWorkerRequest(request, url.pathname)) {
@@ -524,6 +537,27 @@ export class StorefrontProductionService {
       return this.servePublishedMedia(request, mediaAssetId, resolved);
     }
 
+    if (resolved.staffPaths?.length && protectedPath(url.pathname, resolved.staffPaths)) {
+      const token = grantCookie(request);
+      const valid = token && url.protocol === "https:" && !url.port &&
+        url.hostname === resolved.hostname && !request.headers.has("authorization")
+        && await this.options.verifyStaff?.(token, resolved.storefrontId, resolved.hostname);
+      if (!valid) {
+        const headers = new Headers({ "cache-control": "private, no-store", vary: "Cookie, Authorization" });
+        if (request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate") {
+          const begin = new URL("/__morph/staff-auth/begin", url.origin);
+          begin.searchParams.set("return", url.pathname + url.search);
+          headers.set("location", begin.href);
+          return new Response(null, { status: 303, headers });
+        }
+        return new Response(null, { status: 401, headers });
+      }
+      return privateSameOriginResponse(await this.serveTheme(request, url, resolved));
+    }
+    return this.serveTheme(request, url, resolved);
+  }
+
+  private async serveTheme(request: Request, url: URL, resolved: ResolvedStorefrontHost): Promise<Response> {
     if (resolved.manifest.compilerId === "astro-native" &&
         resolved.manifest.runtime?.kind !== "cloudflare-worker") {
       return serveStaticAstro(request, {

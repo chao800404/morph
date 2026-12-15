@@ -3,7 +3,7 @@ import {
   isServiceWorkerRequest,
 } from "../storefront-path";
 
-const staffScopes = [
+export const staffScopes = [
   "auth:viewer",
   "storage:read",
   "storage:write",
@@ -117,7 +117,7 @@ function auditOrigin(headers: Headers) {
   return "invalid";
 }
 
-function grantCookie(r: Request) {
+export function grantCookie(r: Request) {
   const matches = (r.headers.get("cookie") ?? "")
     .split(";")
     .map((c) => c.trim())
@@ -154,6 +154,7 @@ export async function dispatchApi(
       );
     if (options.preview)
       return failure(403, "preview_unavailable", "此功能在發布後的網站使用");
+    route = routes.find((r) => r.path === url.pathname)?.path ?? null;
     const target =
       routes.find((r) => r.method === method && r.path === url.pathname) ??
       (method === "HEAD"
@@ -217,12 +218,27 @@ export async function dispatchApi(
     origin: auditOrigin(request.headers),
     status: response.status,
   };
+  let auditTimeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (options.audit) await options.audit(event);
-    else if (event.status !== 404)
+    if (options.audit)
+      await Promise.race([
+        options.audit(event),
+        new Promise<never>((_, reject) => {
+          auditTimeout = setTimeout(
+            () => reject(new Error("audit timeout")),
+            1000,
+          );
+        }),
+      ]);
+    else if (event.route !== null || event.status !== 404)
       console.info("[storefront-api]", JSON.stringify(event));
   } catch {
-    response = failure(500, "internal_error", "Request failed.");
+    // A committed mutation cannot be rolled back by the audit sink.
+    console.error("[storefront-api] audit failed", { route, method });
+    if (method === "GET" || method === "HEAD")
+      response = failure(500, "internal_error", "Request failed.");
+  } finally {
+    clearTimeout(auditTimeout);
   }
   const headers = new Headers(response.headers);
   for (const key of [...headers.keys()])

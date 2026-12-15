@@ -146,7 +146,10 @@ it("refuses reserved source, output and captured routes", () => {
   expect(checkThemePublicPath("public/__morph/api/v1/x.png").ok).toBe(false);
   for (const path of [
     "src/pages/__morph/index.astro",
-    "src/routes/__morph/api/v1/x.ts",
+    "src/routes/[__morph]/x.ts",
+    "src/routes/[_]_morph/x.ts",
+    "src/routes/[__morph].api.tsx",
+    "src/routes/__morph.lazy.tsx",
     "public/__morph/api/v1/x",
     "runtime/client/__morph/x.html",
   ])
@@ -312,4 +315,62 @@ it("suppresses anonymous 404 console noise but preserves explicit audit events",
   } finally {
     log.mockRestore();
   }
+});
+
+it("allows Start pathless layouts and unrelated flat routes", () => {
+  expect(() =>
+    assertNoPlatformRoutes({
+      files: [
+        { path: "src/routes/__morph/api/v1/x.ts" },
+        { path: "src/routes/[__morphology].tsx" },
+      ],
+    }),
+  ).not.toThrow();
+});
+
+it("logs wrong methods and matched 404s", async () => {
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const options = { storefrontId: "store" };
+    await dispatchApi(
+      new Request(origin + endpoint, {
+        method: "POST",
+        headers: { origin: "https://other.example.com" },
+      }),
+      options,
+    );
+    await dispatchApi(new Request(origin + endpoint), options, [
+      {
+        method: "GET",
+        path: endpoint,
+        access: "public",
+        handle: async () => new Response(null, { status: 404 }),
+      },
+    ]);
+    expect(log).toHaveBeenCalledTimes(2);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("does not invite retries after a committed write if audit fails", async () => {
+  const { verify, audit } = fixture();
+  verify.mockResolvedValueOnce({ ...viewer, scopes: ["storage:write"] });
+  audit.mockRejectedValueOnce(new Error("audit offline"));
+  const result = await dispatchApi(
+    new Request(origin + endpoint, {
+      method: "POST",
+      headers: { ...same, cookie: "__Host-morph-staff=fixture" },
+    }),
+    { verify, audit, storefrontId: "store", reserve: async () => true },
+    [
+      {
+        path: endpoint,
+        method: "POST",
+        access: "cookie:storage:write",
+        handle: async () => new Response(null, { status: 201 }),
+      },
+    ],
+  );
+  expect(result.status).toBe(201);
 });

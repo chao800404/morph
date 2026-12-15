@@ -1,3 +1,4 @@
+import { sealStaffPaths } from "../staff-paths";
 import { assertNoPersistedPlatformRoutes, assertNoPlatformRoutes } from "../storefront-path";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
@@ -3529,7 +3530,7 @@ export const storefrontThemeDal = {
       sourceRevisionId: string,
     ) => Promise<readonly { path: string; content: string | null }[]>;
   }) {
-    const releaseMetadata = withReleaseNote(null, data.note);
+    const noteMetadata = withReleaseNote(null, data.note);
     const db = await getDb();
     const [template] = await db
       .select({
@@ -3692,6 +3693,11 @@ export const storefrontThemeDal = {
     await data.verifySourceRevision(sourceRevisionId);
     assertNoPlatformRoutes({ routeManifest: build.routeManifestJson });
     assertNoPersistedPlatformRoutes(build.manifestJson);
+    const sealedFiles = await data.readSourceRevisionFiles(sourceRevisionId);
+    const staffPaths = sealStaffPaths(sealedFiles, build.manifestJson);
+    const releaseMetadata = staffPaths.length
+      ? { ...noteMetadata, staffPaths }
+      : noteMetadata;
 
     // A route's own document is sealed only while the source this publish
     // seals still has that page. Deleting a page keeps its document, and an
@@ -3719,9 +3725,7 @@ export const storefrontThemeDal = {
       if (!capability.ok) {
         return { ok: false, judged: false, reason: capability.reason };
       }
-      sealedSourceTextFiles ??= (
-        await data.readSourceRevisionFiles(sourceRevisionId)
-      ).filter(
+      sealedSourceTextFiles ??= sealedFiles.filter(
         (file): file is { path: string; content: string } =>
           typeof file.content === "string",
       );
@@ -4188,7 +4192,7 @@ export const storefrontThemeDal = {
           // D3 (M3b): judged on this build's source revision with the plan
           // the build guarded its pages by, and the guard it records.
           judged = await findAstroPublishHiddenSectionProblems({
-            files: await data.readSourceRevisionFiles(sourceRevisionId),
+            files: sealedFiles,
             buildGuardVersion: buildAstroHideGuardVersion(
               build.compilerVersion,
             ),
@@ -4205,7 +4209,7 @@ export const storefrontThemeDal = {
           });
         } else if (sourceChecked.length > 0) {
           const revisionFiles =
-            await data.readSourceRevisionFiles(sourceRevisionId);
+            sealedFiles;
           const textFiles = revisionFiles.filter(
             (file): file is { path: string; content: string } =>
               typeof file.content === "string",

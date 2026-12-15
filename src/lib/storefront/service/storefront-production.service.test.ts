@@ -2149,6 +2149,8 @@ describe("Theme Worker responses on the public storefront", () => {
       "better-auth.session_token=planted; Path=/; HttpOnly",
       "__Secure-better-auth.session_token=planted; Path=/; Secure",
       "__Host-better-auth.session_data=planted; Path=/; Secure",
+      "__Host-morph-staff=planted; Path=/; Secure",
+      "__Host-morph-staffb-abc=planted; Path=/; Secure",
       "better-auth-dont_remember=planted; Path=/",
       "verify_access=planted; Path=/",
     ];
