@@ -11,6 +11,7 @@ import {
   BUILD_PREVIEW_EXECUTOR_ANSWERED,
   BUILD_PREVIEW_EXECUTOR_HEADER,
   BUILD_PREVIEW_EXECUTOR_NOT_RUNNING,
+  BUILD_PREVIEW_START_CONTENT_TYPE,
   bytesToBase64,
   encodeBuildPreviewStart,
   isHopHeader,
@@ -76,12 +77,46 @@ export class LocalBuildPreviewServerClient implements BuildPreviewServer {
     );
   }
 
+  /**
+   * One request whose body is the start's stream: the build's files pass
+   * from storage to the helper a piece at a time, and this side never holds
+   * one whole, let alone the build.
+   */
   async start(input: BuildPreviewInstanceStart): Promise<void> {
-    const response = await this.post(
-      "buildPreviewStart",
-      encodeBuildPreviewStart(input),
+    const encoded = encodeBuildPreviewStart(input);
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
       this.options.startTimeoutMs ?? 60_000,
     );
+    let response: Response;
+    try {
+      response = await this.fetchImpl(
+        `${this.options.origin}${localPreviewSidecarPath("buildPreviewStart")}`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": BUILD_PREVIEW_START_CONTENT_TYPE,
+            [LOCAL_PREVIEW_SIDECAR_TOKEN_HEADER]: this.options.token,
+          },
+          body: encoded.body,
+          // A streamed request body: Node's fetch asks for this by name.
+          duplex: "half",
+          signal: controller.signal,
+        } as RequestInit,
+      );
+    } catch (error) {
+      // A file that could not be read is the reason, not the connection it
+      // broke.
+      throw encoded.failure() ?? error;
+    } finally {
+      clearTimeout(timer);
+    }
+    const failure = encoded.failure();
+    if (failure) {
+      await response.body?.cancel().catch(() => undefined);
+      throw failure;
+    }
     await this.expectOk(response, "start");
   }
 

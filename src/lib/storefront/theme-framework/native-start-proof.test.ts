@@ -224,12 +224,12 @@ const verify = (
     sources,
   });
 
-const refusal = (
+const refusal = async (
   outputs: Map<string, string>,
   sources?: ReadonlyMap<string, string>,
 ) => {
   try {
-    verify(outputs, NONCE, sources);
+    await verify(outputs, NONCE, sources);
   } catch (error) {
     return (error as Error).message;
   }
@@ -301,8 +301,8 @@ const NO_SDK_SERVER: Chunk[] = [
 ];
 
 describe("a native Start build's SDK resolution proof", () => {
-  it("is accepted when each edge resolves to Morph's copy and the importing chunk reaches the chunk carrying its sentinel", () => {
-    expect(verify(build())).toEqual({
+  it("is accepted when each edge resolves to Morph's copy and the importing chunk reaches the chunk carrying its sentinel", async () => {
+    expect((await verify(build()))).toEqual({
       vite: THEME_START_TOOLCHAIN.vite,
       publicDir: "public",
       environments: [
@@ -318,35 +318,35 @@ describe("a native Start build's SDK resolution proof", () => {
     });
   });
 
-  it("refuses a redirected alias, naming the edge and where it resolved", () => {
+  it("refuses a redirected alias, naming the edge and where it resolved", async () => {
     expect(
-      refusal(build({ serverEdges: [edge({ resolved: { path: "src/fake-sdk.ts" } })] })),
+      (await refusal(build({ serverEdges: [edge({ resolved: { path: "src/fake-sdk.ts" } })] }))),
     ).toBe(
       "NATIVE_PROOF_SDK_RESOLUTION: vite.config.ts changes where @morph/sdk/start resolves (src/morph/content.ts, ssr environment: resolved to src/fake-sdk.ts). Remove the alias or plugin.",
     );
-    expect(refusal(build({ serverEdges: [edge({ resolved: { outside: true } })] }))).toMatch(
+    expect((await refusal(build({ serverEdges: [edge({ resolved: { outside: true } })] })))).toMatch(
       /resolved to a file outside the Theme\)/,
     );
-    expect(refusal(build({ serverEdges: [edge({ resolved: { virtual: true } })] }))).toMatch(
+    expect((await refusal(build({ serverEdges: [edge({ resolved: { virtual: true } })] })))).toMatch(
       /resolved to a module a plugin made\)/,
     );
   });
 
-  it("refuses a dynamic import a resolveDynamicImport hook redirected, even beside a static import of the same name", () => {
+  it("refuses a dynamic import a resolveDynamicImport hook redirected, even beside a static import of the same name", async () => {
     expect(
-      refusal(
+      (await refusal(
         build({
           serverEdges: [edge(), edge({ kind: "dynamic", inGraph: false })],
         }),
-      ),
+      )),
     ).toMatch(
       /changes where @morph\/sdk\/start resolves \(src\/morph\/content\.ts, ssr environment, dynamic import: resolved to \.morph\/sdk\/start\/index\.ts, which is not the module the build bundled\)/,
     );
   });
 
-  it("refuses an SDK left external, from the record and from the bytes of a reachable chunk", () => {
+  it("refuses an SDK left external, from the record and from the bytes of a reachable chunk", async () => {
     expect(
-      refusal(build({ serverEdges: [edge({ external: true, resolved: { bare: START } })] })),
+      (await refusal(build({ serverEdges: [edge({ external: true, resolved: { bare: START } })] }))),
     ).toMatch(
       /vite\.config\.ts leaves "@morph\/sdk\/start" external \(src\/morph\/content\.ts, ssr environment\)/,
     );
@@ -357,7 +357,7 @@ describe("a native Start build's SDK resolution proof", () => {
       'import "@morph/sdk/section-gate";',
     ]) {
       expect(
-        refusal(build({ client: [{ file: "assets/main.js", code, modules: [], isEntry: true }] })),
+        (await refusal(build({ client: [{ file: "assets/main.js", code, modules: [], isEntry: true }] }))),
         code,
       ).toMatch(
         /^NATIVE_PROOF_SDK_RESOLUTION: runtime\/client\/assets\/main\.js still imports "@morph\/sdk(\/start|\/section-gate)?" at run time/,
@@ -365,9 +365,9 @@ describe("a native Start build's SDK resolution proof", () => {
     }
   });
 
-  it("does not mistake a string for an import", () => {
+  it("does not mistake a string for an import", async () => {
     expect(
-      refusal(
+      (await refusal(
         build({
           client: [
             {
@@ -378,37 +378,37 @@ describe("a native Start build's SDK resolution proof", () => {
             },
           ],
         }),
-      ),
+      )),
     ).toBeNull();
   });
 
-  it("checks every shipped script, not only those an entry reaches", () => {
+  it("checks every shipped script, not only those an entry reaches", async () => {
     // A recorded chunk nothing imports can still be loaded: a Worker imports
     // any module it was deployed with, a browser any file it is served.
     expect(
-      refusal(
+      (await refusal(
         build({
           client: [
             { file: "assets/main.js", code: "console.log(1);", modules: [], isEntry: true },
             { file: "assets/orphan.js", code: 'import "@morph/sdk";', modules: [] },
           ],
         }),
-      ),
+      )),
     ).toMatch(/runtime\/client\/assets\/orphan\.js still imports "@morph\/sdk" at run time/);
   });
 
-  it("refuses a shipped script the bundler did not emit, and an import of one", () => {
+  it("refuses a shipped script the bundler did not emit, and an import of one", async () => {
     // Written into the Worker's output by a plugin, not in the record.
     expect(
-      refusal(
+      (await refusal(
         build({ extraOutputs: { "dist/server/assets/extra.js": 'export * from "@morph/sdk";' } }),
-      ),
+      )),
     ).toBe(
       "NATIVE_PROOF_SDK_RESOLUTION: runtime/server/assets/extra.js is not code the bundler emitted for this output, so Morph cannot vouch for it. A Vite plugin writes it into the output; remove it.",
     );
     // The recorded entry imports a file that is not shipped at all.
     expect(
-      refusal(
+      (await refusal(
         build({
           server: [
             {
@@ -420,44 +420,44 @@ describe("a native Start build's SDK resolution proof", () => {
             DEFAULT_SERVER[1]!,
           ],
         }),
-      ),
+      )),
     ).toMatch(
       /runtime\/server\/index\.js imports runtime\/server\/assets\/missing\.js, which is not code the bundler emitted/,
     );
   });
 
-  it("admits a Vite Web Worker bundle its own records cover, and proves its SDK edges", () => {
+  it("admits a Vite Web Worker bundle its own records cover, and proves its SDK edges", async () => {
     expect(
-      refusal(withWorker(build(), { code: "self.onmessage=(e)=>self.postMessage(e.data);" })),
+      (await refusal(withWorker(build(), { code: "self.onmessage=(e)=>self.postMessage(e.data);" }))),
     ).toBeNull();
     // The worker imports the SDK: its bundle must carry the sentinel.
     const sdkWorker = withWorker(build(), {
       code: `const morph={};${sentinelStatement(START)}self.onmessage=()=>self.postMessage(String(morph));`,
       edges: [edge({ importer: "src/workers/sdk.ts" })],
     });
-    expect(verify(sdkWorker).environments[0]).toMatchObject({
+    expect((await verify(sdkWorker)).environments[0]).toMatchObject({
       name: "client",
       output: "client",
       specifiers: [START],
       sentinelFiles: ["runtime/client/assets/worker-1.js"],
     });
     expect(
-      refusal(
+      (await refusal(
         withWorker(build(), {
           code: "self.onmessage=()=>{};",
           edges: [edge({ importer: "src/workers/sdk.ts" })],
         }),
-      ),
+      )),
     ).toMatch(
       /the client Web Worker 1 environment imports @morph\/sdk\/start \(src\/workers\/sdk\.ts\), but the code the build wrote for it does not reach Morph's copy of it/,
     );
     // The same bytes with no worker record are not vouched for.
     expect(
-      refusal(withWorker(build(), { code: "self.onmessage=()=>{};", record: false })),
+      (await refusal(withWorker(build(), { code: "self.onmessage=()=>{};", record: false }))),
     ).toMatch(/runtime\/client\/assets\/worker-1\.js is not code the bundler emitted/);
   });
 
-  it("proves an inline Web Worker (?worker&inline) from the string its parent chunk embeds", () => {
+  it("proves an inline Web Worker (?worker&inline) from the string its parent chunk embeds", async () => {
     const workerCode = `const morph={};${sentinelStatement(START)}self.onmessage=()=>self.postMessage(String(morph));`;
     const parent = `const jsContent = ${JSON.stringify(workerCode)};export const start=()=>new Worker(URL.createObjectURL(new Blob([jsContent])));`;
     const inline = withWorker(
@@ -466,7 +466,7 @@ describe("a native Start build's SDK resolution proof", () => {
     );
     // The SDK is proven in the embedded code; the parent chunk is the file
     // that carries it.
-    expect(verify(inline).environments[0]).toMatchObject({
+    expect((await verify(inline)).environments[0]).toMatchObject({
       output: "client",
       specifiers: [START],
       sentinelFiles: ["runtime/client/assets/main.js"],
@@ -485,13 +485,13 @@ describe("a native Start build's SDK resolution proof", () => {
       }),
       { code: workerCode, edges: [edge({ importer: "src/workers/sdk.ts" })], onDisk: false },
     );
-    expect(refusal(other)).toMatch(
+    expect((await refusal(other))).toMatch(
       /the client Web Worker 1 bundle was emitted, but no output holds its files or embeds its code/,
     );
     // An inline worker that imports an SDK name at run time is caught too.
     const externalCode = `import("@morph/sdk/start");self.onmessage=()=>self.postMessage("an inline worker payload long enough to be scanned");`;
     expect(
-      refusal(
+      (await refusal(
         withWorker(
           build({
             client: [
@@ -505,11 +505,11 @@ describe("a native Start build's SDK resolution proof", () => {
           }),
           { code: externalCode, onDisk: false },
         ),
-      ),
+      )),
     ).toMatch(/still imports "@morph\/sdk\/start" at run time/);
   });
 
-  it("proves reachability within each bundle: one worker's dead SDK import is not held to another worker's SDK chunk", () => {
+  it("proves reachability within each async bundle: one worker's dead SDK import is not held to another worker's SDK chunk", async () => {
     // Worker 1's dynamic SDK import was dropped as dead: its bundle holds
     // no SDK file. Worker 2 bundles the SDK. Pooled together, worker 1
     // would be required to reach worker 2's chunk.
@@ -526,60 +526,60 @@ describe("a native Start build's SDK resolution proof", () => {
         edges: [edge({ importer: "src/workers/sdk.ts" })],
       },
     );
-    expect(verify(twoWorkers).environments[0]).toMatchObject({
+    expect((await verify(twoWorkers)).environments[0]).toMatchObject({
       output: "client",
       specifiers: [START],
       sentinelFiles: ["runtime/client/assets/worker-2.js"],
     });
   });
 
-  it("admits a public copy only against the build's public input, not the public directory the build left", () => {
+  it("admits a public copy only against the build's public input, not the public directory the build left", async () => {
     const copy = "self.addEventListener('install', () => {});";
     // In the workspace after the build, but not one of the build's inputs.
     expect(
-      refusal(
+      (await refusal(
         build({ extraOutputs: { "public/sw.js": copy, "dist/client/sw.js": copy } }),
         inputsOf(build()),
-      ),
+      )),
     ).toMatch(/runtime\/client\/sw\.js is not code the bundler emitted for this output/);
     // The input says otherwise than the workspace: the input decides.
     expect(
-      refusal(
+      (await refusal(
         build({ extraOutputs: { "public/sw.js": copy, "dist/client/sw.js": copy } }),
         new Map([...inputsOf(build()), ["public/sw.js", `${copy}//input`]]),
-      ),
+      )),
     ).toMatch(/runtime\/client\/sw\.js is not code the bundler emitted for this output/);
   });
 
-  it("reads a classic script copied from the public directory as a classic script, and still scans it", () => {
+  it("reads a classic script copied from the public directory as a classic script, and still scans it", async () => {
     // Valid only outside strict mode: duplicate parameters.
     const classic = "function pick(a, a) { return a; }\nwindow.pick = pick;\n";
     expect(
-      refusal(
+      (await refusal(
         build({
           extraOutputs: { "public/legacy.js": classic, "dist/client/legacy.js": classic },
         }),
-      ),
+      )),
     ).toBeNull();
     const loader = 'function load(a, a) { return import("@morph/sdk"); }\n';
     expect(
-      refusal(
+      (await refusal(
         build({
           extraOutputs: { "public/legacy.js": loader, "dist/client/legacy.js": loader },
         }),
-      ),
+      )),
     ).toMatch(/runtime\/client\/legacy\.js still imports "@morph\/sdk" at run time/);
     // Bundler output stays a module: the same sloppy code there is refused.
     expect(
-      refusal(
+      (await refusal(
         build({
           client: [{ file: "assets/main.js", code: classic, modules: [], isEntry: true }],
         }),
-      ),
+      )),
     ).toMatch(/dist\/client\/assets\/main\.js is not JavaScript Morph can read/);
   });
 
-  it("reads the Worker graph's sources from the build's inputs, not the workspace the build left", () => {
+  it("reads the Worker graph's sources from the build's inputs, not the workspace the build left", async () => {
     const importing =
       'import { morph } from "@morph/sdk/start";\nexport const read = () => morph;\n';
     // Rewritten during the build: the workspace copy no longer imports the
@@ -589,62 +589,62 @@ describe("a native Start build's SDK resolution proof", () => {
       server: NO_SDK_SERVER,
       sources: { [CONTENT]: "export const read = () => null;\n" },
     });
-    expect(refusal(rewritten, new Map([[CONTENT, importing]]))).toMatch(
+    expect((await refusal(rewritten, new Map([[CONTENT, importing]])))).toMatch(
       /src\/morph\/content\.ts imports @morph\/sdk\/start, but the code the ssr environment built from it does not/,
     );
     // Deleted during the build: still checked, from the input.
     const deleted = build({ serverEdges: [], server: NO_SDK_SERVER });
     deleted.delete(CONTENT);
-    expect(refusal(deleted, new Map([[CONTENT, importing]]))).toMatch(
+    expect((await refusal(deleted, new Map([[CONTENT, importing]])))).toMatch(
       /src\/morph\/content\.ts imports @morph\/sdk\/start, but the code the ssr environment built from it does not/,
     );
     // A Theme module of the Worker's graph the build was not given.
-    expect(refusal(build(), new Map())).toBe(
+    expect((await refusal(build(), new Map()))).toBe(
       "NATIVE_PROOF_SDK_RESOLUTION: src/morph/content.ts is in the ssr environment's graph but is not one of the files the build was given. A Vite plugin writes it during the build; remove it.",
     );
   });
 
-  it("admits a browser script copied unchanged from the public directory, and still scans it", () => {
+  it("admits a browser script copied unchanged from the public directory, and still scans it", async () => {
     const copy = "self.addEventListener('install', () => {});";
     expect(
-      refusal(build({ extraOutputs: { "public/sw.js": copy, "dist/client/sw.js": copy } })),
+      (await refusal(build({ extraOutputs: { "public/sw.js": copy, "dist/client/sw.js": copy } }))),
     ).toBeNull();
     expect(
-      refusal(
+      (await refusal(
         build({
           extraOutputs: {
             "public/sw.js": 'import "@morph/sdk";',
             "dist/client/sw.js": 'import "@morph/sdk";',
           },
         }),
-      ),
+      )),
     ).toMatch(/runtime\/client\/sw\.js still imports "@morph\/sdk" at run time/);
     // Changed on the way: not the author's file any more.
     expect(
-      refusal(
+      (await refusal(
         build({ extraOutputs: { "public/sw.js": copy, "dist/client/sw.js": `${copy}//x` } }),
-      ),
+      )),
     ).toMatch(/runtime\/client\/sw\.js is not code the bundler emitted/);
   });
 
-  it("requires the deployed Worker entry to be a verified entry chunk", () => {
+  it("requires the deployed Worker entry to be a verified entry chunk", async () => {
     expect(
-      refusal(
+      (await refusal(
         build({
           server: [
             { ...DEFAULT_SERVER[0]!, isEntry: false },
             { ...DEFAULT_SERVER[1]!, isEntry: true },
           ],
         }),
-      ),
+      )),
     ).toMatch(
       /the Worker's entry runtime\/server\/index\.js is not an entry chunk the bundler emitted/,
     );
   });
 
-  it("matches the sentinel as Morph's statement, not as text anywhere in the chunk", () => {
+  it("matches the sentinel as Morph's statement, not as text anywhere in the chunk", async () => {
     expect(
-      refusal(
+      (await refusal(
         build({
           server: [
             DEFAULT_SERVER[0]!,
@@ -655,13 +655,13 @@ describe("a native Start build's SDK resolution proof", () => {
             },
           ],
         }),
-      ),
+      )),
     ).toMatch(/does not reach Morph's copy of it/);
   });
 
-  it("refuses a computed SDK specifier left in the shipped code", () => {
+  it("refuses a computed SDK specifier left in the shipped code", async () => {
     expect(
-      refusal(
+      (await refusal(
         build({
           client: [
             {
@@ -672,30 +672,30 @@ describe("a native Start build's SDK resolution proof", () => {
             },
           ],
         }),
-      ),
+      )),
     ).toMatch(/still imports "<computed>" at run time/);
   });
 
-  it("refuses a chunk whose bytes lack the sentinel (a load impostor), or carry another pass's", () => {
+  it("refuses a chunk whose bytes lack the sentinel (a load impostor), or carry another pass's", async () => {
     for (const code of [
       "export const morph={};",
       `export const morph={};${sentinelStatement(START, "f".repeat(32))}`,
     ]) {
       expect(
-        refusal(
+        (await refusal(
           build({
             server: [DEFAULT_SERVER[0]!, { file: "assets/sdk.js", code, modules: [START_FILE] }],
           }),
-        ),
+        )),
       ).toMatch(
         /the ssr environment imports @morph\/sdk\/start \(src\/morph\/content\.ts\), but the code the build wrote for it does not reach Morph's copy of it/,
       );
     }
   });
 
-  it("refuses a consumer redirected after bundling while Morph's copy sits in an unreached chunk (renderChunk)", () => {
+  it("refuses a consumer redirected after bundling while Morph's copy sits in an unreached chunk (renderChunk)", async () => {
     expect(
-      refusal(
+      (await refusal(
         build({
           server: [
             {
@@ -708,11 +708,11 @@ describe("a native Start build's SDK resolution proof", () => {
             DEFAULT_SERVER[1]!,
           ],
         }),
-      ),
+      )),
     ).toMatch(/does not reach Morph's copy of it/);
   });
 
-  it("holds a plugin-made importer's chunk to the same reachability, by its own id", () => {
+  it("holds a plugin-made importer's chunk to the same reachability, by its own id", async () => {
     // The plugin records a virtual importer by its id ("\0..."), in the edge
     // and in the chunk that holds it (native-start-proof.bundler.test.ts).
     const VIRTUAL = "\0virtual:sdk-reader";
@@ -733,32 +733,32 @@ describe("a native Start build's SDK resolution proof", () => {
     ];
     const serverEdges = [edge(), edge({ importer: VIRTUAL })];
     expect(
-      refusal(build({ server: server('import "./sdk.js";export const r=1;'), serverEdges })),
+      (await refusal(build({ server: server('import "./sdk.js";export const r=1;'), serverEdges }))),
     ).toBeNull();
     expect(
-      refusal(build({ server: server("export const r=1;"), serverEdges })),
+      (await refusal(build({ server: server("export const r=1;"), serverEdges }))),
     ).toBe(
       "NATIVE_PROOF_SDK_RESOLUTION: the ssr environment imports @morph/sdk/start (virtual:sdk-reader), but the code the build wrote for it does not reach Morph's copy of it. A Vite plugin replaces or drops that module, or redirects the import; remove it.",
     );
   });
 
-  it("refuses a chunk rewritten or removed after the bundle was generated (writeBundle)", () => {
+  it("refuses a chunk rewritten or removed after the bundle was generated (writeBundle)", async () => {
     expect(
-      refusal(
+      (await refusal(
         build({
           server: [
             DEFAULT_SERVER[0]!,
             { ...DEFAULT_SERVER[1]!, onDisk: "export const morph={};" },
           ],
         }),
-      ),
+      )),
     ).toMatch(/assets\/sdk\.js in the ssr output is not the code the bundler emitted/);
     expect(
-      refusal(build({ server: [DEFAULT_SERVER[0]!, { ...DEFAULT_SERVER[1]!, onDisk: null }] })),
+      (await refusal(build({ server: [DEFAULT_SERVER[0]!, { ...DEFAULT_SERVER[1]!, onDisk: null }] }))),
     ).toMatch(/emitted assets\/sdk\.js, but the build did not write it/);
   });
 
-  it("follows the import kind: a static edge needs a static path, a dynamic one may be lazy", () => {
+  it("follows the import async kind: a static edge needs a static path, a dynamic one may be lazy", async () => {
     const lazy: Chunk[] = [
       {
         file: "index.js",
@@ -772,38 +772,38 @@ describe("a native Start build's SDK resolution proof", () => {
       [CONTENT]: 'export const read = () => import("@morph/sdk/start");\n',
     };
     expect(
-      refusal(
+      (await refusal(
         build({ server: lazy, serverEdges: [edge({ kind: "dynamic" })], sources: dynamicSource }),
-      ),
+      )),
     ).toBeNull();
-    expect(refusal(build({ server: lazy }))).toMatch(/does not reach Morph's copy of it/);
+    expect((await refusal(build({ server: lazy })))).toMatch(/does not reach Morph's copy of it/);
   });
 
-  it("does not require a dynamic import the bundler removed as dead, and does require a static one", () => {
+  it("does not require a dynamic import the bundler removed as dead, and does require a static one", async () => {
     const dynamicSource = {
       [CONTENT]: 'export const read = () => import("@morph/sdk/start");\n',
     };
     expect(
-      refusal(
+      (await refusal(
         build({
           server: NO_SDK_SERVER,
           serverEdges: [edge({ kind: "dynamic" })],
           sources: dynamicSource,
         }),
-      ),
+      )),
     ).toBeNull();
-    expect(refusal(build({ server: NO_SDK_SERVER }))).toMatch(
+    expect((await refusal(build({ server: NO_SDK_SERVER })))).toMatch(
       /imports @morph\/sdk\/start in the ssr environment, but Morph's copy of it is in no chunk the deployed code reaches/,
     );
   });
 
-  it("refuses a Theme source whose SDK import a transform removed from the Worker's code", () => {
-    expect(refusal(build({ serverEdges: [], server: NO_SDK_SERVER }))).toBe(
+  it("refuses a Theme source whose SDK import a transform removed from the Worker's code", async () => {
+    expect((await refusal(build({ serverEdges: [], server: NO_SDK_SERVER })))).toBe(
       "NATIVE_PROOF_SDK_RESOLUTION: src/morph/content.ts imports @morph/sdk/start, but the code the ssr environment built from it does not. A Vite plugin rewrites that import; remove it.",
     );
     // Types only: TypeScript drops the import, so no edge is expected.
     expect(
-      refusal(
+      (await refusal(
         build({
           serverEdges: [],
           server: NO_SDK_SERVER,
@@ -812,50 +812,50 @@ describe("a native Start build's SDK resolution proof", () => {
               'import { MorphPage } from "@morph/sdk";\nimport type { Morph } from "@morph/sdk/start";\nexport let page: MorphPage | null = null;\nexport type M = Morph;\n',
           },
         }),
-      ),
+      )),
     ).toBeNull();
   });
 
-  it("refuses a missing record of either kind, another pass's, a foreign file, an empty nonce and a bundle without entries", () => {
+  it("refuses a missing record of either kind, another pass's, a foreign file, an empty nonce and a bundle without entries", async () => {
     for (const omit of [
       "resolution.client",
       "resolution.ssr",
       "bundle.client",
       "bundle.ssr",
     ] as const) {
-      expect(refusal(build({ omit: [omit] })), omit).toMatch(
+      expect((await refusal(build({ omit: [omit] }))), omit).toMatch(
         /the build wrote no (SDK resolution|bundle) record for its (browser|Worker) output/,
       );
     }
-    expect(refusal(build({ serverRecord: { nonce: "0".repeat(32) } }))).toMatch(
+    expect((await refusal(build({ serverRecord: { nonce: "0".repeat(32) } })))).toMatch(
       /resolution\.ssr\.json was not written by this build/,
     );
-    expect(refusal(build({ serverBundle: { nonce: "0".repeat(32) } }))).toMatch(
+    expect((await refusal(build({ serverBundle: { nonce: "0".repeat(32) } })))).toMatch(
       /bundle\.ssr\.json was not written by this build/,
     );
-    expect(refusal(build({ extraOutputs: { ".morph/records/other.json": "{}" } }))).toMatch(
+    expect((await refusal(build({ extraOutputs: { ".morph/records/other.json": "{}" } })))).toMatch(
       /\.morph\/records\/other\.json, which is not one of Morph's records/,
     );
-    expect(() => verify(build(), "")).toThrow(/this build pass has no nonce/);
+    await expect(async () => verify(build(), "")).rejects.toThrow(/this build pass has no nonce/);
     // A record that leaves out what was shipped vouches for none of it.
-    expect(refusal(build({ serverBundle: { chunks: [] } }))).toMatch(
+    expect((await refusal(build({ serverBundle: { chunks: [] } })))).toMatch(
       /runtime\/server\/(index|assets\/sdk)\.js is not code the bundler emitted/,
     );
   });
 
-  it("refuses code it cannot read, a computed SDK specifier, a name that is not an entry, and an uncertified Vite", () => {
-    expect(refusal(build({ serverRecord: { unparsed: ["src/routes/x.tsx"] } }))).toMatch(
+  it("refuses code it cannot read, a computed SDK specifier, a name that is not an entry, and an uncertified Vite", async () => {
+    expect((await refusal(build({ serverRecord: { unparsed: ["src/routes/x.tsx"] } })))).toMatch(
       /src\/routes\/x\.tsx names @morph\/sdk in code Morph cannot read/,
     );
     expect(
-      refusal(
+      (await refusal(
         build({ serverRecord: { computed: [{ importer: "src/routes/x.tsx", kind: "dynamic" }] } }),
-      ),
+      )),
     ).toMatch(/src\/routes\/x\.tsx imports @morph\/sdk through a specifier computed at run time/);
-    expect(refusal(build({ serverEdges: [edge({ specifier: "@morph/sdk/other" })] }))).toMatch(
+    expect((await refusal(build({ serverEdges: [edge({ specifier: "@morph/sdk/other" })] })))).toMatch(
       /imports "@morph\/sdk\/other", which is not a Morph SDK entry/,
     );
-    expect(refusal(build({ serverRecord: { vite: "8.0.0" } }))).toMatch(
+    expect((await refusal(build({ serverRecord: { vite: "8.0.0" } })))).toMatch(
       `ran Vite 8.0.0, not the certified ${THEME_START_TOOLCHAIN.vite}`,
     );
   });

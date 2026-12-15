@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { localThemeToolchainRoot } from "./local-theme-toolchain";
+import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
 import { describe, expect, it } from "vitest";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
@@ -161,9 +162,9 @@ const text = (content: string | Uint8Array) =>
   typeof content === "string" ? content : new TextDecoder().decode(content);
 
 async function build(hiddenPromo: boolean) {
-  const result = await new LocalViteThemeBuildRunner({
+  const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
     maxDurationMs: 200_000,
-  }).run(input(hiddenPromo));
+  }).run(input(hiddenPromo)));
   if (!result.success) throw new Error(result.errorMessage);
   const home = result.artifacts.find(
     (file) => file.path === "runtime/client/index.html",

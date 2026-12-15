@@ -10,6 +10,13 @@ import {
   type SyncBaseEntry,
   type SyncRemoteEntry,
 } from "./sync-plan";
+import {
+  PublicBinaryChangedError,
+  planPublicBinaries,
+  uploadPublicBinaries,
+  type LocalBinaryEntry,
+  type PublicBinaryPlan,
+} from "./sync-binary";
 import { THEME_SYNC_LIMITS } from "./sync-protocol";
 
 /**
@@ -23,6 +30,9 @@ import { THEME_SYNC_LIMITS } from "./sync-protocol";
  *
  * The base (`SyncState.files`) only moves for what was actually copied, so a
  * cycle cut short leaves the next one to finish it, never to guess.
+ *
+ * The folder's `public/` files are not part of that plan. They go up one way
+ * after the text is settled, as one commit (`sync-binary.ts`).
  */
 
 export type SyncState = {
@@ -79,6 +89,17 @@ export type LocalSkip = Readonly<{
 /** The local side, as the session needs it; `sync-local-fs.ts` on disk. */
 export interface SyncLocalFolder {
   /**
+   * The folder's `public/` files with the SHA-256 of their bytes, leaving
+   * out what `ignored` (this cycle's `.morphignore`) and the sync rules
+   * keep out. Optional: a folder without it uploads no binary files.
+   */
+  scanBinaries?(options: { ignored: (path: string) => boolean }): Promise<{
+    files: Map<string, LocalBinaryEntry>;
+    skipped: LocalSkip[];
+  }>;
+  /** A `public/` file's bytes, or null when it is gone. */
+  readBinary?(path: string): Promise<Uint8Array | null>;
+  /**
    * `ignored` is the folder's `.morphignore` as this scan read and applied
    * it. An ignored path is out of sync in both directions: the scan leaves
    * it out, and the session leaves out the workspace's copy and the base
@@ -118,6 +139,10 @@ export type CyclePlanSummary = Readonly<{
   localDeletions: string[];
   conflicts: Array<{ path: string; reason: string }>;
   binarySkipped: string[];
+  /** `public/` files this cycle uploads, as one commit. */
+  binaryUploads?: string[];
+  /** Why Morph refused the `public/` set, when it did; nothing was written. */
+  binaryRefused?: string;
   localSkipped: LocalSkip[];
   massDeletion: string | null;
   ignoreRulesFrom: IgnoreSource;
@@ -179,6 +204,7 @@ function summarize(
   localSkipped: LocalSkip[],
   massDeletion: string | null,
   ignoreRulesFrom: IgnoreSource,
+  binaryUploads: string[] = [],
 ): CyclePlanSummary {
   const of = (kind: SyncAction["kind"]) =>
     actions.filter((action) => action.kind === kind).map((action) => action.path);
@@ -191,6 +217,7 @@ function summarize(
       action.kind === "conflict" ? [{ path: action.path, reason: action.reason }] : [],
     ),
     binarySkipped: of("skip-binary"),
+    ...(binaryUploads.length > 0 ? { binaryUploads } : {}),
     localSkipped,
     massDeletion,
     ignoreRulesFrom,
@@ -202,7 +229,8 @@ const hasWork = (summary: CyclePlanSummary) =>
     summary.remoteDeletions.length +
     summary.downloads.length +
     summary.localDeletions.length +
-    summary.conflicts.length >
+    summary.conflicts.length +
+    (summary.binaryUploads?.length ?? 0) >
   0;
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
@@ -348,6 +376,17 @@ export function createSyncSession(options: SyncSessionOptions) {
       remoteHashes.set(path, await syncContentHash(file.content));
     }
 
+    // `public/`: what Morph lists for it, apart from the text plan.
+    let binaryPlan: PublicBinaryPlan | null = null;
+    if (folder.scanBinaries && folder.readBinary) {
+      const binaries = await folder.scanBinaries({ ignored });
+      skipped.push(...binaries.skipped);
+      binaryPlan = planPublicBinaries(
+        binaries.files,
+        listed.binaries.filter((file) => !ignored(file.path)),
+      );
+    }
+
     const actions = planSync({ base, local, remote, remoteHashes });
     const window = recentDeletions();
     const plannedDeletions = actions.filter(
@@ -370,7 +409,13 @@ export function createSyncSession(options: SyncSessionOptions) {
       (state.deletionHold
         ? `Deletions were stopped at ${state.deletionHold.since} (${state.deletionHold.reason}) and still need a yes: this would delete ${plannedDeletions} files.`
         : null);
-    const summary = summarize(actions, skipped, massDeletion, scanned.ignoreSource);
+    const summary = summarize(
+      actions,
+      skipped,
+      massDeletion,
+      scanned.ignoreSource,
+      binaryPlan?.uploads.map((upload) => upload.path),
+    );
 
     let deletionsApproved = false;
     let asked = false;
@@ -553,7 +598,36 @@ export function createSyncSession(options: SyncSessionOptions) {
     // the save every applied cycle makes, never a save of its own.
     if (scanned.ignoreSource === "file") state.ignoreHistory = { text: scanned.ignoreText };
     await persist();
-    return { status: "applied", summary, sourceGeneration: state.sourceGeneration };
+
+    // After the text: one commit for every `public/` file that differs. A
+    // refusal by Morph's file contract refuses the set and is reported; the
+    // text above is already in step either way.
+    let finalSummary = summary;
+    if (binaryPlan && binaryPlan.uploads.length > 0 && folder.readBinary) {
+      try {
+        const done = await uploadPublicBinaries({
+          client,
+          readBinary: (path) => folder.readBinary!(path),
+          plan: binaryPlan,
+          generation: state.sourceGeneration,
+        });
+        state.sourceGeneration = done.sourceGeneration;
+        await persist();
+      } catch (error) {
+        if (error instanceof PublicBinaryChangedError) {
+          return { status: "retry", summary, reason: error.message };
+        }
+        if (error instanceof ThemeSyncApiRefusal && error.isConflict) {
+          return { status: "retry", summary, reason: error.message };
+        }
+        if (error instanceof ThemeSyncApiRefusal && error.code === "BINARY_REFUSED") {
+          finalSummary = { ...summary, binaryRefused: error.message };
+        } else {
+          throw error;
+        }
+      }
+    }
+    return { status: "applied", summary: finalSummary, sourceGeneration: state.sourceGeneration };
   }
 
   /**

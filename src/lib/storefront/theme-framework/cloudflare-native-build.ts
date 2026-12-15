@@ -4,6 +4,12 @@ import {
   isReservedWorkspaceSourcePath,
 } from "../compiler/theme-workspace-path";
 import { parseJsonc } from "./jsonc";
+import {
+  asThemeBuildOutputs,
+  heldThemeBuildOutputFile,
+  type ThemeBuildOutputFile,
+  type ThemeBuildOutputsInput,
+} from "../compiler/theme-build-outputs";
 
 /**
  * The parts of a native build that belong to the Cloudflare deployment
@@ -1223,8 +1229,11 @@ function rebaseProjectPath(
 }
 
 export type NativeThemeArtifact = Readonly<{
-  /** Files in Morph's artifact layout: `runtime/server/…`, `runtime/client/…`. */
-  files: ReadonlyMap<string, Uint8Array | string>;
+  /**
+   * Files in Morph's artifact layout: `runtime/server/…`, `runtime/client/…`.
+   * Each is the workspace's listed file, unread, or a file Core wrote itself.
+   */
+  files: ReadonlyMap<string, ThemeBuildOutputFile>;
   workerEntry: string;
   clientAssetsDirectory: string;
   /**
@@ -1258,9 +1267,6 @@ function normalizeRelative(path: string): string | null {
   return parts.join("/");
 }
 
-const text = (content: Uint8Array | string) =>
-  typeof content === "string" ? content : new TextDecoder().decode(content);
-
 /**
  * Reads where the Cloudflare plugin put the Worker and its assets, and moves
  * them into Morph's artifact layout. Anything the build wrote outside those
@@ -1269,23 +1275,24 @@ const text = (content: Uint8Array | string) =>
  * `outputs` are the workspace's files after the build, by workspace-relative
  * path.
  */
-export function collectNativeCloudflareArtifact(
-  outputs: ReadonlyMap<string, Uint8Array | string>,
-): NativeThemeArtifact {
-  const deploy = outputs.get(NATIVE_DEPLOY_CONFIG_PATH);
+export async function collectNativeCloudflareArtifact(
+  input: ThemeBuildOutputsInput,
+): Promise<NativeThemeArtifact> {
+  const outputs = asThemeBuildOutputs(input);
+  const deploy = await outputs.readText(NATIVE_DEPLOY_CONFIG_PATH);
   if (deploy === undefined) {
     throw new Error(
       `NATIVE_ARTIFACT_INCOMPLETE: the build wrote no ${NATIVE_DEPLOY_CONFIG_PATH}.`,
     );
   }
-  const configPathValue = (JSON.parse(text(deploy)) as { configPath?: unknown })
+  const configPathValue = (JSON.parse(deploy) as { configPath?: unknown })
     .configPath;
   const serverConfigPath =
     typeof configPathValue === "string"
       ? normalizeRelative(`.wrangler/deploy/${configPathValue}`)
       : null;
   const serverConfig = serverConfigPath
-    ? outputs.get(serverConfigPath)
+    ? await outputs.readText(serverConfigPath)
     : undefined;
   if (!serverConfigPath || serverConfig === undefined) {
     throw new Error(
@@ -1296,7 +1303,7 @@ export function collectNativeCloudflareArtifact(
     0,
     serverConfigPath.lastIndexOf("/"),
   );
-  const worker = JSON.parse(text(serverConfig)) as {
+  const worker = JSON.parse(serverConfig) as {
     main?: unknown;
     assets?: { directory?: unknown };
   };
@@ -1323,19 +1330,14 @@ export function collectNativeCloudflareArtifact(
     );
   }
 
-  const files = new Map<string, Uint8Array | string>();
-  for (const [path, content] of outputs) {
+  const files = new Map<string, ThemeBuildOutputFile>();
+  for (const file of outputs.values()) {
+    const path = file.path;
     if (path === serverConfigPath) continue;
     if (path.startsWith(`${serverDir}/`)) {
-      files.set(
-        `${SERVER_PREFIX}/${path.slice(serverDir.length + 1)}`,
-        content,
-      );
+      files.set(`${SERVER_PREFIX}/${path.slice(serverDir.length + 1)}`, file);
     } else if (path.startsWith(`${clientDir}/`)) {
-      files.set(
-        `${CLIENT_PREFIX}/${path.slice(clientDir.length + 1)}`,
-        content,
-      );
+      files.set(`${CLIENT_PREFIX}/${path.slice(clientDir.length + 1)}`, file);
     }
   }
   if (![...files.keys()].some((path) => path.startsWith(`${CLIENT_PREFIX}/`))) {
@@ -1347,7 +1349,10 @@ export function collectNativeCloudflareArtifact(
   // the same relative place as in Morph's own builds.
   files.set(
     `${SERVER_PREFIX}/wrangler.json`,
-    `${JSON.stringify({ ...worker, assets: { ...worker.assets, directory: "../client" } }, null, 2)}\n`,
+    heldThemeBuildOutputFile(
+      `${SERVER_PREFIX}/wrangler.json`,
+      `${JSON.stringify({ ...worker, assets: { ...worker.assets, directory: "../client" } }, null, 2)}\n`,
+    ),
   );
   return {
     files,

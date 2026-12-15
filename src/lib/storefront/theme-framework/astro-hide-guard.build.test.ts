@@ -91,7 +91,7 @@ async function homeHtml(page: string, hidden: boolean): Promise<string> {
     prerenderContent,
   });
   expect(run.exitCode, run.output).toBe(0);
-  expect(astroPrerenderRecordsFailure(run.outputs, run.nonce)).toBeNull();
+  expect((await astroPrerenderRecordsFailure(run.outputs, run.nonce))).toBeNull();
   const html = text(run.outputs.get("dist/client/index.html"));
   expect(html, "the home page was prerendered").toBeDefined();
   return html!;

@@ -1,6 +1,10 @@
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
-import crypto from "node:crypto";
+import {
+  assertThemeBuildArtifactDescription,
+  calculateArtifactSha256,
+  readVerifiedThemeBuildArtifact,
+} from "./theme-build-artifact-file";
 import type {
   StorefrontThemeBuildDTO,
   StorefrontThemeBuildInput,
@@ -12,6 +16,13 @@ import type {
   ThemeBuildArtifactStoreResult,
 } from "./theme-build-artifact-store.types";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
+import {
+  listStoredArtifactRecords,
+  openStoredArtifact,
+  type OpenedStoredArtifact,
+  type StoredArtifactExpectation,
+  type StoredArtifactRecord,
+} from "./stored-artifact-object";
 import { registerThemeStaticPages } from "./theme-static-pages";
 import { isDocumentContentType } from "../service/theme-artifact-server";
 import { readNativeBuildProof } from "../theme-framework/native-start-proof";
@@ -65,6 +76,13 @@ function withNativeProof<T extends object>(
 }
 
 /**
+ * What the storage recorded of an object's bytes when it was put. R2 keeps
+ * the SHA-256 a put was checked against (`put(..., { sha256 })`) and gives
+ * it back as an `ArrayBuffer`; see `stored-artifact-object.ts`.
+ */
+export type R2ChecksumsLike = { sha256?: ArrayBuffer | ArrayBufferView | string };
+
+/**
  * Minimal interface representing Cloudflare R2 bucket binding operations.
  */
 export interface R2BucketLike {
@@ -81,6 +99,7 @@ export interface R2BucketLike {
       contentType?: string;
     };
     size?: number;
+    checksums?: R2ChecksumsLike;
   } | null>;
   head(
     key: string,
@@ -91,6 +110,7 @@ export interface R2BucketLike {
       contentType?: string;
     };
     size?: number;
+    checksums?: R2ChecksumsLike;
   } | null>;
   put(
     key: string,
@@ -100,6 +120,11 @@ export interface R2BucketLike {
         contentType?: string;
       };
       customMetadata?: Record<string, string>;
+      /**
+       * R2's own integrity check of the received object. Core's check of the
+       * bytes before the put stays: this one covers the way to R2.
+       */
+      sha256?: string;
       onlyIf?: {
         etagDoesNotMatch?: string;
         etagMatches?: string;
@@ -112,6 +137,29 @@ export interface R2BucketLike {
     customMetadata?: Record<string, string>;
   } | null>;
   delete(key: string | string[]): Promise<void>;
+  /**
+   * One page of the objects under a prefix, at most 1000, with what the
+   * storage keeps of each. `include: ["customMetadata"]` brings the metadata
+   * a put wrote; a page may then be shorter than its limit, so `truncated`
+   * says whether there is more. Optional: a stand-in without it is read one
+   * object at a time, as before.
+   */
+  list?(options?: {
+    prefix?: string;
+    cursor?: string;
+    limit?: number;
+    include?: ("httpMetadata" | "customMetadata")[];
+  }): Promise<{
+    objects: Array<{
+      key: string;
+      size?: number;
+      httpEtag?: string;
+      customMetadata?: Record<string, string>;
+      checksums?: R2ChecksumsLike;
+    }>;
+    truncated: boolean;
+    cursor?: string;
+  }>;
 }
 
 export type CloudflareR2ArtifactStoreOptions = {
@@ -119,18 +167,7 @@ export type CloudflareR2ArtifactStoreOptions = {
   r2Bucket?: R2BucketLike;
 };
 
-/**
- * Calculates deterministic SHA-256 hexadecimal hash for artifact contents.
- */
-export function calculateArtifactSha256(content: string | Uint8Array): string {
-  const hash = crypto.createHash("sha256");
-  if (typeof content === "string") {
-    hash.update(content, "utf8");
-  } else {
-    hash.update(content);
-  }
-  return hash.digest("hex");
-}
+export { calculateArtifactSha256 };
 
 /**
  * Validates and canonicalizes artifact relative file paths against directory traversal,
@@ -293,11 +330,14 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       buildInput.buildId,
     );
 
-    // Stage 1: Validate, calculate authoritative actual size, and Hash all artifact files
+    // Stage 1: Validate every file's description. No bytes are read here:
+    // a build may be larger than this process, so the files are described
+    // (path, size, sha256) and each one's bytes are read, checked against
+    // that description, stored and released in Stage 2, one at a time.
     const validatedFiles: Array<{
       relPath: string;
       fullKey: string;
-      content: string | Uint8Array;
+      file: ThemeBuildArtifactFile;
       mimeType: string;
       actualSizeBytes: number;
       sha256: string;
@@ -316,29 +356,16 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         );
       }
 
-      // Authoritative byte size calculation
-      const actualSizeBytes =
-        typeof artifact.content === "string"
-          ? Buffer.byteLength(artifact.content, "utf8")
-          : artifact.content.byteLength;
-
-      // Fail-closed verification if runner declared a conflicting size
-      if (artifact.sizeBytes !== undefined && artifact.sizeBytes !== actualSizeBytes) {
-        throw new Error(
-          `ARTIFACT_SIZE_MISMATCH: Declared sizeBytes (${artifact.sizeBytes}) does not match actual byte count (${actualSizeBytes}) for artifact "${artifact.path}".`,
-        );
-      }
-
-      const sha256 = calculateArtifactSha256(artifact.content);
-      totalSizeBytes += actualSizeBytes;
+      assertThemeBuildArtifactDescription(artifact);
+      totalSizeBytes += artifact.size;
 
       validatedFiles.push({
         relPath,
         fullKey,
-        content: artifact.content,
+        file: artifact,
         mimeType: artifact.mimeType || "application/octet-stream",
-        actualSizeBytes,
-        sha256,
+        actualSizeBytes: artifact.size,
+        sha256: artifact.sha256,
       });
     }
 
@@ -428,8 +455,11 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     }
 
     // Static pages are registered from the build's own immutable input and
-    // the hashes taken above, before anything is written: an ineligible SSG
-    // claim leaves no objects behind. The runner's manifest is not consulted.
+    // the files' declared hashes, before anything is written: an ineligible
+    // SSG claim leaves no objects behind. The runner's manifest is not
+    // consulted. A declared hash is only a claim until Stage 2 reads the
+    // file: bytes that do not hash to it are refused there, and the manifest
+    // that would carry this registration is then never written.
     const nativeHtml = readNativeBuildProof(runtimeMetadata?.nativeProof)?.html;
     const staticPages = registerThemeStaticPages({
       nativeAstroStatic,
@@ -472,18 +502,24 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
 
     // Stage 2: Upload all artifact files via atomic conditional creates
     const uploadedManifestFiles: CanonicalThemeBuildManifestFile[] = [];
+    // What is already under this build's prefix, listed once, the first time
+    // a put finds its object there: a retried build finds every one of them,
+    // and a request per object beside its put would be twice the requests
+    // one invocation may make. An object the listing does not record with a
+    // SHA-256 (or does not hold) is still asked for on its own, below.
+    let alreadyStored: Map<string, StoredArtifactRecord> | null | undefined;
 
     for (const item of validatedFiles) {
-      const body =
-        typeof item.content === "string"
-          ? item.content
-          : item.content instanceof Uint8Array
-            ? item.content
-            : new Uint8Array(item.content);
+      // Read, verify, put, release: `body` is the only copy of any file's
+      // bytes this store holds, and it goes out of scope with this turn of
+      // the loop. Bytes that are not the declared size and sha256 throw here,
+      // before the put.
+      const body = await readVerifiedThemeBuildArtifact(item.file);
 
       // Atomic conditional write: onlyIf etagDoesNotMatch: "*" prevents TOCTOU concurrent overwrite race
       const putResult = await this.r2Bucket.put(item.fullKey, body, {
         onlyIf: { etagDoesNotMatch: "*" },
+        sha256: item.sha256,
         httpMetadata: {
           contentType: item.mimeType,
         },
@@ -509,7 +545,21 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
 
       // Precondition failed: object already exists in R2.
       // MUST NOT assume identical! Verify existing object hash.
-      const existingHead = await this.r2Bucket.head(item.fullKey);
+      if (alreadyStored === undefined) {
+        alreadyStored = await listStoredArtifactRecords(
+          this.r2Bucket,
+          artifactPrefix,
+        );
+      }
+      const listed = alreadyStored?.get(item.relPath);
+      const existingHead =
+        listed && listed.sha256 !== null
+          ? {
+              customMetadata: { sha256: listed.sha256 },
+              httpEtag: listed.httpEtag ?? undefined,
+              size: listed.size ?? undefined,
+            }
+          : await this.r2Bucket.head(item.fullKey);
       let existingSha256 = existingHead?.customMetadata?.sha256;
       let existingEtag = existingHead?.httpEtag;
       let existingSize = existingHead?.size;
@@ -653,28 +703,52 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     const prefix = buildThemeArtifactPrefix(params.storefrontId, params.themeId, params.buildId);
     const key = `${prefix}/${relPath}`;
 
-    const object = await this.r2Bucket.get(key);
-    if (!object) {
+    const bucket = this.r2Bucket;
+    const head = await bucket.head(key);
+    if (!head) {
       return null;
     }
-
-    const mimeType = object.httpMetadata?.contentType || "application/octet-stream";
-    const arrayBuffer = await object.arrayBuffer();
-    const isText =
-      mimeType.startsWith("text/") ||
-      mimeType === "application/javascript" ||
-      mimeType === "application/json" ||
-      mimeType === "image/svg+xml";
-
-    const content = isText
-      ? new TextDecoder().decode(arrayBuffer)
-      : new Uint8Array(arrayBuffer);
-
-    return {
-      path: relPath,
-      content,
-      mimeType,
-      sizeBytes: object.size ?? arrayBuffer.byteLength,
+    const mimeType = head.httpMetadata?.contentType || "application/octet-stream";
+    const readBytes = async (): Promise<Uint8Array> => {
+      const object = await bucket.get(key);
+      if (!object) {
+        throw new Error(
+          `ARTIFACT_UNREADABLE: Artifact "${relPath}" is no longer stored.`,
+        );
+      }
+      return new Uint8Array(await object.arrayBuffer());
     };
+
+    let size = head.size;
+    let sha256 = head.customMetadata?.sha256;
+    if (sha256 === undefined || size === undefined) {
+      // An object stored without its hash: described from its bytes, once.
+      const bytes = await readBytes();
+      size = bytes.byteLength;
+      sha256 = calculateArtifactSha256(bytes);
+    }
+
+    return { path: relPath, mimeType, size, sha256, read: readBytes };
+  }
+
+  /**
+   * Opens one stored file for serving, as the storage's own stream: checked
+   * against `expected` by the SHA-256 the storage recorded, so no byte is
+   * read to hand it on (`stored-artifact-object.ts`). `getArtifact().read()`
+   * stays for small text and build-time checks, which want the bytes.
+   */
+  async openArtifactStream(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    path: string;
+    expected: StoredArtifactExpectation;
+  }): Promise<OpenedStoredArtifact> {
+    if (!this.r2Bucket) {
+      throw new Error("R2_BUCKET_UNAVAILABLE: Cloudflare R2 bucket binding is not configured.");
+    }
+    const relPath = validateAndCanonicalizeArtifactPath(params.path);
+    const prefix = buildThemeArtifactPrefix(params.storefrontId, params.themeId, params.buildId);
+    return openStoredArtifact(this.r2Bucket, `${prefix}/${relPath}`, params.expected);
   }
 }

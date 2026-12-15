@@ -1,7 +1,28 @@
+import type { ThemeBuildOutputFile } from "./theme-build-outputs";
+
 // Run the same scan in the isolated Node process on both build transports.
-// Include inode and timestamps so replacements during collection invalidate it.
+// Each file's sha256 is taken there, where the build wrote it, a bounded
+// buffer at a time: every later read is held to it, so a file replaced after
+// the scan is refused when it is read. The script travels inside single
+// quotes (node -e), so it holds none.
 export const staticScan = String.raw`
 const fs = require("node:fs");
+const crypto = require("node:crypto");
+const buffer = Buffer.allocUnsafe(1048576);
+function sha256(file) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(file, "r");
+  try {
+    for (;;) {
+      const read = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
 const root = fs.realpathSync(".");
 if (root !== process.argv[1]) throw Error("unexpected workspace");
 const rows = [];
@@ -13,20 +34,24 @@ function visit(path) {
     for (const name of fs.readdirSync(file).sort()) visit(path + "/" + name);
   } else {
     if (!stat.isFile() || stat.nlink !== 1n) throw Error("unsafe file");
-    rows.push([path, Number(stat.size), String(stat.ino), String(stat.ctimeNs)]);
+    rows.push([path, Number(stat.size), String(stat.ino), String(stat.ctimeNs), sha256(file)]);
   }
 }
 for (const name of fs.readdirSync(root).sort()) if (name !== "node_modules") visit(name);
 console.log(JSON.stringify(rows));
 `;
 
-export function staticFiles(scan: string): { path: string; size: number }[] {
+export function staticFiles(
+  scan: string,
+): { path: string; size: number; sha256: string }[] {
   const rows: unknown = JSON.parse(scan);
   if (!Array.isArray(rows)) throw Error("invalid scan");
   return rows.map((row) => {
     if (
       !Array.isArray(row) ||
-      row.length !== 4 ||
+      row.length !== 5 ||
+      typeof row[4] !== "string" ||
+      !/^[0-9a-f]{64}$/.test(row[4]) ||
       typeof row[0] !== "string" ||
       /[\x00-\x1f\\]/.test(row[0]) ||
       row[0]
@@ -36,7 +61,11 @@ export function staticFiles(scan: string): { path: string; size: number }[] {
       row[1] < 0
     )
       throw Error("invalid file");
-    return { path: row[0] as string, size: Number(row[1]) };
+    return {
+      path: row[0] as string,
+      size: Number(row[1]),
+      sha256: row[4] as string,
+    };
   });
 }
 
@@ -73,27 +102,29 @@ export function staticCollectionFailure(error: unknown): {
   };
 }
 
-export async function collectStaticFiles(opts: {
+/**
+ * The static workspace as a listing: every file the scan found, described by
+ * the size and sha256 the scan took, with a read that fetches it when asked.
+ * No file is read here. A workspace over its file or byte budget is refused
+ * from the scan alone.
+ *
+ * The scan refuses links, special files and unsafe names; a file changed or
+ * replaced after it is refused by whoever reads it, since the bytes are held
+ * to the scan's size and sha256.
+ */
+export async function listStaticFiles(opts: {
   scan(): Promise<string>;
   read(path: string): Promise<Uint8Array>;
   maxBytes: number;
   maxFiles: number;
   exclude?: string;
-}) {
-  const before = await opts.scan();
-  const files = staticFiles(before).filter(
+}): Promise<ThemeBuildOutputFile[]> {
+  const files = staticFiles(await opts.scan()).filter(
     (file) => file.path !== opts.exclude,
   );
   const bytes = files.reduce((sum, file) => sum + file.size, 0);
   if (files.length > opts.maxFiles || bytes > opts.maxBytes) {
     throw new StaticWorkspaceLimitError(files.length, bytes);
   }
-  const outputs = new Map<string, Uint8Array>();
-  for (const file of files) {
-    const bytes = await opts.read(file.path);
-    if (bytes.length !== file.size) throw Error("workspace file changed");
-    outputs.set(file.path, bytes);
-  }
-  if (before !== (await opts.scan())) throw Error("workspace changed");
-  return outputs;
+  return files.map((file) => ({ ...file, read: () => opts.read(file.path) }));
 }

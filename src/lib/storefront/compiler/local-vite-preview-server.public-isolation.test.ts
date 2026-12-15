@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from "node:crypto";
+import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
 import fs from "node:fs/promises";
 import {
   createServer,
@@ -151,7 +152,7 @@ async function toWebRequest(incoming: IncomingMessage): Promise<Request> {
 }
 
 async function buildWorker(): Promise<string> {
-  const result = await new LocalViteThemeBuildRunner({
+  const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
     maxDurationMs: BUILD_BUDGET_MS,
   }).run({
     buildId: "public-isolation",
@@ -165,7 +166,7 @@ async function buildWorker(): Promise<string> {
     compilerVersion: withThemeManagedStartBuildIdentity(TAILWIND_VERSION),
     toolchainId: START_TOOLCHAIN.id,
     files: THEME_FILES as never,
-  });
+  }));
   if (!result.success) throw new Error(result.errorMessage);
   const dir = await fs.mkdtemp(path.join(tmpdir(), "public-isolation-"));
   for (const artifact of result.artifacts) {

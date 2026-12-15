@@ -1425,6 +1425,154 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
     expect(finalInDb?.compilerVersion).toBe("4.1.17");
     expect(finalInDb?.errorMessage).toBeNull();
   });
+
+  describe("the runner's workspace", () => {
+  /**
+   * A runner that lists its outputs keeps its container or workspace after
+   * `run` returns, for the artifacts to be read from. The service lets it go
+   * exactly once, when the reading is over, however the storing ends.
+   */
+  const seed = (revisionId: string) => {
+    seedStorefront("storefront-1");
+    seedTheme("storefront-1", "theme-1");
+    seedRevision("storefront-1", "theme-1", revisionId, 1, [
+      { path: "src/index.tsx", content: "export default () => <h1>Home</h1>;" },
+    ]);
+  };
+  const request = (
+    revisionId: string,
+    options: Partial<Parameters<ThemeBuildService["requestPreviewBuild"]>[0]>,
+    on: ThemeBuildService = service,
+  ) =>
+    on.requestPreviewBuild({
+      storefrontId: "storefront-1",
+      themeId: "theme-1",
+      sourceRevisionId: revisionId,
+      ...options,
+    });
+
+  it("releases once, after every artifact and the manifest are stored", async () => {
+    seed("rev-release-ok");
+    const store = new FakeThemeBuildArtifactStore();
+    const storedAtRelease: string[][] = [];
+    const release = vi.fn(async () => {
+      storedAtRelease.push([...store.storedObjects.keys()]);
+    });
+    const build = await request("rev-release-ok", {
+      runner: new FakeThemeBuildRunner({ shouldSucceed: true, release }),
+      artifactStore: store,
+    });
+    expect(build.status).toBe("succeeded");
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(
+      storedAtRelease[0]!.some((key) => key.endsWith("manifest.json")),
+    ).toBe(true);
+    expect(storedAtRelease[0]!.length).toBe(store.storedObjects.size);
+  });
+
+  it.each([
+    ["the store throws", { shouldFail: true }],
+    ["the manifest write fails", { failAtManifest: true }],
+  ])("releases once when %s", async (_name, storeOptions) => {
+    seed("rev-release-store");
+    const release = vi.fn(async () => {});
+    const build = await request("rev-release-store", {
+      runner: new FakeThemeBuildRunner({ shouldSucceed: true, release }),
+      artifactStore: new FakeThemeBuildArtifactStore(storeOptions),
+    });
+    expect(build.status).toBe("failed");
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases once when an artifact cannot be read", async () => {
+    seed("rev-release-read");
+    const release = vi.fn(async () => {});
+    const build = await request("rev-release-read", {
+      runner: new FakeThemeBuildRunner({
+        shouldSucceed: true,
+        release,
+        artifacts: [
+          {
+            path: "index.html",
+            mimeType: "text/html",
+            size: 4,
+            sha256: "a".repeat(64),
+            read: async () => {
+              throw new Error("the container went away");
+            },
+          },
+        ],
+      }),
+      artifactStore: new FakeThemeBuildArtifactStore(),
+    });
+    expect(build.status).toBe("failed");
+    expect(build.errorMessage).toContain("the container went away");
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases once when no artifact store is configured", async () => {
+    seed("rev-release-nostore");
+    const release = vi.fn(async () => {});
+    const build = await request(
+      "rev-release-nostore",
+      { runner: new FakeThemeBuildRunner({ shouldSucceed: true, release }) },
+      new ThemeBuildService(storefrontThemeBuildDal),
+    );
+    expect(build.status).toBe("failed");
+    expect(build.errorMessage).toContain("NO_ARTIFACT_STORE_CONFIGURED");
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases once, before finalizing, when the finalize write fails", async () => {
+    seed("rev-release-finalize");
+    const release = vi.fn(async () => {});
+    const spy = vi
+      .spyOn(storefrontThemeBuildDal, "markBuildSucceeded")
+      .mockImplementationOnce(async () => {
+        expect(release).toHaveBeenCalledTimes(1);
+        throw new Error("D1_COMMIT_FAILURE");
+      });
+    const build = await request("rev-release-finalize", {
+      runner: new FakeThemeBuildRunner({ shouldSucceed: true, release }),
+      artifactStore: new FakeThemeBuildArtifactStore(),
+    });
+    spy.mockRestore();
+    expect(build.status).toBe("failed");
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the build's outcome when the release itself fails", async () => {
+    seed("rev-release-throws");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const release = vi.fn(async () => {
+      throw new Error("teardown failed");
+    });
+    const build = await request("rev-release-throws", {
+      runner: new FakeThemeBuildRunner({ shouldSucceed: true, release }),
+      artifactStore: new FakeThemeBuildArtifactStore(),
+    });
+    expect(build.status).toBe("succeeded");
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("storefront.theme.build.release"),
+    );
+    warn.mockRestore();
+  });
+
+  it.each([
+    ["fails", { shouldSucceed: false }],
+    ["throws", { shouldThrow: true }],
+  ])("has nothing to release when the runner %s: the runner let go itself", async (_name, runnerOptions) => {
+    seed("rev-release-none");
+    const release = vi.fn(async () => {});
+    const build = await request("rev-release-none", {
+      runner: new FakeThemeBuildRunner({ ...runnerOptions, release }),
+      artifactStore: new FakeThemeBuildArtifactStore(),
+    });
+    expect(build.status).toBe("failed");
+    expect(release).not.toHaveBeenCalled();
+  });
+  });
 });
 
 describe("ThemeBuildService cancellation", () => {

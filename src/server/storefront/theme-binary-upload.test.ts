@@ -242,3 +242,221 @@ describe("the editor's account claim", () => {
     }
   });
 });
+
+describe("the bulk upload's steps on the same route", () => {
+  const DIGEST = "a".repeat(64);
+  const bulk = (
+    op: string,
+    body: BodyInit | null,
+    {
+      contentType = "application/json",
+      query = "",
+      headers = {},
+    }: { contentType?: string | null; query?: string; headers?: Record<string, string> } = {},
+  ) =>
+    new Request(
+      `http://localhost/api/storefront/theme-binary-file?op=${op}${query}`,
+      {
+        method: "POST",
+        headers: {
+          ...(contentType ? { "content-type": contentType } : {}),
+          ...headers,
+        },
+        body,
+      },
+    );
+  const commitBody = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      expectedSourceGeneration: 3,
+      files: [{ path: "public/a.png", digest: DIGEST, expectMissing: true }],
+      ...overrides,
+    });
+  const COMMIT_QUERY = "&storefrontId=storefront-a&themeId=theme-a";
+
+  function bulkDeps(overrides: Partial<ThemeBinaryUploadDeps> = {}) {
+    const stageBinaryFile = vi.fn(async (file: { path: string; bytes: Uint8Array }) => ({
+      path: file.path,
+      digest: DIGEST,
+      sizeBytes: file.bytes.byteLength,
+      mimeType: "image/png",
+      stored: true,
+    }));
+    const saveFilesBatch = vi.fn(async () =>
+      Object.assign([], {
+        sourceGeneration: 4,
+        binaryFiles: [{ path: "public/a.png", id: "file-1", version: 1 }],
+      }),
+    );
+    const missingBinaryDigests = vi.fn(async () => [DIGEST]);
+    return {
+      stageBinaryFile,
+      saveFilesBatch,
+      missingBinaryDigests,
+      ...deps({
+        stageBinaryFile:
+          stageBinaryFile as unknown as ThemeBinaryUploadDeps["stageBinaryFile"],
+        saveFilesBatch:
+          saveFilesBatch as unknown as ThemeBinaryUploadDeps["saveFilesBatch"],
+        missingBinaryDigests:
+          missingBinaryDigests as unknown as ThemeBinaryUploadDeps["missingBinaryDigests"],
+        ...overrides,
+      }),
+    };
+  }
+
+  it.each([
+    ["stage", () => bulk("stage", PNG, { contentType: "application/octet-stream", query: "&path=public%2Fa.png" })],
+    ["missing", () => bulk("missing", JSON.stringify({ digests: [DIGEST] }))],
+    ["commit", () => bulk("commit", commitBody(), { query: COMMIT_QUERY })],
+  ])("requires a signed-in administrator for %s", async (_op, make) => {
+    const anonymous = bulkDeps({ getSessionUser: async () => null });
+    expect((await handleThemeBinaryUpload(make(), anonymous.deps)).status).toBe(401);
+    const member = bulkDeps({
+      getSessionUser: async () => ({ id: "user-2", role: "user" }),
+    });
+    expect((await handleThemeBinaryUpload(make(), member.deps)).status).toBe(403);
+    for (const spy of [member.stageBinaryFile, member.saveFilesBatch, member.missingBinaryDigests]) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+    const other = bulkDeps();
+    const claimed = make();
+    claimed.headers.set("x-morph-editor-writer", "user-other");
+    expect((await handleThemeBinaryUpload(claimed, other.deps)).status).toBe(409);
+    expect(other.saveFilesBatch).not.toHaveBeenCalled();
+  });
+
+  it("stages the exact bytes, and answers with their digest", async () => {
+    const { deps: d, stageBinaryFile } = bulkDeps();
+    const response = await handleThemeBinaryUpload(
+      bulk("stage", PNG, {
+        contentType: "application/octet-stream",
+        query: "&path=public%2Fa.png",
+      }),
+      d,
+    );
+    expect(response.status).toBe(200);
+    expect(stageBinaryFile).toHaveBeenCalledTimes(1);
+    const [file] = stageBinaryFile.mock.calls[0] as unknown as [
+      { path: string; bytes: Uint8Array },
+    ];
+    expect(file.path).toBe("public/a.png");
+    expect(Array.from(file.bytes)).toEqual(Array.from(PNG));
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: { digest: DIGEST, stored: true },
+    });
+
+    const form = await handleThemeBinaryUpload(
+      bulk("stage", PNG, { contentType: "text/plain", query: "&path=public%2Fa.png" }),
+      d,
+    );
+    expect(form.status).toBe(415);
+    const oversized = await handleThemeBinaryUpload(
+      bulk("stage", PNG, {
+        contentType: "application/octet-stream",
+        query: "&path=public%2Fa.png",
+        headers: { "content-length": String(THEME_PUBLIC_LIMITS.maxFileBytes + 1) },
+      }),
+      d,
+    );
+    expect(oversized.status).toBe(413);
+    expect(stageBinaryFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a refused staged file as refused", async () => {
+    const { deps: d } = bulkDeps({
+      stageBinaryFile: async () => {
+        throw new Error("THEME_PUBLIC_FILE_REFUSED: public/a.png: not a PNG");
+      },
+    });
+    const response = await handleThemeBinaryUpload(
+      bulk("stage", PNG, {
+        contentType: "application/octet-stream",
+        query: "&path=public%2Fa.png",
+      }),
+      d,
+    );
+    expect(response.status).toBe(422);
+    expect(await errorOf(response)).toBe("THEME_PUBLIC_FILE_REFUSED");
+  });
+
+  it("commits the whole set in one write, as the signed-in user", async () => {
+    const { deps: d, saveFilesBatch } = bulkDeps();
+    const response = await handleThemeBinaryUpload(
+      bulk("commit", commitBody(), { query: COMMIT_QUERY }),
+      d,
+    );
+    expect(response.status).toBe(200);
+    expect(saveFilesBatch).toHaveBeenCalledTimes(1);
+    expect(saveFilesBatch).toHaveBeenCalledWith(
+      "storefront-a",
+      "theme-a",
+      [],
+      expect.objectContaining({
+        expectedSourceGeneration: 3,
+        createdBy: "user-1",
+        binaryFiles: [{ path: "public/a.png", digest: DIGEST, expectMissing: true }],
+      }),
+    );
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: {
+        sourceGeneration: 4,
+        files: [{ path: "public/a.png", id: "file-1", version: 1 }],
+      },
+    });
+  });
+
+  it("refuses a malformed commit before writing, and maps the store's refusals", async () => {
+    const { deps: d, saveFilesBatch } = bulkDeps();
+    for (const body of [
+      "not json",
+      commitBody({ files: [] }),
+      commitBody({ files: [{ path: "public/a.png", digest: "xyz", expectMissing: true }] }),
+      commitBody({ files: [{ path: "public/a.png", digest: DIGEST }] }),
+    ]) {
+      const response = await handleThemeBinaryUpload(
+        bulk("commit", body, { query: COMMIT_QUERY }),
+        d,
+      );
+      expect(response.status, body).toBe(400);
+    }
+    expect(
+      (await handleThemeBinaryUpload(bulk("commit", commitBody()), d)).status,
+    ).toBe(400);
+    expect(saveFilesBatch).not.toHaveBeenCalled();
+
+    for (const [message, status, error] of [
+      ["CONFLICT_SOURCE_GENERATION_MISMATCH: stale", 409, "CONFLICT_SOURCE_GENERATION_MISMATCH"],
+      ["CONFLICT_VERSION_MISMATCH: moved", 409, "CONFLICT_VERSION_MISMATCH"],
+      ["THEME_PUBLIC_FILE_REFUSED: public/: too many files", 422, "THEME_PUBLIC_FILE_REFUSED"],
+      ["BINARY_NOT_STAGED: public/a.png has no staged bytes", 422, "BINARY_NOT_STAGED"],
+    ] as const) {
+      const failing = bulkDeps({
+        saveFilesBatch: async () => {
+          throw new Error(message);
+        },
+      });
+      const response = await handleThemeBinaryUpload(
+        bulk("commit", commitBody(), { query: COMMIT_QUERY }),
+        failing.deps,
+      );
+      expect(response.status, message).toBe(status);
+      expect(await errorOf(response)).toBe(error);
+    }
+  });
+
+  it("tells which digests still need their bytes, and refuses an unknown op", async () => {
+    const { deps: d, missingBinaryDigests } = bulkDeps();
+    const response = await handleThemeBinaryUpload(
+      bulk("missing", JSON.stringify({ digests: [DIGEST] })),
+      d,
+    );
+    expect(response.status).toBe(200);
+    expect(missingBinaryDigests).toHaveBeenCalledWith([DIGEST]);
+    expect(await response.json()).toMatchObject({ data: { missing: [DIGEST] } });
+    expect(
+      (await handleThemeBinaryUpload(bulk("wipe", "{}"), d)).status,
+    ).toBe(400);
+  });
+});

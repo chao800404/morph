@@ -1,5 +1,6 @@
 // @vitest-environment node
 import Database from "better-sqlite3";
+import { heldThemeBuildResult } from "../compiler/theme-build-artifact-file.test-support";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -343,13 +344,13 @@ describe("building a frozen revision with a binary file, locally", () => {
       ]);
 
       const store = blobStore();
-      const result = await new LocalViteThemeBuildRunner({
+      const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
         workDirPrefix: ".morph-builds/binary-gate",
         maxDurationMs: 150_000,
       }).run({
         ...input,
         readBinaryFile: (digest) => readThemeBinaryFile(store, digest),
-      });
+      }));
 
       expect(result.success).toBe(true);
       if (!result.success) return;
@@ -442,13 +443,13 @@ describe("building the starter Theme with a binary file, locally", () => {
       });
 
       const store = blobStore();
-      const result = await new LocalViteThemeBuildRunner({
+      const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
         workDirPrefix: ".morph-builds/binary-runtime-gate",
         maxDurationMs: 280_000,
       }).run({
         ...input,
         readBinaryFile: (digest) => readThemeBinaryFile(store, digest),
-      });
+      }));
 
       expect(
         result.success,
@@ -519,13 +520,13 @@ describe("building the starter Theme with a binary file, locally", () => {
       ]);
 
       const store = blobStore();
-      const result = await new LocalViteThemeBuildRunner({
+      const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
         workDirPrefix: ".morph-builds/binary-source-gate",
         maxDurationMs: 280_000,
       }).run({
         ...input,
         readBinaryFile: (digest) => readThemeBinaryFile(store, digest),
-      });
+      }));
       expect(result.success, result.success ? undefined : result.errorMessage).toBe(true);
       if (!result.success) return;
       // Bundled: a hashed asset under the client output, never the source path.

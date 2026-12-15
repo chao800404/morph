@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { NATIVE_PROOF_VERSION } from "../theme-framework/native-start-proof";
+import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
 import { describe, expect, it } from "vitest";
 import { withThemeStartBuildIdentity } from "./theme-morph-sdk";
 import { STARTER_THEME_FILES } from "../starter-theme-files";
@@ -137,7 +138,7 @@ const text = (content: string | Uint8Array | undefined) =>
   typeof content === "string" ? content : new TextDecoder().decode(content);
 
 const run = (input: ThemeBuildRunnerInput) =>
-  new LocalViteThemeBuildRunner({ maxDurationMs: 200_000 }).run(input);
+  heldThemeBuildResult(new LocalViteThemeBuildRunner({ maxDurationMs: 200_000 }).run(input));
 
 const page = (
   result: Awaited<ReturnType<typeof run>>,

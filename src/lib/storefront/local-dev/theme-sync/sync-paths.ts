@@ -13,8 +13,9 @@ import { themeTextFilePathSchema } from "../../../validations/storefront-theme-f
  *   dev start; carrying it would turn each start into a write.
  * - `morph.theme.json`: a manifest-era Theme's manifest changes only through
  *   the server-owned migration, never as a file save.
- * - `public/`: images and fonts are uploaded as bytes, not text. Not carried
- *   yet; `morph-sync` says which files it left out.
+ * - `public/`: images, fonts and models are bytes, not text. Never carried as
+ *   text (`binary-directory`); they go up one way, through the staged binary
+ *   upload, under `themeSyncBinaryPathExclusion`.
  * - What only exists on the developer's machine: dependencies, VCS data,
  *   build output, local secrets, and sync's own files.
  * - Anything the editor itself would refuse as a text path.
@@ -44,26 +45,42 @@ export type ThemeSyncPathExclusion =
   | "generated"
   | "legacy-manifest"
   | "binary-directory"
-  | "invalid-path";
+  | "invalid-path"
+  | "not-public";
 
-export function themeSyncPathExclusion(
-  rawPath: string,
-): ThemeSyncPathExclusion | null {
-  const path = rawPath.replace(/\\/g, "/");
+function onlyOnThisMachine(path: string): boolean {
   const segments = path.split("/");
   const name = segments.at(-1) ?? "";
-  if (segments.some((segment) => LOCAL_ONLY_DIRECTORIES.has(segment))) {
-    return "local-only";
-  }
-  if (
+  return (
+    segments.some((segment) => LOCAL_ONLY_DIRECTORIES.has(segment)) ||
     LOCAL_ONLY_FILE_NAMES.has(name) ||
     name.startsWith(".env") ||
     name.startsWith(".dev.vars") ||
     name.endsWith(THEME_SYNC_CONFLICT_SUFFIX) ||
     name.endsWith(".morph-tmp")
-  ) {
-    return "local-only";
-  }
+  );
+}
+
+/**
+ * Which paths the staged binary upload carries: files under `public/` that
+ * are not local-only. Whether Morph accepts one (format, bytes, routes,
+ * limits) is the store's to say, for every file, on the server; this only
+ * keeps the machine's own files and every other directory out.
+ */
+export function themeSyncBinaryPathExclusion(
+  rawPath: string,
+): ThemeSyncPathExclusion | null {
+  const path = rawPath.replace(/\\/g, "/");
+  if (onlyOnThisMachine(path)) return "local-only";
+  if (!path.startsWith("public/")) return "not-public";
+  return null;
+}
+
+export function themeSyncPathExclusion(
+  rawPath: string,
+): ThemeSyncPathExclusion | null {
+  const path = rawPath.replace(/\\/g, "/");
+  if (onlyOnThisMachine(path)) return "local-only";
   if (isThemeAuthoringRefusedPath(path)) return "platform-owned";
   if (path === "src/routeTree.gen.ts") return "generated";
   if (path === "morph.theme.json") return "legacy-manifest";

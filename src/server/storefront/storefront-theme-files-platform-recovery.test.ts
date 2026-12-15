@@ -1,5 +1,6 @@
 // @vitest-environment node
 import Database from "better-sqlite3";
+import { heldThemeBuildResult } from "@/lib/storefront/compiler/theme-build-artifact-file.test-support";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getDb } from "@/db";
@@ -403,10 +404,10 @@ describe("a Theme holding a stale platform file", () => {
       // 4. The next revision builds, and nothing of the stale copy ships.
       const input = (await freeze("stale-entry-recovered"))();
       expect(input.files.map((file) => file.path)).not.toContain("__entry.tsx");
-      const result = await new LocalViteThemeBuildRunner({
+      const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
         workDirPrefix: ".morph-builds/stale-platform-file-recovery",
         maxDurationMs: 280_000,
-      }).run(input);
+      }).run(input));
       expect(
         result.success,
         result.success ? undefined : result.errorMessage,

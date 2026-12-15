@@ -4,7 +4,17 @@ import {
 } from "@/lib/auth/editor-writer";
 import { z } from "zod";
 import { THEME_PUBLIC_LIMITS } from "@/lib/storefront/theme-public-files";
+import {
+  themeBinaryCommitRequestSchema,
+  themeBinaryMissingRequestSchema,
+} from "@/lib/storefront/theme-binary-bulk-protocol";
 import type { ThemeSourceStore } from "@/lib/storefront/storage/theme-storage.types";
+import {
+  commitThemeBinaries,
+  findMissingThemeBinaries,
+  stageThemeBinary,
+  type ThemeBinaryBulkResult,
+} from "@/server/storefront/theme-binary-bulk";
 import { hasAnyRole } from "@/server/middleware/auth.middleware";
 
 /**
@@ -24,6 +34,14 @@ import { hasAnyRole } from "@/server/middleware/auth.middleware";
  * The request names the file in its query and carries the bytes as
  * `application/octet-stream`. That type is not one a cross-site form can
  * send, so a browser asks before sending it from anywhere else.
+ *
+ * A set of files goes in two steps on the same route, for the same session
+ * and the same checks: `?op=stage` puts one file's bytes in the blob store
+ * under their digest, and `?op=commit` (a JSON body naming paths and
+ * digests) writes the whole set in one batch, one generation check and one
+ * bump; `?op=missing` tells which digests still need their bytes. The steps'
+ * logic is `theme-binary-bulk.ts`, without a session, for local sync's API,
+ * which authorizes with its capability before it calls them.
  */
 
 export type ThemeBinaryUploadUser = Readonly<{ id: string; role?: unknown }>;
@@ -31,7 +49,16 @@ export type ThemeBinaryUploadUser = Readonly<{ id: string; role?: unknown }>;
 export type ThemeBinaryUploadDeps = Readonly<{
   getSessionUser(request: Request): Promise<ThemeBinaryUploadUser | null>;
   saveBinaryFile: ThemeSourceStore["saveBinaryFile"];
+  /** The bulk upload's two steps; absent, `?op=` is refused. */
+  stageBinaryFile?: ThemeSourceStore["stageBinaryFile"];
+  saveFilesBatch?: ThemeSourceStore["saveFilesBatch"];
+  missingBinaryDigests?: ThemeSourceStore["missingBinaryDigests"];
 }>;
+
+const bulkResponse = <T>(result: ThemeBinaryBulkResult<T>) =>
+  result.ok
+    ? json({ success: true, data: result.data }, 200)
+    : refuse(result.status, result.error, result.message);
 
 const querySchema = z
   .object({
@@ -99,6 +126,100 @@ async function readBoundedBody(
   return bytes;
 }
 
+const mediaType = (request: Request) =>
+  (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+
+/** `?op=stage`: the file's bytes as the body, its path in the query. */
+async function stageRequest(
+  request: Request,
+  deps: Pick<ThemeSourceStore, "stageBinaryFile">,
+): Promise<Response> {
+  if (mediaType(request) !== "application/octet-stream") {
+    return refuse(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "Send the file's bytes as application/octet-stream.",
+    );
+  }
+  const path = new URL(request.url).searchParams.get("path");
+  if (!path || path.length > 512) {
+    return refuse(400, "INVALID_INPUT", "Name the file's path.");
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = await readBoundedBody(request, THEME_PUBLIC_LIMITS.maxFileBytes);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {
+      return refuse(
+        413,
+        "FILE_TOO_LARGE",
+        `A file may be at most ${THEME_PUBLIC_LIMITS.maxFileBytes} bytes.`,
+      );
+    }
+    throw error;
+  }
+  return bulkResponse(await stageThemeBinary(deps, { path, bytes }));
+}
+
+/** `?op=missing`: which digests still need their bytes, as JSON. */
+async function missingRequest(
+  request: Request,
+  deps: Pick<ThemeSourceStore, "missingBinaryDigests">,
+): Promise<Response> {
+  if (mediaType(request) !== "application/json") {
+    return refuse(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "Send the digests as application/json.",
+    );
+  }
+  const parsed = themeBinaryMissingRequestSchema.safeParse(
+    await request.json().catch(() => null),
+  );
+  if (!parsed.success) {
+    return refuse(400, "INVALID_INPUT", "Name between 1 and 6000 digests.");
+  }
+  return bulkResponse(await findMissingThemeBinaries(deps, parsed.data.digests));
+}
+
+/** `?op=commit`: the Theme and the set, as JSON. */
+async function commitRequest(
+  request: Request,
+  deps: Pick<ThemeSourceStore, "saveFilesBatch">,
+  userId: string,
+): Promise<Response> {
+  if (mediaType(request) !== "application/json") {
+    return refuse(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "Send the set as application/json.",
+    );
+  }
+  const url = new URL(request.url);
+  const storefrontId = url.searchParams.get("storefrontId");
+  const themeId = url.searchParams.get("themeId");
+  if (!storefrontId || !themeId) {
+    return refuse(400, "INVALID_INPUT", "Name storefrontId and themeId.");
+  }
+  const parsed = themeBinaryCommitRequestSchema.safeParse(
+    await request.json().catch(() => null),
+  );
+  if (!parsed.success) {
+    return refuse(
+      400,
+      "INVALID_INPUT",
+      parsed.error.issues.map((issue) => issue.message).join(" "),
+    );
+  }
+  return bulkResponse(
+    await commitThemeBinaries(
+      deps,
+      { storefrontId, themeId, createdBy: userId },
+      parsed.data,
+    ),
+  );
+}
+
 export async function handleThemeBinaryUpload(
   request: Request,
   deps: ThemeBinaryUploadDeps,
@@ -123,6 +244,26 @@ export async function handleThemeBinaryUpload(
   }
   if (!hasAnyRole(user.role, ["admin"])) {
     return refuse(403, "FORBIDDEN", "Administrator access is required");
+  }
+
+  const op = new URL(request.url).searchParams.get("op");
+  if (op !== null) {
+    if (op === "stage" && deps.stageBinaryFile) {
+      return stageRequest(request, { stageBinaryFile: deps.stageBinaryFile });
+    }
+    if (op === "missing" && deps.missingBinaryDigests) {
+      return missingRequest(request, {
+        missingBinaryDigests: deps.missingBinaryDigests,
+      });
+    }
+    if (op === "commit" && deps.saveFilesBatch) {
+      return commitRequest(
+        request,
+        { saveFilesBatch: deps.saveFilesBatch },
+        user.id,
+      );
+    }
+    return refuse(400, "INVALID_INPUT", "Unknown op.");
   }
 
   const contentType = request.headers.get("content-type") ?? "";

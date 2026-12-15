@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { THEME_PUBLIC_LIMITS } from "@/lib/storefront/theme-public-files";
 import type {
   StartPreviewServerInput,
   StartPreviewServerResult,
@@ -87,7 +88,8 @@ export const LOCAL_PREVIEW_SIDECAR_SIZE_HEADER = "x-morph-binary-size";
  * file per request, so neither side ever holds more than one file's bytes for
  * a transfer, whatever the directory holds in all.
  */
-export const LOCAL_PREVIEW_SIDECAR_MAX_BINARY_BYTES = 5 * 1024 * 1024;
+export const LOCAL_PREVIEW_SIDECAR_MAX_BINARY_BYTES =
+  THEME_PUBLIC_LIMITS.maxFileBytes;
 
 export const LOCAL_PREVIEW_SIDECAR_TOKEN_HEADER = "x-morph-local-preview-token";
 
@@ -186,6 +188,11 @@ export type LocalPreviewSidecarOperations = Readonly<{
     request: Uint8Array;
     response: { staged: true };
   }>;
+  /**
+   * A stream, not JSON: this head, then every file's bytes
+   * (`encodeBuildPreviewStart`). Bounded by what a build may hold, not by
+   * `LOCAL_PREVIEW_SIDECAR_MAX_BODY_BYTES`.
+   */
   buildPreviewStart: Readonly<{
     request: BuildPreviewStartWire;
     response: Record<string, never>;

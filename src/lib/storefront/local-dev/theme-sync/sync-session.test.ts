@@ -916,3 +916,189 @@ it("keeps a memory folder's .morphignore paths out of sync too", async () => {
   expect(again.summary.remoteDeletions).toEqual([]);
   expect(morphText(workspace, "notes/plan.md")).toBe("from Morph");
 });
+
+describe("public/ files, uploaded one way as one commit", () => {
+  const bytes = (n: number) => new Uint8Array(16).fill(n);
+  const files = (count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [`public/img/${index}.png`, bytes(index + 1)]),
+    );
+  const binaryPaths = (workspace: ReturnType<typeof createFakeWorkspace>) =>
+    [...workspace.files].filter(([, file]) => file.binary).map(([path]) => path).sort();
+
+  /** `setup` with a folder that holds binary files. */
+  function setupBinary(options: Parameters<typeof setup>[0] & { binaries: Record<string, Uint8Array> }) {
+    const workspace = createFakeWorkspace(options.morph);
+    const local = createMemoryFolder(options.local, options.binaries);
+    const confirm = vi.fn(async () => true);
+    const client = createHarnessClient(workspace, {
+      beforeRequest: options.beforeRequest,
+      afterResponse: options.afterResponse,
+    });
+    const session = createSyncSession({
+      client,
+      folder: local.folder,
+      state: emptyState(),
+      saveState: async () => undefined,
+      confirm,
+    });
+    return { workspace, local, session, confirm };
+  }
+
+  it("uploads every file in one commit: one generation bump, one write", async () => {
+    const { workspace, session, confirm } = setupBinary({ binaries: files(5) });
+    const before = workspace.generation;
+
+    const result = await session.runCycle();
+
+    expect(result.status).toBe("applied");
+    expect(binaryPaths(workspace)).toHaveLength(5);
+    expect(workspace.generation).toBe(before + 1);
+    const commits = workspace.saves.filter((save) => save.options.binaryFiles);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]!.options.binaryFiles).toHaveLength(5);
+    expect(workspace.stagedPaths).toHaveLength(5);
+    // It is a change made while sync was not running: asked about, by name.
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ binaryUploads: Object.keys(files(5)).sort() }),
+      "startup",
+    );
+    if (result.status === "applied") {
+      expect(result.sourceGeneration).toBe(workspace.generation);
+    }
+  });
+
+  it("uploads nothing on a second pass, and only what changed on a third", async () => {
+    const { workspace, local, session } = setupBinary({ binaries: files(4) });
+    await session.runCycle();
+    const generation = workspace.generation;
+    const staged = workspace.stagedPaths.length;
+
+    await session.runCycle();
+    expect(workspace.generation).toBe(generation);
+    expect(workspace.stagedPaths).toHaveLength(staged);
+
+    local.binaries.set("public/img/2.png", bytes(99));
+    await session.runCycle();
+    expect(workspace.stagedPaths.slice(staged)).toEqual(["public/img/2.png"]);
+    expect(workspace.generation).toBe(generation + 1);
+    expect(workspace.files.get("public/img/2.png")?.version).toBe(2);
+    expect(workspace.files.get("public/img/1.png")?.version).toBe(1);
+  });
+
+  it("reads, hashes and stages a large set one file at a time", async () => {
+    const count = 400;
+    const distinct = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => {
+        const content = new Uint8Array(16);
+        content[0] = index >> 8;
+        content[1] = index & 255;
+        return [`public/img/${index}.png`, content];
+      }),
+    );
+    const { workspace, local, session } = setupBinary({ binaries: distinct });
+    const readBinary = local.folder.readBinary!;
+    let reads = 0;
+    const stagedWhenRead: number[] = [];
+    local.folder.readBinary = async (path) => {
+      reads += 1;
+      // Everything read before this file has been sent and let go.
+      stagedWhenRead.push(workspace.stagedPaths.length);
+      return readBinary(path);
+    };
+
+    const result = await session.runCycle();
+
+    expect(result.status).toBe("applied");
+    expect(reads).toBe(count);
+    expect(stagedWhenRead).toEqual(Array.from({ length: count }, (_, i) => i));
+    expect(binaryPaths(workspace)).toHaveLength(count);
+    expect(
+      workspace.saves.filter((save) => save.options.binaryFiles),
+    ).toHaveLength(1);
+  });
+
+  it("stages each distinct content once, however many paths hold it", async () => {
+    const { workspace, session } = setupBinary({
+      binaries: { "public/a.png": bytes(1), "public/b.png": bytes(1), "public/c.png": bytes(2) },
+    });
+    await session.runCycle();
+    expect(workspace.stagedPaths).toHaveLength(2);
+    expect(binaryPaths(workspace)).toEqual(["public/a.png", "public/b.png", "public/c.png"]);
+  });
+
+  it("writes nothing when Morph moves before the commit, and then skips what is staged", async () => {
+    const harness: { workspace?: ReturnType<typeof createFakeWorkspace> } = {};
+    let moved = false;
+    const { workspace, session } = setupBinary({
+      binaries: files(3),
+      morph: { "a.tsx": "a" },
+      beforeRequest: (url) => {
+        if (!moved && url.pathname.endsWith("files/binary/commit")) {
+          moved = true;
+          harness.workspace!.editInMorph("a.tsx", "changed in Morph");
+        }
+      },
+    });
+    harness.workspace = workspace;
+
+    const first = await session.runCycle();
+    expect(first.status).toBe("retry");
+    expect(binaryPaths(workspace)).toEqual([]);
+    const staged = workspace.stagedPaths.length;
+    expect(staged).toBe(3);
+
+    const second = await session.runCycle();
+    expect(second.status).toBe("applied");
+    expect(binaryPaths(workspace)).toHaveLength(3);
+    // The bytes were already there; nothing was sent twice.
+    expect(workspace.stagedPaths).toHaveLength(staged);
+  });
+
+  it("reports a refused set, writes none of it, and leaves the text in step", async () => {
+    const { workspace, local, session } = setupBinary({
+      binaries: files(3),
+      local: { "b.tsx": "b" },
+    });
+    workspace.refusedBinaryPaths.add("public/img/1.png");
+    const before = workspace.generation;
+
+    const result = await session.runCycle();
+
+    expect(result.status).toBe("applied");
+    expect(result.summary.binaryRefused).toContain("public/img/1.png");
+    expect(binaryPaths(workspace)).toEqual([]);
+    // The text went up in its own commit; the refused set added no bump.
+    expect(morphText(workspace, "b.tsx")).toBe("b");
+    expect(workspace.generation).toBe(before + 1);
+    expect(local.files.get("b.tsx")).toBe("b");
+  });
+
+  it("leaves out what .morphignore keeps out, and files only Morph holds", async () => {
+    const { workspace, session } = setupBinary({
+      binaries: { "public/keep.png": bytes(1), "public/big/skip.png": bytes(2) },
+      local: { ".morphignore": "public/big/\n" },
+    });
+    workspace.addBinary("public/only-in-morph.png", bytes(7));
+
+    await session.runCycle();
+
+    expect(binaryPaths(workspace)).toEqual(["public/keep.png", "public/only-in-morph.png"]);
+    expect(workspace.files.get("public/only-in-morph.png")?.version).toBe(1);
+  });
+
+  it("plans again when a file changes under the upload", async () => {
+    const { workspace, local, session } = setupBinary({
+      binaries: files(2),
+      beforeRequest: (url) => {
+        if (url.pathname.endsWith("files/binary/stage")) {
+          local.binaries.set("public/img/1.png", bytes(200));
+        }
+      },
+    });
+
+    const first = await session.runCycle();
+    expect(first.status).toBe("retry");
+    expect(binaryPaths(workspace)).toEqual([]);
+  });
+});

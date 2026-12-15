@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { themeSyncPathExclusion } from "./sync-paths";
+import { themeSyncBinaryPathExclusion, themeSyncPathExclusion } from "./sync-paths";
 
 describe("the paths local sync carries", () => {
   it.each([
@@ -32,5 +32,27 @@ describe("the paths local sync carries", () => {
     ["/etc/passwd", "invalid-path"],
   ])("leaves out %s (%s)", (path, reason) => {
     expect(themeSyncPathExclusion(path)).toBe(reason);
+  });
+});
+
+describe("the paths the staged binary upload carries", () => {
+  it.each([
+    "public/logo.png",
+    "public/models/robot.glb",
+    "public/wasm/engine.wasm",
+    "public/robots.txt",
+  ])("carries %s", (path) => {
+    expect(themeSyncBinaryPathExclusion(path)).toBeNull();
+  });
+
+  it.each([
+    ["src/photo.png", "not-public"],
+    ["package.json", "not-public"],
+    ["public/.DS_Store", "local-only"],
+    ["public/.env", "local-only"],
+    ["public/logo.png.morph-remote", "local-only"],
+    ["public/node_modules/x.png", "local-only"],
+  ])("leaves out %s (%s)", (path, reason) => {
+    expect(themeSyncBinaryPathExclusion(path)).toBe(reason);
   });
 });

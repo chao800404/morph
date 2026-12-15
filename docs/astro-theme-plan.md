@@ -379,7 +379,13 @@ lockfile 只消除版本解析的漂移，不是完整的環境重現；Node、n
 - `cloudflare({ configPath })`：與 Start 的 `NATIVE_CUSTOM_CONFIG_PATH` 相同，因為 Morph 的設定副本
   會被它蓋過；
 - `wrangler.json(c)` 宣告了 Morph 尚無法對應的綁定（`NATIVE_BINDINGS_UNMAPPED`，與 Start 共用同一份清單）；
-- 沒有 Cloudflare adapter，或 `output` 不是 `"server"`。
+- `output` 不是 `"server"` 而且寫了 adapter 的非字面設定（沒有 Worker 的產物只接受字面設定，見 `astro-static-output.ts`）。
+
+沒有寫 adapter 的專案（Astro 預設的靜態網站）不拒絕：建置的包裝設定替它補上平台工具鏈的
+`@astrojs/cloudflare`、`output: "server"` 與「每一頁都預先渲染」，產物與其他 Astro Theme 相同
+（`astroWrapperConfigSource`，測試 `astro-native-adapterless.build.test.ts`）。頁面若寫
+`export const prerender = false` 則以 `ASTRO_ADAPTER_REQUIRED` 失敗，與 Astro 自己的 NoAdapterInstalled 一致。
+預先渲染在 workerd 內執行，不是 Node；frontmatter 使用 Node 專屬 API 的頁面會失敗。
 
 Start 原生建置中與框架無關的部分（wrangler 副本、綁定檢查、產物整理）從
 `tanstack-start-native-build.ts` 搬到一個共用的 Cloudflare 原生建置模組，兩個 adapter 共用。

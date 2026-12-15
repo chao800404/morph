@@ -3,6 +3,11 @@ import {
   themeBinaryRoutePaths,
   type ResolvedThemeBinaryCopy,
 } from "./theme-binary-copies";
+import {
+  planThemeBinaryCommit,
+  THEME_BINARY_COMMIT_REFUSALS,
+  type ResolvedThemeBinaryFile,
+} from "./theme-binary-commit";
 import { env } from "cloudflare:workers";
 import type { R2BucketLike } from "@/lib/storefront/compiler/cloudflare-r2-theme-build-artifact-store";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
@@ -22,6 +27,7 @@ import { calculateThemeSourceSha256 } from "./cloudflare-r2-theme-source-blob-st
 import {
   checkThemeBinaryPath,
   checkThemePublicFiles,
+  checkThemePublicPath,
   describeThemePublicProblem,
   isThemeBinaryPath,
   isThemePublicPath,
@@ -42,6 +48,7 @@ import {
 import type {
   SaveThemeBinaryFileInput,
   SaveThemeBinaryFileOptions,
+  StagedThemeBinary,
   ThemeSourceBlobStore,
   ThemeRevisionStore,
   ThemeSourceStore,
@@ -53,6 +60,14 @@ const runtimeThemeSourceBlobStore = runtimeR2Bucket
   ? new CloudflareR2ThemeSourceBlobStore(runtimeR2Bucket)
   : undefined;
 
+/** A binary file a batch puts at `to`, as the revision's manifest names it. */
+type BinaryPlacement = Readonly<{
+  to: string;
+  blobDigest: string;
+  sizeBytes: number;
+  mimeType: string;
+}>;
+
 function nextWorkspaceFilesForRevision(
   storefrontId: string,
   themeId: string,
@@ -63,7 +78,7 @@ function nextWorkspaceFilesForRevision(
     mimeType?: string;
   }[],
   deletions: readonly { path: string }[],
-  binaryCopies: readonly ResolvedThemeBinaryCopy[] = [],
+  binaryCopies: readonly BinaryPlacement[] = [],
 ): StorefrontThemeWorkspaceEntryDTO[] {
   const byPath = new Map<string, StorefrontThemeWorkspaceEntryDTO>(
     currentFiles.map((file) => [file.path, file]),
@@ -129,7 +144,7 @@ async function manifestForWorkspaceMutation(args: {
   themeId: string;
   files: readonly { path: string; content: string; mimeType?: string }[];
   deletions: readonly { path: string }[];
-  binaryCopies?: readonly ResolvedThemeBinaryCopy[];
+  binaryCopies?: readonly BinaryPlacement[];
   currentFiles?: readonly StorefrontThemeWorkspaceEntryDTO[];
   knownDigests?: ReadonlySet<string>;
   hasKnownDigests?: boolean;
@@ -280,6 +295,141 @@ export async function recordsForWorkspaceSave(args: {
     currentFiles,
   });
   return { createRevision, sourceManifest, sourceIndex };
+}
+
+/**
+ * Puts one binary file's bytes in the blob store under their SHA-256, the
+ * first half of a bulk upload (`ThemeSourceStore.stageBinaryFile`).
+ *
+ * What needs no workspace is checked here, on the server, for each file: the
+ * location, the path and the format it names, the bytes against that format,
+ * the per-file size. The Theme's routes and the directory's totals need the
+ * workspace and are judged once, for the whole set, by the commit
+ * (`planThemeBinaryCommit`), which reads these bytes back and checks them
+ * again; this is a gate against storing what could never be committed, not
+ * the commit's check. The put is conditional and idempotent, and skipped
+ * when the digest is already stored.
+ */
+export async function stageThemeBinaryFile(
+  blobStore: ThemeSourceBlobStore,
+  file: { path: string; bytes: Uint8Array },
+): Promise<StagedThemeBinary> {
+  if (!isThemePublicPath(file.path)) {
+    throw new Error(
+      `THEME_PUBLIC_FILE_REFUSED: ${file.path}: ${describeThemePublicProblem("not-public")}`,
+    );
+  }
+  const pathCheck = checkThemePublicPath(file.path);
+  if (!pathCheck.ok) {
+    throw new Error(
+      `THEME_PUBLIC_FILE_REFUSED: ${file.path}: ${describeThemePublicProblem(pathCheck.reason)}`,
+    );
+  }
+  const bytesCheck = checkThemePublicBytes(file.path, file.bytes);
+  if (!bytesCheck.ok) {
+    throw new Error(
+      `THEME_PUBLIC_FILE_REFUSED: ${file.path}: ${bytesCheck.message}`,
+    );
+  }
+  const sizeCheck = checkThemePublicFiles([
+    { path: file.path, size: file.bytes.byteLength },
+  ]);
+  if (!sizeCheck.ok) {
+    throw new Error(
+      `THEME_PUBLIC_FILE_REFUSED: ${sizeCheck.problems
+        .map(
+          (problem) =>
+            `${problem.path}: ${describeThemePublicProblem(problem.reason)}`,
+        )
+        .join(" ")}`,
+    );
+  }
+  const digest = calculateThemeSourceSha256(file.bytes);
+  const present = (await blobStore.hasImmutable?.(digest)) === true;
+  if (!present) {
+    await blobStore.putImmutable({
+      digest,
+      content: file.bytes,
+      mimeType: pathCheck.mimeType,
+    });
+  }
+  return {
+    path: file.path,
+    digest,
+    sizeBytes: file.bytes.byteLength,
+    mimeType: pathCheck.mimeType,
+    stored: !present,
+  };
+}
+
+/**
+ * Judges a binary commit: reads each file's staged bytes back (the blob
+ * store checks them against the digest), holds them to the format their
+ * path names, then lets `planThemeBinaryCommit` judge the set against the
+ * workspace. One refused file refuses all of it.
+ *
+ * Bytes are read once per digest, not once per file: every read is a
+ * request to the blob store, an invocation has a bounded number of them,
+ * and a set may name the same bytes at many paths. Each path is still held
+ * to its own format against those bytes, and the refusal reported is the
+ * one of the first refused file in the order the commit names them.
+ */
+async function resolveThemeBinaryCommit(args: {
+  blobStore: ThemeSourceBlobStore;
+  entries: readonly StorefrontThemeWorkspaceEntryDTO[];
+  requests: ReadonlyArray<
+    NonNullable<
+      Parameters<ThemeSourceStore["saveFilesBatch"]>[3]["binaryFiles"]
+    >[number]
+  >;
+  /** Source files the Theme holds once the batch lands. */
+  sourceFiles: readonly { path: string; content: string }[];
+  framework: string | null | undefined;
+}): Promise<ResolvedThemeBinaryFile[]> {
+  const routes = themeBinaryRoutePaths(args.framework, args.sourceFiles);
+  if (!routes.ok) throw new Error(routes.message);
+  const verified = new Map<string, { sizeBytes: number }>();
+  const byDigest = new Map<string, number[]>();
+  args.requests.forEach((request, index) => {
+    const named = byDigest.get(request.digest);
+    if (named) named.push(index);
+    else byDigest.set(request.digest, [index]);
+  });
+  // The first refused file, by its place in the commit.
+  let refusedAt = Number.POSITIVE_INFINITY;
+  let refusal: string | undefined;
+  // One digest's bytes in memory at a time. Digests come in the order their
+  // first file is named, so once a file is refused, no digest first named
+  // after it can hold an earlier refusal, and none of those is read.
+  for (const [digest, indexes] of byDigest) {
+    if (indexes[0]! > refusedAt) break;
+    const bytes = await args.blobStore.getImmutable(digest);
+    for (const index of indexes) {
+      if (index > refusedAt) break;
+      const request = args.requests[index]!;
+      if (!bytes) {
+        refusedAt = index;
+        refusal = `${THEME_BINARY_COMMIT_REFUSALS.notStaged}: "${request.path}" has no staged bytes under ${request.digest}.`;
+        break;
+      }
+      const bytesCheck = checkThemePublicBytes(request.path, bytes);
+      if (!bytesCheck.ok) {
+        refusedAt = index;
+        refusal = `THEME_PUBLIC_FILE_REFUSED: ${request.path}: ${bytesCheck.message}`;
+        break;
+      }
+      verified.set(request.path, { sizeBytes: bytes.byteLength });
+    }
+  }
+  if (refusal !== undefined) throw new Error(refusal);
+  const planned = planThemeBinaryCommit({
+    entries: args.entries,
+    requests: args.requests,
+    verified,
+    routePaths: routes.paths,
+  });
+  if (!planned.ok) throw new Error(planned.message);
+  return planned.files;
 }
 
 /**
@@ -550,10 +700,46 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       if (!planned.ok) throw new Error(planned.message);
       binaryCopies = planned.copies;
     }
+    let binaryFiles: ResolvedThemeBinaryFile[] = [];
+    if ((options.binaryFiles?.length ?? 0) > 0) {
+      if (binaryCopies.length > 0) {
+        throw new Error(
+          "INVALID_INPUT: A batch places staged binary files or copies binary files, not both.",
+        );
+      }
+      if (!runtimeThemeSourceBlobStore) {
+        throw new Error(
+          "R2_BUCKET_UNAVAILABLE: Binary Theme files require immutable R2 source blob storage.",
+        );
+      }
+      const [entries, framework] = await Promise.all([
+        currentFiles
+          ? Promise.resolve(currentFiles)
+          : storefrontThemeFileDal.listWorkspaceEntries(storefrontId, themeId),
+        storefrontThemeBuildDal.readThemeFramework(storefrontId, themeId),
+      ]);
+      currentFiles = entries;
+      const deleted = new Set((options.deletions ?? []).map((d) => d.path));
+      const nextSource = new Map<string, { path: string; content: string }>();
+      for (const entry of entries) {
+        if (!isBinaryThemeFile(entry) && !deleted.has(entry.path)) {
+          nextSource.set(entry.path, entry as StorefrontThemeFileDTO);
+        }
+      }
+      for (const write of files) nextSource.set(write.path, write);
+      binaryFiles = await resolveThemeBinaryCommit({
+        blobStore: runtimeThemeSourceBlobStore,
+        entries,
+        requests: options.binaryFiles ?? [],
+        sourceFiles: [...nextSource.values()],
+        framework,
+      });
+    }
     const changesSomething =
       files.length > 0 ||
       (options.deletions?.length ?? 0) > 0 ||
-      binaryCopies.length > 0;
+      binaryCopies.length > 0 ||
+      binaryFiles.length > 0;
     const createRevision =
       changesSomething &&
       (await shouldRecordRevision({
@@ -582,7 +768,15 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
           themeId,
           files,
           deletions: options.deletions ?? [],
-          binaryCopies,
+          binaryCopies: [
+            ...binaryCopies,
+            ...binaryFiles.map((file) => ({
+              to: file.path,
+              blobDigest: file.blobDigest,
+              sizeBytes: file.sizeBytes,
+              mimeType: file.mimeType,
+            })),
+          ],
           currentFiles,
           knownDigests,
           hasKnownDigests: true,
@@ -599,8 +793,12 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     const manifestMs = Date.now() - manifestStartedAt;
     let d1SqlMs = 0;
     const dalWriteStartedAt = Date.now();
-    const { workspaceSnapshot: _ignoredSnapshot, onTiming, ...dalOptions } =
-      options;
+    const {
+      workspaceSnapshot: _ignoredSnapshot,
+      onTiming,
+      binaryFiles: _requestedBinaryFiles,
+      ...dalOptions
+    } = options;
     const saved = await storefrontThemeFileDal.saveFilesBatch(
       storefrontId,
       themeId,
@@ -608,6 +806,7 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       {
         ...dalOptions,
         binaryCopies,
+        binaryFiles,
         createRevision,
         sourceManifest,
         sourceIndex,
@@ -732,6 +931,35 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       ),
     });
   },
+  async stageBinaryFile(file) {
+    if (!runtimeThemeSourceBlobStore) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: Binary Theme files require immutable R2 source blob storage.",
+      );
+    }
+    return stageThemeBinaryFile(runtimeThemeSourceBlobStore, file);
+  },
+  async missingBinaryDigests(digests) {
+    if (!runtimeThemeSourceBlobStore) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: Binary Theme files require immutable R2 source blob storage.",
+      );
+    }
+    const store = runtimeThemeSourceBlobStore;
+    const unique = [...new Set(digests)];
+    const missing: string[] = [];
+    // A few heads at a time: each is a subrequest.
+    for (let index = 0; index < unique.length; index += 8) {
+      const group = unique.slice(index, index + 8);
+      const present = await Promise.all(
+        group.map((digest) => store.hasImmutable(digest)),
+      );
+      group.forEach((digest, at) => {
+        if (!present[at]) missing.push(digest);
+      });
+    }
+    return missing;
+  },
   async readBinaryFile(digest) {
     if (!runtimeThemeSourceBlobStore) {
       throw new Error(
@@ -807,23 +1035,57 @@ async function materializeR2SourceRevision(
 
   validateManifest(manifest);
   const snapshot: StorefrontThemeRevisionDTO["snapshot"] = [];
+  // Each blob is read once, however many files name it: a read is a request
+  // to the blob store, and an invocation has a bounded number of them. What
+  // is kept of a blob is what every file naming it is checked against: its
+  // size, whether it hashes to its digest (asked only for a binary file),
+  // and its text (asked only for a text file, whose snapshot entry holds
+  // that same string anyway). The bytes themselves are let go.
+  const read = new Map<
+    string,
+    { sizeBytes: number; hashes?: boolean; text?: string | null }
+  >();
+  // Whether each digest is named as a binary file, as a text file, or both.
+  const named = new Map<string, { binary: boolean; text: boolean }>();
   for (const file of manifest.files) {
-    const bytes = await blobStore.getImmutable(file.digest);
-    if (!bytes) {
-      throw new Error(
-        `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${file.digest}" for "${file.path}" is missing.`,
-      );
+    const as = named.get(file.digest) ?? { binary: false, text: false };
+    if (file.encoding === "binary") as.binary = true;
+    else as.text = true;
+    named.set(file.digest, as);
+  }
+  for (const file of manifest.files) {
+    let blob = read.get(file.digest);
+    if (!blob) {
+      const bytes = await blobStore.getImmutable(file.digest);
+      if (!bytes) {
+        throw new Error(
+          `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${file.digest}" for "${file.path}" is missing.`,
+        );
+      }
+      const as = named.get(file.digest)!;
+      blob = { sizeBytes: bytes.byteLength };
+      if (as.binary) {
+        blob.hashes = calculateThemeSourceSha256(bytes) === file.digest;
+      }
+      if (as.text) {
+        try {
+          blob.text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          blob.text = null;
+        }
+      }
+      read.set(file.digest, blob);
     }
-    if (bytes.byteLength !== file.sizeBytes) {
+    if (blob.sizeBytes !== file.sizeBytes) {
       throw new Error(
-        `SOURCE_BLOB_SIZE_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" has size ${bytes.byteLength}, expected ${file.sizeBytes}.`,
+        `SOURCE_BLOB_SIZE_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" has size ${blob.sizeBytes}, expected ${file.sizeBytes}.`,
       );
     }
     if (file.encoding === "binary") {
       // Carried by reference, as the workspace holds it. The bytes are
       // checked against the digest here, so a revision can only name bytes
       // that are actually the file it recorded.
-      if (calculateThemeSourceSha256(bytes) !== file.digest) {
+      if (!blob.hashes) {
         throw new Error(
           `SOURCE_BLOB_DIGEST_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" does not hash to its digest.`,
         );
@@ -838,14 +1100,12 @@ async function materializeR2SourceRevision(
       });
       continue;
     }
-    let content: string;
-    try {
-      content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
+    if (typeof blob.text !== "string") {
       throw new Error(
         `SOURCE_BLOB_NOT_TEXT: Immutable Theme source blob "${file.digest}" for "${file.path}" is not valid UTF-8 text.`,
       );
     }
+    const content = blob.text;
     snapshot.push({
       path: file.path,
       content,

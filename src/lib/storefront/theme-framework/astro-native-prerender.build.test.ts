@@ -73,7 +73,7 @@ async function build(
   });
   const failure =
     run.exitCode === 0
-      ? astroPrerenderRecordsFailure(run.outputs, run.nonce)
+      ? (await astroPrerenderRecordsFailure(run.outputs, run.nonce))
       : null;
   return { ...run, failure };
 }
@@ -280,7 +280,7 @@ describe.skipIf(missingToolchain)("an Astro build's prerendered content", () => 
       expect(run.failure).toBeNull();
       // The same records, read for another build's nonce.
       expect(
-        astroPrerenderRecordsFailure(run.outputs, "f".repeat(32))?.code,
+        (await astroPrerenderRecordsFailure(run.outputs, "f".repeat(32)))?.code,
       ).toBe("NATIVE_PRERENDER_RECORD_INVALID");
       // A stale stamp left in the workspace by another build.
       const stale = new Map<string, Uint8Array | string>(run.outputs);
@@ -288,7 +288,7 @@ describe.skipIf(missingToolchain)("an Astro build's prerendered content", () => 
         ".morph/prerender-stamped.ndjson",
         `${text(run.outputs.get(".morph/prerender-stamped.ndjson"))}${JSON.stringify({ nonce: "0".repeat(32), path: "/about", reads: 1, failures: 0 })}\n`,
       );
-      expect(astroPrerenderRecordsFailure(stale, run.nonce)?.code).toBe(
+      expect((await astroPrerenderRecordsFailure(stale, run.nonce))?.code).toBe(
         "NATIVE_PRERENDER_RECORD_INVALID",
       );
       // A stamp lost, or one too many.
@@ -302,7 +302,7 @@ describe.skipIf(missingToolchain)("an Astro build's prerendered content", () => 
         ".morph/prerender-stamped.ndjson",
         `${stampLines.slice(1).join("\n")}\n`,
       );
-      expect(astroPrerenderRecordsFailure(lost, run.nonce)?.code).toBe(
+      expect((await astroPrerenderRecordsFailure(lost, run.nonce))?.code).toBe(
         "NATIVE_PRERENDER_CONTENT_ORIGIN_MISSING",
       );
       const extra = new Map<string, Uint8Array | string>(run.outputs);
@@ -310,13 +310,13 @@ describe.skipIf(missingToolchain)("an Astro build's prerendered content", () => 
         ".morph/prerender-stamped.ndjson",
         `${[...stampLines, stampLines[0]].join("\n")}\n`,
       );
-      expect(astroPrerenderRecordsFailure(extra, run.nonce)?.code).toBe(
+      expect((await astroPrerenderRecordsFailure(extra, run.nonce))?.code).toBe(
         "NATIVE_PRERENDER_CONTENT_ORIGIN_MISSING",
       );
       // No record of the prerendered pages at all.
       const unrecorded = new Map<string, Uint8Array | string>(run.outputs);
       unrecorded.delete(".morph/prerender-pages.ndjson");
-      expect(astroPrerenderRecordsFailure(unrecorded, run.nonce)?.code).toBe(
+      expect((await astroPrerenderRecordsFailure(unrecorded, run.nonce))?.code).toBe(
         "NATIVE_PRERENDER_RECORD_INVALID",
       );
     },

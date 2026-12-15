@@ -484,14 +484,14 @@ const collect = (outputs: ReadonlyMap<string, string>) =>
   collectNativeStartArtifact(outputs, NONCE);
 
 describe("collectNativeStartArtifact: the proof", () => {
-  it("attaches the verified SDK proof and the artifact's static HTML as manifest metadata", () => {
-    const artifact = collect(
+  it("attaches the verified SDK proof and the artifact's static HTML as manifest metadata", async () => {
+    const artifact = (await collect(
       officialOutputs({
         "dist/client/about/index.html": "<html>",
         "public/robots.html": "<html>",
         "dist/client/robots.html": "<html>",
       }),
-    );
+    ));
     expect(artifact.metadata).toEqual({
       nativeProof: {
         version: NATIVE_PROOF_VERSION,
@@ -514,23 +514,23 @@ describe("collectNativeStartArtifact: the proof", () => {
     });
   });
 
-  it("refuses the artifact without the pass's nonce, or without the records", () => {
-    expect(() => collectNativeStartArtifact(officialOutputs())).toThrow(
+  it("refuses the artifact without the pass's nonce, or without the records", async () => {
+    await expect(async () => collectNativeStartArtifact(officialOutputs())).rejects.toThrow(
       "NATIVE_PROOF_SDK_RESOLUTION: this build pass has no nonce",
     );
-    expect(() =>
+    await expect(async () =>
       collect(
         officialOutputs({ ".morph/records/resolution.client.json": undefined }),
       ),
-    ).toThrow(
+    ).rejects.toThrow(
       "NATIVE_PROOF_SDK_RESOLUTION: the build wrote no SDK resolution record for its browser output",
     );
   });
 
-  it("refuses an artifact built after the adapter check refused an option, even if the config caught it", () => {
+  it("refuses an artifact built after the adapter check refused an option, even if the config caught it", async () => {
     const message =
       'NATIVE_ADAPTER_OPTION: vite.config.ts passes configPath to cloudflare(). Morph supplies the Wrangler config the plugin reads, from wrangler.jsonc at the project root; a config path would replace it. Remove "configPath"; keep wrangler.jsonc at the project root.';
-    expect(() =>
+    await expect(async () =>
       collect(
         officialOutputs({
           [NATIVE_ADAPTER_REFUSAL_PATH]: JSON.stringify({
@@ -539,13 +539,13 @@ describe("collectNativeStartArtifact: the proof", () => {
           }),
         }),
       ),
-    ).toThrow(message);
+    ).rejects.toThrow(message);
   });
 });
 
 describe("collectNativeStartArtifact", () => {
-  it("moves the Worker and its assets into Morph's artifact layout", () => {
-    const artifact = collect(officialOutputs());
+  it("moves the Worker and its assets into Morph's artifact layout", async () => {
+    const artifact = (await collect(officialOutputs()));
     expect([...artifact.files.keys()].sort()).toEqual([
       "runtime/client/assets/index.js",
       "runtime/client/favicon.ico",
@@ -557,7 +557,11 @@ describe("collectNativeStartArtifact", () => {
     expect(artifact.workerEntry).toBe("runtime/server/index.js");
     expect(artifact.clientAssetsDirectory).toBe("runtime/client");
     expect(
-      JSON.parse(artifact.files.get("runtime/server/wrangler.json") as string),
+      JSON.parse(
+        new TextDecoder().decode(
+          await artifact.files.get("runtime/server/wrangler.json")!.read(),
+        ),
+      ),
     ).toMatchObject({ main: "index.js", assets: { directory: "../client" } });
   });
 
@@ -593,10 +597,10 @@ describe("collectNativeStartArtifact", () => {
         }),
       },
     ],
-  ])("refuses %s", (_label, overrides) => {
-    expect(() =>
+  ])("refuses %s", async (_label, overrides) => {
+    await expect(async () =>
       collect(officialOutputs(overrides)),
-    ).toThrow("NATIVE_ARTIFACT_INCOMPLETE");
+    ).rejects.toThrow("NATIVE_ARTIFACT_INCOMPLETE");
   });
 
   it.each([
@@ -605,7 +609,7 @@ describe("collectNativeStartArtifact", () => {
     ["a setting the contract does not know", { future: true }, "NATIVE_WRANGLER_SETTING_UNKNOWN"],
     ["a reserved variable name", { vars: { MORPH_X: "1" } }, "NATIVE_BINDING_NAME_CLASH"],
     ["no compatibility date", { compatibility_date: undefined }, "NATIVE_WRANGLER_CONFIG"],
-  ])("refuses a Worker config carrying %s, in the emitted shape", (_label, extra, code) => {
+  ])("refuses a Worker config carrying %s, in the emitted shape", async (_label, extra, code) => {
     const outputs = officialOutputs({
       "dist/server/wrangler.json": JSON.stringify({
         name: "shop",
@@ -616,16 +620,16 @@ describe("collectNativeStartArtifact", () => {
         ...extra,
       }),
     });
-    expect(() => collect(outputs)).toThrow(
+    await expect(async () => collect(outputs)).rejects.toThrow(
       new RegExp(`^${code}: runtime/server/wrangler\\.json`),
     );
   });
 
-  it("refuses a local variables file the build wrote beside the Worker", () => {
-    expect(() =>
+  it("refuses a local variables file the build wrote beside the Worker", async () => {
+    await expect(async () =>
       collect(
         officialOutputs({ "dist/server/.dev.vars": "SECRET=1" }),
       ),
-    ).toThrow("NATIVE_SECRET_UNMAPPED");
+    ).rejects.toThrow("NATIVE_SECRET_UNMAPPED");
   });
 });

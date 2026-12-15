@@ -4,6 +4,11 @@ import {
 } from "../theme-svg-isolation";
 import { themePublicTextMimeType } from "../theme-public-files";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
+import {
+  checkStoredArtifactObject,
+  discardStoredArtifactBody,
+  type StoredArtifactBody,
+} from "../compiler/stored-artifact-object";
 import type {
   CanonicalThemeBuildManifest,
   CanonicalThemeBuildManifestFile,
@@ -28,6 +33,9 @@ const MIME_FALLBACKS: Record<string, string> = {
   ".ttf": "font/ttf",
   ".otf": "font/otf",
   ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
 };
 
 export function resolveMimeFallback(filename: string): string {
@@ -171,7 +179,12 @@ export type ThemeArtifactRequest = Readonly<{
    * bytes that are visibly not those must not be served under it.
    */
   verifySize?: boolean;
-  /** Verify before returning bytes or acknowledging a cached representation. */
+  /**
+   * Verify before returning bytes or acknowledging a cached representation.
+   * By the SHA-256 the storage recorded for the object, so the file is
+   * streamed, not read; an object with no such record is read and hashed.
+   * A record that is not the manifest's is refused (OBJECT_MISMATCH).
+   */
   verifySha256?: boolean;
 }>;
 
@@ -355,6 +368,9 @@ export async function serveThemeArtifact(
   if (args.verifySize) {
     const storedSize = (object as { size?: unknown }).size;
     if (typeof storedSize !== "number" || storedSize !== manifestFile.sizeBytes) {
+      await discardStoredArtifactBody(
+        (object.body as ReadableStream<Uint8Array> | null | undefined) ?? null,
+      );
       return {
         success: false,
         failure: {
@@ -367,19 +383,14 @@ export async function serveThemeArtifact(
     }
   }
 
-  let verified: ArrayBuffer | undefined;
+  // The body is the storage's stream throughout: nothing below reads it, so
+  // a 25 MiB file costs this isolate one piece of it at a time. Every return
+  // that does not hand the stream to a Response lets go of it.
+  let body: StoredArtifactBody | null =
+    (object.body as ReadableStream<Uint8Array> | null | undefined) ?? null;
   if (args.verifySha256) {
-    verified = await object.arrayBuffer();
-    const digest = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", verified),
-    );
-    const actual = Array.from(digest, (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-    if (
-      verified.byteLength !== manifestFile.sizeBytes ||
-      actual !== manifestFile.sha256
-    ) {
+    const checked = await checkStoredArtifactObject(object, manifestFile);
+    if (!checked.ok) {
       return {
         success: false,
         failure: {
@@ -390,6 +401,7 @@ export async function serveThemeArtifact(
         },
       };
     }
+    body = checked.body;
   }
 
   // What the browser will be told this is. `nosniff` is always sent, so this
@@ -436,6 +448,7 @@ export async function serveThemeArtifact(
             .split(",")
             .some((tag) => tag.trim().replace(/^W\//, "") === etag))))
   ) {
+    await discardStoredArtifactBody(body);
     return {
       success: true,
       response: new Response(null, {
@@ -477,14 +490,22 @@ export async function serveThemeArtifact(
     }
   }
 
-  let bodyStream: any = verified ?? object.body;
-  if (!bodyStream && typeof (object as any).arrayBuffer === "function") {
-    const buf = await (object as any).arrayBuffer();
-    bodyStream = new Uint8Array(buf);
+  // A HEAD is answered from the object's record alone.
+  if (request.method === "HEAD") {
+    await discardStoredArtifactBody(body);
+    return {
+      success: true,
+      response: new Response(null, { status: 200, headers }),
+    };
+  }
+
+  // A stand-in bucket without a stream gives its bytes instead.
+  if (!body && typeof (object as any).arrayBuffer === "function") {
+    body = new Uint8Array(await (object as any).arrayBuffer());
   }
 
   return {
     success: true,
-    response: new Response(bodyStream, { status: 200, headers }),
+    response: new Response(body as BodyInit | null, { status: 200, headers }),
   };
 }

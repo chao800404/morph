@@ -11,6 +11,30 @@ import {
   validateAndCanonicalizeArtifactPath,
 } from "./cloudflare-r2-theme-build-artifact-store";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
+import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
+
+type ArtifactBytes = Parameters<typeof themeBuildArtifactFromBytes>[0];
+type PersistParams = Parameters<
+  CloudflareR2ThemeBuildArtifactStore["persistBuildArtifacts"]
+>[0];
+
+/**
+ * The store, given files whose bytes the test already holds: each is
+ * described from those bytes, as a runner describes what it produced.
+ */
+const storeTakingBytes = (r2Bucket: R2BucketLike) => {
+  const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+  return {
+    persistBuildArtifacts: (
+      params: Omit<PersistParams, "artifacts"> & { artifacts: ArtifactBytes[] },
+    ) =>
+      store.persistBuildArtifacts({
+        ...params,
+        artifacts: params.artifacts.map(themeBuildArtifactFromBytes),
+      }),
+    getArtifact: store.getArtifact.bind(store),
+  };
+};
 import { starterThemeWorkspaceFiles } from "../starter-theme-files";
 
 describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
@@ -63,7 +87,8 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         if (typeof value === "string") {
           const enc = new TextEncoder().encode(value);
           buffer = enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength) as ArrayBuffer;
-        } else if (value instanceof Uint8Array) {
+        // Any byte view, whichever realm made it (TextEncoder here is not Node's).
+        } else if (ArrayBuffer.isView(value)) {
           buffer = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
         } else if (value instanceof ArrayBuffer) {
           buffer = value;
@@ -92,6 +117,31 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         } else {
           storage.delete(key);
         }
+      }),
+      // As R2 lists: at most 1000 objects to a page, each with the metadata
+      // its put wrote when the listing asks for it.
+      list: vi.fn(async (options = {}) => {
+        const keys = [...storage.keys()]
+          .filter((key) => key.startsWith(options.prefix ?? ""))
+          .sort();
+        const start = options.cursor ? Number(options.cursor) : 0;
+        const page = keys.slice(start, start + 1000);
+        const end = start + page.length;
+        return {
+          objects: page.map((key) => {
+            const item = storage.get(key)!;
+            return {
+              key,
+              size: item.body.byteLength,
+              httpEtag: item.httpEtag,
+              ...(options.include?.includes("customMetadata")
+                ? { customMetadata: item.customMetadata }
+                : {}),
+            };
+          }),
+          truncated: end < keys.length,
+          ...(end < keys.length ? { cursor: String(end) } : {}),
+        };
       }),
     };
 
@@ -134,7 +184,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("recomputes static Astro pages and rejects mismatched inputs before uploading", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
     const build = createDummyBuild({
       compilerId: "astro-native", framework: "astro", contentPublicationId: "pub",
     });
@@ -177,12 +227,12 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("persists dist artifacts and commits canonical manifest to R2", async () => {
     const { r2Bucket, storage } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
 
     const build = createDummyBuild();
     const buildInput = createDummyBuildInput();
 
-    const artifacts: ThemeBuildArtifactFile[] = [
+    const artifacts: ArtifactBytes[] = [
       {
         path: "index.html",
         content: "<!DOCTYPE html><html><body><h1>Hello</h1></body></html>",
@@ -240,7 +290,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("preserves the runner-selected preview entry and Cloudflare Worker runtime contract", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
     const result = await store.persistBuildArtifacts({
       build: createDummyBuild(),
       buildInput: createDummyBuildInput(),
@@ -302,7 +352,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
     };
     const persist = (compilerId: string, nativeProof: unknown) => {
       const { r2Bucket } = createMockR2();
-      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const store = storeTakingBytes(r2Bucket);
       return store.persistBuildArtifacts({
         build: createDummyBuild({ compilerId }),
         buildInput: { ...createDummyBuildInput(), compilerId },
@@ -400,7 +450,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("rejects a runner-selected entry that is absent from the immutable artifact set", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
     await expect(
       store.persistBuildArtifacts({
         build: createDummyBuild(),
@@ -419,7 +469,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("fails closed on incomplete Cloudflare Worker runtime metadata", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
     await expect(
       store.persistBuildArtifacts({
         build: createDummyBuild(),
@@ -459,12 +509,12 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("enforces immutability: rejects overwriting existing artifact with different SHA-256 via conditional write", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
 
     const build = createDummyBuild();
     const buildInput = createDummyBuildInput();
 
-    const artifacts1: ThemeBuildArtifactFile[] = [
+    const artifacts1: ArtifactBytes[] = [
       { path: "index.html", content: "version 1", mimeType: "text/html" },
     ];
 
@@ -474,7 +524,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       artifacts: artifacts1,
     });
 
-    const artifacts2: ThemeBuildArtifactFile[] = [
+    const artifacts2: ArtifactBytes[] = [
       { path: "index.html", content: "version 2 with DIFFERENT bytes", mimeType: "text/html" },
     ];
 
@@ -489,12 +539,12 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("allows idempotent retry when artifact SHA-256 is identical via conditional write collision", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
 
     const build = createDummyBuild();
     const buildInput = createDummyBuildInput();
 
-    const artifacts: ThemeBuildArtifactFile[] = [
+    const artifacts: ArtifactBytes[] = [
       { path: "index.html", content: "deterministic content", mimeType: "text/html" },
     ];
 
@@ -517,7 +567,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("verifies full content bytes when existing R2 object has no customMetadata.sha256", async () => {
     const { r2Bucket, storage } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
 
     const build = createDummyBuild();
     const buildInput = createDummyBuildInput();
@@ -550,8 +600,8 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
     expect(result.manifest.files[0].sha256).toBe(calculateArtifactSha256(existingBytes));
   });
 
-  it("rejects when runner declares a mismatched sizeBytes", async () => {
-    const { r2Bucket } = createMockR2();
+  it("rejects when runner declares a mismatched size", async () => {
+    const { r2Bucket, storage } = createMockR2();
     const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
 
     const build = createDummyBuild();
@@ -563,19 +613,227 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         buildInput,
         artifacts: [
           {
-            path: "index.html",
-            content: "1234567890", // 10 bytes
-            sizeBytes: 5, // Conflicting runner declaration
-            mimeType: "text/html",
+            ...themeBuildArtifactFromBytes({
+              path: "index.html",
+              content: "1234567890", // 10 bytes
+              mimeType: "text/html",
+            }),
+            size: 5, // Conflicting runner declaration
           },
         ],
       }),
     ).rejects.toThrow(/ARTIFACT_SIZE_MISMATCH/);
+    expect(storage.size).toBe(0);
+  });
+
+  describe("a build larger than the process that stores it", () => {
+    const sha = (bytes: Uint8Array) => calculateArtifactSha256(bytes);
+    /** File `index`'s bytes, made again on every read: nothing keeps them. */
+    const bytesOf = (index: number, size: number) => {
+      const bytes = new Uint8Array(size);
+      bytes.fill(index % 251);
+      new DataView(bytes.buffer).setUint32(0, index);
+      return bytes;
+    };
+
+    /**
+     * Files that give their bytes only when read, and a bucket, both counting
+     * the bytes in flight: read from a file and not yet answered by its put.
+     */
+    const lazyBuild = (sizes: readonly number[]) => {
+      const { r2Bucket, storage } = createMockR2();
+      const prefix = "storefronts/store-1/themes/theme-1/builds/build-101/";
+      let held = 0;
+      let peakHeld = 0;
+      let reads = 0;
+      const inFlight = new Map<string, number>();
+      const artifacts: ThemeBuildArtifactFile[] = sizes.map((size, index) => {
+        const path = `runtime/client/assets/file-${index}.bin`;
+        return {
+          path,
+          mimeType: "application/octet-stream",
+          size,
+          sha256: sha(bytesOf(index, size)),
+          read: async () => {
+            reads += 1;
+            held += size;
+            inFlight.set(prefix + path, size);
+            peakHeld = Math.max(peakHeld, held);
+            return bytesOf(index, size);
+          },
+        };
+      });
+      const put = r2Bucket.put;
+      r2Bucket.put = vi.fn(async (key, value, options) => {
+        const result = await put(key, value, options);
+        held -= inFlight.get(key) ?? 0;
+        inFlight.delete(key);
+        return result;
+      });
+      return {
+        r2Bucket,
+        storage,
+        artifacts,
+        measured: () => ({ peakHeld, reads }),
+      };
+    };
+
+    it("stores 5000 files, never holding more than one file's bytes", async () => {
+      const LARGEST = 512 * 1024;
+      const sizes = Array.from({ length: 5000 }, (_, index) =>
+        index === 2500 ? LARGEST : 256 + (index % 64),
+      );
+      const total = sizes.reduce((sum, size) => sum + size, 0);
+      const { r2Bucket, storage, artifacts, measured } = lazyBuild(sizes);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+
+      const result = await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+
+      expect(result.manifest.filesCount).toBe(5000);
+      expect(result.manifest.totalSizeBytes).toBe(total);
+      // 5000 files and the manifest.
+      expect(storage.size).toBe(5001);
+      expect(measured().reads).toBe(5000);
+      // One file at a time: the most ever in flight is the largest file, of
+      // a build nearly four times its size. Twice the largest is the budget.
+      expect(total).toBeGreaterThan(3 * LARGEST);
+      expect(measured().peakHeld).toBe(LARGEST);
+      expect(measured().peakHeld).toBeLessThanOrEqual(2 * LARGEST);
+      // What was stored is what each file said it was.
+      const stored = storage.get(
+        "storefronts/store-1/themes/theme-1/builds/build-101/runtime/client/assets/file-2500.bin",
+      )!;
+      expect(sha(new Uint8Array(stored.body))).toBe(artifacts[2500]!.sha256);
+      expect(stored.customMetadata?.sha256).toBe(artifacts[2500]!.sha256);
+      expect(result.manifest.files[2500]!.sha256).toBe(artifacts[2500]!.sha256);
+    });
+
+    // A build whose files are already stored (a retry after the manifest's
+    // write failed, or a second delivery of the same build) finds every put
+    // refused. Asking for each object's record beside its put was 10,000
+    // requests for 5000 files, which is all one invocation may make.
+    it("stores a build of 5000 files again without asking for each object", async () => {
+      const sizes = Array.from({ length: 5000 }, (_, index) => 64 + (index % 7));
+      const { r2Bucket, artifacts } = lazyBuild(sizes);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const first = await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      const count = (fn: unknown) =>
+        (fn as { mock: { calls: unknown[] } }).mock.calls.length;
+      const putsBefore = count(r2Bucket.put);
+      const headsBefore = count(r2Bucket.head);
+      const getsBefore = count(r2Bucket.get);
+      const listsBefore = count(r2Bucket.list);
+
+      const second = await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+
+      expect(second.manifest).toEqual(first.manifest);
+      const puts = count(r2Bucket.put) - putsBefore;
+      const heads = count(r2Bucket.head) - headsBefore;
+      const gets = count(r2Bucket.get) - getsBefore;
+      const lists = count(r2Bucket.list) - listsBefore;
+      expect(puts).toBe(5001);
+      expect(heads).toBe(0);
+      // The manifest, compared with the one already there.
+      expect(gets).toBe(1);
+      // 5000 files and the manifest, 1000 to a page.
+      expect(lists).toBe(6);
+      expect(puts + heads + gets + lists).toBeLessThanOrEqual(5010);
+    });
+
+    it("still refuses a different file under a stored build's path, from the listing", async () => {
+      const { r2Bucket, artifacts } = lazyBuild([10, 20, 30]);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      const other = lazyBuild([10, 21, 30]).artifacts;
+      await expect(
+        store.persistBuildArtifacts({
+          build: createDummyBuild(),
+          buildInput: createDummyBuildInput(),
+          artifacts: other,
+        }),
+      ).rejects.toThrow(/IMMUTABLE_ARTIFACT_OVERWRITE_FORBIDDEN/);
+    });
+
+    it("gives R2 each file's sha256 to check what it received", async () => {
+      const { r2Bucket, artifacts } = lazyBuild([10, 20, 30]);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const { manifest } = await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      const puts = vi.mocked(r2Bucket.put).mock.calls;
+      for (const file of manifest.files) {
+        const call = puts.find(([key]) => key.endsWith(`/${file.path}`));
+        expect(call?.[2]?.sha256, file.path).toBe(file.sha256);
+      }
+    });
+
+    // Cloudflare documents the checksum option as a check of the received
+    // object, not what a mismatch does. Core's own check above does not
+    // depend on the answer; this records that it is still to be observed.
+    it.todo(
+      "real R2 refuses a put whose sha256 option does not match the body (staging, owner-gated)",
+    );
+
+    it("refuses a file whose bytes are not its sha256, and commits nothing", async () => {
+      const { r2Bucket, storage, artifacts } = lazyBuild([100, 200, 300]);
+      const honest = artifacts[1]!;
+      // Same size, other bytes: only the hash can tell.
+      artifacts[1] = { ...honest, read: async () => bytesOf(99, 200) };
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+
+      await expect(
+        store.persistBuildArtifacts({
+          build: createDummyBuild(),
+          buildInput: createDummyBuildInput(),
+          artifacts,
+        }),
+      ).rejects.toThrow(/ARTIFACT_HASH_MISMATCH.*file-1\.bin/);
+
+      const keys = [...storage.keys()];
+      // The refused bytes were never put, nothing after them was read or
+      // put, and the build has no manifest: it does not exist as an artifact.
+      expect(keys.some((key) => key.endsWith("file-1.bin"))).toBe(false);
+      expect(keys.some((key) => key.endsWith("file-2.bin"))).toBe(false);
+      expect(keys.some((key) => key.endsWith("manifest.json"))).toBe(false);
+    });
+
+    it("refuses a file that declares no usable sha256 before reading anything", async () => {
+      const { r2Bucket, artifacts, measured } = lazyBuild([100, 200]);
+      artifacts[1] = { ...artifacts[1]!, sha256: "not-a-hash" };
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      await expect(
+        store.persistBuildArtifacts({
+          build: createDummyBuild(),
+          buildInput: createDummyBuildInput(),
+          artifacts,
+        }),
+      ).rejects.toThrow(/ARTIFACT_HASH_MISMATCH/);
+      expect(measured().reads).toBe(0);
+      expect(r2Bucket.put).not.toHaveBeenCalled();
+    });
   });
 
   it("enforces provenance: rejects non-building status or mismatched identity", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
 
     const buildInput = createDummyBuildInput();
 
@@ -602,7 +860,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
   it("retrieves stored artifact via getArtifact", async () => {
     const { r2Bucket } = createMockR2();
-    const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+    const store = storeTakingBytes(r2Bucket);
 
     const build = createDummyBuild();
     const buildInput = createDummyBuildInput();
@@ -623,7 +881,13 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       path: "index.html",
     });
 
-    expect(textArtifact?.content).toBe("<h1>Home</h1>");
+    // Described without its bytes; they are fetched when asked for.
+    expect(r2Bucket.get).not.toHaveBeenCalled();
+    expect(textArtifact?.size).toBe(13);
+    expect(textArtifact?.sha256).toBe(calculateArtifactSha256("<h1>Home</h1>"));
+    expect(new TextDecoder().decode(await textArtifact!.read())).toBe(
+      "<h1>Home</h1>",
+    );
     expect(textArtifact?.mimeType).toBe("text/html");
 
     const binaryArtifact = await store.getArtifact({
@@ -633,8 +897,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       path: "assets/binary.dat",
     });
 
-    expect(binaryArtifact?.content instanceof Uint8Array).toBe(true);
-    expect(Array.from(binaryArtifact?.content as Uint8Array)).toEqual([1, 2, 3, 4]);
+    expect(Array.from(await binaryArtifact!.read())).toEqual([1, 2, 3, 4]);
   });
 
   describe("registered static pages", () => {
@@ -672,7 +935,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         ],
       } as NonNullable<StorefrontThemeBuildInput["contentSnapshot"]>,
     });
-    const startArtifacts = (): ThemeBuildArtifactFile[] => [
+    const startArtifacts = (): ArtifactBytes[] => [
       { path: "preview/index.html", content: "<html></html>", mimeType: "text/html" },
       {
         path: "runtime/server/index.js",
@@ -711,7 +974,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
     it("freezes the server-registered page list, with the uploaded HTML's hash, in the canonical manifest", async () => {
       const { r2Bucket } = createMockR2();
-      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const store = storeTakingBytes(r2Bucket);
       const result = await store.persistBuildArtifacts({
         build: createDummyBuild(),
         buildInput: starterInput({ mode: "ssg" }),
@@ -729,7 +992,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
     it("keeps a manifest without SSG pages exactly as before", async () => {
       const { r2Bucket } = createMockR2();
-      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const store = storeTakingBytes(r2Bucket);
       const result = await store.persistBuildArtifacts({
         build: createDummyBuild(),
         buildInput: starterInput({ mode: "ssr" }),
@@ -746,7 +1009,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
     it("persists an Astro build that claims SSG exactly as before, registering nothing", async () => {
       const { r2Bucket, storage } = createMockR2();
-      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const store = storeTakingBytes(r2Bucket);
       const result = await store.persistBuildArtifacts({
         build: createDummyBuild(),
         buildInput: { ...starterInput({ mode: "ssg" }, "account"), framework: "astro" },
@@ -764,7 +1027,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
 
     it("refuses an ineligible SSG claim before writing anything", async () => {
       const { r2Bucket, storage } = createMockR2();
-      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const store = storeTakingBytes(r2Bucket);
       await expect(
         store.persistBuildArtifacts({
           build: createDummyBuild(),
@@ -793,7 +1056,7 @@ export default defineConfig({
 });`;
       for (const source of ["public", "spa-shell", "prerender"] as const) {
         const { r2Bucket, storage } = createMockR2();
-        const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+        const store = storeTakingBytes(r2Bucket);
         const input = starterInput({ mode: "ssg" }, "index");
         const verification = "runtime/client/google1234.html";
         const pending = store.persistBuildArtifacts({

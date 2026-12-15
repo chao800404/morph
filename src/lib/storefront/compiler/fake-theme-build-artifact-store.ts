@@ -14,6 +14,15 @@ import type {
   ThemeBuildArtifactStoreResult,
 } from "./theme-build-artifact-store.types";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
+import type {
+  OpenedStoredArtifact,
+  StoredArtifactExpectation,
+} from "./stored-artifact-object";
+import {
+  assertThemeBuildArtifactDescription,
+  readVerifiedThemeBuildArtifact,
+  themeBuildArtifactFromBytes,
+} from "./theme-build-artifact-file";
 
 export type FakeArtifactStoreOptions = {
   shouldFail?: boolean;
@@ -35,6 +44,15 @@ export class FakeThemeBuildArtifactStore implements ThemeBuildArtifactStore {
     string,
     { content: string | Uint8Array; mimeType: string; sha256: string; sizeBytes: number }
   >();
+  /**
+   * The most artifact bytes this store held at one moment while persisting:
+   * read from a file and not yet stored. The stored objects are the storage,
+   * not held bytes. A store that read every file before storing any would
+   * show the build's whole size here; one file at a time shows the largest
+   * file's.
+   */
+  maxHeldBytes = 0;
+  private heldBytes = 0;
 
   constructor(private readonly options: FakeArtifactStoreOptions = {}) {}
 
@@ -99,34 +117,31 @@ export class FakeThemeBuildArtifactStore implements ThemeBuildArtifactStore {
       const relPath = validateAndCanonicalizeArtifactPath(artifact.path);
       const fullKey = `${artifactPrefix}/${relPath}`;
 
-      // Authoritative byte size calculation
-      const actualSizeBytes =
-        typeof artifact.content === "string"
-          ? Buffer.byteLength(artifact.content, "utf8")
-          : artifact.content.byteLength;
-
-      if (artifact.sizeBytes !== undefined && artifact.sizeBytes !== actualSizeBytes) {
-        throw new Error(
-          `ARTIFACT_SIZE_MISMATCH: Declared sizeBytes (${artifact.sizeBytes}) does not match actual byte count (${actualSizeBytes}) for artifact "${artifact.path}".`,
-        );
-      }
-
-      const sha256 = calculateArtifactSha256(artifact.content);
-
-      const existing = this.storedObjects.get(fullKey);
-      if (existing) {
-        if (existing.sha256 !== sha256) {
-          throw new Error(
-            `IMMUTABLE_ARTIFACT_OVERWRITE_FORBIDDEN: Artifact "${fullKey}" already exists with different hash.`,
-          );
+      // Read, verify, store, release — one file at a time, as the R2 store.
+      assertThemeBuildArtifactDescription(artifact);
+      const content = await readVerifiedThemeBuildArtifact(artifact);
+      const actualSizeBytes = content.byteLength;
+      const sha256 = artifact.sha256;
+      this.heldBytes += actualSizeBytes;
+      this.maxHeldBytes = Math.max(this.maxHeldBytes, this.heldBytes);
+      try {
+        const existing = this.storedObjects.get(fullKey);
+        if (existing) {
+          if (existing.sha256 !== sha256) {
+            throw new Error(
+              `IMMUTABLE_ARTIFACT_OVERWRITE_FORBIDDEN: Artifact "${fullKey}" already exists with different hash.`,
+            );
+          }
+        } else {
+          this.storedObjects.set(fullKey, {
+            content,
+            mimeType: artifact.mimeType || "application/octet-stream",
+            sha256,
+            sizeBytes: actualSizeBytes,
+          });
         }
-      } else {
-        this.storedObjects.set(fullKey, {
-          content: artifact.content,
-          mimeType: artifact.mimeType || "application/octet-stream",
-          sha256,
-          sizeBytes: actualSizeBytes,
-        });
+      } finally {
+        this.heldBytes -= actualSizeBytes;
       }
 
       totalSizeBytes += actualSizeBytes;
@@ -221,11 +236,35 @@ export class FakeThemeBuildArtifactStore implements ThemeBuildArtifactStore {
     const stored = this.storedObjects.get(key);
     if (!stored) return null;
 
-    return {
+    return themeBuildArtifactFromBytes({
       path: relPath,
       content: stored.content,
       mimeType: stored.mimeType,
-      sizeBytes: stored.sizeBytes,
-    };
+    });
+  }
+
+  async openArtifactStream(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    path: string;
+    expected: StoredArtifactExpectation;
+  }): Promise<OpenedStoredArtifact> {
+    const relPath = validateAndCanonicalizeArtifactPath(params.path);
+    const prefix = buildThemeArtifactPrefix(params.storefrontId, params.themeId, params.buildId);
+    const stored = this.storedObjects.get(`${prefix}/${relPath}`);
+    if (!stored) return { ok: false, reason: "MISSING" };
+    // The recorded hash stands in for the storage's own record of the bytes.
+    if (
+      stored.sha256 !== params.expected.sha256 ||
+      stored.sizeBytes !== params.expected.sizeBytes
+    ) {
+      return { ok: false, reason: "MISMATCH" };
+    }
+    const bytes =
+      typeof stored.content === "string"
+        ? new TextEncoder().encode(stored.content)
+        : stored.content;
+    return { ok: true, body: bytes, verifiedBy: "storage-checksum" };
   }
 }

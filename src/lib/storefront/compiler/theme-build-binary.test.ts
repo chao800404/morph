@@ -122,10 +122,10 @@ describe("normalizeRevisionSnapshot with binary files", () => {
   it("holds each file to the public/ quota", () => {
     expect(() =>
       normalizeRevisionSnapshot(
-        [...source(false), binary({ sizeBytes: 5 * 1024 * 1024 + 1 })],
+        [...source(false), binary({ sizeBytes: 25 * 1024 * 1024 + 1 })],
         "rev-1",
       ),
-    ).toThrow("limited to 5 MB");
+    ).toThrow("limited to 25 MB");
   });
 });
 

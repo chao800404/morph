@@ -1,8 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
+import { createHash } from "node:crypto";
+import { readSandboxUnpackCommand } from "./sandbox-file-sink.test-support";
 import {
   encodeBase64,
+  sandboxBulkWriter,
   writeSandboxWorkspaceFile,
   type SandboxFileWriter,
 } from "./sandbox-file-writer";
@@ -197,5 +200,135 @@ describe("writing into a Cloudflare Sandbox", () => {
     expect(encodeBase64(backing.subarray(1, 4))).toBe(
       Buffer.from([1, 2, 3]).toString("base64"),
     );
+  });
+});
+
+describe("materialising into a writer that takes several files to a call", () => {
+  const sha = (bytes: Uint8Array) =>
+    createHash("sha256").update(bytes).digest("hex");
+  const bytesOf = (index: number) => {
+    const bytes = png(300, index % 251);
+    new DataView(bytes.buffer).setUint32(8, index);
+    return bytes;
+  };
+
+  /** A sandbox that answers everything and keeps what it was asked. */
+  function bulkWriter(options: { unpackFails?: boolean } = {}) {
+    const calls = { writeFile: 0, exec: 0, mkdir: 0 };
+    const commands: string[] = [];
+    const session = {
+      async writeFile() {
+        calls.writeFile += 1;
+      },
+      async exec(command: string) {
+        calls.exec += 1;
+        commands.push(command);
+        const failed = options.unpackFails && readSandboxUnpackCommand(command);
+        return { success: !failed, exitCode: failed ? 1 : 0, stderr: "" };
+      },
+    };
+    const writer: ThemeWorkspaceWriter = {
+      async writeFile() {
+        calls.writeFile += 1;
+      },
+      async mkdir() {
+        calls.mkdir += 1;
+      },
+      openBulk: () =>
+        sandboxBulkWriter(session, { partsDirectory: "/tmp/morph-parts" }),
+    };
+    return { calls, commands, writer };
+  }
+
+  it("lays out 5000 binary files and 600 source files in a few hundred calls, loading each once", async () => {
+    const binaries = Array.from({ length: 5000 }, (_, index) => {
+      const bytes = bytesOf(index);
+      return {
+        bytes,
+        file: image(
+          `/workspace/public/images/d-${index % 400}/i-${index}.png`,
+          sha(bytes),
+          bytes.byteLength,
+        ),
+      };
+    });
+    const byDigest = new Map(
+      binaries.map((entry) => [sha(entry.bytes), entry.bytes]),
+    );
+    const sources = Array.from({ length: 600 }, (_, index) => ({
+      path: `/workspace/src/components/c-${index % 50}/C${index}.tsx`,
+      content: `export const C${index} = () => <p>${"x".repeat(900)}</p>;\n`,
+    }));
+    const box = bulkWriter();
+    let loads = 0;
+    let maxHeld = 0;
+
+    await materializeThemeSandboxWorkspace(
+      box.writer,
+      [...sources, ...binaries.map((entry) => entry.file)],
+      {
+        loadBinary: async (ref) => {
+          loads += 1;
+          return byDigest.get(ref.digest)!;
+        },
+        onBinaryHeld: (held) => {
+          maxHeld = Math.max(maxHeld, held);
+        },
+      },
+    );
+
+    expect(loads).toBe(5000);
+    expect(maxHeld).toBeLessThanOrEqual(WORKSPACE_BINARY_CONCURRENCY);
+    // A call per file and per directory would be 5600 + 450 + 1.
+    const total = box.calls.writeFile + box.calls.exec + box.calls.mkdir;
+    expect(total).toBeLessThan(400);
+    // Every file is in exactly one pack, a binary one under the digest the
+    // plan names it by: the container refuses bytes that are not that file.
+    const cut = box.commands.flatMap(
+      (command) => readSandboxUnpackCommand(command)?.files ?? [],
+    );
+    expect(cut).toHaveLength(5600);
+    expect(new Set(cut.map((file) => file.path)).size).toBe(5600);
+    const cutByPath = new Map(cut.map((file) => [file.path, file]));
+    for (const entry of binaries) {
+      expect(cutByPath.get(entry.file.path)).toMatchObject({
+        size: entry.bytes.byteLength,
+        sha256: sha(entry.bytes),
+      });
+    }
+    // The writer's own directory is removed at the end.
+    expect(box.commands.at(-1)).toBe("rm -rf '/tmp/morph-parts'");
+  });
+
+  it("refuses bytes of another size than the plan recorded, and removes what it began", async () => {
+    const box = bulkWriter();
+    await expect(
+      materializeThemeSandboxWorkspace(
+        box.writer,
+        [{ ...ROUTE, path: `/workspace/${ROUTE.path}` }, image("/workspace/public/a.png", "a".repeat(64), 33)],
+        { loadBinary: async () => png(32) },
+      ),
+    ).rejects.toThrow(/^BINARY_SIZE_MISMATCH: /);
+    expect(box.commands.at(-1)).toBe("rm -rf '/tmp/morph-parts'");
+    expect(box.commands.some((command) => readSandboxUnpackCommand(command))).toBe(
+      false,
+    );
+  });
+
+  it("fails when the container does not find the files it cut to be the ones described", async () => {
+    const box = bulkWriter({ unpackFails: true });
+    const one = bytesOf(1);
+    const two = bytesOf(2);
+    await expect(
+      materializeThemeSandboxWorkspace(
+        box.writer,
+        [
+          image("/workspace/public/a.png", sha(one), one.byteLength),
+          image("/workspace/public/b.png", sha(two), two.byteLength),
+        ],
+        { loadBinary: async (ref) => (ref.digest === sha(one) ? one : two) },
+      ),
+    ).rejects.toThrow(/^SANDBOX_FILE_NOT_WRITTEN: /);
+    expect(box.commands.at(-1)).toBe("rm -rf '/tmp/morph-parts'");
   });
 });

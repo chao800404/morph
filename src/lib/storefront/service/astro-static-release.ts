@@ -1,5 +1,9 @@
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
+import {
+  storedArtifactVerifier,
+  type StoredArtifactVerifier,
+} from "../compiler/stored-artifact-object";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import {
@@ -28,23 +32,30 @@ type Build = {
   artifactPrefix: string | null;
 };
 
+/**
+ * One stored file against the manifest's size and SHA-256. By the storage's
+ * record of the object, so a release of 5000 files is verified without
+ * fetching one; a file stored without that record is fetched and hashed,
+ * alone (`stored-artifact-object.ts`). `verify` reads those records as a
+ * listing of the build's prefix: a request per 1000 files, not one per
+ * file, so the release fits the requests one invocation may make.
+ */
 async function verifyStoredR2ArtifactObject(args: {
-  bucket: R2BucketLike;
-  artifactPrefix: string;
+  verify: StoredArtifactVerifier;
   path: string;
   expectedSizeBytes: number;
   expectedSha256: string;
+  expectedR2Etag?: string;
   fail: () => Error;
 }): Promise<void> {
-  const object = await args.bucket.get(`${args.artifactPrefix}/${args.path}`);
-  if (!object) throw args.fail();
-  const bytes = await object.arrayBuffer();
-  if (bytes.byteLength !== args.expectedSizeBytes) throw args.fail();
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const actual = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join(
-    "",
-  );
-  if (actual !== args.expectedSha256) throw args.fail();
+  const verdict = await args.verify(args.path, {
+    sizeBytes: args.expectedSizeBytes,
+    sha256: args.expectedSha256,
+    ...(typeof args.expectedR2Etag === "string"
+      ? { r2Etag: args.expectedR2Etag }
+      : {}),
+  });
+  if (verdict !== "OK") throw args.fail();
 }
 
 export function requiresStaticAstroVerification(
@@ -112,8 +123,18 @@ export async function verifyRegisteredStaticPagesArtifact(args: {
     throw invalid("Canonical manifest in storage does not match the build record.");
   }
 
+  const verify = await storedArtifactVerifier(
+    bucket,
+    build.artifactPrefix,
+    registered.pages.length,
+  );
+  // The first entry of a path, as a search of the list finds it.
+  const recorded = new Map<string, (typeof m.files)[number]>();
+  for (const entry of m.files) {
+    if (!recorded.has(entry.path)) recorded.set(entry.path, entry);
+  }
   for (const page of registered.pages) {
-    const file = m.files.find((entry) => entry.path === page.artifactPath);
+    const file = recorded.get(page.artifactPath);
     if (
       !file ||
       file.sha256 !== page.sha256 ||
@@ -122,11 +143,11 @@ export async function verifyRegisteredStaticPagesArtifact(args: {
       throw invalid(`Static page "${page.path}" does not match the manifest file list.`);
     }
     await verifyStoredR2ArtifactObject({
-      bucket,
-      artifactPrefix: build.artifactPrefix,
+      verify,
       path: page.artifactPath,
       expectedSizeBytes: file.sizeBytes,
       expectedSha256: page.sha256,
+      expectedR2Etag: file.r2Etag,
       fail: () =>
         invalid(`Static page "${page.path}" bytes in storage failed integrity verification.`),
     });
@@ -218,14 +239,15 @@ export async function verifyStaticAstroRelease(
   const canonical = await bucket.get(prefix + "/manifest.json");
   if (!canonical || (await canonical.text()) !== JSON.stringify(m, null, 2))
     throw invalid();
+  const verify = await storedArtifactVerifier(bucket, prefix, m.files.length);
   for (const file of m.files) {
     const path = file.path;
     await verifyStoredR2ArtifactObject({
-      bucket,
-      artifactPrefix: prefix,
+      verify,
       path,
       expectedSizeBytes: file.sizeBytes,
       expectedSha256: file.sha256,
+      expectedR2Etag: file.r2Etag,
       fail: invalid,
     });
   }

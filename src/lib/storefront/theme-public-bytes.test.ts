@@ -64,7 +64,7 @@ describe("checkThemePublicBytes", () => {
         "public/data.json",
         new Uint8Array(THEME_PUBLIC_LIMITS.maxFileBytes + 1),
       ),
-    ).toMatchObject({ ok: false, message: "Files are limited to 5 MB." });
+    ).toMatchObject({ ok: false, message: "Files are limited to 25 MB." });
   });
   it("accepts an SVG validateSvg accepts, as it is", () => {
     expect(checkThemePublicBytes("public/a.svg", CLEAN)).toEqual({ ok: true });

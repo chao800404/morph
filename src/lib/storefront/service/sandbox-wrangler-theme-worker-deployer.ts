@@ -1,7 +1,11 @@
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "../theme-framework/theme-toolchains";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
-import { writeSandboxWorkspaceFile } from "@/lib/storefront/compiler/sandbox-file-writer";
+import { sandboxPackedWriter } from "@/lib/storefront/compiler/sandbox-file-writer";
+import {
+  storedObjectSha256,
+  type StoredArtifactBody,
+} from "@/lib/storefront/compiler/stored-artifact-object";
 import type {
   CloudflareSandboxProvider,
   CloudflareSandboxSession,
@@ -20,6 +24,8 @@ import {
 const DEPLOY_ROOT = "/workspace/deploy";
 const SERVER_DIR = `${DEPLOY_ROOT}/server`;
 const CLIENT_DIR = `${DEPLOY_ROOT}/client`;
+/** Where a large file's parts wait to be joined: outside what is deployed. */
+const PARTS_DIR = `${DEPLOY_ROOT}/parts`;
 /**
  * Where wrangler runs. The platform creates it, empty, in a container made for
  * this one deployment; artifacts are written only under `SERVER_DIR` and
@@ -265,18 +271,31 @@ export async function deploymentSandboxSessionId(
   return `deploy-${hex.slice(0, 32)}`;
 }
 
-async function readArtifactBytes(
+/**
+ * One stored file, to be written into the container: its stream as storage
+ * gives it, its size, and the SHA-256 storage recorded for it when there is
+ * one. The file is not read here. A bucket that gives no stream and no size
+ * (a stand-in) gives its bytes instead.
+ */
+async function openArtifactForDeployment(
   r2Bucket: R2BucketLike,
   key: string,
-): Promise<Uint8Array | null> {
+): Promise<{
+  body: StoredArtifactBody;
+  sizeBytes: number;
+  sha256?: string;
+} | null> {
   const object = await r2Bucket.get(key);
   if (!object) return null;
-  const candidate = object as {
-    arrayBuffer?: () => Promise<ArrayBuffer>;
-    body?: unknown;
-  };
+  const sha256 = storedObjectSha256(object) ?? undefined;
+  const stream = (object.body ?? null) as ReadableStream<Uint8Array> | null;
+  if (stream && typeof object.size === "number") {
+    return { body: stream, sizeBytes: object.size, sha256 };
+  }
+  const candidate = object as { arrayBuffer?: () => Promise<ArrayBuffer> };
   if (typeof candidate.arrayBuffer === "function") {
-    return new Uint8Array(await candidate.arrayBuffer());
+    const bytes = new Uint8Array(await candidate.arrayBuffer());
+    return { body: bytes, sizeBytes: bytes.byteLength, sha256 };
   }
   return null;
 }
@@ -388,9 +407,31 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
 
       await sandbox.mkdir(SERVER_DIR, { recursive: true });
       await sandbox.mkdir(CLIENT_DIR, { recursive: true });
+      await sandbox.mkdir(PARTS_DIR, { recursive: true });
+
+      // One file at a time: a large one as a stream cut into parts, small
+      // ones several to a call. The isolate holds about one part's bytes,
+      // whatever the build's size, and a deployment of 5000 files makes a
+      // few hundred calls to the container rather than 5000, beside the
+      // 5000 to storage (`sandboxPackedWriter`).
+      const writer = sandboxPackedWriter(sandbox, {
+        partsDirectory: PARTS_DIR,
+      });
+      const writeArtifact = (
+        path: string,
+        stored: NonNullable<
+          Awaited<ReturnType<typeof openArtifactForDeployment>>
+        >,
+      ) =>
+        writer.write({
+          path,
+          body: stored.body,
+          sizeBytes: stored.sizeBytes,
+          sha256: stored.sha256,
+        });
 
       for (const module of request.plan.modules) {
-        const bytes = await readArtifactBytes(
+        const bytes = await openArtifactForDeployment(
           r2Bucket,
           `${request.artifactPrefix}/${module.artifactPath}`,
         );
@@ -403,15 +444,11 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         }
         // Bytes, so base64: the SDK takes strings, and a Uint8Array handed to
         // it is serialised as an object of numbered keys, not as the file.
-        await writeSandboxWorkspaceFile(
-          sandbox,
-          `${SERVER_DIR}/${module.modulePath}`,
-          bytes,
-        );
+        await writeArtifact(`${SERVER_DIR}/${module.modulePath}`, bytes);
       }
 
       for (const asset of request.plan.assets) {
-        const bytes = await readArtifactBytes(
+        const bytes = await openArtifactForDeployment(
           r2Bucket,
           `${request.artifactPrefix}/${asset.artifactPath}`,
         );
@@ -422,12 +459,9 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
             message: `Client asset "${asset.servedPath}" is missing from the immutable artifact.`,
           };
         }
-        await writeSandboxWorkspaceFile(
-          sandbox,
-          `${CLIENT_DIR}${asset.servedPath}`,
-          bytes,
-        );
+        await writeArtifact(`${CLIENT_DIR}${asset.servedPath}`, bytes);
       }
+      await writer.flush();
 
       // Static assets can be answered before the Worker runs, so headers the
       // Worker sets never reach them; the platform's `_headers` does.

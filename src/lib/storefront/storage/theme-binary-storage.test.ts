@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { env } from "cloudflare:workers";
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -320,6 +321,31 @@ const latestManifest = () => {
     : null;
 };
 
+const latestRevisionNumber = () =>
+  (
+    sqlite
+      .prepare(
+        "SELECT MAX(revision_number) AS n FROM storefront_theme_revisions",
+      )
+      .get() as { n: number }
+  ).n;
+
+/** A source save that writes a revision of the workspace as it is now. */
+const revisionOfWorkspace = () =>
+  d1ThemeSourceStore.saveFile(
+    STORE,
+    THEME,
+    "src/routes/index.tsx",
+    "export default 2;",
+    "text/typescript",
+    {
+      expectedSourceGeneration: generation(),
+      expectedFileId: "file-route",
+      expectedVersion: 1,
+      createRevision: true,
+    },
+  );
+
 const upload = (
   path: string,
   bytes: Uint8Array,
@@ -511,8 +537,8 @@ describe("storing a binary file", () => {
       "THEME_PUBLIC_FILE_REFUSED",
     );
     await expect(
-      upload("public/huge.png", png(5 * 1024 * 1024 + 1)),
-    ).rejects.toThrow("limited to 5 MB");
+      upload("public/huge.png", png(25 * 1024 * 1024 + 1)),
+    ).rejects.toThrow("limited to 25 MB");
 
     expect(r2.objects.size).toBe(0);
     expect(
@@ -652,6 +678,70 @@ describe("revisions of a workspace with binary files", () => {
       // Caught by the blob store's own read; the materializer checks again
       // for stores that do not.
     ).rejects.toThrow("THEME_SOURCE_BLOB_INTEGRITY_FAILURE");
+  });
+
+  it("reads a blob once per digest when a revision is read back, however many files name it", async () => {
+    seedSource();
+    const shared = png(40);
+    await upload("public/images/a.png", shared);
+    await upload("public/images/b.png", shared, generation());
+    await upload("public/images/c.png", shared, generation());
+    await upload("public/images/other.png", png(40, 3), generation());
+    await revisionOfWorkspace();
+    const gets: string[] = [];
+    const counting = {
+      putImmutable: async () => {},
+      getImmutable: async (digest: string) => {
+        gets.push(digest);
+        return r2.objects.get(`theme-source/${digest}`) ?? null;
+      },
+    };
+    const revision = await createD1ThemeRevisionStore({
+      blobStore: counting,
+    }).materializeRevisionByNumber(STORE, THEME, latestRevisionNumber());
+
+    // Five files, three blobs: a read is a request to the blob store, and an
+    // invocation has a bounded number of them.
+    expect(revision.snapshot.map((file) => file.path).sort()).toEqual([
+      "public/images/a.png",
+      "public/images/b.png",
+      "public/images/c.png",
+      "public/images/other.png",
+      "src/routes/index.tsx",
+    ]);
+    expect(gets).toHaveLength(3);
+    expect(new Set(gets).size).toBe(3);
+    for (const path of ["a", "b", "c"]) {
+      expect(
+        revision.snapshot.find(
+          (file) => file.path === `public/images/${path}.png`,
+        ),
+      ).toMatchObject({ encoding: "binary", blobDigest: sha256(shared) });
+    }
+  });
+
+  it("refuses every file of a blob that does not hash to its digest, read once", async () => {
+    seedSource();
+    const shared = png(40);
+    await upload("public/images/a.png", shared);
+    await upload("public/images/b.png", shared, generation());
+    await revisionOfWorkspace();
+    let gets = 0;
+    const trusting = {
+      putImmutable: async () => {},
+      getImmutable: async (digest: string) => {
+        gets += 1;
+        return digest === sha256(shared)
+          ? png(40, 9)
+          : (r2.objects.get(`theme-source/${digest}`) ?? null);
+      },
+    };
+    await expect(
+      createD1ThemeRevisionStore({
+        blobStore: trusting,
+      }).materializeRevisionByNumber(STORE, THEME, latestRevisionNumber()),
+    ).rejects.toThrow(/SOURCE_BLOB_DIGEST_MISMATCH: .*"public\/images\/a\.png"/);
+    expect(gets).toBeLessThanOrEqual(2);
   });
 
   it("checks the bytes itself when a blob store does not", async () => {
@@ -1411,11 +1501,11 @@ describe("the check before a publish activates a revision", () => {
     editManifest(revisionId, (manifest) => {
       manifest.files.find(
         (file) => file.path === "public/data.json",
-      )!.sizeBytes = 6 * 1024 * 1024;
+      )!.sizeBytes = 26 * 1024 * 1024;
     });
     const previousReads = reads;
     await expect(assertPublishPublicFiles(deps, revisionId)).rejects.toThrow(
-      "Files are limited to 5 MB",
+      "Files are limited to 25 MB",
     );
     expect(reads).toBe(previousReads);
   });
@@ -1624,7 +1714,7 @@ describe("binary files under src/ (docs/astro-theme-plan.md 5.2.5)", () => {
     }
     await source("src/assets/last.png", solidPng(2, 2));
     await expect(source("src/assets/over.png", solidPng(2, 2))).rejects.toThrow(
-      "public/ and src/ hold at most 200 binary files together",
+      "public/ and src/ hold at most 5000 binary files together",
     );
 
     sqlite.exec("DELETE FROM storefront_theme_files WHERE id LIKE 'seed-%'");
@@ -2041,5 +2131,425 @@ describe("a revision's source blobs, against the Theme's last committed manifest
     expect(fileRow("src/routes/index.tsx")).toBeDefined();
     expect(revisionCount()).toBe(0);
     expect(generation()).toBe(1);
+  });
+});
+
+describe("staging binary files by digest, then committing the set", () => {
+  const stage = (path: string, bytes: Uint8Array) =>
+    d1ThemeSourceStore.stageBinaryFile({ path, bytes });
+  const commit = (
+    files: Array<{
+      path: string;
+      digest: string;
+      expectMissing?: boolean;
+      expectedFileId?: string;
+      expectedVersion?: number;
+    }>,
+    expectedSourceGeneration = generation(),
+  ) =>
+    d1ThemeSourceStore.saveFilesBatch(STORE, THEME, [], {
+      expectedSourceGeneration,
+      binaryFiles: files,
+    });
+  const binaryRows = () =>
+    sqlite
+      .prepare(
+        "SELECT path FROM storefront_theme_files WHERE encoding = 'binary' AND deleted_at IS NULL ORDER BY path",
+      )
+      .all() as Array<{ path: string }>;
+  const revisionCount = () =>
+    (
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM storefront_theme_revisions")
+        .get() as { n: number }
+    ).n;
+  const blobCount = (digest: string) =>
+    [...r2.objects.keys()].filter((key) => key.endsWith(digest)).length;
+
+  it("stores bytes by digest once, and says so when asked again", async () => {
+    const bytes = png(40, 3);
+    const putSpy = vi.spyOn(r2.bucket, "put");
+
+    const first = await stage("public/a.png", bytes);
+    const again = await stage("public/a.png", bytes);
+    // The same bytes under another name are the same blob.
+    const renamed = await stage("public/b.png", bytes);
+
+    expect(first).toMatchObject({
+      digest: sha256(bytes),
+      sizeBytes: 40,
+      mimeType: "image/png",
+      stored: true,
+    });
+    expect(again.stored).toBe(false);
+    expect(renamed.stored).toBe(false);
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(blobCount(sha256(bytes))).toBe(1);
+    // Staging names no Theme row and checks no generation.
+    expect(binaryRows()).toEqual([]);
+    expect(generation()).toBe(1);
+  });
+
+  it("refuses at staging what the file contract refuses, and stores nothing", async () => {
+    await expect(stage("public/a.png", new Uint8Array(16).fill(1))).rejects.toThrow(
+      "THEME_PUBLIC_FILE_REFUSED",
+    );
+    await expect(stage("src/a.png", png())).rejects.toThrow(
+      "THEME_PUBLIC_FILE_REFUSED",
+    );
+    await expect(stage("public/.secret.png", png())).rejects.toThrow(
+      "THEME_PUBLIC_FILE_REFUSED",
+    );
+    await expect(
+      stage("public/big.png", png(THEME_PUBLIC_LIMITS.maxFileBytes + 1)),
+    ).rejects.toThrow("THEME_PUBLIC_FILE_REFUSED");
+    expect(r2.objects.size).toBe(0);
+  });
+
+  it("commits many files with one generation bump, one revision and no big statement", async () => {
+    seedSource();
+    const files = await Promise.all(
+      Array.from({ length: 30 }, async (_, index) => {
+        const bytes = png(32 + index, index + 1);
+        const staged = await stage(`public/img/${index}.png`, bytes);
+        return { path: staged.path, digest: staged.digest, expectMissing: true };
+      }),
+    );
+    const before = generation();
+    const revisionsBefore = revisionCount();
+    let widest = 0;
+    const original = env.DATABASE.prepare.bind(env.DATABASE);
+    vi.spyOn(env.DATABASE, "prepare").mockImplementation((sql: string) => {
+      const statement = original(sql);
+      return {
+        ...statement,
+        bind: (...args: unknown[]) => {
+          widest = Math.max(widest, args.length);
+          return statement.bind(...args);
+        },
+      } as ReturnType<typeof env.DATABASE.prepare>;
+    });
+
+    const saved = await commit(files);
+
+    expect(generation()).toBe(before + 1);
+    expect(saved.sourceGeneration).toBe(before + 1);
+    expect(revisionCount()).toBe(revisionsBefore + 1);
+    expect(binaryRows()).toHaveLength(30);
+    expect(saved.binaryFiles).toHaveLength(30);
+    expect(fileRow("public/img/7.png")).toMatchObject({
+      encoding: "binary",
+      blob_digest: sha256(png(39, 8)),
+      size_bytes: 39,
+      mime_type: "image/png",
+      version: 1,
+    });
+    expect(widest).toBeGreaterThan(0);
+    expect(widest).toBeLessThan(100);
+    // The revision names every file, by digest.
+    expect(latestManifest()?.files.filter((f) => f.path.startsWith("public/"))).toHaveLength(30);
+  });
+
+  it("replaces a file at its version in the same commit as new ones", async () => {
+    seedSource();
+    const existing = await upload("public/hero.png", png(50, 9));
+    const next = await stage("public/hero.png", png(60, 9));
+    const added = await stage("public/new.png", png(61, 4));
+    const before = generation();
+
+    const saved = await commit([
+      {
+        path: "public/hero.png",
+        digest: next.digest,
+        expectedFileId: existing.id,
+        expectedVersion: existing.version,
+      },
+      { path: "public/new.png", digest: added.digest, expectMissing: true },
+    ]);
+
+    expect(generation()).toBe(before + 1);
+    expect(fileRow("public/hero.png")).toMatchObject({
+      blob_digest: next.digest,
+      version: 2,
+    });
+    expect(saved.binaryFiles).toContainEqual({
+      path: "public/hero.png",
+      id: existing.id,
+      version: 2,
+    });
+    expect(fileRow("public/new.png")?.version).toBe(1);
+  });
+
+  it("refuses the whole set when one file's version moved, and writes nothing", async () => {
+    seedSource();
+    const existing = await upload("public/hero.png", png(50, 9));
+    const staged = await Promise.all(
+      [1, 2, 3].map((n) => stage(`public/set/${n}.png`, png(70 + n, n))),
+    );
+    const replacement = await stage("public/hero.png", png(80, 9));
+    const before = generation();
+    const revisionsBefore = revisionCount();
+
+    await expect(
+      commit([
+        ...staged.map((file) => ({
+          path: file.path,
+          digest: file.digest,
+          expectMissing: true,
+        })),
+        {
+          path: "public/hero.png",
+          digest: replacement.digest,
+          expectedFileId: existing.id,
+          // Someone saved it since the plan was made.
+          expectedVersion: existing.version + 1,
+        },
+      ]),
+    ).rejects.toThrow("CONFLICT_VERSION_MISMATCH");
+
+    expect(binaryRows()).toEqual([{ path: "public/hero.png" }]);
+    expect(fileRow("public/hero.png")?.blob_digest).toBe(sha256(png(50, 9)));
+    expect(generation()).toBe(before);
+    expect(revisionCount()).toBe(revisionsBefore);
+  });
+
+  it("holds the set to the database's own guards when the workspace moves after it was read", async () => {
+    seedSource();
+    const staged = await Promise.all(
+      [1, 2].map((n) => stage(`public/set/${n}.png`, png(70 + n, n))),
+    );
+    const stale = generation();
+    // The generation advances between the caller's read and its commit.
+    await upload("public/other.png", png(33, 2), stale);
+    const before = generation();
+
+    await expect(
+      commit(
+        staged.map((file) => ({
+          path: file.path,
+          digest: file.digest,
+          expectMissing: true,
+        })),
+        stale,
+      ),
+    ).rejects.toThrow("CONFLICT_SOURCE_GENERATION_MISMATCH");
+
+    expect(binaryRows()).toEqual([{ path: "public/other.png" }]);
+    expect(generation()).toBe(before);
+  });
+
+  it("refuses the whole set when one file is not what its path says", async () => {
+    seedSource();
+    const good = await stage("public/good.png", png(50, 2));
+    // Staged as a PNG, then named as a font at commit: the bytes are judged
+    // against the commit's path, not the staging's.
+    const pngBytes = await stage("public/real.png", png(51, 3));
+    const before = generation();
+
+    await expect(
+      commit([
+        { path: good.path, digest: good.digest, expectMissing: true },
+        { path: "public/fake.woff2", digest: pngBytes.digest, expectMissing: true },
+      ]),
+    ).rejects.toThrow("THEME_PUBLIC_FILE_REFUSED");
+
+    expect(binaryRows()).toEqual([]);
+    expect(generation()).toBe(before);
+  });
+
+  it("refuses a digest that was never staged, and a path the contract refuses", async () => {
+    seedSource();
+    const good = await stage("public/good.png", png(50, 2));
+    const before = generation();
+
+    await expect(
+      commit([
+        { path: good.path, digest: good.digest, expectMissing: true },
+        { path: "public/ghost.png", digest: "e".repeat(64), expectMissing: true },
+      ]),
+    ).rejects.toThrow("BINARY_NOT_STAGED");
+    await expect(
+      commit([
+        { path: good.path, digest: good.digest, expectMissing: true },
+        { path: "public/assets/x.png", digest: good.digest, expectMissing: true },
+      ]),
+    ).rejects.toThrow("THEME_PUBLIC_FILE_REFUSED");
+    await expect(
+      commit([{ path: "src/x.png", digest: good.digest, expectMissing: true }]),
+    ).rejects.toThrow("THEME_PUBLIC_FILE_REFUSED");
+
+    expect(binaryRows()).toEqual([]);
+    expect(generation()).toBe(before);
+  });
+
+  it("tells which digests still need their bytes", async () => {
+    const stored = await stage("public/a.png", png(40, 3));
+    const absent = sha256(png(41, 4));
+
+    expect(
+      await d1ThemeSourceStore.missingBinaryDigests([
+        stored.digest,
+        absent,
+        absent,
+      ]),
+    ).toEqual([absent]);
+  });
+
+  it("commits the owner's 364-file site, reading staged bytes back one file at a time", async () => {
+    seedSource();
+    const files = [];
+    for (let index = 0; index < 364; index++) {
+      const staged = await stage(
+        `public/many/${index}.png`,
+        png(40 + (index % 100), 1 + Math.floor(index / 100)),
+      );
+      files.push({
+        path: staged.path,
+        digest: staged.digest,
+        expectMissing: true,
+      });
+    }
+    const original = r2.bucket.get.bind(r2.bucket);
+    let inFlight = 0;
+    let widest = 0;
+    let reads = 0;
+    let heldBytes = 0;
+    let mostHeldBytes = 0;
+    vi.spyOn(r2.bucket, "get").mockImplementation(async (key: string) => {
+      inFlight += 1;
+      widest = Math.max(widest, inFlight);
+      reads += 1;
+      const object = await original(key);
+      if (!object) {
+        inFlight -= 1;
+        return object;
+      }
+      return {
+        ...object,
+        arrayBuffer: async () => {
+          const buffer = await object.arrayBuffer();
+          heldBytes += buffer.byteLength;
+          mostHeldBytes = Math.max(mostHeldBytes, heldBytes);
+          // A read is over once the next one starts: the commit keeps no
+          // bytes between files.
+          queueMicrotask(() => {
+            heldBytes -= buffer.byteLength;
+          });
+          inFlight -= 1;
+          return buffer;
+        },
+      };
+    });
+    const before = generation();
+
+    const saved = await commit(files);
+
+    expect(saved.binaryFiles).toHaveLength(364);
+    expect(binaryRows()).toHaveLength(364);
+    expect(generation()).toBe(before + 1);
+    expect(reads).toBe(364);
+    // Never two reads open together, and never more than one file's bytes
+    // outstanding at once (the largest here is 139 bytes).
+    expect(widest).toBe(1);
+    expect(mostHeldBytes).toBeLessThanOrEqual(139);
+  });
+
+  // Each read of staged bytes is a request to the blob store, and one
+  // invocation may make 10,000 by default. A set may put the same bytes at
+  // many paths; they are read once.
+  it("reads staged bytes once per digest, however many paths name them", async () => {
+    seedSource();
+    const digests: string[] = [];
+    for (let index = 0; index < 40; index++) {
+      digests.push(
+        (await stage(`public/seed/${index}.png`, png(40 + index, 2))).digest,
+      );
+    }
+    const files = Array.from({ length: 2000 }, (_, index) => ({
+      path: `public/many/${index}.png`,
+      digest: digests[index % digests.length]!,
+      expectMissing: true,
+    }));
+    const original = r2.bucket.get.bind(r2.bucket);
+    const read: string[] = [];
+    vi.spyOn(r2.bucket, "get").mockImplementation(async (key: string) => {
+      read.push(key);
+      return original(key);
+    });
+    const { env } = await import("cloudflare:workers");
+    const batch = vi.spyOn((env as any).DATABASE, "batch");
+    const before = generation();
+
+    const saved = await commit(files);
+
+    expect(saved.binaryFiles).toHaveLength(2000);
+    expect(binaryRows()).toHaveLength(2000);
+    expect(generation()).toBe(before + 1);
+    expect(read).toHaveLength(40);
+    expect(new Set(read).size).toBe(40);
+    // And the rows are one transaction, one request to the database.
+    expect(batch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the first refused file in the commit's order, whatever order the bytes are read in", async () => {
+    seedSource();
+    const staged = await stage("public/a.png", png(52, 4));
+    const never = sha256(png(53, 5));
+    const before = generation();
+
+    await expect(
+      commit([
+        { path: "public/a.png", digest: staged.digest, expectMissing: true },
+        { path: "public/b.png", digest: never, expectMissing: true },
+        // The first digest again, at a path whose format it is not.
+        { path: "public/c.jpg", digest: staged.digest, expectMissing: true },
+      ]),
+    ).rejects.toThrow(/BINARY_NOT_STAGED: "public\/b\.png"/);
+    await expect(
+      commit([
+        { path: "public/a.png", digest: staged.digest, expectMissing: true },
+        { path: "public/c.jpg", digest: staged.digest, expectMissing: true },
+        { path: "public/b.png", digest: never, expectMissing: true },
+      ]),
+    ).rejects.toThrow(/THEME_PUBLIC_FILE_REFUSED: public\/c\.jpg/);
+
+    expect(binaryRows()).toEqual([]);
+    expect(generation()).toBe(before);
+  });
+
+  it("refuses a set over 5000 files cleanly, and writes nothing", async () => {
+    seedSource();
+    const shared = await stage("public/one.png", png(40, 6));
+    const files = Array.from(
+      { length: THEME_PUBLIC_LIMITS.maxFiles + 1 },
+      (_, index) => ({
+        path: `public/many/${index}.png`,
+        digest: shared.digest,
+        expectMissing: true,
+      }),
+    );
+    const before = generation();
+
+    await expect(commit(files)).rejects.toThrow(
+      "public/ and src/ hold at most 5000 binary files together",
+    );
+
+    expect(binaryRows()).toEqual([]);
+    expect(generation()).toBe(before);
+    expect(revisionCount()).toBe(0);
+  });
+
+  it("refuses a file one byte over 25 MiB at staging", async () => {
+    await expect(
+      stage("public/big.png", png(25 * 1024 * 1024 + 1)),
+    ).rejects.toThrow("THEME_PUBLIC_FILE_REFUSED");
+    expect(r2.objects.size).toBe(0);
+  });
+
+  it("refuses a path under /__morph/ at staging", async () => {
+    await expect(stage("public/__morph/api/v1/x", png())).rejects.toThrow(
+      "THEME_PUBLIC_FILE_REFUSED",
+    );
+    expect(r2.objects.size).toBe(0);
   });
 });

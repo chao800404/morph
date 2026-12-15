@@ -175,18 +175,18 @@ describe("planThemeBinaryCopies", () => {
   });
 
   it("counts a copy's source too, against the whole of public/", () => {
-    // Nine files at the 5 MiB limit: 45 MiB, beside the two small images.
+    // Eleven files at the 25 MiB limit: 275 MiB, beside the two small images.
     const full = [
       ...entries,
-      ...Array.from({ length: 9 }, (_, index) =>
+      ...Array.from({ length: 11 }, (_, index) =>
         image(`public/big-${index}.png`, {
-          sizeBytes: 5 * 1024 * 1024,
+          sizeBytes: 25 * 1024 * 1024,
           blobDigest: String(index).repeat(64),
         }),
       ),
     ];
     const grow = copy("public/big-0.png", "public/big-copy.png");
-    // A copy keeps its source: 50 MiB and more, past the total.
+    // A copy keeps its source: 300 MiB and more, past the total.
     expect(plan([grow], { entries: full }).ok).toBe(false);
     // The same as a move leaves the total where it was.
     expect(

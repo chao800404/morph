@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import {
+  checkThemeBinaryPath,
   checkThemePublicFiles,
   checkThemePublicPath,
   describeThemePublicProblem,
@@ -104,6 +105,9 @@ describe("checkThemePublicPath", () => {
 
   it("refuses URLs the platform answers itself, in any case", () => {
     expect(reason("public/_morph/content.png")).toBe("reserved-prefix");
+    expect(reason("public/__morph/api/v1/x")).toBe("reserved-prefix");
+    expect(reason("public/__morph/api/v1/x.png")).toBe("reserved-prefix");
+    expect(reason("public/__Morph/api/v1/x.png")).toBe("reserved-prefix");
     expect(reason("public/assets/logo.png")).toBe("reserved-prefix");
     expect(reason("public/Assets/logo.png")).toBe("reserved-prefix");
     expect(reason("public/_serverFn/x.png")).toBe("reserved-prefix");
@@ -158,6 +162,63 @@ describe("themePublicBytesMatch", () => {
     );
   });
 
+  it("accepts a favicon.ico that is a PNG, which tools write and browsers show", () => {
+    // Favicon generators and editors save a PNG under the .ico name; every
+    // browser decodes an icon by its bytes. A PNG is a format public/
+    // already holds, so the file is as inert under this name as under .png.
+    expect(themePublicBytesMatch("public/favicon.ico", PNG)).toBe(true);
+    expect(
+      themePublicBytesMatch("public/favicon.ico", bytes(0, 0, 1, 0, 1, 0)),
+    ).toBe(true);
+    expect(
+      themePublicBytesMatch("public/favicon.ico", text("<svg onload=x>")),
+    ).toBe(false);
+    expect(
+      themePublicBytesMatch("public/favicon.ico", bytes(0xff, 0xd8, 0xff)),
+    ).toBe(false);
+  });
+
+  it("accepts the web asset formats a 3D or WebAssembly page loads, by signature where the format has one", () => {
+    expect(themePublicBytesMatch("public/m/a.glb", text("glTF\x02\0\0\0"))).toBe(true);
+    expect(themePublicBytesMatch("public/m/a.glb", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/d/a.wasm", bytes(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0))).toBe(true);
+    expect(themePublicBytesMatch("public/d/a.wasm", text("<html>"))).toBe(false);
+    expect(
+      themePublicBytesMatch("public/t/a.ktx2", bytes(0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a)),
+    ).toBe(true);
+    expect(themePublicBytesMatch("public/t/a.ktx2", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/t/a.hdr", text("#?RADIANCE\n"))).toBe(true);
+    expect(themePublicBytesMatch("public/t/a.hdr", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/t/a.basis", bytes(0x73, 0x42, 0x13, 0x00))).toBe(true);
+    expect(themePublicBytesMatch("public/t/a.basis", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/m/a.gltf", text(' {"asset":{"version":"2.0"}}'))).toBe(true);
+    expect(themePublicBytesMatch("public/m/a.gltf", text("<svg onload=x>"))).toBe(false);
+    // Script text: no signature, so text it must be.
+    expect(themePublicBytesMatch("public/d/a.js", text("var a = 1;"))).toBe(true);
+    expect(themePublicBytesMatch("public/d/a.mjs", text("export {};"))).toBe(true);
+    expect(themePublicBytesMatch("public/d/a.js", bytes(0x4d, 0x5a, 0x00, 0x00))).toBe(false);
+    // An opaque buffer a .gltf names has no signature at all.
+    expect(themePublicBytesMatch("public/m/a.bin", bytes(1, 2, 3))).toBe(true);
+    for (const [path, mimeType] of [
+      ["public/m/a.glb", "model/gltf-binary"],
+      ["public/m/a.gltf", "model/gltf+json"],
+      ["public/d/a.wasm", "application/wasm"],
+      ["public/d/a.js", "text/javascript; charset=utf-8"],
+      ["public/d/a.mjs", "text/javascript; charset=utf-8"],
+      ["public/m/a.bin", "application/octet-stream"],
+    ]) {
+      expect(checkThemePublicPath(path!)).toMatchObject({ ok: true, mimeType });
+    }
+    // Still not a place for pages or for the host's own instruction files.
+    expect(checkThemePublicPath("public/page.html")).toMatchObject({ ok: false });
+    expect(checkThemePublicPath("public/_worker.js")).toMatchObject({ ok: false, reason: "platform-file" });
+    // A script at the root could be registered as the whole store's service worker.
+    expect(checkThemePublicPath("public/sw.js")).toEqual({ ok: false, reason: "root-script" });
+    expect(checkThemePublicPath("public/sw.MJS")).toEqual({ ok: false, reason: "root-script" });
+    // src/ keeps its own, narrower list.
+    expect(checkThemeBinaryPath("src/a.glb")).toMatchObject({ ok: false });
+  });
+
   it("refuses bytes that are something else under an image's name", () => {
     expect(themePublicBytesMatch("public/a.jpg", PNG)).toBe(false);
     expect(themePublicBytesMatch("public/a.png", text("<svg onload=x>"))).toBe(
@@ -200,25 +261,54 @@ describe("checkThemePublicFiles", () => {
     });
   });
 
+  it("follows the build output caps: 5000 files, 300 MB, 25 MiB a file", () => {
+    expect(THEME_PUBLIC_LIMITS).toMatchObject({
+      maxFiles: 5000,
+      maxTotalBytes: 300 * MB,
+      maxFileBytes: 25 * MB,
+    });
+  });
+
   it("counts the files and the total of the whole directory", () => {
-    const many = Array.from(
-      { length: THEME_PUBLIC_LIMITS.maxFiles + 1 },
-      (_, i) => ({
+    const files = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
         path: `public/i${i}.png`,
         size: 1,
-      }),
+      }));
+    // The owner's Astro site (364 public files) and a full directory fit.
+    expect(checkThemePublicFiles(files(364)).ok).toBe(true);
+    expect(checkThemePublicFiles(files(THEME_PUBLIC_LIMITS.maxFiles)).ok).toBe(
+      true,
     );
-    expect(checkThemePublicFiles(many)).toMatchObject({
+    expect(
+      checkThemePublicFiles(files(THEME_PUBLIC_LIMITS.maxFiles + 1)),
+    ).toMatchObject({
       ok: false,
       problems: [{ path: "public/", reason: "too-many-files" }],
     });
-    const heavy = Array.from({ length: 11 }, (_, i) => ({
-      path: `public/h${i}.png`,
-      size: 5 * MB,
-    }));
-    expect(checkThemePublicFiles(heavy)).toMatchObject({
+    const heavy = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        path: `public/h${i}.png`,
+        size: 25 * MB,
+      }));
+    expect(checkThemePublicFiles(heavy(12)).ok).toBe(true);
+    expect(checkThemePublicFiles(heavy(13))).toMatchObject({
       ok: false,
       problems: [{ path: "public/", reason: "total-too-large" }],
+    });
+  });
+
+  it("refuses a file one byte over 25 MiB and takes one at the limit", () => {
+    expect(
+      checkThemePublicFiles([
+        { path: "public/at.png", size: 25 * MB },
+      ]).ok,
+    ).toBe(true);
+    expect(
+      checkThemePublicFiles([{ path: "public/over.png", size: 25 * MB + 1 }]),
+    ).toMatchObject({
+      ok: false,
+      problems: [{ path: "public/over.png", reason: "file-too-large" }],
     });
   });
 

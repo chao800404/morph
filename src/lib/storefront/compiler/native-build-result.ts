@@ -21,6 +21,11 @@ import type {
   ThemeBuildRunnerLog,
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
+import {
+  asThemeBuildOutputs,
+  outputLimitExceeded,
+  type ThemeBuildOutputsInput,
+} from "./theme-build-outputs";
 
 /**
  * A native build, run so that its result says whether the artifact carries
@@ -129,15 +134,26 @@ export function nativeBuildFailureMessage(output: string): string {
  * A native build's result from the files it wrote, the same for every
  * runner: collected into Morph's artifact layout, held to the runner's
  * output limits, verified by the native artifact rule, and described by the
- * native manifest. Where the files were read from — a temporary directory,
- * a container — is the runner's; what counts as a native artifact is not.
+ * native manifest. Where the files lie — a temporary directory, a
+ * container — is the runner's; what counts as a native artifact is not.
+ *
+ * The workspace is a listing, never the files' bytes. The checks read the
+ * records and the text they scan, one file at a time; the limits are held
+ * from the listing's sizes; and each artifact is the listed file itself,
+ * described by the size and sha256 taken where it was written and read only
+ * when it is stored.
  */
-export function nativeBuildResult(options: {
+export async function nativeBuildResult(options: {
   input: ThemeBuildRunnerInput;
-  /** The workspace's files after the build, by workspace-relative path. */
-  outputs: ReadonlyMap<string, Uint8Array | string>;
+  /** The workspace after the build, by workspace-relative path. */
+  outputs: ThemeBuildOutputsInput;
   routeRegistry: ThemeRouteRegistry | null;
-  limits: Readonly<{ maxOutputFiles: number; maxOutputSizeBytes: number }>;
+  limits: Readonly<{
+    maxOutputFiles: number;
+    maxOutputSizeBytes: number;
+    /** The most bytes one artifact file may be; absent, no such limit. */
+    maxOutputFileBytes?: number;
+  }>;
   mimeType(path: string): string;
   isText(mimeType: string): boolean;
   logs: ThemeBuildRunnerLog[];
@@ -154,8 +170,9 @@ export function nativeBuildResult(options: {
    * may still say why — a refused content read, which the passes act on.
    */
   buildFailure?: Readonly<{ stage: string; message: string }>;
-}): ThemeBuildRunnerResult {
+}): Promise<ThemeBuildRunnerResult> {
   const { input, routeRegistry, limits, logs, addLog, startTime } = options;
+  const outputs = asThemeBuildOutputs(options.outputs);
   const diagnosticWarnings = (options.warnings ?? []).map((warning) => ({
     severity: "warning" as const,
     message: warning.message,
@@ -190,7 +207,11 @@ export function nativeBuildResult(options: {
   const nonce = options.nonce ?? "";
 
   if (options.buildFailure) {
-    const cause = native.failedBuildCause?.(options.outputs, nonce);
+    // A record that cannot be read as listed says nothing: the build's own
+    // failure stands.
+    const cause = await Promise.resolve(
+      native.failedBuildCause?.(outputs, nonce),
+    ).catch(() => null);
     // The records decide the stage — a refused read is what the passes act
     // on — but the build's own output stays in the message: a build can both
     // refuse a read and fail to compile, and the compile error must not be
@@ -207,22 +228,41 @@ export function nativeBuildResult(options: {
     // Decided from the records, not from the build's exit code or the HTML:
     // a Theme that catches a failed read renders its defaults and the build
     // still succeeds.
-    const records = native.prerenderRecordsFailure(options.outputs, nonce);
+    let records: Awaited<ReturnType<typeof native.prerenderRecordsFailure>>;
+    try {
+      records = await native.prerenderRecordsFailure(outputs, nonce);
+    } catch (error) {
+      // A record that could not be read as listed is no proof of anything.
+      return fail(
+        "prerender-records",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
     if (records) return fail(records.stage, records.message);
   } else {
     // A page that read Morph content while prerendering, and was refused,
     // holds component defaults where the author's content belongs; Start
     // reports it as built. The read is the evidence, not the HTML.
-    const refused = options.outputs.get(NATIVE_PRERENDER_REFUSED_READS_PATH);
+    let refused: Uint8Array | undefined;
+    try {
+      refused = await outputs.read(NATIVE_PRERENDER_REFUSED_READS_PATH);
+    } catch (error) {
+      // The record exists but is not what the listing says: a read may have
+      // been refused, so the build is not taken as one that read nothing.
+      return fail(
+        "prerender-records",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
     if (refused !== undefined) {
       return fail("prerender-content", nativeRefusedReadsMessage(refused));
     }
   }
 
-  let collected: ReturnType<typeof native.collect>;
+  let collected: Awaited<ReturnType<typeof native.collect>>;
   try {
-    collected = native.collect(
-      options.outputs,
+    collected = await native.collect(
+      outputs,
       nonce,
       input.files.map((file) => ({ path: file.path, content: file.content })),
     );
@@ -233,40 +273,21 @@ export function nativeBuildResult(options: {
     );
   }
 
-  const files = [...collected.files];
-  if (files.length > limits.maxOutputFiles) {
-    return fail(
-      "output-limits",
-      `LIMIT_EXCEEDED: Theme dist output file count (${files.length}) exceeds limit of ${limits.maxOutputFiles}`,
-    );
-  }
-  const artifacts: ThemeBuildArtifactFile[] = files.map(
-    ([relPath, content]) => {
-      const bytes =
-        typeof content === "string"
-          ? new TextEncoder().encode(content)
-          : content;
-      const mimeType = options.mimeType(relPath);
-      return {
-        path: relPath,
-        content: options.isText(mimeType)
-          ? new TextDecoder().decode(bytes)
-          : bytes,
-        mimeType,
-        sizeBytes: bytes.byteLength,
-      };
-    },
+  // Each artifact is the listed file under its artifact path: the size and
+  // sha256 taken where the build wrote it, and a read that fetches the bytes
+  // when the store asks. Nothing is read here, so the limits are held from
+  // the listing alone.
+  const artifacts: ThemeBuildArtifactFile[] = [...collected.files].map(
+    ([relPath, file]) => ({
+      path: relPath,
+      mimeType: options.mimeType(relPath),
+      size: file.size,
+      sha256: file.sha256,
+      read: file.read,
+    }),
   );
-  const totalBytes = artifacts.reduce(
-    (sum, artifact) => sum + (artifact.sizeBytes ?? 0),
-    0,
-  );
-  if (totalBytes > limits.maxOutputSizeBytes) {
-    return fail(
-      "output-limits",
-      `LIMIT_EXCEEDED: Theme dist output (${totalBytes} bytes) exceeds limit of ${limits.maxOutputSizeBytes} bytes`,
-    );
-  }
+  const limitExceeded = outputLimitExceeded(artifacts, limits);
+  if (limitExceeded) return fail("output-limits", limitExceeded);
 
   const staticEntry =
     "staticEntry" in collected ? collected.staticEntry : undefined;
@@ -291,7 +312,7 @@ export function nativeBuildResult(options: {
     inputHash: input.inputHash,
     bundleFiles: artifacts.map((artifact) => ({
       path: artifact.path,
-      sizeBytes: artifact.sizeBytes ?? 0,
+      sizeBytes: artifact.size,
       mimeType: artifact.mimeType,
     })),
     cssChunks: artifacts

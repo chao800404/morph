@@ -1,5 +1,5 @@
 import {
-  collectStaticFiles,
+  listStaticFiles,
   staticCollectionFailure,
   staticScan,
 } from "./astro-static-scan";
@@ -21,6 +21,14 @@ import {
   workspaceRouteSource,
 } from "../theme-framework/route-manifest-container";
 import type { ThemeBuildRouteManifest } from "./theme-build-runner.types";
+import {
+  outputLimitExceeded,
+  parseSandboxListing,
+  releaseOnce,
+  sandboxListingCommand,
+  themeBuildOutputs,
+  type ThemeBuildOutputFile,
+} from "./theme-build-outputs";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
 import type { Sandbox } from "@cloudflare/sandbox";
@@ -37,6 +45,7 @@ import { themePublicTextMimeType } from "../theme-public-files";
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
   type SandboxViteThemeBuildRunnerOptions,
+  THEME_BUILD_OUTPUT_LIMITS,
 } from "./sandbox-vite-theme-build-runner.types";
 import type {
   ThemeBuildArtifactFile,
@@ -66,7 +75,14 @@ import {
   PINNED_SANDBOX_DEPENDENCIES,
   type ThemeWorkspaceBinaryLoader,
 } from "./theme-sandbox-workspace";
-import { writeSandboxWorkspaceFile } from "./sandbox-file-writer";
+import {
+  sandboxBulkWriter,
+  writeSandboxWorkspaceFile,
+} from "./sandbox-file-writer";
+import {
+  sandboxPackedReader,
+  type SandboxListedFile,
+} from "./sandbox-packed-reader";
 import type { ThemeBuildBinaryFile } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import {
   SANDBOX_START_BUDGET_MS,
@@ -83,6 +99,13 @@ import {
 /** The image's pinned Vite, the same binary the platform build runs. */
 /** Where a native build lays out the project, beside the image's toolchain link. */
 const NATIVE_WORKSPACE_ROOT = "/workspace";
+
+/**
+ * How long the container may take to list a build's outputs. The listing
+ * hashes every file there (up to the output limit, hundreds of megabytes),
+ * so it is given far longer than a bare `find` needed.
+ */
+const OUTPUT_LISTING_TIMEOUT_MS = 120_000;
 
 export type CloudflareSandboxExecResult = {
   exitCode?: number;
@@ -183,6 +206,10 @@ function getMimeType(filePath: string): string {
       return "font/woff";
     case ".ttf":
       return "font/ttf";
+    case ".wasm":
+      return "application/wasm";
+    case ".glb":
+      return "model/gltf-binary";
     default:
       return "application/octet-stream";
   }
@@ -262,7 +289,9 @@ function packageRoot(specifier: string): string {
  * 4. Pinned approved dependencies ensure deterministic builds with no wildcard npm downloads.
  * 5. Injected dependency allowlist and /workspace containment plugin blocks unapproved package imports and path escapes inside container Vite.
  * 6. On timeout, container process is killed and the sandbox session is immediately destroyed.
- * 7. True binary asset preservation for dist files (PNG, WOFF2, TTF kept as Uint8Array).
+ * 7. Dist files are listed in the container (size and sha256 taken there) and read
+ *    one at a time, as bytes, only when stored; a successful result keeps the
+ *    session until its `release` is called.
  */
 export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   readonly id: string;
@@ -278,6 +307,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   private readonly maxSourceSizeBytes: number;
   private readonly maxOutputFiles: number;
   private readonly maxOutputSizeBytes: number;
+  private readonly maxOutputFileBytes: number;
   private readonly maxLogLines: number;
   private readonly approvedDependencies: Set<string>;
   private readonly sandboxBinding?: unknown;
@@ -301,10 +331,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // failure class alive, so this sits well clear of it. Build *cost* is
     // measured by `durationMs` on the build timing line; this only reaps hangs.
     this.maxDurationMs = options.maxDurationMs ?? 120_000;
-    this.maxSourceFiles = options.maxSourceFiles ?? 200;
+    this.maxSourceFiles = options.maxSourceFiles ?? 5000;
     this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
-    this.maxOutputFiles = options.maxOutputFiles ?? 200;
-    this.maxOutputSizeBytes = options.maxOutputSizeBytes ?? 20 * 1024 * 1024; // 20 MB
+    this.maxOutputFiles =
+      options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;
+    this.maxOutputSizeBytes =
+      options.maxOutputSizeBytes ?? THEME_BUILD_OUTPUT_LIMITS.maxTotalBytes;
+    this.maxOutputFileBytes =
+      options.maxOutputFileBytes ?? THEME_BUILD_OUTPUT_LIMITS.maxFileBytes;
     this.maxLogLines = options.maxLogLines ?? 500;
     this.approvedDependencies = new Set(
       options.approvedDependencies ?? DEFAULT_APPROVED_DEPENDENCIES,
@@ -547,6 +581,44 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     }
 
     let sandbox: CloudflareSandboxSession | null = null;
+    // A successful build's files are read from the container after this
+    // returns, so the session outlives it: the result's `release` destroys
+    // it. Every other way out destroys it here.
+    let handedOver = false;
+    // Strictly destroy sandbox container session. Bounded, and recorded
+    // when it cannot be confirmed: a timed-out command is not proof that its
+    // process stopped, and an unconfirmed teardown is not reported as done.
+    const destroySession = async (
+      session: CloudflareSandboxSession,
+    ): Promise<void> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          session.destroy(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("did not finish within 30000 ms")),
+              30_000,
+            );
+          }),
+        ]);
+      } catch (destroyError) {
+        addLog(
+          "warn",
+          `Sandbox teardown could not be confirmed: ${destroyError instanceof Error ? destroyError.message : String(destroyError)}`,
+        );
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+    const keepUntilReleased = (
+      result: ThemeBuildRunnerResult,
+    ): ThemeBuildRunnerResult => {
+      if (!result.success || !sandbox) return result;
+      const session = sandbox;
+      handedOver = true;
+      return { ...result, release: releaseOnce(() => destroySession(session)) };
+    };
 
     try {
       addLog(
@@ -633,15 +705,17 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       // Astro build records from its own astro:routes:resolved hook
       // (runNativeBuildPass).
       if (input.buildMode === "native") {
-        return await this.runNativeBuild(input, {
-          toolchain,
-          sandbox: sandboxSession,
-          loadBinary,
-          binaryFiles,
-          addLog,
-          logs,
-          startTime,
-        });
+        return keepUntilReleased(
+          await this.runNativeBuild(input, {
+            toolchain,
+            sandbox: sandboxSession,
+            loadBinary,
+            binaryFiles,
+            addLog,
+            logs,
+            startTime,
+          }),
+        );
       }
       const prerenderContent = input.contentSnapshot
         ? await createThemePrerenderContent(
@@ -687,6 +761,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           mkdir: async (dirPath, options) => {
             await sandboxSession.mkdir(dirPath, options);
           },
+          openBulk: () => workspaceBulkWriter(sandboxSession),
         },
         prepared.workspaceFiles,
         { loadBinary },
@@ -955,14 +1030,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
-      // Discover dist artifacts dynamically from container filesystem using find with stat
-      const findResult = await sandbox.exec(
-        `find ${workspaceRoot}/dist -type f -exec stat -c "%s %n" {} +`,
-        {
-          timeout: 10_000,
-          timeoutMs: 10_000,
-        },
-      );
+      // The dist output as a listing: each file's size and sha256 taken in
+      // the container, where the build wrote it. No file is read here.
+      const distDir = `${workspaceRoot}/dist`;
+      const findResult = await sandbox.exec(sandboxListingCommand(distDir), {
+        timeout: OUTPUT_LISTING_TIMEOUT_MS,
+        timeoutMs: OUTPUT_LISTING_TIMEOUT_MS,
+      });
 
       const isFindSuccess = findResult.success ?? findResult.exitCode === 0;
       if (!isFindSuccess) {
@@ -983,48 +1057,25 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
-      const rawListing = (findResult.stdout || "").trim();
-      const distDir = `${workspaceRoot}/dist`;
-
-      // Parse metadata (size + path) from listing
-      const metadataList: Array<{
-        fullPath: string;
-        relPath: string;
-        sizeBytes: number;
-        mimeType: string;
-        isText: boolean;
-      }> = [];
-
-      for (const line of rawListing.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const match = trimmed.match(/^(\d+)\s+(.+)$/);
-        let size = 0;
-        let fullFilePath = trimmed;
-        if (match) {
-          size = parseInt(match[1], 10);
-          fullFilePath = match[2].trim();
-        } else if (trimmed.startsWith(distDir) || trimmed.startsWith("/")) {
-          fullFilePath = trimmed;
-        }
-
-        const relPath = fullFilePath.startsWith(distDir)
-          ? fullFilePath.slice(distDir.length).replace(/^\/+/, "")
-          : fullFilePath;
-
-        const mimeType = getMimeType(relPath);
-        const isText = isTextMimeType(mimeType);
-
-        metadataList.push({
-          fullPath: fullFilePath,
-          relPath,
-          sizeBytes: size,
-          mimeType,
-          isText,
-        });
+      let listed: ReturnType<typeof parseSandboxListing>;
+      try {
+        listed = parseSandboxListing(findResult.stdout || "", distDir);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        addLog("error", msg);
+        return {
+          success: false,
+          errorMessage: msg,
+          diagnosticsJson: {
+            stage: "output-collection",
+            errors: [{ severity: "error", message: msg }],
+          },
+          logs,
+          durationMs: Date.now() - startTime,
+        };
       }
 
-      if (metadataList.length === 0) {
+      if (listed.length === 0) {
         const msg =
           "DIST_NOT_FOUND: Vite build did not produce any output files in /workspace/dist";
         addLog("error", msg);
@@ -1040,104 +1091,38 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
-      // PREFLIGHT GUARD 1: Max output files limit
-      if (metadataList.length > this.maxOutputFiles) {
-        const msg = `LIMIT_EXCEEDED: Theme dist output file count (${metadataList.length}) exceeds limit of ${this.maxOutputFiles}`;
-        addLog("error", msg);
+      // PREFLIGHT GUARD: file count, each file's size and their sum, from
+      // the listing alone, before any body is read.
+      const limitExceeded = outputLimitExceeded(listed, {
+        maxOutputFiles: this.maxOutputFiles,
+        maxOutputSizeBytes: this.maxOutputSizeBytes,
+        maxOutputFileBytes: this.maxOutputFileBytes,
+      });
+      if (limitExceeded) {
+        addLog("error", limitExceeded);
         return {
           success: false,
-          errorMessage: msg,
+          errorMessage: limitExceeded,
           diagnosticsJson: {
             stage: "output-limits",
-            errors: [{ severity: "error", message: msg }],
+            errors: [{ severity: "error", message: limitExceeded }],
           },
           logs,
           durationMs: Date.now() - startTime,
         };
       }
 
-      // PREFLIGHT GUARD 2: Max output total size limit BEFORE reading bodies
-      let totalEstimatedBytes = 0;
-      for (const item of metadataList) {
-        totalEstimatedBytes += item.sizeBytes;
-      }
-
-      if (totalEstimatedBytes > this.maxOutputSizeBytes) {
-        const msg = `LIMIT_EXCEEDED: Theme dist output (${totalEstimatedBytes} bytes) exceeds limit of ${this.maxOutputSizeBytes} bytes`;
-        addLog("error", msg);
-        return {
-          success: false,
-          errorMessage: msg,
-          diagnosticsJson: {
-            stage: "output-limits",
-            errors: [{ severity: "error", message: msg }],
-          },
-          logs,
-          durationMs: Date.now() - startTime,
-        };
-      }
-
-      // Only read file bodies after preflight checks pass
-      const artifacts: ThemeBuildArtifactFile[] = [];
-      let totalOutputBytes = 0;
-
-      for (const item of metadataList) {
-        let content: string | Uint8Array;
-        let sizeBytes = item.sizeBytes;
-
-        if (item.isText) {
-          const readResult = await sandbox.readFile(item.fullPath, {
-            encoding: "utf-8",
-          });
-          const raw =
-            readResult &&
-            typeof readResult === "object" &&
-            "content" in readResult
-              ? readResult.content
-              : readResult;
-          content =
-            typeof raw === "string"
-              ? raw
-              : new TextDecoder().decode(await fileContentToUint8Array(raw));
-          sizeBytes = Buffer.byteLength(content, "utf8");
-        } else {
-          const readResult = await sandbox.readFile(item.fullPath, {
-            encoding: "none",
-          });
-          const raw =
-            readResult &&
-            typeof readResult === "object" &&
-            "content" in readResult
-              ? readResult.content
-              : readResult;
-          content = await fileContentToUint8Array(raw);
-          sizeBytes = content.byteLength;
-        }
-
-        totalOutputBytes += sizeBytes;
-
-        if (totalOutputBytes > this.maxOutputSizeBytes) {
-          const msg = `LIMIT_EXCEEDED: Theme dist output (${totalOutputBytes} bytes) exceeds limit of ${this.maxOutputSizeBytes} bytes`;
-          addLog("error", msg);
-          return {
-            success: false,
-            errorMessage: msg,
-            diagnosticsJson: {
-              stage: "output-limits",
-              errors: [{ severity: "error", message: msg }],
-            },
-            logs,
-            durationMs: Date.now() - startTime,
-          };
-        }
-
-        artifacts.push({
-          path: item.relPath,
-          content,
-          mimeType: item.mimeType,
-          sizeBytes,
-        });
-      }
+      // Each artifact is the listed file: read from the container only when
+      // the store asks, and held there to the listing's size and sha256.
+      // Small files come several to a call (`outputReader`).
+      const readOutput = outputReader(sandboxSession, distDir, listed);
+      const artifacts: ThemeBuildArtifactFile[] = listed.map((file) => ({
+        path: file.path,
+        mimeType: getMimeType(file.path),
+        size: file.size,
+        sha256: file.sha256,
+        read: () => readOutput(file.path),
+      }));
 
       themeFramework(input.framework).build.verifyArtifact({
         artifactPaths: new Set(artifacts.map((artifact) => artifact.path)),
@@ -1161,7 +1146,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         inputHash: input.inputHash,
         bundleFiles: artifacts.map((a) => ({
           path: a.path,
-          sizeBytes: a.sizeBytes ?? 0,
+          sizeBytes: a.size,
           mimeType: a.mimeType,
         })),
         cssChunks,
@@ -1176,7 +1161,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         `Cloudflare Sandbox build completed with ${artifacts.length} dist files.`,
       );
 
-      return {
+      return keepUntilReleased({
         success: true,
         artifacts,
         manifestJson: manifest,
@@ -1187,7 +1172,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         // Content reaches a platform build only as the frozen prerender
         // content; without it the build never held any.
         contentDependency: prerenderContent ? "dependent" : "independent",
-      };
+      });
     } catch (err) {
       const errMessage = err instanceof Error ? err.message : String(err);
       addLog("error", `Sandbox build error: ${errMessage}`);
@@ -1210,31 +1195,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         durationMs: Date.now() - startTime,
       };
     } finally {
-      // Strictly destroy sandbox container session. Bounded, and recorded
-      // when it cannot be confirmed: a timed-out command is not proof that its
-      // process stopped, and an unconfirmed teardown is not reported as done.
-      if (sandbox) {
-        const session = sandbox;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            session.destroy(),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(
-                () => reject(new Error("did not finish within 30000 ms")),
-                30_000,
-              );
-            }),
-          ]);
-        } catch (destroyError) {
-          addLog(
-            "warn",
-            `Sandbox teardown could not be confirmed: ${destroyError instanceof Error ? destroyError.message : String(destroyError)}`,
-          );
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      }
+      // Unless a successful result now owns the session (destroyed by its
+      // `release`), it ends here.
+      if (sandbox && !handedOver) await destroySession(sandbox);
     }
   }
 
@@ -1356,6 +1319,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         mkdir: async (dirPath, options) => {
           await sandbox.mkdir(dirPath, options);
         },
+        openBulk: () => workspaceBulkWriter(sandbox),
       },
       [
         ...plan.workspaceFiles.map((file) => ({
@@ -1438,13 +1402,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           if (record) records.set(recordPath, record);
         }
       }
-      return nativeBuildResult({
+      return await nativeBuildResult({
         input,
         outputs: records,
         routeRegistry,
         limits: {
           maxOutputFiles: this.maxOutputFiles,
           maxOutputSizeBytes: this.maxOutputSizeBytes,
+          maxOutputFileBytes: this.maxOutputFileBytes,
         },
         mimeType: getMimeType,
         isText: isTextMimeType,
@@ -1458,96 +1423,100 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       });
     }
 
-    // Everything the build left in the workspace but the toolchain, bounded
-    // before any body is read: the sources plus at most the output limit.
-    const outputs = new Map<string, Uint8Array>();
+    // Everything the build left in the workspace but the toolchain, as a
+    // listing: each file's size and sha256 taken in the container, bounded
+    // before any body is read. The checks then read what they scan, one file
+    // at a time, and the artifact's files are read when they are stored.
+    const budget = {
+      maxFiles:
+        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+      maxBytes:
+        this.maxSourceSizeBytes +
+        binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        this.maxOutputSizeBytes,
+    };
+    const read = (relative: string) =>
+      readSandboxFile(sandbox, `${root}/${relative}`);
+    let listed: ThemeBuildOutputFile[];
     if (input.framework === "astro" && staticAstroConfig(input.files)) {
       try {
-        const files = await collectStaticFiles({
-          maxBytes: this.maxSourceSizeBytes + this.maxOutputSizeBytes,
-          maxFiles: this.maxSourceFiles + 2 * this.maxOutputFiles,
+        listed = await listStaticFiles({
+          ...budget,
           exclude: ROUTE_MANIFEST_RECORD_PATH,
           scan: async () => {
             const result = await sandbox.exec(
               `cd ${root} && node -e '${staticScan}' ${root}`,
-              { timeout: 10000, timeoutMs: 10000 },
+              {
+                timeout: OUTPUT_LISTING_TIMEOUT_MS,
+                timeoutMs: OUTPUT_LISTING_TIMEOUT_MS,
+              },
             );
             if (!(result.success ?? result.exitCode === 0))
               throw Error("workspace scan failed");
             return result.stdout || "";
           },
-          read: async (relative) => {
-            const read = await sandbox.readFile(`${root}/${relative}`, {
-              encoding: "none",
-            });
-            return fileContentToUint8Array(
-              read && typeof read === "object" && "content" in read
-                ? read.content
-                : read,
-            );
-          },
+          read,
         });
-        for (const [key, value] of files) outputs.set(key, value);
       } catch (error) {
         const failure = staticCollectionFailure(error);
         return fail(failure.stage, failure.message);
       }
     } else {
-      const listed = await sandbox.exec(
-        `find ${root} -path ${root}/node_modules -prune -o -type f -exec stat -c "%s %n" {} +`,
-        { timeout: 10_000, timeoutMs: 10_000 },
+      const answered = await sandbox.exec(
+        sandboxListingCommand(root, `${root}/node_modules`),
+        {
+          timeout: OUTPUT_LISTING_TIMEOUT_MS,
+          timeoutMs: OUTPUT_LISTING_TIMEOUT_MS,
+        },
       );
-      if (!(listed.success ?? listed.exitCode === 0)) {
+      if (!(answered.success ?? answered.exitCode === 0)) {
         return fail(
           "output-collection",
-          `DIST_SCAN_FAILED: ${listed.stderr || listed.stdout || "could not list the workspace"}`,
+          `DIST_SCAN_FAILED: ${answered.stderr || answered.stdout || "could not list the workspace"}`,
         );
       }
-      const entries: Array<{
-        fullPath: string;
-        relPath: string;
-        size: number;
-      }> = [];
-      for (const line of (listed.stdout || "").split("\n")) {
-        const match = line.trim().match(/^(\d+)\s+(.+)$/);
-        if (!match) continue;
-        const fullPath = match[2]!.trim();
-        if (!fullPath.startsWith(`${root}/`)) continue;
-        // The route manifest record is shadow evidence, read only by its own
-        // bounded read below: never build output, so it never counts toward
-        // the limits and its read never fails the build. Only that one file:
-        // the native build's own proof records beside it are collected.
-        if (fullPath.slice(root.length + 1) === ROUTE_MANIFEST_RECORD_PATH) {
-          continue;
-        }
-        entries.push({
-          fullPath,
-          relPath: fullPath.slice(root.length + 1),
-          size: Number.parseInt(match[1]!, 10),
-        });
+      let entries: ReturnType<typeof parseSandboxListing>;
+      try {
+        entries = parseSandboxListing(answered.stdout || "", root);
+      } catch (error) {
+        return fail(
+          "output-collection",
+          error instanceof Error ? error.message : String(error),
+        );
       }
-      const readBudget = this.maxSourceSizeBytes + this.maxOutputSizeBytes;
+      // The route manifest record is shadow evidence, read only by its own
+      // bounded read below: never build output, so it never counts toward
+      // the limits and its read never fails the build. Only that one file:
+      // the native build's own proof records beside it are collected.
+      entries = entries.filter(
+        (entry) => entry.path !== ROUTE_MANIFEST_RECORD_PATH,
+      );
       const listedBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
-      if (
-        entries.length > this.maxSourceFiles + 2 * this.maxOutputFiles ||
-        listedBytes > readBudget
-      ) {
+      if (entries.length > budget.maxFiles || listedBytes > budget.maxBytes) {
         return fail(
           "output-limits",
           `LIMIT_EXCEEDED: The native build left ${entries.length} files (${listedBytes} bytes) in the workspace.`,
         );
       }
-      for (const entry of entries) {
-        const read = await sandbox.readFile(entry.fullPath, {
-          encoding: "none",
-        });
-        const raw =
-          read && typeof read === "object" && "content" in read
-            ? read.content
-            : read;
-        outputs.set(entry.relPath, await fileContentToUint8Array(raw));
-      }
+      listed = entries.map((entry) => ({
+        ...entry,
+        read: () => read(entry.path),
+      }));
     }
+    // No file the build left may be larger than one read is allowed to be:
+    // refused from the listing, before anything is read.
+    const oversized = listed.find(
+      (file) => file.size > this.maxOutputFileBytes,
+    );
+    if (oversized) {
+      return fail(
+        "output-limits",
+        `LIMIT_EXCEEDED: The native build left ${oversized.path} (${oversized.size} bytes) in the workspace, over the limit of ${this.maxOutputFileBytes} bytes for one file.`,
+      );
+    }
+    const outputs = themeBuildOutputs(listed, {
+      maxReadBytes: this.maxOutputFileBytes,
+    });
     // Read by the bounded read, never from the outputs above, and judged
     // against the files this pass laid out, with Core's own Astro version.
     // Shadow mode: a record Core does not accept is not stored, and the
@@ -1597,7 +1566,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       );
     }
 
-    const result = nativeBuildResult({
+    const result = await nativeBuildResult({
       input,
       outputs,
       routeRegistry,
@@ -1607,6 +1576,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       limits: {
         maxOutputFiles: this.maxOutputFiles,
         maxOutputSizeBytes: this.maxOutputSizeBytes,
+        maxOutputFileBytes: this.maxOutputFileBytes,
       },
       mimeType: getMimeType,
       isText: isTextMimeType,
@@ -1614,10 +1584,27 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       addLog,
       startTime,
     });
+    if (!result.success) return result;
+    // The checks above read the few files they scan one at a time. What is
+    // stored is every artifact, in order: those that are listed files are
+    // read several to a call from here on (`outputReader`), each still held
+    // to the listing's size and sha256 by whoever stores it.
+    const listedByRead = new Map(listed.map((file) => [file.read, file]));
+    const stored = result.artifacts.flatMap((artifact) => {
+      const file = listedByRead.get(artifact.read);
+      return file ? [file] : [];
+    });
+    const readStored = outputReader(sandbox, root, stored);
+    const artifacts = result.artifacts.map((artifact) => {
+      const file = listedByRead.get(artifact.read);
+      return file ? { ...artifact, read: () => readStored(file.path) } : artifact;
+    });
     // Only a build that succeeded carries its route manifest.
-    return result.success && routeManifest
-      ? { ...result, routeManifest }
-      : result;
+    return {
+      ...result,
+      artifacts,
+      ...(routeManifest ? { routeManifest } : {}),
+    };
   }
 }
 
@@ -1627,6 +1614,51 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
  * `MAX_PRERENDER_RECORD_BYTES` — its size is checked before its body is
  * read. A failed body read throws.
  */
+/** Where a workspace's packs and parts wait: this layout's own, outside it. */
+function workspaceBulkWriter(sandbox: CloudflareSandboxSession) {
+  return sandboxBulkWriter(sandbox, {
+    partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
+  });
+}
+
+/**
+ * Reads a build's listed files out of the container, small ones several to
+ * a call (`sandboxPackedReader`): a call per file, beside a put per file,
+ * is all the requests one invocation may make for the largest build.
+ */
+function outputReader(
+  sandbox: CloudflareSandboxSession,
+  root: string,
+  files: readonly SandboxListedFile[],
+): (path: string) => Promise<Uint8Array> {
+  return sandboxPackedReader(
+    {
+      exec: (command) =>
+        sandbox.exec(command, {
+          timeout: OUTPUT_LISTING_TIMEOUT_MS,
+          timeoutMs: OUTPUT_LISTING_TIMEOUT_MS,
+        }),
+      readBytes: (fullPath) => readSandboxFile(sandbox, fullPath),
+    },
+    {
+      root,
+      files,
+      packPath: `/tmp/morph-output-pack-${crypto.randomUUID()}`,
+    },
+  );
+}
+
+/** One file of the container, as its bytes exactly as they lie there. */
+async function readSandboxFile(
+  sandbox: CloudflareSandboxSession,
+  fullPath: string,
+): Promise<Uint8Array> {
+  const read = await sandbox.readFile(fullPath, { encoding: "none" });
+  const raw =
+    read && typeof read === "object" && "content" in read ? read.content : read;
+  return fileContentToUint8Array(raw);
+}
+
 async function readBuildRecord(
   sandbox: CloudflareSandboxSession,
   fullPath: string,

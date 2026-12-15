@@ -33,6 +33,10 @@
  *   MORPH_SANDBOX_SMOKE_IMAGE=<tag> pnpm exec vitest run src/lib/storefront/compiler/sandbox-prerender-smoke.test.ts
  */
 import { describe, expect, it } from "vitest";
+import {
+  heldThemeBuildResult,
+  type HeldThemeBuildRunnerResult,
+} from "./theme-build-artifact-file.test-support";
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
 import type { ThemeBuildContentSnapshot } from "../dto/storefront-theme-build.dto";
@@ -41,7 +45,6 @@ import { themeToolchainForFramework } from "../theme-framework/theme-toolchains"
 import { CloudflareSandboxViteThemeBuildRunner } from "./cloudflare-sandbox-vite-theme-build-runner";
 import { dockerSandboxProvider } from "./docker-sandbox-session.test-support";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
-import type { ThemeBuildRunnerResult } from "./theme-build-runner.types";
 
 const IMAGE = process.env.MORPH_SANDBOX_SMOKE_IMAGE ?? "";
 const NAME_PREFIX =
@@ -207,14 +210,14 @@ async function runInImage(
   expect(input.buildMode ?? "platform", "the build kind materialized").toBe(
     kind,
   );
-  const result = await runner.run(input);
+  const result = await heldThemeBuildResult(runner.run(input));
   console.log(
     `[sandbox-prerender-smoke] ${buildId}: ${result.success ? "built" : "failed"} in ${Date.now() - started} ms`,
   );
   return result;
 }
 
-function failure(result: ThemeBuildRunnerResult): string {
+function failure(result: HeldThemeBuildRunnerResult): string {
   if (result.success) return "";
   const stage = (result.diagnosticsJson as { stage?: string } | undefined)
     ?.stage;

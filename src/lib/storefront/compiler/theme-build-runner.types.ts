@@ -21,15 +21,36 @@ export type ThemeBuildRunnerLog = {
   message: string;
 };
 
+/**
+ * One file of a build's output, described without its bytes.
+ *
+ * A build may leave thousands of files and hundreds of megabytes; Core runs
+ * in 128 MB. So a file says what it is — where it goes, how many bytes, and
+ * their sha256 — and gives its bytes only when asked, one file at a time.
+ * Whoever reads a file checks the bytes against `size` and `sha256`
+ * (`readVerifiedThemeBuildArtifact`) and lets go of them before reading the
+ * next.
+ */
 export type ThemeBuildArtifactFile = {
   /** Relative path in dist bundle, e.g. "index.html", "assets/index.js", "assets/index.css" */
   path: string;
-  /** File contents in raw string or binary buffer */
-  content: string | Uint8Array;
   /** Standard MIME type (e.g. "text/html", "application/javascript", "text/css") */
   mimeType: string;
-  /** Size in bytes */
-  sizeBytes?: number;
+  /** The exact byte count of what `read` returns. */
+  size: number;
+  /**
+   * Lowercase hex SHA-256 of what `read` returns, taken where the bytes were
+   * produced (the build's container, or the local build's disk), not from a
+   * copy Core was handed.
+   */
+  sha256: string;
+  /**
+   * The file's bytes, exactly as produced, fetched when called. Each call is
+   * a fresh read and the file keeps no copy, so the caller alone decides how
+   * long the bytes live. May reject; never resolves to other bytes silently —
+   * the reader's check against `sha256` is what makes that true.
+   */
+  read(): Promise<Uint8Array>;
 };
 
 export type ThemeBuildArtifactManifest = {
@@ -84,6 +105,17 @@ export type ThemeBuildRunnerSuccessResult = {
    * manifest stands for, or a record Core refused).
    */
   routeManifest?: ThemeBuildRouteManifest | null;
+  /**
+   * Lets go of whatever the artifacts' `read` needs: the build's container,
+   * its temporary directory. A runner that lists its outputs where they were
+   * written keeps that place alive after `run` returns, so whoever holds the
+   * result calls this exactly when it is done reading — after the artifacts
+   * are stored, or as soon as it decides not to store them — on success,
+   * failure and a thrown error alike. Never rejects for the caller to act
+   * on, and calling it again does nothing. Absent when nothing is held.
+   * After it, no artifact can be read.
+   */
+  release?(): Promise<void>;
 };
 
 export type ThemeBuildRunnerFailureResult = {
@@ -104,7 +136,7 @@ export type ThemeBuildRunnerFailureResult = {
  * Discriminated union for theme build runner results.
  *
  * Separation of Responsibility:
- * - Runner = Compile & Bundle (produces dist artifacts, manifest, diagnostics, logs)
+ * - Runner = Compile & Bundle (lists dist artifacts where they were built; produces manifest, diagnostics, logs)
  * - Artifact Storage (Phase 4B-6) = Persist artifacts to R2 (produces immutable artifactPrefix)
  */
 export type ThemeBuildRunnerResult =

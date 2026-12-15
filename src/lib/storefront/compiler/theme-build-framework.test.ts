@@ -148,9 +148,9 @@ describe("the framework in a build's input", () => {
 });
 
 describe("a native build's result, by the framework the input records", () => {
-  it("is refused for a framework without an adapter, before any output is read", () => {
+  it("is refused for a framework without an adapter, before any output is read", async () => {
     const logs: never[] = [];
-    const result = nativeBuildResult({
+    const result = (await nativeBuildResult({
       input: {
         buildId: "build-1",
         storefrontId: "storefront-1",
@@ -172,7 +172,7 @@ describe("a native build's result, by the framework the input records", () => {
       logs,
       addLog: () => {},
       startTime: Date.now(),
-    });
+    }));
     if (result.success) throw new Error("expected the build to be refused");
     expect(result.errorMessage).toMatch(/^THEME_FRAMEWORK_UNAVAILABLE: /);
     expect(result.diagnosticsJson).toMatchObject({ stage: "framework" });

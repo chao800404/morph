@@ -1,5 +1,6 @@
 // @vitest-environment node
 import fs from "node:fs/promises";
+import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
 import { expect, it, vi } from "vitest";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
@@ -56,9 +57,9 @@ it(
   "builds actual native SSG HTML through the platform-owned Cloudflare configuration",
   { timeout: 240_000 },
   async () => {
-    const result = await new LocalViteThemeBuildRunner({
+    const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
       maxDurationMs: 200_000,
-    }).run(nativeInput());
+    }).run(nativeInput()));
     if (!result.success) throw new Error(result.errorMessage);
     const html = result.artifacts.find(
       (file) => file.path === "runtime/client/landing/index.html",
@@ -132,7 +133,7 @@ it.each(["::1", "127.0.0.1"])(
       });
     let result;
     try {
-      result = await new LocalViteThemeBuildRunner({
+      result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
         maxDurationMs: 200_000,
       }).run({
         ...input,
@@ -145,7 +146,7 @@ it.each(["::1", "127.0.0.1"])(
               }
             : file,
         ),
-      });
+      }));
     } finally {
       fixtureConfig.mockRestore();
     }
@@ -191,7 +192,7 @@ it(
         },
       },
     ];
-    const result = await new LocalViteThemeBuildRunner({
+    const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
       maxDurationMs: 200_000,
     }).run({
       ...input,
@@ -231,7 +232,7 @@ export const Route = createFileRoute('/landing')({
             }
           : file,
       ),
-    });
+    }));
     if (!result.success) throw new Error(result.errorMessage);
     const html = result.artifacts.find(
       (file) => file.path === "runtime/client/landing/index.html",
@@ -259,7 +260,7 @@ it(
     // own Start config rather than the platform workspace's.
     const { contentSnapshot, ...input } = nativeInput();
     expect(contentSnapshot).toBeDefined();
-    const result = await new LocalViteThemeBuildRunner({
+    const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
       maxDurationMs: 200_000,
     }).run({
       ...input,
@@ -282,7 +283,7 @@ export const Route = createFileRoute('/landing')({
             }
           : file,
       ),
-    });
+    }));
     if (!result.success) throw new Error(result.errorMessage);
     const text = (prefix: string) =>
       result.artifacts
