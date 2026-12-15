@@ -1,4 +1,4 @@
-import { isRootServiceWorkerRequest, isPlatformPath } from "../storefront-path";
+import { isRootServiceWorkerRequest, isPlatformPath, retireRootServiceWorker } from "../storefront-path";
 import { dispatchApi } from "./storefront-api";
 import { independentPublicHtml } from "../theme-framework/native-start-ssg";
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
@@ -405,7 +405,7 @@ export class StorefrontProductionService {
       return dispatchApi(request, { storefrontId: resolved.storefrontId });
     }
     if (isRootServiceWorkerRequest(request, url.pathname)) {
-      return errorResponse(403, "Root service worker registration is disabled.");
+      return retireRootServiceWorker();
     }
 
     if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {

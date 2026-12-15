@@ -68,6 +68,11 @@ describe("the session cookies over HTTPS", () => {
 });
 
 describe("carriesPlatformCredentialCookie", () => {
+  it("applies the store write origin guard to staff grants", () => {
+    const headers = new Headers({ cookie: "cart=1; __Host-morph-staff=grant" });
+    expect(carriesPlatformCredentialCookie(headers)).toBe(true);
+  });
+
   it("finds a platform cookie among a Theme's", () => {
     expect(
       carriesPlatformCredentialCookie(

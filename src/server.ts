@@ -1,4 +1,4 @@
-import { isPlatformPath, isRootServiceWorkerRequest } from "@/lib/storefront/storefront-path";
+import { isPlatformPath, isRootServiceWorkerRequest, retireRootServiceWorker } from "@/lib/storefront/storefront-path";
 import type { Register } from "@tanstack/react-router";
 import type { RequestHandler } from "@tanstack/react-start/server";
 import type { PreviewModuleRetry } from "@/lib/storefront/service/preview-proxy-response";
@@ -413,6 +413,7 @@ export default {
         const kind = previewHostKind(url.hostname, env as unknown as Record<string, unknown>);
         if ((kind === "build" || kind === "live") &&
             !(kind === "live" && url.pathname.startsWith("/__morph/preview-auth/"))) {
+          if (!isPlatformPath(url.pathname)) return retireRootServiceWorker();
           const { dispatchApi } = await loadStorefrontApi();
           return dispatchApi(request, { storefrontId: null, preview: true });
         }

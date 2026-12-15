@@ -37,6 +37,25 @@ export function isRootServiceWorkerRequest(request: Request, path: string) {
   return path.lastIndexOf("/") === 0 && isServiceWorkerRequest(request);
 }
 
+// A failed update leaves an installed worker in control. Replace it with
+// a network-only worker, take over existing clients, then retire the scope.
+// This happens at browser update time, not on each API request.
+export function retireRootServiceWorker() {
+  return new Response(
+    `self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
+self.addEventListener("activate", event => event.waitUntil(
+  self.clients.claim().finally(() => self.registration.unregister())
+));`,
+    {
+      headers: {
+        "Content-Type": "text/javascript; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    },
+  );
+}
+
 function reserved(path: unknown) {
   if (typeof path === "string" && isPlatformPath("/" + path))
     throw Error("RESERVED_PLATFORM_PATH: /__morph belongs to Core.");
@@ -56,7 +75,7 @@ function rows(value: unknown) {
 export function hasPlatformSourceRoute(files: readonly { path: string }[]) {
   return files.some(({ path }) => {
     const file = path.replace(
-      /^(?:public|runtime\/client|dist\/client|src\/pages)\//,
+      /^(?:public|runtime\/client|dist\/client|src\/(?:pages|routes))\//,
       "/",
     );
     return (

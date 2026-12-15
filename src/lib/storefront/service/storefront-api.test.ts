@@ -98,7 +98,7 @@ describe("storefront principals", () => {
         method,
         routes,
       );
-      expect(res.status).toBe(method === "GET" ? 200 : 403);
+      expect(res.status).toBe(method === "POST" ? 403 : 200);
     },
   );
   it("uses a host-bound scoped grant and always audits without sharing private responses", async () => {
@@ -146,6 +146,7 @@ it("refuses reserved source, output and captured routes", () => {
   expect(checkThemePublicPath("public/__morph/api/v1/x.png").ok).toBe(false);
   for (const path of [
     "src/pages/__morph/index.astro",
+    "src/routes/__morph/api/v1/x.ts",
     "public/__morph/api/v1/x",
     "runtime/client/__morph/x.html",
   ])
@@ -271,4 +272,44 @@ it("checks the viewer policy on HEAD and returns no body", async () => {
   expect(response.status).toBe(200);
   expect(response.body).toBeNull();
   expect(verify).toHaveBeenCalledOnce();
+});
+
+it.each(["throw", "reject"])(
+  "keeps audit failures private (%s)",
+  async (mode) => {
+    const { call, audit } = fixture();
+    audit.mockImplementation(() => {
+      const error = new Error("sensitive audit detail");
+      if (mode === "throw") throw error;
+      return Promise.reject(error);
+    });
+    const res = await call(same);
+    expect(res.status).toBe(500);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("vary")).toBe("Cookie, Authorization");
+    expect(await res.json()).toEqual({
+      code: "internal_error",
+      message: "Request failed.",
+    });
+  },
+);
+
+it("suppresses anonymous 404 console noise but preserves explicit audit events", async () => {
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const req = new Request(origin + "/__morph/unknown");
+    const audit = vi.fn();
+    await dispatchApi(req, { storefrontId: "store" });
+    expect(log).not.toHaveBeenCalled();
+    await dispatchApi(req, { storefrontId: "store", audit });
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 404 }),
+    );
+    await dispatchApi(new Request(origin + endpoint), {
+      storefrontId: "store",
+    });
+    expect(log).toHaveBeenCalledOnce();
+  } finally {
+    log.mockRestore();
+  }
 });
