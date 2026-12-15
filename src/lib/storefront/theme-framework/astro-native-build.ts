@@ -26,8 +26,8 @@ import {
   type NativeThemeBuildPlan,
 } from "./cloudflare-native-build";
 import {
-  configDeclaresOptions,
   configDeclaresViteProxy,
+  defaultImportCallDeclaresOption,
 } from "./config-source";
 import {
   ASTRO_BUILD_INTEGRATION_PATH,
@@ -168,10 +168,23 @@ export function planNativeAstroBuild(
   const config = byPath.get(configs[0]!)!;
   // A config path passed to the adapter wins over the environment variable
   // Morph supplies its own copy through; the build would ignore Morph's.
-  if (configDeclaresOptions(config, ["configPath"]).length > 0) {
+  // Read only from the options of the `cloudflare()` call from
+  // `@astrojs/cloudflare`: another plugin's `configPath` is not the adapter's.
+  const adapterConfigPath = defaultImportCallDeclaresOption(
+    config,
+    "@astrojs/cloudflare",
+    "configPath",
+  );
+  if (adapterConfigPath === "declared") {
     return refuseNativeBuild(
       "NATIVE_CUSTOM_CONFIG_PATH",
       `${configs[0]} passes configPath to the Cloudflare adapter; Morph cannot supply its deployment config to that build yet.`,
+    );
+  }
+  if (adapterConfigPath === "unverifiable") {
+    return refuseNativeBuild(
+      "NATIVE_CUSTOM_CONFIG_PATH",
+      `${configs[0]} passes the Cloudflare adapter's options in a form Morph cannot read. Write them as a literal object (no variable, spread or computed key) in the cloudflare() call, so Morph can check that configPath is not among them.`,
     );
   }
   const projectFiles = refuseNativeProjectFiles(

@@ -380,10 +380,10 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     }
 
     // Guard 3: Validate Path Containment and Reserved Paths on all virtual files
+    // Every path is judged, ignored files included: an ignored name never
+    // excuses a path that escapes the workspace. Ignored files are skipped
+    // only where files are written.
     for (const file of input.files) {
-      if (isIgnoredNativeProjectFile(file.path)) {
-        continue;
-      }
       const refusal = refuseThemeWorkspacePath(file.path, {
         ownStartConfig: input.buildMode === "native",
       });

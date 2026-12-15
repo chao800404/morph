@@ -266,6 +266,41 @@ describe("an Astro Live Preview workspace", () => {
     expect(JSON.stringify(plan.previewWarnings)).not.toContain("secret-token");
   });
 
+  it("leaves real .env*, .dev.vars* and package-manager configs out, naming only the path", () => {
+    const plan = planAstroPreviewWorkspace(
+      input(
+        astroThemeFiles({
+          extra: [
+            { path: ".env", content: "VITE_SECRET=vite-secret-value" },
+            { path: ".env.production", content: "OTHER=prod-secret-value" },
+            { path: ".dev.vars", content: "TOKEN=dev-vars-secret" },
+            { path: ".yarnrc.yml", content: "npmAuthToken: yarn-secret" },
+          ],
+        }),
+      ),
+    );
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const paths = plan.workspaceFiles.map((file) =>
+      file.path.replace(/^\/workspace\//, ""),
+    );
+    for (const left of [".env", ".env.production", ".dev.vars", ".yarnrc.yml"]) {
+      expect(paths).not.toContain(left);
+      expect(plan.previewWarnings).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: left })]),
+      );
+    }
+    const everything = JSON.stringify(plan.workspaceFiles);
+    for (const value of [
+      "vite-secret-value",
+      "prod-secret-value",
+      "dev-vars-secret",
+      "yarn-secret",
+    ]) {
+      expect(everything).not.toContain(value);
+      expect(JSON.stringify(plan.previewWarnings)).not.toContain(value);
+    }
+  });
+
   it("changes its fingerprint with any byte of the project", () => {
     const one = planned(astroThemeFiles()).plan.workspaceFingerprint;
     const two = planned(

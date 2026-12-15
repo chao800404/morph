@@ -346,6 +346,26 @@ export default function Page() {
     }
   });
 
+  it("refuses an ignored-name file whose path escapes the workspace", async () => {
+    const runner = new LocalViteThemeBuildRunner({ maxDurationMs: BUILD_BUDGET_MS });
+
+    const result = await runner.run(
+      createInput([
+        { path: "../outside/.npmrc", content: "//registry/:_authToken=x" },
+        {
+          path: "src/pages/index.tsx",
+          content: "export default () => <div>Hello</div>;",
+          isEntry: true,
+        },
+      ]),
+    );
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.errorMessage).toContain("WORKSPACE_PATH_ESCAPE");
+    }
+  });
+
   it("rejects compiler identity mismatch", async () => {
     const runner = new LocalViteThemeBuildRunner({ maxDurationMs: BUILD_BUDGET_MS });
 

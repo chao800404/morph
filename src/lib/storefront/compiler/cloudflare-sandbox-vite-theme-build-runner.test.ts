@@ -865,6 +865,28 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     expect(provider.getSandbox).not.toHaveBeenCalled();
   });
 
+  it("refuses an ignored-name file whose path escapes the workspace, before the sandbox", async () => {
+    const mock = createMockSandbox();
+    const provider: CloudflareSandboxProvider = {
+      getSandbox: vi.fn(async () => mock.session),
+    };
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      sandboxProvider: provider,
+    });
+
+    const result = await runner.run(
+      createInput([
+        { path: "../outside/.npmrc", content: "//registry/:_authToken=x" },
+      ]),
+    );
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.errorMessage).toContain("WORKSPACE_PATH_ESCAPE");
+    }
+    expect(provider.getSandbox).not.toHaveBeenCalled();
+  });
+
   it("blocks theme virtual files located inside node_modules before sandbox is acquired", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {

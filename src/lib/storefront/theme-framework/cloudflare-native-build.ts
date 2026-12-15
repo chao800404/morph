@@ -1024,6 +1024,40 @@ export function proxyInactiveWarning(
 }
 
 /**
+ * Which kind of local-settings file a path names, examples included: a
+ * `.dev.vars*` or `.env*` file ("variables") or a package manager
+ * configuration ("package-manager").
+ */
+function localSettingsFileKind(
+  path: string,
+): "variables" | "package-manager" | null {
+  if (isPackageManagerConfigPath(path)) return "package-manager";
+  const base = baseName(path);
+  if (
+    base === ".dev.vars" ||
+    base.startsWith(".dev.vars.") ||
+    base === ".env" ||
+    base.startsWith(".env.")
+  ) {
+    return "variables";
+  }
+  return null;
+}
+
+/**
+ * Which kind of real local-settings file a path is. Example variables and
+ * `.npmrc` are neither (`isIgnoredNativeProjectFile`). The predicate an Astro
+ * Live Preview leaves files out on, and the same set
+ * `refuseNativeProjectFiles` refuses, from one classifier.
+ */
+export function nativeLocalSettingsFileKind(
+  path: string,
+): "variables" | "package-manager" | null {
+  if (isIgnoredNativeProjectFile(path)) return null;
+  return localSettingsFileKind(path);
+}
+
+/**
  * Files a native build refuses in the project, wherever they are:
  *
  * - `wrangler.toml`: Morph reads no TOML, and the Cloudflare plugin or
@@ -1053,18 +1087,14 @@ function refuseNativeProjectFilesWith(
         `The project has ${path}. Morph reads no TOML, so its settings would reach the build unchecked. Write it as wrangler.jsonc at the project root and remove ${path}.`,
       );
     }
-    if (isPackageManagerConfigPath(path)) {
+    const kind = localSettingsFileKind(path);
+    if (kind === "package-manager") {
       return refuseNativeBuild(
         "NATIVE_PACKAGE_MANAGER_CONFIG",
         `The project has ${path}, a package manager's configuration. Morph installs a Theme's packages itself, from its own registry settings and without install scripts, so the file would have no effect and is not taken into the build. Remove ${path}.`,
       );
     }
-    if (
-      base === ".dev.vars" ||
-      base.startsWith(".dev.vars.") ||
-      base === ".env" ||
-      base.startsWith(".env.")
-    ) {
+    if (kind === "variables") {
       return refuseNativeBuild(
         "NATIVE_SECRET_UNMAPPED",
         `The project has ${path}, a local variables file. Secrets reach a Theme Worker only from Morph, and the build would read it and could ship it with the Worker. Remove ${path}; put non-secret values in "vars" in wrangler.jsonc.`,

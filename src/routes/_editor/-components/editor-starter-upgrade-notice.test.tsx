@@ -422,6 +422,86 @@ describe("EditorStarterUpgradeNotice", () => {
     expect(onApplied).not.toHaveBeenCalled();
   });
 
+  it("shows an apply failure inside the open dialog, never only in the banner behind it", async () => {
+    fns.apply.mockResolvedValue({
+      success: false,
+      error: "STARTER_UPGRADE_FAILED",
+      message: "Failed to apply the Starter upgrade",
+    });
+    const { onApplied } = renderNotice();
+    const dialog = await openReview();
+    fireEvent.click(screen.getByRole("button", { name: "Apply selected" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("Failed to apply the Starter upgrade");
+    // Not a stale refusal: no review again, and the dialog stays open.
+    expect(
+      within(dialog).queryByRole("button", { name: "Review again" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("dialog", { name: "Review the Starter upgrade" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("status", { hidden: true }).textContent,
+    ).not.toContain(
+      "Failed to apply",
+    );
+    expect(onApplied).not.toHaveBeenCalled();
+
+    // A thrown failure (network) is shown the same way, and a new apply
+    // clears the earlier problem first.
+    fns.apply.mockRejectedValue(new Error("Network down"));
+    fireEvent.click(screen.getByRole("button", { name: "Apply selected" }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert").textContent).toContain(
+        "Network down",
+      ),
+    );
+    expect(within(dialog).getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("offers Review again for a stale refusal and clears the problem with a new review", async () => {
+    fns.apply.mockResolvedValue({
+      success: false,
+      error: "STARTER_UPGRADE_STALE",
+      message:
+        "The Theme changed since this upgrade was reviewed, so nothing was applied. Review it again.",
+    });
+    renderNotice();
+    const dialog = await openReview();
+    fireEvent.click(screen.getByRole("button", { name: "Apply selected" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("Review it again.");
+    expect(fns.review).toHaveBeenCalledTimes(1);
+
+    fns.review.mockResolvedValue({
+      success: true,
+      data: reviewOf({ sourceGeneration: 9 }),
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Review again" }));
+    await waitFor(() => expect(fns.review).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
+
+    // The new review is what the next apply sends.
+    fns.apply.mockResolvedValue({
+      success: true,
+      data: {
+        status: "applied",
+        filesSaved: true,
+        sourceGeneration: 10,
+        starter: true,
+        versionRecorded: true,
+        catalog: false,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply selected" }));
+    await waitFor(() => expect(fns.apply).toHaveBeenCalledTimes(2));
+    expect(fns.apply).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({ expectedSourceGeneration: 9 }),
+    });
+  });
+
   it("when the files landed but the version was not recorded: says so, reloads, and offers the review again", async () => {
     const message =
       "The Starter files were applied, but this Theme's Starter version was not recorded, so the upgrade is not finished. Review the upgrade again to finish it.";
