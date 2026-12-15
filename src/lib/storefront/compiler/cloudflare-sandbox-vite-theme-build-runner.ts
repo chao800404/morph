@@ -48,6 +48,7 @@ import type {
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
 import { refuseThemeWorkspacePath } from "./theme-workspace-path";
+import { isIgnoredNativeProjectFile } from "../theme-framework/cloudflare-native-build";
 import { themePackageRoot } from "./theme-dependency-policy";
 import {
   resolveThemeFramework,
@@ -490,6 +491,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // Guard 3: Path containment and reserved paths, by the same rule a Live
     // Preview update is held to.
     for (const file of input.files) {
+      if (isIgnoredNativeProjectFile(file.path)) {
+        continue;
+      }
       const refusal = refuseThemeWorkspacePath(file.path, {
         ownStartConfig: input.buildMode === "native",
       });
@@ -1331,6 +1335,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       nonce,
     });
     if (!plan.ok) return fail("native-plan", plan.message);
+    const planWarnings = plan.warnings ?? [];
+    for (const warning of planWarnings) addLog("warn", warning.message);
     const [command, ...args] = plan.command;
     // The command is a binary of the recorded toolchain, never a path the
     // plan names; Vite's own log level is the runner's.
@@ -1448,6 +1454,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         startTime,
         nonce,
         frameworks: this.frameworks,
+        warnings: planWarnings,
         buildFailure,
       });
     }
@@ -1597,6 +1604,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       routeRegistry,
       nonce,
       frameworks: this.frameworks,
+      warnings: planWarnings,
       limits: {
         maxOutputFiles: this.maxOutputFiles,
         maxOutputSizeBytes: this.maxOutputSizeBytes,

@@ -6,6 +6,7 @@ import {
 import { fenceFor } from "../compiler/preview-write-fence";
 import { isThemeSourceOnlyPath } from "../compiler/theme-start-toolchain";
 import {
+  isIgnoredThemeProjectFile,
   isMorphWorkspaceStatePath,
   isReservedWorkspaceSourcePath,
   isWorkspaceGeneratedThemePath,
@@ -23,12 +24,14 @@ import {
  * (`isReservedWorkspaceSourcePath`): a saved
  * `.morph/vite.preview.config.ts` would otherwise replace the generated
  * config of a running own-config preview, and Vite would reload it without
- * any planning.
+ * any planning. Example variable files and `.npmrc` are source the platform
+ * ignores: every workspace plan leaves them out, and a sync skips them too.
  */
 export function isPreviewSyncSkippedPath(path: string): boolean {
   return (
     isWorkspaceGeneratedThemePath(path) ||
     isThemeSourceOnlyPath(path) ||
+    isIgnoredThemeProjectFile(path) ||
     isMorphWorkspaceStatePath(path) ||
     isReservedWorkspaceSourcePath(path)
   );

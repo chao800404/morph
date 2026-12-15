@@ -1,4 +1,5 @@
 import { startBuildNeedsSeal } from "../theme-framework/native-start-ssg";
+import type { NativeBuildWarning } from "../theme-framework/cloudflare-native-build";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { astroStaticPagePaths } from "./astro-route-registry";
 import {
@@ -144,6 +145,8 @@ export function nativeBuildResult(options: {
   startTime: number;
   /** The pass's nonce, for frameworks whose prerender records carry one. */
   nonce?: string;
+  /** Non-blocking notices from the plan: ignored files or inactive proxies. */
+  warnings?: readonly NativeBuildWarning[];
   /** The server's framework switches this runner was given. */
   frameworks?: ThemeFrameworkOptions;
   /**
@@ -153,6 +156,12 @@ export function nativeBuildResult(options: {
   buildFailure?: Readonly<{ stage: string; message: string }>;
 }): ThemeBuildRunnerResult {
   const { input, routeRegistry, limits, logs, addLog, startTime } = options;
+  const diagnosticWarnings = (options.warnings ?? []).map((warning) => ({
+    severity: "warning" as const,
+    message: warning.message,
+    ...(warning.code ? { code: warning.code } : {}),
+    ...(warning.path ? { file: warning.path } : {}),
+  }));
   const fail = (stage: string, msg: string): ThemeBuildRunnerResult => {
     addLog("error", msg);
     return {
@@ -161,6 +170,9 @@ export function nativeBuildResult(options: {
       diagnosticsJson: {
         stage,
         errors: [{ severity: "error", message: msg }],
+        ...(diagnosticWarnings.length > 0
+          ? { warnings: diagnosticWarnings }
+          : {}),
       },
       logs,
       durationMs: Date.now() - startTime,
@@ -304,7 +316,7 @@ export function nativeBuildResult(options: {
     success: true,
     artifacts,
     manifestJson: manifest,
-    diagnosticsJson: { warnings: [] },
+    diagnosticsJson: { warnings: diagnosticWarnings },
     logs,
     durationMs: Date.now() - startTime,
   };

@@ -169,6 +169,31 @@ export function isPackageManagerConfigPath(path: string): boolean {
   );
 }
 
+/** Example variables and `.npmrc` are source, never workspace files. */
+const IGNORED_ENV_EXAMPLE_SUFFIXES = [
+  ".example",
+  ".sample",
+  ".template",
+] as const;
+const IGNORED_ENV_FILE_BASES = [".env", ".dev.vars"] as const;
+
+/**
+ * A Theme file no workspace receives: example variable files and `.npmrc`.
+ * Like the platform's own directories, it is left out rather than refused, so
+ * a Theme that already carries one still previews and builds. `.npmrc` can
+ * hold registry credentials, so a notice names the file and never its content.
+ */
+export function isIgnoredThemeProjectFile(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
+  if (base === ".npmrc") return true;
+  return (
+    IGNORED_ENV_FILE_BASES.some(
+      (family) => base === family || base.startsWith(`${family}.`),
+    ) && IGNORED_ENV_EXAMPLE_SUFFIXES.some((suffix) => base.endsWith(suffix))
+  );
+}
+
 /**
  * Whether a Theme file may be written into a container workspace.
  *
@@ -211,7 +236,10 @@ export function refuseThemeWorkspacePath(
     return `RESERVED_THEME_PATH: Theme files cannot be created inside node_modules: "${path}"`;
   }
 
-  if (isPackageManagerConfigPath(normalized)) {
+  if (
+    isPackageManagerConfigPath(normalized) &&
+    !isIgnoredThemeProjectFile(normalized)
+  ) {
     return `RESERVED_THEME_PATH: Theme source cannot bring a package manager's configuration into a workspace: "${path}". Morph installs a Theme's packages itself; remove the file.`;
   }
 

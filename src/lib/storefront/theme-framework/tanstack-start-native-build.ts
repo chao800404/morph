@@ -22,13 +22,17 @@ import {
   NATIVE_WRANGLER_CONFIG_PATH,
   checkNativeWranglerConfig,
   collectNativeCloudflareArtifact,
+  isIgnoredNativeProjectFile,
+  nativeProjectFileWarnings,
   planNativeWranglerConfig,
+  proxyInactiveWarning,
   refuseNativeBuild,
-  refuseNativeProjectFiles,
+  refuseNativeProjectFileLeaks,
   refuseNativeReservedPaths,
   type NativeThemeArtifact,
   type NativeThemeBuildPlan,
 } from "./cloudflare-native-build";
+import { configDeclaresViteProxy } from "./config-source";
 import {
   NATIVE_ADAPTER_CALLS_PATH,
   NATIVE_ADAPTER_REFUSAL_PATH,
@@ -119,7 +123,15 @@ export function planNativeStartBuild(
     nonce?: string;
   }> = {},
 ): NativeStartBuildPlan {
-  const byPath = new Map(files.map((file) => [file.path, file.content]));
+  const warnings = [
+    ...nativeProjectFileWarnings(files.map((file) => file.path)),
+  ];
+  const authoredFiles = files.filter(
+    (file) => !isIgnoredNativeProjectFile(file.path),
+  );
+  const byPath = new Map(
+    authoredFiles.map((file) => [file.path, file.content]),
+  );
 
   const viteConfigs = VITE_CONFIG_FILES.filter((path) => byPath.has(path));
   if (viteConfigs.length !== 1) {
@@ -135,7 +147,7 @@ export function planNativeStartBuild(
   // plugin, by the loader shim (`nativeBuildLoaderSource`), not here: only
   // the call sees the options as the plugin would.
 
-  const reserved = refuseNativeReservedPaths(files);
+  const reserved = refuseNativeReservedPaths(authoredFiles);
   if (reserved) return reserved;
 
   // The Wrangler key contract, author shape. The copy the plugin reads
@@ -143,7 +155,7 @@ export function planNativeStartBuild(
   const wrangler = planNativeWranglerConfig(byPath, { contract: "start-ssr" });
   if (!wrangler.ok) return wrangler;
 
-  const stripped = prepareSourcesForBuild(files);
+  const stripped = prepareSourcesForBuild(authoredFiles);
   // Morph's paths: whatever the project has there is replaced, never used.
   const morphOwned = new Set<string>([
     NATIVE_WRANGLER_CONFIG_PATH,
@@ -195,6 +207,11 @@ export function planNativeStartBuild(
     ),
   });
 
+  const proxy = configDeclaresViteProxy(byPath.get(viteConfigs[0]!) ?? "");
+  if (proxy.length > 0) {
+    warnings.push(proxyInactiveWarning(viteConfigs[0]!, proxy));
+  }
+
   return {
     ok: true,
     workspaceFiles,
@@ -203,6 +220,7 @@ export function planNativeStartBuild(
       NODE_OPTIONS: NATIVE_BUILD_NODE_OPTIONS,
     },
     command: ["vite", "build", "--config", NATIVE_WRAPPER_CONFIG_PATH],
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
@@ -335,7 +353,7 @@ export function collectNativeStartArtifact(
     file: NATIVE_EMITTED_WORKER_CONFIG_LABEL,
   });
   if (refused) throw new Error(refused.message);
-  const leaked = refuseNativeProjectFiles([...artifact.files.keys()]);
+  const leaked = refuseNativeProjectFileLeaks([...artifact.files.keys()]);
   if (leaked) {
     throw new Error(
       `${leaked.message} (The build wrote it into the artifact.)`,

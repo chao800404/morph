@@ -1,4 +1,5 @@
 import {
+  isIgnoredThemeProjectFile,
   isPackageManagerConfigPath,
   isReservedWorkspaceSourcePath,
 } from "../compiler/theme-workspace-path";
@@ -61,6 +62,8 @@ export type NativeThemeBuildPlan =
       /** Environment the build runs with. */
       env: Readonly<Record<string, string>>;
       command: readonly string[];
+      /** Non-blocking notices for the author, reported with the build. */
+      warnings?: readonly NativeBuildWarning[];
     }>
   | NativeBuildRefusal;
 
@@ -68,6 +71,14 @@ export type NativeBuildRefusal = Readonly<{
   ok: false;
   code: string;
   message: string;
+}>;
+
+/** A notice that does not stop the build (for example, an ignored file). */
+export type NativeBuildWarning = Readonly<{
+  code: string;
+  message: string;
+  /** Workspace-relative path the notice is about, when there is one. */
+  path?: string;
 }>;
 
 export const refuseNativeBuild = (
@@ -957,27 +968,85 @@ function checkNameRegistry(
 }
 
 /**
- * Files a contract build refuses in the project, wherever they are:
+ * Example environment files and `.npmrc` stay in the Theme's source but are
+ * not part of a build:
+ *
+ * - `.env.example`, `.env.sample`, `.env.template` (and mode variants such as
+ *   `.env.production.example`) are examples and are never loaded. They were
+ *   previously refused as if they held secrets.
+ * - `.npmrc` is a package manager's configuration. Morph installs packages
+ *   from its own settings, so the file is ignored. Its contents can hold
+ *   registry credentials, so a warning names the file, never its content.
+ */
+function baseName(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  return normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
+}
+
+/** The native build's name for the platform-wide ignored-project-file rule. */
+export const isIgnoredNativeProjectFile = isIgnoredThemeProjectFile;
+
+/** Non-blocking notices for the project files a native build leaves out. */
+export function nativeProjectFileWarnings(
+  paths: readonly string[],
+): readonly NativeBuildWarning[] {
+  const warnings: NativeBuildWarning[] = [];
+  for (const path of paths) {
+    if (!isIgnoredNativeProjectFile(path)) continue;
+    const base = baseName(path);
+    warnings.push(
+      base === ".npmrc"
+        ? {
+            code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
+            path,
+            message: `${path} is a package manager configuration. Morph ignores this file and does not include it in the build or deployment; Theme packages are installed with Morph's own settings.`,
+          }
+        : {
+            code: "NATIVE_ENV_EXAMPLE_IGNORED",
+            path,
+            message: `${path} is an example variables file. Morph ignores this file and does not include it in the build or deployment.`,
+          },
+    );
+  }
+  return warnings;
+}
+
+/** A Vite proxy setting is development-only; a build cannot honour it. */
+export function proxyInactiveWarning(
+  configPath: string,
+  settings: readonly string[],
+): NativeBuildWarning {
+  return {
+    code: "PREVIEW_PROXY_INACTIVE",
+    path: configPath,
+    message: `The Theme declares ${settings.join(" and ")}. Build Preview and the published site do not run Vite's development server, so these proxy settings are inactive.`,
+  };
+}
+
+/**
+ * Files a native build refuses in the project, wherever they are:
  *
  * - `wrangler.toml`: Morph reads no TOML, and the Cloudflare plugin or
  *   Wrangler would read it as readily as the `.jsonc`;
- * - `.dev.vars*` and `.env*`: Wrangler reads them as local variables and
- *   secrets, Vite inlines `VITE_*` values from them into the client bundle
- *   (from any `envDir` and for any `mode` the project's config names), and
- *   the Cloudflare plugin copies them beside the built Worker for
- *   `vite preview`. Secrets reach a Theme Worker only from Morph, so they
- *   are refused rather than silently left out;
- * - `.npmrc`, `.yarnrc*`, `pnpm-workspace.yaml` and `.pnpmfile.*`: a package
- *   manager's configuration (registry, credentials, whether install scripts
- *   run, code that runs during an install).
- *   Morph installs a Theme's packages itself, so none reaches a workspace
- *   (`isPackageManagerConfigPath`).
+ * - `.dev.vars*` and real `.env*` files: Wrangler reads them as local
+ *   variables and secrets, Vite inlines `VITE_*` values from them into the
+ *   client bundle, and the Cloudflare plugin copies them beside the built
+ *   Worker for `vite preview`;
+ * - package manager configuration other than `.npmrc`: it could choose the
+ *   registry, credentials and install scripts. Morph installs a Theme's
+ *   packages itself.
+ *
+ * Example variables and `.npmrc` are left to
+ * `isIgnoredNativeProjectFile`/`nativeProjectFileWarnings`: they are not
+ * part of the build and are not refused.
  */
-export function refuseNativeProjectFiles(
+function refuseNativeProjectFilesWith(
   paths: readonly string[],
+  allowIgnored: boolean,
 ): NativeBuildRefusal | null {
   for (const path of paths) {
-    const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+    if (allowIgnored && isIgnoredNativeProjectFile(path)) continue;
+    const base = baseName(path);
     if (base === "wrangler.toml") {
       return refuseNativeBuild(
         "NATIVE_WRANGLER_CONFIG",
@@ -1003,6 +1072,23 @@ export function refuseNativeProjectFiles(
     }
   }
   return null;
+}
+
+/** Input project files; example variables and `.npmrc` are ignored. */
+export function refuseNativeProjectFiles(
+  paths: readonly string[],
+): NativeBuildRefusal | null {
+  return refuseNativeProjectFilesWith(paths, true);
+}
+
+/**
+ * Output artifact files: example variables and `.npmrc` must not be shipped
+ * either, even though the input planner leaves them out.
+ */
+export function refuseNativeProjectFileLeaks(
+  paths: readonly string[],
+): NativeBuildRefusal | null {
+  return refuseNativeProjectFilesWith(paths, false);
 }
 
 /**

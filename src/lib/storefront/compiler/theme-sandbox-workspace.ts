@@ -3,7 +3,9 @@ import {
   ROUTE_MANIFEST_RECORD_PATH,
   routeManifestWorkspaceFiles,
 } from "../theme-framework/route-manifest-container";
+import { nativeProjectFileWarnings } from "../theme-framework/cloudflare-native-build";
 import {
+  isIgnoredThemeProjectFile,
   isMorphWorkspaceStatePath,
   THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY,
 } from "./theme-workspace-path";
@@ -547,7 +549,8 @@ function planThemeWorkspace(
   const requestedFiles = authoredFiles.filter(
     (file) =>
       !isThemeSourceOnlyPath(file.path) &&
-      !isMorphWorkspaceStatePath(file.path),
+      !isMorphWorkspaceStatePath(file.path) &&
+      !isIgnoredThemeProjectFile(file.path),
   );
   // A build ships none of the editor's attributes. The Theme's stored source
   // keeps them — that is where a hand-written marker is doing its job — but a
@@ -1435,7 +1438,15 @@ sourcemap: false,
     annotatedElements: bindings?.annotated ?? {},
     previewSections: bindings?.sections ?? {},
     strippedEditorMarkers: strip?.stripped ?? {},
-    previewWarnings: bindings?.warnings ?? [],
+    previewWarnings: [
+      ...nativeProjectFileWarnings(authoredFiles.map((file) => file.path)).map(
+        (warning) => ({
+          path: warning.path ?? "",
+          message: warning.message,
+        }),
+      ),
+      ...(bindings?.warnings ?? []),
+    ],
     workspaceFiles,
     workspaceFingerprint,
     previewBridge,

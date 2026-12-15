@@ -14,13 +14,21 @@ import {
   NATIVE_DEPLOY_CONFIG_PATH,
   NATIVE_WRANGLER_CONFIG_PATH,
   collectNativeCloudflareArtifact,
+  isIgnoredNativeProjectFile,
+  nativeProjectFileWarnings,
   planNativeWranglerConfig,
+  proxyInactiveWarning,
   refuseNativeBuild,
+  refuseNativeProjectFiles,
   refuseNativeReservedPaths,
   unmappedBindings,
   type NativeThemeArtifact,
   type NativeThemeBuildPlan,
 } from "./cloudflare-native-build";
+import {
+  configDeclaresOptions,
+  configDeclaresViteProxy,
+} from "./config-source";
 import {
   ASTRO_BUILD_INTEGRATION_PATH,
   ASTRO_PRERENDER_SHIM_MARKER,
@@ -138,7 +146,15 @@ export function planNativeAstroBuild(
     nonce?: string;
   }> = {},
 ): NativeThemeBuildPlan {
-  const byPath = new Map(files.map((file) => [file.path, file.content]));
+  const warnings = [
+    ...nativeProjectFileWarnings(files.map((file) => file.path)),
+  ];
+  const authoredFiles = files.filter(
+    (file) => !isIgnoredNativeProjectFile(file.path),
+  );
+  const byPath = new Map(
+    authoredFiles.map((file) => [file.path, file.content]),
+  );
 
   const configs = ASTRO_CONFIG_FILES.filter((path) => byPath.has(path));
   if (configs.length !== 1) {
@@ -152,14 +168,18 @@ export function planNativeAstroBuild(
   const config = byPath.get(configs[0]!)!;
   // A config path passed to the adapter wins over the environment variable
   // Morph supplies its own copy through; the build would ignore Morph's.
-  if (/\bconfigPath\s*:/.test(config)) {
+  if (configDeclaresOptions(config, ["configPath"]).length > 0) {
     return refuseNativeBuild(
       "NATIVE_CUSTOM_CONFIG_PATH",
       `${configs[0]} passes configPath to the Cloudflare adapter; Morph cannot supply its deployment config to that build yet.`,
     );
   }
+  const projectFiles = refuseNativeProjectFiles(
+    authoredFiles.map((file) => file.path),
+  );
+  if (projectFiles) return projectFiles;
 
-  const reserved = refuseNativeReservedPaths(files);
+  const reserved = refuseNativeReservedPaths(authoredFiles);
   if (reserved) return reserved;
 
   // The adapter reads a wrangler.toml as readily as a .jsonc, and Morph reads
@@ -180,7 +200,7 @@ export function planNativeAstroBuild(
     : null;
   if (wrangler && !wrangler.ok) return wrangler;
 
-  const workspaceFiles: SourceFile[] = files.filter(
+  const workspaceFiles: SourceFile[] = authoredFiles.filter(
     (file) => !MORPH_OWNED.has(file.path),
   );
   if (wrangler) workspaceFiles.push(wrangler.file);
@@ -201,6 +221,11 @@ export function planNativeAstroBuild(
     content: nativeBuildLoaderSource(),
   });
 
+  const proxy = configDeclaresViteProxy(config);
+  if (proxy.length > 0) {
+    warnings.push(proxyInactiveWarning(configs[0]!, proxy));
+  }
+
   return {
     ok: true,
     workspaceFiles,
@@ -212,6 +237,7 @@ export function planNativeAstroBuild(
       ASTRO_TELEMETRY_DISABLED: "1",
     },
     command: ["astro", "build", "--config", ASTRO_WRAPPER_CONFIG_PATH],
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 

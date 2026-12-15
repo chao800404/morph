@@ -341,3 +341,52 @@ export default defineConfig({plugins:[cloudflare(), tanstackStart({
     expect(result.errorMessage).toContain(COMPILE_ERROR);
   });
 });
+
+describe("a native build's warnings", () => {
+  it("are reported in the diagnostics without being errors", () => {
+    const result = nativeBuildResult({
+      input: {
+        buildId: "warnings",
+        storefrontId: "store",
+        themeId: "theme",
+        sourceRevisionId: "source",
+        revisionNumber: 1,
+        entry: "src/routes/index.tsx",
+        inputHash: "a".repeat(64),
+        compilerId: "tanstack-start-native",
+        compilerVersion: "test",
+        buildMode: "native",
+        files: [],
+      } as unknown as ThemeBuildRunnerInput,
+      outputs: new Map(),
+      routeRegistry: null,
+      limits: { maxOutputFiles: 100, maxOutputSizeBytes: 1_000_000 },
+      mimeType: () => "text/plain",
+      isText: () => true,
+      logs: [],
+      addLog: () => {},
+      startTime: Date.now(),
+      warnings: [
+        {
+          code: "NATIVE_ENV_EXAMPLE_IGNORED",
+          message: "ignored .env.example",
+          path: ".env.example",
+        },
+      ],
+      buildFailure: { stage: "compiler", message: "boom" },
+    });
+    expect(result).toMatchObject({
+      success: false,
+      diagnosticsJson: {
+        warnings: [
+          {
+            severity: "warning",
+            code: "NATIVE_ENV_EXAMPLE_IGNORED",
+            message: "ignored .env.example",
+            file: ".env.example",
+          },
+        ],
+      },
+    });
+  });
+});

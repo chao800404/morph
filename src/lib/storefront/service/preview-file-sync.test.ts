@@ -391,6 +391,20 @@ describe("saving a file that stays in the Theme's source only", () => {
     expect(isPreviewSyncSkippedPath("src/routes/index.tsx")).toBe(false);
   });
 
+  it("skips ignored project files and keeps a real .env file visible", () => {
+    for (const path of [
+      ".npmrc",
+      "packages/app/.npmrc",
+      ".env.example",
+      ".env.production.example",
+      ".dev.vars.sample",
+    ]) {
+      expect(isPreviewSyncSkippedPath(path), path).toBe(true);
+    }
+    expect(isPreviewSyncSkippedPath(".env.production")).toBe(false);
+    expect(isPreviewSyncSkippedPath(".npmrc.md")).toBe(false);
+  });
+
   it("skips a Theme's own file under Morph's workspace directories, records and the Vite cache", () => {
     expect(isPreviewSyncSkippedPath(".morph/records/route-manifest.json")).toBe(true);
     expect(isPreviewSyncSkippedPath(".morph/vite-cache/node_modules/.vite/deps/x.js")).toBe(true);

@@ -38,7 +38,12 @@ import {
   type ThemeWorkspacePlanFile,
 } from "../compiler/theme-sandbox-workspace";
 import { ASTRO_PRERENDER_ENTRY } from "./astro-native-prerender";
+import { nativeProjectFileWarnings } from "./cloudflare-native-build";
 import { nativeAstroAllowedPackages } from "./astro-native-build";
+import {
+  configDeclaresOptions,
+  configDeclaresViteProxy,
+} from "./config-source";
 import { themeToolchainForFramework } from "./theme-toolchains";
 import {
   PREVIEW_NAVIGATION_GLOBAL,
@@ -48,7 +53,10 @@ import {
   astroPreviewLocatePluginSource,
   astroPreviewMarkerNonce,
 } from "./astro-preview-locate";
-import { isMorphWorkspaceStatePath } from "../compiler/theme-workspace-path";
+import {
+  isIgnoredThemeProjectFile,
+  isMorphWorkspaceStatePath,
+} from "../compiler/theme-workspace-path";
 import {
   ASTRO_HIDE_PREVIEW_PLAN_PATH,
   astroHidePreviewPlanFrom,
@@ -381,13 +389,29 @@ export function planAstroPreviewWorkspace(
   const configText = isBinaryWorkspaceFile(themeConfig)
     ? ""
     : themeConfig.content;
-  const dropped = ADAPTER_OPTIONS_NOT_CARRIED.filter((option) =>
-    new RegExp(`\\b${option}\\s*:`).test(configText),
+  const dropped = configDeclaresOptions(
+    configText,
+    ADAPTER_OPTIONS_NOT_CARRIED,
   );
   if (dropped.length > 0) {
     previewWarnings.push({
       path: themeConfig.path,
       message: `The Live Preview runs the Cloudflare adapter with its own settings, so ${dropped.join(", ")} from this config do not apply in the preview. A build uses them as written.`,
+    });
+  }
+  const proxies = configDeclaresViteProxy(configText);
+  if (proxies.length > 0) {
+    previewWarnings.push({
+      path: themeConfig.path,
+      message: `The Theme declares ${proxies.join(" and ")}. Live Preview refuses outbound requests and the published site does not run Vite's proxy; these settings cannot be used here.`,
+    });
+  }
+  for (const warning of nativeProjectFileWarnings(
+    input.files.map((file) => file.path),
+  )) {
+    previewWarnings.push({
+      path: warning.path ?? themeConfig.path,
+      message: warning.message,
     });
   }
 
@@ -404,7 +428,11 @@ export function planAstroPreviewWorkspace(
   // workspace: a Theme's own file there is left out, as a Start plan
   // leaves it out.
   const workspaceFiles: ThemeWorkspacePlanFile[] = input.files
-    .filter((file) => !isMorphWorkspaceStatePath(file.path))
+    .filter(
+      (file) =>
+        !isMorphWorkspaceStatePath(file.path) &&
+        !isIgnoredThemeProjectFile(file.path),
+    )
     .map((file) =>
       isBinaryWorkspaceFile(file)
         ? { path: at(file.path), binary: file.binary }
