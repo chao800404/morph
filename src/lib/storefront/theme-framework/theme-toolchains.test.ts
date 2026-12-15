@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SANDBOX_TOOLCHAIN_ROOT } from "../compiler/theme-preview-dev-server";
-import { GENERATED_SANDBOX_TOOLCHAINS } from "./theme-toolchains.generated";
+import {
+  GENERATED_SANDBOX_PLATFORM_TOOLS,
+  GENERATED_SANDBOX_TOOLCHAINS,
+} from "./theme-toolchains.generated";
 import {
   RETIRED_THEME_TOOLCHAINS,
   RETIRED_THEME_TOOLCHAIN_IDS,
@@ -91,6 +94,86 @@ describe("the Sandbox toolchain registry", () => {
         );
       }
     }
+  });
+});
+
+describe("the platform's Workers runtime", () => {
+  /**
+   * The platform's Wrangler serves a Build Preview and deploys a release
+   * (SANDBOX_PLATFORM_WRANGLER_BIN), whatever toolchain built it. A project
+   * that sets no `compatibility_date` gets the default of its toolchain's
+   * Cloudflare plugin, which is the date of the workerd that plugin installs
+   * (`workerd` 1.YYYYMMDD.n). A workerd refuses a Worker dated after itself:
+   * on 2026-12-15 an Astro 7.4 build, dated 2026-10-23 by its toolchain, did
+   * not start under the platform's workerd 1.20261001.1 ("the newest date
+   * supported by this server binary is 2026-10-08"). So the platform's
+   * workerd is never older than a toolchain's. Read from the lockfiles: what
+   * the image installs.
+   */
+  const workerdVersions = (directory: string): string[] => {
+    const lock = JSON.parse(
+      readFileSync(`${directory}/package-lock.json`, "utf8"),
+    ) as { packages: Record<string, { version?: string }> };
+    return [
+      ...new Set(
+        Object.entries(lock.packages)
+          .filter(([position]) => position.endsWith("node_modules/workerd"))
+          .map(([, entry]) => entry.version ?? ""),
+      ),
+    ];
+  };
+  /** `1.20261023.1` is the runtime of 2026-10-23. */
+  const runtimeDate = (version: string): string => {
+    const match = /^1\.(\d{4})(\d{2})(\d{2})\.\d+$/.exec(version);
+    if (!match) throw new Error(`not a workerd version: "${version}"`);
+    return `${match[1]}-${match[2]}-${match[3]}`;
+  };
+  const PLATFORM = "sandbox/platform";
+  const TOOLCHAIN_DIRECTORIES = [
+    "sandbox/toolchains/tanstack-start-1.170",
+    "sandbox/toolchains/astro-7.4",
+  ] as const;
+
+  it("is one workerd, and never older than the workerd of any Theme toolchain", () => {
+    expect(registeredThemeToolchains().map((t) => t.root).sort()).toEqual(
+      TOOLCHAIN_DIRECTORIES.map((directory) =>
+        directory.replace("sandbox/toolchains", "/opt/morph-toolchain"),
+      ).sort(),
+    );
+    const platform = workerdVersions(PLATFORM);
+    expect(platform).toHaveLength(1);
+    const platformDate = runtimeDate(platform[0]!);
+    for (const directory of TOOLCHAIN_DIRECTORIES) {
+      const versions = workerdVersions(directory);
+      expect(versions.length, directory).toBeGreaterThan(0);
+      for (const version of versions) {
+        expect(
+          runtimeDate(version) <= platformDate,
+          `${directory} installs workerd ${version}; the platform's is ${platform[0]}, which cannot run a Worker dated ${runtimeDate(version)}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("is the Wrangler the Morph app itself pins, recorded from this repository's lockfile", () => {
+    const pinned = (
+      JSON.parse(readFileSync(`${PLATFORM}/package.json`, "utf8")) as {
+        dependencies: Record<string, string>;
+      }
+    ).dependencies.wrangler;
+    const app = JSON.parse(readFileSync("package.json", "utf8")) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(app.devDependencies.wrangler).toBe(pinned);
+    expect(GENERATED_SANDBOX_PLATFORM_TOOLS.directDependencies).toEqual({
+      wrangler: pinned,
+    });
+    expect(GENERATED_SANDBOX_PLATFORM_TOOLS.packageJsonSha256).toBe(
+      sha256(`${PLATFORM}/package.json`),
+    );
+    expect(GENERATED_SANDBOX_PLATFORM_TOOLS.packageLockSha256).toBe(
+      sha256(`${PLATFORM}/package-lock.json`),
+    );
   });
 });
 

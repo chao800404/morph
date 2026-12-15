@@ -73,15 +73,15 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
 ] as const;
 // prettier-ignore
 export const GENERATED_SANDBOX_PLATFORM_TOOLS = {
-  "id": "149c893bb8219281e51ef60eeb6c078b326be7b9ef0c39b663c70192c6858089",
+  "id": "b9fdf4135fa5e755c7fd9f6b865872e18fa203beb051f3dd90505fa001f29330",
   "framework": "platform",
   "root": "/opt/morph-platform",
   "manifestFormat": 1,
-  "packageJsonSha256": "ebf1c6b046ef7fb3a3cb126fa200eb61a7e777ed49f7a689dfe2f297d55486b4",
-  "packageLockSha256": "2405585cd4243e9363d55bdcf61014efca55a98dc4d92be0b4b81b8efa53fc1b",
+  "packageJsonSha256": "676c4398a8bafc2be618b1c9b40dad8b9833f14d88f76b8ed6f08fb75b0b229b",
+  "packageLockSha256": "d3d1b9d2e05747065ee2521e0d5758b6e7680c79c0b139937c7f48e38860ee08",
   "installedPositions": 40,
   "directDependencies": {
-    "wrangler": "4.146.0"
+    "wrangler": "4.154.0"
   },
   "node": "v22.23.4",
   "npm": "10.9.9",

@@ -9,7 +9,7 @@ import type { DeployTarget } from "./deploy-target";
  * the request-recording harness (`wrangler-trigger-writes.test.ts`), not a
  * lockfile bump.
  */
-export const PINNED_WRANGLER_VERSION = "4.146.0";
+export const PINNED_WRANGLER_VERSION = "4.154.0";
 export const PINNED_VITE_PLUGIN_VERSION = "1.62.4";
 
 /** The official API. Nothing a Core deploy reads may move it. */
