@@ -55,6 +55,26 @@ describe("checkThemePublicPath", () => {
     });
   });
 
+  it("serves audio under public/ with its own type", () => {
+    const types: Record<string, string> = {
+      mp3: "audio/mpeg",
+      wav: "audio/wav",
+      ogg: "audio/ogg",
+      m4a: "audio/mp4",
+      aac: "audio/aac",
+    };
+    for (const [extension, mimeType] of Object.entries(types)) {
+      expect(
+        checkThemePublicPath(`public/audios/sfx/click.${extension}`, ROUTES),
+      ).toEqual({
+        ok: true,
+        urlPath: `/audios/sfx/click.${extension}`,
+        mimeType,
+      });
+    }
+    expect(THEME_PUBLIC_ACCEPT).toContain(".mp3");
+  });
+
   it("refuses gated SVG and unsupported executable formats", () => {
     expect(reason("public/logo.svg")).toBe("svg-not-allowed");
     // Answered by the platform before any client asset, so never servable.
@@ -179,24 +199,66 @@ describe("themePublicBytesMatch", () => {
   });
 
   it("accepts the web asset formats a 3D or WebAssembly page loads, by signature where the format has one", () => {
-    expect(themePublicBytesMatch("public/m/a.glb", text("glTF\x02\0\0\0"))).toBe(true);
-    expect(themePublicBytesMatch("public/m/a.glb", PNG)).toBe(false);
-    expect(themePublicBytesMatch("public/d/a.wasm", bytes(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0))).toBe(true);
-    expect(themePublicBytesMatch("public/d/a.wasm", text("<html>"))).toBe(false);
     expect(
-      themePublicBytesMatch("public/t/a.ktx2", bytes(0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a)),
+      themePublicBytesMatch("public/m/a.glb", text("glTF\x02\0\0\0")),
+    ).toBe(true);
+    expect(themePublicBytesMatch("public/m/a.glb", PNG)).toBe(false);
+    expect(
+      themePublicBytesMatch(
+        "public/d/a.wasm",
+        bytes(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0),
+      ),
+    ).toBe(true);
+    expect(themePublicBytesMatch("public/d/a.wasm", text("<html>"))).toBe(
+      false,
+    );
+    expect(
+      themePublicBytesMatch(
+        "public/t/a.ktx2",
+        bytes(
+          0xab,
+          0x4b,
+          0x54,
+          0x58,
+          0x20,
+          0x32,
+          0x30,
+          0xbb,
+          0x0d,
+          0x0a,
+          0x1a,
+          0x0a,
+        ),
+      ),
     ).toBe(true);
     expect(themePublicBytesMatch("public/t/a.ktx2", PNG)).toBe(false);
-    expect(themePublicBytesMatch("public/t/a.hdr", text("#?RADIANCE\n"))).toBe(true);
+    expect(themePublicBytesMatch("public/t/a.hdr", text("#?RADIANCE\n"))).toBe(
+      true,
+    );
     expect(themePublicBytesMatch("public/t/a.hdr", PNG)).toBe(false);
-    expect(themePublicBytesMatch("public/t/a.basis", bytes(0x73, 0x42, 0x13, 0x00))).toBe(true);
+    expect(
+      themePublicBytesMatch("public/t/a.basis", bytes(0x73, 0x42, 0x13, 0x00)),
+    ).toBe(true);
     expect(themePublicBytesMatch("public/t/a.basis", PNG)).toBe(false);
-    expect(themePublicBytesMatch("public/m/a.gltf", text(' {"asset":{"version":"2.0"}}'))).toBe(true);
-    expect(themePublicBytesMatch("public/m/a.gltf", text("<svg onload=x>"))).toBe(false);
+    expect(
+      themePublicBytesMatch(
+        "public/m/a.gltf",
+        text(' {"asset":{"version":"2.0"}}'),
+      ),
+    ).toBe(true);
+    expect(
+      themePublicBytesMatch("public/m/a.gltf", text("<svg onload=x>")),
+    ).toBe(false);
     // Script text: no signature, so text it must be.
-    expect(themePublicBytesMatch("public/d/a.js", text("var a = 1;"))).toBe(true);
-    expect(themePublicBytesMatch("public/d/a.mjs", text("export {};"))).toBe(true);
-    expect(themePublicBytesMatch("public/d/a.js", bytes(0x4d, 0x5a, 0x00, 0x00))).toBe(false);
+    expect(themePublicBytesMatch("public/d/a.js", text("var a = 1;"))).toBe(
+      true,
+    );
+    expect(themePublicBytesMatch("public/d/a.mjs", text("export {};"))).toBe(
+      true,
+    );
+    expect(
+      themePublicBytesMatch("public/d/a.js", bytes(0x4d, 0x5a, 0x00, 0x00)),
+    ).toBe(false);
     // An opaque buffer a .gltf names has no signature at all.
     expect(themePublicBytesMatch("public/m/a.bin", bytes(1, 2, 3))).toBe(true);
     for (const [path, mimeType] of [
@@ -210,13 +272,71 @@ describe("themePublicBytesMatch", () => {
       expect(checkThemePublicPath(path!)).toMatchObject({ ok: true, mimeType });
     }
     // Still not a place for pages or for the host's own instruction files.
-    expect(checkThemePublicPath("public/page.html")).toMatchObject({ ok: false });
-    expect(checkThemePublicPath("public/_worker.js")).toMatchObject({ ok: false, reason: "platform-file" });
+    expect(checkThemePublicPath("public/page.html")).toMatchObject({
+      ok: false,
+    });
+    expect(checkThemePublicPath("public/_worker.js")).toMatchObject({
+      ok: false,
+      reason: "platform-file",
+    });
     // A script at the root could be registered as the whole store's service worker.
-    expect(checkThemePublicPath("public/sw.js")).toEqual({ ok: false, reason: "root-script" });
-    expect(checkThemePublicPath("public/sw.MJS")).toEqual({ ok: false, reason: "root-script" });
+    expect(checkThemePublicPath("public/sw.js")).toEqual({
+      ok: false,
+      reason: "root-script",
+    });
+    expect(checkThemePublicPath("public/sw.MJS")).toEqual({
+      ok: false,
+      reason: "root-script",
+    });
     // src/ keeps its own, narrower list.
     expect(checkThemeBinaryPath("src/a.glb")).toMatchObject({ ok: false });
+  });
+
+  it("accepts audio bytes that are the format the path names", () => {
+    // ID3v2 tag, or a bare MPEG frame sync (0xFF then top three bits set).
+    expect(themePublicBytesMatch("public/a.mp3", text("ID3\x04\0\0\0"))).toBe(
+      true,
+    );
+    expect(themePublicBytesMatch("public/a.mp3", bytes(0xff, 0xfb, 0x90))).toBe(
+      true,
+    );
+    expect(themePublicBytesMatch("public/a.mp3", bytes(0xff, 0xe3, 0x18))).toBe(
+      true,
+    );
+    expect(
+      themePublicBytesMatch("public/a.wav", text("RIFF\0\0\0\0WAVEfmt ")),
+    ).toBe(true);
+    expect(themePublicBytesMatch("public/a.ogg", text("OggS\0\x02"))).toBe(
+      true,
+    );
+    expect(
+      themePublicBytesMatch("public/a.m4a", text("\0\0\0\x20ftypM4A \0")),
+    ).toBe(true);
+    expect(themePublicBytesMatch("public/a.aac", bytes(0xff, 0xf1, 0x50))).toBe(
+      true,
+    );
+  });
+
+  it("refuses non-audio bytes under an audio name", () => {
+    expect(themePublicBytesMatch("public/a.mp3", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/a.mp3", text("<html></html>"))).toBe(
+      false,
+    );
+    expect(themePublicBytesMatch("public/a.mp3", bytes(0xff, 0x1f, 0))).toBe(
+      false,
+    );
+    expect(themePublicBytesMatch("public/a.mp3", new Uint8Array())).toBe(false);
+    // A WAV needs the WAVE form type, not just any RIFF (a WebP is RIFF too).
+    expect(
+      themePublicBytesMatch("public/a.wav", text("RIFF\0\0\0\0WEBPVP8 ")),
+    ).toBe(false);
+    expect(themePublicBytesMatch("public/a.ogg", text("ID3\x04"))).toBe(false);
+    expect(
+      themePublicBytesMatch("public/a.m4a", text("\0\0\0\x1cftypavif")),
+    ).toBe(false);
+    expect(themePublicBytesMatch("public/a.aac", bytes(0xff, 0xfb, 0x90))).toBe(
+      false,
+    );
   });
 
   it("refuses bytes that are something else under an image's name", () => {
@@ -300,9 +420,7 @@ describe("checkThemePublicFiles", () => {
 
   it("refuses a file one byte over 25 MiB and takes one at the limit", () => {
     expect(
-      checkThemePublicFiles([
-        { path: "public/at.png", size: 25 * MB },
-      ]).ok,
+      checkThemePublicFiles([{ path: "public/at.png", size: 25 * MB }]).ok,
     ).toBe(true);
     expect(
       checkThemePublicFiles([{ path: "public/over.png", size: 25 * MB + 1 }]),

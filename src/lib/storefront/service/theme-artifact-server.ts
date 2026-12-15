@@ -36,6 +36,11 @@ const MIME_FALLBACKS: Record<string, string> = {
   ".wasm": "application/wasm",
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
 };
 
 export function resolveMimeFallback(filename: string): string {
