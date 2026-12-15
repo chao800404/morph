@@ -18,6 +18,8 @@ export type FakeThemeBuildRunnerOptions = {
   manifest?: ThemeBuildArtifactManifest;
   diagnostics?: any;
   onRun?: (input: ThemeBuildRunnerInput) => void | Promise<void>;
+  /** The successful result's `release`, as a runner that keeps a workspace has. */
+  release?: () => Promise<void>;
 };
 
 /**
@@ -119,6 +121,7 @@ export class FakeThemeBuildRunner implements ThemeBuildRunner {
         },
       ],
       durationMs,
+      ...(this.options.release ? { release: this.options.release } : {}),
     };
   }
 }

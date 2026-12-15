@@ -1,4 +1,10 @@
 import type { NativeStaticArtifact } from "./theme-framework.types";
+import {
+  asThemeBuildOutputs,
+  readThemeBuildOutputText,
+  type ThemeBuildOutputFile,
+  type ThemeBuildOutputsInput,
+} from "../compiler/theme-build-outputs";
 import { staticAstroConfig } from "./astro-static-output";
 import { astroStaticPagePaths } from "../compiler/astro-route-registry";
 import { prerenderedHtmlArtifactPath } from "../compiler/theme-prerender";
@@ -260,9 +266,6 @@ function freshNonce(): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-const text = (content: Uint8Array | string) =>
-  typeof content === "string" ? content : new TextDecoder().decode(content);
-
 type WorkerConfig = Record<string, unknown> & {
   kv_namespaces?: unknown;
   images?: unknown;
@@ -318,20 +321,25 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
  * An Astro build's artifact: the 5.2 refusals, nothing of the prerender
  * machinery, then the Cloudflare plugin's Worker and assets by the shared
  * rule.
+ *
+ * The workspace is a listing. The configs are read when they are checked,
+ * and every file of the deployable Worker is read, one at a time, for the
+ * prerender wrapper's marker; nothing else is read here.
  */
-export function collectNativeAstroArtifact(
-  outputs: ReadonlyMap<string, Uint8Array | string>,
+export async function collectNativeAstroArtifact(
+  input: ThemeBuildOutputsInput,
   _nonce?: string,
   sources: readonly SourceFile[] = [],
-): NativeThemeArtifact | NativeStaticArtifact {
+): Promise<NativeThemeArtifact | NativeStaticArtifact> {
+  const outputs = asThemeBuildOutputs(input);
   const isStatic = staticAstroConfig(sources);
-  const deploy = outputs.get(NATIVE_DEPLOY_CONFIG_PATH);
+  const deploy = await outputs.readText(NATIVE_DEPLOY_CONFIG_PATH);
   if (deploy !== undefined) {
-    const configPath = (JSON.parse(text(deploy)) as { configPath?: unknown })
+    const configPath = (JSON.parse(deploy) as { configPath?: unknown })
       .configPath;
     const serverConfig =
       typeof configPath === "string"
-        ? outputs.get(
+        ? await outputs.readText(
             `.wrangler/deploy/${configPath}`
               .split("/")
               .reduce<string[]>((parts, part) => {
@@ -343,7 +351,7 @@ export function collectNativeAstroArtifact(
           )
         : undefined;
     if (serverConfig !== undefined) {
-      const worker = parseJsonc(text(serverConfig));
+      const worker = parseJsonc(serverConfig);
       if (worker && typeof worker === "object" && !Array.isArray(worker)) {
         refuseAstroWorkerConfig(worker as WorkerConfig);
         // Whatever wrote it — the project's config, or the adapter's defaults
@@ -360,20 +368,20 @@ export function collectNativeAstroArtifact(
     }
   }
   if (isStatic) {
-    const config = outputs.get("dist/client/wrangler.json");
-    const worker = config && parseJsonc(text(config));
+    const config = await outputs.readText("dist/client/wrangler.json");
+    const worker = config && parseJsonc(config);
     if (
       !deploy ||
-      JSON.parse(text(deploy)).configPath !==
+      JSON.parse(deploy).configPath !==
         "../../dist/client/wrangler.json" ||
       !worker ||
       typeof worker !== "object" ||
       "main" in worker ||
       !("assets" in worker) ||
       JSON.stringify(worker.assets) !== '{"directory":"."}' ||
-      text(outputs.get("dist/client/.assetsignore") ?? "") !==
+      ((await outputs.readText("dist/client/.assetsignore")) ?? "") !==
         "wrangler.json\n.dev.vars\n" ||
-      text(outputs.get("dist/client/_headers") ?? "") !==
+      ((await outputs.readText("dist/client/_headers")) ?? "") !==
         "/_astro/*\n  Cache-Control: public, max-age=31536000, immutable\n"
     ) {
       throw new Error(
@@ -383,8 +391,9 @@ export function collectNativeAstroArtifact(
     const pages = astroStaticPagePaths(sources)
       .sort()
       .map(prerenderedHtmlArtifactPath);
-    const files = new Map<string, Uint8Array | string>();
-    for (const [key, value] of outputs) {
+    const files = new Map<string, ThemeBuildOutputFile>();
+    for (const value of outputs.values()) {
+      const key = value.path;
       if (!key.startsWith("dist/")) continue;
       if (!key.startsWith("dist/client/"))
         throw new Error("ASTRO_STATIC_UNEXPECTED_OUTPUT: " + key);
@@ -405,14 +414,19 @@ export function collectNativeAstroArtifact(
       clientAssetsDirectory: "runtime/client",
     };
   }
-  const artifact = collectNativeCloudflareArtifact(outputs);
-  for (const [path, content] of artifact.files) {
+  const artifact = await collectNativeCloudflareArtifact(outputs);
+  for (const [path, file] of artifact.files) {
     if (path.includes("/.prerender/")) {
       throw new Error(
         `NATIVE_PRERENDER_SHIM_LEAKED: the prerender bundle is in the artifact (${path}).`,
       );
     }
-    if (path.startsWith("runtime/server/") && text(content).includes(ASTRO_PRERENDER_SHIM_MARKER)) {
+    if (
+      path.startsWith("runtime/server/") &&
+      (await readThemeBuildOutputText(file)).includes(
+        ASTRO_PRERENDER_SHIM_MARKER,
+      )
+    ) {
       throw new Error(
         `NATIVE_PRERENDER_SHIM_LEAKED: Morph's prerender wrapper is in the deployable Worker (${path}).`,
       );

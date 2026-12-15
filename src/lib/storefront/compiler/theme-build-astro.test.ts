@@ -161,8 +161,8 @@ function astroOutputs(
 }
 
 describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
-  it("is collected into Morph's layout", () => {
-    const artifact = collectNativeAstroArtifact(astroOutputs({}));
+  it("is collected into Morph's layout", async () => {
+    const artifact = (await collectNativeAstroArtifact(astroOutputs({})));
     expect(artifact.workerEntry).toBe("runtime/server/entry.mjs");
     expect([...artifact.files.keys()].sort()).toEqual([
       "runtime/client/index.html",
@@ -199,15 +199,15 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
     ],
   ];
   for (const [name, worker, code] of refusals) {
-    it(`is refused with ${name}`, () => {
-      expect(() => collectNativeAstroArtifact(astroOutputs(worker))).toThrow(
+    it(`is refused with ${name}`, async () => {
+      await expect(async () => collectNativeAstroArtifact(astroOutputs(worker))).rejects.toThrow(
         new RegExp(`^${code}: `),
       );
     });
   }
 
-  it("accepts the settings the plan names as the way out", () => {
-    expect(() =>
+  it("accepts the settings the plan names as the way out", async () => {
+    await expect(
       collectNativeAstroArtifact(
         astroOutputs({
           kv_namespaces: [],
@@ -215,10 +215,10 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
           cache: { enabled: false },
         }),
       ),
-    ).not.toThrow();
+    ).resolves.toBeDefined();
   });
 
-  it("is refused with anything of the prerender machinery in it", () => {
+  it("is refused with anything of the prerender machinery in it", async () => {
     for (const extra of <Record<string, string>[]>[
       { "dist/server/.prerender/entry.mjs": "x" },
       {
@@ -227,7 +227,7 @@ describe("an Astro artifact (docs/astro-theme-plan.md 5.2)", () => {
       },
       { "dist/client/.morph/prerender-stamped.ndjson": "{}" },
     ]) {
-      expect(() => collectNativeAstroArtifact(astroOutputs({}, extra))).toThrow(
+      await expect(async () => collectNativeAstroArtifact(astroOutputs({}, extra))).rejects.toThrow(
         /^NATIVE_PRERENDER_SHIM_LEAKED: /,
       );
     }
@@ -265,16 +265,16 @@ describe("an Astro build's result", () => {
       enc({ nonce: NONCE, done: true }),
     ].join("\n") + "\n";
 
-  it("is refused without the switch", () => {
-    const refused = result(astroOutputs({}), { frameworks: {} });
+  it("is refused without the switch", async () => {
+    const refused = (await result(astroOutputs({}), { frameworks: {} }));
     expect(refused.success).toBe(false);
     if (!refused.success) {
       expect(refused.errorMessage).toMatch(/^THEME_FRAMEWORK_UNAVAILABLE: /);
     }
   });
 
-  it("succeeds when every prerendered page has its stamp", () => {
-    const built = result(
+  it("succeeds when every prerendered page has its stamp", async () => {
+    const built = (await result(
       astroOutputs(
         {},
         {
@@ -282,7 +282,7 @@ describe("an Astro build's result", () => {
           ".morph/prerender-stamped.ndjson": `${enc({ nonce: NONCE, path: "/", reads: 0, failures: 0 })}\n`,
         },
       ),
-    );
+    ));
     expect(built.success).toBe(true);
     if (built.success) {
       expect(built.manifestJson.metadata).toMatchObject({
@@ -293,16 +293,16 @@ describe("an Astro build's result", () => {
     }
   });
 
-  it("is refused by the records, whatever the build's exit code said", () => {
-    const missing = result(
+  it("is refused by the records, whatever the build's exit code said", async () => {
+    const missing = (await result(
       astroOutputs({}, { ".morph/prerender-pages.ndjson": pages("/") }),
-    );
+    ));
     expect(missing).toMatchObject({
       success: false,
       diagnosticsJson: { stage: "prerender-records" },
     });
     // Without the pass's nonce nothing is accepted.
-    const noNonce = result(
+    const noNonce = (await result(
       astroOutputs(
         {},
         {
@@ -311,12 +311,12 @@ describe("an Astro build's result", () => {
         },
       ),
       { nonce: undefined },
-    );
+    ));
     expect(noNonce.success).toBe(false);
   });
 
-  it("says a failed build stopped on a refused read, so the passes rebuild with content", () => {
-    const stopped = result(
+  it("says a failed build stopped on a refused read, so the passes rebuild with content", async () => {
+    const stopped = (await result(
       new Map([
         [
           ".morph/prerender-refused-reads.ndjson",
@@ -326,7 +326,7 @@ describe("an Astro build's result", () => {
       {
         buildFailure: { stage: "compiler", message: "NATIVE_BUILD_FAILED: x" },
       },
-    );
+    ));
     expect(stopped).toMatchObject({
       success: false,
       diagnosticsJson: { stage: "prerender-content" },
@@ -336,7 +336,7 @@ describe("an Astro build's result", () => {
       "NATIVE_BUILD_FAILED: x",
     );
     // A record of another build says nothing: the build's own failure stands.
-    const foreign = result(
+    const foreign = (await result(
       new Map([
         [
           ".morph/prerender-refused-reads.ndjson",
@@ -346,7 +346,7 @@ describe("an Astro build's result", () => {
       {
         buildFailure: { stage: "compiler", message: "NATIVE_BUILD_FAILED: x" },
       },
-    );
+    ));
     expect(foreign).toMatchObject({
       success: false,
       errorMessage: "NATIVE_BUILD_FAILED: x",

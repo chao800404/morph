@@ -10,6 +10,7 @@ import { planStartThemeWorkspace } from "./tanstack-start-native-preview";
 import { withThemeStartBuildIdentity } from "../compiler/theme-morph-sdk";
 import { deriveThemeSourceRouterFramework } from "../theme-source-runtime-contract";
 import type { ThemeFrameworkAdapter } from "./theme-framework.types";
+import { asThemeBuildOutputs } from "../compiler/theme-build-outputs";
 import {
   NATIVE_START_COMPILER_ID,
   collectNativeStartArtifact,
@@ -115,17 +116,18 @@ export const tanstackStartFramework: ThemeFrameworkAdapter = {
         NATIVE_ADAPTER_REFUSAL_PATH,
         NATIVE_PRERENDER_REFUSED_READS_PATH,
       ],
-      failedBuildCause(outputs) {
+      async failedBuildCause(input) {
+        const outputs = asThemeBuildOutputs(input);
         // A Cloudflare plugin option the loader shim refused stops the build
         // when the config is loaded; the shim's record says which.
-        const adapter = outputs.get(NATIVE_ADAPTER_REFUSAL_PATH);
+        const adapter = await outputs.read(NATIVE_ADAPTER_REFUSAL_PATH);
         if (adapter !== undefined) {
           return {
             stage: "native-plan",
             message: nativeAdapterRefusalMessage(adapter),
           };
         }
-        const refused = outputs.get(NATIVE_PRERENDER_REFUSED_READS_PATH);
+        const refused = await outputs.read(NATIVE_PRERENDER_REFUSED_READS_PATH);
         return refused === undefined
           ? null
           : {

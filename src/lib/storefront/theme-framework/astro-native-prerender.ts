@@ -17,6 +17,11 @@ import {
   storefrontContentScopedRead,
 } from "../service/storefront-content-read";
 import { normalizeRoutePath } from "../theme-template-routes";
+import {
+  asThemeBuildOutputs,
+  type ThemeBuildOutputs,
+  type ThemeBuildOutputsInput,
+} from "../compiler/theme-build-outputs";
 import { nativeImportGuardPluginSource } from "./tanstack-start-native-wrapper";
 import { themeWorkerBundleGuardPluginSource } from "../compiler/theme-worker-graph-guard";
 import {
@@ -638,14 +643,13 @@ export type AstroPrerenderFailure = Readonly<{ code: string; message: string }>;
 
 type PrerenderRecord = Record<string, unknown> & { nonce?: unknown };
 
-function readRecords(
-  outputs: ReadonlyMap<string, Uint8Array | string>,
+async function readRecords(
+  outputs: ThemeBuildOutputs,
   file: string,
   nonce: string,
-): { records: PrerenderRecord[]; invalid: number } | null {
-  const raw = outputs.get(file);
-  if (raw === undefined) return null;
-  const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+): Promise<{ records: PrerenderRecord[]; invalid: number } | null> {
+  const text = await outputs.readText(file);
+  if (text === undefined) return null;
   const records: PrerenderRecord[] = [];
   let invalid = 0;
   for (const line of text.split("\n")) {
@@ -691,12 +695,12 @@ function refusedReadsFailure(
  * build's: `NATIVE_PRERENDER_CONTENT_UNAVAILABLE`, or null. A torn record
  * or one of another build is not evidence of anything, so it is null too.
  */
-export function astroRefusedReadsFailure(
-  outputs: ReadonlyMap<string, Uint8Array | string>,
+export async function astroRefusedReadsFailure(
+  input: ThemeBuildOutputsInput,
   nonce: string,
-): AstroPrerenderFailure | null {
-  const refused = readRecords(
-    outputs,
+): Promise<AstroPrerenderFailure | null> {
+  const refused = await readRecords(
+    asThemeBuildOutputs(input),
     NATIVE_PRERENDER_REFUSED_READS_PATH,
     nonce,
   );
@@ -721,24 +725,29 @@ export function astroRefusedReadsFailure(
  *   loses the stamps too, so this also covers it;
  * - a record missing, torn, or of another nonce: `NATIVE_PRERENDER_RECORD_INVALID`.
  */
-export function astroPrerenderRecordsFailure(
-  outputs: ReadonlyMap<string, Uint8Array | string>,
+export async function astroPrerenderRecordsFailure(
+  input: ThemeBuildOutputsInput,
   nonce: string,
-): AstroPrerenderFailure | null {
+): Promise<AstroPrerenderFailure | null> {
+  const outputs = asThemeBuildOutputs(input);
   const fail = (code: string, detail: string): AstroPrerenderFailure => ({
     code,
     message: `${code}: ${detail}`,
   });
-  const pages = readRecords(outputs, NATIVE_PRERENDER_PAGES_PATH, nonce);
-  const stamps = readRecords(outputs, NATIVE_PRERENDER_STAMPS_PATH, nonce) ?? {
+  const pages = await readRecords(outputs, NATIVE_PRERENDER_PAGES_PATH, nonce);
+  const stamps = (await readRecords(
+    outputs,
+    NATIVE_PRERENDER_STAMPS_PATH,
+    nonce,
+  )) ?? {
     records: [],
     invalid: 0,
   };
-  const refused = readRecords(
+  const refused = (await readRecords(
     outputs,
     NATIVE_PRERENDER_REFUSED_READS_PATH,
     nonce,
-  ) ?? { records: [], invalid: 0 };
+  )) ?? { records: [], invalid: 0 };
   if (!pages || !pages.records.some((entry) => entry.done === true)) {
     return fail(
       "NATIVE_PRERENDER_RECORD_INVALID",

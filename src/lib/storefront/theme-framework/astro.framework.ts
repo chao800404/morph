@@ -100,8 +100,8 @@ export const astroFramework: ThemeFrameworkAdapter = {
         clientAssetsDirectory: CLIENT_ASSETS_DIRECTORY,
         ...(routeRegistry ? { routes: routeRegistry.routes } : {}),
       }),
-      prerenderRecordsFailure(outputs, nonce) {
-        const failure = astroPrerenderRecordsFailure(outputs, nonce);
+      async prerenderRecordsFailure(outputs, nonce) {
+        const failure = await astroPrerenderRecordsFailure(outputs, nonce);
         if (!failure) return null;
         return {
           // A refused read is what the build passes rebuild with content
@@ -113,8 +113,8 @@ export const astroFramework: ThemeFrameworkAdapter = {
           message: failure.message,
         };
       },
-      failedBuildCause(outputs, nonce) {
-        const failure = astroRefusedReadsFailure(outputs, nonce);
+      async failedBuildCause(outputs, nonce) {
+        const failure = await astroRefusedReadsFailure(outputs, nonce);
         return failure
           ? { stage: "prerender-content", message: failure.message }
           : null;

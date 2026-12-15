@@ -1,4 +1,9 @@
 import { buildThemeRouteRegistry } from "../compiler/theme-route-registry";
+import {
+  asThemeBuildOutputs,
+  readThemeBuildOutputText,
+  type ThemeBuildOutputsInput,
+} from "../compiler/theme-build-outputs";
 import { nativeStartSpa } from "./native-start-ssg";
 import {
   NATIVE_PRERENDER_REFUSED_READS_PATH,
@@ -326,8 +331,8 @@ export type NativeStartArtifact = NativeThemeArtifact;
  * with the artifact's static HTML, is the manifest's `nativeProof`.
  * `nonce` is the pass's own, the one its plan was made with.
  */
-export function collectNativeStartArtifact(
-  outputs: ReadonlyMap<string, Uint8Array | string>,
+export async function collectNativeStartArtifact(
+  input: ThemeBuildOutputsInput,
   nonce = "",
   /**
    * The build's input files, as the plan was given them: the Worker-graph
@@ -335,16 +340,13 @@ export function collectNativeStartArtifact(
    * never the workspace the build could change.
    */
   files: ReadonlyArray<Readonly<{ path: string; content: string }>> = [],
-): NativeStartArtifact {
-  const artifact = collectNativeCloudflareArtifact(outputs);
+): Promise<NativeStartArtifact> {
+  const outputs = asThemeBuildOutputs(input);
+  const artifact = await collectNativeCloudflareArtifact(outputs);
   const config = artifact.files.get("runtime/server/wrangler.json");
   let worker: unknown = null;
   try {
-    worker = JSON.parse(
-      typeof config === "string"
-        ? config
-        : new TextDecoder().decode(config ?? new Uint8Array()),
-    );
+    worker = JSON.parse(config ? await readThemeBuildOutputText(config) : "");
   } catch {
     // Refused below as not a JSON object.
   }
@@ -361,12 +363,12 @@ export function collectNativeStartArtifact(
   }
   // A config that catches the adapter-option refusal and calls the plugin
   // again still built with an option Morph refused.
-  const adapterRefusal = outputs.get(NATIVE_ADAPTER_REFUSAL_PATH);
+  const adapterRefusal = await outputs.read(NATIVE_ADAPTER_REFUSAL_PATH);
   if (adapterRefusal !== undefined) {
     throw new Error(nativeAdapterRefusalMessage(adapterRefusal));
   }
   const configFile = VITE_CONFIG_FILES.find((path) => outputs.has(path));
-  const sdk = verifyNativeStartSdkProof({
+  const sdk = await verifyNativeStartSdkProof({
     outputs,
     directories: artifact.sourceDirectories,
     nonce,
@@ -380,7 +382,7 @@ export function collectNativeStartArtifact(
   // options Morph holds to the table again here, and whose environment is
   // the one that built the Worker.
   const unchecked = nativeAdapterCallsRefusal(
-    outputs.get(NATIVE_ADAPTER_CALLS_PATH),
+    await outputs.read(NATIVE_ADAPTER_CALLS_PATH),
     nonce,
     sdk.environments.find((environment) => environment.output === "server")
       ?.name ?? null,

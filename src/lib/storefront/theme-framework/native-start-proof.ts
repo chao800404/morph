@@ -7,6 +7,11 @@ import {
   themeMorphSdkFiles,
 } from "../compiler/theme-morph-sdk";
 import { THEME_START_TOOLCHAIN } from "../compiler/theme-start-toolchain";
+import {
+  asThemeBuildOutputs,
+  type ThemeBuildOutputs,
+  type ThemeBuildOutputsInput,
+} from "../compiler/theme-build-outputs";
 
 /**
  * The SDK resolution proof of a native Start build (render plan v2 step 1,
@@ -1194,12 +1199,14 @@ export function sourceSdkImports(
  * doubt.
  *
  * - `outputs`: the workspace after the build (records, sources, and the
- *   environments' output directories);
+ *   environments' output directories), as a listing: the records and each
+ *   script are read when they are checked, one at a time, and every read is
+ *   held to the listing's size and sha256;
  * - `directories`: where the collector found the Worker and its assets;
  * - `nonce`: this pass's own.
  */
-export function verifyNativeStartSdkProof(args: {
-  outputs: ReadonlyMap<string, Bytes>;
+export async function verifyNativeStartSdkProof(args: {
+  outputs: ThemeBuildOutputsInput;
   directories: Readonly<{ server: string; client: string }>;
   nonce: string;
   /** The Vite config file, for messages. */
@@ -1213,7 +1220,10 @@ export function verifyNativeStartSdkProof(args: {
    * change the answer.
    */
   sources: ReadonlyMap<string, string>;
-}): NativeBuildProof["sdk"] & { vite: string; publicDir: string | null } {
+}): Promise<
+  NativeBuildProof["sdk"] & { vite: string; publicDir: string | null }
+> {
+  const outputs = asThemeBuildOutputs(args.outputs);
   const config = args.configFile ?? "vite.config.ts";
   if (!args.nonce) {
     return refuse(
@@ -1227,7 +1237,7 @@ export function verifyNativeStartSdkProof(args: {
   // built inside it.
   const keyOf = (record: { environment: string; worker: number }) =>
     `${record.environment}#${record.worker}`;
-  for (const [path, content] of args.outputs) {
+  for (const path of [...outputs.keys()]) {
     if (!path.startsWith(`${NATIVE_RESOLUTION_RECORD_DIR}/`)) continue;
     if (ADAPTER_RECORDS.has(path)) continue;
     const match = RECORD_FILE.exec(path);
@@ -1236,6 +1246,7 @@ export function verifyNativeStartSdkProof(args: {
         `the build wrote ${path}, which is not one of Morph's records. A Vite plugin writes into .morph/; remove it.`,
       );
     }
+    const content = (await outputs.read(path))!;
     if (match[1] === "resolution") {
       const record = readResolutionRecord(path, content);
       resolutions.set(keyOf(record), { path, record });
@@ -1350,11 +1361,11 @@ export function verifyNativeStartSdkProof(args: {
     // value still does so in its final code. Read from the build's own
     // prepared inputs, never from the workspace the build could change.
     if (output === "server" && record.worker === 0) {
-      const refused = checkWorkerSources({
+      const refused = await checkWorkerSources({
         record,
         name,
         sources: args.sources,
-        outputs: args.outputs,
+        outputs,
       });
       if (refused) return refuse(refused);
     }
@@ -1396,7 +1407,7 @@ export function verifyNativeStartSdkProof(args: {
       const outDir =
         target === "server" ? args.directories.server : args.directories.client;
       return bundle.record.chunks.every((chunk) =>
-        args.outputs.has(`${outDir}/${chunk.fileName}`),
+        outputs.has(`${outDir}/${chunk.fileName}`),
       );
     });
     for (const target of holding) partFor(target).bundles.push(proofBundle);
@@ -1418,11 +1429,11 @@ export function verifyNativeStartSdkProof(args: {
   const inlined = new Set<ProofBundle>();
   for (const output of ["client", "server"] as const) {
     const part = parts.get(output)!;
-    const proven = proveBundle({
+    const proven = await proveBundle({
       outDir: part.outDir,
       bundles: part.bundles,
       inline: part.inline,
-      outputs: args.outputs,
+      outputs,
       sources: args.sources,
       nonce: args.nonce,
       config,
@@ -1475,12 +1486,12 @@ const BUILD_GENERATED_SOURCES = new Set(["src/routeTree.gen.ts"]);
  * generates), and every SDK import those inputs make as a value is still in
  * the module's final code, per specifier and kind. Null when it holds.
  */
-function checkWorkerSources(args: {
+async function checkWorkerSources(args: {
   record: ResolutionRecord;
   name: string;
   sources: ReadonlyMap<string, string>;
-  outputs: ReadonlyMap<string, Bytes>;
-}): string | null {
+  outputs: ThemeBuildOutputs;
+}): Promise<string | null> {
   const kept = new Set(
     args.record.edges.map(
       (edge) => `${stripQuery(edge.importer)} ${edge.kind} ${edge.specifier}`,
@@ -1505,7 +1516,7 @@ function checkWorkerSources(args: {
     let text = args.sources.get(module);
     if (text === undefined) {
       const generated = BUILD_GENERATED_SOURCES.has(module)
-        ? args.outputs.get(module)
+        ? await args.outputs.read(module)
         : undefined;
       if (generated === undefined) {
         return `${module} is in the ${args.name} environment's graph but is not one of the files the build was given. A Vite plugin writes it during the build; remove it.`;
@@ -1540,6 +1551,12 @@ function checkWorkerSources(args: {
  *   its recorded hash, and is checked as if it were a chunk.
  * - The import graph between chunks is parsed from the bytes; no shipped
  *   script imports a reserved name at run time.
+ *
+ * A chunk's hash is the listing's, and each script is read once, when its
+ * imports are parsed, then let go: the read itself refuses bytes that are
+ * not the listed ones, so "the listing's hash is the recorded one" and "the
+ * bytes parsed are the listed ones" together are what hashing the bytes in
+ * hand was.
  * - Per bundle: for each edge whose importing module is in one of the
  *   bundle's chunks, a chunk of the same bundle holding the entry's file is
  *   reachable from it (static imports for a static edge) and carries the
@@ -1547,11 +1564,11 @@ function checkWorkerSources(args: {
  *   import the bundler removed as dead leaves the file in no chunk of the
  *   bundle and is not required.
  */
-function proveBundle(args: {
+async function proveBundle(args: {
   outDir: string;
   bundles: readonly ProofBundle[];
   inline: readonly ProofBundle[];
-  outputs: ReadonlyMap<string, Bytes>;
+  outputs: ThemeBuildOutputs;
   /** The build's prepared inputs, for public-directory copies. */
   sources: ReadonlyMap<string, string>;
   nonce: string;
@@ -1561,12 +1578,12 @@ function proveBundle(args: {
   entryFile?: string;
   /** The public directory, workspace-relative (the browser output only). */
   publicDir?: string | null;
-}): {
+}): Promise<{
   specifiers: string[];
   sentinelFiles: string[];
   edges: number;
   inlined: ProofBundle[];
-} {
+}> {
   const shown = (file: string) =>
     file.startsWith(`${args.outDir}/`)
       ? `${args.artifactPrefix}/${file.slice(args.outDir.length + 1)}`
@@ -1584,24 +1601,22 @@ function proveBundle(args: {
 
   const byFile = new Map<string, BundleChunk>();
   const owner = new Map<string, ProofBundle>();
-  const code = new Map<string, string>();
   for (const bundle of args.bundles) {
     for (const chunk of bundle.chunks) {
       const file = fileOf(bundle, chunk);
-      const content = args.outputs.get(file);
-      if (content === undefined) {
+      const listed = args.outputs.get(file);
+      if (listed === undefined) {
         return refuse(
           `the ${bundle.name} environment emitted ${chunk.fileName}, but the build did not write it. A Vite plugin changes the output after it is generated; remove it.`,
         );
       }
-      if (sha256(content) !== chunk.sha256) {
+      if (listed.sha256 !== chunk.sha256) {
         return refuse(
           `${chunk.fileName} in the ${bundle.name} output is not the code the bundler emitted. A Vite plugin rewrites the output after it is generated; remove it.`,
         );
       }
       byFile.set(file, chunk);
       owner.set(file, bundle);
-      code.set(file, decode(content));
     }
   }
 
@@ -1610,8 +1625,9 @@ function proveBundle(args: {
   // unchanged from a public-directory input file the build was given,
   // which is the author's own static file, not built code; it is still
   // scanned for SDK imports below.
-  const publicCopies = new Map<string, string>();
-  for (const [path, content] of args.outputs) {
+  const publicCopies: string[] = [];
+  for (const listed of args.outputs.values()) {
+    const path = listed.path;
     if (!path.startsWith(`${args.outDir}/`) || !isScript(path)) continue;
     if (byFile.has(path)) continue;
     const served = path.slice(args.outDir.length + 1);
@@ -1619,8 +1635,8 @@ function proveBundle(args: {
       args.publicDir != null
         ? args.sources.get(`${args.publicDir}/${served}`)
         : undefined;
-    if (original !== undefined && sha256(original) === sha256(content)) {
-      publicCopies.set(path, decode(content));
+    if (original !== undefined && sha256(original) === listed.sha256) {
+      publicCopies.push(path);
       continue;
     }
     return refuse(
@@ -1628,10 +1644,25 @@ function proveBundle(args: {
     );
   }
 
+  // One script in memory at a time: read, checked against the listing,
+  // parsed for its imports, and let go.
   const graph = new Map<string, ChunkImports>();
-  for (const [file, text] of code) graph.set(file, chunkImports(file, text, args.outDir));
-  for (const [file, text] of publicCopies) {
-    graph.set(file, chunkImports(file, text, args.outDir, "script-or-module"));
+  for (const file of [...byFile.keys()]) {
+    graph.set(
+      file,
+      chunkImports(file, (await args.outputs.readText(file))!, args.outDir),
+    );
+  }
+  for (const file of publicCopies) {
+    graph.set(
+      file,
+      chunkImports(
+        file,
+        (await args.outputs.readText(file))!,
+        args.outDir,
+        "script-or-module",
+      ),
+    );
   }
 
   // Inline Web Workers: a bundle whose every chunk's code is a string in a
@@ -1775,8 +1806,8 @@ function proveBundle(args: {
  * prerendered.
  */
 export function nativeHtmlAssets(args: {
-  artifactFiles: ReadonlyMap<string, Bytes>;
-  outputs: ReadonlyMap<string, Bytes>;
+  artifactFiles: ReadonlyMap<string, unknown>;
+  outputs: Readonly<{ has(path: string): boolean }>;
   publicDir?: string | null;
   spa?: NativeStartSpa | null;
   routePaths?: readonly string[];

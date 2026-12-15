@@ -113,9 +113,9 @@ describe("astroPrerenderRecordsFailure", () => {
   const outputs = (files: Record<string, string>) =>
     new Map(Object.entries(files));
 
-  it("passes a build whose every prerendered page has its stamp", () => {
+  it("passes a build whose every prerendered page has its stamp", async () => {
     expect(
-      astroPrerenderRecordsFailure(
+      (await astroPrerenderRecordsFailure(
         outputs({
           ".morph/prerender-pages.ndjson": ndjson(
             { nonce: NONCE, path: "/" },
@@ -128,34 +128,34 @@ describe("astroPrerenderRecordsFailure", () => {
           ),
         }),
         NONCE,
-      ),
+      )),
     ).toBeNull();
   });
 
-  it("passes a build that prerendered nothing, once it says it is done", () => {
+  it("passes a build that prerendered nothing, once it says it is done", async () => {
     expect(
-      astroPrerenderRecordsFailure(
+      (await astroPrerenderRecordsFailure(
         outputs({ ".morph/prerender-pages.ndjson": ndjson(done) }),
         NONCE,
-      ),
+      )),
     ).toBeNull();
   });
 
-  it("refuses a torn record", () => {
+  it("refuses a torn record", async () => {
     expect(
-      astroPrerenderRecordsFailure(
+      (await astroPrerenderRecordsFailure(
         outputs({
           ".morph/prerender-pages.ndjson": ndjson(done),
           ".morph/prerender-refused-reads.ndjson": '{"nonce":',
         }),
         NONCE,
-      )?.code,
+      ))?.code,
     ).toBe("NATIVE_PRERENDER_RECORD_INVALID");
   });
 
-  it("refuses a stamp that does not say how many reads failed", () => {
+  it("refuses a stamp that does not say how many reads failed", async () => {
     expect(
-      astroPrerenderRecordsFailure(
+      (await astroPrerenderRecordsFailure(
         outputs({
           ".morph/prerender-pages.ndjson": ndjson(
             { nonce: NONCE, path: "/" },
@@ -168,7 +168,7 @@ describe("astroPrerenderRecordsFailure", () => {
           }),
         }),
         NONCE,
-      )?.code,
+      ))?.code,
     ).toBe("NATIVE_PRERENDER_CONTENT_READ_FAILED");
   });
 });

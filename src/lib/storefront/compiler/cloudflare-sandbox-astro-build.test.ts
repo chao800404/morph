@@ -1,5 +1,7 @@
 // @vitest-environment node
 // Node, not jsdom: the runner's byte reader takes this realm's Uint8Array.
+import { heldThemeBuildArtifacts } from "./theme-build-artifact-file.test-support";
+import { sandboxListingAnswerForTest } from "./theme-build-outputs.test-support";
 import { describe, expect, it, vi } from "vitest";
 import { answerToolchainCommand } from "./sandbox-toolchain.test-support";
 
@@ -265,13 +267,17 @@ function fakeSandbox(
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (command.startsWith("find /workspace")) {
-          const stdout = [...files.entries()]
-            .map(([path, content]) =>
-              path === ROUTE_RECORD && routeRecord === "huge"
-                ? `${10 ** 12} ${path}`
-                : `${content.length} ${path}`,
-            )
-            .join("\n");
+          const stdout = sandboxListingAnswerForTest(
+            [...files].filter(
+              ([path]) => !path.startsWith("/workspace/node_modules/"),
+            ),
+            {
+              size: (path, size) =>
+                path === ROUTE_RECORD && routeRecord === "huge"
+                  ? 10 ** 12
+                  : size,
+            },
+          );
           return { exitCode: 0, stdout, stderr: "" };
         }
         return { exitCode: 0, stdout: "", stderr: "" };
@@ -414,6 +420,18 @@ describe("the route manifest of a native Astro build (design-route-manifest.md, 
       astroInput(false),
     );
     if (!baseline.success) throw new Error(baseline.errorMessage);
+    // What an artifact is: each file's description, and the bytes it reads
+    // as. The `read` functions themselves are each run's own.
+    const described = async (artifacts: typeof baseline.artifacts) => ({
+      files: artifacts.map(({ path, mimeType, size, sha256 }) => ({
+        path,
+        mimeType,
+        size,
+        sha256,
+      })),
+      contents: await heldThemeBuildArtifacts(artifacts),
+    });
+    const expected = await described(baseline.artifacts);
     for (const routeRecord of ["huge", "unreadable"] as const) {
       const { runner } = fakeSandbox(["built"], undefined, routeRecord);
       const result = await runner.run(astroInput(false));
@@ -423,7 +441,7 @@ describe("the route manifest of a native Astro build (design-route-manifest.md, 
         );
       }
       expect(result.routeManifest ?? null, routeRecord).toBeNull();
-      expect(result.artifacts, routeRecord).toEqual(baseline.artifacts);
+      expect(await described(result.artifacts), routeRecord).toEqual(expected);
       expect(result.manifestJson, routeRecord).toEqual(baseline.manifestJson);
     }
   });

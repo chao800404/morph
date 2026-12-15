@@ -46,7 +46,7 @@ async function build(files: ReturnType<typeof astroThemeFiles>) {
     ...run,
     failure:
       run.exitCode === 0
-        ? astroPrerenderRecordsFailure(run.outputs, run.nonce)
+        ? (await astroPrerenderRecordsFailure(run.outputs, run.nonce))
         : null,
   };
 }

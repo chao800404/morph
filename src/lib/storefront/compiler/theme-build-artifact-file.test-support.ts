@@ -1,4 +1,5 @@
 import { readVerifiedThemeBuildArtifact } from "./theme-build-artifact-file";
+import type { ThemeBuildOutputFile } from "./theme-build-outputs";
 import type {
   ThemeBuildArtifactFile,
   ThemeBuildRunnerFailureResult,
@@ -46,12 +47,49 @@ export async function heldThemeBuildArtifacts(
   return held;
 }
 
-/** A runner's result with its files read, for a test that looks inside them. */
+/**
+ * A runner's result with its files read, for a test that looks inside them.
+ * The run's workspace is let go once every file is read, as the build
+ * service lets it go once every file is stored.
+ */
 export async function heldThemeBuildResult(
   result: ThemeBuildRunnerResult | Promise<ThemeBuildRunnerResult>,
 ): Promise<HeldThemeBuildRunnerResult> {
   const settled = await result;
-  return settled.success
-    ? { ...settled, artifacts: await heldThemeBuildArtifacts(settled.artifacts) }
-    : settled;
+  if (!settled.success) return settled;
+  try {
+    return {
+      ...settled,
+      artifacts: await heldThemeBuildArtifacts(settled.artifacts),
+    };
+  } finally {
+    await settled.release?.();
+  }
+}
+
+/**
+ * A collected artifact's files with their bytes read and checked, by
+ * artifact path. Tests only: a real artifact is never read whole.
+ */
+export async function heldThemeBuildOutputFiles(
+  files: ReadonlyMap<string, ThemeBuildOutputFile>,
+): Promise<Map<string, Uint8Array>> {
+  const held = new Map<string, Uint8Array>();
+  for (const [path, file] of files) {
+    held.set(path, await readVerifiedThemeBuildArtifact(file));
+  }
+  return held;
+}
+
+/**
+ * A runner's result once its workspace is let go, for a test that looks only
+ * at the outcome and the files' descriptions. Its files can no longer be
+ * read.
+ */
+export async function releasedThemeBuildResult(
+  result: ThemeBuildRunnerResult | Promise<ThemeBuildRunnerResult>,
+): Promise<ThemeBuildRunnerResult> {
+  const settled = await result;
+  if (settled.success) await settled.release?.();
+  return settled;
 }

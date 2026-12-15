@@ -124,7 +124,9 @@ export class ThemeBuildService {
         files.map(({ path, content }) => ({ path, content })),
       );
     } catch (error) {
-      return unavailable(error instanceof Error ? error.message : String(error));
+      return unavailable(
+        error instanceof Error ? error.message : String(error),
+      );
     }
     if (!result.ok) return unavailable(result.detail);
     const paths = new Set(files.map((file) => file.path));
@@ -587,56 +589,65 @@ export class ThemeBuildService {
     }
 
     // Stage 5: Persist Artifacts via ThemeBuildArtifactStore.
-    if (!artifactStore) {
-      return await this.dal.markBuildFailed(
-        params.storefrontId,
-        params.themeId,
-        params.buildId,
-        {
-          errorMessage:
-            "NO_ARTIFACT_STORE_CONFIGURED: ThemeBuildArtifactStore is required to persist build artifacts and obtain a verified artifactPrefix.",
-          diagnosticsJson: {
-            stage: "artifact-storage",
-            error: "Missing artifactStore dependency",
-          },
-        },
-      );
-    }
-
+    //
+    // The runner lists its outputs where the build wrote them and keeps that
+    // place (the container, the workspace) for the artifacts to be read
+    // from. It is let go exactly once, when the reading is over: after the
+    // store returns, throws, or is found missing.
     let storeResult: ThemeBuildArtifactStoreResult;
     let artifactMs = 0;
     const artifactStartedAt = Date.now();
     try {
-      assertNoPlatformRoutes({
-        files: runnerResult.artifacts,
-        routeManifest: runnerResult.routeManifest?.json,
-      });
-      storeResult = await artifactStore.persistBuildArtifacts({
-        build: startedBuild,
-        buildInput,
-        artifacts: runnerResult.artifacts ?? [],
-        runnerManifest: runnerResult.manifestJson,
-      });
-      assertNoPlatformRoutes(storeResult.manifest);
-      artifactMs = Date.now() - artifactStartedAt;
-    } catch (storeException) {
-      const exceptionMessage =
-        storeException instanceof Error
-          ? storeException.message
-          : String(storeException);
-
-      return await this.dal.markBuildFailed(
-        params.storefrontId,
-        params.themeId,
-        params.buildId,
-        {
-          errorMessage: `Artifact persistence failed: ${exceptionMessage}`,
-          diagnosticsJson: {
-            stage: "artifact-storage",
-            error: exceptionMessage,
+      if (!artifactStore) {
+        return await this.dal.markBuildFailed(
+          params.storefrontId,
+          params.themeId,
+          params.buildId,
+          {
+            errorMessage:
+              "NO_ARTIFACT_STORE_CONFIGURED: ThemeBuildArtifactStore is required to persist build artifacts and obtain a verified artifactPrefix.",
+            diagnosticsJson: {
+              stage: "artifact-storage",
+              error: "Missing artifactStore dependency",
+            },
           },
-        },
-      );
+        );
+      }
+
+      try {
+        assertNoPlatformRoutes({
+          files: runnerResult.artifacts,
+          routeManifest: runnerResult.routeManifest?.json,
+        });
+        storeResult = await artifactStore.persistBuildArtifacts({
+          build: startedBuild,
+          buildInput,
+          artifacts: runnerResult.artifacts ?? [],
+          runnerManifest: runnerResult.manifestJson,
+        });
+        assertNoPlatformRoutes(storeResult.manifest);
+        artifactMs = Date.now() - artifactStartedAt;
+      } catch (storeException) {
+        const exceptionMessage =
+          storeException instanceof Error
+            ? storeException.message
+            : String(storeException);
+
+        return await this.dal.markBuildFailed(
+          params.storefrontId,
+          params.themeId,
+          params.buildId,
+          {
+            errorMessage: `Artifact persistence failed: ${exceptionMessage}`,
+            diagnosticsJson: {
+              stage: "artifact-storage",
+              error: exceptionMessage,
+            },
+          },
+        );
+      }
+    } finally {
+      await releaseRunnerResult(runnerResult, params.buildId);
     }
 
     // Stage 6: Finalize state.
@@ -729,3 +740,26 @@ export class ThemeBuildService {
 }
 
 export const themeBuildService = new ThemeBuildService();
+
+/**
+ * Lets go of what a successful run kept for its artifacts to be read from.
+ * A release that fails is logged and nothing more: the build's outcome was
+ * decided by what was stored, and the runner bounds its own teardown.
+ */
+async function releaseRunnerResult(
+  result: ThemeBuildRunnerResult,
+  buildId: string,
+): Promise<void> {
+  if (!result.success || !result.release) return;
+  try {
+    await result.release();
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        scope: "storefront.theme.build.release",
+        buildId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}

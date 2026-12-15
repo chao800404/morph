@@ -263,36 +263,36 @@ const built = (
   );
 
 describe("the Worker config an Astro build wrote", () => {
-  it("passes with the adapter's own defaults, and leaves the tool state out", () => {
-    const artifact = collectNativeAstroArtifact(
+  it("passes with the adapter's own defaults, and leaves the tool state out", async () => {
+    const artifact = (await collectNativeAstroArtifact(
       built({
         compatibility_date: "2026-10-01",
         compatibility_flags: [],
         kv_namespaces: [],
       }),
-    );
+    ));
     expect(
       [...artifact.files.keys()].some((path) => path.includes(".wrangler")),
     ).toBe(false);
   });
 
-  it("is refused when it declares a binding Morph cannot map, whoever wrote it", () => {
+  it("is refused when it declares a binding Morph cannot map, whoever wrote it", async () => {
     for (const worker of [
       { d1_databases: [{ binding: "DB" }] },
       { previews: { queues: { producers: [{ binding: "Q" }] } } },
     ]) {
-      expect(() => collectNativeAstroArtifact(built(worker))).toThrow(
+      await expect(async () => collectNativeAstroArtifact(built(worker))).rejects.toThrow(
         /^NATIVE_BINDINGS_UNMAPPED: /,
       );
     }
   });
 
-  it("is refused when the tool state lands inside the Worker's directory", () => {
-    expect(() =>
+  it("is refused when the tool state lands inside the Worker's directory", async () => {
+    await expect(async () =>
       collectNativeAstroArtifact(
         built({}, { "dist/server/.wrangler/state/v3/kv/data.sqlite": "state" }),
       ),
-    ).toThrow(/^NATIVE_ARTIFACT_TOOL_STATE: /);
+    ).rejects.toThrow(/^NATIVE_ARTIFACT_TOOL_STATE: /);
   });
 });
 

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { collectNativeAstroArtifact } from "./astro-native-build";
+import { heldThemeBuildOutputFiles } from "../compiler/theme-build-artifact-file.test-support";
 import {
   astroArtifactLeaks,
   astroPrerenderRecordsFailure,
@@ -96,11 +97,12 @@ describe.skipIf(!astroToolchainInstalled)(
         const source = files();
         const run = await runAstroPrerenderBuild({ files: source, inspectorHook: true });
         expect(run.exitCode, run.output).toBe(0);
-        expect(astroPrerenderRecordsFailure(run.outputs, run.nonce)).toBeNull();
+        expect((await astroPrerenderRecordsFailure(run.outputs, run.nonce))).toBeNull();
         expect(astroArtifactLeaks(run.outputs)).toEqual([]);
 
-        const artifact = collectNativeAstroArtifact(run.outputs, run.nonce, source);
-        const page = (path: string) => text(artifact.files.get(`runtime/client/${path}`));
+        const artifact = (await collectNativeAstroArtifact(run.outputs, run.nonce, source));
+        const held = await heldThemeBuildOutputFiles(artifact.files);
+        const page = (path: string) => text(held.get(`runtime/client/${path}`));
         expect(page("index.html")).toContain("ADAPTERLESS-HOME");
         // The `?raw` import from public/ is in the page, as outside Morph.
         expect(page("index.html")).toContain("ADAPTERLESS-MARK");
@@ -114,7 +116,7 @@ describe.skipIf(!astroToolchainInstalled)(
         // other Astro Theme; none of the pages is rendered by it.
         expect("workerEntry" in artifact && artifact.workerEntry).toBe("runtime/server/entry.mjs");
         // No binding the project never asked for.
-        const worker = JSON.parse(text(artifact.files.get("runtime/server/wrangler.json")) ?? "{}");
+        const worker = JSON.parse(text(held.get("runtime/server/wrangler.json")) ?? "{}");
         expect(worker.kv_namespaces ?? []).toEqual([]);
         expect(worker.images).toBeUndefined();
       },
@@ -168,7 +170,7 @@ export default defineConfig({
         );
         const run = await runAstroPrerenderBuild({ files: source, inspectorHook: true });
         expect(run.exitCode, run.output).toBe(0);
-        const artifact = collectNativeAstroArtifact(run.outputs, run.nonce, source);
+        const artifact = (await collectNativeAstroArtifact(run.outputs, run.nonce, source));
         expect(artifact.files.has("runtime/client/works/case-01/index.html")).toBe(true);
         // index.astro has no prerender export: the Worker renders it.
         expect(artifact.files.has("runtime/client/index.html")).toBe(false);

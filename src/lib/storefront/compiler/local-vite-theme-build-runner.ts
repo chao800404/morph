@@ -1,5 +1,5 @@
 import {
-  collectStaticFiles,
+  listStaticFiles,
   staticCollectionFailure,
   staticScan,
 } from "./astro-static-scan";
@@ -24,6 +24,7 @@ import {
 } from "./local-theme-toolchain";
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
+  THEME_BUILD_OUTPUT_LIMITS,
   type SandboxViteThemeBuildRunnerOptions,
 } from "./sandbox-vite-theme-build-runner.types";
 import type {
@@ -35,7 +36,13 @@ import type {
   ThemeBuildRunnerLog,
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
-import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
+import { listLocalFiles } from "./local-workspace-listing";
+import {
+  outputLimitExceeded,
+  releaseOnce,
+  themeBuildOutputs,
+  type ThemeBuildOutputFile,
+} from "./theme-build-outputs";
 import { createThemeBuildBootstrap } from "./theme-router-build-bootstrap";
 import { createThemePreviewServerStubPlugin } from "./theme-preview-server-stub";
 import { createThemeStartStaticPreviewPlugin } from "./theme-start-static-preview";
@@ -206,6 +213,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
   private readonly maxSourceSizeBytes: number;
   private readonly maxOutputFiles: number;
   private readonly maxOutputSizeBytes: number;
+  private readonly maxOutputFileBytes: number;
   private readonly maxLogLines: number;
   private readonly approvedDependencies: Set<string>;
   private readonly workDirPrefix: string;
@@ -226,8 +234,12 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     this.maxDurationMs = options.maxDurationMs ?? 30_000;
     this.maxSourceFiles = options.maxSourceFiles ?? 200;
     this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
-    this.maxOutputFiles = options.maxOutputFiles ?? 200;
-    this.maxOutputSizeBytes = options.maxOutputSizeBytes ?? 20 * 1024 * 1024; // 20 MB
+    this.maxOutputFiles =
+      options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;
+    this.maxOutputSizeBytes =
+      options.maxOutputSizeBytes ?? THEME_BUILD_OUTPUT_LIMITS.maxTotalBytes;
+    this.maxOutputFileBytes =
+      options.maxOutputFileBytes ?? THEME_BUILD_OUTPUT_LIMITS.maxFileBytes;
     this.maxLogLines = options.maxLogLines ?? 500;
     this.workDirPrefix = options.workDirPrefix ?? ".morph-builds";
     this.frameworks = { astroThemes: options.astroThemes === true };
@@ -414,6 +426,26 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     const tempDir = await fs.mkdtemp(
       path.join(await fs.realpath(buildsBaseDir), `${input.buildId}-`),
     );
+    // A successful build's files are read from the workspace after this
+    // returns, so the workspace outlives it: the result's `release` deletes
+    // it. Every other way out deletes it here.
+    let handedOver = false;
+    const deleteWorkspace = () =>
+      fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    const keepUntilReleased = (
+      result: ThemeBuildRunnerResult,
+    ): ThemeBuildRunnerResult => {
+      if (!result.success) return result;
+      const releaseInner = result.release;
+      handedOver = true;
+      return {
+        ...result,
+        release: releaseOnce(async () => {
+          await releaseInner?.().catch(() => {});
+          await deleteWorkspace();
+        }),
+      };
+    };
 
     try {
       // The framework's pinned toolchain, installed from the Sandbox image's
@@ -501,12 +533,14 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       }
 
       if (input.buildMode === "native") {
-        return await this.runNativeBuild(input, {
-          tempDir,
-          addLog,
-          logs,
-          startTime,
-        });
+        return keepUntilReleased(
+          await this.runNativeBuild(input, {
+            tempDir,
+            addLog,
+            logs,
+            startTime,
+          }),
+        );
       }
 
       // Vite and the plugins of the Start toolchain, never the Morph app's.
@@ -1064,40 +1098,12 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         if (timeoutTimer) clearTimeout(timeoutTimer);
       }
 
-      // Collect dist file metadata with stat
-      const fileStats: Array<{
-        fullPath: string;
-        relPath: string;
-        sizeBytes: number;
-        mimeType: string;
-        isText: boolean;
-      }> = [];
+      // The dist output as a listing: each file's size and sha256 taken from
+      // the disk, nothing held. The limits are checked from the listing, and
+      // a file is read only when the store asks for it.
+      const listed = await listLocalFiles(outDir);
 
-      async function collectDir(dir: string, baseDir: string): Promise<void> {
-        const entries = await fs.readdir(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) {
-            await collectDir(full, baseDir);
-          } else if (entry.isFile()) {
-            const relPath = path.relative(baseDir, full).replace(/\\/g, "/");
-            const stat = await fs.stat(full);
-            const mimeType = getMimeType(relPath);
-
-            fileStats.push({
-              fullPath: full,
-              relPath,
-              sizeBytes: stat.size,
-              mimeType,
-              isText: isTextMimeType(mimeType),
-            });
-          }
-        }
-      }
-
-      await collectDir(outDir, outDir);
-
-      if (fileStats.length === 0) {
+      if (listed.length === 0) {
         const msg =
           "DIST_NOT_FOUND: Vite build did not produce any output files";
         addLog("error", msg);
@@ -1113,59 +1119,29 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
-      // PREFLIGHT GUARD 1: Max output files limit
-      if (fileStats.length > this.maxOutputFiles) {
-        const msg = `LIMIT_EXCEEDED: Theme dist output file count (${fileStats.length}) exceeds limit of ${this.maxOutputFiles}`;
-        addLog("error", msg);
+      const limitExceeded = outputLimitExceeded(listed, {
+        maxOutputFiles: this.maxOutputFiles,
+        maxOutputSizeBytes: this.maxOutputSizeBytes,
+        maxOutputFileBytes: this.maxOutputFileBytes,
+      });
+      if (limitExceeded) {
+        addLog("error", limitExceeded);
         return {
           success: false,
-          errorMessage: msg,
+          errorMessage: limitExceeded,
           diagnosticsJson: {
             stage: "output-limits",
-            errors: [{ severity: "error", message: msg }],
+            errors: [{ severity: "error", message: limitExceeded }],
           },
           logs,
           durationMs: Date.now() - startTime,
         };
       }
 
-      // PREFLIGHT GUARD 2: Max output total size limit BEFORE reading bodies into memory
-      let totalEstimatedBytes = 0;
-      for (const item of fileStats) {
-        totalEstimatedBytes += item.sizeBytes;
-      }
-
-      if (totalEstimatedBytes > this.maxOutputSizeBytes) {
-        const msg = `LIMIT_EXCEEDED: Theme dist output (${totalEstimatedBytes} bytes) exceeds limit of ${this.maxOutputSizeBytes} bytes`;
-        addLog("error", msg);
-        return {
-          success: false,
-          errorMessage: msg,
-          diagnosticsJson: {
-            stage: "output-limits",
-            errors: [{ severity: "error", message: msg }],
-          },
-          logs,
-          durationMs: Date.now() - startTime,
-        };
-      }
-
-      // Only read file bodies into memory after preflight passes
-      const artifacts: ThemeBuildArtifactFile[] = [];
-      let totalOutputBytes = 0;
-
-      for (const item of fileStats) {
-        const buffer = await fs.readFile(item.fullPath);
-        totalOutputBytes += buffer.byteLength;
-
-        artifacts.push(
-          themeBuildArtifactFromBytes({
-            path: item.relPath,
-            content: new Uint8Array(buffer),
-            mimeType: item.mimeType,
-          }),
-        );
-      }
+      const artifacts: ThemeBuildArtifactFile[] = listed.map((file) => ({
+        ...file,
+        mimeType: getMimeType(file.path),
+      }));
 
       // One rule with the sandbox runner. That runner checks prerendered pages
       // first; this test-only runner used to check them last, so a build
@@ -1206,7 +1182,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         `Build completed successfully with ${artifacts.length} dist files.`,
       );
 
-      return {
+      return keepUntilReleased({
         success: true,
         artifacts,
         manifestJson: manifest,
@@ -1214,7 +1190,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         logs,
         durationMs: Date.now() - startTime,
         contentDependency: sealedContentGiven ? "dependent" : "independent",
-      };
+      });
     } catch (err) {
       const errMessage = err instanceof Error ? err.message : String(err);
       addLog("error", `Build failed: ${errMessage}`);
@@ -1247,8 +1223,9 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         durationMs: Date.now() - startTime,
       };
     } finally {
-      // Securely delete isolated temp workspace directory
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      // Securely delete isolated temp workspace directory, unless a
+      // successful result now owns it (deleted by its `release`).
+      if (!handedOver) await deleteWorkspace();
     }
   }
 
@@ -1282,17 +1259,24 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       // writes, its record of refused reads included, reaches the next.
       pass: async (prerenderContent) => {
         const workDir = await fs.mkdtemp(`${context.tempDir}-pass-`);
+        const deletePass = () =>
+          fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+        // A pass that succeeded is read from its own copy afterwards: the
+        // copy is deleted by the result's `release`. A pass that failed or
+        // threw deletes it here, before the next pass or the way out.
+        let kept = false;
         try {
           await fs.cp(context.tempDir, workDir, { recursive: true });
-          return await this.runNativeBuildPass(
+          const result = await this.runNativeBuildPass(
             input,
             { ...context, tempDir: workDir },
             prerenderContent,
           );
+          if (!result.success) return result;
+          kept = true;
+          return { ...result, release: releaseOnce(deletePass) };
         } finally {
-          await fs
-            .rm(workDir, { recursive: true, force: true })
-            .catch(() => {});
+          if (!kept) await deletePass();
         }
       },
     });
@@ -1414,44 +1398,51 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       };
     }
 
-    const outputs = new Map<string, Uint8Array>();
-    const walk = async (dir: string): Promise<void> => {
-      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-        if (entry.name === "node_modules") continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) await walk(full);
-        else if (entry.isFile()) {
-          outputs.set(
-            path.relative(tempDir, full).split(path.sep).join("/"),
-            new Uint8Array(await fs.readFile(full)),
-          );
-        }
-      }
-    };
+    // The workspace as a listing: each file's size and sha256 taken from the
+    // disk, nothing held. The checks read what they scan, one file at a
+    // time; the artifact's files are read when they are stored.
+    let listed: ThemeBuildOutputFile[];
     if (input.framework === "astro" && staticAstroConfig(input.files)) {
       try {
-        const files = await collectStaticFiles({
-          maxBytes: this.maxSourceSizeBytes + this.maxOutputSizeBytes,
-          maxFiles: this.maxSourceFiles + 2 * this.maxOutputFiles,
+        listed = await listStaticFiles({
+          ...this.nativeWorkspaceBudget(input),
           scan: async () =>
             (
               await promisify(execFile)(
                 process.execPath,
                 ["-e", staticScan, tempDir],
-                { cwd: tempDir, timeout: 10000 },
+                { cwd: tempDir, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
               )
             ).stdout,
           read: async (relative) =>
             new Uint8Array(await fs.readFile(path.join(tempDir, relative))),
         });
-        for (const [key, value] of files) outputs.set(key, value);
       } catch (error) {
         const failure = staticCollectionFailure(error);
         return fail(failure.stage, failure.message);
       }
     } else {
-      await walk(tempDir);
+      listed = await listLocalFiles(tempDir, {
+        skipDirectories: ["node_modules"],
+      });
     }
+    // A build that succeeded is held to the per-file limit over everything
+    // it left, before anything is read. A failed build's workspace is only
+    // asked for its records, and no read is larger than the limit either way.
+    if (!buildFailure) {
+      const oversized = listed.find(
+        (file) => file.size > this.maxOutputFileBytes,
+      );
+      if (oversized) {
+        return fail(
+          "output-limits",
+          `LIMIT_EXCEEDED: The native build left ${oversized.path} (${oversized.size} bytes) in the workspace, over the limit of ${this.maxOutputFileBytes} bytes for one file.`,
+        );
+      }
+    }
+    const outputs = themeBuildOutputs(listed, {
+      maxReadBytes: this.maxOutputFileBytes,
+    });
 
     return nativeBuildResult({
       input,
@@ -1464,6 +1455,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       limits: {
         maxOutputFiles: this.maxOutputFiles,
         maxOutputSizeBytes: this.maxOutputSizeBytes,
+        maxOutputFileBytes: this.maxOutputFileBytes,
       },
       mimeType: getMimeType,
       isText: isTextMimeType,
@@ -1471,5 +1463,25 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       addLog,
       startTime,
     });
+  }
+
+  /**
+   * How much a native build may leave in its workspace, toolchain aside:
+   * what was laid out (the sources, the binary files) and at most the
+   * output limits again. A bound on the listing, checked before any read.
+   */
+  private nativeWorkspaceBudget(input: ThemeBuildRunnerInput): {
+    maxFiles: number;
+    maxBytes: number;
+  } {
+    const binaryFiles = input.binaryFiles ?? [];
+    return {
+      maxFiles:
+        this.maxSourceFiles + binaryFiles.length + 2 * this.maxOutputFiles,
+      maxBytes:
+        this.maxSourceSizeBytes +
+        binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
+        this.maxOutputSizeBytes,
+    };
   }
 }

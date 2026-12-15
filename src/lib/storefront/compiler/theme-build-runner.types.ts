@@ -105,6 +105,17 @@ export type ThemeBuildRunnerSuccessResult = {
    * manifest stands for, or a record Core refused).
    */
   routeManifest?: ThemeBuildRouteManifest | null;
+  /**
+   * Lets go of whatever the artifacts' `read` needs: the build's container,
+   * its temporary directory. A runner that lists its outputs where they were
+   * written keeps that place alive after `run` returns, so whoever holds the
+   * result calls this exactly when it is done reading — after the artifacts
+   * are stored, or as soon as it decides not to store them — on success,
+   * failure and a thrown error alike. Never rejects for the caller to act
+   * on, and calling it again does nothing. Absent when nothing is held.
+   * After it, no artifact can be read.
+   */
+  release?(): Promise<void>;
 };
 
 export type ThemeBuildRunnerFailureResult = {
@@ -125,7 +136,7 @@ export type ThemeBuildRunnerFailureResult = {
  * Discriminated union for theme build runner results.
  *
  * Separation of Responsibility:
- * - Runner = Compile & Bundle (produces dist artifacts, manifest, diagnostics, logs)
+ * - Runner = Compile & Bundle (lists dist artifacts where they were built; produces manifest, diagnostics, logs)
  * - Artifact Storage (Phase 4B-6) = Persist artifacts to R2 (produces immutable artifactPrefix)
  */
 export type ThemeBuildRunnerResult =

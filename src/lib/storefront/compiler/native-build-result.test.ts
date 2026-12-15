@@ -174,7 +174,7 @@ export default defineConfig({plugins:[cloudflare(), tanstackStart({
     );
 
   /** One pass that exited non-zero after the content server refused a read. */
-  const failedPass = (reason: string): ThemeBuildRunnerResult =>
+  const failedPass = (reason: string): Promise<ThemeBuildRunnerResult> =>
     nativeBuildResult({
       input,
       outputs: new Map([
@@ -194,10 +194,10 @@ export default defineConfig({plugins:[cloudflare(), tanstackStart({
       },
     });
 
-  it("is a prerender-content failure, the stage the build passes rebuild with sealed content", () => {
-    const result = failedPass(
+  it("is a prerender-content failure, the stage the build passes rebuild with sealed content", async () => {
+    const result = (await failedPass(
       "NATIVE_PRERENDER_NO_CONTENT_SNAPSHOT: this build has no sealed content",
-    );
+    ));
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.diagnosticsJson?.stage).toBe("prerender-content");
@@ -215,9 +215,9 @@ export default defineConfig({plugins:[cloudflare(), tanstackStart({
       given.push(content);
       // The second pass is given sealed content, yet refuses: the build
       // must fail, never answer with defaults.
-      return failedPass(
+      return (await failedPass(
         content.refusedAll ?? "NATIVE_PRERENDER_PATH_NOT_SEALED: stand-in",
-      );
+      ));
     });
 
     const result = await runNativeBuildPasses({
@@ -243,7 +243,7 @@ export default defineConfig({plugins:[cloudflare(), tanstackStart({
   const exitedNonZero = (
     message: string,
     record?: Uint8Array,
-  ): ThemeBuildRunnerResult =>
+  ): Promise<ThemeBuildRunnerResult> =>
     nativeBuildResult({
       input,
       outputs: new Map(
@@ -288,11 +288,11 @@ export default defineConfig({plugins:[cloudflare(), tanstackStart({
     // the compile error alone, and that is the result's stage and message.
     const pass = vi.fn(async (content: NativePrerenderContent) =>
       content.refusedAll
-        ? exitedNonZero(
+        ? (await exitedNonZero(
             COMPILE_ERROR,
             refusedRecord("NATIVE_PRERENDER_NO_CONTENT_SNAPSHOT: stand-in"),
-          )
-        : exitedNonZero(COMPILE_ERROR),
+          ))
+        : (await exitedNonZero(COMPILE_ERROR)),
     );
 
     const result = await runNativeBuildPasses({
@@ -343,8 +343,8 @@ export default defineConfig({plugins:[cloudflare(), tanstackStart({
 });
 
 describe("a native build's warnings", () => {
-  it("are reported in the diagnostics without being errors", () => {
-    const result = nativeBuildResult({
+  it("are reported in the diagnostics without being errors", async () => {
+    const result = (await nativeBuildResult({
       input: {
         buildId: "warnings",
         storefrontId: "store",
@@ -374,7 +374,7 @@ describe("a native build's warnings", () => {
         },
       ],
       buildFailure: { stage: "compiler", message: "boom" },
-    });
+    }));
     expect(result).toMatchObject({
       success: false,
       diagnosticsJson: {

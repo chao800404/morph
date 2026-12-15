@@ -16,10 +16,12 @@ export type SandboxViteThemeBuildRunnerOptions = {
   maxSourceFiles?: number;
   /** Maximum total size of input source files in bytes (default: 5MB) */
   maxSourceSizeBytes?: number;
-  /** Maximum number of output dist files allowed (default: 200) */
+  /** Maximum number of output dist files allowed (default: 5000) */
   maxOutputFiles?: number;
-  /** Maximum total size of output dist artifacts in bytes (default: 20MB) */
+  /** Maximum total size of output dist artifacts in bytes (default: 300MB) */
   maxOutputSizeBytes?: number;
+  /** Maximum size of one output dist file in bytes (default: 25MiB) */
+  maxOutputFileBytes?: number;
 
   /** Maximum number of log lines captured (default: 500) */
   maxLogLines?: number;
@@ -34,6 +36,20 @@ export type SandboxViteThemeBuildRunnerOptions = {
    */
   astroThemes?: boolean;
 };
+
+/**
+ * What a build may leave as its artifact, for every runner. The limits are
+ * held from the listing of the outputs (file count, each file's size, their
+ * sum) before any file is read. No file is ever held with another: Core
+ * reads one, checks it against the listing, stores it and lets it go, so the
+ * per-file limit is what bounds memory, and it sits well inside a Worker
+ * isolate's 128 MB.
+ */
+export const THEME_BUILD_OUTPUT_LIMITS = Object.freeze({
+  maxFiles: 5000,
+  maxTotalBytes: 300 * 1024 * 1024,
+  maxFileBytes: 25 * 1024 * 1024,
+});
 
 /**
  * Default allowlist for local builds and isolated runner callers. It is

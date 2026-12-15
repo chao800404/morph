@@ -5,6 +5,7 @@ import {
   routeRecordTextAnswer,
 } from "../theme-framework/route-manifest-record.test-support";
 import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
+import { sandboxListingAnswerForTest } from "./theme-build-outputs.test-support";
 import { posix as posixPath } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
@@ -47,6 +48,29 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     ).toThrow("THEME_DEPENDENCY_VERSION_MISSING: date-fns");
   });
 
+  /** What the mock container holds at a dist path, by the file's kind. */
+  const mockDistContent = (filePath: string): string | Uint8Array => {
+    if (filePath.endsWith(".html")) {
+      return "<!DOCTYPE html><html><body><div id='root'></div></body></html>";
+    }
+    if (filePath.endsWith(".js")) return 'console.log("compiled bundle");';
+    if (filePath.endsWith(".css")) {
+      return "/* compiled tailwind v4 */\n.grid { display: grid; }";
+    }
+    if (filePath.endsWith(".png")) {
+      return new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    }
+    return "file content";
+  };
+  /** The container's listing of those files: sizes and hashes of the same bytes. */
+  const distListing = (...paths: string[]) =>
+    `${sandboxListingAnswerForTest(
+      paths.map((path) => [path, mockDistContent(path)] as const),
+    )}\n`;
+  /** A listing line for a file that is never read. */
+  const unreadListing = (size: number, path: string) =>
+    `${size} ${"a".repeat(64)} ${path}\n`;
+
   const createMockSandbox = (
     overrides?: Partial<CloudflareSandboxSession>,
     container: { manifestHash?: string } = {},
@@ -74,32 +98,19 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         ) => {
           const encoding =
             typeof options === "object" ? options.encoding : options;
-          if (filePath.endsWith(".html")) {
-            return {
-              content:
-                "<!DOCTYPE html><html><body><div id='root'></div></body></html>",
-            };
-          }
-          if (filePath.endsWith(".js")) {
-            return { content: 'console.log("compiled bundle");' };
-          }
-          if (filePath.endsWith(".css")) {
-            return {
-              content: "/* compiled tailwind v4 */\n.grid { display: grid; }",
-            };
-          }
-          if (filePath.endsWith(".png")) {
+          const content = mockDistContent(filePath);
+          if (content instanceof Uint8Array) {
             // Verify binary mode uses { encoding: "none" } and test stream return value
             expect(encoding).toBe("none");
             const stream = new ReadableStream<Uint8Array>({
               start(controller) {
-                controller.enqueue(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+                controller.enqueue(content);
                 controller.close();
               },
             });
             return { content: stream };
           }
-          return { content: "file content" };
+          return { content };
         },
       ) as any,
       exec: vi.fn(async (command: string) => {
@@ -107,8 +118,12 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           return {
             exitCode: 0,
             success: true,
-            stdout:
-              "56 /workspace/dist/index.html\n1024 /workspace/dist/assets/index-A1b2.js\n512 /workspace/dist/assets/index-C3d4.css\n4 /workspace/dist/assets/logo.png\n",
+            stdout: distListing(
+              "/workspace/dist/index.html",
+              "/workspace/dist/assets/index-A1b2.js",
+              "/workspace/dist/assets/index-C3d4.css",
+              "/workspace/dist/assets/logo.png",
+            ),
             stderr: "",
           };
         }
@@ -273,11 +288,12 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           return {
             exitCode: 0,
             success: true,
-            stdout:
-              "200 /workspace/dist/runtime/server/index.js\n" +
-              "120 /workspace/dist/runtime/client/assets/app.js\n" +
-              "80 /workspace/dist/preview/index.html\n" +
-              "90 /workspace/dist/preview/assets/preview.js\n",
+            stdout: distListing(
+              "/workspace/dist/runtime/server/index.js",
+              "/workspace/dist/runtime/client/assets/app.js",
+              "/workspace/dist/preview/index.html",
+              "/workspace/dist/preview/assets/preview.js",
+            ),
             stderr: "",
           };
         }
@@ -501,11 +517,12 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           if (command.includes("find /workspace/dist")) {
             return {
               ...ok,
-              stdout:
-                "200 /workspace/dist/runtime/server/index.js\n" +
-                "120 /workspace/dist/runtime/client/assets/app.js\n" +
-                "80 /workspace/dist/preview/index.html\n" +
-                "90 /workspace/dist/preview/assets/preview.js\n",
+              stdout: distListing(
+                "/workspace/dist/runtime/server/index.js",
+                "/workspace/dist/runtime/client/assets/app.js",
+                "/workspace/dist/preview/index.html",
+                "/workspace/dist/preview/assets/preview.js",
+              ),
             };
           }
           const prepass = /route-manifest\.mjs --out (\S+)$/.exec(command);
@@ -1061,10 +1078,11 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
             return {
               exitCode: 0,
               success: true,
-              stdout:
-                "200 /workspace/dist/runtime/server/index.js\n" +
-                "80 /workspace/dist/runtime/client/landing/index.html\n" +
-                "80 /workspace/dist/preview/index.html\n",
+              stdout: distListing(
+                "/workspace/dist/runtime/server/index.js",
+                "/workspace/dist/runtime/client/landing/index.html",
+                "/workspace/dist/preview/index.html",
+              ),
               stderr: "",
             };
           }
@@ -1632,6 +1650,10 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       ]),
     );
 
+    // A build that succeeded keeps its container until it is released; the
+    // teardown, and what it could not confirm, happen then.
+    if (result.success) await result.release?.();
+    expect(mock.session.destroy).toHaveBeenCalledTimes(1);
     expect(
       result.logs?.some(
         (log) =>
@@ -1668,7 +1690,9 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
             exitCode: 0,
             success: true,
             stdout:
-              "100 /workspace/dist/1.js\n100 /workspace/dist/2.js\n100 /workspace/dist/3.js\n",
+              unreadListing(100, "/workspace/dist/1.js") +
+              unreadListing(100, "/workspace/dist/2.js") +
+              unreadListing(100, "/workspace/dist/3.js"),
             stderr: "",
           };
         }
@@ -1711,7 +1735,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
           return {
             exitCode: 0,
             success: true,
-            stdout: "50000000 /workspace/dist/huge-bundle.js\n",
+            stdout: unreadListing(5000000, "/workspace/dist/huge-bundle.js"),
             stderr: "",
           };
         }
@@ -1742,7 +1766,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     if (!result.success) {
       expect(result.errorMessage).toContain("LIMIT_EXCEEDED");
       expect(result.errorMessage).toContain(
-        "dist output (50000000 bytes) exceeds limit",
+        "dist output (5000000 bytes) exceeds limit",
       );
     }
     // Preflight prevented reading file bodies

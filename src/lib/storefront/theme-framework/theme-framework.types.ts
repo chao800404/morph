@@ -1,6 +1,7 @@
 import type { ThemeBuildContentSnapshot } from "../dto/storefront-theme-build.dto";
 import type { NativePrerenderContent } from "../compiler/theme-prerender-content";
 import type { ThemeRouteRegistry } from "../compiler/theme-route-registry";
+import type { ThemeBuildOutputsInput } from "../compiler/theme-build-outputs";
 import type {
   NativeThemeArtifact,
   NativeThemeBuildPlan,
@@ -156,18 +157,18 @@ export type ThemeFrameworkAdapter = Readonly<{
        * records only refused reads (Start) has none.
        */
       prerenderRecordsFailure?(
-        outputs: ReadonlyMap<string, Uint8Array | string>,
+        outputs: ThemeBuildOutputsInput,
         nonce: string,
-      ): Readonly<{ stage: string; message: string }> | null;
+      ): Promise<Readonly<{ stage: string; message: string }> | null>;
       /**
        * Why a build that exited non-zero failed, when its records say: a
        * refused content read is `prerender-content`, which the build passes
        * act on. Null when the records say nothing.
        */
       failedBuildCause?(
-        outputs: ReadonlyMap<string, Uint8Array | string>,
+        outputs: ThemeBuildOutputsInput,
         nonce: string,
-      ): Readonly<{ stage: string; message: string }> | null;
+      ): Promise<Readonly<{ stage: string; message: string }> | null>;
       /**
        * The workspace files `failedBuildCause` reads, for a runner that
        * reads only those after a failed build (the Sandbox's); the
@@ -179,13 +180,17 @@ export type ThemeFrameworkAdapter = Readonly<{
        * pass's own, for a framework whose records carry one (a native Start
        * build's SDK resolution proof). The artifact's `metadata`, when it
        * has one, joins `manifestMetadata`.
+       *
+       * `outputs` is the workspace's listing: the collector reads only the
+       * files it checks, one at a time, and the artifact's files are the
+       * listed ones, still unread.
        */
       collect(
-        outputs: ReadonlyMap<string, Uint8Array | string>,
+        outputs: ThemeBuildOutputsInput,
         nonce?: string,
         /** The build's input files, for a framework that checks its sources. */
         files?: ReadonlyArray<Readonly<{ path: string; content: string }>>,
-      ): NativeThemeArtifact | NativeStaticArtifact;
+      ): Promise<NativeThemeArtifact | NativeStaticArtifact>;
       artifactEntry: string;
       verifyArtifact(input: {
         staticEntry?: string;

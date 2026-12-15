@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Node, not jsdom: jsdom's TextEncoder makes a Uint8Array of another realm,
 // which the runner's byte reader (`instanceof Uint8Array`) does not take.
+import { sandboxListingAnswerForTest } from "./theme-build-outputs.test-support";
 import { NATIVE_PROOF_VERSION } from "../theme-framework/native-start-proof";
 import { describe, expect, it, vi } from "vitest";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
@@ -196,12 +197,16 @@ function fakeSandbox(
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (command.startsWith("find /workspace")) {
-          const stdout = [...files.entries()]
-            .map(
-              ([path, content]) =>
-                `${content.length + (path.endsWith("index.js") ? (options.extraBytes ?? 0) : 0)} ${path}`,
-            )
-            .join("\n");
+          const stdout = sandboxListingAnswerForTest(
+            [...files].filter(
+              ([path]) => !path.startsWith("/workspace/node_modules/"),
+            ),
+            {
+              size: (path, size) =>
+                size +
+                (path.endsWith("index.js") ? (options.extraBytes ?? 0) : 0),
+            },
+          );
           return { exitCode: 0, stdout, stderr: "" };
         }
         return { exitCode: 0, stdout: "", stderr: "" };

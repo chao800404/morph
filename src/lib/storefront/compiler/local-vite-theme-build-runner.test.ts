@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
+import {
+  heldThemeBuildResult,
+  releasedThemeBuildResult,
+} from "./theme-build-artifact-file.test-support";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
@@ -153,7 +156,7 @@ export default function HomePage() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(
       result.success,
@@ -192,7 +195,7 @@ export const Route = createFileRoute("/")({ component: () => <main>Home</main> }
       { entry: "src/routes/index.tsx" },
     );
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(
       result.success,
@@ -228,7 +231,7 @@ export const Route = createFileRoute("/")({ component: () => <main>Home</main> }
       entry: "src/routes/index.tsx",
     });
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(
       result.success,
@@ -243,11 +246,11 @@ export const Route = createFileRoute("/")({ component: () => <main>Home</main> }
 
   it("builds the independent catalog routes and isomorphic public loaders", async () => {
     const runner = new LocalViteThemeBuildRunner({ maxDurationMs: BUILD_BUDGET_MS });
-    const result = await runner.run(
+    const result = await releasedThemeBuildResult(runner.run(
       createInput([...STARTER_THEME_FILES, ...STARTER_THEME_CATALOG_FILES], {
         entry: "src/routes/index.tsx",
       }),
-    );
+    ));
     expect(
       result.success,
       result.success ? undefined : result.errorMessage,
@@ -316,7 +319,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -339,7 +342,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -350,7 +353,7 @@ export default function Page() {
   it("refuses an ignored-name file whose path escapes the workspace", async () => {
     const runner = new LocalViteThemeBuildRunner({ maxDurationMs: BUILD_BUDGET_MS });
 
-    const result = await runner.run(
+    const result = await releasedThemeBuildResult(runner.run(
       createInput([
         { path: "../outside/.npmrc", content: "//registry/:_authToken=x" },
         {
@@ -359,7 +362,7 @@ export default function Page() {
           isEntry: true,
         },
       ]),
-    );
+    ));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -383,7 +386,7 @@ export default function Page() {
       },
     );
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -412,7 +415,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -440,7 +443,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -467,7 +470,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -494,7 +497,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -530,9 +533,11 @@ export default function Page() {
 
     // The same Theme with a budget it can meet does build, so the failure above
     // is the guard and not a fixture that could never have compiled.
-    const allowed = await new LocalViteThemeBuildRunner({
-      maxDurationMs: BUILD_BUDGET_MS,
-    }).run(createInput(files));
+    const allowed = await releasedThemeBuildResult(
+      new LocalViteThemeBuildRunner({
+        maxDurationMs: BUILD_BUDGET_MS,
+      }).run(createInput(files)),
+    );
     expect(allowed.success).toBe(true);
   });
 
@@ -548,7 +553,7 @@ export default function Page() {
       { path: "src/3.tsx", content: "export default () => 3;" },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -574,7 +579,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -600,7 +605,7 @@ export default function Page() {
         },
       ]);
 
-      const result = await runner.run(input);
+      const result = await releasedThemeBuildResult(runner.run(input));
 
       expect(result.success).toBe(false);
       if (!result.success) {
@@ -624,7 +629,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -651,7 +656,7 @@ export default function Page() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await releasedThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(false);
     if (!result.success) {

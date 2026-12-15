@@ -21,6 +21,7 @@ import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 import { startCorePublicEntry } from "@/lib/storefront/service/core-public-entry.test-support";
 import type { PublishedDocument } from "@/lib/storefront/service/storefront-content-runtime";
 import { NATIVE_WRANGLER_CONFIG_PATH } from "./tanstack-start-native-build";
+import { heldThemeBuildOutputFiles } from "../compiler/theme-build-artifact-file.test-support";
 import { checkNativeWranglerConfig } from "./cloudflare-native-build";
 import {
   NATIVE_PROOF_VERSION,
@@ -239,13 +240,13 @@ describe("a TanStack Start project built with its own configuration", () => {
         readFileSync(join(workspace, path)),
       ]),
     );
-    const artifact = themeFramework().build.native.collect(
+    const artifact = (await themeFramework().build.native.collect(
       new Map(
         [...outputs].map(([path, bytes]) => [path, new Uint8Array(bytes)]),
       ),
       NONCE,
       inputs,
-    );
+    ));
     nativeProof = artifact.metadata?.nativeProof;
     records = Object.fromEntries(
       [...outputs]
@@ -254,7 +255,9 @@ describe("a TanStack Start project built with its own configuration", () => {
     );
 
     artifactDir = mkdtempSync(join(tmpdir(), "native-start-artifact-"));
-    for (const [path, content] of artifact.files) {
+    for (const [path, content] of await heldThemeBuildOutputFiles(
+      artifact.files,
+    )) {
       mkdirSync(dirname(join(artifactDir, path)), { recursive: true });
       writeFileSync(join(artifactDir, path), content);
     }
@@ -607,7 +610,9 @@ async function buildTampered(
 ): Promise<
   | {
       ok: true;
-      artifact: ReturnType<ReturnType<typeof themeFramework>["build"]["native"]["collect"]>;
+      artifact: Awaited<
+        ReturnType<ReturnType<typeof themeFramework>["build"]["native"]["collect"]>
+      >;
     }
   | { ok: false; stage: "build" | "collect"; message: string }
 > {
@@ -645,13 +650,13 @@ async function buildTampered(
       walk(root).map((path) => [path, new Uint8Array(readFileSync(join(root, path)))]),
     );
     if (failure !== null) {
-      const cause = framework.build.native.failedBuildCause?.(outputs, NONCE);
+      const cause = (await framework.build.native.failedBuildCause?.(outputs, NONCE));
       return { ok: false, stage: "build", message: cause?.message ?? failure };
     }
     try {
       return {
         ok: true,
-        artifact: framework.build.native.collect(outputs, NONCE, inputs),
+        artifact: (await framework.build.native.collect(outputs, NONCE, inputs)),
       };
     } catch (error) {
       return {
@@ -703,14 +708,14 @@ function manifestFor(
   };
 }
 
-const workerConfigOf = (
+const workerConfigOf = async (
   artifact: Extract<Awaited<ReturnType<typeof buildTampered>>, { ok: true }>["artifact"],
-) => {
-  const config = artifact.files.get("runtime/server/wrangler.json")!;
-  return JSON.parse(
-    typeof config === "string" ? config : new TextDecoder().decode(config),
+) =>
+  JSON.parse(
+    new TextDecoder().decode(
+      await artifact.files.get("runtime/server/wrangler.json")!.read(),
+    ),
   );
-};
 
 describe("a native Start build's SDK resolution proof, against what a Vite config can do", () => {
   it(
@@ -832,12 +837,13 @@ export const Route = createFileRoute("/worker-more")({
       ).toBe(true);
       expect(built.artifact.files.has("runtime/client/legacy.js")).toBe(true);
       for (const environment of [client, ssr]) {
-        const carrying = environment.sentinelFiles.map((path) => {
-          const content = built.artifact.files.get(path)!;
-          return typeof content === "string"
-            ? content
-            : new TextDecoder().decode(content);
-        });
+        const carrying = await Promise.all(
+          environment.sentinelFiles.map(async (path) =>
+            new TextDecoder().decode(
+              await built.artifact.files.get(path)!.read(),
+            ),
+          ),
+        );
         expect(
           carrying.some((code) =>
             code.includes(nativeSdkSentinel(NONCE, "@morph/sdk")),
@@ -850,7 +856,7 @@ export const Route = createFileRoute("/worker-more")({
         { path: "runtime/client/landing.html", source: "public" },
       ]);
       const manifest = manifestFor(built.artifact);
-      const workerConfig = workerConfigOf(built.artifact);
+      const workerConfig = await workerConfigOf(built.artifact);
       expect(
         planThemeWorkerDeployment({
           target: "production",

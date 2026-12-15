@@ -47,7 +47,7 @@ export function assertThemeBuildArtifactDescription(
  * returned bytes; nothing else does.
  */
 export async function readVerifiedThemeBuildArtifact(
-  file: ThemeBuildArtifactFile,
+  file: Pick<ThemeBuildArtifactFile, "path" | "size" | "sha256" | "read">,
 ): Promise<Uint8Array> {
   const bytes = await file.read();
   // Not `instanceof`: bytes from another realm are bytes all the same.
@@ -79,10 +79,10 @@ export async function readThemeBuildArtifactText(
 
 /**
  * A file whose bytes are already in memory, described from those bytes: for
- * tests, the fake runner, and a runner that has not yet stopped holding its
- * outputs. It keeps the bytes alive for as long as the file is; a runner
- * that must not hold its outputs describes each file where it is produced
- * and reads it on demand instead.
+ * tests, the fake runner and store, and the one file Core writes itself. It
+ * keeps the bytes alive for as long as the file is; a runner never describes
+ * its outputs this way: it lists them where they were produced and reads
+ * each on demand (theme-build-outputs.ts).
  */
 export function themeBuildArtifactFromBytes(file: {
   path: string;
