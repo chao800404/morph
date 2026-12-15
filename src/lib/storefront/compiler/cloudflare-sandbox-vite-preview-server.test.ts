@@ -64,6 +64,11 @@ import {
 import { astroThemeFiles } from "../theme-framework/astro-native-prerender.fixtures";
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import { enterPreviewStart } from "./preview-server-observation";
+import { planThemeDependencyInstall } from "./theme-dependency-install";
+import {
+  memoryDependencyArchiveStore,
+  themeDependencyFixtureFiles,
+} from "./theme-dependency-install.test-support";
 
 type Harness = {
   session: PreviewServerSession;
@@ -558,6 +563,120 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     expect(
       JSON.parse(harness.written.get("/workspace/.morph-preview-content.json")!),
     ).toMatchObject({ contentTicket: 3, previewInstance: instance });
+  });
+
+  describe("an Astro Theme that brings its own packages (theme-dependency-install.ts)", () => {
+    const astro = themeToolchainForFramework("astro");
+    const files = themeDependencyFixtureFiles();
+    const planned = planThemeDependencyInstall(files, astro);
+    if (!planned.ok || !planned.install) throw new Error("fixture does not install");
+    const install = planned.install;
+    const input = {
+      framework: "astro" as const,
+      astroThemes: true,
+      files,
+      entry: "",
+      previewContent: { templates: {}, pages: {}, contentTicket: 1 },
+    };
+    /** The container's answers about the installed set, and what it was asked. */
+    const withDependencies = (harness: Harness, present: boolean) => {
+      const asked: Array<{ command: string; env?: Record<string, string> }> = [];
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as unknown as {
+        exec: (
+          command: string,
+          options?: { env?: Record<string, string> },
+        ) => ReturnType<typeof ownExec>;
+      }).exec = async (command, options) => {
+        if (
+          command.includes(install.root) ||
+          /^npm run [a-z]+ 2>&1$/.test(command)
+        ) {
+          asked.push({ command, env: options?.env });
+          return {
+            success: true,
+            exitCode: 0,
+            stdout:
+              present && command.includes("cat ") && command.includes(".morph-installed")
+                ? install.installKey
+                : "",
+            stderr: "",
+          };
+        }
+        return ownExec(command);
+      };
+      return asked;
+    };
+
+    it("runs the dev server on the installed set already in the container, linked in place of the toolchain, and installs nothing", async () => {
+      const harness = createSession("ready");
+      const asked = withDependencies(harness, true);
+      const result = await startWith(harness, input, {
+        dependencyArchiveStore: memoryDependencyArchiveStore(),
+      });
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(harness.commands).toContain(
+        `${install.root}/node_modules/.bin/astro dev --config .morph/astro.preview.config.mjs --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT}`,
+      );
+      expect(harness.links.get("/workspace/node_modules")).toBe(
+        `${install.root}/node_modules`,
+      );
+      // No install, no fetch: a preview container has no network.
+      expect(asked.map((call) => call.command).join("\n")).not.toMatch(
+        /\bnpm (ci|install|i)\b|curl|wget|git clone/,
+      );
+      // The Theme's own postinstall, in its workspace, with the fixed
+      // environment and nothing else.
+      const scripts = asked.filter((call) => call.command.startsWith("npm run "));
+      expect(scripts.map((call) => call.command)).toEqual(["npm run postinstall 2>&1"]);
+      expect(Object.keys(scripts[0]!.env ?? {}).sort()).toEqual([
+        "CI",
+        "HOME",
+        "NPM_CONFIG_AUDIT",
+        "NPM_CONFIG_CACHE",
+        "NPM_CONFIG_FUND",
+        "NPM_CONFIG_GLOBALCONFIG",
+        "NPM_CONFIG_UPDATE_NOTIFIER",
+        "NPM_CONFIG_USERCONFIG",
+      ]);
+      // The import guard admits what the lockfile installs, "ms" among it.
+      const integration = [...harness.written.entries()].find(([file]) =>
+        file.endsWith("astro-preview-integration.mjs"),
+      );
+      expect(integration?.[1]).toContain('"ms"');
+    });
+
+    it("is refused, with nothing of the Theme written and no server started, when no build has stored the set yet", async () => {
+      const harness = createSession("ready");
+      const asked = withDependencies(harness, false);
+      const result = await startWith(harness, input, {
+        dependencyArchiveStore: memoryDependencyArchiveStore(),
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.stage).toBe("preview-dependencies");
+        expect(result.errorMessage).toContain("THEME_DEPS_NOT_INSTALLED");
+      }
+      expect(asked.map((call) => call.command).join("\n")).not.toMatch(
+        /\bnpm (ci|install|i)\b/,
+      );
+      expect(workspaceWrites(harness)).toEqual([]);
+      expect(harness.commands.some((command) => command.includes("astro dev"))).toBe(false);
+    });
+
+    it("is refused before any container when the lockfile does not agree with package.json", async () => {
+      const harness = createSession("ready");
+      const result = await startWith(harness, {
+        ...input,
+        files: files.filter((file) => file.path !== "package-lock.json"),
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.stage).toBe("preview-dependencies");
+        expect(result.errorMessage).toContain("THEME_DEPS_LOCKFILE_MISSING");
+      }
+      expect(harness.writePaths).toEqual([]);
+    });
   });
 
   it("stamps a full Start preview's server too, so a content sync can be written and confirmed", async () => {

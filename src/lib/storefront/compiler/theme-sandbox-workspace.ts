@@ -334,6 +334,12 @@ export type PlanThemeWorkspaceInput = Omit<
      */
     toolchainRoot?: string;
     /**
+     * The packages the Theme's source may import, when they are the ones its
+     * own lockfile installs (theme-dependency-install.ts) and not the
+     * framework's fixed list. Read by the Astro preview plan only.
+     */
+    allowedPackages?: readonly string[];
+    /**
      * Whether a TanStack Start Theme that carries its own build
      * configuration (`vite.config.*`, `wrangler.json(c)`) is previewed with
      * it (`MORPH_NATIVE_START_BUILD`, `nativeStartBuildEnabled`; decided by
