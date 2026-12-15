@@ -2365,6 +2365,69 @@ describe("staging binary files by digest, then committing the set", () => {
     expect(mostHeldBytes).toBeLessThanOrEqual(139);
   });
 
+  // Each read of staged bytes is a request to the blob store, and one
+  // invocation may make 10,000 by default. A set may put the same bytes at
+  // many paths; they are read once.
+  it("reads staged bytes once per digest, however many paths name them", async () => {
+    seedSource();
+    const digests: string[] = [];
+    for (let index = 0; index < 40; index++) {
+      digests.push(
+        (await stage(`public/seed/${index}.png`, png(40 + index, 2))).digest,
+      );
+    }
+    const files = Array.from({ length: 2000 }, (_, index) => ({
+      path: `public/many/${index}.png`,
+      digest: digests[index % digests.length]!,
+      expectMissing: true,
+    }));
+    const original = r2.bucket.get.bind(r2.bucket);
+    const read: string[] = [];
+    vi.spyOn(r2.bucket, "get").mockImplementation(async (key: string) => {
+      read.push(key);
+      return original(key);
+    });
+    const { env } = await import("cloudflare:workers");
+    const batch = vi.spyOn((env as any).DATABASE, "batch");
+    const before = generation();
+
+    const saved = await commit(files);
+
+    expect(saved.binaryFiles).toHaveLength(2000);
+    expect(binaryRows()).toHaveLength(2000);
+    expect(generation()).toBe(before + 1);
+    expect(read).toHaveLength(40);
+    expect(new Set(read).size).toBe(40);
+    // And the rows are one transaction, one request to the database.
+    expect(batch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the first refused file in the commit's order, whatever order the bytes are read in", async () => {
+    seedSource();
+    const staged = await stage("public/a.png", png(52, 4));
+    const never = sha256(png(53, 5));
+    const before = generation();
+
+    await expect(
+      commit([
+        { path: "public/a.png", digest: staged.digest, expectMissing: true },
+        { path: "public/b.png", digest: never, expectMissing: true },
+        // The first digest again, at a path whose format it is not.
+        { path: "public/c.jpg", digest: staged.digest, expectMissing: true },
+      ]),
+    ).rejects.toThrow(/BINARY_NOT_STAGED: "public\/b\.png"/);
+    await expect(
+      commit([
+        { path: "public/a.png", digest: staged.digest, expectMissing: true },
+        { path: "public/c.jpg", digest: staged.digest, expectMissing: true },
+        { path: "public/b.png", digest: never, expectMissing: true },
+      ]),
+    ).rejects.toThrow(/THEME_PUBLIC_FILE_REFUSED: public\/c\.jpg/);
+
+    expect(binaryRows()).toEqual([]);
+    expect(generation()).toBe(before);
+  });
+
   it("refuses a set over 5000 files cleanly, and writes nothing", async () => {
     seedSource();
     const shared = await stage("public/one.png", png(40, 6));

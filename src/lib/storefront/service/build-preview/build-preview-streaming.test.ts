@@ -137,6 +137,15 @@ function largestBuild(
     key === workerKey
       ? { size: worker.size, checksums }
       : head(key)) as typeof stored.bucket.head;
+  // And it is listed with the rest of the build, on the listing's last page.
+  const list = stored.bucket.list!.bind(stored.bucket);
+  stored.bucket.list = (async (options) => {
+    const page = await list(options);
+    if (!page.truncated) {
+      page.objects.push({ key: workerKey, size: worker.size, checksums });
+    }
+    return page;
+  }) as NonNullable<typeof stored.bucket.list>;
 
   const build: BuildPreviewBuildRecord = {
     id: "build-1",
@@ -174,6 +183,83 @@ describe("reading the largest build for a Build Preview", () => {
     expect(source.calls.get).toEqual([`${PREFIX}/runtime/server/wrangler.json`]);
     expect(source.meter.pulled).toBe(0);
     expect(source.meter.readWhole).toEqual([]);
+  });
+
+  // A Worker invocation makes at most 10,000 requests by default, calls to
+  // storage among them, and opening the 5000 files afterwards is 5000 of
+  // them. Asking for each file's record as well would be the whole budget.
+  it("describes 5000 files by listing the build, not by asking for each file", async () => {
+    const source = largestBuild();
+    await artifactOf(source);
+
+    expect(source.calls.head).toEqual([]);
+    // 4999 files and the Worker's config, 1000 to a page.
+    expect(source.calls.list).toHaveLength(5);
+    expect(
+      source.calls.head.length +
+        source.calls.get.length +
+        source.calls.list.length,
+    ).toBeLessThanOrEqual(10);
+  });
+
+  it("describes a build from a listing that carries only the SHA-256 the store wrote beside each file", async () => {
+    const source = largestBuild();
+    const list = source.bucket.list!.bind(source.bucket);
+    source.bucket.list = (async (options) => {
+      const page = await list(options);
+      return {
+        ...page,
+        objects: page.objects.map(({ checksums: _dropped, ...object }) =>
+          object.customMetadata
+            ? object
+            : // The Worker module of this fixture, stored like the rest.
+              {
+                ...object,
+                customMetadata: {
+                  sha256: sha(WORKER),
+                },
+              },
+        ),
+      };
+    }) as NonNullable<typeof source.bucket.list>;
+
+    const artifact = await artifactOf(source);
+    expect(artifact.assets).toHaveLength(SMALL_FILES + 1);
+    expect(source.calls.head).toEqual([]);
+    expect(source.meter.pulled).toBe(0);
+  });
+
+  it("refuses a build whose listing names another SHA-256 beside a file", async () => {
+    const source = largestBuild({
+      small: { recordedSha256: null, metadataSha256: "56".repeat(32) },
+    });
+    expect(
+      await readBuildPreviewArtifact({
+        build: source.build,
+        r2Bucket: source.bucket,
+      }),
+    ).toMatchObject({ ok: false, reason: "ARTIFACT_INTEGRITY" });
+    expect(source.meter.pulled).toBe(0);
+  });
+
+  it("refuses a build missing a file, from the listing", async () => {
+    const source = largestBuild();
+    const list = source.bucket.list!.bind(source.bucket);
+    source.bucket.list = (async (options) => {
+      const page = await list(options);
+      return {
+        ...page,
+        objects: page.objects.filter(
+          (object) => !object.key.endsWith("/a/1234.bin"),
+        ),
+      };
+    }) as NonNullable<typeof source.bucket.list>;
+    expect(
+      await readBuildPreviewArtifact({
+        build: source.build,
+        r2Bucket: source.bucket,
+      }),
+    ).toMatchObject({ ok: false, reason: "ARTIFACT_UNREADABLE" });
   });
 
   it("refuses a build holding a file the storage recorded another SHA-256 for, before anything starts", async () => {
@@ -288,6 +374,21 @@ describe("hydrating a Build Preview container from the largest build", () => {
     expect(source.meter.maxInFlight).toBeLessThanOrEqual(3 * MIB + 64 * 1024);
     expect(sink.state.maxWriteChars).toBeLessThanOrEqual(4 * MIB + 16);
     expect(source.meter.maxInFlight).toBeLessThan(LARGEST / 4);
+
+    // The requests this one invocation made, reading the artifact and
+    // starting the container: 5000 files are 5000 fetches from storage, and
+    // everything else has to fit beside them under 10,000. Small files go
+    // into the container several to a call, and no file's record is asked
+    // for on its own.
+    const toStorage =
+      source.calls.head.length +
+      source.calls.get.length +
+      source.calls.list.length;
+    const toContainer = sink.state.writes + sink.state.execs;
+    expect(source.calls.head).toEqual([]);
+    expect(toStorage).toBeLessThanOrEqual(5010);
+    expect(toContainer).toBeLessThanOrEqual(250);
+    expect(toStorage + toContainer).toBeLessThanOrEqual(6000);
   }, 60_000);
 
   it("refuses to run a file that did not arrive as the manifest's", async () => {

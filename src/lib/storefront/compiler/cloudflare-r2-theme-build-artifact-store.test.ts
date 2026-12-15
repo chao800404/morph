@@ -118,6 +118,31 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
           storage.delete(key);
         }
       }),
+      // As R2 lists: at most 1000 objects to a page, each with the metadata
+      // its put wrote when the listing asks for it.
+      list: vi.fn(async (options = {}) => {
+        const keys = [...storage.keys()]
+          .filter((key) => key.startsWith(options.prefix ?? ""))
+          .sort();
+        const start = options.cursor ? Number(options.cursor) : 0;
+        const page = keys.slice(start, start + 1000);
+        const end = start + page.length;
+        return {
+          objects: page.map((key) => {
+            const item = storage.get(key)!;
+            return {
+              key,
+              size: item.body.byteLength,
+              httpEtag: item.httpEtag,
+              ...(options.include?.includes("customMetadata")
+                ? { customMetadata: item.customMetadata }
+                : {}),
+            };
+          }),
+          truncated: end < keys.length,
+          ...(end < keys.length ? { cursor: String(end) } : {}),
+        };
+      }),
     };
 
     return { r2Bucket, storage };
@@ -685,6 +710,64 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       expect(sha(new Uint8Array(stored.body))).toBe(artifacts[2500]!.sha256);
       expect(stored.customMetadata?.sha256).toBe(artifacts[2500]!.sha256);
       expect(result.manifest.files[2500]!.sha256).toBe(artifacts[2500]!.sha256);
+    });
+
+    // A build whose files are already stored (a retry after the manifest's
+    // write failed, or a second delivery of the same build) finds every put
+    // refused. Asking for each object's record beside its put was 10,000
+    // requests for 5000 files, which is all one invocation may make.
+    it("stores a build of 5000 files again without asking for each object", async () => {
+      const sizes = Array.from({ length: 5000 }, (_, index) => 64 + (index % 7));
+      const { r2Bucket, artifacts } = lazyBuild(sizes);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const first = await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      const count = (fn: unknown) =>
+        (fn as { mock: { calls: unknown[] } }).mock.calls.length;
+      const putsBefore = count(r2Bucket.put);
+      const headsBefore = count(r2Bucket.head);
+      const getsBefore = count(r2Bucket.get);
+      const listsBefore = count(r2Bucket.list);
+
+      const second = await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+
+      expect(second.manifest).toEqual(first.manifest);
+      const puts = count(r2Bucket.put) - putsBefore;
+      const heads = count(r2Bucket.head) - headsBefore;
+      const gets = count(r2Bucket.get) - getsBefore;
+      const lists = count(r2Bucket.list) - listsBefore;
+      expect(puts).toBe(5001);
+      expect(heads).toBe(0);
+      // The manifest, compared with the one already there.
+      expect(gets).toBe(1);
+      // 5000 files and the manifest, 1000 to a page.
+      expect(lists).toBe(6);
+      expect(puts + heads + gets + lists).toBeLessThanOrEqual(5010);
+    });
+
+    it("still refuses a different file under a stored build's path, from the listing", async () => {
+      const { r2Bucket, artifacts } = lazyBuild([10, 20, 30]);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      const other = lazyBuild([10, 21, 30]).artifacts;
+      await expect(
+        store.persistBuildArtifacts({
+          build: createDummyBuild(),
+          buildInput: createDummyBuildInput(),
+          artifacts: other,
+        }),
+      ).rejects.toThrow(/IMMUTABLE_ARTIFACT_OVERWRITE_FORBIDDEN/);
     });
 
     it("gives R2 each file's sha256 to check what it received", async () => {

@@ -64,6 +64,12 @@ export type MeteredFile = {
    * an object that is not the file the manifest names.
    */
   recordedSha256?: string | null;
+  /**
+   * The SHA-256 the artifact store wrote beside the object
+   * (`customMetadata.sha256`): the real one by default, `null` for an
+   * object put without it, or another value.
+   */
+  metadataSha256?: string | null;
 };
 
 export function meteredFile(
@@ -85,26 +91,77 @@ function hexToArrayBuffer(hex: string): ArrayBuffer {
 export function meteredBucket(
   meter: StorageMeter,
   files: Map<string, MeteredFile | string>,
-  options: { pieceBytes?: number } = {},
+  options: {
+    pieceBytes?: number;
+    /** Objects a listing page holds; R2 gives at most 1000. */
+    listPageSize?: number;
+    /** False for a bucket that cannot list. */
+    list?: boolean;
+    /** False for a listing that carries no `checksums`, only metadata. */
+    listChecksums?: boolean;
+  } = {},
 ) {
   const pieceBytes = options.pieceBytes ?? PIECE;
-  const calls = { get: [] as string[], head: [] as string[], cancelled: 0 };
+  const listPageSize = options.listPageSize ?? 1000;
+  /** `list` holds one entry per page asked for: the number of objects in it. */
+  const calls = {
+    get: [] as string[],
+    head: [] as string[],
+    list: [] as number[],
+    cancelled: 0,
+  };
 
   const record = (file: MeteredFile) => {
     const recorded =
       file.recordedSha256 === undefined ? file.sha256 : file.recordedSha256;
+    const beside =
+      file.metadataSha256 === undefined ? file.sha256 : file.metadataSha256;
     return {
       size: file.size,
       httpEtag: `"etag-${file.sha256.slice(0, 8)}"`,
       httpMetadata: file.contentType ? { contentType: file.contentType } : {},
-      customMetadata: { sha256: file.sha256 },
+      customMetadata: beside === null ? {} : { sha256: beside },
       ...(recorded === null
         ? {}
         : { checksums: { sha256: hexToArrayBuffer(recorded) } }),
     };
   };
 
+  const list = async (
+    request: { prefix?: string; cursor?: string; include?: string[] } = {},
+  ) => {
+    const keys = [...files.keys()]
+      .filter((key) => key.startsWith(request.prefix ?? ""))
+      .sort();
+    const start = request.cursor ? Number(request.cursor) : 0;
+    const page = keys.slice(start, start + listPageSize);
+    calls.list.push(page.length);
+    const end = start + page.length;
+    return {
+      objects: page.map((key) => {
+        const file = files.get(key)!;
+        if (typeof file === "string") return { key, size: file.length };
+        const { customMetadata, checksums, httpMetadata: _http, ...rest } =
+          record(file) as ReturnType<typeof record> & {
+            checksums?: { sha256: ArrayBuffer };
+          };
+        return {
+          key,
+          ...rest,
+          ...(request.include?.includes("customMetadata")
+            ? { customMetadata }
+            : {}),
+          ...(options.listChecksums !== false && checksums ? { checksums } : {}),
+        };
+      }),
+      ...(end < keys.length
+        ? { truncated: true, cursor: String(end) }
+        : { truncated: false }),
+    };
+  };
+
   const bucket = {
+    ...(options.list === false ? {} : { list }),
     async head(key: string) {
       calls.head.push(key);
       const file = files.get(key);

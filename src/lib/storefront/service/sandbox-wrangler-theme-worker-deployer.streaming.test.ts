@@ -65,10 +65,13 @@ function largestDeployment(large: Partial<MeteredFile> = {}) {
       assets,
     },
   };
-  const { bucket } = meteredBucket(meter, stored);
+  const { bucket, calls } = meteredBucket(meter, stored);
   const sink = sandboxFileSink(meter);
+  const made = { mkdir: 0 };
   const session = {
-    mkdir: async () => {},
+    mkdir: async () => {
+      made.mkdir += 1;
+    },
     readFile: async () => "",
     writeFile: sink.writeFile,
     exec: async (command: string) => {
@@ -85,15 +88,25 @@ function largestDeployment(large: Partial<MeteredFile> = {}) {
     r2Bucket: bucket,
     credentials: { apiToken: "cf_token_0123456789abcdef", accountId: "acct_0123456789abcdef" },
   });
-  return { meter, stored, sink, deployer, request };
+  return { meter, stored, sink, deployer, request, calls, made };
 }
 
 describe("deploying the largest build", () => {
   it("holds about one part of one file between storage and the container", async () => {
-    const { meter, stored, sink, deployer, request } = largestDeployment();
+    const { meter, stored, sink, deployer, request, calls, made } =
+      largestDeployment();
 
     const result = await deployer.deploy(request);
     expect(result).toMatchObject({ success: true });
+
+    // The requests this one invocation made. A Worker invocation makes at
+    // most 10,000 by default; 5000 files are 5000 fetches from storage, so
+    // the container cannot be called once per file as well.
+    const toStorage = calls.head.length + calls.get.length + calls.list.length;
+    const toContainer = sink.state.writes + sink.state.execs + made.mkdir;
+    expect(toStorage).toBe(5000);
+    expect(toContainer).toBeLessThanOrEqual(250);
+    expect(toStorage + toContainer).toBeLessThanOrEqual(6000);
 
     for (const asset of request.plan.assets) {
       const source = stored.get(`${PREFIX}/${asset.artifactPath}`)!;

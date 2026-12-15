@@ -1,3 +1,4 @@
+import { sandboxPackAware } from "@/lib/storefront/compiler/sandbox-file-sink.test-support";
 import { describe, expect, it, vi } from "vitest";
 import {
   SandboxWranglerThemeWorkerDeployer,
@@ -76,7 +77,12 @@ function r2() {
 
 function deployer(session: any, overrides: any = {}) {
   return new SandboxWranglerThemeWorkerDeployer({
-    sandboxProvider: { getSandbox: validatingGetSandbox(session) },
+    // Small files travel several to a call (`sandboxPackedWriter`); the
+    // stand-ins here record files, so the container's side of a pack is put
+    // in front of them and each file reaches them as it would alone.
+    sandboxProvider: {
+      getSandbox: validatingGetSandbox(sandboxPackAware(session)),
+    },
     sandboxBinding: {},
     r2Bucket: r2(),
     credentials: { apiToken: TOKEN, accountId: ACCOUNT },
