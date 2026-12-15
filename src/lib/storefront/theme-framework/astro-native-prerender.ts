@@ -141,24 +141,65 @@ export function astroPrerenderWorkspaceFiles(options: {
 }
 
 /**
+ * The adapter options Morph builds a project that names no adapter with.
+ * `compile`: images are transformed while the pages are prerendered, as a
+ * static Astro build does, and none is transformed on demand (there is no
+ * page rendered on demand), so the Worker needs no Images binding.
+ */
+export const ASTRO_SUPPLIED_ADAPTER_OPTIONS = { imageService: "compile" } as const;
+
+/**
  * The project's config, imported unchanged, with Morph's integration last.
  * Nothing of the author's is overridden; the root is the workspace, because
  * this file is not at the root.
+ *
+ * A project that names no adapter is Astro's default: a static site, every
+ * page prerendered. Morph builds a Theme with `@astrojs/cloudflare` (a
+ * prerendered page reads its sealed content through the adapter's prerender
+ * Worker, and the artifact is the Worker the adapter writes), so for such a
+ * project, and only for it, the wrapper supplies what the author left to
+ * Astro's defaults:
+ *
+ * - the adapter, from the platform's toolchain, as a Live Preview already
+ *   does for every project (astro-preview-workspace.ts);
+ * - `output: "server"`, so the adapter writes a Worker. With "static" and no
+ *   page rendered on demand it writes none, and a release without a Worker
+ *   is a different release (astro-static-output.ts) that only a literal
+ *   config can ask for;
+ * - every page prerendered all the same (`prerenderEveryRoute`, in the
+ *   integration): the pages are the ones `astro build` writes outside Morph,
+ *   and the Worker renders none of them;
+ * - `session: false` unless the project configures sessions: the adapter
+ *   would otherwise add a SESSION KV binding nothing in the project asked
+ *   for.
+ *
+ * A project that names an adapter, or asks for `output: "server"`, is built
+ * as written.
  */
 export function astroWrapperConfigSource(themeConfigPath: string): string {
   return `// Written by Morph for this build (astro-native-prerender.ts). The
 // project's own config is imported unchanged; Morph adds only its
-// integration, last.
+// integration, last, and the Cloudflare adapter when the project names none.
 import { fileURLToPath } from "node:url";
 import themeConfig from ${JSON.stringify(`../${themeConfigPath}`)};
 import { morphAstroBuild } from ${JSON.stringify(`./${ASTRO_BUILD_INTEGRATION_PATH.split("/").pop()}`)};
 
 const own = (await themeConfig) ?? {};
+// Astro's default project: no adapter, a static site.
+const adapterless = own.adapter === undefined && (own.output ?? "static") === "static";
+const supplied = adapterless
+  ? {
+      adapter: (await import("@astrojs/cloudflare")).default(${JSON.stringify(ASTRO_SUPPLIED_ADAPTER_OPTIONS)}),
+      output: "server",
+      ...(own.session === undefined ? { session: false } : {}),
+    }
+  : {};
 
 export default {
   ...own,
+  ...supplied,
   root: own.root ?? fileURLToPath(new URL("..", import.meta.url)),
-  integrations: [...(own.integrations ?? []), morphAstroBuild()],
+  integrations: [...(own.integrations ?? []), morphAstroBuild({ prerenderEveryRoute: adapterless })],
 };
 `;
 }
@@ -371,7 +412,10 @@ function startContentServer() {
   });
 }
 
-export function morphAstroBuild() {
+export function morphAstroBuild(options = {}) {
+  // The project names no adapter (the wrapper config says so): every page is
+  // prerendered, as \`astro build\` prerenders it outside Morph.
+  const prerenderEveryRoute = options.prerenderEveryRoute === true;
   let server = null;
   let origin = null;
   let entryHits = 0;
@@ -429,6 +473,23 @@ export function morphAstroBuild() {
         if (format && format !== "directory") {
           throw new Error("ASTRO_BUILD_FORMAT_UNSUPPORTED: build.format " + JSON.stringify(format) + " is not supported yet; remove it from astro.config to use the default, \\"directory\\".");
         }
+      },
+      "astro:route:setup": ({ route }) => {
+        if (!prerenderEveryRoute) return;
+        // With the adapter Morph supplied, Astro would render this page on
+        // demand; without one, as the project is written, Astro refuses it
+        // (NoAdapterInstalled). Refused here the same way, by Astro's own
+        // reading of the export (core/routing/prerender.js).
+        let source = "";
+        try {
+          source = fs.readFileSync(path.resolve(root, String(route.component)), "utf8");
+        } catch {
+          // Not a file of the project (an integration's route): prerendered.
+        }
+        if (/^\\s*export\\s+const\\s+prerender\\s*=\\s*false;?/m.test(source)) {
+          throw new Error("ASTRO_ADAPTER_REQUIRED: " + route.component + " asks to be rendered on demand (export const prerender = false), and the project names no adapter. Add @astrojs/cloudflare to astro.config, or remove the export so the page is prerendered.");
+        }
+        route.prerender = true;
       },
       // The route manifest of the routes this build resolved, beside its
       // artifact (route-manifest-container.ts). Never fails the build.
