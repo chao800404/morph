@@ -24,7 +24,7 @@
     "check:built-production": "node --test scripts/built-production-check.test.mjs && node scripts/check-built-production.mjs",
     "serve": "vite preview",
     "test": "vitest run",
-    "toolchain:astro": "npm ci --ignore-scripts --prefix sandbox/toolchains/astro-7.4 --no-audit --no-fund",
+    "toolchain:astro": "npm ci --ignore-scripts --prefix sandbox/toolchains/astro-7.4 --no-audit --no-fund --include=optional",
     "toolchain:start": "npm ci --ignore-scripts --prefix sandbox/toolchains/tanstack-start-1.170 --no-audit --no-fund --include=optional && node scripts/check-start-binding.mjs",
     "pretest": "pnpm generate:theme-types",
     "typecheck": "tsc --noEmit",

@@ -43,13 +43,13 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
     }
   },
   {
-    "id": "6a9f9523bb85d3a3bbe84458f3e7380177acd42a62b082d11bd94ba26af5636b",
+    "id": "2dcba74a2784e2f4e178698b1032067e95b6c73142d5c4863201952ac88ac2e7",
     "framework": "astro",
     "root": "/opt/morph-toolchain/astro-7.4",
     "manifestFormat": 1,
     "packageJsonSha256": "c9f5309423d46dd5eb3cf61ddddbe643e24a1b60ee4fd1104567ebe4e9356cc3",
-    "packageLockSha256": "a2b48de0e64c450fd99bf21b51abe1edd4fc1da7dbe7abb48513ce95d9b4038f",
-    "installedPositions": 244,
+    "packageLockSha256": "f2fe23b9d92426f5a9c75635a08cf8b03835452caadc68cf59f43eb8ce538528",
+    "installedPositions": 252,
     "directDependencies": {
       "@astrojs/cloudflare": "14.4.5",
       "@astrojs/compiler-rs": "0.5.1",
