@@ -133,9 +133,13 @@ export function withoutPlatformCookies(response: Response): Response {
  * without it is returned as it is.
  */
 export function withoutClearSiteData(response: Response): Response {
-  if (!response.headers.has("clear-site-data")) return response;
+  if (
+    !response.headers.has("clear-site-data") &&
+    !response.headers.has("service-worker-allowed")
+  ) return response;
   const headers = new Headers(response.headers);
   headers.delete("clear-site-data");
+  headers.delete("service-worker-allowed");
   // A WebSocket upgrade is answered with its socket; see above.
   const webSocket = (response as { webSocket?: unknown }).webSocket;
   return new Response(response.body, {

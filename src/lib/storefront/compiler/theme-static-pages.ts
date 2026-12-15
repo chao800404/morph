@@ -1,3 +1,4 @@
+import { assertNoPlatformRoutes } from "../storefront-path";
 import { spaShellConflict, validSpaRoutes } from "./theme-static-page-reader";
 import { independentPublicHtml, nativeStartPages, nativeStartSpa } from "../theme-framework/native-start-ssg";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
@@ -29,7 +30,7 @@ import {
  * (`ssg-eligibility.ts`) and have its HTML in the build; otherwise the build
  * fails. An SSG claim is never dropped back to SSR silently.
  */
-export function registerThemeStaticPages(args: {
+type StaticPageInput = {
   buildInput: StorefrontThemeBuildInput;
   nativeAstroStatic?: boolean;
   clientAssetsDirectory: string | undefined;
@@ -37,7 +38,15 @@ export function registerThemeStaticPages(args: {
   nativeHtml?: ReadonlyArray<
     Readonly<{ path: string; source: "public" | "spa-shell" | "prerender" }>
   >;
-}): CanonicalThemeStaticPage[] {
+};
+
+export function registerThemeStaticPages(args: StaticPageInput): CanonicalThemeStaticPage[] {
+  const pages = collectThemeStaticPages(args);
+  assertNoPlatformRoutes({ files: args.files, runtime: { staticPages: pages } });
+  return pages;
+}
+
+function collectThemeStaticPages(args: StaticPageInput): CanonicalThemeStaticPage[] {
   const { buildInput } = args;
   const snapshot = buildInput.contentSnapshot;
   if (args.nativeAstroStatic) return registerAstroPages(args);

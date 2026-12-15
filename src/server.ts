@@ -1,3 +1,4 @@
+import { isPlatformPath, isRootServiceWorkerRequest } from "@/lib/storefront/storefront-path";
 import type { Register } from "@tanstack/react-router";
 import type { RequestHandler } from "@tanstack/react-start/server";
 import type { PreviewModuleRetry } from "@/lib/storefront/service/preview-proxy-response";
@@ -231,6 +232,12 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
 // Loaded on first use and then kept; see keep-import.ts for why a bare
 // `await import()` here cost a round trip to Vite on every request in dev.
 // Modules only: `env` and everything read from a request stay per request.
+const loadPlatformHostnames = keepImport(
+  () => import("@/lib/storefront/service/platform-hostnames"),
+);
+const loadStorefrontApi = keepImport(
+  () => import("@/lib/storefront/service/storefront-api"),
+);
 const loadWorkersRuntime = keepImport(() => import("cloudflare:workers"));
 const loadStorefrontRouting = keepImport(
   () => import("@/lib/storefront/service/storefront-request-routing"),
@@ -396,6 +403,21 @@ export default {
       }
     }
     const url = new URL(request.url);
+
+    // These namespaces belong to Core even when the preview proxy would
+    // normally take every path. Live Preview's own exchange stays with Core.
+    if (url.hostname.startsWith("pv-") || url.hostname.startsWith("bp-")) {
+      if (isPlatformPath(url.pathname) || isRootServiceWorkerRequest(request, url.pathname)) {
+        const { previewHostKind } = await loadPlatformHostnames();
+        const { env } = await loadWorkersRuntime();
+        const kind = previewHostKind(url.hostname, env as unknown as Record<string, unknown>);
+        if ((kind === "build" || kind === "live") &&
+            !(kind === "live" && url.pathname.startsWith("/__morph/preview-auth/"))) {
+          const { dispatchApi } = await loadStorefrontApi();
+          return dispatchApi(request, { storefrontId: null, preview: true });
+        }
+      }
+    }
 
     // A Build Preview host is the build's instance for every path, Store
     // APIs included; it decides for itself (null) when the host is not one.

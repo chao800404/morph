@@ -384,6 +384,55 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
     },
   );
 
+  it.each(["src/pages/__morph/x.astro", "public/__morph/api/v1/x"])(
+    "refuses a revision containing %s before calling the runner",
+    async (path) => {
+      seedStorefront();
+      seedTheme("storefront-1", "theme-1");
+      seedRevision("storefront-1", "theme-1", "rev-reserved", 1, [
+        { path: "src/index.tsx", content: "export default () => <main />;" },
+        { path, content: "reserved" },
+      ]);
+      const runner = new FakeThemeBuildRunner({ shouldSucceed: true });
+      const run = vi.spyOn(runner, "run");
+      const build = await service.requestPreviewBuild({
+        storefrontId: "storefront-1",
+        themeId: "theme-1",
+        sourceRevisionId: "rev-reserved",
+        createdBy: "user-test",
+        runner,
+      });
+      expect(build.status).toBe("failed");
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects a captured platform route before storing the build", async () => {
+    seedStorefront();
+    seedTheme("storefront-1", "theme-1");
+    seedRevision("storefront-1", "theme-1", "rev-reserved", 1, [
+      { path: "src/index.tsx", content: "export default () => <h1>Home</h1>;" },
+    ]);
+    const runner = new FakeThemeBuildRunner({ shouldSucceed: true });
+    const run = runner.run.bind(runner);
+    runner.run = async (input) => ({
+      ...await run(input),
+      routeManifest: {
+        json: JSON.stringify({ nodes: [{ fullPath: "/__morph/api/v1/x" }] }),
+        digest: "e".repeat(64),
+      },
+    });
+    const result = await service.requestPreviewBuild({
+      storefrontId: "storefront-1",
+      themeId: "theme-1",
+      sourceRevisionId: "rev-reserved",
+      createdBy: "user-test",
+      runner,
+    });
+    expect(result.status).toBe("failed");
+    expect(result.errorMessage).toContain("RESERVED_PLATFORM_PATH");
+  });
+
   it("records the route manifest the runner read from the same run, and none when it gave none", async () => {
     seedStorefront("storefront-1");
     seedTheme("storefront-1", "theme-1");

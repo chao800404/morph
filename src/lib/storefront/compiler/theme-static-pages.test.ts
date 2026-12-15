@@ -609,3 +609,13 @@ export default defineConfig({plugins:[cloudflare(),tanstackStart({spa:{}}), reac
     );
   });
 });
+
+it("rejects reserved client artifacts before upload", () => {
+  expect(() =>
+    registerThemeStaticPages({
+      buildInput: buildInput({ contentSnapshot: snapshot([]) }),
+      clientAssetsDirectory: "runtime/client",
+      files: [{ path: "runtime/client/__morph/x.html", sha256: SHA_HOME }],
+    }),
+  ).toThrow(/RESERVED_PLATFORM_PATH/);
+});

@@ -1,3 +1,4 @@
+import { hasPlatformSourceRoute } from "../storefront-path";
 import type { StorefrontThemeRevisionDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { calculateThemeSourceSha256 } from "@/lib/storefront/storage/cloudflare-r2-theme-source-blob-store";
 import { checkThemePublicBytes } from "@/lib/storefront/theme-public-bytes";
@@ -89,6 +90,9 @@ export async function findPublishPublicFileProblems(
   const revision = await deps.getRevision(revisionId);
   if (!revision) {
     return [`Source revision ${revisionId} was not found.`];
+  }
+  if (hasPlatformSourceRoute(revision.sourceManifest?.files ?? revision.snapshot)) {
+    return ["RESERVED_PLATFORM_PATH: /__morph belongs to Core."];
   }
   const problems: string[] = [];
   for (const entry of publicEntriesOf(revision)) {

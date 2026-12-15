@@ -431,3 +431,57 @@ describe("the Worker entry's host routing", () => {
     });
   });
 });
+
+describe("Core API preview reservation", () => {
+  it.each([`bp-${TOKEN}`, `pv-${PREVIEW_ID}`])(
+    "never forwards %s API requests",
+    async (label) => {
+      const result = await route(
+        `${label}.${PREVIEW_HOSTNAME}`,
+        "/__morph/api/v1/auth/viewer",
+        {
+          headers: { cookie: "morph-pv-fixture=fixture" },
+        },
+      );
+      expect(result.status).toBe(403);
+      expect(JSON.parse(result.body).code).toBe("preview_unavailable");
+      expect(result.answered).toEqual({
+        buildPreview: 0,
+        sandbox: 0,
+        storefront: 0,
+        core: 0,
+      });
+    },
+  );
+});
+
+describe("preview namespace isolation", () => {
+  it.each(["/x%3Fy", "/a%2520b", "/100%25ab"])(
+    "leaves %s with the normal preview handlers",
+    async (path) => {
+      expect(
+        (await route(`pv-${PREVIEW_ID}.${PREVIEW_HOSTNAME}`, path)).body,
+      ).toBe("preview-access");
+      expect((await route(`bp-${TOKEN}.${PREVIEW_HOSTNAME}`, path)).body).toBe(
+        "build preview",
+      );
+    },
+  );
+  it.each([`bp-${TOKEN}`, `pv-${PREVIEW_ID}`])(
+    "keeps aliases and root worker scripts out of %s",
+    async (label) => {
+      for (const path of [
+        "/%5f_morph/api/v1/x",
+        "/%255f_morph/api/v1/x",
+        "/__morph/%zz",
+      ]) {
+        const result = await route(`${label}.${PREVIEW_HOSTNAME}`, path);
+        expect(result.status).toBe(403);
+      }
+      const sw = await route(`${label}.${PREVIEW_HOSTNAME}`, "/sw.js", {
+        headers: { "Service-Worker": "script" },
+      });
+      expect(sw.status).toBe(403);
+    },
+  );
+});

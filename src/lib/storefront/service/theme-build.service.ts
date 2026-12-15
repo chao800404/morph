@@ -1,3 +1,4 @@
+import { assertNoPlatformRoutes } from "../storefront-path";
 import type {
   ThemeBuildArtifactStore,
   ThemeBuildArtifactStoreResult,
@@ -537,6 +538,8 @@ export class ThemeBuildService {
     // Stage 4: Run Build via Runner.
     let runnerResult: ThemeBuildRunnerResult;
     try {
+      assertNoPlatformRoutes({ files: buildInput.files });
+      assertNoPlatformRoutes({ files: buildInput.binaryFiles });
       runnerResult = await runner.run({
         ...buildInput,
         readBinaryFile: this.readBinaryFile,
@@ -604,12 +607,17 @@ export class ThemeBuildService {
     let artifactMs = 0;
     const artifactStartedAt = Date.now();
     try {
+      assertNoPlatformRoutes({
+        files: runnerResult.artifacts,
+        routeManifest: runnerResult.routeManifest?.json,
+      });
       storeResult = await artifactStore.persistBuildArtifacts({
         build: startedBuild,
         buildInput,
         artifacts: runnerResult.artifacts ?? [],
         runnerManifest: runnerResult.manifestJson,
       });
+      assertNoPlatformRoutes(storeResult.manifest);
       artifactMs = Date.now() - artifactStartedAt;
     } catch (storeException) {
       const exceptionMessage =

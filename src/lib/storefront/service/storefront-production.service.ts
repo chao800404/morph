@@ -1,3 +1,5 @@
+import { isRootServiceWorkerRequest, isPlatformPath } from "../storefront-path";
+import { dispatchApi } from "./storefront-api";
 import { independentPublicHtml } from "../theme-framework/native-start-ssg";
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
@@ -399,6 +401,12 @@ export class StorefrontProductionService {
     }
 
     const resolved = resolution.value;
+    if (isPlatformPath(url.pathname)) {
+      return dispatchApi(request, { storefrontId: resolved.storefrontId });
+    }
+    if (isRootServiceWorkerRequest(request, url.pathname)) {
+      return errorResponse(403, "Root service worker registration is disabled.");
+    }
 
     if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
       const authPath = url.pathname.slice("/api/auth".length);
