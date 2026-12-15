@@ -26,6 +26,10 @@ import {
 } from "../theme-framework/theme-toolchains";
 import { THEME_FRAMEWORK_ROUTES } from "../theme-framework/theme-routes";
 import { normalizeThemeDependencyMap } from "./theme-dependency-policy";
+import {
+  planThemeDependencyInstall,
+  themeDependencyInstallIdentity,
+} from "./theme-dependency-install";
 import { deriveThemeSourceRuntimeContract } from "../theme-source-runtime-contract";
 import {
   checkThemePublicFiles,
@@ -468,6 +472,25 @@ export function materializeThemeBuildInput({
     );
   }
 
+  // A native build of a Theme with its own lockfile installs what the
+  // lockfile names (theme-dependency-install.ts). Decided here, from the
+  // revision's files and the recorded toolchain alone, so a Theme whose
+  // lockfile is missing, out of sync or against the platform's pinned set is
+  // refused before any container starts, and the install's identity is part
+  // of the input hash below.
+  const recordedToolchain = toolchainId ? themeToolchainById(toolchainId) : null;
+  const dependencyPlan =
+    buildMode === "native" && recordedToolchain
+      ? planThemeDependencyInstall(files, recordedToolchain)
+      : null;
+  if (dependencyPlan && !dependencyPlan.ok) {
+    throw new Error(dependencyPlan.message);
+  }
+  const dependencyInstall =
+    dependencyPlan?.ok && dependencyPlan.install
+      ? themeDependencyInstallIdentity(dependencyPlan.install)
+      : undefined;
+
   // A native build's identity is its framework's pinned toolchain version.
   const nativeIdentity =
     buildMode === "native"
@@ -528,6 +551,7 @@ export function materializeThemeBuildInput({
       ...(build.dependencies
         ? { dependencies: normalizeThemeDependencyMap(build.dependencies) }
         : {}),
+      ...(dependencyInstall ? { dependencyInstall } : {}),
       ...(contentSnapshot ? { contentSnapshot } : {}),
     },
     { id: compilerId, version: compilerVersion },

@@ -78,6 +78,11 @@ export type DockerSandboxProviderOptions = Readonly<{
    * what a crashed run left behind. Only names this provider made.
    */
   onStart?: (name: string) => void;
+  /**
+   * Extra `docker run` arguments, before the image: `["--network", "none"]`
+   * for a container as a Live Preview's is, without a network.
+   */
+  runArgs?: readonly string[];
 }>;
 
 export function dockerSandboxProvider(
@@ -99,6 +104,7 @@ export function dockerSandboxProvider(
           name,
           "--label",
           `dev.morph.sandbox-smoke=${sandboxId.replace(/[^A-Za-z0-9_.-]/g, "_")}`,
+          ...(options.runArgs ?? []),
           "--entrypoint",
           "sleep",
           options.image,

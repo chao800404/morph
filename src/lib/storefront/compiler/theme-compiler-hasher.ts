@@ -112,6 +112,20 @@ export function serializeCompilerInput(
             })),
         }
       : {}),
+    // The identity of the Theme's own installed packages
+    // (theme-dependency-install.ts), and only when it installs any: a Theme
+    // linked to the toolchain hashes exactly as it did before installs
+    // existed. The lockfile is among `files` already; this adds what the
+    // files do not say, the install policy and the toolchain it ran on.
+    ...(input.dependencyInstall
+      ? {
+          dependencyInstall: {
+            policyVersion: input.dependencyInstall.policyVersion,
+            installKey: input.dependencyInstall.installKey,
+            rootScripts: [...input.dependencyInstall.rootScripts],
+          },
+        }
+      : {}),
   };
   return JSON.stringify(payload);
 }

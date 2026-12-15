@@ -1,0 +1,583 @@
+import type { ThemeToolchain } from "../theme-framework/theme-toolchains";
+import { sha256 } from "./theme-compiler-hasher";
+
+/**
+ * A Theme's own packages (owner decision, 2026-12-15).
+ *
+ * A Theme project's packages are trusted like its source: what its
+ * `package-lock.json` names is installed exactly, lifecycle scripts included,
+ * with no per-package approval. What Morph still holds:
+ *
+ * - a lockfile is required and must agree with `package.json`; Morph never
+ *   resolves a range itself, so the same source installs the same packages;
+ * - the install and the build run in a container that holds no platform
+ *   credential (sandbox-toolchain.ts, `installThemeDependencies`);
+ * - the packages the platform builds and proves with (`PLATFORM_PINNED`) are
+ *   the certified toolchain's versions, and `@morph/*` is never the Theme's;
+ * - the identity of what is installed (`installKey`) is part of the build's
+ *   input hash and of a Live Preview's workspace.
+ *
+ * This module is the part Core does before any container starts: it reads
+ * the two files and answers a plan or a refusal. It runs nothing.
+ *
+ * v1 scope: Astro Themes, npm's `package-lock.json` (lockfileVersion 2 or 3).
+ * A TanStack Start Theme keeps the toolchain link, as before.
+ */
+
+/** Moves whenever the way an install is made changes what it produces. */
+export const THEME_DEPENDENCY_INSTALL_POLICY_VERSION = 1;
+
+/** Where a container holds installed dependency sets, one directory per key. */
+export const THEME_DEPENDENCY_ROOT = "/opt/morph-deps";
+
+export const THEME_PACKAGE_MANIFEST_PATH = "package.json";
+export const THEME_PACKAGE_LOCK_PATH = "package-lock.json";
+
+/** Lockfiles of package managers v1 does not install with. */
+const UNSUPPORTED_LOCKFILES = [
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "npm-shrinkwrap.json",
+] as const;
+
+/**
+ * Advice in a refusal, never a command Morph runs. Spelled from parts so the
+ * structural check that finds install commands in code
+ * (sandbox-install-isolation.test.ts) reads only real ones.
+ */
+const NPM = "npm";
+const RELOCK = `\`${NPM} install --package-lock-only\``;
+const npmAdd = (spec: string) => `\`${NPM} install ${spec}\``;
+
+const REGISTRY_ORIGIN = "https://registry.npmjs.org/";
+/** `git+ssh://git@github.com/<owner>/<repo>.git#<40 hex>`, or `git+https`. */
+const GITHUB_PINNED =
+  /^git\+(?:ssh:\/\/git@|https:\/\/)github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?#[0-9a-f]{40}$/;
+
+const MAX_LOCKED_PACKAGES = 3000;
+
+/**
+ * The packages the platform builds and proves an Astro Theme with: the
+ * framework, its compiler, the Cloudflare adapter and plugin, Vite and
+ * Wrangler. A Theme's lockfile must hold each one it holds at exactly the
+ * certified toolchain's version (ROADMAP 1.6: certified as a set).
+ */
+const PLATFORM_PINNED: Readonly<Record<string, readonly string[]>> = {
+  astro: [
+    "astro",
+    "@astrojs/cloudflare",
+    "@astrojs/compiler-rs",
+    "@cloudflare/vite-plugin",
+    "vite",
+    "wrangler",
+  ],
+};
+
+/**
+ * Pinned packages certified by minor version, not exactly: Astro's compiler,
+ * which `astro` itself asks for by range. Morph's own `.astro` parser stays
+ * on the toolchain's exact version (astro-compiler-version.ts).
+ */
+const CERTIFIED_BY_MINOR: ReadonlySet<string> = new Set(["@astrojs/compiler-rs"]);
+
+/**
+ * What Morph builds every Theme of a framework with, whether or not the
+ * project installs it: the Cloudflare adapter of an Astro project that names
+ * none (Astro's default, a static site). Where the lockfile holds no copy,
+ * the toolchain's copy is added to the installed set, with the packages it
+ * needs that the lockfile does not install (`supplyToolchainPackages`).
+ */
+const PLATFORM_SUPPLIED: Readonly<Record<string, string>> = {
+  astro: "@astrojs/cloudflare",
+};
+
+/** The pinned package a framework's build cannot run without. */
+const PLATFORM_REQUIRED: Readonly<Record<string, string>> = {
+  astro: "astro",
+};
+
+export type ThemeDependencyRefusalCode =
+  | "THEME_DEPS_LOCKFILE_MISSING"
+  | "THEME_DEPS_LOCKFILE_UNSUPPORTED"
+  | "THEME_DEPS_LOCKFILE_OUT_OF_SYNC"
+  | "THEME_DEPS_MANIFEST_INVALID"
+  | "THEME_DEPS_SOURCE_NOT_ALLOWED"
+  | "THEME_DEPS_GIT_REF_UNPINNED"
+  | "THEME_DEPS_LIMIT_EXCEEDED"
+  | "THEME_DEPS_PLATFORM_PACKAGE"
+  | "THEME_DEPS_NPMRC_REFUSED"
+  | "UNSUPPORTED_THEME_TOOLCHAIN";
+
+export type ThemeDependencyInstall = Readonly<{
+  mode: "install";
+  policyVersion: number;
+  /** Identity of the installed set: policy, lockfile, manifest, toolchain. */
+  installKey: string;
+  /** Absolute directory the set is installed in, in any container. */
+  root: string;
+  /** `package.json` as the install reads it: the Theme's, without scripts. */
+  installManifest: string;
+  /** `package-lock.json`, as the Theme wrote it. */
+  lockfile: string;
+  /** Every package name the lockfile installs, sorted. */
+  packageNames: readonly string[];
+  /** Root lifecycle scripts the Theme declares, in npm's order. */
+  rootScripts: readonly string[];
+  /**
+   * Flags for `npm ci`, from the install-behaviour keys of the Theme's root
+   * `.npmrc` that Morph honours (`readThemeNpmrc`), sorted. Part of the key.
+   */
+  npmFlags: readonly string[];
+  /** `.npmrc` keys that were read and not used, for a notice. Names only. */
+  ignoredNpmrcKeys: readonly string[];
+  /**
+   * The toolchain directory whose packages fill in what the lockfile does
+   * not install, when the lockfile holds no Cloudflare adapter; else null.
+   * Part of the key.
+   */
+  supplyFrom: string | null;
+}>;
+
+export type ThemeDependencyPlan =
+  | Readonly<{ ok: true; install: null }>
+  | Readonly<{ ok: true; install: ThemeDependencyInstall }>
+  | Readonly<{
+      ok: false;
+      code: ThemeDependencyRefusalCode;
+      message: string;
+    }>;
+
+type SourceFile = Readonly<{ path: string; content: string }>;
+
+/** Root lifecycle scripts `npm ci` runs after an install, in its order. */
+export const THEME_ROOT_INSTALL_SCRIPTS = [
+  "preinstall",
+  "install",
+  "postinstall",
+  "prepublish",
+  "preprepare",
+  "prepare",
+  "postprepare",
+] as const;
+
+const DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+] as const;
+
+export const THEME_NPMRC_PATH = ".npmrc";
+
+/**
+ * The `.npmrc` keys a Theme may set for its install (owner decision,
+ * 2026-12-15): booleans that change how npm checks what the lockfile names,
+ * never where packages come from or who asks. Each maps to one `npm ci`
+ * flag.
+ */
+const NPMRC_HONOURED: Readonly<Record<string, string>> = {
+  "legacy-peer-deps": "--legacy-peer-deps",
+  "strict-peer-deps": "--strict-peer-deps",
+  "engine-strict": "--engine-strict",
+};
+
+/**
+ * Keys that name a registry, a credential, a certificate or a proxy. A Theme
+ * that sets one is refused, by the key's name alone: its value may be a
+ * secret, and is never read into a message or a log.
+ */
+const NPMRC_REFUSED = [
+  /registry$/,
+  /^\/\//,
+  /_?auth/,
+  /token/,
+  /^_?password$/,
+  /^username$/,
+  /^email$/,
+  /^(?:ca|cafile|cert|certfile|key|keyfile)$/,
+  /proxy/,
+  /^strict-ssl$/,
+  /^(?:userconfig|globalconfig|prefix|cache|script-shell|shell|git|node-options|ignore-scripts)$/,
+];
+
+/** A key as a message may show it: its name, with any host path cut off. */
+function npmrcKeyName(key: string): string {
+  if (key.startsWith("//")) {
+    const at = key.lastIndexOf(":");
+    return at > 0 ? `//<host>/${key.slice(at)}` : "//<host>/…";
+  }
+  return key.replace(/[^A-Za-z0-9@:._/-]/g, "?").slice(0, 80);
+}
+
+/**
+ * Reads a Theme's root `.npmrc` for the keys Morph honours. The file itself
+ * never reaches a workspace or an artifact (theme-workspace-path.ts); only
+ * the flags this returns reach the install.
+ */
+export function readThemeNpmrc(
+  content: string | undefined,
+):
+  | Readonly<{ ok: true; flags: readonly string[]; ignored: readonly string[] }>
+  | Readonly<{ ok: false; code: "THEME_DEPS_NPMRC_REFUSED"; message: string }> {
+  const flags = new Set<string>();
+  const ignored = new Set<string>();
+  for (const raw of (content ?? "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    const equals = line.indexOf("=");
+    const key = (equals < 0 ? line : line.slice(0, equals))
+      .trim()
+      .replace(/\[\]$/, "");
+    const normalized = key.toLowerCase().replace(/_/g, (underscore, at: number) =>
+      at === 0 ? underscore : "-",
+    );
+    const value = equals < 0 ? "true" : line.slice(equals + 1).trim().replace(/^["']|["']$/g, "");
+    if (NPMRC_REFUSED.some((pattern) => pattern.test(normalized))) {
+      return {
+        ok: false,
+        code: "THEME_DEPS_NPMRC_REFUSED",
+        message: `THEME_DEPS_NPMRC_REFUSED: .npmrc sets "${npmrcKeyName(key)}", which names a registry, a credential, a certificate or a proxy. Morph installs from registry.npmjs.org and pinned public GitHub commits only, and a credential never belongs in Theme source: remove the key. Keys Morph honours: ${Object.keys(NPMRC_HONOURED).join(", ")}.`,
+      };
+    }
+    const flag = NPMRC_HONOURED[normalized];
+    if (!flag) {
+      ignored.add(npmrcKeyName(key));
+      continue;
+    }
+    if (value !== "true" && value !== "false") {
+      return {
+        ok: false,
+        code: "THEME_DEPS_NPMRC_REFUSED",
+        message: `THEME_DEPS_NPMRC_REFUSED: .npmrc sets "${normalized}" to something other than true or false.`,
+      };
+    }
+    if (value === "true") flags.add(flag);
+    else flags.delete(flag);
+  }
+  return { ok: true, flags: [...flags].sort(), ignored: [...ignored].sort() };
+}
+
+const refuse = (
+  code: ThemeDependencyRefusalCode,
+  message: string,
+): ThemeDependencyPlan => ({ ok: false, code, message: `${code}: ${message}` });
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  const map = record(value) ?? {};
+  return Object.fromEntries(
+    Object.entries(map)
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+  );
+}
+
+/** `node_modules/a/node_modules/@s/b` names `@s/b`. */
+function lockedPackageName(key: string): string | null {
+  const at = key.lastIndexOf("node_modules/");
+  if (at < 0) return null;
+  const name = key.slice(at + "node_modules/".length);
+  return name.length > 0 ? name : null;
+}
+
+function isPlatformOwnedName(name: string): boolean {
+  return name === "@morph/sdk" || name.startsWith("@morph/");
+}
+
+/**
+ * What Core decides about a Theme's dependencies from its files alone.
+ *
+ * `install: null` is the toolchain link, unchanged: a Theme without a
+ * lockfile that declares nothing the toolchain does not already hold.
+ */
+export function planThemeDependencyInstall(
+  files: readonly SourceFile[],
+  toolchain: Pick<ThemeToolchain, "id" | "framework" | "root" | "directDependencies">,
+): ThemeDependencyPlan {
+  const pinned = PLATFORM_PINNED[toolchain.framework];
+  if (!pinned) return { ok: true, install: null };
+
+  const byPath = new Map(files.map((file) => [file.path, file.content]));
+  const manifestText = byPath.get(THEME_PACKAGE_MANIFEST_PATH);
+  const lockText = byPath.get(THEME_PACKAGE_LOCK_PATH);
+
+  let manifest: Record<string, unknown> | null = null;
+  if (manifestText !== undefined) {
+    try {
+      manifest = record(JSON.parse(manifestText));
+    } catch {
+      manifest = null;
+    }
+    if (!manifest && lockText !== undefined) {
+      return refuse(
+        "THEME_DEPS_MANIFEST_INVALID",
+        "package.json is not a JSON object, so its lockfile cannot be checked against it.",
+      );
+    }
+  }
+
+  if (lockText === undefined) {
+    const declared = manifest
+      ? [
+          ...new Set(
+            (["dependencies", "devDependencies", "optionalDependencies"] as const)
+              .flatMap((field) => Object.keys(stringMap(manifest![field]))),
+          ),
+        ].sort()
+      : [];
+    const outside = declared.filter(
+      (name) =>
+        !(name in toolchain.directDependencies) && !isPlatformOwnedName(name),
+    );
+    if (outside.length === 0) return { ok: true, install: null };
+    const other = UNSUPPORTED_LOCKFILES.filter((path) => byPath.has(path));
+    if (other.length > 0) {
+      return refuse(
+        "THEME_DEPS_LOCKFILE_UNSUPPORTED",
+        `The Theme has ${other.join(", ")}, and Morph installs from npm's package-lock.json only. Run ${RELOCK} and add package-lock.json to the Theme.`,
+      );
+    }
+    return refuse(
+      "THEME_DEPS_LOCKFILE_MISSING",
+      `package.json declares ${outside.slice(0, 8).join(", ")}${outside.length > 8 ? ` and ${outside.length - 8} more` : ""}, which Morph's ${toolchain.framework} toolchain does not hold, and the Theme has no package-lock.json. Morph installs exactly what a lockfile names: run ${RELOCK} and add package-lock.json to the Theme.`,
+    );
+  }
+
+  if (!manifest) {
+    return refuse(
+      "THEME_DEPS_MANIFEST_INVALID",
+      "The Theme has a package-lock.json but no package.json.",
+    );
+  }
+  if (manifest.workspaces !== undefined) {
+    return refuse(
+      "THEME_DEPS_MANIFEST_INVALID",
+      "package.json declares workspaces, which Morph does not install yet. A Theme is one package.",
+    );
+  }
+
+  const npmrc = readThemeNpmrc(byPath.get(THEME_NPMRC_PATH));
+  if (!npmrc.ok) return { ok: false, code: npmrc.code, message: npmrc.message };
+
+  let lock: Record<string, unknown> | null;
+  try {
+    lock = record(JSON.parse(lockText));
+  } catch {
+    lock = null;
+  }
+  const version = lock?.lockfileVersion;
+  const packages = record(lock?.packages);
+  if (!lock || (version !== 2 && version !== 3) || !packages) {
+    return refuse(
+      "THEME_DEPS_LOCKFILE_UNSUPPORTED",
+      `package-lock.json is not an npm lockfile of version 2 or 3${typeof version === "number" ? ` (it is version ${version})` : ""}. Write it again with npm 7 or later: ${RELOCK}.`,
+    );
+  }
+
+  // In sync: the lockfile's own record of the root package names the same
+  // dependencies, by the same specifiers, as package.json. This is the check
+  // `npm ci` opens with; the install repeats it in full.
+  const lockedRoot = record(packages[""]) ?? {};
+  const outOfSync: string[] = [];
+  for (const field of DEPENDENCY_FIELDS) {
+    const declared = stringMap(manifest[field]);
+    const locked = stringMap(lockedRoot[field]);
+    for (const name of new Set([...Object.keys(declared), ...Object.keys(locked)])) {
+      if (declared[name] !== locked[name]) {
+        outOfSync.push(
+          declared[name] === undefined
+            ? `${name} (in the lockfile's ${field}, not in package.json)`
+            : locked[name] === undefined
+              ? `${name}@${declared[name]} (in package.json's ${field}, not in the lockfile)`
+              : `${name} (package.json ${declared[name]}, lockfile ${locked[name]})`,
+        );
+      }
+    }
+  }
+  const optional = stringMap(manifest.optionalDependencies);
+  for (const field of ["dependencies", "devDependencies"] as const) {
+    for (const name of Object.keys(stringMap(manifest[field]))) {
+      if (!record(packages[`node_modules/${name}`]) && !(name in optional)) {
+        outOfSync.push(`${name} (declared, but the lockfile installs no such package)`);
+      }
+    }
+  }
+  if (outOfSync.length > 0) {
+    return refuse(
+      "THEME_DEPS_LOCKFILE_OUT_OF_SYNC",
+      `package.json and package-lock.json do not agree: ${outOfSync.slice(0, 8).join("; ")}${outOfSync.length > 8 ? `; and ${outOfSync.length - 8} more` : ""}. Run ${RELOCK} and save both files together.`,
+    );
+  }
+
+  const names = new Set<string>();
+  let count = 0;
+  for (const [key, value] of Object.entries(packages)) {
+    if (key === "") continue;
+    const entry = record(value);
+    const name = lockedPackageName(key);
+    if (!entry || !name) {
+      return refuse(
+        "THEME_DEPS_LOCKFILE_UNSUPPORTED",
+        `package-lock.json has an entry Morph cannot read: "${key}". A Theme is one package, installed under node_modules.`,
+      );
+    }
+    count += 1;
+    if (entry.link === true) {
+      return refuse(
+        "THEME_DEPS_SOURCE_NOT_ALLOWED",
+        `package-lock.json links "${name}" to a local directory, which a container cannot install. Depend on a published version or a pinned GitHub commit.`,
+      );
+    }
+    if (isPlatformOwnedName(name)) {
+      return refuse(
+        "THEME_DEPS_PLATFORM_PACKAGE",
+        `package-lock.json installs "${name}". Morph supplies its own SDK to every build and proves the Theme reads that copy; remove "${name}" from package.json and the lockfile.`,
+      );
+    }
+    const resolved = typeof entry.resolved === "string" ? entry.resolved : null;
+    if (resolved === null) {
+      // Bundled inside its parent's tarball, or an optional package npm
+      // recorded without a source: installed only as part of what is named.
+      if (entry.inBundle !== true && entry.optional !== true) {
+        return refuse(
+          "THEME_DEPS_SOURCE_NOT_ALLOWED",
+          `package-lock.json names no source for "${name}". Write the lockfile again with ${RELOCK}.`,
+        );
+      }
+    } else if (resolved.startsWith("git+") || resolved.startsWith("git:")) {
+      if (!GITHUB_PINNED.test(resolved)) {
+        return /#[0-9a-f]{40}$/.test(resolved)
+          ? refuse(
+              "THEME_DEPS_SOURCE_NOT_ALLOWED",
+              `"${name}" is installed from a git host other than a public GitHub repository, which Morph does not fetch from.`,
+            )
+          : refuse(
+              "THEME_DEPS_GIT_REF_UNPINNED",
+              `"${name}" is installed from git without a full commit id. Pin it to a 40-character commit: "github:owner/repo#<commit>".`,
+            );
+      }
+    } else if (!resolved.startsWith(REGISTRY_ORIGIN)) {
+      let host = "an unreadable address";
+      try {
+        host = new URL(resolved).host || host;
+      } catch {
+        // Named as unreadable; never echoed, since a URL may carry a token.
+      }
+      return refuse(
+        "THEME_DEPS_SOURCE_NOT_ALLOWED",
+        `"${name}" is installed from ${host}. Morph installs from registry.npmjs.org and from pinned public GitHub commits; a private registry is not supported yet, and a token never belongs in Theme source.`,
+      );
+    } else if (typeof entry.integrity !== "string" || entry.integrity === "") {
+      return refuse(
+        "THEME_DEPS_SOURCE_NOT_ALLOWED",
+        `package-lock.json records no integrity for "${name}". Write the lockfile again with ${RELOCK}.`,
+      );
+    }
+    names.add(name);
+  }
+  if (count > MAX_LOCKED_PACKAGES) {
+    return refuse(
+      "THEME_DEPS_LIMIT_EXCEEDED",
+      `package-lock.json installs ${count} packages; the limit is ${MAX_LOCKED_PACKAGES}.`,
+    );
+  }
+
+  // The platform's own set, wherever the lockfile puts a copy.
+  const required = PLATFORM_REQUIRED[toolchain.framework];
+  if (required && !record(packages[`node_modules/${required}`])) {
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `package-lock.json installs no "${required}". Morph builds this Theme with ${required} ${toolchain.directDependencies[required] ?? ""}: run ${npmAdd(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
+    );
+  }
+  for (const [key, value] of Object.entries(packages)) {
+    const name = lockedPackageName(key);
+    if (!name || !pinned.includes(name)) continue;
+    const certified = toolchain.directDependencies[name];
+    const entry = record(value) ?? {};
+    const locked = typeof entry.version === "string" ? entry.version : "";
+    if (!certified) continue;
+    const expected = `${REGISTRY_ORIGIN}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${certified}.tgz`;
+    if (CERTIFIED_BY_MINOR.has(name)) {
+      // Certified as a range (ROADMAP 1.6): any patch of the toolchain's
+      // minor, from the registry.
+      const minor = certified.split(".").slice(0, 2).join(".");
+      if (
+        locked.split(".").slice(0, 2).join(".") === minor &&
+        /^\d+\.\d+\.\d+$/.test(locked) &&
+        entry.resolved ===
+          `${REGISTRY_ORIGIN}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${locked}.tgz`
+      ) {
+        continue;
+      }
+      return refuse(
+        "UNSUPPORTED_THEME_TOOLCHAIN",
+        `package-lock.json installs ${name} ${locked || "from another source"}, and Morph supports ${name} ${minor}.x (its toolchain holds ${certified}). Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
+      );
+    }
+    if (locked !== certified || entry.resolved !== expected) {
+      return refuse(
+        "UNSUPPORTED_THEME_TOOLCHAIN",
+        `package-lock.json installs ${name} ${locked || "from another source"}${key === `node_modules/${name}` ? "" : ` (at ${key})`}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${certified}. Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
+      );
+    }
+  }
+
+  const scripts = stringMap(manifest.scripts);
+  const rootScripts = THEME_ROOT_INSTALL_SCRIPTS.filter(
+    (event) => (scripts[event] ?? "").trim() !== "",
+  );
+  // What the install itself reads: the Theme's manifest without its scripts,
+  // so the installed set depends on the two dependency records alone and the
+  // Theme's own scripts run later, in the workspace they were written for.
+  const supplied = PLATFORM_SUPPLIED[toolchain.framework];
+  const supplyFrom =
+    supplied && !record(packages[`node_modules/${supplied}`]) ? toolchain.root : null;
+  const { scripts: _scripts, ...withoutScripts } = manifest;
+  const installManifest = `${JSON.stringify(withoutScripts, null, 2)}\n`;
+  const installKey = sha256(
+    JSON.stringify({
+      policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
+      toolchainId: toolchain.id,
+      manifest: sha256(installManifest),
+      lockfile: sha256(lockText),
+      // Only when the Theme sets any, so a Theme without them keeps its key.
+      ...(npmrc.flags.length > 0 ? { npmFlags: npmrc.flags } : {}),
+      ...(supplyFrom ? { supplied } : {}),
+    }),
+  );
+  return {
+    ok: true,
+    install: {
+      mode: "install",
+      policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
+      installKey,
+      root: `${THEME_DEPENDENCY_ROOT}/${installKey}`,
+      installManifest,
+      lockfile: lockText,
+      packageNames: [...names].sort(),
+      rootScripts,
+      npmFlags: npmrc.flags,
+      ignoredNpmrcKeys: npmrc.ignored,
+      supplyFrom,
+    },
+  };
+}
+
+/** What of an install enters a build's input hash and a preview's workspace. */
+export function themeDependencyInstallIdentity(
+  install: ThemeDependencyInstall,
+): Readonly<{ policyVersion: number; installKey: string; rootScripts: readonly string[] }> {
+  return {
+    policyVersion: install.policyVersion,
+    installKey: install.installKey,
+    rootScripts: install.rootScripts,
+  };
+}

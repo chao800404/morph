@@ -1,0 +1,568 @@
+// @vitest-environment node
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("cloudflare:workers", () => ({ env: {} }));
+
+import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
+import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
+import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
+import {
+  CloudflareSandboxViteThemeBuildRunner,
+  type CloudflareSandboxSession,
+} from "./cloudflare-sandbox-vite-theme-build-runner";
+import {
+  THEME_INSTALL_ENVIRONMENT_KEYS,
+  installThemeDependencies,
+  runThemeRootInstallScripts,
+  type SandboxDependencySession,
+} from "./sandbox-toolchain";
+import { answerToolchainCommand } from "./sandbox-toolchain.test-support";
+import { materializeThemeBuildInput } from "./theme-build-materializer";
+import { planThemeDependencyInstall } from "./theme-dependency-install";
+import {
+  memoryDependencyArchiveStore,
+  themeDependencyFixtureFiles,
+} from "./theme-dependency-install.test-support";
+
+/**
+ * `installThemeDependencies` against a stand-in container: which commands it
+ * runs and with what environment, when it installs and when it only
+ * restores, and what it refuses. The real install in the real image is
+ * sandbox-theme-deps-smoke.test.ts.
+ */
+const ASTRO = themeToolchainForFramework("astro");
+const planned = planThemeDependencyInstall(themeDependencyFixtureFiles(), ASTRO);
+if (!planned.ok || !planned.install) throw new Error("fixture does not install");
+const INSTALL = planned.install;
+const ROOT = INSTALL.root;
+
+const sha = (bytes: Uint8Array) =>
+  createHash("sha256").update(bytes).digest("hex");
+const PART_A = new Uint8Array(Buffer.from("archive-part-a"));
+const PART_B = new Uint8Array(Buffer.from("archive-part-b"));
+const WHOLE = new Uint8Array(Buffer.concat([PART_A, PART_B]));
+
+type Call = { command: string; cwd?: string; env?: Record<string, string> };
+
+function standIn(
+  answer: (command: string) => { exitCode: number; stdout?: string; stderr?: string } | null = () => null,
+) {
+  const calls: Call[] = [];
+  const written = new Map<string, Uint8Array>();
+  const session: SandboxDependencySession = {
+    async exec(command, options) {
+      calls.push({ command, cwd: options?.cwd, env: (options as { env?: Record<string, string> } | undefined)?.env });
+      const custom = answer(command);
+      if (custom) {
+        return { success: custom.exitCode === 0, stdout: "", stderr: "", ...custom };
+      }
+      if (command.includes("split -b")) {
+        return {
+          success: true,
+          exitCode: 0,
+          stdout: `${sha(WHOLE)}\n${WHOLE.byteLength}\n${sha(PART_A)} ${PART_A.byteLength}\n${sha(PART_B)} ${PART_B.byteLength}\n`,
+          stderr: "",
+        };
+      }
+      return { success: true, exitCode: 0, stdout: "", stderr: "" };
+    },
+    async writeFile(path, content, options) {
+      written.set(
+        path,
+        options?.encoding === "base64"
+          ? new Uint8Array(Buffer.from(content, "base64"))
+          : new Uint8Array(Buffer.from(content, "utf8")),
+      );
+    },
+    async readFile(path) {
+      if (path === `${ROOT}/.parts/part-00000`) return PART_A;
+      if (path === `${ROOT}/.parts/part-00001`) return { content: PART_B };
+      throw new Error(`unexpected read of ${path}`);
+    },
+  };
+  return { session, calls, written };
+}
+
+function logs() {
+  const lines: { level: string; message: string }[] = [];
+  return {
+    lines,
+    addLog: (level: "info" | "warn" | "error", message: string) => {
+      lines.push({ level, message });
+    },
+  };
+}
+
+const ran = (calls: Call[], pattern: RegExp) =>
+  calls.filter((call) => pattern.test(call.command));
+
+function storedArchive() {
+  const store = memoryDependencyArchiveStore();
+  store.parts.set(`${INSTALL.installKey}/0`, PART_A);
+  store.parts.set(`${INSTALL.installKey}/1`, PART_B);
+  store.manifests.set(INSTALL.installKey, {
+    format: 1,
+    installKey: INSTALL.installKey,
+    sha256: sha(WHOLE),
+    sizeBytes: WHOLE.byteLength,
+    parts: [
+      { sha256: sha(PART_A), sizeBytes: PART_A.byteLength },
+      { sha256: sha(PART_B), sizeBytes: PART_B.byteLength },
+    ],
+  });
+  return store;
+}
+
+describe("installing a Theme's packages in a build container", () => {
+  it("installs the frozen lockfile, archives the set, and links the workspace", async () => {
+    const { session, calls, written } = standIn();
+    const store = memoryDependencyArchiveStore();
+    const log = logs();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store,
+      addLog: log.addLog,
+    });
+    expect(result).toEqual({ ok: true, source: "installed" });
+
+    // What the install read: the manifest without scripts, and the lockfile.
+    const manifest = JSON.parse(
+      Buffer.from(written.get(`${ROOT}/package.json`)!).toString("utf8"),
+    );
+    expect(manifest.scripts).toBeUndefined();
+    expect(manifest.dependencies.ms).toBe("2.1.3");
+    expect(
+      Buffer.from(written.get(`${ROOT}/package-lock.json`)!).toString("utf8"),
+    ).toBe(INSTALL.lockfile);
+
+    const installs = ran(calls, /\bnpm ci\b/);
+    expect(installs).toHaveLength(1);
+    expect(installs[0]!.cwd).toBe(ROOT);
+    expect(installs[0]!.command).not.toContain("--ignore-scripts");
+    expect(installs[0]!.command).not.toContain("--legacy-peer-deps");
+
+    // The archive: both parts, then the manifest that records them.
+    expect([...store.parts.keys()]).toEqual([
+      `${INSTALL.installKey}/0`,
+      `${INSTALL.installKey}/1`,
+    ]);
+    expect(store.manifests.get(INSTALL.installKey)).toEqual({
+      format: 1,
+      installKey: INSTALL.installKey,
+      sha256: sha(WHOLE),
+      sizeBytes: WHOLE.byteLength,
+      parts: [
+        { sha256: sha(PART_A), sizeBytes: PART_A.byteLength },
+        { sha256: sha(PART_B), sizeBytes: PART_B.byteLength },
+      ],
+    });
+    expect(calls.at(-1)!.command).toBe(
+      `mkdir -p /workspace && rm -rf /workspace/node_modules && ln -s ${ROOT}/node_modules /workspace/node_modules`,
+    );
+  });
+
+  it("gives every command the fixed environment and nothing else", async () => {
+    const { session, calls } = standIn();
+    await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store: memoryDependencyArchiveStore(),
+      addLog: logs().addLog,
+    });
+    await runThemeRootInstallScripts(session, INSTALL, {
+      cwd: "/workspace",
+      addLog: logs().addLog,
+    });
+    expect(calls.length).toBeGreaterThan(5);
+    for (const call of calls) {
+      expect(Object.keys(call.env ?? {}).sort(), call.command).toEqual([
+        ...THEME_INSTALL_ENVIRONMENT_KEYS,
+      ]);
+      for (const value of Object.values(call.env ?? {})) {
+        expect(value).not.toMatch(/token|secret|key|password/i);
+      }
+    }
+  });
+
+  it("names the .npmrc key to set when npm's strict peer check refuses the lockfile, and does not guess", async () => {
+    const { session, calls } = standIn((command) =>
+      /\bnpm ci\b/.test(command)
+        ? { exitCode: 1, stdout: "npm error code ERESOLVE\nnpm error ERESOLVE could not resolve" }
+        : null,
+    );
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_PEER_CONFLICT" });
+    if (!result.ok) expect(result.message).toContain("legacy-peer-deps=true");
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+  });
+
+  it("fills in the toolchain's packages after the install, only when the plan says so, and never over a package of the Theme's", async () => {
+    const plain = standIn();
+    await installThemeDependencies(plain.session, INSTALL, {
+      install: true,
+      addLog: logs().addLog,
+    });
+    expect(ran(plain.calls, /cp -a/)).toEqual([]);
+
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(
+      session,
+      { ...INSTALL, supplyFrom: ASTRO.root },
+      { install: true, addLog: logs().addLog },
+    );
+    expect(result).toMatchObject({ ok: true });
+    const fill = ran(calls, /cp -a/);
+    expect(fill).toHaveLength(1);
+    expect(fill[0]!.command).toContain(`cd ${ASTRO.root}/node_modules`);
+    expect(fill[0]!.command).toContain(`if [ ! -e "${ROOT}/node_modules/$p" ]`);
+    const order = calls.map((call) => call.command);
+    expect(order.findIndex((c) => /\bnpm ci\b/.test(c))).toBeLessThan(
+      order.findIndex((c) => /cp -a/.test(c)),
+    );
+    expect(order.findIndex((c) => /cp -a/.test(c))).toBeLessThan(
+      order.findIndex((c) => c.includes('> .morph-installed')),
+    );
+
+    const elsewhere = await installThemeDependencies(
+      standIn().session,
+      { ...INSTALL, supplyFrom: "/opt/morph-deps/../etc" },
+      { install: true, addLog: logs().addLog },
+    );
+    expect(elsewhere).toMatchObject({ ok: false, code: "THEME_DEPS_INSTALL_FAILED" });
+  });
+
+  it("installs with the flags the Theme's .npmrc asked for, and only those Morph honours", async () => {
+    const withNpmrc = planThemeDependencyInstall(
+      [
+        ...themeDependencyFixtureFiles(),
+        { path: ".npmrc", content: "legacy-peer-deps=true\nengine-strict=true\n" },
+      ],
+      ASTRO,
+    );
+    if (!withNpmrc.ok || !withNpmrc.install) throw new Error("not planned");
+    const { session, calls, written } = standIn();
+    await installThemeDependencies(session, withNpmrc.install, {
+      install: true,
+      addLog: logs().addLog,
+    });
+    expect(ran(calls, /\bnpm ci\b/).map((call) => call.command)).toEqual([
+      "rm -rf node_modules && npm ci --engine-strict --legacy-peer-deps --no-audit --no-fund 2>&1",
+    ]);
+    // The file itself is never written into the container.
+    expect([...written.keys()].some((path) => path.endsWith(".npmrc"))).toBe(false);
+    const forged = standIn();
+    await installThemeDependencies(
+      forged.session,
+      { ...INSTALL, npmFlags: ["--registry=https://example.com", "--legacy-peer-deps"] },
+      { install: true, addLog: logs().addLog },
+    );
+    expect(ran(forged.calls, /\bnpm ci\b/)[0]!.command).toBe(
+      "rm -rf node_modules && npm ci --legacy-peer-deps --no-audit --no-fund 2>&1",
+    );
+  });
+
+  it("names a lockfile npm finds out of sync", async () => {
+    const { session } = standIn((command) =>
+      /\bnpm ci\b/.test(command)
+        ? {
+            exitCode: 1,
+            stdout:
+              "npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync.",
+          }
+        : null,
+    );
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_LOCKFILE_OUT_OF_SYNC",
+    });
+  });
+
+  it("fails the build, with npm's own words, when the install fails", async () => {
+    const { session, calls } = standIn((command) =>
+      /\bnpm ci\b/.test(command)
+        ? { exitCode: 1, stdout: "npm error code E404\nnpm error 404 Not Found" }
+        : null,
+    );
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_INSTALL_FAILED" });
+    if (!result.ok) expect(result.message).toContain("E404");
+    expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  it("refuses a dependency directory it did not name", async () => {
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(
+      session,
+      { ...INSTALL, root: "/workspace" },
+      { install: true, addLog: logs().addLog },
+    );
+    expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_ROOT_INVALID" });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("a container without a network gets the set the build side produced", () => {
+  it("restores the stored archive, checked part by part, and installs nothing", async () => {
+    const { session, calls, written } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store: storedArchive(),
+      addLog: logs().addLog,
+      link: false,
+    });
+    expect(result).toEqual({ ok: true, source: "archive" });
+    expect(written.get(`${ROOT}/.parts/part-00000`)).toEqual(PART_A);
+    expect(written.get(`${ROOT}/.parts/part-00001`)).toEqual(PART_B);
+    const unpack = ran(calls, /tar -xzf/);
+    expect(unpack).toHaveLength(1);
+    // The whole archive is checked in the container before it is unpacked.
+    expect(unpack[0]!.command).toContain(sha(WHOLE));
+    expect(unpack[0]!.command.indexOf("sha256sum")).toBeLessThan(
+      unpack[0]!.command.indexOf("tar -xzf"),
+    );
+    expect(ran(calls, /\bnpm\b/)).toEqual([]);
+    // The caller links the workspace itself.
+    expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  it("is refused, and fetches nothing, when no archive is stored", async () => {
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store: memoryDependencyArchiveStore(),
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_NOT_INSTALLED" });
+    expect(ran(calls, /\bnpm\b|curl|wget|git /)).toEqual([]);
+    expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  it("refuses an archive whose part is not the one its manifest records", async () => {
+    const store = storedArchive();
+    store.parts.set(
+      `${INSTALL.installKey}/1`,
+      new Uint8Array(Buffer.from("archive-part-X")),
+    );
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_INTEGRITY_MISMATCH",
+    });
+    expect(ran(calls, /tar -xzf/)).toEqual([]);
+    expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  it("refuses an archive the container did not receive whole", async () => {
+    const { session, calls } = standIn((command) =>
+      command.includes("tar -xzf")
+        ? { exitCode: 41, stderr: "MORPH_ARCHIVE_DIGEST_MISMATCH" }
+        : null,
+    );
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store: storedArchive(),
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_INTEGRITY_MISMATCH",
+    });
+    expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  it("uses the set a container already holds", async () => {
+    const { session, calls } = standIn((command) =>
+      command.includes(".morph-installed 2>/dev/null")
+        ? { exitCode: 0, stdout: INSTALL.installKey }
+        : null,
+    );
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      addLog: logs().addLog,
+    });
+    expect(result).toEqual({ ok: true, source: "container" });
+    expect(ran(calls, /\bnpm\b|tar /)).toEqual([]);
+  });
+});
+
+describe("the Theme's own root scripts", () => {
+  it("run in the workspace, in npm's order, and a failure is the build's", async () => {
+    const { session, calls } = standIn((command) =>
+      command.startsWith("npm run prepare") ? { exitCode: 1, stdout: "boom" } : null,
+    );
+    const result = await runThemeRootInstallScripts(
+      session,
+      { root: ROOT, rootScripts: ["postinstall", "prepare"] },
+      { cwd: "/workspace", addLog: logs().addLog },
+    );
+    expect(calls.map((call) => [call.command, call.cwd])).toEqual([
+      ["npm run postinstall 2>&1", "/workspace"],
+      ["npm run prepare 2>&1", "/workspace"],
+    ]);
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_ROOT_SCRIPT_FAILED",
+    });
+    if (!result.ok) expect(result.message).toContain("boom");
+  });
+});
+
+describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
+  const BUILD_ID = "0b1c2d3e-0000-4000-8000-00000000d3e5";
+
+  function input(files = themeDependencyFixtureFiles()) {
+    return materializeThemeBuildInput({
+      build: {
+        id: BUILD_ID,
+        storefrontId: "store",
+        themeId: "theme",
+        sourceRevisionId: "rev",
+        status: "queued",
+        inputHash: null,
+        compilerId: null,
+        compilerVersion: null,
+        contentPublicationId: null,
+        framework: "astro",
+        inputHashFormat: 2,
+        toolchainId: ASTRO.id,
+      } as StorefrontThemeBuildDTO,
+      revision: {
+        id: "rev",
+        storefrontId: "store",
+        themeId: "theme",
+        revisionNumber: 1,
+        snapshot: files,
+      } as unknown as StorefrontThemeRevisionDTO,
+      astroThemes: true,
+    });
+  }
+
+  async function run() {
+    const calls: Call[] = [];
+    const ids: string[] = [];
+    let destroyed = 0;
+    const session = {
+      async exec(command: string, options?: { cwd?: string; env?: Record<string, string> }) {
+        calls.push({ command, cwd: options?.cwd, env: options?.env });
+        const toolchain = answerToolchainCommand(command);
+        if (toolchain) return toolchain;
+        // The build itself: stop there, the commands before it are the test.
+        if (command.includes("/node_modules/.bin/astro ")) {
+          return { success: false, exitCode: 1, stdout: "", stderr: "stopped by the test" };
+        }
+        return { success: true, exitCode: 0, stdout: "", stderr: "" };
+      },
+      async writeFile() {},
+      async mkdir() {},
+      async readFile() {
+        throw new Error("nothing is read before the build");
+      },
+      async destroy() {
+        destroyed += 1;
+      },
+    } as unknown as CloudflareSandboxSession;
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      astroThemes: true,
+      sandboxBinding: {},
+      sandboxProvider: {
+        async getSandbox(_binding, id) {
+          ids.push(id);
+          return session;
+        },
+      },
+    });
+    const result = await runner.run(input());
+    return { result, calls, ids, destroyed };
+  }
+
+  it("installs in the build's own container, then runs the Theme's scripts and its own Astro", async () => {
+    const { result, calls, ids, destroyed } = await run();
+    expect(result.success).toBe(false);
+    // One container, named by the build id and never by a deployment's.
+    expect(ids).toEqual([BUILD_ID]);
+    expect(destroyed).toBe(1);
+
+    const order = calls.map((call) => call.command);
+    const at = (pattern: RegExp) => order.findIndex((command) => pattern.test(command));
+    const manifestCheck = at(/^sha256sum .*toolchain\.manifest\.json$/);
+    const installed = at(/\bnpm ci\b/);
+    const linked = at(new RegExp(`ln -s ${ROOT}/node_modules /workspace/node_modules`));
+    const postinstall = at(/^npm run postinstall/);
+    const built = at(new RegExp(`^${ROOT}/node_modules/\\.bin/astro build `));
+    expect(manifestCheck).toBeGreaterThanOrEqual(0);
+    expect(installed).toBeGreaterThan(manifestCheck);
+    expect(linked).toBeGreaterThan(installed);
+    expect(postinstall).toBeGreaterThan(linked);
+    expect(built).toBeGreaterThan(postinstall);
+    // Never linked to the image's toolchain, and never built with its binary.
+    expect(order.some((command) => command.includes(`ln -s ${ASTRO.root}/node_modules`))).toBe(false);
+    expect(order.some((command) => command.startsWith(`${ASTRO.root}/node_modules/.bin/astro`))).toBe(false);
+  });
+
+  it("hands no command of the build a credential", async () => {
+    const { calls } = await run();
+    const names = new Set(calls.flatMap((call) => Object.keys(call.env ?? {})));
+    for (const name of names) {
+      expect(name, name).not.toMatch(
+        /TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|ACCESS_KEY|ACCOUNT|BETTER_AUTH|DATABASE|R2_/i,
+      );
+    }
+    // The one CLOUDFLARE_* name a build may carry is a file path of its own.
+    expect([...names].filter((name) => name.startsWith("CLOUDFLARE_"))).toEqual([
+      "CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH",
+    ]);
+    for (const call of calls) {
+      for (const value of Object.values(call.env ?? {})) {
+        expect(value).not.toMatch(/token|secret|password/i);
+      }
+    }
+  });
+
+  it("refuses a lockfile against the platform's pinned set before any container starts", async () => {
+    const ids: string[] = [];
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      astroThemes: true,
+      sandboxBinding: {},
+      sandboxProvider: {
+        async getSandbox(_binding, id) {
+          ids.push(id);
+          throw new Error("no container may start");
+        },
+      },
+    });
+    const good = input();
+    const lock = JSON.parse(
+      good.files.find((file) => file.path === "package-lock.json")!.content,
+    );
+    lock.packages["node_modules/astro"].version = "7.3.5";
+    const result = await runner.run({
+      ...good,
+      files: good.files.map((file) =>
+        file.path === "package-lock.json"
+          ? { ...file, content: JSON.stringify(lock) }
+          : file,
+      ),
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.errorMessage).toMatch(/^UNSUPPORTED_THEME_TOOLCHAIN: /);
+      expect(result.diagnosticsJson?.stage).toBe("theme-dependencies");
+    }
+    expect(ids).toEqual([]);
+  });
+});

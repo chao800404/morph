@@ -69,7 +69,16 @@ import {
   unregisteredToolchainRefusal,
   type ThemeToolchain,
 } from "../theme-framework/theme-toolchains";
-import { prepareSandboxToolchain } from "./sandbox-toolchain";
+import {
+  installThemeDependencies,
+  prepareSandboxToolchain,
+  runThemeRootInstallScripts,
+  type ThemeDependencyArchiveStore,
+} from "./sandbox-toolchain";
+import {
+  planThemeDependencyInstall,
+  type ThemeDependencyInstall,
+} from "./theme-dependency-install";
 import {
   materializeThemeSandboxWorkspace,
   PINNED_SANDBOX_DEPENDENCIES,
@@ -173,6 +182,12 @@ export type CloudflareSandboxViteRunnerOptions =
   SandboxViteThemeBuildRunnerOptions & {
     sandboxBinding?: unknown;
     sandboxProvider?: CloudflareSandboxProvider;
+    /**
+     * Where a Theme's installed packages are kept for later containers
+     * (sandbox-toolchain.ts). Without one a build still installs; a Live
+     * Preview then has no set to restore.
+     */
+    dependencyArchiveStore?: ThemeDependencyArchiveStore;
   };
 
 function getMimeType(filePath: string): string {
@@ -312,6 +327,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   private readonly approvedDependencies: Set<string>;
   private readonly sandboxBinding?: unknown;
   private readonly sandboxProvider?: CloudflareSandboxProvider;
+  private readonly dependencyArchiveStore?: ThemeDependencyArchiveStore;
   private readonly frameworks: ThemeFrameworkOptions;
 
   constructor(options: CloudflareSandboxViteRunnerOptions = {}) {
@@ -355,6 +371,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     }
     this.sandboxBinding = options.sandboxBinding;
     this.sandboxProvider = options.sandboxProvider;
+    this.dependencyArchiveStore = options.dependencyArchiveStore;
     this.frameworks = { astroThemes: options.astroThemes === true };
   }
 
@@ -580,6 +597,34 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       };
     }
 
+    // The Theme's own packages (theme-dependency-install.ts): decided from
+    // its files and the recorded toolchain, as the materializer decided it,
+    // and refused here too before any container starts.
+    const dependencyPlan =
+      input.buildMode === "native"
+        ? planThemeDependencyInstall(input.files, toolchain)
+        : null;
+    if (dependencyPlan && !dependencyPlan.ok) {
+      addLog("error", dependencyPlan.message);
+      return {
+        success: false,
+        errorMessage: dependencyPlan.message,
+        diagnosticsJson: {
+          stage: "theme-dependencies",
+          errors: [
+            {
+              severity: "error",
+              message: dependencyPlan.message,
+              code: dependencyPlan.code,
+            },
+          ],
+        },
+        logs,
+        durationMs: Date.now() - startTime,
+      };
+    }
+    const dependencyInstall = dependencyPlan?.ok ? dependencyPlan.install : null;
+
     let sandbox: CloudflareSandboxSession | null = null;
     // A successful build's files are read from the container after this
     // returns, so the session outlives it: the result's `release` destroys
@@ -689,9 +734,50 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         sandboxSession,
         toolchain,
         addLog,
+        // A Theme that installs its own packages is linked to those, below.
+        dependencyInstall ? { link: false } : {},
       );
       if (!toolchainReady.ok) {
         return toolchainRefusal(toolchainReady.code, toolchainReady.message);
+      }
+      if (dependencyInstall) {
+        if (dependencyInstall.npmFlags.length > 0) {
+          addLog(
+            "info",
+            `The Theme's .npmrc asks for ${dependencyInstall.npmFlags.join(" ")}; the install runs with it.`,
+          );
+        }
+        if (dependencyInstall.ignoredNpmrcKeys.length > 0) {
+          addLog(
+            "warn",
+            `The Theme's .npmrc sets ${dependencyInstall.ignoredNpmrcKeys.join(", ")}, which Morph does not use for its install.`,
+          );
+        }
+        // In this build's own container: it has a network and holds no
+        // platform credential (a deployment runs in another container).
+        const installed = await installThemeDependencies(
+          sandboxSession,
+          dependencyInstall,
+          { install: true, store: this.dependencyArchiveStore, addLog },
+        );
+        if (!installed.ok) {
+          return {
+            success: false,
+            errorMessage: installed.message,
+            diagnosticsJson: {
+              stage: "theme-dependencies",
+              errors: [
+                {
+                  severity: "error",
+                  message: installed.message,
+                  code: installed.code,
+                },
+              ],
+            },
+            logs,
+            durationMs: Date.now() - startTime,
+          };
+        }
       }
       // Each read as it is written, a bounded number at a time.
       const loadBinary: ThemeWorkspaceBinaryLoader | undefined = readBinaryFile
@@ -708,6 +794,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         return keepUntilReleased(
           await this.runNativeBuild(input, {
             toolchain,
+            dependencyInstall,
             sandbox: sandboxSession,
             loadBinary,
             binaryFiles,
@@ -1212,6 +1299,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     input: ThemeBuildRunnerInput,
     context: {
       toolchain: ThemeToolchain;
+      dependencyInstall: ThemeDependencyInstall | null;
       sandbox: CloudflareSandboxSession;
       loadBinary: ThemeWorkspaceBinaryLoader | undefined;
       binaryFiles: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
@@ -1260,6 +1348,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     input: ThemeBuildRunnerInput,
     context: {
       toolchain: ThemeToolchain;
+      dependencyInstall: ThemeDependencyInstall | null;
       sandbox: CloudflareSandboxSession;
       loadBinary: ThemeWorkspaceBinaryLoader | undefined;
       binaryFiles: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
@@ -1292,7 +1381,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // This pass's own: records the build leaves are accepted only with it.
     const nonce = passNonce();
     const plan = native.plan(input.files, {
-      allowedPackages: native.allowedPackages(this.approvedDependencies),
+      // A Theme that installs its own packages may import what its lockfile
+      // installs; one linked to the toolchain, what the platform approved.
+      allowedPackages: native.allowedPackages(
+        context.dependencyInstall
+          ? context.dependencyInstall.packageNames
+          : this.approvedDependencies,
+      ),
       prerenderContent,
       nonce,
     });
@@ -1302,11 +1397,15 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     const [command, ...args] = plan.command;
     // The command is a binary of the recorded toolchain, never a path the
     // plan names; Vite's own log level is the runner's.
+    // ...or, for a Theme that installs its own packages, of that installed
+    // set, whose copy of the framework Core proved to be the toolchain's
+    // version before the install (theme-dependency-install.ts).
+    const binRoot = context.dependencyInstall?.root ?? context.toolchain.root;
     const commandLine =
       command === "vite"
-        ? `${context.toolchain.root}/node_modules/.bin/vite ${args.join(" ")} --logLevel error`
+        ? `${binRoot}/node_modules/.bin/vite ${args.join(" ")} --logLevel error`
         : command === "astro"
-          ? `${context.toolchain.root}/node_modules/.bin/astro ${args.join(" ")}`
+          ? `${binRoot}/node_modules/.bin/astro ${args.join(" ")}`
           : null;
     if (!commandLine) {
       return fail("native-plan", `NATIVE_COMMAND: unexpected "${command}".`);
@@ -1333,6 +1432,17 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       ],
       { loadBinary },
     );
+
+    // The Theme's own root lifecycle scripts, in the workspace just laid out
+    // (each pass lays it out again, so each pass runs them).
+    if (context.dependencyInstall) {
+      const scripts = await runThemeRootInstallScripts(
+        sandbox,
+        context.dependencyInstall,
+        { cwd: root, addLog },
+      );
+      if (!scripts.ok) return fail("theme-dependencies", scripts.message);
+    }
 
     // The route manifest of an Astro build (design-route-manifest.md,
     // Astro): its plan lays out the capture, and the build's own
