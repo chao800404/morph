@@ -1040,6 +1040,30 @@ export function proxyInactiveWarning(
  * `isIgnoredNativeProjectFile`/`nativeProjectFileWarnings`: they are not
  * part of the build and are not refused.
  */
+/**
+ * Which kind of real local-settings file a path is: a real `.dev.vars*` or
+ * `.env*` file ("variables"), or a package manager configuration other than
+ * `.npmrc` ("package-manager"). Example variables and `.npmrc` are neither
+ * (`isIgnoredNativeProjectFile`). The one predicate an Astro Live Preview
+ * leaves files out on; `refuseNativeProjectFilesWith` refuses the same set.
+ */
+export function nativeLocalSettingsFileKind(
+  path: string,
+): "variables" | "package-manager" | null {
+  if (isIgnoredNativeProjectFile(path)) return null;
+  if (isPackageManagerConfigPath(path)) return "package-manager";
+  const base = baseName(path);
+  if (
+    base === ".dev.vars" ||
+    base.startsWith(".dev.vars.") ||
+    base === ".env" ||
+    base.startsWith(".env.")
+  ) {
+    return "variables";
+  }
+  return null;
+}
+
 function refuseNativeProjectFilesWith(
   paths: readonly string[],
   allowIgnored: boolean,

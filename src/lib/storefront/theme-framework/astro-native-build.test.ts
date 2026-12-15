@@ -85,6 +85,71 @@ describe("an Astro config's options", () => {
     }
   });
 
+  it("holds only the adapter call to configPath: another plugin's option is not refused", () => {
+    const config = astroConfig().replace(
+      "export default",
+      'import other from "other-plugin";\nexport default',
+    ).replace(
+      "session: false,",
+      'session: false,\n  integrations: [other({ configPath: "./other.json" })],',
+    );
+    expect(planNativeAstroBuild(astroThemeFiles({ config })).ok).toBe(true);
+  });
+
+  it("refuses configPath in the adapter's options under any local name, shorthand or quoted", () => {
+    for (const adapter of [
+      "cloudflare({ configPath })",
+      'cloudflare({ "configPath": "./x.jsonc" })',
+      'cloudflare({ ["configPath"]: "./x.jsonc" })',
+    ]) {
+      const config = astroConfig().replace(
+        'cloudflare({ imageService: "passthrough", inspectorPort: false })',
+        adapter,
+      );
+      expect(planNativeAstroBuild(astroThemeFiles({ config }))).toMatchObject({
+        ok: false,
+        code: "NATIVE_CUSTOM_CONFIG_PATH",
+      });
+    }
+    const renamed = astroConfig()
+      .replace("import cloudflare from", "import adapterFn from")
+      .replace(
+        'cloudflare({ imageService: "passthrough", inspectorPort: false })',
+        'adapterFn({ configPath: "./x.jsonc" })',
+      );
+    expect(planNativeAstroBuild(astroThemeFiles({ config: renamed }))).toMatchObject({
+      ok: false,
+      code: "NATIVE_CUSTOM_CONFIG_PATH",
+    });
+  });
+
+  it("refuses adapter options Morph cannot read, naming that they must be a literal object", () => {
+    for (const adapter of [
+      "cloudflare(options)",
+      "cloudflare({ ...options })",
+      "cloudflare({ [key]: 1 })",
+    ]) {
+      const config = astroConfig().replace(
+        'cloudflare({ imageService: "passthrough", inspectorPort: false })',
+        adapter,
+      );
+      const plan = planNativeAstroBuild(astroThemeFiles({ config }));
+      expect(plan).toMatchObject({
+        ok: false,
+        code: "NATIVE_CUSTOM_CONFIG_PATH",
+      });
+      if (!plan.ok) expect(plan.message).toContain("literal object");
+    }
+    // No options at all, and a literal without configPath, are fine.
+    for (const adapter of ["cloudflare()", "cloudflare({ imageService: \"compile\" })"]) {
+      const config = astroConfig().replace(
+        'cloudflare({ imageService: "passthrough", inspectorPort: false })',
+        adapter,
+      );
+      expect(planNativeAstroBuild(astroThemeFiles({ config })).ok).toBe(true);
+    }
+  });
+
   it("warns, without refusing, when the config declares a Vite proxy", () => {
     const plan = planNativeAstroBuild(
       astroThemeFiles({

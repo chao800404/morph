@@ -121,6 +121,48 @@ describe.skipIf(!astroToolchainInstalled)(
     }
 
     it(
+      "prerenders a dynamic page whose paths come from imported JSON and which reads no content",
+      BUILD,
+      async () => {
+        const run = await build(
+          astroThemeFiles({
+            extra: [
+              {
+                path: "src/data/cases.json",
+                content: JSON.stringify([
+                  { slug: "first-case", title: "CASE-TITLE-FIRST" },
+                  { slug: "第二個案例", title: "CASE-TITLE-SECOND" },
+                ]),
+              },
+              {
+                path: "src/pages/works/[slug].astro",
+                content: `---
+import cases from "../../data/cases.json";
+export const prerender = true;
+export function getStaticPaths() {
+  return cases.map((item) => ({
+    params: { slug: item.slug },
+    props: { title: item.title },
+  }));
+}
+const { title } = Astro.props;
+---
+<html><body><h1>{title}</h1></body></html>
+`,
+              },
+            ],
+          }),
+        );
+        expect(run.exitCode, run.output).toBe(0);
+        expect(run.failure).toBeNull();
+        const page = (slug: string) =>
+          text(run.outputs.get(`dist/client/works/${slug}/index.html`));
+        expect(page("first-case")).toContain("CASE-TITLE-FIRST");
+        expect(page("第二個案例")).toContain("CASE-TITLE-SECOND");
+      },
+    );
+
+    it(
       "refuses a dynamic page that reads content, as a known gap",
       BUILD,
       async () => {

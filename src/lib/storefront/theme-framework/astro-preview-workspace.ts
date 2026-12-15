@@ -38,7 +38,10 @@ import {
   type ThemeWorkspacePlanFile,
 } from "../compiler/theme-sandbox-workspace";
 import { ASTRO_PRERENDER_ENTRY } from "./astro-native-prerender";
-import { nativeProjectFileWarnings } from "./cloudflare-native-build";
+import {
+  nativeLocalSettingsFileKind,
+  nativeProjectFileWarnings,
+} from "./cloudflare-native-build";
 import { nativeAstroAllowedPackages } from "./astro-native-build";
 import {
   configDeclaresOptions,
@@ -415,6 +418,21 @@ export function planAstroPreviewWorkspace(
     });
   }
 
+  // Real `.env*`, `.dev.vars*` and package-manager configs are left out, as a
+  // build refuses them: the dev server would load them and Vite would inline
+  // `VITE_*` values into the page. The notice names the path, never content.
+  for (const file of input.files) {
+    const kind = nativeLocalSettingsFileKind(file.path);
+    if (kind === null) continue;
+    previewWarnings.push({
+      path: file.path,
+      message:
+        kind === "variables"
+          ? `${file.path} is a local variables file. Morph leaves it out of the Live Preview; secrets and variables reach a Theme only from Morph. A build refuses a project that has it.`
+          : `${file.path} is a package manager configuration. Morph leaves it out of the Live Preview and installs Theme packages with its own settings. A build refuses a project that has it.`,
+    });
+  }
+
   const workspaceRoot = "/workspace";
   const hostWorkspaceRoot = input.hostWorkspaceRoot ?? workspaceRoot;
   // Source locations and boundary candidates (L1.5a): hints for the editor,
@@ -431,7 +449,8 @@ export function planAstroPreviewWorkspace(
     .filter(
       (file) =>
         !isMorphWorkspaceStatePath(file.path) &&
-        !isIgnoredThemeProjectFile(file.path),
+        !isIgnoredThemeProjectFile(file.path) &&
+        nativeLocalSettingsFileKind(file.path) === null,
     )
     .map((file) =>
       isBinaryWorkspaceFile(file)

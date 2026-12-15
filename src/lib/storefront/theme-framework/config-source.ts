@@ -10,6 +10,10 @@ import type { Node, ObjectMethod, ObjectProperty } from "@babel/types";
  * that was never passed. Parsing the config removes both false positives. A
  * source that does not parse is not treated as declaring the option; the build
  * itself will report the syntax error.
+ *
+ * Only object literals are read: a proxy passed through a variable or a
+ * spread (`server: sharedServer`) is not detected, which costs only the
+ * warning, never a refusal.
  */
 function parseConfig(source: string): Node | null {
   try {
@@ -103,4 +107,97 @@ export function configDeclaresViteProxy(
     }
   });
   return [...declared];
+}
+
+/**
+ * What a call of an import's default export passes as the named option:
+ *
+ * - `declared`: its object-literal argument has the option as a property;
+ * - `unverifiable`: the argument is not a plain object literal (a variable,
+ *   a spread, a computed key), so Morph cannot say whether it names the
+ *   option;
+ * - `absent`: every such call passes a literal without it, or the config does
+ *   not call that import.
+ *
+ * Scoped to the calls whose callee is the default import from `moduleName`,
+ * under the local name the config gave it, so another plugin's option of the
+ * same name is not this one's.
+ */
+export type CallOptionReading = "declared" | "unverifiable" | "absent";
+
+function unwrapExpression(node: Node): Node {
+  let current = node;
+  while (
+    current.type === "TSAsExpression" ||
+    current.type === "TSSatisfiesExpression" ||
+    current.type === "ParenthesizedExpression" ||
+    current.type === "TSNonNullExpression"
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+export function defaultImportCallDeclaresOption(
+  source: string,
+  moduleName: string,
+  option: string,
+): CallOptionReading {
+  const program = parseConfig(source);
+  if (!program || program.type !== "Program") return "absent";
+  const locals = new Set<string>();
+  for (const statement of program.body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      statement.source.value !== moduleName
+    ) {
+      continue;
+    }
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportDefaultSpecifier") {
+        locals.add(specifier.local.name);
+      } else if (
+        specifier.type === "ImportSpecifier" &&
+        (specifier.imported.type === "Identifier"
+          ? specifier.imported.name
+          : specifier.imported.value) === "default"
+      ) {
+        locals.add(specifier.local.name);
+      }
+    }
+  }
+  if (locals.size === 0) return "absent";
+
+  let result: CallOptionReading = "absent";
+  visit(program, (node) => {
+    if (node.type !== "CallExpression") return;
+    const callee = unwrapExpression(node.callee);
+    if (callee.type !== "Identifier" || !locals.has(callee.name)) return;
+    const first = node.arguments[0];
+    if (first === undefined) return;
+    const argument = unwrapExpression(first);
+    if (argument.type !== "ObjectExpression") {
+      if (result !== "declared") result = "unverifiable";
+      return;
+    }
+    for (const property of argument.properties) {
+      if (property.type === "SpreadElement") {
+        if (result !== "declared") result = "unverifiable";
+        continue;
+      }
+      let key: string | null;
+      if (property.computed) {
+        key =
+          property.key.type === "StringLiteral" ? property.key.value : null;
+        if (key === null) {
+          if (result !== "declared") result = "unverifiable";
+          continue;
+        }
+      } else {
+        key = propertyKey(property);
+      }
+      if (key === option) result = "declared";
+    }
+  });
+  return result;
 }

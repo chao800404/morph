@@ -48,7 +48,6 @@ import type {
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
 import { refuseThemeWorkspacePath } from "./theme-workspace-path";
-import { isIgnoredNativeProjectFile } from "../theme-framework/cloudflare-native-build";
 import { themePackageRoot } from "./theme-dependency-policy";
 import {
   resolveThemeFramework,
@@ -490,10 +489,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
 
     // Guard 3: Path containment and reserved paths, by the same rule a Live
     // Preview update is held to.
+    // Every path is judged, ignored files included: an ignored name never
+    // excuses a path that escapes the workspace. Ignored files are skipped
+    // only where files are written.
     for (const file of input.files) {
-      if (isIgnoredNativeProjectFile(file.path)) {
-        continue;
-      }
       const refusal = refuseThemeWorkspacePath(file.path, {
         ownStartConfig: input.buildMode === "native",
       });

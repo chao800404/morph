@@ -206,6 +206,9 @@ function ContentMigrationList({
   );
 }
 
+/** The server refused an apply because the reviewed Theme is not the current one. */
+class StaleReviewError extends Error {}
+
 type PartName = "starter" | "catalog";
 type Choice = PartName | "pages";
 
@@ -381,6 +384,15 @@ export function EditorStarterUpgradeNotice({
   const [lateStartRefusal, setLateStartRefusal] = useState<string | null>(null);
   /** Why the dialog's runtime switch did not switch, shown in the dialog. */
   const [switchProblem, setSwitchProblem] = useState<string | null>(null);
+  /**
+   * Why an apply (or a review started from the dialog) failed, shown in the
+   * dialog: the banner is behind the open modal, so a message there looks
+   * like a dead button. `stale` offers the review again.
+   */
+  const [dialogProblem, setDialogProblem] = useState<{
+    message: string;
+    stale: boolean;
+  } | null>(null);
 
   const reviewMutation = useMutation({
     mutationFn: async () => {
@@ -403,14 +415,17 @@ export function EditorStarterUpgradeNotice({
       setMessage(null);
       setLateStartRefusal(null);
       setSwitchProblem(null);
+      setDialogProblem(null);
       setOpen(true);
     },
     onError: (error) => {
-      setMessage(
+      const message =
         error instanceof Error
           ? error.message
-          : "Could not review the upgrade.",
-      );
+          : "Could not review the upgrade.";
+      // From the open dialog the banner is hidden behind it.
+      if (open) setDialogProblem({ message, stale: false });
+      else setMessage(message);
     },
   });
 
@@ -450,8 +465,20 @@ export function EditorStarterUpgradeNotice({
       ) {
         return { kind: "start-required" as const, message: result.message };
       }
+      // The Theme moved on since the review (a newer source generation, or a
+      // plan that no longer applies): only a new review can go on.
+      if (
+        !result.success &&
+        (result.error === "STARTER_UPGRADE_STALE" ||
+          result.error === "STARTER_UPGRADE_NOT_APPLICABLE")
+      ) {
+        throw new StaleReviewError(result.message);
+      }
       if (!result.success) throw new Error(result.message);
       return { kind: "applied" as const, applied: result.data };
+    },
+    onMutate: () => {
+      setDialogProblem(null);
     },
     onSuccess: async (outcome) => {
       if (outcome.kind === "start-required") {
@@ -478,9 +505,14 @@ export function EditorStarterUpgradeNotice({
       await onApplied();
     },
     onError: (error) => {
-      setMessage(
-        error instanceof Error ? error.message : "Could not apply the upgrade.",
-      );
+      // The dialog stays open: the problem is shown inside it.
+      setDialogProblem({
+        message:
+          error instanceof Error
+            ? error.message
+            : "Could not apply the upgrade.",
+        stale: error instanceof StaleReviewError,
+      });
     },
   });
 
@@ -819,6 +851,25 @@ export function EditorStarterUpgradeNotice({
               }}
               onNotSwitched={setSwitchProblem}
             />
+          ) : null}
+          {dialogProblem ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+              data-starter-upgrade-problem=""
+            >
+              <span className="min-w-0 flex-1">{dialogProblem.message}</span>
+              {dialogProblem.stale ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={reviewMutation.isPending}
+                  onClick={() => reviewMutation.mutate()}
+                >
+                  Review again
+                </Button>
+              ) : null}
+            </div>
           ) : null}
           <DialogFooter>
             {unsavedCount > 0 ? (
