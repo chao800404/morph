@@ -16,13 +16,29 @@ export function canonicalStorefrontPath(path: string): string | null {
 }
 
 export function isPlatformPath(path: string) {
-  return /^\/__morph(?:\/|$)/i.test(path);
+  // Decode ASCII escapes for namespace reservation only. A malformed
+  // suffix must neither hide Core routes nor invalidate unrelated URLs.
+  const decoded = path.includes("%")
+    ? path.replace(/%(?:25)*([a-f0-9]{2})/gi, (_, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      )
+    : path;
+  return /^[/\\]+__morph(?:[/\\?#]|$)/i.test(decoded);
+}
+
+export function isServiceWorkerRequest(request: Request) {
+  return (
+    request.headers.has("Service-Worker") ||
+    request.headers.get("Sec-Fetch-Dest") === "serviceworker"
+  );
+}
+
+export function isRootServiceWorkerRequest(request: Request, path: string) {
+  return path.lastIndexOf("/") === 0 && isServiceWorkerRequest(request);
 }
 
 function reserved(path: unknown) {
-  if (typeof path !== "string") return;
-  const canonical = canonicalStorefrontPath("/" + path);
-  if (canonical && isPlatformPath(canonical))
+  if (typeof path === "string" && isPlatformPath("/" + path))
     throw Error("RESERVED_PLATFORM_PATH: /__morph belongs to Core.");
 }
 
@@ -37,19 +53,26 @@ function rows(value: unknown) {
 
 // Recheck persisted evidence at publish, including builds made before this
 // namespace was reserved. The route registry omits underscore-prefixed pages.
+export function hasPlatformSourceRoute(files: readonly { path: string }[]) {
+  return files.some(({ path }) => {
+    const file = path.replace(
+      /^(?:public|runtime\/client|dist\/client|src\/pages)\//,
+      "/",
+    );
+    return (
+      file !== path &&
+      isPlatformPath(file.replace(/\.(?:astro|html?|mdx?|[cm]?[jt]sx?)$/i, ""))
+    );
+  });
+}
+
 export function assertNoPlatformRoutes(input: {
   files?: readonly { path: string }[];
   routeManifest?: string | null;
   runtime?: unknown;
 }) {
-  for (const { path } of input.files ?? []) {
-    const file = path.replace(
-      /^(?:public|runtime\/client|dist\/client|src\/pages)\//,
-      "/",
-    );
-    if (file !== path)
-      reserved(file.replace(/\.(?:astro|html?|mdx?|[cm]?[jt]sx?)$/i, ""));
-  }
+  if (hasPlatformSourceRoute(input.files ?? []))
+    throw Error("RESERVED_PLATFORM_PATH: /__morph belongs to Core.");
   if (input.routeManifest) {
     const manifest = record(JSON.parse(input.routeManifest));
     for (const node of rows(manifest.nodes)) reserved(node.fullPath);
@@ -60,4 +83,16 @@ export function assertNoPlatformRoutes(input: {
     if (Array.isArray(page.spaRoutes))
       for (const path of page.spaRoutes) reserved(path);
   }
+}
+
+export function assertNoPersistedPlatformRoutes(manifest: unknown) {
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
+    throw Error("INVALID_BUILD_MANIFEST: Expected a build manifest object.");
+  const { files, runtime } = record(manifest);
+  assertNoPlatformRoutes({
+    runtime,
+    files: rows(files).flatMap(({ path }) =>
+      typeof path === "string" ? [{ path }] : [],
+    ),
+  });
 }

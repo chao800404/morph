@@ -258,3 +258,17 @@ it("keeps even error responses private and does not audit raw inputs", async () 
   expect(res.headers.get("cache-control")).toBe("private, no-store");
   expect(res.headers.get("vary")).toBe("Cookie, Authorization");
 });
+
+it("checks the viewer policy on HEAD and returns no body", async () => {
+  const { call, verify } = fixture();
+  const blocked = await call(
+    { ...same, origin: "https://other.example.com" },
+    "HEAD",
+  );
+  expect(blocked.status).toBe(403);
+  expect(verify).not.toHaveBeenCalled();
+  const response = await call(same, "HEAD");
+  expect(response.status).toBe(200);
+  expect(response.body).toBeNull();
+  expect(verify).toHaveBeenCalledOnce();
+});

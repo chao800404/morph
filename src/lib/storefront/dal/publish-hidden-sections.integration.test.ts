@@ -297,6 +297,18 @@ describe("publish refused for a hidden section: the refusal as data and what mus
     expect(await liveState(seeded.storefrontId)).toEqual(before);
   });
 
+  it("rechecks persisted static pages before switching releases", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    const before = await liveState(seeded.storefrontId);
+    await run(
+      "UPDATE storefront_theme_builds SET manifest_json = ?1 WHERE id = ?2",
+      JSON.stringify({ runtime: { staticPages: [{ path: "/__morph/x" }] } }),
+      seeded.buildId,
+    );
+    await expect(publish(seeded)).rejects.toThrow(/RESERVED_PLATFORM_PATH/);
+    expect(await liveState(seeded.storefrontId)).toEqual(before);
+  });
+
   it('a CMS Page: mustPublish "page"; Show again on its draft alone still refuses, the Page publish lets it through', async () => {
     const seeded = await seedTheme({ templateNewsletterShown: true });
     const pageId = await seedHiddenPublishedPage(seeded.storefrontId);

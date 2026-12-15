@@ -1,4 +1,7 @@
-import { canonicalStorefrontPath } from "../storefront-path";
+import {
+  canonicalStorefrontPath,
+  isServiceWorkerRequest,
+} from "../storefront-path";
 
 const staffScopes = [
   "auth:viewer",
@@ -124,13 +127,6 @@ function grantCookie(r: Request) {
     : null;
 }
 
-export function isServiceWorkerRequest(request: Request) {
-  return (
-    request.headers.has("Service-Worker") ||
-    request.headers.get("Sec-Fetch-Dest") === "serviceworker"
-  );
-}
-
 // All Theme JS can exercise this grant. Neither a role nor an inbound header
 // grants a permission. Only Core can supply the verifier and quota ledger.
 export async function dispatchApi(
@@ -158,9 +154,11 @@ export async function dispatchApi(
       );
     if (options.preview)
       return failure(403, "preview_unavailable", "此功能在發布後的網站使用");
-    const target = routes.find(
-      (r) => r.method === method && r.path === url.pathname,
-    );
+    const target =
+      routes.find((r) => r.method === method && r.path === url.pathname) ??
+      (method === "HEAD"
+        ? routes.find((r) => r.method === "GET" && r.path === url.pathname)
+        : undefined);
     if (
       !target ||
       !storefrontId ||

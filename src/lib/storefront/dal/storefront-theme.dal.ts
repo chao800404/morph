@@ -1,4 +1,4 @@
-import { assertNoPlatformRoutes } from "../storefront-path";
+import { assertNoPersistedPlatformRoutes, assertNoPlatformRoutes } from "../storefront-path";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
   requiresStaticAstroVerification,
@@ -3691,7 +3691,7 @@ export const storefrontThemeDal = {
     // The revision and its build are settled, and nothing has been written.
     await data.verifySourceRevision(sourceRevisionId);
     assertNoPlatformRoutes({ routeManifest: build.routeManifestJson });
-    assertNoPlatformRoutes(build.manifestJson as Parameters<typeof assertNoPlatformRoutes>[0]);
+    assertNoPersistedPlatformRoutes(build.manifestJson);
 
     // A route's own document is sealed only while the source this publish
     // seals still has that page. Deleting a page keeps its document, and an

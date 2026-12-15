@@ -607,7 +607,10 @@ export class ThemeBuildService {
     let artifactMs = 0;
     const artifactStartedAt = Date.now();
     try {
-      assertNoPlatformRoutes({ routeManifest: runnerResult.routeManifest?.json });
+      assertNoPlatformRoutes({
+        files: runnerResult.artifacts,
+        routeManifest: runnerResult.routeManifest?.json,
+      });
       storeResult = await artifactStore.persistBuildArtifacts({
         build: startedBuild,
         buildInput,

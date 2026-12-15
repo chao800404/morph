@@ -856,3 +856,27 @@ it("refuses a root service worker before any asset or Worker", async () => {
   expect(theme.handle).not.toHaveBeenCalled();
   expect(bucket.get).not.toHaveBeenCalled();
 });
+
+it.each(["/100%25ab", "/x%3Fy"])(
+  "preserves non-platform Theme requests for %s",
+  async (path) => {
+    const { service: core, theme } = service();
+    const res = await core.handleRequest(new Request("https://" + HOST + path));
+    expect(res.status).toBe(200);
+    expect(theme.handle).toHaveBeenCalledOnce();
+  },
+);
+it("prevents a Theme script from expanding its service worker scope", async () => {
+  const { service: core, theme } = service();
+  theme.handle.mockResolvedValueOnce({
+    success: true,
+    response: new Response("script", {
+      headers: { "Service-Worker-Allowed": "/" },
+    }),
+  });
+  const response = await core.handleRequest(
+    new Request("https://" + HOST + "/scripts/sw.js"),
+  );
+  expect(response.status).toBe(200);
+  expect(response.headers.has("Service-Worker-Allowed")).toBe(false);
+});
