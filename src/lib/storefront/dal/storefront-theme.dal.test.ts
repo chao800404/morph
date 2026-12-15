@@ -17,6 +17,7 @@ import {
 } from "./storefront-theme.dal";
 import { storefrontContentPublicationDal } from "./storefront-content-publication.dal";
 import { storefrontReleaseDal } from "./storefront-release.dal";
+import { storefrontDomainDal } from "./storefront-domain.dal";
 import { storefrontThemeBuildDal } from "./storefront-theme-build.dal";
 import { activateReleaseWithDeployment } from "../service/storefront-release-reconciler";
 import { storefrontPageDal } from "./storefront-page.dal";
@@ -348,6 +349,8 @@ function startStructure(
 const acceptRevision = async () => {};
 /** The production build check publish runs before activation; passes. */
 const acceptBuild = async () => {};
+/** The storefront's page subdomains `publishTemplate` requires: none. */
+const noMappedDomainRoutes = async () => [];
 /**
  * The source revision's files `publishTemplate` requires. These tests build
  * from the workspace they seed, so the revision holds the same files.
@@ -1009,6 +1012,7 @@ describe("storefront theme DAL", () => {
           expectedDraftGeneration: 2,
           expectedReleaseGeneration: 1,
           readSourceRevisionFiles: workspaceRevisionFiles,
+          listMappedDomainRoutes: noMappedDomainRoutes,
           verifyProductionBuild: acceptBuild,
           deploymentPolicyRequired: true,
           verifySourceRevision: acceptRevision,
@@ -1101,6 +1105,7 @@ describe("storefront theme DAL", () => {
           expectedDraftGeneration: 2,
           expectedReleaseGeneration: 1,
           readSourceRevisionFiles: workspaceRevisionFiles,
+          listMappedDomainRoutes: noMappedDomainRoutes,
           verifyProductionBuild: acceptBuild,
           deploymentPolicyRequired: true,
           verifySourceRevision: acceptRevision,
@@ -1167,6 +1172,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 2,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -1246,6 +1252,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 2,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -1329,6 +1336,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 2,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: async () => {
@@ -1427,6 +1435,7 @@ describe("storefront theme DAL", () => {
         expectedDraftGeneration: 1,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -2748,6 +2757,7 @@ export const Route = createFileRoute("/feed.xml")({
         expectedDraftGeneration: draft!.draftGeneration,
         expectedReleaseGeneration: 1,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -3071,6 +3081,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -3139,6 +3150,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: async (revisionId) => {
@@ -3186,6 +3198,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -3209,6 +3222,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -3259,6 +3273,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: async (revisionId) => {
@@ -3369,6 +3384,7 @@ export default function SiteHeader() { return <header />; }`;
     const publish = (expectedSharedLayoutRevisionId: string | null) =>
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -3536,6 +3552,7 @@ export default function SiteHeader() { return <header />; }`;
 
     const res = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -3588,6 +3605,7 @@ export default function SiteHeader() { return <header />; }`;
 
     const res = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -3629,6 +3647,7 @@ export default function SiteHeader() { return <header />; }`;
 
     const res = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -3697,6 +3716,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -3715,6 +3735,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -3756,6 +3777,7 @@ export default function SiteHeader() { return <header />; }`;
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -4680,6 +4702,7 @@ describe("preparing an untouched template for its first publish", () => {
       expectedDraftGeneration: draft!.draftGeneration,
       expectedReleaseGeneration: 1,
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -4732,6 +4755,7 @@ describe("preparing an untouched template for its first publish", () => {
         expectedReleaseGeneration: 1,
         expectedSharedLayoutRevisionId,
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -4860,6 +4884,7 @@ describe("publish build resolution", () => {
   const publish = () =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -5007,6 +5032,7 @@ describe("publish build resolution", () => {
 
     const result = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -5085,6 +5111,7 @@ describe("publish build resolution", () => {
     const publishNative = () =>
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,
@@ -5745,6 +5772,7 @@ describe("publishing seals a complete snapshot", () => {
 
     await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -5833,6 +5861,7 @@ describe("publishing after a rollback", () => {
   const publishB = () =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -5918,6 +5947,7 @@ describe("publishing after a rollback", () => {
     await expect(
       storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifySourceRevision: acceptRevision,
         verifyProductionBuild,
         deploymentPolicyRequired: true,
@@ -6026,6 +6056,7 @@ describe("publishing after a rollback", () => {
 
     const result = await storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifySourceRevision: acceptRevision,
       verifyProductionBuild,
       deploymentPolicyRequired: true,
@@ -7040,6 +7071,7 @@ function Home() {
   ) =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -7216,6 +7248,7 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
   const publish = (files: ReadonlyArray<{ path: string; content: string }>) =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: async () => files,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -7288,6 +7321,7 @@ ${early ? `  const t = String(content("hero").heading ?? "").toUpperCase();\n  r
     await expect(
       storefrontThemeDal.publishTemplate({
         // Read after the route check's own read: the rename lands then.
+        listMappedDomainRoutes: noMappedDomainRoutes,
         readSourceRevisionFiles: async () => {
           if (!renamed) {
             renamed = true;
@@ -7595,6 +7629,7 @@ function Home() { return <main><Hero {...content("hero")} /></main>; }`;
       .get() as { generation: number };
     return storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: revisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -7890,6 +7925,7 @@ function Page() { return <main />; }`;
       .get(target.templateId) as { generation: number };
     return storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: async () => files,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -8072,6 +8108,322 @@ function Page() { return <main />; }`;
   });
 
   /**
+   * A page subdomain (`storefront_domains.route_path`): the hostname serves
+   * one route of the live release and everything under it. A publish whose
+   * sealed source no longer has that route is refused, naming the route and
+   * the hostname; activating an existing release (rollback) is never judged.
+   * The mappings are read by the domain DAL's own query, from the table with
+   * the route index as the migration creates it.
+   */
+  describe("a page subdomain's route", () => {
+    const SOURCE_2 = "22222222-2222-4222-8222-2222222222b2";
+    const BUILD_2 = "33333333-3333-4333-8333-3333333333b2";
+    beforeEach(() => {
+      sqlite.exec(`
+        CREATE TABLE storefront_domains (
+          id text PRIMARY KEY NOT NULL,
+          storefront_id text NOT NULL,
+          hostname text NOT NULL,
+          is_primary integer DEFAULT false NOT NULL,
+          status text DEFAULT 'pending' NOT NULL,
+          cloudflare_domain_id text,
+          error_message text,
+          route_path text,
+          created_at text NOT NULL,
+          updated_at text NOT NULL,
+          deleted_at text
+        );
+        CREATE UNIQUE INDEX storefront_domains_route_path_unique
+          ON storefront_domains (storefront_id, route_path)
+          WHERE deleted_at IS NULL AND route_path IS NOT NULL;
+      `);
+    });
+    const mapDomain = (hostname: string, routePath: string, status = "active") =>
+      sqlite
+        .prepare(
+          `INSERT INTO storefront_domains
+            (id, storefront_id, hostname, status, route_path, created_at, updated_at)
+           VALUES (?, 'storefront-a', ?, ?, ?, 'now', 'now')`,
+        )
+        .run(`domain-${hostname}`, hostname, status, routePath);
+    const domains = () =>
+      sqlite
+        .prepare(
+          "SELECT hostname, route_path AS routePath, status, deleted_at AS deletedAt FROM storefront_domains ORDER BY hostname",
+        )
+        .all();
+    const activeReleaseId = () =>
+      (
+        sqlite
+          .prepare("SELECT active_release_id AS id FROM storefronts WHERE id = 'storefront-a'")
+          .get() as { id: string | null }
+      ).id;
+    /** Home's next draft, published from `files` as the sealed source. */
+    const publishHome = (
+      draft: string,
+      files: ReadonlyArray<{ path: string; content: string }>,
+      sealed: { source: string; build: string } = { source: SOURCE, build: BUILD },
+    ) => {
+      const { release } = sqlite
+        .prepare(
+          "SELECT release_generation AS release FROM storefront_themes WHERE id = 'theme-a'",
+        )
+        .get() as { release: number };
+      const { generation } = sqlite
+        .prepare(
+          "SELECT draft_generation AS generation FROM storefront_theme_templates WHERE id = 'tpl-home'",
+        )
+        .get() as { generation: number };
+      return storefrontThemeDal.publishTemplate({
+        readSourceRevisionFiles: async () => files,
+        listMappedDomainRoutes: () =>
+          storefrontDomainDal.listRouteMappings("storefront-a"),
+        verifyProductionBuild: acceptBuild,
+        deploymentPolicyRequired: true,
+        verifySourceRevision: acceptRevision,
+        storefrontId: "storefront-a",
+        themeId: "theme-a",
+        templateId: "tpl-home",
+        sourceRevisionId: sealed.source,
+        themeBuildId: sealed.build,
+        expectedDraftRevisionId: draft,
+        expectedDraftGeneration: generation,
+        expectedReleaseGeneration: release,
+      });
+    };
+
+    it("refuses a publish whose source no longer has the mapped page, naming the route and the hostname, and writes nothing", async () => {
+      seed();
+      const live = await publishHome("home-d1", sourceWith("/about", "/member"));
+      mapDomain("member.example.com", "/member");
+      saveHomeDraft("home-d2");
+
+      await expect(publishHome("home-d2", sourceWith("/about"))).rejects.toThrow(
+        /^PUBLISH_MAPPED_ROUTE_REMOVED: .*\/member\b.*member\.example\.com/,
+      );
+      expect(releases()).toEqual([{ id: live!.releaseId }]);
+      expect(activeReleaseId()).toBe(live!.releaseId);
+      expect(
+        sqlite
+          .prepare(
+            "SELECT published_revision_id AS published FROM storefront_theme_templates WHERE id = 'tpl-home'",
+          )
+          .get(),
+      ).toEqual({ published: "home-d1" });
+    });
+
+    it("names every mapping the release would break, and only those", async () => {
+      seed();
+      await publishHome("home-d1", sourceWith("/about", "/member", "/docs"));
+      mapDomain("member.example.com", "/member");
+      mapDomain("docs.example.com", "/docs");
+      mapDomain("about.example.com", "/about");
+      saveHomeDraft("home-d2");
+
+      const refusal = await publishHome("home-d2", sourceWith("/about")).then(
+        () => null,
+        (error: Error) => error.message,
+      );
+      expect(refusal).toMatch(/^PUBLISH_MAPPED_ROUTE_REMOVED: /);
+      expect(refusal).toContain("/member (member.example.com)");
+      expect(refusal).toContain("/docs (docs.example.com)");
+      expect(refusal).not.toContain("about.example.com");
+    });
+
+    it("control: publishes while the mapped page is still in the source", async () => {
+      seed();
+      await publishHome("home-d1", sourceWith("/about", "/member"));
+      mapDomain("member.example.com", "/member");
+      saveHomeDraft("home-d2");
+      await expect(
+        publishHome("home-d2", sourceWith("/member")),
+      ).resolves.toMatchObject({ releaseId: expect.any(String) });
+    });
+
+    it("control: publishes once the subdomain's page is cleared, the hostname removed, or its provisioning failed", async () => {
+      for (const release of [
+        "UPDATE storefront_domains SET route_path = NULL",
+        "UPDATE storefront_domains SET deleted_at = 'now'",
+        "UPDATE storefront_domains SET status = 'failed'",
+      ]) {
+        sqlite.exec(`
+          DELETE FROM storefront_domains;
+          DELETE FROM storefront_releases;
+          DELETE FROM storefront_content_publication_items;
+          DELETE FROM storefront_content_publications;
+          DELETE FROM storefront_theme_template_revisions;
+          DELETE FROM storefront_theme_templates;
+          DELETE FROM storefront_theme_revisions;
+          UPDATE storefronts SET active_release_id = NULL;
+          UPDATE storefront_themes SET release_generation = 1, published_source_revision_id = NULL;
+        `);
+        seed();
+        await publishHome("home-d1", sourceWith("/about", "/member"));
+        mapDomain("member.example.com", "/member");
+        saveHomeDraft("home-d2");
+        await expect(
+          publishHome("home-d2", sourceWith("/about")),
+        ).rejects.toThrow(/^PUBLISH_MAPPED_ROUTE_REMOVED: /);
+        sqlite.exec(release);
+        await expect(
+          publishHome("home-d2", sourceWith("/about")),
+        ).resolves.toMatchObject({ releaseId: expect.any(String) });
+      }
+    });
+
+    // Rollback is the way out of a bad release and is never blocked: it
+    // activates a release already sealed, whatever that release's routes.
+    // Driven through the activation the editor's rollback runs
+    // (`activateStorefrontRelease` → `activateReleaseWithDeployment`) with
+    // its DAL ports.
+    it("rolls back to a release that does not have the mapped page, while a publish of that same source is refused", async () => {
+      seed();
+      const manifest = {
+        artifactEntry: "preview/index.html",
+        runtime: {
+          kind: "cloudflare-worker",
+          workerEntry: "runtime/server/index.js",
+          clientAssetsDirectory: "runtime/client",
+        },
+        files: [
+          { path: "runtime/server/index.js", contentType: "application/javascript", sizeBytes: 195, sha256: "0" },
+          { path: "runtime/server/wrangler.json", contentType: "application/json", sizeBytes: 100, sha256: "0" },
+          { path: "runtime/client/assets/app.js", contentType: "application/javascript", sizeBytes: 10, sha256: "0" },
+        ],
+      };
+      sqlite
+        .prepare("UPDATE storefront_theme_builds SET manifest_json = ? WHERE id = ?")
+        .run(JSON.stringify(manifest), BUILD);
+      // The build DAL's own read (getBuildById) selects every column of the
+      // schema; this file's table has only those the publish reads.
+      for (const column of [
+        "input_hash",
+        "dependencies_json",
+        "diagnostics_json",
+        "error_message",
+        "started_at",
+        "completed_at",
+      ]) {
+        sqlite.exec(`ALTER TABLE storefront_theme_builds ADD COLUMN ${column} text`);
+      }
+      // A second source revision, with its own build: the one that adds /member.
+      sqlite
+        .prepare(
+          `INSERT INTO storefront_theme_revisions
+            (id, storefront_id, theme_id, revision_number, message, source, snapshot, created_at, updated_at)
+           VALUES (?, 'storefront-a', 'theme-a', 2, 'Checkpoint', 'publish', '[]', 'now', 'now')`,
+        )
+        .run(SOURCE_2);
+      sqlite
+        .prepare(
+          `INSERT INTO storefront_theme_builds
+            (id, storefront_id, theme_id, source_revision_id, status, artifact_prefix, manifest_json, compiler_id, compiler_version, framework, input_hash_format, toolchain_id, created_at, updated_at)
+           SELECT ?, storefront_id, theme_id, ?, status, 'themes/theme-a/builds/build-b', manifest_json, compiler_id, compiler_version, framework, input_hash_format, toolchain_id, created_at, updated_at
+             FROM storefront_theme_builds WHERE id = ?`,
+        )
+        .run(BUILD_2, SOURCE_2, BUILD);
+
+      // Release 1: no /member. Release 2 adds it, and a hostname takes it.
+      const withoutMember = sourceWith("/about");
+      const release1 = await publishHome("home-d1", withoutMember);
+      saveHomeDraft("home-d2");
+      const release2 = await publishHome(
+        "home-d2",
+        sourceWith("/about", "/member"),
+        { source: SOURCE_2, build: BUILD_2 },
+      );
+      expect(activeReleaseId()).toBe(release2!.releaseId);
+      mapDomain("member.example.com", "/member");
+
+      // A new publish of release 1's source is refused...
+      saveHomeDraft("home-d3");
+      await expect(publishHome("home-d3", withoutMember)).rejects.toThrow(
+        /^PUBLISH_MAPPED_ROUTE_REMOVED: /,
+      );
+      expect(activeReleaseId()).toBe(release2!.releaseId);
+
+      // ...and the rollback to release 1 itself goes through.
+      const deployer = {
+        kind: "sandbox-wrangler" as const,
+        deploy: vi.fn(async () => ({
+          success: true as const,
+          scriptName: "morph-theme-storefront-a",
+          deploymentId: "dep-rollback",
+          durationMs: 1,
+        })),
+      };
+      const r2Bucket = {
+        get: vi.fn(async () => ({
+          text: async () =>
+            JSON.stringify({
+              name: "morph-theme-build-a",
+              main: "index.js",
+              compatibility_date: "2025-09-02",
+              compatibility_flags: ["nodejs_compat"],
+              no_bundle: true,
+            }),
+        })),
+      };
+      const result = await activateReleaseWithDeployment({
+        releaseId: release1!.releaseId,
+        expectedActiveReleaseId: release2!.releaseId,
+        deployer,
+        r2Bucket: r2Bucket as never,
+        ports: {
+          getRelease: async (releaseId) => {
+            const release = await storefrontReleaseDal.getById(
+              "storefront-a",
+              releaseId,
+            );
+            return release
+              ? {
+                  id: release.id,
+                  storefrontId: "storefront-a",
+                  themeId: release.themeId,
+                  sourceRevisionId: release.sourceRevisionId,
+                  themeBuildId: release.themeBuildId,
+                  contentPublicationId: release.contentPublicationId ?? null,
+                }
+              : null;
+          },
+          getBuild: (buildId) => storefrontThemeBuildDal.getBuildById(buildId),
+          activateRelease: (args) => storefrontReleaseDal.activateRelease(args),
+          recordDeployedThemeBuild: (args) =>
+            storefrontReleaseDal.recordDeployedThemeBuild(args),
+        },
+      });
+
+      expect(result).toMatchObject({
+        success: true,
+        releaseId: release1!.releaseId,
+      });
+      expect(activeReleaseId()).toBe(release1!.releaseId);
+      expect(
+        sqlite
+          .prepare(
+            "SELECT source_revision_id AS source, theme_build_id AS build FROM storefront_releases WHERE id = ?",
+          )
+          .get(release1!.releaseId),
+      ).toEqual({ source: SOURCE, build: BUILD });
+      expect(deployer.deploy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          releaseId: release1!.releaseId,
+          themeBuildId: BUILD,
+        }),
+      );
+      // The mapping is site settings, not part of a release: untouched.
+      expect(domains()).toEqual([
+        {
+          hostname: "member.example.com",
+          routePath: "/member",
+          status: "active",
+          deletedAt: null,
+        },
+      ]);
+    });
+  });
+
+  /**
    * PR #495 round 4 (agy, missing test): the page check a publish makes is
    * the recorded framework's, so an Astro Theme's route Document is refused
    * for a page its sealed source does not have.
@@ -8246,6 +8598,7 @@ function Home() {
   ) =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -8513,6 +8866,7 @@ function Home() { return <main>Home</main>; }`;
   const publish = () =>
     storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: revisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: true,
       verifySourceRevision: acceptRevision,
@@ -8739,6 +9093,7 @@ describe("publishing one page after a rollback", () => {
       .get() as { releaseGeneration: number };
     return storefrontThemeDal.publishTemplate({
       readSourceRevisionFiles: workspaceRevisionFiles,
+      listMappedDomainRoutes: noMappedDomainRoutes,
       verifyProductionBuild: acceptBuild,
       deploymentPolicyRequired: !operatorManaged,
       verifySourceRevision: acceptRevision,
@@ -8958,6 +9313,7 @@ describe("publishing one page after a rollback", () => {
         .get() as { releaseGeneration: number };
       return storefrontThemeDal.publishTemplate({
         readSourceRevisionFiles: workspaceRevisionFiles,
+        listMappedDomainRoutes: noMappedDomainRoutes,
         verifyProductionBuild: acceptBuild,
         deploymentPolicyRequired: true,
         verifySourceRevision: acceptRevision,

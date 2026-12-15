@@ -46,6 +46,10 @@ vi.mock("@/lib/storefront/dal/storefront-theme.dal", () => ({
   PUBLISH_SCOPE_CHANGED: "PUBLISH_SCOPE_CHANGED",
   storefrontThemeDal: dal,
 }));
+const domains = vi.hoisted(() => ({ listRouteMappings: vi.fn() }));
+vi.mock("@/lib/storefront/dal/storefront-domain.dal", () => ({
+  storefrontDomainDal: domains,
+}));
 vi.mock("@/lib/storefront/dal/storefront-release.dal", () => ({
   storefrontReleaseDal: releases,
 }));
@@ -222,6 +226,45 @@ describe("publishStorefrontThemeTemplate answers a hidden-section refusal with i
       error: "PUBLISH_BUILD_GUARD_STALE",
       message:
         "Build Preview again: this build predates the current build guard. The existing release is unchanged.",
+    });
+    expect(result).not.toHaveProperty("details");
+  });
+});
+
+/**
+ * Page subdomains: the publish hands `publishTemplate` the storefront's
+ * mapped routes by the domain DAL's own query, and a refusal for a mapped
+ * route the release would remove reaches the author with its code and the
+ * message naming the route and the hostname.
+ */
+describe("a publish that would remove a page a subdomain serves", () => {
+  it("reads the mapped routes of the storefront being published", async () => {
+    const mappings = [{ hostname: "member.example.com", routePath: "/member" }];
+    domains.listRouteMappings.mockResolvedValue(mappings);
+    let read: unknown;
+    dal.publishTemplate.mockImplementation(
+      async (args: { listMappedDomainRoutes: () => Promise<unknown> }) => {
+        read = await args.listMappedDomainRoutes();
+        throw new Error("PUBLISH_BUILD_NOT_READY: stop here");
+      },
+    );
+    await call(input);
+    expect(read).toEqual(mappings);
+    expect(domains.listRouteMappings).toHaveBeenCalledWith(input.storefrontId);
+  });
+
+  it("answers PUBLISH_MAPPED_ROUTE_REMOVED with the message as it was raised", async () => {
+    dal.publishTemplate.mockRejectedValue(
+      new Error(
+        "PUBLISH_MAPPED_ROUTE_REMOVED: This release no longer has the page /member (member.example.com) that a subdomain serves. Nothing was published.",
+      ),
+    );
+    const result = await call(input);
+    expect(result).toMatchObject({
+      success: false,
+      error: "PUBLISH_MAPPED_ROUTE_REMOVED",
+      message:
+        "This release no longer has the page /member (member.example.com) that a subdomain serves. Nothing was published.",
     });
     expect(result).not.toHaveProperty("details");
   });
