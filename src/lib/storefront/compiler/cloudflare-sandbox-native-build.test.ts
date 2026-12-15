@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Node, not jsdom: jsdom's TextEncoder makes a Uint8Array of another realm,
 // which the runner's byte reader (`instanceof Uint8Array`) does not take.
+import { sandboxPackAware } from "./sandbox-file-sink.test-support";
 import { sandboxListingAnswerForTest } from "./theme-build-outputs.test-support";
 import { NATIVE_PROOF_VERSION } from "../theme-framework/native-start-proof";
 import { describe, expect, it, vi } from "vitest";
@@ -215,7 +216,7 @@ function fakeSandbox(
     destroy: vi.fn(async () => {}),
   };
   const runner = new CloudflareSandboxViteThemeBuildRunner({
-    sandboxProvider: { getSandbox: async () => session },
+    sandboxProvider: { getSandbox: async () => sandboxPackAware(session, { text: true }) },
   });
   return { runner, files, commands };
 }

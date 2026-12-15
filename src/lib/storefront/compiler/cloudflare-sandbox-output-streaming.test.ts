@@ -1,6 +1,11 @@
 // @vitest-environment node
 // Node, not jsdom: jsdom's TextEncoder makes a Uint8Array of another realm,
 // which the runner's byte reader (`instanceof Uint8Array`) does not take.
+import { createHash } from "node:crypto";
+import {
+  countedSandbox,
+  sandboxPackAware,
+} from "./sandbox-file-sink.test-support";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({ env: {} }));
@@ -162,12 +167,15 @@ function platformContainer(
     }) as never,
     destroy,
   };
+  // Counted above the packs: what a container would be asked. The stand-in
+  // below still records one read and one write per file.
+  const counted = countedSandbox(sandboxPackAware(session, { text: true }));
   const runner = new CloudflareSandboxViteThemeBuildRunner({
-    sandboxProvider: { getSandbox: async () => session },
+    sandboxProvider: { getSandbox: async () => counted.session },
   });
   const distReads = () =>
     reads.paths.filter((path) => path.startsWith("/workspace/dist/"));
-  return { runner, session, reads, destroy, distReads };
+  return { runner, session, reads, destroy, distReads, calls: counted };
 }
 
 function manyFiles(): Map<string, Uint8Array> {
@@ -236,6 +244,56 @@ describe("the Sandbox runner's platform build output", () => {
     await result.release?.();
     await result.release?.();
     expect(container.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the container a few hundred times for 5000 binary files in and 5000 files out, not ten thousand", async () => {
+    // Every call to the container is a request of the invocation, which may
+    // make 10,000 in all; 5000 fetches of the binary files and 5000 puts of
+    // the outputs are already that many, so the container's share must be
+    // small. (design: one build invocation, see sandbox-packed-reader.ts.)
+    const dist = manyFiles();
+    const container = platformContainer(dist);
+    const images = Array.from({ length: 5000 }, (_, index) => {
+      const bytes = bytesOf(index, 300);
+      return {
+        bytes,
+        digest: createHash("sha256").update(bytes).digest("hex"),
+      };
+    });
+    const byDigest = new Map(images.map((image) => [image.digest, image.bytes]));
+    let loads = 0;
+
+    const result = succeeded(
+      await container.runner.run({
+        ...platformInput(),
+        binaryFiles: images.map((image, index) => ({
+          path: `public/images/d-${index % 400}/i-${index}.png`,
+          digest: image.digest,
+          sizeBytes: image.bytes.byteLength,
+          mimeType: "image/png",
+        })),
+        readBinaryFile: async (digest) => {
+          loads += 1;
+          return byDigest.get(digest)!;
+        },
+      }),
+    );
+    const duringRun = container.calls.total();
+    expect(loads).toBe(5000);
+    expect(duringRun).toBeLessThan(400);
+
+    const store = new FakeThemeBuildArtifactStore();
+    const { manifest } = await store.persistBuildArtifacts({
+      build: storeBuild,
+      buildInput: storeInput,
+      artifacts: result.artifacts,
+      runnerManifest: result.manifestJson,
+    });
+    expect(manifest.filesCount).toBe(FILES);
+    // Each file was still read, and held to the listing, exactly once.
+    expect(container.distReads()).toHaveLength(FILES);
+    expect(container.calls.total() - duringRun).toBeLessThan(200);
+    await result.release?.();
   });
 
   it("defaults to 5000 files, 300 MB in all and 25 MiB a file", () => {
@@ -490,11 +548,12 @@ function nativeContainer(
     }) as never,
     destroy,
   };
+  const counted = countedSandbox(sandboxPackAware(session, { text: true }));
   const runner = new CloudflareSandboxViteThemeBuildRunner({
-    sandboxProvider: { getSandbox: async () => session },
+    sandboxProvider: { getSandbox: async () => counted.session },
     ...options.limits,
   });
-  return { runner, files, reads, destroy };
+  return { runner, files, reads, destroy, calls: counted };
 }
 
 describe("the Sandbox runner's native build output", () => {
@@ -534,6 +593,8 @@ describe("the Sandbox runner's native build output", () => {
     });
 
     expect(manifest.filesCount).toBe(result.artifacts.length);
+    // A few hundred calls to the container in all, not one per file.
+    expect(container.calls.total()).toBeLessThan(600);
     expect(container.reads.bytes - readDuringRun).toBeGreaterThanOrEqual(
       assetBytes,
     );

@@ -1,5 +1,6 @@
 // @vitest-environment node
 // Node, not jsdom: the runner's byte reader takes this realm's Uint8Array.
+import { sandboxPackAware } from "./sandbox-file-sink.test-support";
 import { heldThemeBuildArtifacts } from "./theme-build-artifact-file.test-support";
 import { sandboxListingAnswerForTest } from "./theme-build-outputs.test-support";
 import { describe, expect, it, vi } from "vitest";
@@ -286,7 +287,7 @@ function fakeSandbox(
     destroy: vi.fn(async () => {}),
   };
   const runner = new CloudflareSandboxViteThemeBuildRunner({
-    sandboxProvider: { getSandbox: async () => session },
+    sandboxProvider: { getSandbox: async () => sandboxPackAware(session, { text: true }) },
     ...options,
   });
   return { runner, files, commands };

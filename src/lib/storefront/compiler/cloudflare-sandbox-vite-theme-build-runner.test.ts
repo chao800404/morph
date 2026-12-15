@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { sandboxPackAware } from "./sandbox-file-sink.test-support";
 import {
   routeRecordAnswerFor,
   routeRecordKindAnswer,
@@ -189,7 +190,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
   it("orchestrates build inside isolated Cloudflare Sandbox container with pinned toolchain, official readFile contract, and /workspace containment", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -306,7 +307,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       }),
     });
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: provider,
@@ -551,7 +552,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         }) as any,
       });
       const runner = new CloudflareSandboxViteThemeBuildRunner({
-        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+        sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
       });
       const result = await runner.run(
         createInput([...START_FILES, ...(answers.files ?? [])], {
@@ -859,7 +860,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
   it("blocks path traversal escape before files are sent to sandbox", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -886,7 +887,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
   it("refuses an ignored-name file whose path escapes the workspace, before the sandbox", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: provider,
@@ -908,7 +909,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
   it("blocks theme virtual files located inside node_modules before sandbox is acquired", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -943,7 +944,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
   it("rejects compiler identity mismatch", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -983,7 +984,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     });
 
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -1143,7 +1144,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         }) + "\n";
       const mock = failingStartSandbox(record, 0);
       const runner = new CloudflareSandboxViteThemeBuildRunner({
-        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+        sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
       });
 
       const result = await runner.run(ssgInput());
@@ -1185,7 +1186,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     it("fails a Start build that exited 0 when its record is too large to read, without reading it", async () => {
       const mock = failingStartSandbox("x", 0, 2 * 1024 * 1024);
       const runner = new CloudflareSandboxViteThemeBuildRunner({
-        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+        sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
       });
 
       const result = await runner.run(ssgInput());
@@ -1209,7 +1210,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       async (_label, record) => {
         const mock = failingStartSandbox(record, 0);
         const runner = new CloudflareSandboxViteThemeBuildRunner({
-          sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+          sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
         });
 
         const result = await runner.run(ssgInput());
@@ -1228,7 +1229,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         }) + "\n";
       const mock = failingStartSandbox(record);
       const runner = new CloudflareSandboxViteThemeBuildRunner({
-        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+        sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
       });
 
       const result = await runner.run(ssgInput());
@@ -1272,7 +1273,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     it("keeps the build's own error when no content read was refused", async () => {
       const mock = failingStartSandbox(undefined);
       const runner = new CloudflareSandboxViteThemeBuildRunner({
-        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+        sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
       });
 
       const result = await runner.run(ssgInput());
@@ -1310,11 +1311,11 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         .fn()
         .mockImplementationOnce(async () => {
           order.push("acquire 1");
-          return failed.session;
+          return sandboxPackAware(failed.session, { text: true });
         })
         .mockImplementationOnce(async () => {
           order.push("acquire 2");
-          return started.session;
+          return sandboxPackAware(started.session, { text: true });
         }),
     };
     const stillRunning = vi.fn(async () => true);
@@ -1390,8 +1391,8 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     const provider: CloudflareSandboxProvider = {
       getSandbox: vi
         .fn()
-        .mockResolvedValueOnce(failed.session)
-        .mockResolvedValueOnce(started.session),
+        .mockResolvedValueOnce(sandboxPackAware(failed.session, { text: true }))
+        .mockResolvedValueOnce(sandboxPackAware(started.session, { text: true })),
     };
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: provider,
@@ -1441,7 +1442,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       })),
     });
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: provider,
@@ -1472,7 +1473,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       }),
     });
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: provider,
@@ -1533,7 +1534,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         manifestHash: "e".repeat(64),
       });
       const runner = new CloudflareSandboxViteThemeBuildRunner({
-        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+        sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
       });
 
       const result = await runner.run(createInput(source));
@@ -1556,7 +1557,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     it("links this build's workspace to the recorded toolchain and builds with its Vite", async () => {
       const mock = createMockSandbox();
       const runner = new CloudflareSandboxViteThemeBuildRunner({
-        sandboxProvider: { getSandbox: vi.fn(async () => mock.session) },
+        sandboxProvider: { getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })) },
       });
 
       const result = await runner.run(createInput(source));
@@ -1600,7 +1601,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     });
 
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -1634,7 +1635,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       }),
     });
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
     const runner = new CloudflareSandboxViteThemeBuildRunner({
       sandboxProvider: provider,
@@ -1701,7 +1702,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     });
 
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -1744,7 +1745,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     });
 
     const provider: CloudflareSandboxProvider = {
-      getSandbox: vi.fn(async () => mock.session),
+      getSandbox: vi.fn(async () => sandboxPackAware(mock.session, { text: true })),
     };
 
     const runner = new CloudflareSandboxViteThemeBuildRunner({
@@ -1781,7 +1782,9 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
   const loadGeneratedEnforcer = async (command: "build" | "serve") => {
     const mock = createMockSandbox();
     const runner = new CloudflareSandboxViteThemeBuildRunner({
-      sandboxProvider: { getSandbox: async () => mock.session },
+      sandboxProvider: {
+        getSandbox: async () => sandboxPackAware(mock.session, { text: true }),
+      },
       sandboxBinding: {},
     });
     await runner.run(
@@ -1832,7 +1835,9 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     // with server.fs, and left unset it guesses a root. The config states it.
     const mock = createMockSandbox();
     const runner = new CloudflareSandboxViteThemeBuildRunner({
-      sandboxProvider: { getSandbox: async () => mock.session },
+      sandboxProvider: {
+        getSandbox: async () => sandboxPackAware(mock.session, { text: true }),
+      },
       sandboxBinding: {},
     });
     await runner.run(

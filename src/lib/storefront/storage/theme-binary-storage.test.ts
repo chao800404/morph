@@ -321,6 +321,31 @@ const latestManifest = () => {
     : null;
 };
 
+const latestRevisionNumber = () =>
+  (
+    sqlite
+      .prepare(
+        "SELECT MAX(revision_number) AS n FROM storefront_theme_revisions",
+      )
+      .get() as { n: number }
+  ).n;
+
+/** A source save that writes a revision of the workspace as it is now. */
+const revisionOfWorkspace = () =>
+  d1ThemeSourceStore.saveFile(
+    STORE,
+    THEME,
+    "src/routes/index.tsx",
+    "export default 2;",
+    "text/typescript",
+    {
+      expectedSourceGeneration: generation(),
+      expectedFileId: "file-route",
+      expectedVersion: 1,
+      createRevision: true,
+    },
+  );
+
 const upload = (
   path: string,
   bytes: Uint8Array,
@@ -653,6 +678,70 @@ describe("revisions of a workspace with binary files", () => {
       // Caught by the blob store's own read; the materializer checks again
       // for stores that do not.
     ).rejects.toThrow("THEME_SOURCE_BLOB_INTEGRITY_FAILURE");
+  });
+
+  it("reads a blob once per digest when a revision is read back, however many files name it", async () => {
+    seedSource();
+    const shared = png(40);
+    await upload("public/images/a.png", shared);
+    await upload("public/images/b.png", shared, generation());
+    await upload("public/images/c.png", shared, generation());
+    await upload("public/images/other.png", png(40, 3), generation());
+    await revisionOfWorkspace();
+    const gets: string[] = [];
+    const counting = {
+      putImmutable: async () => {},
+      getImmutable: async (digest: string) => {
+        gets.push(digest);
+        return r2.objects.get(`theme-source/${digest}`) ?? null;
+      },
+    };
+    const revision = await createD1ThemeRevisionStore({
+      blobStore: counting,
+    }).materializeRevisionByNumber(STORE, THEME, latestRevisionNumber());
+
+    // Five files, three blobs: a read is a request to the blob store, and an
+    // invocation has a bounded number of them.
+    expect(revision.snapshot.map((file) => file.path).sort()).toEqual([
+      "public/images/a.png",
+      "public/images/b.png",
+      "public/images/c.png",
+      "public/images/other.png",
+      "src/routes/index.tsx",
+    ]);
+    expect(gets).toHaveLength(3);
+    expect(new Set(gets).size).toBe(3);
+    for (const path of ["a", "b", "c"]) {
+      expect(
+        revision.snapshot.find(
+          (file) => file.path === `public/images/${path}.png`,
+        ),
+      ).toMatchObject({ encoding: "binary", blobDigest: sha256(shared) });
+    }
+  });
+
+  it("refuses every file of a blob that does not hash to its digest, read once", async () => {
+    seedSource();
+    const shared = png(40);
+    await upload("public/images/a.png", shared);
+    await upload("public/images/b.png", shared, generation());
+    await revisionOfWorkspace();
+    let gets = 0;
+    const trusting = {
+      putImmutable: async () => {},
+      getImmutable: async (digest: string) => {
+        gets += 1;
+        return digest === sha256(shared)
+          ? png(40, 9)
+          : (r2.objects.get(`theme-source/${digest}`) ?? null);
+      },
+    };
+    await expect(
+      createD1ThemeRevisionStore({
+        blobStore: trusting,
+      }).materializeRevisionByNumber(STORE, THEME, latestRevisionNumber()),
+    ).rejects.toThrow(/SOURCE_BLOB_DIGEST_MISMATCH: .*"public\/images\/a\.png"/);
+    expect(gets).toBeLessThanOrEqual(2);
   });
 
   it("checks the bytes itself when a blob store does not", async () => {

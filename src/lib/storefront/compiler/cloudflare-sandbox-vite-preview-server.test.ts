@@ -1,4 +1,9 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
+import {
+  countedSandbox,
+  sandboxPackAware,
+} from "./sandbox-file-sink.test-support";
 import {
   routeRecordAnswerFor,
   routeRecordKindAnswer,
@@ -384,7 +389,7 @@ const startWith = (
   >[0] = {},
 ) => {
   const server = new CloudflareSandboxVitePreviewServer({
-    sandboxProvider: { getSandbox: async () => harness.session },
+    sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
     sandboxBinding: {},
     ...options,
   });
@@ -403,7 +408,8 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     // docs/astro-theme-plan.md 5.2.5: the same by-reference path as public/.
     const harness = createSession("ready");
     const hero = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3, 250, 251]);
-    const digest = "e".repeat(64);
+    // Its real digest: the container holds what it lays out to it.
+    const digest = createHash("sha256").update(hero).digest("hex");
     const result = await startWith(harness, {
       files: [
         ...THEME,
@@ -422,6 +428,53 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     );
     const stagedAs = [...harness.encodings.entries()].filter(([, encoding]) => encoding === "base64");
     expect(stagedAs.length).toBeGreaterThan(0);
+  });
+
+  it("lays out a Theme of 5000 binary files in a few hundred container calls, not a call a file", async () => {
+    // A start is one invocation, with 10,000 requests to make in all; the
+    // 5000 fetches of the files' bytes are already half of them.
+    const harness = createSession("ready");
+    const counted = countedSandbox(
+      sandboxPackAware(harness.session, { text: true }),
+    );
+    const images = Array.from({ length: 5000 }, (_, index) => {
+      const bytes = new Uint8Array(300).fill(index % 251);
+      bytes.set([0x89, 0x50, 0x4e, 0x47, 0xff]);
+      new DataView(bytes.buffer).setUint32(8, index);
+      return {
+        path: `public/images/d-${index % 400}/i-${index}.png`,
+        bytes,
+        digest: createHash("sha256").update(bytes).digest("hex"),
+      };
+    });
+    const byDigest = new Map(images.map((image) => [image.digest, image.bytes]));
+    let loads = 0;
+    const result = await startWith(
+      harness,
+      {
+        files: [
+          ...THEME,
+          ...images.map((image) => ({
+            path: image.path,
+            binary: { digest: image.digest, sizeBytes: image.bytes.byteLength },
+          })),
+        ] as never,
+        loadBinary: async (ref) => {
+          loads += 1;
+          return byDigest.get(ref.digest)!;
+        },
+      },
+      { sandboxProvider: { getSandbox: async () => counted.session } },
+    );
+    expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+    expect(loads).toBe(5000);
+    expect(counted.total()).toBeLessThan(600);
+    // Each file is in the workspace as its own bytes.
+    for (const image of [images[0]!, images[2500]!, images[4999]!]) {
+      expect(harness.written.get(`/workspace/${image.path}`)).toBe(
+        Buffer.from(image.bytes).toString("base64"),
+      );
+    }
   });
 
   it("puts no Morph credential into the container, even if handed one", async () => {
@@ -853,7 +906,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
   it("revokes the URL before it stops supervising the process", async () => {
     const harness = createSession("ready");
     const server = new CloudflareSandboxVitePreviewServer({
-      sandboxProvider: { getSandbox: async () => harness.session },
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
       sandboxBinding: {},
     });
 
@@ -896,7 +949,7 @@ describe("checking on a preview someone is watching", () => {
         },
       ];
     const server = new CloudflareSandboxVitePreviewServer({
-      sandboxProvider: { getSandbox: async () => harness.session },
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
     });
 
     await expect(
@@ -918,7 +971,7 @@ describe("checking on a preview someone is watching", () => {
     (harness.session as { getExposedPorts?: unknown }).getExposedPorts =
       async () => [];
     const server = new CloudflareSandboxVitePreviewServer({
-      sandboxProvider: { getSandbox: async () => harness.session },
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
     });
 
     await expect(
@@ -945,7 +998,7 @@ describe("checking on a preview someone is watching", () => {
         },
       ];
     const server = new CloudflareSandboxVitePreviewServer({
-      sandboxProvider: { getSandbox: async () => harness.session },
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
     });
 
     await expect(
@@ -972,7 +1025,7 @@ describe("checking on a preview someone is watching", () => {
     (harness.session as { listProcesses?: unknown }).listProcesses =
       async () => [viteProcess("exited")];
     const server = new CloudflareSandboxVitePreviewServer({
-      sandboxProvider: { getSandbox: async () => harness.session },
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
     });
 
     await expect(
@@ -992,7 +1045,7 @@ describe("checking on a preview someone is watching", () => {
         throw new Error("container is gone");
       };
     const server = new CloudflareSandboxVitePreviewServer({
-      sandboxProvider: { getSandbox: async () => harness.session },
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
     });
 
     await expect(
@@ -2255,7 +2308,7 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       }
     });
     ctx.server = new CloudflareSandboxVitePreviewServer({
-      sandboxProvider: { getSandbox: async () => harness.session },
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(harness.session, { text: true }) },
       sandboxBinding: {},
       ...retryOptions({
         now: time.now,
@@ -2840,7 +2893,7 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
     const otherTab = (
       ctx: Setup,
       getSandbox: PreviewServerProvider["getSandbox"] = async () =>
-        ctx.harness.session,
+        sandboxPackAware(ctx.harness.session, { text: true }),
     ) =>
       new CloudflareSandboxVitePreviewServer({
         sandboxProvider: { getSandbox },
@@ -3007,7 +3060,10 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
         guarded: false,
         onPause: async (ctx) => {
           b = await otherTab(ctx, async (_binding, id) =>
-            id === "preview-2" ? other.session : ctx.harness.session,
+            sandboxPackAware(
+              id === "preview-2" ? other.session : ctx.harness.session,
+              { text: true },
+            ),
           ).start(startInput("preview-2"));
           otherAfterB = containerSnapshot(other);
         },
@@ -3044,7 +3100,10 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
         guarded: false,
         onPause: async (ctx) => {
           await otherTab(ctx, async (_binding, id) =>
-            id === "preview-2" ? other.session : ctx.harness.session,
+            sandboxPackAware(
+              id === "preview-2" ? other.session : ctx.harness.session,
+              { text: true },
+            ),
           ).stop("preview-2");
         },
       });
@@ -3181,14 +3240,22 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
             }
             retryStagingWrites += 1;
             if (
-              (point === "staging" && retryStagingWrites === 1) ||
-              (point === "fence" &&
-                retryStagingWrites === cleanA.stagingWrites)
+              point === "fence" &&
+              retryStagingWrites === cleanA.stagingWrites
             ) {
               await claimByB();
             }
           },
         );
+        // Staging files travel several to a container step (a pack), so
+        // "between two staging writes" is after the first such step of the
+        // retry: the stand-in sees a pack as one write per file, and a claim
+        // made from one of those would be inside A's step, not after it.
+        (
+          s.harness.session as { afterPackStep?: () => Promise<void> }
+        ).afterPackStep = async () => {
+          if (point === "staging" && retrying && !claimed) await claimByB();
+        };
         const setSleepAfter = s.harness.session.setSleepAfter!.bind(
           s.harness.session,
         );
@@ -6690,7 +6757,11 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
           ...START_THEME,
           {
             path: "src/routes/hero.png",
-            binary: { digest: "e".repeat(64), sizeBytes: image.byteLength },
+            // Its real digest: the container holds what it lays out to it.
+            binary: {
+              digest: createHash("sha256").update(image).digest("hex"),
+              sizeBytes: image.byteLength,
+            },
           },
         ],
         loadBinary: async () => image,
