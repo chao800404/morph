@@ -13,6 +13,7 @@ import { mayPreview } from "./build-preview/build-preview-capability";
 import { normalizeStorefrontHostname } from "./storefront-hostname";
 import {
   apiRoutes,
+  auditStaffAccess,
   dispatchApi,
   staffScopes,
   type ApiRoute,
@@ -166,7 +167,12 @@ function validHost(host: string) {
   return !host.includes(":") && normalizeStorefrontHostname(host) === host;
 }
 
-async function redeem(request: Request, site: string, url: URL) {
+async function redeem(
+  request: Request,
+  site: string,
+  url: URL,
+  credentialId: string,
+) {
   const code = url.searchParams.get("code");
   if (!code || !validSecret.test(code)) return refuse();
   const now = Date.now();
@@ -200,7 +206,7 @@ async function redeem(request: Request, site: string, url: URL) {
   if (
     ttl < 1 ||
     !(await dal.issueGrant({
-      id: crypto.randomUUID(),
+      id: credentialId,
       flow: exchange.flow,
       tokenHash: await hash(token),
       sessionId: exchange.sessionId,
@@ -263,37 +269,22 @@ export async function staffRequest(
     canonicalStorefrontPath(url.pathname) === url.pathname
   ) {
     if (request.method === "GET" && url.pathname === prefix + "begin") {
-      if (
-        request.headers.get("sec-fetch-mode") !== "navigate" ||
-        request.headers.get("sec-fetch-dest") !== "document"
-      )
-        return refuse();
-      const path = localPath(url.searchParams.get("return") ?? "/");
-      if (!path || !app.startsWith("https://") || app === url.origin)
-        return refuse();
-      const pending = (request.headers.get("cookie") ?? "")
-        .split(";")
-        .filter((entry) => entry.trim().startsWith(binderPrefix));
-      const stale = pending
-        .map((entry) => entry.trim().split("=")[0]!)
-        .filter((name) => validSecret.test(name.slice(binderPrefix.length)))
-        .slice(0, Math.max(0, pending.length - 7));
-      const flow = secret(),
-        binder = secret();
-      const location = new URL("/staff-access/authorize", app);
-      location.search = new URLSearchParams({
-        flow,
-        host: url.hostname,
-        binder_hash: await hash(binder),
-        return: path,
-      }).toString();
-      return redirect(location.href, [
-        ...stale.map((name) => cookie(name, "", 0)),
-        cookie(binderPrefix + flow, binder, 120),
-      ]);
+      const response = await begin(request, url, app);
+      auditStaffAccess(request, site, "staff.begin", response.status, null);
+      return response;
     }
-    if (request.method === "GET" && url.pathname === prefix + "redeem")
-      return redeem(request, site, url);
+    if (request.method === "GET" && url.pathname === prefix + "redeem") {
+      const credentialId = crypto.randomUUID();
+      const response = await redeem(request, site, url, credentialId);
+      auditStaffAccess(
+        request,
+        site,
+        "staff.redeem",
+        response.status,
+        response.status === 303 ? credentialId : null,
+      );
+      return response;
+    }
   }
   return dispatchApi(
     request,
@@ -305,4 +296,35 @@ export async function staffRequest(
     },
     routes,
   );
+}
+
+async function begin(request: Request, url: URL, app: string) {
+  if (
+    request.headers.get("sec-fetch-mode") !== "navigate" ||
+    request.headers.get("sec-fetch-dest") !== "document"
+  )
+    return refuse();
+  const path = localPath(url.searchParams.get("return") ?? "/");
+  if (!path || !app.startsWith("https://") || app === url.origin)
+    return refuse();
+  const pending = (request.headers.get("cookie") ?? "")
+    .split(";")
+    .filter((entry) => entry.trim().startsWith(binderPrefix));
+  const stale = pending
+    .map((entry) => entry.trim().split("=")[0]!)
+    .filter((name) => validSecret.test(name.slice(binderPrefix.length)))
+    .slice(0, Math.max(0, pending.length - 7));
+  const flow = secret(),
+    binder = secret();
+  const location = new URL("/staff-access/authorize", app);
+  location.search = new URLSearchParams({
+    flow,
+    host: url.hostname,
+    binder_hash: await hash(binder),
+    return: path,
+  }).toString();
+  return redirect(location.href, [
+    ...stale.map((name) => cookie(name, "", 0)),
+    cookie(binderPrefix + flow, binder, 120),
+  ]);
 }

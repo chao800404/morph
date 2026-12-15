@@ -117,6 +117,24 @@ function auditOrigin(headers: Headers) {
   return "invalid";
 }
 
+export function auditStaffAccess(
+  request: Request,
+  storefrontId: string,
+  route: "staff.begin" | "staff.redeem" | "staff.page",
+  status: number,
+  credentialId: string | null,
+) {
+  const event: Audit = {
+    storefrontId,
+    credentialId,
+    route,
+    method: request.method,
+    origin: auditOrigin(request.headers),
+    status,
+  };
+  console.info("[storefront-api]", JSON.stringify(event));
+}
+
 export function grantCookie(r: Request) {
   const matches = (r.headers.get("cookie") ?? "")
     .split(";")

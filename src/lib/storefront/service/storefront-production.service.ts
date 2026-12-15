@@ -1,6 +1,6 @@
 import { protectedPath } from "../staff-paths";
 import { isRootServiceWorkerRequest, isPlatformPath, retireRootServiceWorker } from "../storefront-path";
-import { dispatchApi, grantCookie } from "./storefront-api";
+import { auditStaffAccess, dispatchApi, grantCookie } from "./storefront-api";
 import { independentPublicHtml } from "../theme-framework/native-start-ssg";
 import { applyLibrarySvgHeaders } from "@/lib/asset/svg-delivery";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
@@ -421,6 +421,31 @@ export class StorefrontProductionService {
       return retireRootServiceWorker();
     }
 
+    if (resolved.staffPaths?.length && protectedPath(url.pathname, resolved.staffPaths)) {
+      const token = grantCookie(request);
+      const valid = token && url.protocol === "https:" && !url.port &&
+        url.hostname === resolved.hostname && !request.headers.has("authorization")
+        && await this.options.verifyStaff?.(token, resolved.storefrontId, resolved.hostname);
+      if (!valid) {
+        const headers = new Headers({ "cache-control": "private, no-store", vary: "Cookie, Authorization" });
+        if (request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate") {
+          const begin = new URL("/__morph/staff-auth/begin", url.origin);
+          begin.searchParams.set("return", url.pathname + url.search);
+          headers.set("location", begin.href);
+          auditStaffAccess(request, resolved.storefrontId, "staff.page", 303, null);
+          return new Response(null, { status: 303, headers });
+        }
+        auditStaffAccess(request, resolved.storefrontId, "staff.page", 401, null);
+        return new Response(null, { status: 401, headers });
+      }
+      const response = await this.serveResolved(request, url, resolved);
+      auditStaffAccess(request, resolved.storefrontId, "staff.page", response.status, valid.credentialId);
+      return privateSameOriginResponse(response);
+    }
+    return this.serveResolved(request, url, resolved);
+  }
+
+  private async serveResolved(request: Request, url: URL, resolved: ResolvedStorefrontHost): Promise<Response> {
     if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
       const authPath = url.pathname.slice("/api/auth".length);
       const allowed =
@@ -537,27 +562,6 @@ export class StorefrontProductionService {
       return this.servePublishedMedia(request, mediaAssetId, resolved);
     }
 
-    if (resolved.staffPaths?.length && protectedPath(url.pathname, resolved.staffPaths)) {
-      const token = grantCookie(request);
-      const valid = token && url.protocol === "https:" && !url.port &&
-        url.hostname === resolved.hostname && !request.headers.has("authorization")
-        && await this.options.verifyStaff?.(token, resolved.storefrontId, resolved.hostname);
-      if (!valid) {
-        const headers = new Headers({ "cache-control": "private, no-store", vary: "Cookie, Authorization" });
-        if (request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate") {
-          const begin = new URL("/__morph/staff-auth/begin", url.origin);
-          begin.searchParams.set("return", url.pathname + url.search);
-          headers.set("location", begin.href);
-          return new Response(null, { status: 303, headers });
-        }
-        return new Response(null, { status: 401, headers });
-      }
-      return privateSameOriginResponse(await this.serveTheme(request, url, resolved));
-    }
-    return this.serveTheme(request, url, resolved);
-  }
-
-  private async serveTheme(request: Request, url: URL, resolved: ResolvedStorefrontHost): Promise<Response> {
     if (resolved.manifest.compilerId === "astro-native" &&
         resolved.manifest.runtime?.kind !== "cloudflare-worker") {
       return serveStaticAstro(request, {

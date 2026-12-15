@@ -918,3 +918,15 @@ it("guards release prefixes before serving assets or rendering the Theme", async
   expect(bucket.get).not.toHaveBeenCalled();
   expect((await core.handleRequest(req("/membership"))).status).toBe(200);
 });
+
+it("does not serve the retirement script for a normal resource or non-GET", async () => {
+  const { service: core } = service();
+  const res = await core.handleRequest(
+    req("/ordinary", { headers: { "Service-Worker": "not-script" } }),
+  );
+  expect(await res.text()).toBe("rendered by the Theme Worker");
+  const post = await core.handleRequest(
+    req("/sw.js", { method: "POST", headers: { "Service-Worker": "script" } }),
+  );
+  expect(await post.text()).not.toContain("registration.unregister");
+});

@@ -34,7 +34,12 @@ export function isServiceWorkerRequest(request: Request) {
 }
 
 export function isRootServiceWorkerRequest(request: Request, path: string) {
-  return path.lastIndexOf("/") === 0 && isServiceWorkerRequest(request);
+  return (
+    request.method === "GET" &&
+    path.lastIndexOf("/") === 0 &&
+    (request.headers.get("service-worker")?.toLowerCase() === "script" ||
+      request.headers.get("sec-fetch-dest") === "serviceworker")
+  );
 }
 
 // A failed update leaves an installed worker in control. Replace it with

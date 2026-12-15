@@ -4192,7 +4192,7 @@ export const storefrontThemeDal = {
           // D3 (M3b): judged on this build's source revision with the plan
           // the build guarded its pages by, and the guard it records.
           judged = await findAstroPublishHiddenSectionProblems({
-            files: sealedFiles,
+            files: await data.readSourceRevisionFiles(sourceRevisionId),
             buildGuardVersion: buildAstroHideGuardVersion(
               build.compilerVersion,
             ),
@@ -4209,7 +4209,7 @@ export const storefrontThemeDal = {
           });
         } else if (sourceChecked.length > 0) {
           const revisionFiles =
-            sealedFiles;
+            await data.readSourceRevisionFiles(sourceRevisionId);
           const textFiles = revisionFiles.filter(
             (file): file is { path: string; content: string } =>
               typeof file.content === "string",
