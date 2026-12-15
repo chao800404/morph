@@ -201,6 +201,71 @@ describe("an Astro Live Preview workspace", () => {
     ]);
   });
 
+  it("does not take an adapter option or a proxy from a comment", () => {
+    const config = astroConfig()
+      .replace('imageService: "passthrough", ', "")
+      .replace(
+        "export default defineConfig({",
+        '// imageService: "compile"\n// server: { proxy: {} }\nexport default defineConfig({',
+      );
+    const plan = planAstroPreviewWorkspace(
+      input(astroThemeFiles({ config })),
+    );
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    expect(plan.previewWarnings).toEqual([]);
+  });
+
+  it("warns about a proxy declared in the Astro config", () => {
+    const plan = planAstroPreviewWorkspace(
+      input(
+        astroThemeFiles({
+          config: astroConfig(
+            'vite: { server: { proxy: { "/api": "http://127.0.0.1:9" } } },',
+          ),
+        }),
+      ),
+    );
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    expect(plan.previewWarnings).toContainEqual(
+      expect.objectContaining({
+        path: "astro.config.mjs",
+        message: expect.stringContaining("server.proxy"),
+      }),
+    );
+  });
+
+  it("leaves example variables and .npmrc out of the preview, with a warning", () => {
+    const plan = planAstroPreviewWorkspace(
+      input(
+        astroThemeFiles({
+          extra: [
+            { path: ".npmrc", content: "//registry/:_authToken=secret-token" },
+            { path: ".env.example", content: "SECRET=1" },
+          ],
+        }),
+      ),
+    );
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const paths = plan.workspaceFiles.map((file) =>
+      file.path.replace(/^\/workspace\//, ""),
+    );
+    expect(paths).not.toContain(".npmrc");
+    expect(paths).not.toContain(".env.example");
+    expect(plan.previewWarnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: ".npmrc",
+          message: expect.stringContaining("ignores"),
+        }),
+        expect.objectContaining({
+          path: ".env.example",
+          message: expect.stringContaining("ignores"),
+        }),
+      ]),
+    );
+    expect(JSON.stringify(plan.previewWarnings)).not.toContain("secret-token");
+  });
+
   it("changes its fingerprint with any byte of the project", () => {
     const one = planned(astroThemeFiles()).plan.workspaceFingerprint;
     const two = planned(

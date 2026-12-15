@@ -5,7 +5,9 @@ import {
   NATIVE_EMITTED_WORKER_CONFIG_LABEL,
   NATIVE_WRANGLER_CONFIG_PATH,
   checkNativeWranglerConfig,
+  nativeProjectFileWarnings,
   planNativeWranglerConfig,
+  refuseNativeProjectFileLeaks,
   refuseNativeProjectFiles,
 } from "./cloudflare-native-build";
 import { parseJsonc } from "./jsonc";
@@ -827,13 +829,44 @@ describe("project files a contract build refuses", () => {
     [".env", "NATIVE_SECRET_UNMAPPED"],
     [".env.local", "NATIVE_SECRET_UNMAPPED"],
     [".env.production", "NATIVE_SECRET_UNMAPPED"],
-    [".env.example", "NATIVE_SECRET_UNMAPPED"],
     ["config/env/.env", "NATIVE_SECRET_UNMAPPED"],
   ])("refuses %s", (path, code) => {
     expect(refuseNativeProjectFiles([path])).toMatchObject({ ok: false, code });
     expect(
       plan({ "wrangler.jsonc": JSON.stringify(AUTHOR_BASE), [path]: "A=1" }),
     ).toMatchObject({ ok: false, code });
+  });
+
+  it("ignores example variables and .npmrc, and warns without their contents", () => {
+    for (const path of [
+      ".env.example",
+      ".env.production.example",
+      ".env.sample",
+      ".env.template",
+      ".dev.vars.example",
+      ".npmrc",
+      "packages/app/.npmrc",
+    ]) {
+      expect(refuseNativeProjectFiles([path]), path).toBeNull();
+      expect(nativeProjectFileWarnings([path]), path).toEqual([
+        expect.objectContaining({
+          path,
+          message: expect.stringContaining("ignores"),
+        }),
+      ]);
+    }
+  });
+
+  it("still refuses an example or .npmrc that reaches the build output", () => {
+    for (const [path, code] of [
+      [".env.example", "NATIVE_SECRET_UNMAPPED"],
+      [".npmrc", "NATIVE_PACKAGE_MANAGER_CONFIG"],
+    ] as const) {
+      expect(refuseNativeProjectFileLeaks([path]), path).toMatchObject({
+        ok: false,
+        code,
+      });
+    }
   });
 
   it("leaves files that only look alike", () => {

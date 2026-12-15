@@ -34,6 +34,7 @@ import {
   nativeAllowedPackages,
   planNativeStartBuild,
 } from "./tanstack-start-native-build";
+import { configDeclaresViteProxy } from "./config-source";
 import {
   cloudflarePluginMarkCheckSource,
   nativeBuildLoaderSource,
@@ -520,10 +521,25 @@ export function planNativeStartPreviewWorkspace(
     }),
   );
 
+  const proxies = configDeclaresViteProxy(
+    textFiles.find((file) => file.path === viteConfigPath)?.content ?? "",
+  );
+  const previewWarnings = [
+    ...base.previewWarnings,
+    ...(proxies.length > 0
+      ? [
+          {
+            path: viteConfigPath,
+            message: `The Theme declares ${proxies.join(" and ")}. Live Preview refuses outbound requests and the published site does not run Vite's proxy; these settings cannot be used here.`,
+          },
+        ]
+      : []),
+  ];
   return {
     ...base,
     workspaceFiles,
     workspaceFingerprint: themeWorkspaceFingerprint(workspaceFiles),
+    previewWarnings,
     previewBridge: previewBridgeIdentity(workspaceFiles, WORKSPACE_ROOT, {
       startPreview: true,
     }),

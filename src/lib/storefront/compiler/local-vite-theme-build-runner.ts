@@ -44,6 +44,7 @@ import {
   readThemePathAliases,
 } from "./theme-path-aliases";
 import { refuseThemeWorkspacePath } from "./theme-workspace-path";
+import { isIgnoredNativeProjectFile } from "../theme-framework/cloudflare-native-build";
 import { themePublicTextMimeType } from "../theme-public-files";
 import { resolveThemeStartServerEntry } from "./theme-start-toolchain";
 import { createThemeWorkerBundleGuard } from "./theme-worker-graph-guard";
@@ -380,6 +381,9 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
 
     // Guard 3: Validate Path Containment and Reserved Paths on all virtual files
     for (const file of input.files) {
+      if (isIgnoredNativeProjectFile(file.path)) {
+        continue;
+      }
       const refusal = refuseThemeWorkspacePath(file.path, {
         ownStartConfig: input.buildMode === "native",
       });
@@ -439,6 +443,9 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       >["routeRegistry"] = null;
 
       for (const file of input.files) {
+        if (isIgnoredNativeProjectFile(file.path)) {
+          continue;
+        }
         const fullPath = path.resolve(tempDir, file.path);
         const rel = path.relative(tempDir, fullPath);
         if (rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -1324,6 +1331,8 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       nonce,
     });
     if (!plan.ok) return fail("native-plan", plan.message);
+    const planWarnings = plan.warnings ?? [];
+    for (const warning of planWarnings) addLog("warn", warning.message);
 
     // Over what the shared loop wrote: the plan's files are the sources with
     // the editor's markers removed, plus Morph's config copy and wrapper.
@@ -1447,6 +1456,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       nonce,
       frameworks: this.frameworks,
       buildFailure,
+      warnings: planWarnings,
       limits: {
         maxOutputFiles: this.maxOutputFiles,
         maxOutputSizeBytes: this.maxOutputSizeBytes,

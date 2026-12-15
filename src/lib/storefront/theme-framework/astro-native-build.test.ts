@@ -4,7 +4,7 @@ import {
   collectNativeAstroArtifact,
   planNativeAstroBuild,
 } from "./astro-native-build";
-import { astroThemeFiles } from "./astro-native-prerender.fixtures";
+import { astroConfig, astroThemeFiles } from "./astro-native-prerender.fixtures";
 import { planNativeStartBuild } from "./tanstack-start-native-build";
 
 // docs/astro-theme-plan.md 5.2.4: a Wrangler config is optional for Astro;
@@ -59,6 +59,84 @@ describe("an Astro plan's Wrangler config", () => {
         code: "NATIVE_BINDINGS_UNMAPPED",
       });
     }
+  });
+});
+
+describe("an Astro config's options", () => {
+  it("refuses a configPath passed to the adapter, but not one in a comment or string", () => {
+    const withOption = planNativeAstroBuild(
+      astroThemeFiles({
+        config: astroConfig().replace(
+          "inspectorPort: false",
+          'inspectorPort: false, configPath: "./other.jsonc"',
+        ),
+      }),
+    );
+    expect(withOption).toMatchObject({
+      ok: false,
+      code: "NATIVE_CUSTOM_CONFIG_PATH",
+    });
+    for (const config of [
+      astroConfig('// configPath: "./other.jsonc"'),
+      astroConfig('vite: { define: { LABEL: "configPath: ./other.jsonc" } },'),
+    ]) {
+      const plan = planNativeAstroBuild(astroThemeFiles({ config }));
+      expect(plan.ok).toBe(true);
+    }
+  });
+
+  it("warns, without refusing, when the config declares a Vite proxy", () => {
+    const plan = planNativeAstroBuild(
+      astroThemeFiles({
+        config: astroConfig(
+          'vite: { server: { proxy: { "/api": "http://127.0.0.1:9" } } },',
+        ),
+      }),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    expect(plan.warnings).toContainEqual(
+      expect.objectContaining({
+        code: "PREVIEW_PROXY_INACTIVE",
+        path: "astro.config.mjs",
+      }),
+    );
+  });
+
+  it("ignores example environment files and .npmrc, warns, and keeps them out of the build", () => {
+    const plan = planNativeAstroBuild(
+      astroThemeFiles({
+        extra: [
+          { path: ".env.example", content: "SECRET=example" },
+          { path: ".npmrc", content: "//registry/:_authToken=secret-token" },
+        ],
+      }),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    const paths = plan.workspaceFiles.map((file) => file.path);
+    expect(paths).not.toContain(".env.example");
+    expect(paths).not.toContain(".npmrc");
+    expect(plan.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "NATIVE_ENV_EXAMPLE_IGNORED",
+          path: ".env.example",
+        }),
+        expect.objectContaining({
+          code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
+          path: ".npmrc",
+        }),
+      ]),
+    );
+    expect(JSON.stringify(plan.warnings)).not.toContain("secret-token");
+  });
+
+  it("still refuses a real .env file", () => {
+    const plan = planNativeAstroBuild(
+      astroThemeFiles({
+        extra: [{ path: ".env.production", content: "SECRET=1" }],
+      }),
+    );
+    expect(plan).toMatchObject({ ok: false, code: "NATIVE_SECRET_UNMAPPED" });
   });
 });
 

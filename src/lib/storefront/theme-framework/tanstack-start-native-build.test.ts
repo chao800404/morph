@@ -258,6 +258,69 @@ describe("planNativeStartBuild", () => {
     expect(plan).toMatchObject({ ok: false, code });
   });
 
+  it("ignores example environment files and .npmrc, excluding them from the build and warning", () => {
+    const plan = planNativeStartBuild(
+      project({
+        ".env.example": "VITE_KEY=example",
+        ".env.production.example": "VITE_KEY=example",
+        ".npmrc": "//registry.example/:_authToken=secret-token\n",
+      }),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    const paths = plan.workspaceFiles.map((file) => file.path);
+    expect(paths).not.toContain(".env.example");
+    expect(paths).not.toContain(".env.production.example");
+    expect(paths).not.toContain(".npmrc");
+    expect(plan.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "NATIVE_ENV_EXAMPLE_IGNORED",
+          path: ".env.example",
+        }),
+        expect.objectContaining({
+          code: "NATIVE_ENV_EXAMPLE_IGNORED",
+          path: ".env.production.example",
+        }),
+        expect.objectContaining({
+          code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
+          path: ".npmrc",
+        }),
+      ]),
+    );
+    expect(JSON.stringify(plan.warnings)).not.toContain("secret-token");
+  });
+
+  it("warns, without refusing, when the Vite config declares a proxy", () => {
+    const plan = planNativeStartBuild(
+      project({
+        "vite.config.ts": VITE_CONFIG.replace(
+          "defineConfig({",
+          'defineConfig({ server: { proxy: { "/api": "http://127.0.0.1:9" } },',
+        ),
+      }),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    expect(plan.warnings).toContainEqual(
+      expect.objectContaining({
+        code: "PREVIEW_PROXY_INACTIVE",
+        path: "vite.config.ts",
+      }),
+    );
+  });
+
+  it("does not read a proxy declaration out of a comment", () => {
+    const plan = planNativeStartBuild(
+      project({
+        "vite.config.ts": VITE_CONFIG.replace(
+          "export default defineConfig({",
+          "// server: { proxy: {} }\nexport default defineConfig({",
+        ),
+      }),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    expect(plan.warnings ?? []).toEqual([]);
+  });
+
   it("leaves the Cloudflare plugin's options to the check at the call, not the config's text", () => {
     // PR 1 refused `configPath` and `remoteBindings` by reading the text;
     // the loader shim now checks the options the plugin is actually given

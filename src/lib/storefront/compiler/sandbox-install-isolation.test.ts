@@ -298,17 +298,56 @@ describe("a package manager's configuration never reaches a workspace", () => {
     }
   });
 
-  it("refuses a Theme's own, for a build and for a running preview alike", () => {
+  it("refuses package-manager configuration except the ignored .npmrc", () => {
     for (const name of PACKAGE_MANAGER_CONFIGS) {
       for (const path of [name, `packages/app/${name}`]) {
-        expect(refuseThemeWorkspacePath(path), path).toContain(
-          "RESERVED_THEME_PATH",
-        );
+        if (name === ".npmrc") {
+          expect(refuseThemeWorkspacePath(path), path).toBeNull();
+          expect(
+            refuseThemeWorkspacePath(path, { ownStartConfig: true }),
+            path,
+          ).toBeNull();
+          expect(refuseNativeProjectFiles([path]), path).toBeNull();
+        } else {
+          expect(refuseThemeWorkspacePath(path), path).toContain(
+            "RESERVED_THEME_PATH",
+          );
+          expect(
+            refuseThemeWorkspacePath(path, { ownStartConfig: true }),
+            path,
+          ).toContain("RESERVED_THEME_PATH");
+          expect(refuseNativeProjectFiles([path]), path).toMatchObject({
+            ok: false,
+            code: "NATIVE_PACKAGE_MANAGER_CONFIG",
+          });
+        }
+      }
+    }
+  });
+
+  it("refuses a native build of a project that holds one, except the ignored .npmrc", () => {
+    for (const name of PACKAGE_MANAGER_CONFIGS) {
+      const plan = planNativeStartBuild([
+        ...NATIVE_PROJECT,
+        { path: name, content: "ignore-scripts=false\n" },
+      ]);
+      if (name === ".npmrc") {
+        expect(plan, name).toMatchObject({ ok: true });
+        if (!plan.ok) continue;
         expect(
-          refuseThemeWorkspacePath(path, { ownStartConfig: true }),
-          path,
-        ).toContain("RESERVED_THEME_PATH");
-        expect(refuseNativeProjectFiles([path]), path).toMatchObject({
+          plan.workspaceFiles.some((file) => file.path === name),
+          name,
+        ).toBe(false);
+        expect(plan.warnings, name).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
+              path: name,
+            }),
+          ]),
+        );
+      } else {
+        expect(plan, name).toMatchObject({
           ok: false,
           code: "NATIVE_PACKAGE_MANAGER_CONFIG",
         });
@@ -316,16 +355,37 @@ describe("a package manager's configuration never reaches a workspace", () => {
     }
   });
 
-  it("refuses a native build of a project that holds one, before a workspace is planned", () => {
-    for (const name of PACKAGE_MANAGER_CONFIGS) {
-      const plan = planNativeStartBuild([
-        ...NATIVE_PROJECT,
-        { path: name, content: "ignore-scripts=false\n" },
-      ]);
-      expect(plan, name).toMatchObject({
-        ok: false,
-        code: "NATIVE_PACKAGE_MANAGER_CONFIG",
+  it("omits the ignored files from a managed workspace and reports them in preview", () => {
+    for (const mode of ["build", "preview-server"] as const) {
+      const plan = planThemeSandboxWorkspace({
+        files: [
+          ...STARTER_THEME_FILES,
+          { path: ".npmrc", content: "//registry/:_authToken=secret-token\n" },
+          { path: ".env.example", content: "SECRET=1\n" },
+        ],
+        entry: "src/routes/index.tsx",
+        buildId: "bld_ignored_files",
+        approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+        mode,
       });
+      if (!plan.ok) throw new Error(plan.errorMessage);
+      const paths = plan.workspaceFiles.map((file) =>
+        file.path.replace(/^\/workspace\//, ""),
+      );
+      expect(paths).not.toContain(".npmrc");
+      expect(paths).not.toContain(".env.example");
+      expect(plan.previewWarnings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ".npmrc",
+            message: expect.stringContaining("ignores"),
+          }),
+          expect.objectContaining({
+            path: ".env.example",
+            message: expect.stringContaining("ignores"),
+          }),
+        ]),
+      );
     }
   });
 
