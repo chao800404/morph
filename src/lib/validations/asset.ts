@@ -1,3 +1,4 @@
+import {imageMimeFromHeader} from "../asset/image-mime";
 import { z } from "zod";
 import { describeSvgRefusal, validateSvg } from "@/lib/security/svg-validation";
 
@@ -263,46 +264,7 @@ export async function validateImageMagicNumber(file: File): Promise<boolean> {
     const arrayBuffer = await file.slice(0, 12).arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
 
-    // Check JPEG
-    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
-      return true;
-
-    // Check PNG
-    if (
-      bytes[0] === 0x89 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x4e &&
-      bytes[3] === 0x47 &&
-      bytes[4] === 0x0d &&
-      bytes[5] === 0x0a &&
-      bytes[6] === 0x1a &&
-      bytes[7] === 0x0a
-    )
-      return true;
-
-    // Check GIF
-    if (
-      bytes[0] === 0x47 &&
-      bytes[1] === 0x49 &&
-      bytes[2] === 0x46 &&
-      bytes[3] === 0x38
-    )
-      return true;
-
-    // Check WebP (RIFF at start and WEBP at offset 8)
-    if (
-      bytes[0] === 0x52 &&
-      bytes[1] === 0x49 &&
-      bytes[2] === 0x46 &&
-      bytes[3] === 0x46 &&
-      bytes[8] === 0x57 &&
-      bytes[9] === 0x45 &&
-      bytes[10] === 0x42 &&
-      bytes[11] === 0x50
-    )
-      return true;
-
-    return false;
+    return imageMimeFromHeader(bytes) !== null;
   } catch {
     return false;
   }

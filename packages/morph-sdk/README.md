@@ -338,3 +338,26 @@ if (!viewer) {
 Start sign-in with a top-level navigation. An administrator confirms the target site on the CMS for every login. The grant is tied to that hostname, the storefront and the CMS session for at most four hours. Only the viewer ID is returned. Treat any JavaScript on the site as able to exercise the grant. Scope checks still run in Core. Use `await auth.signOut()` to revoke the website grant and clear site storage and caches. Preview is unavailable (403). Server-side Theme code cannot obtain the grant.
 
 To guard server-rendered pages and their private assets, add `src/morph.staff.json` to the Theme source with e.g. `{"paths":["/member"]}`. Use up to 32 absolute ASCII path prefixes made of letters, digits, underscores and hyphens. Core stores them with the release, so rollback restores the previous list. Staff pages require SSR. A static build or a registered static page under a protected prefix prevents publication. Put sensitive data behind authorized APIs. A route prefix does not secure a separate public URL serving the same content.
+
+## Private storefront uploads
+
+Import `storage` from `@morph/sdk` in browser code on the published site. A staff grant with the corresponding read or write scope is required. Files are scoped to one storefront and one user. The storage API accepts PNG, JPEG, WebP and binary glTF (GLB v2).
+
+```ts
+import { storage } from "@morph/sdk";
+
+const uploadId = storage.uploadId();
+const asset = await storage.put(file, uploadId);
+const response = await storage.get(asset.id);
+const previewUrl = await storage.url(asset.id);
+await storage.delete(asset);
+const trash = await storage.list({ deleted: true });
+const deleted = trash.items.find(item => item.id === asset.id);
+if (deleted) await storage.restore(deleted);
+```
+
+Keep the same upload ID and identical file across retries, including a lost response. Concurrent duplicates can return 409 until the first request settles. A completed retry returns the same asset. Use a new upload ID for new content. The browser computes SHA-256 and supplies the Blob body. The browser manages Content-Length. Core rejects missing or inconsistent lengths and reserves capacity before streaming to R2.
+
+Each list page returns at most 50 entries. Pass the returned `next` cursor as `after` on the next call. Use the current entry version when deleting or restoring. Signed URLs expire in 60 seconds and must be treated as private. Deletion invalidates earlier URLs. Restoring requires requesting a fresh URL.
+
+Defaults are 5,000,000,000 bytes per site and 50,000,000 per file. Deleted files count toward the site limit for the 30-day recovery window and until physical deletion succeeds. Exhausted capacity returns 429. A file above the hard limit returns 413. Preview cannot read or modify private files.

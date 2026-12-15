@@ -15,6 +15,7 @@
   // User-owned entry instead of "@tanstack/react-start/server-entry".
   // See src/server.ts for why (TanStack/router#7285 breaks SSR HMR).
   "main": "src/server.ts",
+  "triggers": { "crons": ["*/5 * * * *"] },
   // Core binds no hostname from this file: there is no "route" or "routes"
   // key, not even [], and `pnpm run deploy` refuses a config with one. A
   // non-empty Custom Domain list makes `wrangler deploy` replace the Worker's
