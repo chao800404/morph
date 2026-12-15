@@ -43,6 +43,19 @@
  * checking shell's value (including `production`) is removed rather than
  * allowed to rescue a predicate that still reads it.
  *
+ * The Astro gate (`astroThemesEnabled`,
+ * src/lib/storefront/service/astro-themes-enabled.ts) is run the same way,
+ * because it is the one place a deployed Worker is allowed to answer other
+ * than "production": `MORPH_ASTRO_THEMES === "1" && (MORPH_DEPLOY_STAGE ===
+ * "staging" || !isProductionEnvironment(bindings))`. Its chunk imports only
+ * the `isProductionEnvironment` chunk, so it is imported whole and the gate
+ * it exports is called, wired to the production predicate the build really
+ * emitted. It must answer false for the flag alone and for every stage value
+ * but the exact `"staging"`, and true for the flag with `"staging"`: the
+ * proof, on the artifact that ships, that production stays off and staging
+ * can be turned on. A copy of the gate anywhere else was not run, and is
+ * reported rather than assumed to agree.
+ *
  * What it does not prove: anything about the Cloudflare runtime itself. It
  * checks this repository's build output, evaluated in Node.
  */
@@ -92,6 +105,35 @@ export const TARGETS = [
 
 /** Rollup names the chunk after its source module and appends a hash. */
 export const MODULE_CHUNK_PATTERN = /^storefront-domain-provider-[\w-]+\.js$/;
+
+/** The gate's own chunk, named the same way. */
+export const ASTRO_GATE_CHUNK_PATTERN = /^astro-themes-enabled-[\w-]+\.js$/;
+export const ASTRO_GATE_NAME = "astroThemesEnabled";
+
+const ASTRO_FLAG = { MORPH_ASTRO_THEMES: "1" };
+
+/**
+ * What the built gate has to answer, for bindings a deployed Worker can have.
+ * None carries a production signal the gate could lean on except where it is
+ * named: off has to come from the compiled `NODE_ENV`, on from the stage.
+ */
+export const ASTRO_GATE_CASES = [
+  { env: {}, expected: false },
+  { env: { ...ASTRO_FLAG }, expected: false },
+  { env: { ...ASTRO_FLAG, ENVIRONMENT: "development" }, expected: false },
+  { env: { ...ASTRO_FLAG, CF_PAGES: "0" }, expected: false },
+  { env: { ...ASTRO_FLAG, ENVIRONMENT: "production" }, expected: false },
+  { env: { ...ASTRO_FLAG, MORPH_DEPLOY_STAGE: "" }, expected: false },
+  { env: { ...ASTRO_FLAG, MORPH_DEPLOY_STAGE: "production" }, expected: false },
+  { env: { ...ASTRO_FLAG, MORPH_DEPLOY_STAGE: "Staging" }, expected: false },
+  { env: { ...ASTRO_FLAG, MORPH_DEPLOY_STAGE: "stg" }, expected: false },
+  { env: { ...ASTRO_FLAG, MORPH_DEPLOY_STAGE: "staging " }, expected: false },
+  { env: { MORPH_DEPLOY_STAGE: "staging" }, expected: false },
+  { env: { MORPH_ASTRO_THEMES: "0", MORPH_DEPLOY_STAGE: "staging" }, expected: false },
+  { env: { MORPH_ASTRO_THEMES: "true", MORPH_DEPLOY_STAGE: "staging" }, expected: false },
+  { env: { ...ASTRO_FLAG, MORPH_DEPLOY_STAGE: "staging" }, expected: true },
+  { env: { ...ASTRO_FLAG, MORPH_DEPLOY_STAGE: "staging", ENVIRONMENT: "production" }, expected: true },
+];
 
 /** `undefined` means the variable is deleted for the call. */
 export const NODE_ENV_CASES = [undefined, "development", "test"];
@@ -203,6 +245,99 @@ async function runCases(predicate, target, where) {
   return failures;
 }
 
+/** Calls the gate for every case and NODE_ENV; returns what it answered wrongly. */
+async function runGateCases(gate, where) {
+  const failures = [];
+  for (const nodeEnv of NODE_ENV_CASES) {
+    await withNodeEnv(nodeEnv, () => {
+      for (const { env, expected } of ASTRO_GATE_CASES) {
+        let result;
+        try {
+          // A copy per call: a gate that wrote to its bindings would not
+          // change what the next case asks.
+          result = gate({ ...env });
+        } catch (error) {
+          result = `threw ${error?.message ?? error}`;
+        }
+        if (result !== expected) {
+          failures.push(
+            `${where}: ${ASTRO_GATE_NAME}(${JSON.stringify(env)}) with NODE_ENV ${
+              nodeEnv === undefined ? "unset" : JSON.stringify(nodeEnv)
+            } returned ${typeof result === "string" ? result : JSON.stringify(result)}, expected ${expected}`,
+          );
+        }
+      }
+    });
+  }
+  return failures;
+}
+
+/**
+ * The Astro gate: its chunk imported whole, and no copy of it anywhere else.
+ * Throws when the chunk, its export or the single copy cannot be established.
+ */
+async function checkAstroGate(serverDir, files) {
+  const assetsDir = path.join(serverDir, "assets");
+  const chunks = existsSync(assetsDir)
+    ? readdirSync(assetsDir).filter((name) => ASTRO_GATE_CHUNK_PATTERN.test(name))
+    : [];
+  if (chunks.length !== 1) {
+    throw new BuiltProductionCheckError(
+      "BUILT_PRODUCTION_ASTRO_GATE_CHUNK_NOT_FOUND",
+      `expected exactly one chunk matching ${ASTRO_GATE_CHUNK_PATTERN} in ${assetsDir}, found ${chunks.length}${
+        chunks.length > 0 ? ` (${chunks.join(", ")})` : ""
+      }. The Astro gate was inlined, split or renamed; update this check rather than letting it pass without running the gate.`,
+    );
+  }
+  const chunk = path.join(assetsDir, chunks[0]);
+  const relativeChunk = path.relative(serverDir, chunk);
+  // Every definition of the gate, `$<n>` renames included. Exactly one may
+  // exist, in the chunk that is imported below: any other was not run, so
+  // nothing is known about what it answers.
+  const copies = files.flatMap(({ relative, source }) =>
+    extractFunctionDefinitions(source, nameOrRenamed(ASTRO_GATE_NAME)).map(
+      (definition) => `${definition.name} in ${relative}`,
+    ),
+  );
+  const alias = exportAlias(readFileSync(chunk, "utf8"), ASTRO_GATE_NAME);
+  if (alias === null) {
+    throw new BuiltProductionCheckError(
+      "BUILT_PRODUCTION_ASTRO_GATE_EXPORT_NOT_FOUND",
+      `${chunk} does not export ${ASTRO_GATE_NAME}. Its name was mangled or the export moved; update this check rather than letting it pass without running the gate.`,
+    );
+  }
+  if (copies.length !== 1 || copies[0] !== `${ASTRO_GATE_NAME} in ${relativeChunk}`) {
+    throw new BuiltProductionCheckError(
+      "BUILT_PRODUCTION_ASTRO_GATE_COPY_UNCHECKED",
+      `expected one definition of ${ASTRO_GATE_NAME}, in ${relativeChunk}; found ${
+        copies.length > 0 ? copies.join(", ") : "none"
+      }. Only the copy that chunk exports is run, so another copy could open Astro in production unnoticed; update this check to run every copy.`,
+    );
+  }
+  let module;
+  try {
+    const url = pathToFileURL(chunk);
+    url.search = `?check=${Date.now()}-${Math.random()}`;
+    module = await withNodeEnv(undefined, () => import(url.href));
+  } catch (error) {
+    throw new BuiltProductionCheckError(
+      "BUILT_PRODUCTION_ASTRO_GATE_CHUNK_NOT_LOADABLE",
+      `${chunk} could not be imported in Node (${error?.message ?? error}). If it now imports a Worker-only module, this check has to find another way to run the gate.`,
+    );
+  }
+  const gate = module[alias];
+  if (typeof gate !== "function") {
+    throw new BuiltProductionCheckError(
+      "BUILT_PRODUCTION_ASTRO_GATE_EXPORT_NOT_FOUND",
+      `${chunk} exports ${ASTRO_GATE_NAME} as ${alias}, but that is ${typeof gate}, not a function.`,
+    );
+  }
+  return {
+    checked: `${ASTRO_GATE_NAME} exported by ${relativeChunk}`,
+    failures: await runGateCases(gate, `${relativeChunk} (module)`),
+  };
+}
+
 /** Cuts out, compiles and runs one definition; returns its failures. */
 async function checkDefinition({ name, text }, target, where) {
   if (text === null) {
@@ -220,10 +355,12 @@ async function checkDefinition({ name, text }, target, where) {
 /**
  * Runs every check against a built `dist/server` directory.
  *
- * Returns what was checked and every case that did not answer `true`; an empty
- * `failures` list is the only passing result. Throws when the predicates,
- * their call site, or the module chunk cannot be found, so a rename or a
- * bundling change makes it fail rather than check nothing.
+ * Returns what was checked and every case that did not answer as it must
+ * (`true` for the production predicates, the expected value for the Astro
+ * gate); an empty `failures` list is the only passing result. Throws when the
+ * predicates, their call site, the module chunk or the gate's chunk cannot be
+ * found, so a rename or a bundling change makes it fail rather than check
+ * nothing.
  */
 export async function checkBuiltProduction(serverDir) {
   if (!existsSync(serverDir) || !statSync(serverDir).isDirectory()) {
@@ -336,6 +473,11 @@ export async function checkBuiltProduction(serverDir) {
   const relativeChunk = path.relative(serverDir, chunk);
   checked.push(`${target.name} exported by ${relativeChunk}`);
   failures.push(...(await runCases(predicate, target, `${relativeChunk} (module)`)));
+
+  // 3. The Astro gate, imported whole on top of that chunk.
+  const gate = await checkAstroGate(serverDir, files);
+  checked.push(gate.checked);
+  failures.push(...gate.failures);
 
   return { checked, failures };
 }

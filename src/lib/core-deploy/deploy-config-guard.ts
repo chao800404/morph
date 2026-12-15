@@ -25,6 +25,13 @@ import { platformManifest } from "./platform-manifest";
  * What Wrangler deploys is the built artifact, found through the
  * `.wrangler/deploy/config.json` redirect, not `wrangler.jsonc`; the guard
  * checks both and the redirect between them.
+ *
+ * The staging-only vars are the third lock on the Astro gate
+ * (`astroThemesEnabled`): `MORPH_DEPLOY_STAGE` and `MORPH_ASTRO_THEMES` are
+ * refused in `vars` unless the target itself says `"stage": "staging"`, and
+ * `MORPH_DEPLOY_STAGE` is refused with any value but `"staging"`. A
+ * production target has no `stage`, so a config that would open the gate is
+ * refused before anything is uploaded.
  */
 
 export const ROUTE_KEYS = ["route", "routes"] as const;
@@ -117,6 +124,46 @@ function checkBindingPolicy(config: Config, label: string): string[] {
   return problems;
 }
 
+/** Vars only a deployment that says it is staging may hold. */
+export const STAGING_ONLY_VARS = ["MORPH_DEPLOY_STAGE", "MORPH_ASTRO_THEMES"] as const;
+
+/**
+ * One `vars` object. `in`, not an own-key check, for the reason the route
+ * keys use it: an inherited var is a var once Wrangler has read it.
+ */
+function checkStagingVars(
+  vars: unknown,
+  target: DeployTarget,
+  where: string,
+): string[] {
+  if (!isObject(vars)) return [];
+  const problems: string[] = [];
+  for (const key of STAGING_ONLY_VARS) {
+    if (!(key in vars)) continue;
+    if (target.stage !== "staging") {
+      problems.push(
+        `${where} vars.${key} is set (${JSON.stringify(vars[key])}), and the deploy target does not say "stage": "staging". ${key} is a staging-only var; a production config must not hold it, whatever its value.`,
+      );
+    } else if (key === "MORPH_DEPLOY_STAGE" && vars[key] !== "staging") {
+      problems.push(
+        `${where} vars.MORPH_DEPLOY_STAGE is ${JSON.stringify(vars[key])}; the only value it takes is "staging". Leave the key out of a deployment that is not staging.`,
+      );
+    }
+  }
+  return problems;
+}
+
+/** The staging-only vars, in every section's `vars`. */
+function checkStagingPolicy(config: Config, target: DeployTarget, label: string): string[] {
+  return sections(config).flatMap(({ label: where, section }) =>
+    checkStagingVars(
+      section.vars,
+      target,
+      where === "top level" ? `${label}:` : `${label}: ${where}`,
+    ),
+  );
+}
+
 function bindingMap(
   value: unknown,
   idField: string,
@@ -181,6 +228,7 @@ export function checkSourceConfig(config: unknown, target: DeployTarget): string
   const problems = [
     ...checkBindingPolicy(config, "wrangler.jsonc"),
     ...checkIdentity(config, target, "wrangler.jsonc"),
+    ...checkStagingPolicy(config, target, "wrangler.jsonc"),
   ];
   const manifest = platformManifest(isObject(config.vars) ? config.vars : undefined);
   if (!manifest.ok) {
@@ -245,6 +293,7 @@ export function checkArtifactConfig(
   const problems = [
     ...checkBindingPolicy(artifact, ARTIFACT_CONFIG_PATH),
     ...checkIdentity(artifact, target, ARTIFACT_CONFIG_PATH),
+    ...checkStagingPolicy(artifact, target, ARTIFACT_CONFIG_PATH),
   ];
   // The Vite plugin records the config it built from. Another file there means
   // the artifact did not come from the config this guard read.
@@ -296,5 +345,6 @@ export function checkNormalizedConfig(normalized: unknown, target: DeployTarget)
       `${label}: d1_databases binds ${JSON.stringify(d1)}, the target (and the migration check) is ${JSON.stringify(target.d1Databases)}.`,
     );
   }
+  problems.push(...checkStagingVars(normalized.vars, target, `${label}:`));
   return problems;
 }

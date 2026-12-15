@@ -19,6 +19,14 @@ export type DeployTarget = Readonly<{
   kvNamespaces: Readonly<Record<string, string>>;
   /** Binding name to `bucket_name`. */
   r2Buckets: Readonly<Record<string, string>>;
+  /**
+   * Present, and only ever `"staging"`, on a target that states it is a
+   * staging deployment. The staging-only vars (`MORPH_DEPLOY_STAGE`,
+   * `MORPH_ASTRO_THEMES`) are refused in the config of a target without it
+   * (`deploy-config-guard`). It names the deployment's stage, not a Wrangler
+   * environment: `environment` stays `"production"`.
+   */
+  stage?: "staging";
 }>;
 
 export type Parsed<T> =
@@ -60,6 +68,7 @@ export function parseDeployTarget(value: unknown): Parsed<DeployTarget> {
     "d1Databases",
     "kvNamespaces",
     "r2Buckets",
+    "stage",
   ]);
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) problems.push(`target.${key} is not a known field.`);
@@ -78,6 +87,14 @@ export function parseDeployTarget(value: unknown): Parsed<DeployTarget> {
       `target.environment is ${JSON.stringify(environment)}; only "production" is supported. A Core deploy refuses --env and CLOUDFLARE_ENV, so Wrangler always deploys the Worker's production environment, and the storefront domain provider attaches domains there; any other value would bind platform hostnames where nothing is deployed.`,
     );
   }
+  // Absent is the only way to say "not staging": a production target has no
+  // stage, and no value (null and "production" included) stands in for that.
+  const hasStage = Object.prototype.hasOwnProperty.call(raw, "stage");
+  if (hasStage && raw.stage !== "staging") {
+    problems.push(
+      `target.stage is ${JSON.stringify(raw.stage)}; only "staging" is accepted, and a target that is not staging has no stage key at all.`,
+    );
+  }
   const d1Databases = stringMap(raw.d1Databases, "d1Databases", problems);
   const kvNamespaces = stringMap(raw.kvNamespaces, "kvNamespaces", problems);
   const r2Buckets = stringMap(raw.r2Buckets, "r2Buckets", problems);
@@ -94,6 +111,7 @@ export function parseDeployTarget(value: unknown): Parsed<DeployTarget> {
       d1Databases,
       kvNamespaces,
       r2Buckets,
+      ...(hasStage ? { stage: "staging" as const } : {}),
     },
   };
 }
