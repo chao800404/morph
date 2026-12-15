@@ -105,6 +105,9 @@ describe("checkThemePublicPath", () => {
 
   it("refuses URLs the platform answers itself, in any case", () => {
     expect(reason("public/_morph/content.png")).toBe("reserved-prefix");
+    expect(reason("public/__morph/api/v1/x")).toBe("reserved-prefix");
+    expect(reason("public/__morph/api/v1/x.png")).toBe("reserved-prefix");
+    expect(reason("public/__Morph/api/v1/x.png")).toBe("reserved-prefix");
     expect(reason("public/assets/logo.png")).toBe("reserved-prefix");
     expect(reason("public/Assets/logo.png")).toBe("reserved-prefix");
     expect(reason("public/_serverFn/x.png")).toBe("reserved-prefix");
@@ -258,25 +261,54 @@ describe("checkThemePublicFiles", () => {
     });
   });
 
+  it("follows the build output caps: 5000 files, 300 MB, 25 MiB a file", () => {
+    expect(THEME_PUBLIC_LIMITS).toMatchObject({
+      maxFiles: 5000,
+      maxTotalBytes: 300 * MB,
+      maxFileBytes: 25 * MB,
+    });
+  });
+
   it("counts the files and the total of the whole directory", () => {
-    const many = Array.from(
-      { length: THEME_PUBLIC_LIMITS.maxFiles + 1 },
-      (_, i) => ({
+    const files = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
         path: `public/i${i}.png`,
         size: 1,
-      }),
+      }));
+    // The owner's Astro site (364 public files) and a full directory fit.
+    expect(checkThemePublicFiles(files(364)).ok).toBe(true);
+    expect(checkThemePublicFiles(files(THEME_PUBLIC_LIMITS.maxFiles)).ok).toBe(
+      true,
     );
-    expect(checkThemePublicFiles(many)).toMatchObject({
+    expect(
+      checkThemePublicFiles(files(THEME_PUBLIC_LIMITS.maxFiles + 1)),
+    ).toMatchObject({
       ok: false,
       problems: [{ path: "public/", reason: "too-many-files" }],
     });
-    const heavy = Array.from({ length: 11 }, (_, i) => ({
-      path: `public/h${i}.png`,
-      size: 5 * MB,
-    }));
-    expect(checkThemePublicFiles(heavy)).toMatchObject({
+    const heavy = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        path: `public/h${i}.png`,
+        size: 25 * MB,
+      }));
+    expect(checkThemePublicFiles(heavy(12)).ok).toBe(true);
+    expect(checkThemePublicFiles(heavy(13))).toMatchObject({
       ok: false,
       problems: [{ path: "public/", reason: "total-too-large" }],
+    });
+  });
+
+  it("refuses a file one byte over 25 MiB and takes one at the limit", () => {
+    expect(
+      checkThemePublicFiles([
+        { path: "public/at.png", size: 25 * MB },
+      ]).ok,
+    ).toBe(true);
+    expect(
+      checkThemePublicFiles([{ path: "public/over.png", size: 25 * MB + 1 }]),
+    ).toMatchObject({
+      ok: false,
+      problems: [{ path: "public/over.png", reason: "file-too-large" }],
     });
   });
 

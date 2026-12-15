@@ -324,7 +324,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // failure class alive, so this sits well clear of it. Build *cost* is
     // measured by `durationMs` on the build timing line; this only reaps hangs.
     this.maxDurationMs = options.maxDurationMs ?? 120_000;
-    this.maxSourceFiles = options.maxSourceFiles ?? 200;
+    this.maxSourceFiles = options.maxSourceFiles ?? 5000;
     this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
     this.maxOutputFiles =
       options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;

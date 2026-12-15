@@ -177,7 +177,7 @@ async function missingRequest(
     await request.json().catch(() => null),
   );
   if (!parsed.success) {
-    return refuse(400, "INVALID_INPUT", "Name between 1 and 2000 digests.");
+    return refuse(400, "INVALID_INPUT", "Name between 1 and 6000 digests.");
   }
   return bulkResponse(await findMissingThemeBinaries(deps, parsed.data.digests));
 }

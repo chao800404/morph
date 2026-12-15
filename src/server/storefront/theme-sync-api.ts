@@ -362,7 +362,7 @@ async function missingBinary(
     await readJson(request, 1024 * 1024),
   );
   if (!parsed.success) {
-    return refuse(400, "INVALID_INPUT", "Name between 1 and 2000 digests.");
+    return refuse(400, "INVALID_INPUT", "Name between 1 and 6000 digests.");
   }
   const found = await findMissingThemeBinaries(
     { missingBinaryDigests: deps.missingBinaryDigests },
@@ -380,7 +380,7 @@ async function commitBinary(
   deps: ThemeSyncApiDeps,
 ): Promise<Response> {
   const parsed = themeBinaryCommitRequestSchema.safeParse(
-    await readJson(request, 1024 * 1024),
+    await readJson(request, 4 * 1024 * 1024),
   );
   if (!parsed.success) {
     return refuse(400, "INVALID_INPUT", "The commit request is malformed.", {

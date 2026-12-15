@@ -512,8 +512,8 @@ describe("storing a binary file", () => {
       "THEME_PUBLIC_FILE_REFUSED",
     );
     await expect(
-      upload("public/huge.png", png(5 * 1024 * 1024 + 1)),
-    ).rejects.toThrow("limited to 5 MB");
+      upload("public/huge.png", png(25 * 1024 * 1024 + 1)),
+    ).rejects.toThrow("limited to 25 MB");
 
     expect(r2.objects.size).toBe(0);
     expect(
@@ -1412,11 +1412,11 @@ describe("the check before a publish activates a revision", () => {
     editManifest(revisionId, (manifest) => {
       manifest.files.find(
         (file) => file.path === "public/data.json",
-      )!.sizeBytes = 6 * 1024 * 1024;
+      )!.sizeBytes = 26 * 1024 * 1024;
     });
     const previousReads = reads;
     await expect(assertPublishPublicFiles(deps, revisionId)).rejects.toThrow(
-      "Files are limited to 5 MB",
+      "Files are limited to 25 MB",
     );
     expect(reads).toBe(previousReads);
   });
@@ -1625,7 +1625,7 @@ describe("binary files under src/ (docs/astro-theme-plan.md 5.2.5)", () => {
     }
     await source("src/assets/last.png", solidPng(2, 2));
     await expect(source("src/assets/over.png", solidPng(2, 2))).rejects.toThrow(
-      "public/ and src/ hold at most 200 binary files together",
+      "public/ and src/ hold at most 5000 binary files together",
     );
 
     sqlite.exec("DELETE FROM storefront_theme_files WHERE id LIKE 'seed-%'");
@@ -2306,12 +2306,70 @@ describe("staging binary files by digest, then committing the set", () => {
     ).toEqual([absent]);
   });
 
-  it("refuses a set over the directory's limits cleanly, and writes nothing", async () => {
+  it("commits the owner's 364-file site, reading staged bytes back one file at a time", async () => {
+    seedSource();
+    const files = [];
+    for (let index = 0; index < 364; index++) {
+      const staged = await stage(
+        `public/many/${index}.png`,
+        png(40 + (index % 100), 1 + Math.floor(index / 100)),
+      );
+      files.push({
+        path: staged.path,
+        digest: staged.digest,
+        expectMissing: true,
+      });
+    }
+    const original = r2.bucket.get.bind(r2.bucket);
+    let inFlight = 0;
+    let widest = 0;
+    let reads = 0;
+    let heldBytes = 0;
+    let mostHeldBytes = 0;
+    vi.spyOn(r2.bucket, "get").mockImplementation(async (key: string) => {
+      inFlight += 1;
+      widest = Math.max(widest, inFlight);
+      reads += 1;
+      const object = await original(key);
+      if (!object) {
+        inFlight -= 1;
+        return object;
+      }
+      return {
+        ...object,
+        arrayBuffer: async () => {
+          const buffer = await object.arrayBuffer();
+          heldBytes += buffer.byteLength;
+          mostHeldBytes = Math.max(mostHeldBytes, heldBytes);
+          // A read is over once the next one starts: the commit keeps no
+          // bytes between files.
+          queueMicrotask(() => {
+            heldBytes -= buffer.byteLength;
+          });
+          inFlight -= 1;
+          return buffer;
+        },
+      };
+    });
+    const before = generation();
+
+    const saved = await commit(files);
+
+    expect(saved.binaryFiles).toHaveLength(364);
+    expect(binaryRows()).toHaveLength(364);
+    expect(generation()).toBe(before + 1);
+    expect(reads).toBe(364);
+    // Never two reads open together, and never more than one file's bytes
+    // outstanding at once (the largest here is 139 bytes).
+    expect(widest).toBe(1);
+    expect(mostHeldBytes).toBeLessThanOrEqual(139);
+  });
+
+  it("refuses a set over 5000 files cleanly, and writes nothing", async () => {
     seedSource();
     const shared = await stage("public/one.png", png(40, 6));
-    // The owner's Astro site: 364 files, over today's cap.
     const files = Array.from(
-      { length: Math.max(364, THEME_PUBLIC_LIMITS.maxFiles + 1) },
+      { length: THEME_PUBLIC_LIMITS.maxFiles + 1 },
       (_, index) => ({
         path: `public/many/${index}.png`,
         digest: shared.digest,
@@ -2320,10 +2378,26 @@ describe("staging binary files by digest, then committing the set", () => {
     );
     const before = generation();
 
-    await expect(commit(files)).rejects.toThrow("THEME_PUBLIC_FILE_REFUSED");
+    await expect(commit(files)).rejects.toThrow(
+      "public/ and src/ hold at most 5000 binary files together",
+    );
 
     expect(binaryRows()).toEqual([]);
     expect(generation()).toBe(before);
     expect(revisionCount()).toBe(0);
+  });
+
+  it("refuses a file one byte over 25 MiB at staging", async () => {
+    await expect(
+      stage("public/big.png", png(25 * 1024 * 1024 + 1)),
+    ).rejects.toThrow("THEME_PUBLIC_FILE_REFUSED");
+    expect(r2.objects.size).toBe(0);
+  });
+
+  it("refuses a path under /__morph/ at staging", async () => {
+    await expect(stage("public/__morph/api/v1/x", png())).rejects.toThrow(
+      "THEME_PUBLIC_FILE_REFUSED",
+    );
+    expect(r2.objects.size).toBe(0);
   });
 });

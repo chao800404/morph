@@ -232,7 +232,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     // Matching the two numbers would erase that difference and tell the next
     // reader this is a deployment path too.
     this.maxDurationMs = options.maxDurationMs ?? 30_000;
-    this.maxSourceFiles = options.maxSourceFiles ?? 200;
+    this.maxSourceFiles = options.maxSourceFiles ?? 5000;
     this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
     this.maxOutputFiles =
       options.maxOutputFiles ?? THEME_BUILD_OUTPUT_LIMITS.maxFiles;

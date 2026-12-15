@@ -15,7 +15,7 @@ import { z } from "zod";
  * reaches the store's own refusal, which says why, instead of a malformed
  * request. Bounds the request, not the Theme.
  */
-export const THEME_BINARY_COMMIT_MAX_FILES = 2000;
+export const THEME_BINARY_COMMIT_MAX_FILES = 6000;
 
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 

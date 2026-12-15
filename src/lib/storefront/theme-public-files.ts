@@ -27,14 +27,14 @@ import { themePublicSvgGate } from "./theme-public-svg-gate";
 export const THEME_PUBLIC_DIRECTORY = "public/";
 
 export const THEME_PUBLIC_LIMITS = {
-  maxFileBytes: 5 * 1024 * 1024,
+  maxFileBytes: 25 * 1024 * 1024,
   /**
    * An SVG is parsed before it is stored, so it has a limit of its own: the
    * media library's, since both are held to the same rules.
    */
   maxSvgBytes: 2 * 1024 * 1024,
-  maxTotalBytes: 50 * 1024 * 1024,
-  maxFiles: 200,
+  maxTotalBytes: 300 * 1024 * 1024,
+  maxFiles: 5000,
 } as const;
 
 const SVG_MIME_TYPE = "image/svg+xml";

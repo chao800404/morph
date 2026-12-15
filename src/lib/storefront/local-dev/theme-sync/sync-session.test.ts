@@ -986,6 +986,38 @@ describe("public/ files, uploaded one way as one commit", () => {
     expect(workspace.files.get("public/img/1.png")?.version).toBe(1);
   });
 
+  it("reads, hashes and stages a large set one file at a time", async () => {
+    const count = 400;
+    const distinct = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => {
+        const content = new Uint8Array(16);
+        content[0] = index >> 8;
+        content[1] = index & 255;
+        return [`public/img/${index}.png`, content];
+      }),
+    );
+    const { workspace, local, session } = setupBinary({ binaries: distinct });
+    const readBinary = local.folder.readBinary!;
+    let reads = 0;
+    const stagedWhenRead: number[] = [];
+    local.folder.readBinary = async (path) => {
+      reads += 1;
+      // Everything read before this file has been sent and let go.
+      stagedWhenRead.push(workspace.stagedPaths.length);
+      return readBinary(path);
+    };
+
+    const result = await session.runCycle();
+
+    expect(result.status).toBe("applied");
+    expect(reads).toBe(count);
+    expect(stagedWhenRead).toEqual(Array.from({ length: count }, (_, i) => i));
+    expect(binaryPaths(workspace)).toHaveLength(count);
+    expect(
+      workspace.saves.filter((save) => save.options.binaryFiles),
+    ).toHaveLength(1);
+  });
+
   it("stages each distinct content once, however many paths hold it", async () => {
     const { workspace, session } = setupBinary({
       binaries: { "public/a.png": bytes(1), "public/b.png": bytes(1), "public/c.png": bytes(2) },
