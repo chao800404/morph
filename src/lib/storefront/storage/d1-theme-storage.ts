@@ -916,6 +916,27 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     }
     return stageThemeBinaryFile(runtimeThemeSourceBlobStore, file);
   },
+  async missingBinaryDigests(digests) {
+    if (!runtimeThemeSourceBlobStore) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: Binary Theme files require immutable R2 source blob storage.",
+      );
+    }
+    const store = runtimeThemeSourceBlobStore;
+    const unique = [...new Set(digests)];
+    const missing: string[] = [];
+    // A few heads at a time: each is a subrequest.
+    for (let index = 0; index < unique.length; index += 8) {
+      const group = unique.slice(index, index + 8);
+      const present = await Promise.all(
+        group.map((digest) => store.hasImmutable(digest)),
+      );
+      group.forEach((digest, at) => {
+        if (!present[at]) missing.push(digest);
+      });
+    }
+    return missing;
+  },
   async readBinaryFile(digest) {
     if (!runtimeThemeSourceBlobStore) {
       throw new Error(

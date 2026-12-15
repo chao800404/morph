@@ -2293,11 +2293,25 @@ describe("staging binary files by digest, then committing the set", () => {
     expect(generation()).toBe(before);
   });
 
+  it("tells which digests still need their bytes", async () => {
+    const stored = await stage("public/a.png", png(40, 3));
+    const absent = sha256(png(41, 4));
+
+    expect(
+      await d1ThemeSourceStore.missingBinaryDigests([
+        stored.digest,
+        absent,
+        absent,
+      ]),
+    ).toEqual([absent]);
+  });
+
   it("refuses a set over the directory's limits cleanly, and writes nothing", async () => {
     seedSource();
     const shared = await stage("public/one.png", png(40, 6));
+    // The owner's Astro site: 364 files, over today's cap.
     const files = Array.from(
-      { length: THEME_PUBLIC_LIMITS.maxFiles + 1 },
+      { length: Math.max(364, THEME_PUBLIC_LIMITS.maxFiles + 1) },
       (_, index) => ({
         path: `public/many/${index}.png`,
         digest: shared.digest,

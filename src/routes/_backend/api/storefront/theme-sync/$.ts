@@ -11,6 +11,9 @@ const handle = ({ request }: { request: Request }) =>
     getWorkspaceSnapshot: (...args) =>
       themeSourceStore.getWorkspaceSnapshot(...args),
     saveFilesBatch: (...args) => themeSourceStore.saveFilesBatch(...args),
+    stageBinaryFile: (...args) => themeSourceStore.stageBinaryFile(...args),
+    missingBinaryDigests: (...args) =>
+      themeSourceStore.missingBinaryDigests(...args),
   });
 
 /** `morph-sync`'s API; see `theme-sync-api.ts`. */

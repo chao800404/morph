@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname, join, posix, relative, sep } from "node:path";
 import {
@@ -6,7 +7,12 @@ import {
   syncContentHash,
   textForLocal,
 } from "./sync-content";
-import { THEME_SYNC_CONFLICT_SUFFIX, themeSyncPathExclusion } from "./sync-paths";
+import {
+  THEME_SYNC_CONFLICT_SUFFIX,
+  themeSyncBinaryPathExclusion,
+  themeSyncPathExclusion,
+} from "./sync-paths";
+import { THEME_PUBLIC_LIMITS } from "../../theme-public-files";
 import { THEME_SYNC_LIMITS } from "./sync-protocol";
 import type { IgnoreSource, LocalScanEntry, LocalSkip, SyncLocalFolder } from "./sync-session";
 
@@ -164,6 +170,57 @@ export function createLocalSyncFolder(root: string): SyncLocalFolder & {
     };
   }
 
+  /**
+   * `public/`'s files and the SHA-256 of their bytes. Morph's own file
+   * contract decides what it accepts; a file over its size limit is left
+   * out here rather than read whole to be refused.
+   */
+  async function scanBinaries(options: { ignored: (path: string) => boolean }) {
+    const files = new Map<string, { digest: string; sizeBytes: number }>();
+    const skipped: LocalSkip[] = [];
+    async function walk(directory: string) {
+      const entries = await fs
+        .readdir(directory, { withFileTypes: true })
+        .catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        });
+      for (const entry of entries) {
+        const full = join(directory, entry.name);
+        const path = toSyncPath(root, full);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          if (themeSyncPathExclusion(`${path}/x.ts`) === "local-only") continue;
+          if (options.ignored(`${path}/`)) continue;
+          await walk(full);
+          continue;
+        }
+        if (!entry.isFile() || options.ignored(path)) continue;
+        if (themeSyncBinaryPathExclusion(path) !== null) continue;
+        const stat = await fs.stat(full);
+        if (stat.size > THEME_PUBLIC_LIMITS.maxFileBytes) {
+          skipped.push({ path, reason: "too-large" });
+          continue;
+        }
+        const bytes = await fs.readFile(full);
+        files.set(path, {
+          digest: createHash("sha256").update(bytes).digest("hex"),
+          sizeBytes: bytes.byteLength,
+        });
+      }
+    }
+    await walk(absolute("public"));
+    return { files, skipped };
+  }
+
+  async function readBinary(path: string): Promise<Uint8Array | null> {
+    try {
+      return new Uint8Array(await fs.readFile(absolute(path)));
+    } catch {
+      return null;
+    }
+  }
+
   async function read(path: string): Promise<string | null> {
     try {
       return decodeSyncText(new Uint8Array(await fs.readFile(absolute(path))));
@@ -218,5 +275,16 @@ export function createLocalSyncFolder(root: string): SyncLocalFolder & {
     await fs.rm(absolute(`${path}${THEME_SYNC_CONFLICT_SUFFIX}`), { force: true });
   }
 
-  return { scan, read, write, remove, backup, writeConflictCopy, removeConflictCopy, ignoreRules };
+  return {
+    scan,
+    scanBinaries,
+    readBinary,
+    read,
+    write,
+    remove,
+    backup,
+    writeConflictCopy,
+    removeConflictCopy,
+    ignoreRules,
+  };
 }

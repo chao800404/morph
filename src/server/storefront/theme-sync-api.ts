@@ -1,6 +1,19 @@
 import { isBinaryThemeFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import { THEME_PUBLIC_LIMITS } from "@/lib/storefront/theme-public-files";
+import {
+  themeBinaryCommitRequestSchema,
+  themeBinaryMissingRequestSchema,
+} from "@/lib/storefront/theme-binary-bulk-protocol";
+import {
+  commitThemeBinaries,
+  findMissingThemeBinaries,
+  stageThemeBinary,
+} from "@/server/storefront/theme-binary-bulk";
 import type { StorefrontThemeSyncCapabilityDAL } from "@/lib/storefront/dal/storefront-theme-sync-capability.dal";
-import { themeSyncPathExclusion } from "@/lib/storefront/local-dev/theme-sync/sync-paths";
+import {
+  themeSyncBinaryPathExclusion,
+  themeSyncPathExclusion,
+} from "@/lib/storefront/local-dev/theme-sync/sync-paths";
 import {
   THEME_SYNC_API_PATH,
   THEME_SYNC_LIMITS,
@@ -42,6 +55,9 @@ export type ThemeSyncApiDeps = Readonly<{
   getSourceGeneration: ThemeSourceStore["getSourceGeneration"];
   getWorkspaceSnapshot: ThemeSourceStore["getWorkspaceSnapshot"];
   saveFilesBatch: ThemeSourceStore["saveFilesBatch"];
+  /** The staged binary upload; absent, its routes answer 404. */
+  stageBinaryFile?: ThemeSourceStore["stageBinaryFile"];
+  missingBinaryDigests?: ThemeSourceStore["missingBinaryDigests"];
   now?: () => Date;
 }>;
 
@@ -68,11 +84,16 @@ class BodyTooLargeError extends Error {}
 
 /** The body as text, refusing as soon as it passes `limit` bytes. */
 async function readBoundedText(request: Request, limit: number) {
+  return new TextDecoder().decode(await readBoundedBytes(request, limit));
+}
+
+/** The body's bytes, refusing as soon as they pass `limit`. */
+async function readBoundedBytes(request: Request, limit: number) {
   const declared = request.headers.get("content-length");
   if (declared !== null && Number(declared) > limit) {
     throw new BodyTooLargeError();
   }
-  if (!request.body) return "";
+  if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -92,7 +113,7 @@ async function readBoundedText(request: Request, limit: number) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
 }
 
 async function readJson(request: Request, limit: number): Promise<unknown> {
@@ -137,6 +158,21 @@ async function list(
   const entries = await deps.getWorkspaceSnapshot(storefrontId, themeId);
   return {
     sourceGeneration,
+    binaries: entries.flatMap((entry) =>
+      isBinaryThemeFile(entry) &&
+      entry.path.startsWith("public/") &&
+      themeSyncBinaryPathExclusion(entry.path) === null
+        ? [
+            {
+              path: entry.path,
+              id: entry.id,
+              version: entry.version,
+              digest: entry.blobDigest,
+              sizeBytes: entry.sizeBytes,
+            },
+          ]
+        : [],
+    ),
     files: entries
       .filter((entry) => themeSyncPathExclusion(entry.path) === null)
       .map((entry) => ({
@@ -279,6 +315,121 @@ async function save(
   }
 }
 
+/** What a bulk step's refusal is called on this API. */
+function bulkError(result: { status: number; error: string }): ThemeSyncApiError {
+  if (result.error === "CONFLICT_SOURCE_GENERATION_MISMATCH") {
+    return "SOURCE_GENERATION_CONFLICT";
+  }
+  if (result.status === 409) return "FILE_VERSION_CONFLICT";
+  if (result.status === 422) return "BINARY_REFUSED";
+  return "SAVE_FAILED";
+}
+
+/** `POST files/binary/stage?path=`: one file's bytes, under their digest. */
+async function stageBinary(
+  request: Request,
+  deps: ThemeSyncApiDeps,
+): Promise<Response> {
+  if (!deps.stageBinaryFile) {
+    return refuse(404, "NOT_FOUND", "No such sync route.");
+  }
+  const path = new URL(request.url).searchParams.get("path") ?? "";
+  const excluded = themeSyncBinaryPathExclusion(path);
+  if (!path || path.length > 512 || excluded) {
+    return refuse(422, "PATH_REFUSED", "Local sync does not write this path.", {
+      refused: [{ path, reason: excluded ?? "invalid-path" }],
+    });
+  }
+  const bytes = await readBoundedBytes(request, THEME_PUBLIC_LIMITS.maxFileBytes);
+  const staged = await stageThemeBinary(
+    { stageBinaryFile: deps.stageBinaryFile },
+    { path, bytes },
+  );
+  return staged.ok
+    ? json(staged.data)
+    : refuse(staged.status, bulkError(staged), staged.message);
+}
+
+/** `POST files/binary/missing`: which digests still need their bytes. */
+async function missingBinary(
+  request: Request,
+  deps: ThemeSyncApiDeps,
+): Promise<Response> {
+  if (!deps.missingBinaryDigests) {
+    return refuse(404, "NOT_FOUND", "No such sync route.");
+  }
+  const parsed = themeBinaryMissingRequestSchema.safeParse(
+    await readJson(request, 1024 * 1024),
+  );
+  if (!parsed.success) {
+    return refuse(400, "INVALID_INPUT", "Name between 1 and 2000 digests.");
+  }
+  const found = await findMissingThemeBinaries(
+    { missingBinaryDigests: deps.missingBinaryDigests },
+    parsed.data.digests,
+  );
+  return found.ok
+    ? json(found.data)
+    : refuse(found.status, bulkError(found), found.message);
+}
+
+/** `POST files/binary/commit`: the staged set, written in one batch. */
+async function commitBinary(
+  request: Request,
+  capability: VerifiedThemeSyncCapability,
+  deps: ThemeSyncApiDeps,
+): Promise<Response> {
+  const parsed = themeBinaryCommitRequestSchema.safeParse(
+    await readJson(request, 1024 * 1024),
+  );
+  if (!parsed.success) {
+    return refuse(400, "INVALID_INPUT", "The commit request is malformed.", {
+      issues: parsed.error.issues.slice(0, 10).map((issue) => ({
+        path: issue.path.join("."),
+        message: issue.message,
+      })),
+    });
+  }
+  const paths = parsed.data.files.map((file) => file.path);
+  if (new Set(paths).size !== paths.length) {
+    return refuse(400, "INVALID_INPUT", "A path is named more than once.");
+  }
+  const refused = paths
+    .map((path) => ({ path, reason: themeSyncBinaryPathExclusion(path) }))
+    .filter((entry) => entry.reason !== null);
+  if (refused.length > 0) {
+    return refuse(422, "PATH_REFUSED", "Local sync does not write these paths.", {
+      refused,
+    });
+  }
+  const committed = await commitThemeBinaries(
+    deps,
+    {
+      storefrontId: capability.storefrontId,
+      themeId: capability.themeId,
+      createdBy: capability.userId,
+    },
+    parsed.data,
+  );
+  if (committed.ok) return json(committed.data);
+  if (committed.status === 409) {
+    return refuse(
+      409,
+      bulkError(committed),
+      "The workspace changed since it was read; nothing was written.",
+    );
+  }
+  console.warn(
+    JSON.stringify({
+      scope: "storefront.theme-sync.binary-commit-failed",
+      capabilityId: capability.id,
+      themeId: capability.themeId,
+      message: committed.message,
+    }),
+  );
+  return refuse(committed.status, bulkError(committed), committed.message);
+}
+
 /**
  * Answers one request under `/api/storefront/theme-sync/`. The capability is
  * verified before anything is read, for every route, logout included.
@@ -334,6 +485,12 @@ export async function handleThemeSyncRequest(
         return await read(request, capability, deps);
       case "POST files/save":
         return await save(request, capability, deps);
+      case "POST files/binary/missing":
+        return await missingBinary(request, deps);
+      case "POST files/binary/stage":
+        return await stageBinary(request, deps);
+      case "POST files/binary/commit":
+        return await commitBinary(request, capability, deps);
       case "POST logout":
         await deps.dal.revoke({
           tokenHash: await hashThemeSyncToken(token),

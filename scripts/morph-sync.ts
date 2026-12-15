@@ -123,6 +123,7 @@ function printSummary(summary: CyclePlanSummary) {
     if (paths.length > 20) log(`  … and ${paths.length - 20} more`);
   };
   list("upload to Morph", summary.uploads);
+  list("upload to Morph, public/ files (one commit)", summary.binaryUploads ?? []);
   list("delete from Morph", summary.remoteDeletions);
   list("write locally", summary.downloads);
   list("delete locally (moved to .morph/trash)", summary.localDeletions);
@@ -319,6 +320,7 @@ async function start() {
   const session = sessionFor(state, client, false);
   const reportedConflicts = new Set<string>();
   let reportedSkips = false;
+  let reportedBinaryRefusal: string | null = null;
   let reportedIgnoreFallback = false;
   let dirty = true;
   let delay = POLL_ACTIVE_MS;
@@ -340,6 +342,16 @@ async function start() {
       return true;
     }
     for (const path of summary.uploads) log(`↑ ${path}`);
+    for (const path of summary.binaryUploads ?? []) log(`↑ ${path}`);
+    if (summary.binaryRefused) {
+      if (summary.binaryRefused !== reportedBinaryRefusal) {
+        reportedBinaryRefusal = summary.binaryRefused;
+        log(`Morph refused the public/ files, and none were written: ${summary.binaryRefused}`);
+        log("Fix or list the file in .morphignore; the next change retries.");
+      }
+    } else {
+      reportedBinaryRefusal = null;
+    }
     for (const path of summary.remoteDeletions) log(`↑ deleted ${path}`);
     for (const path of summary.downloads) log(`↓ ${path}`);
     for (const path of summary.localDeletions) log(`↓ deleted ${path} (kept in .morph/trash)`);
@@ -367,7 +379,12 @@ async function start() {
       log(`Not synced: ${[...counts].map(([reason, count]) => `${count} ${reason}`).join(", ")}.`);
     }
     return (
-      summary.uploads.length + summary.remoteDeletions.length + summary.downloads.length + summary.localDeletions.length > 0
+      summary.uploads.length +
+        (summary.binaryUploads?.length ?? 0) +
+        summary.remoteDeletions.length +
+        summary.downloads.length +
+        summary.localDeletions.length >
+      0
     );
   };
 

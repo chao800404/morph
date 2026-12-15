@@ -16,6 +16,9 @@ async function getSessionUser(incoming: Request) {
  * Writes one binary Theme file (`handleThemeBinaryUpload`), and reads one
  * back at a named digest for the admin's own views (`handleThemeBinaryRead`).
  *
+ * A set of files is written in two steps on the same POST (`?op=missing`,
+ * `?op=stage`, then `?op=commit`); see `theme-binary-upload.ts`.
+ *
  * The write is authenticated by the session cookie, so it must come from the
  * CMS's own origin, as `/api/admin/*` writes must (same-origin-write.ts).
  */
@@ -39,6 +42,10 @@ export const Route = createFileRoute(
         handleThemeBinaryUpload(request, {
           getSessionUser,
           saveBinaryFile: (...args) => themeSourceStore.saveBinaryFile(...args),
+          stageBinaryFile: (...args) => themeSourceStore.stageBinaryFile(...args),
+          saveFilesBatch: (...args) => themeSourceStore.saveFilesBatch(...args),
+          missingBinaryDigests: (...args) =>
+            themeSourceStore.missingBinaryDigests(...args),
         }),
     },
   },

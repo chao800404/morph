@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { vi } from "vitest";
 import type { StorefrontThemeSyncCapabilityDAL } from "../../dal/storefront-theme-sync-capability.dal";
 import type { StorefrontThemeWorkspaceEntryDTO } from "../../dto/storefront-theme-file.dto";
@@ -23,7 +24,15 @@ export function createFakeWorkspace(initial: Record<string, string> = {}) {
   let nextId = 1;
   const newId = () =>
     `00000000-0000-4000-8000-${String(nextId++).padStart(12, "0")}`;
-  const files = new Map<string, { id: string; version: number; content: string; binary?: boolean }>();
+  const files = new Map<
+    string,
+    { id: string; version: number; content: string; binary?: boolean; digest?: string; size?: number }
+  >();
+  /** Staged bytes by digest, as the blob store holds them. */
+  const blobs = new Map<string, number>();
+  const stagedPaths: string[] = [];
+  /** Paths the file contract refuses, so a test can have one bad file. */
+  const refusedBinaryPaths = new Set<string>();
   for (const [path, content] of Object.entries(initial)) {
     files.set(path, { id: newId(), version: 1, content });
   }
@@ -37,6 +46,8 @@ export function createFakeWorkspace(initial: Record<string, string> = {}) {
             path,
             version: file.version,
             encoding: "binary",
+            blobDigest: file.digest ?? "0".repeat(64),
+            sizeBytes: file.size ?? 0,
           } as unknown as StorefrontThemeWorkspaceEntryDTO)
         : ({
             id: file.id,
@@ -71,6 +82,38 @@ export function createFakeWorkspace(initial: Record<string, string> = {}) {
     if (options.expectedSourceGeneration !== generation) {
       throw new Error("CONFLICT_SOURCE_GENERATION_MISMATCH: stale");
     }
+    // The staged binary set: every file judged first, nothing applied unless
+    // all pass, one generation bump for the lot.
+    if (options.binaryFiles?.length) {
+      for (const file of options.binaryFiles) {
+        const current = files.get(file.path);
+        const ok = file.expectMissing
+          ? !current
+          : current?.binary && current.id === file.expectedFileId && current.version === file.expectedVersion;
+        if (!ok) throw new Error("CONFLICT_VERSION_MISMATCH: batch precondition failed");
+        if (!blobs.has(file.digest)) {
+          throw new Error(`BINARY_NOT_STAGED: "${file.path}" has no staged bytes.`);
+        }
+        if (refusedBinaryPaths.has(file.path)) {
+          throw new Error(`THEME_PUBLIC_FILE_REFUSED: ${file.path}: refused by the file contract.`);
+        }
+      }
+      const written = options.binaryFiles.map((file) => {
+        const current = files.get(file.path);
+        const next = {
+          id: current?.id ?? newId(),
+          version: (current?.version ?? 0) + 1,
+          content: "",
+          binary: true,
+          digest: file.digest,
+          size: blobs.get(file.digest),
+        };
+        files.set(file.path, next);
+        return { path: file.path, id: next.id, version: next.version };
+      });
+      generation += 1;
+      return Object.assign([], { sourceGeneration: generation, binaryFiles: written }) as never;
+    }
     for (const item of items) {
       const current = files.get(item.path);
       const ok = item.expectMissing
@@ -97,21 +140,41 @@ export function createFakeWorkspace(initial: Record<string, string> = {}) {
     return Object.assign(saved, { sourceGeneration: generation }) as never;
   }
 
+  async function stageBinaryFile(file: { path: string; bytes: Uint8Array }) {
+    if (refusedBinaryPaths.has(file.path) && file.bytes.byteLength === 0) {
+      throw new Error(`THEME_PUBLIC_FILE_REFUSED: ${file.path}: empty.`);
+    }
+    const digest = createHash("sha256").update(file.bytes).digest("hex");
+    const stored = !blobs.has(digest);
+    blobs.set(digest, file.bytes.byteLength);
+    stagedPaths.push(file.path);
+    return { path: file.path, digest, sizeBytes: file.bytes.byteLength, mimeType: "image/png", stored };
+  }
+
   return {
     files,
     saves,
+    blobs,
+    stagedPaths,
+    refusedBinaryPaths,
     editInMorph,
     get generation() {
       return generation;
     },
-    addBinary(path: string) {
-      files.set(path, { id: newId(), version: 1, content: "", binary: true });
+    addBinary(path: string, bytes?: Uint8Array) {
+      const digest = bytes ? createHash("sha256").update(bytes).digest("hex") : undefined;
+      if (digest) blobs.set(digest, bytes!.byteLength);
+      files.set(path, { id: newId(), version: 1, content: "", binary: true, digest, size: bytes?.byteLength });
       generation += 1;
     },
     deps: {
       getSourceGeneration: async () => generation,
       getWorkspaceSnapshot: async () => snapshot(),
       saveFilesBatch: vi.fn(saveFilesBatch),
+      stageBinaryFile: vi.fn(stageBinaryFile),
+      missingBinaryDigests: vi.fn(async (digests: readonly string[]) => [
+        ...new Set(digests.filter((digest) => !blobs.has(digest))),
+      ]),
     },
   };
 }
@@ -171,8 +234,13 @@ export function createHarnessClient(
  * A local folder in memory, with the same contract as the one on disk,
  * including a `.morphignore` among its files.
  */
-export function createMemoryFolder(initial: Record<string, string> = {}) {
+export function createMemoryFolder(
+  initial: Record<string, string> = {},
+  initialBinaries: Record<string, Uint8Array> = {},
+) {
   const files = new Map(Object.entries(initial));
+  /** The folder's `public/` files, as bytes. */
+  const binaries = new Map(Object.entries(initialBinaries));
   const conflictCopies = new Map<string, string>();
   const trash: string[] = [];
   const backups: Array<{ path: string; text: string }> = [];
@@ -193,6 +261,18 @@ export function createMemoryFolder(initial: Record<string, string> = {}) {
         ignoreText: ignore.text,
       };
     },
+    async scanBinaries({ ignored }) {
+      const scanned = new Map<string, { digest: string; sizeBytes: number }>();
+      for (const [path, bytes] of binaries) {
+        if (ignored(path)) continue;
+        scanned.set(path, {
+          digest: createHash("sha256").update(bytes).digest("hex"),
+          sizeBytes: bytes.byteLength,
+        });
+      }
+      return { files: scanned, skipped: [] };
+    },
+    readBinary: async (path) => binaries.get(path) ?? null,
     read: async (path) => files.get(path) ?? null,
     async write(path, text) {
       const existing = files.get(path);
@@ -214,5 +294,5 @@ export function createMemoryFolder(initial: Record<string, string> = {}) {
       conflictCopies.delete(path);
     },
   };
-  return { files, conflictCopies, trash, backups, folder };
+  return { files, binaries, conflictCopies, trash, backups, folder };
 }

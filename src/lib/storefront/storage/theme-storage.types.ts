@@ -290,6 +290,12 @@ export interface ThemeSourceStore {
   }): Promise<StagedThemeBinary>;
 
   /**
+   * Which of these digests have no bytes stored, so a client uploads only
+   * those. Advice, not a check: a commit reads every digest it names.
+   */
+  missingBinaryDigests(digests: readonly string[]): Promise<string[]>;
+
+  /**
    * A binary file's bytes, by digest. The blob store's read checks them
    * against it, so what comes back is the file the workspace names or an
    * error — never other bytes.

@@ -46,6 +46,21 @@ export const themeSyncListedFileSchema = z.object({
 });
 export type ThemeSyncListedFile = z.infer<typeof themeSyncListedFileSchema>;
 
+/**
+ * A binary file under `public/`, which sync never carries as text: listed
+ * apart from `files` so that the text plan does not see it. `digest` is the
+ * SHA-256 of its bytes, which is how an unchanged file is told from a changed
+ * one without reading it.
+ */
+export const themeSyncListedBinarySchema = z.object({
+  path: z.string(),
+  id: z.string(),
+  version: z.number().int().min(1),
+  digest: z.string(),
+  sizeBytes: z.number().int().min(0),
+});
+export type ThemeSyncListedBinary = z.infer<typeof themeSyncListedBinarySchema>;
+
 export const themeSyncListSchema = z.object({
   /**
    * Read before the files, so it is never newer than they are: a change that
@@ -54,6 +69,8 @@ export const themeSyncListSchema = z.object({
    */
   sourceGeneration: z.number().int().min(1),
   files: z.array(themeSyncListedFileSchema),
+  /** Absent from an older server, which uploads no binary files. */
+  binaries: z.array(themeSyncListedBinarySchema).default([]),
 });
 export type ThemeSyncList = z.infer<typeof themeSyncListSchema>;
 
@@ -124,6 +141,8 @@ export type ThemeSyncApiError =
   | "INVALID_INPUT"
   | "PATH_REFUSED"
   | "PAYLOAD_TOO_LARGE"
+  /** A binary file or set the workspace's file contract refuses. */
+  | "BINARY_REFUSED"
   | "SOURCE_GENERATION_CONFLICT"
   | "FILE_VERSION_CONFLICT"
   | "SAVE_FAILED";

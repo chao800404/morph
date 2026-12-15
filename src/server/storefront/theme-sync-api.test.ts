@@ -228,3 +228,177 @@ describe("the local sync API", () => {
     expect((await call("publish", { method: "POST" })).status).toBe(404);
   });
 });
+
+describe("the staged public/ upload on the sync API", () => {
+  const BYTES = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+  const DIGEST = "f".repeat(64);
+
+  function raw(
+    workspace: ReturnType<typeof createFakeWorkspace>,
+    route: string,
+    init: {
+      token?: string | null;
+      contentType?: string;
+      body: BodyInit;
+      headers?: Record<string, string>;
+    },
+  ) {
+    return handleThemeSyncRequest(
+      new Request(`http://morph.test/api/storefront/theme-sync/${route}`, {
+        method: "POST",
+        headers: {
+          ...(init.token === null ? {} : { authorization: `Bearer ${init.token ?? TEST_TOKEN}` }),
+          "content-type": init.contentType ?? "application/json",
+          ...init.headers,
+        },
+        body: init.body,
+      }),
+      { dal: createFakeCapabilities(), ...workspace.deps },
+    );
+  }
+
+  const commit = (files: unknown[], expectedSourceGeneration = 1) =>
+    JSON.stringify({ expectedSourceGeneration, files });
+
+  it.each([
+    ["files/binary/stage?path=public%2Fa.png", "application/octet-stream", () => BYTES as unknown as BodyInit],
+    ["files/binary/missing", "application/json", () => JSON.stringify({ digests: [DIGEST] })],
+    [
+      "files/binary/commit",
+      "application/json",
+      () => commit([{ path: "public/a.png", digest: DIGEST, expectMissing: true }]),
+    ],
+  ])("refuses %s without a valid capability, before touching the store", async (route, contentType, body) => {
+    const { workspace } = setup();
+    for (const token of [null, `mts_${"b".repeat(40)}`]) {
+      const response = await raw(workspace, route, { token, contentType, body: body() });
+      expect(response.status).toBe(401);
+    }
+    expect(workspace.deps.stageBinaryFile).not.toHaveBeenCalled();
+    expect(workspace.deps.missingBinaryDigests).not.toHaveBeenCalled();
+    expect(workspace.deps.saveFilesBatch).not.toHaveBeenCalled();
+  });
+
+  it("stages the exact bytes of a public/ file, and refuses a path sync does not carry", async () => {
+    const { workspace } = setup();
+    const staged = await raw(workspace, "files/binary/stage?path=public%2Fa.png", {
+      contentType: "application/octet-stream",
+      body: BYTES as unknown as BodyInit,
+    });
+    expect(staged.status).toBe(200);
+    expect(workspace.deps.stageBinaryFile).toHaveBeenCalledWith({
+      path: "public/a.png",
+      bytes: expect.any(Uint8Array),
+    });
+    const call = vi.mocked(workspace.deps.stageBinaryFile).mock.calls[0]![0];
+    expect(Array.from(call.bytes)).toEqual(Array.from(BYTES));
+    expect(((await staged.json()) as { digest: string }).digest).toMatch(/^[a-f0-9]{64}$/);
+
+    for (const path of ["src%2Fa.png", "public%2F.env", "public%2Fnode_modules%2Fa.png"]) {
+      const refused = await raw(workspace, `files/binary/stage?path=${path}`, {
+        contentType: "application/octet-stream",
+        body: BYTES as unknown as BodyInit,
+      });
+      expect(refused.status, path).toBe(422);
+      expect(((await refused.json()) as { error: string }).error).toBe("PATH_REFUSED");
+    }
+    expect(workspace.deps.stageBinaryFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a body past the file limit without staging it", async () => {
+    const { workspace } = setup();
+    const response = await raw(workspace, "files/binary/stage?path=public%2Fa.png", {
+      contentType: "application/octet-stream",
+      body: BYTES as unknown as BodyInit,
+      headers: { "content-length": String(1024 * 1024 * 1024) },
+    });
+    expect(response.status).toBe(413);
+    expect(workspace.deps.stageBinaryFile).not.toHaveBeenCalled();
+  });
+
+  it("commits the set through the store as the holder, in one write", async () => {
+    const { workspace } = setup();
+    const staged = await workspace.deps.stageBinaryFile({ path: "public/a.png", bytes: BYTES });
+    const response = await raw(workspace, "files/binary/commit", {
+      body: commit([
+        { path: "public/a.png", digest: staged.digest, expectMissing: true },
+        { path: "public/b.png", digest: staged.digest, expectMissing: true },
+      ]),
+    });
+    expect(response.status).toBe(200);
+    expect(workspace.deps.saveFilesBatch).toHaveBeenCalledTimes(1);
+    expect(workspace.deps.saveFilesBatch).toHaveBeenCalledWith(
+      "store-a",
+      "theme-a",
+      [],
+      expect.objectContaining({
+        expectedSourceGeneration: 1,
+        createdBy: "admin-1",
+        binaryFiles: [
+          { path: "public/a.png", digest: staged.digest, expectMissing: true },
+          { path: "public/b.png", digest: staged.digest, expectMissing: true },
+        ],
+      }),
+    );
+    const body = (await response.json()) as { sourceGeneration: number; files: unknown[] };
+    expect(body.sourceGeneration).toBe(2);
+    expect(body.files).toHaveLength(2);
+  });
+
+  it("writes nothing for a stale generation, a missing digest, or a path outside public/", async () => {
+    const { workspace } = setup();
+    const staged = await workspace.deps.stageBinaryFile({ path: "public/a.png", bytes: BYTES });
+    const file = { path: "public/a.png", digest: staged.digest, expectMissing: true };
+
+    const stale = await raw(workspace, "files/binary/commit", { body: commit([file], 7) });
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as { error: string }).error).toBe("SOURCE_GENERATION_CONFLICT");
+
+    const unstaged = await raw(workspace, "files/binary/commit", {
+      body: commit([{ ...file, digest: DIGEST }]),
+    });
+    expect(unstaged.status).toBe(422);
+    expect(((await unstaged.json()) as { error: string }).error).toBe("BINARY_REFUSED");
+
+    const outside = await raw(workspace, "files/binary/commit", {
+      body: commit([file, { ...file, path: "src/a.png" }]),
+    });
+    expect(outside.status).toBe(422);
+    expect(((await outside.json()) as { error: string }).error).toBe("PATH_REFUSED");
+
+    const duplicate = await raw(workspace, "files/binary/commit", { body: commit([file, file]) });
+    expect(duplicate.status).toBe(400);
+
+    expect([...workspace.files.keys()]).toEqual(["a.tsx"]);
+    expect(workspace.generation).toBe(1);
+  });
+
+  it("refuses a set over Morph's limits and reports the reason", async () => {
+    const { workspace } = setup();
+    workspace.deps.saveFilesBatch.mockRejectedValueOnce(
+      new Error("THEME_PUBLIC_FILE_REFUSED: public/: Too many files."),
+    );
+    const response = await raw(workspace, "files/binary/commit", {
+      body: commit([{ path: "public/a.png", digest: DIGEST, expectMissing: true }]),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      error: "BINARY_REFUSED",
+      message: expect.stringContaining("Too many files"),
+    });
+  });
+
+  it("lists the public/ files with their digests, apart from the text files", async () => {
+    const { call, workspace } = setup();
+    workspace.addBinary("public/logo.png", BYTES);
+    workspace.addBinary("src/photo.png");
+    const body = (await (await call("files")).json()) as {
+      files: Array<{ path: string }>;
+      binaries: Array<{ path: string; digest: string; sizeBytes: number }>;
+    };
+    expect(body.files.map((file) => file.path)).toEqual(["a.tsx", "src/photo.png"]);
+    expect(body.binaries).toEqual([
+      expect.objectContaining({ path: "public/logo.png", sizeBytes: 8, digest: expect.stringMatching(/^[a-f0-9]{64}$/) }),
+    ]);
+  });
+});

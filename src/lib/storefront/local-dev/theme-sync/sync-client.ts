@@ -1,5 +1,13 @@
 import { z } from "zod";
 import {
+  themeBinaryCommitResponseSchema,
+  themeBinaryMissingResponseSchema,
+  themeBinaryStagedSchema,
+  type ThemeBinaryCommitBody,
+  type ThemeBinaryCommitResponse,
+  type ThemeBinaryStagedResponse,
+} from "../../theme-binary-bulk-protocol";
+import {
   THEME_SYNC_API_PATH,
   themeSyncGenerationSchema,
   themeSyncListSchema,
@@ -40,6 +48,12 @@ export type ThemeSyncClient = Readonly<{
   list(): Promise<ThemeSyncList>;
   read(paths: readonly string[]): Promise<ThemeSyncReadResponse>;
   save(request: ThemeSyncSaveRequest): Promise<ThemeSyncSaveResponse>;
+  /** Which of these digests have no bytes stored in Morph yet. */
+  missingBinaries(digests: readonly string[]): Promise<string[]>;
+  /** Puts one `public/` file's bytes in Morph's blob store, by digest. */
+  stageBinary(path: string, bytes: Uint8Array): Promise<ThemeBinaryStagedResponse>;
+  /** Writes the staged set as one change: one generation check, one bump. */
+  commitBinaries(request: ThemeBinaryCommitBody): Promise<ThemeBinaryCommitResponse>;
   logout(): Promise<void>;
 }>;
 
@@ -64,20 +78,34 @@ export function createThemeSyncClient(options: {
   async function call<T>(
     route: string,
     schema: z.ZodType<T>,
-    init: { method: "GET" | "POST"; body?: unknown } = { method: "GET" },
+    init: {
+      method: "GET" | "POST";
+      body?: unknown;
+      /** A file's bytes, sent as they are; instead of a JSON `body`. */
+      bytes?: Uint8Array;
+      /** Longer than the default, for a request that carries a file. */
+      timeoutMs?: number;
+    } = { method: "GET" },
   ): Promise<T> {
     const response = await doFetch(new URL(route, base), {
       method: init.method,
       redirect: "manual",
-      signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+      signal: AbortSignal.timeout(init.timeoutMs ?? options.timeoutMs ?? 30_000),
       headers: {
         authorization: `Bearer ${options.token}`,
         accept: "application/json",
-        ...(init.body === undefined
-          ? {}
-          : { "content-type": "application/json" }),
+        ...(init.bytes !== undefined
+          ? { "content-type": "application/octet-stream" }
+          : init.body === undefined
+            ? {}
+            : { "content-type": "application/json" }),
       },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      body:
+        init.bytes !== undefined
+          ? (init.bytes as unknown as BodyInit)
+          : init.body === undefined
+            ? undefined
+            : JSON.stringify(init.body),
     });
     const text = await response.text();
     let body: unknown = null;
@@ -124,6 +152,25 @@ export function createThemeSyncClient(options: {
       call("files/save", themeSyncSaveResponseSchema, {
         method: "POST",
         body: request,
+      }),
+    missingBinaries: async (digests) =>
+      (
+        await call("files/binary/missing", themeBinaryMissingResponseSchema, {
+          method: "POST",
+          body: { digests },
+        })
+      ).missing,
+    stageBinary: (path, bytes) =>
+      call(
+        `files/binary/stage?path=${encodeURIComponent(path)}`,
+        themeBinaryStagedSchema,
+        { method: "POST", bytes, timeoutMs: 120_000 },
+      ),
+    commitBinaries: (request) =>
+      call("files/binary/commit", themeBinaryCommitResponseSchema, {
+        method: "POST",
+        body: request,
+        timeoutMs: 120_000,
       }),
     logout: async () => {
       await call("logout", z.unknown(), { method: "POST" });
