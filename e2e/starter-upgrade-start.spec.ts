@@ -1,3 +1,4 @@
+import { diagnoseAction } from "./helpers/diagnose-action";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
@@ -402,11 +403,18 @@ test.describe("Starter upgrade, reviewed by the author", () => {
       ).toHaveCount(0);
       await page.getByRole("button", { name: "Code", exact: true }).click();
       await page.getByTitle("Command Palette (Ctrl+Shift+P)").click();
-      await page
-        .getByRole("option", { name: /Theme: Review Starter Upgrade/ })
-        .click();
       dialog = page.getByRole("dialog", { name: "Review the Starter upgrade" });
-      await expect(dialog).toBeVisible({ timeout: 30_000 });
+      await diagnoseAction(
+        page,
+        "starter-review",
+        (url) => isServerFunctionCall(url, "reviewStorefrontStarterUpgrade"),
+        async () => {
+          await page
+            .getByRole("option", { name: /Theme: Review Starter Upgrade/ })
+            .click();
+          await expect(dialog).toBeVisible({ timeout: 30_000 });
+        },
+      );
       starter = dialog.getByRole("region", { name: "Starter upgrade" });
       for (const path of PAGES) {
         await expect(
