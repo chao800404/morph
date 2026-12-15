@@ -37,8 +37,8 @@ RUN cd /opt/morph-toolchain/tanstack-start-1.170 \
   && node /opt/morph-sandbox/toolchain-manifest.mjs tanstack-start .
 
 # Astro: installed and recorded only. Not offered to any Theme yet.
-COPY sandbox/toolchains/astro-7.3/package.json sandbox/toolchains/astro-7.3/package-lock.json /opt/morph-toolchain/astro-7.3/
-RUN cd /opt/morph-toolchain/astro-7.3 \
+COPY sandbox/toolchains/astro-7.4/package.json sandbox/toolchains/astro-7.4/package-lock.json /opt/morph-toolchain/astro-7.4/
+RUN cd /opt/morph-toolchain/astro-7.4 \
   && npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/morph-npm-cache \
   && rm -rf /tmp/morph-npm-cache \
   && node /opt/morph-sandbox/toolchain-smoke.mjs . \

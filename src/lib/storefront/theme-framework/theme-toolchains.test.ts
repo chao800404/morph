@@ -53,7 +53,7 @@ describe("the Sandbox toolchain registry", () => {
     );
     for (const [framework, directory] of [
       ["tanstack-start", "sandbox/toolchains/tanstack-start-1.170"],
-      ["astro", "sandbox/toolchains/astro-7.3"],
+      ["astro", "sandbox/toolchains/astro-7.4"],
     ] as const) {
       expect(byFramework[framework].packageJsonSha256).toBe(
         sha256(`${directory}/package.json`),
@@ -151,19 +151,32 @@ describe("a toolchain Morph no longer installs", () => {
     "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
   const VITE7_1_168_61 =
     "11e23388f3c8313ba5a36d8856c27629071a8e211b032f0e2ec378dca49a34a7";
+  // Replaced on 2026-12-15 by Astro 7.4.4.
+  const ASTRO_7_3_5 =
+    "4fcc4dcf91da2bb407a33f21b0d39b43c8f3c0a4b1f6dac3b9a871e59857a509";
 
-  it("keeps every Start toolchain a release may have been sealed on, and none that is registered", () => {
-    expect(RETIRED_THEME_TOOLCHAIN_IDS).toEqual([VITE7_1_168_32, VITE7_1_168_61]);
+  it("keeps every toolchain a release may have been sealed on, and none that is registered", () => {
+    expect(RETIRED_THEME_TOOLCHAIN_IDS).toEqual([
+      VITE7_1_168_32,
+      VITE7_1_168_61,
+      ASTRO_7_3_5,
+    ]);
     for (const retired of RETIRED_THEME_TOOLCHAINS) {
       expect(retired.id).toMatch(/^[0-9a-f]{64}$/);
-      expect(retired.framework).toBe("tanstack-start");
+      expect(retired.framework).toBe(
+        retired.id === ASTRO_7_3_5 ? "astro" : "tanstack-start",
+      );
       expect(themeToolchainById(retired.id)).toBeNull();
       expect(retired.id).not.toBe(START.id);
+      expect(retired.id).not.toBe(themeToolchainForFramework("astro").id);
       expect(retiredThemeToolchain(retired.id)).toBe(retired);
     }
     // The toolchain replaced on 2026-12-10 is named for what it was.
     expect(retiredThemeToolchain(VITE7_1_168_61)?.description).toContain(
       "react-start 1.168.61 on Vite 7.3.5",
+    );
+    expect(retiredThemeToolchain(ASTRO_7_3_5)?.description).toContain(
+      "Astro 7.3.5",
     );
     expect(retiredThemeToolchain(START.id)).toBeNull();
     expect(retiredThemeToolchain(VITE7_1_168_61.slice(0, 12))).toBeNull();

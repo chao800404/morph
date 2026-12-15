@@ -299,7 +299,7 @@ const headline = await heroHeadline(Astro.request, "/");
 
 const ASTRO_TOOLCHAIN = path.join(
   process.cwd(),
-  "sandbox/toolchains/astro-7.3/node_modules/astro/package.json",
+  "sandbox/toolchains/astro-7.4/node_modules/astro/package.json",
 );
 
 describe(

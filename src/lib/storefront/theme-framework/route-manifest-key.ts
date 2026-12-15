@@ -37,7 +37,7 @@ export const SUPPORTED_ROUTE_GENERATORS = {
     name: "@tanstack/router-generator",
     versions: ["1.169.0", "1.167.41", "1.167.40"],
   },
-  astro: { name: "astro", versions: ["7.3.5"] },
+  astro: { name: "astro", versions: ["7.4.4", "7.3.5"] },
 } as const satisfies Record<
   ThemeFrameworkId,
   Readonly<{ name: string; versions: readonly string[] }>

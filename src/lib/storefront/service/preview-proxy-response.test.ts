@@ -647,7 +647,7 @@ describe("Core's sandbox filesystem boundary", () => {
     "/@fs/workspace/src/app.tsx",
     "/@fs//workspace/src/component%20name.vue",
     "/__morph-theme-preview__/@fs/opt/morph-toolchain/tanstack-start-1.170/node_modules/vite/dist/client/client.mjs",
-    "/@fs/opt/morph-toolchain/astro-7.3/node_modules/astro/client.js",
+    "/@fs/opt/morph-toolchain/astro-7.4/node_modules/astro/client.js",
     "/about?path=/@fs/outside/file",
     // Virtual and bare ids under /@id/ are not file paths.
     "/@id/virtual:tanstack-start-dev-client-entry",

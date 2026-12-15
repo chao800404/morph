@@ -4,7 +4,7 @@ import { MORPH_ASTRO_COMPILER_RS_VERSION } from "./astro-compiler-version";
 
 type LockEntry = { version?: string; dependencies?: Record<string, string> };
 const lock = JSON.parse(
-  readFileSync("sandbox/toolchains/astro-7.3/package-lock.json", "utf8"),
+  readFileSync("sandbox/toolchains/astro-7.4/package-lock.json", "utf8"),
 ) as { packages: Record<string, LockEntry> };
 
 /** `^x.y.z` as npm reads it, for the 0.x and 1+ cases this needs. */

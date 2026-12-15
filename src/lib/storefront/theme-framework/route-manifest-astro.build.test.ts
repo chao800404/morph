@@ -2,7 +2,7 @@
 /**
  * The Astro producer through Astro itself (design-route-manifest.md section
  * 1, "Astro"; corrections C2 and C4): a real `astro build` on the pinned
- * Astro toolchain (sandbox/toolchains/astro-7.3), through Morph's build
+ * Astro toolchain (sandbox/toolchains/astro-7.4), through Morph's build
  * integration, whose `astro:routes:resolved` hook records the manifest. The
  * Live Preview's integration runs the same runtime from the same hook under
  * `astro dev` (local-vite-preview-server.astro.test.ts).

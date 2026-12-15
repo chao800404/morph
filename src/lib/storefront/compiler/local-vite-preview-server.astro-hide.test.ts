@@ -41,7 +41,7 @@ import { previewContentAsCoreWrites } from "./theme-preview-content.test-support
  */
 const ASTRO_TOOLCHAIN = path.join(
   process.cwd(),
-  "sandbox/toolchains/astro-7.3/node_modules/astro/package.json",
+  "sandbox/toolchains/astro-7.4/node_modules/astro/package.json",
 );
 const available = fsSync.existsSync(ASTRO_TOOLCHAIN);
 if (!available && process.env.CI) {

@@ -269,7 +269,7 @@ export function routeManifestCaptureMarker(
 
 /**
  * The Astro of the managed Astro toolchain, from Core's own record of it:
- * the toolchain registry (`sandbox/toolchains/astro-7.3`), whose lockfile the
+ * the toolchain registry (`sandbox/toolchains/astro-7.4`), whose lockfile the
  * Sandbox image installs and the local preview links. A manifest's own
  * report of its Astro is a claim, checked against this.
  */
