@@ -85,6 +85,15 @@ export class CloudflareR2ThemeSourceBlobStore implements ThemeSourceBlobStore {
     }
   }
 
+  async hasImmutable(digest: string): Promise<boolean> {
+    if (!this.r2Bucket) {
+      throw new Error(
+        "R2_BUCKET_UNAVAILABLE: Theme source blob storage is not configured.",
+      );
+    }
+    return (await this.r2Bucket.head(sourceBlobKey(digest))) !== null;
+  }
+
   async getImmutable(digest: string): Promise<Uint8Array | null> {
     if (!this.r2Bucket) {
       throw new Error(

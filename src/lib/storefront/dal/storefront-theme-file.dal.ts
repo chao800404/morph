@@ -4,6 +4,10 @@ import {
   THEME_HIDDEN_SECTIONS_UNCONFIRMABLE,
 } from "../theme-write-errors";
 import type { ResolvedThemeBinaryCopy } from "../storage/theme-binary-copies";
+import type {
+  ResolvedThemeBinaryFile,
+  ThemeBinaryFileWritten,
+} from "../storage/theme-binary-commit";
 import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
 import {
@@ -1394,6 +1398,8 @@ export const storefrontThemeFileDal = {
       }>;
       /** Checked by the store (`planThemeBinaryCopies`); held here to it. */
       binaryCopies?: ReadonlyArray<ResolvedThemeBinaryCopy>;
+      /** Checked by the store (`planThemeBinaryCommit`); held here to it. */
+      binaryFiles?: ReadonlyArray<ResolvedThemeBinaryFile>;
       createRevision?: boolean;
       revisionMessage?: string;
       createdBy?: string;
@@ -1403,7 +1409,12 @@ export const storefrontThemeFileDal = {
       requirePreviewRuntime?: "start";
       onD1BatchMeta?: (meta: D1BatchMetaSummary) => void;
     },
-  ): Promise<StorefrontThemeFileDTO[] & { sourceGeneration?: number }> {
+  ): Promise<
+    StorefrontThemeFileDTO[] & {
+      sourceGeneration?: number;
+      binaryFiles?: ThemeBinaryFileWritten[];
+    }
+  > {
     if (!options || typeof options.expectedSourceGeneration !== "number") {
       throw new Error(
         "expectedSourceGeneration is required to mutate storefront theme files.",
@@ -1470,10 +1481,12 @@ export const storefrontThemeFileDal = {
       );
     }
     const binaryCopies = options.binaryCopies ?? [];
+    const binaryFiles = options.binaryFiles ?? [];
     if (
       files.length === 0 &&
       deletions.length === 0 &&
-      binaryCopies.length === 0
+      binaryCopies.length === 0 &&
+      binaryFiles.length === 0
     ) {
       const empty: StorefrontThemeFileDTO[] & { sourceGeneration?: number } =
         [];
@@ -1780,6 +1793,103 @@ export const storefrontThemeFileDal = {
       );
     }
 
+    // Each staged binary file: a new row where nothing is, or the row it
+    // replaces still at the id and version the commit named. Every statement
+    // binds at most 9 values, far under D1's 100 per statement; the files
+    // are separate statements, so their number is not bounded by it.
+    const savedBinaryFiles: ThemeBinaryFileWritten[] = [];
+    for (const file of binaryFiles) {
+      const replaces = !file.expectMissing;
+      if (replaces && (!file.expectedFileId || file.expectedVersion === undefined)) {
+        throw new Error(
+          `INVALID_WRITE_PRECONDITION: "${file.path}" requires either expectedFileId+expectedVersion or expectMissing=true.`,
+        );
+      }
+      if (replaces) {
+        preconditionStatements.push(
+          env.DATABASE.prepare(
+            `
+            SELECT CASE WHEN EXISTS (
+              SELECT 1 FROM storefront_theme_files
+              WHERE storefront_id = ?1 AND theme_id = ?2 AND path = ?3
+                AND id = ?4 AND version = ?5 AND encoding = 'binary'
+                AND deleted_at IS NULL
+            ) THEN 1 ELSE json('') END AS ok
+          `,
+          ).bind(
+            storefrontId,
+            themeId,
+            file.path,
+            file.expectedFileId!,
+            file.expectedVersion!,
+          ),
+        );
+        mutationStatements.push(
+          env.DATABASE.prepare(
+            `
+            UPDATE storefront_theme_files
+            SET blob_digest = ?1, size_bytes = ?2, mime_type = ?3,
+                version = version + 1, updated_at = ?4,
+                last_write_attempt_id = NULL
+            WHERE storefront_id = ?5 AND theme_id = ?6 AND path = ?7
+              AND id = ?8 AND version = ?9 AND encoding = 'binary'
+              AND deleted_at IS NULL
+          `,
+          ).bind(
+            file.blobDigest,
+            file.sizeBytes,
+            file.mimeType,
+            now,
+            storefrontId,
+            themeId,
+            file.path,
+            file.expectedFileId!,
+            file.expectedVersion!,
+          ),
+        );
+        savedBinaryFiles.push({
+          path: file.path,
+          id: file.expectedFileId!,
+          version: file.expectedVersion! + 1,
+        });
+      } else {
+        const newId = crypto.randomUUID();
+        savedBinaryFiles.push({ path: file.path, id: newId, version: 1 });
+        preconditionStatements.push(
+          env.DATABASE.prepare(
+            `
+            SELECT CASE WHEN NOT EXISTS (
+              SELECT 1 FROM storefront_theme_files
+              WHERE storefront_id = ?1 AND theme_id = ?2 AND path = ?3
+                AND deleted_at IS NULL
+            ) THEN 1 ELSE json('') END AS ok
+          `,
+          ).bind(storefrontId, themeId, file.path),
+        );
+        mutationStatements.push(
+          env.DATABASE.prepare(
+            `
+            INSERT INTO storefront_theme_files (
+              id, storefront_id, theme_id, path, content, mime_type,
+              is_entry, version, created_at, updated_at,
+              encoding, blob_digest, size_bytes
+            )
+            VALUES (?1, ?2, ?3, ?4, '', ?5, 0, 1, ?6, ?6, 'binary', ?7, ?8)
+          `,
+          ).bind(
+            newId,
+            storefrontId,
+            themeId,
+            file.path,
+            file.mimeType,
+            now,
+            file.blobDigest,
+            file.sizeBytes,
+          ),
+        );
+      }
+    }
+
     mutationStatements.push(...routeMutationStatements);
 
     const fileMutationStartIndex = 1 + preconditionStatements.length;
@@ -1924,7 +2034,10 @@ export const storefrontThemeFileDal = {
       },
     );
 
-    return Object.assign(resultFiles, { sourceGeneration });
+    return Object.assign(resultFiles, {
+      sourceGeneration,
+      ...(savedBinaryFiles.length > 0 ? { binaryFiles: savedBinaryFiles } : {}),
+    });
   },
 
   /**

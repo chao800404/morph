@@ -1,4 +1,8 @@
 import type { ThemeBinaryCopyRequest } from "./theme-binary-copies";
+import type {
+  ThemeBinaryCommitRequest,
+  ThemeBinaryFileWritten,
+} from "./theme-binary-commit";
 import type { RouteDocumentRollbackPlan } from "../route-document-moves";
 import type {
   StorefrontThemeBinaryFileDTO,
@@ -20,6 +24,12 @@ export type ThemeSourceBlob = {
 export interface ThemeSourceBlobStore {
   putImmutable(blob: ThemeSourceBlob): Promise<void>;
   getImmutable(digest: string): Promise<Uint8Array | null>;
+  /**
+   * Whether bytes are stored under `digest`, without reading them. Absent on
+   * a store that cannot tell cheaply; the caller then puts, which is
+   * idempotent anyway.
+   */
+  hasImmutable?(digest: string): Promise<boolean>;
 }
 
 export type ThemeSourceWriteTiming = Readonly<{
@@ -88,6 +98,12 @@ export type SaveThemeSourceFilesBatchOptions = {
    * `planThemeBinaryCopies`. A move adds the source to `deletions`.
    */
   binaryCopies?: ReadonlyArray<ThemeBinaryCopyRequest>;
+  /**
+   * Binary files whose bytes were staged by digest (`stageBinaryFile`),
+   * written in the same transaction: one generation check, one bump. See
+   * `planThemeBinaryCommit`.
+   */
+  binaryFiles?: ReadonlyArray<ThemeBinaryCommitRequest>;
   createRevision?: boolean;
   revisionMessage?: string;
   createdBy?: string;
@@ -151,6 +167,16 @@ export type SaveThemeBinaryFileOptions = Readonly<{
   allowSourceAssets?: boolean;
 }>;
 
+/** What staging a binary file's bytes answers with. */
+export type StagedThemeBinary = Readonly<{
+  path: string;
+  digest: string;
+  sizeBytes: number;
+  mimeType: string;
+  /** False when bytes under this digest were already stored. */
+  stored: boolean;
+}>;
+
 export interface ThemeSourceStore {
   initStarterTheme(
     storefrontId: string,
@@ -196,7 +222,13 @@ export interface ThemeSourceStore {
     themeId: string,
     files: SaveThemeSourceFilesBatchItem[],
     options: SaveThemeSourceFilesBatchOptions,
-  ): Promise<StorefrontThemeFileDTO[] & { sourceGeneration?: number }>;
+  ): Promise<
+    StorefrontThemeFileDTO[] & {
+      sourceGeneration?: number;
+      /** What a `binaryFiles` commit wrote, by path. */
+      binaryFiles?: ThemeBinaryFileWritten[];
+    }
+  >;
 
   deleteFile(
     storefrontId: string,
@@ -243,6 +275,19 @@ export interface ThemeSourceStore {
     file: SaveThemeBinaryFileInput,
     options: SaveThemeBinaryFileOptions,
   ): Promise<StorefrontThemeBinaryFileDTO & { sourceGeneration: number }>;
+
+  /**
+   * Puts a binary file's bytes in the blob store under their digest, after
+   * the checks that need no workspace: the path's location and format, the
+   * bytes against the format, the per-file size. Idempotent, and skips the
+   * put when the digest is already stored. It touches no Theme row, so it
+   * checks no generation; the write that names the digest
+   * (`saveFilesBatch` with `binaryFiles`) checks everything again.
+   */
+  stageBinaryFile(file: {
+    path: string;
+    bytes: Uint8Array;
+  }): Promise<StagedThemeBinary>;
 
   /**
    * A binary file's bytes, by digest. The blob store's read checks them
