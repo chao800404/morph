@@ -1449,7 +1449,7 @@ test("every job that generates the Theme types or runs a Theme installs the Star
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(
     pkg.scripts["toolchain:start"],
-    "npm ci --ignore-scripts --prefix sandbox/toolchains/tanstack-start-1.170 --no-audit --no-fund",
+    "npm ci --ignore-scripts --prefix sandbox/toolchains/tanstack-start-1.170 --no-audit --no-fund --include=optional && node scripts/check-start-binding.mjs",
   );
 });
 

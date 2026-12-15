@@ -1,3 +1,4 @@
+import { diagnoseAction } from "./helpers/diagnose-action";
 import { expect, test as setup, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
@@ -111,22 +112,29 @@ setup("authenticate", async ({ page, browser, baseURL }) => {
 
   await page.getByPlaceholder("Email").fill(email!);
   await page.getByPlaceholder("Password").fill(password!);
-  await page.getByRole("button", { name: /sign in/i }).click();
+  await diagnoseAction(
+    page,
+    "sign-in",
+    (url) => new URL(url).pathname.endsWith("/sign-in/email"),
+    async () => {
+      await page.getByRole("button", { name: /sign in/i }).click();
 
-  // Waits for the sign-in navigation to finish before anything navigates away.
-  // This is not decoration: removing it as redundant broke the setup, because
-  // the check below starts with a `goto` and that `goto` then cut across a
-  // sign-in still in flight, landing back on the form with no session.
-  //
-  // `waitForURL` with a predicate rather than `expect(page).not.toHaveURL(…)`.
-  // The distinction §24.4 is really about is whether the thing waits: the
-  // negative assertion holds the moment the URL is anything else, which after
-  // a `goto` is true before the redirect has run. Here the page is on
-  // `/sign-in` when this is called, so both would wait — but only one of them
-  // says so, and only one of them stays correct if this moves.
-  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), {
-    timeout: 30_000,
-  });
+      // Waits for the sign-in navigation to finish before anything navigates away.
+      // This is not decoration: removing it as redundant broke the setup, because
+      // the check below starts with a `goto` and that `goto` then cut across a
+      // sign-in still in flight, landing back on the form with no session.
+      //
+      // `waitForURL` with a predicate rather than `expect(page).not.toHaveURL(…)`.
+      // The distinction §24.4 is really about is whether the thing waits: the
+      // negative assertion holds the moment the URL is anything else, which after
+      // a `goto` is true before the redirect has run. Here the page is on
+      // `/sign-in` when this is called, so both would wait — but only one of them
+      // says so, and only one of them stays correct if this moves.
+      await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"), {
+        timeout: 30_000,
+      });
+    },
+  );
 
   expect(
     await reachedStoreSettings(page),
