@@ -9,6 +9,7 @@ export const toStorefrontDomainDTO = (
   isPrimary: row.isPrimary,
   status: row.status,
   errorMessage: row.errorMessage,
+  routePath: row.routePath ?? null,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });
