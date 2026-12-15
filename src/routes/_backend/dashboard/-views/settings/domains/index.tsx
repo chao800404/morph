@@ -15,11 +15,12 @@ import {
 } from "@queries/storefront-domain.queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Link2 } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
-import { deleteDomainsAction } from "./domain-actions";
+import { domainRouteFormFields } from "./config/domain-form-fields";
+import { deleteDomainsAction, updateDomainRouteAction } from "./domain-actions";
 
 export default function Domains() {
   const search = useSearch({ strict: false }) as DashboardSearch;
@@ -27,6 +28,8 @@ export default function Domains() {
   const { data: result, isPending } = useQuery(
     storefrontDomainQueries.list(normalizeStorefrontDomainListParams(search)),
   );
+  // The published pages a hostname can serve, for "Assign page".
+  const { data: routeOptions } = useQuery(storefrontDomainQueries.routeOptions());
   const { setInfoData, setInfoOpen } = useInfoStore(
     useShallow((state) => ({
       setInfoData: state.setInfoData,
@@ -56,9 +59,18 @@ export default function Domains() {
             <StatusBadge variant="plain" color="blue">
               Primary
             </StatusBadge>
+          ) : row.routePath ? (
+            <StatusBadge variant="plain" color="purple">
+              Page subdomain
+            </StatusBadge>
           ) : (
             "Redirect"
           ),
+      },
+      {
+        key: "routePath",
+        header: "Serves",
+        cell: (row) => row.routePath ?? "Whole storefront",
       },
       {
         key: "status",
@@ -108,6 +120,23 @@ export default function Domains() {
     },
     [invalidate, setInfoData, setInfoOpen],
   );
+  const assignPage = useCallback(
+    (row: StorefrontDomainDTO) => {
+      setInfoData({
+        title: "Assign page",
+        description: `Choose what “${row.hostname}” serves.`,
+        fields: domainRouteFormFields(
+          row,
+          routeOptions?.success ? routeOptions.data : undefined,
+        ),
+        action: updateDomainRouteAction,
+        confirmLabel: "Save",
+        onSuccess: invalidate,
+      });
+      setInfoOpen(true);
+    },
+    [invalidate, routeOptions, setInfoData, setInfoOpen],
+  );
   return (
     <DataTableCard
       label="Domains"
@@ -131,7 +160,9 @@ export default function Domains() {
         {
           label: "Make primary",
           icon: <CheckCircle2 className="size-4" />,
-          disabled: row.isPrimary || row.status !== "active",
+          // A page subdomain serves one route; the primary serves them all.
+          disabled:
+            row.isPrimary || row.status !== "active" || Boolean(row.routePath),
           onSelect: async () => {
             const value = await setPrimaryStorefrontDomain({
               data: { id: row.id },
@@ -141,6 +172,12 @@ export default function Domains() {
               : toast.error(value.message);
             if (value.success) invalidate();
           },
+        },
+        {
+          label: "Assign page",
+          icon: <Link2 className="size-4" />,
+          disabled: row.isPrimary,
+          onSelect: () => assignPage(row),
         },
         {
           label: "Remove",
