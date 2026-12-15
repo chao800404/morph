@@ -367,6 +367,12 @@ export async function stageThemeBinaryFile(
  * store checks them against the digest), holds them to the format their
  * path names, then lets `planThemeBinaryCommit` judge the set against the
  * workspace. One refused file refuses all of it.
+ *
+ * Bytes are read once per digest, not once per file: every read is a
+ * request to the blob store, an invocation has a bounded number of them,
+ * and a set may name the same bytes at many paths. Each path is still held
+ * to its own format against those bytes, and the refusal reported is the
+ * one of the first refused file in the order the commit names them.
  */
 async function resolveThemeBinaryCommit(args: {
   blobStore: ThemeSourceBlobStore;
@@ -383,22 +389,39 @@ async function resolveThemeBinaryCommit(args: {
   const routes = themeBinaryRoutePaths(args.framework, args.sourceFiles);
   if (!routes.ok) throw new Error(routes.message);
   const verified = new Map<string, { sizeBytes: number }>();
-  // One file's bytes in memory at a time.
-  for (const request of args.requests) {
-    const bytes = await args.blobStore.getImmutable(request.digest);
-    if (!bytes) {
-      throw new Error(
-        `${THEME_BINARY_COMMIT_REFUSALS.notStaged}: "${request.path}" has no staged bytes under ${request.digest}.`,
-      );
+  const byDigest = new Map<string, number[]>();
+  args.requests.forEach((request, index) => {
+    const named = byDigest.get(request.digest);
+    if (named) named.push(index);
+    else byDigest.set(request.digest, [index]);
+  });
+  // The first refused file, by its place in the commit.
+  let refusedAt = Number.POSITIVE_INFINITY;
+  let refusal: string | undefined;
+  // One digest's bytes in memory at a time. Digests come in the order their
+  // first file is named, so once a file is refused, no digest first named
+  // after it can hold an earlier refusal, and none of those is read.
+  for (const [digest, indexes] of byDigest) {
+    if (indexes[0]! > refusedAt) break;
+    const bytes = await args.blobStore.getImmutable(digest);
+    for (const index of indexes) {
+      if (index > refusedAt) break;
+      const request = args.requests[index]!;
+      if (!bytes) {
+        refusedAt = index;
+        refusal = `${THEME_BINARY_COMMIT_REFUSALS.notStaged}: "${request.path}" has no staged bytes under ${request.digest}.`;
+        break;
+      }
+      const bytesCheck = checkThemePublicBytes(request.path, bytes);
+      if (!bytesCheck.ok) {
+        refusedAt = index;
+        refusal = `THEME_PUBLIC_FILE_REFUSED: ${request.path}: ${bytesCheck.message}`;
+        break;
+      }
+      verified.set(request.path, { sizeBytes: bytes.byteLength });
     }
-    const bytesCheck = checkThemePublicBytes(request.path, bytes);
-    if (!bytesCheck.ok) {
-      throw new Error(
-        `THEME_PUBLIC_FILE_REFUSED: ${request.path}: ${bytesCheck.message}`,
-      );
-    }
-    verified.set(request.path, { sizeBytes: bytes.byteLength });
   }
+  if (refusal !== undefined) throw new Error(refusal);
   const planned = planThemeBinaryCommit({
     entries: args.entries,
     requests: args.requests,

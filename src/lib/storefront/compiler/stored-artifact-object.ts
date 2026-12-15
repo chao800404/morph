@@ -175,6 +175,139 @@ export async function verifyStoredArtifact(
 }
 
 /**
+ * What the storage keeps of one object under a build's prefix, as a listing
+ * gives it: no request is made for the object itself.
+ */
+export type StoredArtifactRecord = Readonly<{
+  size: number | null;
+  /**
+   * The SHA-256 recorded when the object was put, or null when none was (or
+   * when the storage's two records of it disagree, which is no record).
+   */
+  sha256: string | null;
+  httpEtag: string | null;
+}>;
+
+/**
+ * At most this many listing pages are read for one build. A build holds at
+ * most 5000 files and a page up to 1000 objects; a listing that has not
+ * ended by here is not one of a build, and is refused rather than followed.
+ */
+export const STORED_ARTIFACT_LISTING_MAX_PAGES = 200;
+
+/**
+ * The sets at most this large are checked one object at a time: a listing of
+ * the whole prefix would cost more requests than they do.
+ */
+export const STORED_ARTIFACT_LISTING_MIN_FILES = 16;
+
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
+
+/**
+ * Every object under `prefix/`, by its path below the prefix, with the
+ * SHA-256 recorded for it at its put: about one request per 1000 objects,
+ * where asking for each object's record is one request per object, and a
+ * Worker invocation has a bounded number of those. Null when the bucket
+ * cannot list.
+ *
+ * The SHA-256 is the storage's own (`checksums`, what `put(..., { sha256 })`
+ * was checked against) where the listing carries it, and otherwise the one
+ * the artifact store wrote beside the object in the same put
+ * (`customMetadata.sha256`). Both were recorded at write time and an object
+ * under a build's prefix is created once, never replaced. When both are
+ * there and disagree, the object has no usable record.
+ */
+export async function listStoredArtifactRecords(
+  bucket: R2BucketLike,
+  prefix: string,
+): Promise<Map<string, StoredArtifactRecord> | null> {
+  if (typeof bucket.list !== "function") return null;
+  const base = `${prefix}/`;
+  const records = new Map<string, StoredArtifactRecord>();
+  let cursor: string | undefined;
+  for (let page = 0; page < STORED_ARTIFACT_LISTING_MAX_PAGES; page += 1) {
+    const listed = await bucket.list({
+      prefix: base,
+      include: ["customMetadata"],
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const object of listed.objects ?? []) {
+      if (typeof object.key !== "string" || !object.key.startsWith(base)) {
+        continue;
+      }
+      const own = storedObjectSha256(object);
+      const written = object.customMetadata?.sha256;
+      const beside =
+        typeof written === "string" && SHA256_HEX.test(written)
+          ? written.toLowerCase()
+          : null;
+      records.set(object.key.slice(base.length), {
+        size: typeof object.size === "number" ? object.size : null,
+        sha256: own !== null && beside !== null && own !== beside
+          ? null
+          : (own ?? beside),
+        httpEtag: typeof object.httpEtag === "string" ? object.httpEtag : null,
+      });
+    }
+    if (!listed.truncated) return records;
+    if (!listed.cursor || listed.cursor === cursor) break;
+    cursor = listed.cursor;
+  }
+  throw new Error(
+    `STORED_ARTIFACT_LISTING: The listing of "${prefix}" did not end.`,
+  );
+}
+
+export type StoredArtifactSetExpectation = StoredArtifactExpectation &
+  Readonly<{
+    /** The object's ETag as the manifest recorded it at the put, if it did. */
+    r2Etag?: string;
+  }>;
+
+/** Checks one file of a build's prefix against the manifest's record of it. */
+export type StoredArtifactVerifier = (
+  path: string,
+  expected: StoredArtifactSetExpectation,
+) => Promise<"OK" | "MISSING" | "MISMATCH">;
+
+/**
+ * A check of `fileCount` files under one build's prefix that costs a listing
+ * rather than a request per file (`listStoredArtifactRecords`). The verdicts
+ * are those of `verifyStoredArtifact`:
+ *
+ * - no object at the path: `MISSING`;
+ * - a recorded SHA-256 or size that is not the manifest's, or an ETag that
+ *   is not the one the manifest recorded at the put: `MISMATCH`;
+ * - an object with no usable record: checked on its own, by its own record
+ *   or its bytes, exactly as `verifyStoredArtifact` does.
+ *
+ * A small set, or a bucket that cannot list, is checked one file at a time.
+ */
+export async function storedArtifactVerifier(
+  bucket: R2BucketLike,
+  prefix: string,
+  fileCount: number,
+): Promise<StoredArtifactVerifier> {
+  const alone: StoredArtifactVerifier = (path, expected) =>
+    verifyStoredArtifact(bucket, `${prefix}/${path}`, expected);
+  if (fileCount <= STORED_ARTIFACT_LISTING_MIN_FILES) return alone;
+  const records = await listStoredArtifactRecords(bucket, prefix);
+  if (records === null) return alone;
+  return async (path, expected) => {
+    const record = records.get(path);
+    if (!record) return "MISSING";
+    if (record.sha256 === null) return alone(path, expected);
+    return record.sha256 === expected.sha256.toLowerCase() &&
+      record.size === expected.sizeBytes &&
+      (expected.r2Etag === undefined ||
+        record.httpEtag === null ||
+        record.httpEtag === expected.r2Etag)
+      ? "OK"
+      : "MISMATCH";
+  };
+}
+
+/**
  * A body as pieces of exactly `chunkBytes` (the last one shorter), whatever
  * sizes the storage streams in. Holds one piece at a time.
  */

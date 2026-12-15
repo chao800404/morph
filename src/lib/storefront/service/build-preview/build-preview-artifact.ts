@@ -1,7 +1,7 @@
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
 import {
   openStoredArtifact,
-  verifyStoredArtifact,
+  storedArtifactVerifier,
   type StoredArtifactBody,
 } from "../../compiler/stored-artifact-object";
 import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
@@ -34,6 +34,12 @@ import {
  * is checked here by the SHA-256 the storage recorded for it, which costs no
  * bytes, and gives its bytes only when a transport opens it — one file at a
  * time, as a stream, checked again as it is opened.
+ *
+ * A Worker invocation also has a bounded number of requests to make
+ * (10,000 by default, storage calls among them), and opening 5000 files is
+ * 5000 of them. So the storage's records are read as a listing of the
+ * build's prefix, about a request per 1000 files, not one per file
+ * (`storedArtifactVerifier`).
  *
  * Nothing here runs the Worker; see `local-build-preview-worker.ts` for the
  * local executor. Framework-neutral: any framework whose artifact describes a
@@ -171,6 +177,12 @@ export async function readBuildPreviewArtifact(args: {
   const mismatched = (artifactPath: string) =>
     `"${artifactPath}" does not match the sha256 recorded in the build manifest.`;
 
+  const verify = await storedArtifactVerifier(
+    args.r2Bucket,
+    artifactPrefix,
+    planned.plan.modules.length + planned.plan.assets.length,
+  );
+
   /**
    * Checks one file now and describes it; its bytes stay in storage. The
    * check is the storage's record of the object against the manifest's, so
@@ -194,7 +206,10 @@ export async function readBuildPreviewArtifact(args: {
       return refuse("ARTIFACT_INTEGRITY", mismatched(artifactPath));
     }
     const expected = { sizeBytes: file.sizeBytes, sha256: file.sha256 };
-    const verdict = await verifyStoredArtifact(args.r2Bucket, key, expected);
+    const verdict = await verify(artifactPath, {
+      ...expected,
+      ...(typeof file.r2Etag === "string" ? { r2Etag: file.r2Etag } : {}),
+    });
     if (verdict === "MISSING") {
       return refuse("ARTIFACT_UNREADABLE", missing(artifactPath));
     }

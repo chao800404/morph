@@ -17,9 +17,11 @@ import type {
 } from "./theme-build-artifact-store.types";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 import {
+  listStoredArtifactRecords,
   openStoredArtifact,
   type OpenedStoredArtifact,
   type StoredArtifactExpectation,
+  type StoredArtifactRecord,
 } from "./stored-artifact-object";
 import { registerThemeStaticPages } from "./theme-static-pages";
 import { isDocumentContentType } from "../service/theme-artifact-server";
@@ -135,6 +137,29 @@ export interface R2BucketLike {
     customMetadata?: Record<string, string>;
   } | null>;
   delete(key: string | string[]): Promise<void>;
+  /**
+   * One page of the objects under a prefix, at most 1000, with what the
+   * storage keeps of each. `include: ["customMetadata"]` brings the metadata
+   * a put wrote; a page may then be shorter than its limit, so `truncated`
+   * says whether there is more. Optional: a stand-in without it is read one
+   * object at a time, as before.
+   */
+  list?(options?: {
+    prefix?: string;
+    cursor?: string;
+    limit?: number;
+    include?: ("httpMetadata" | "customMetadata")[];
+  }): Promise<{
+    objects: Array<{
+      key: string;
+      size?: number;
+      httpEtag?: string;
+      customMetadata?: Record<string, string>;
+      checksums?: R2ChecksumsLike;
+    }>;
+    truncated: boolean;
+    cursor?: string;
+  }>;
 }
 
 export type CloudflareR2ArtifactStoreOptions = {
@@ -477,6 +502,12 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
 
     // Stage 2: Upload all artifact files via atomic conditional creates
     const uploadedManifestFiles: CanonicalThemeBuildManifestFile[] = [];
+    // What is already under this build's prefix, listed once, the first time
+    // a put finds its object there: a retried build finds every one of them,
+    // and a request per object beside its put would be twice the requests
+    // one invocation may make. An object the listing does not record with a
+    // SHA-256 (or does not hold) is still asked for on its own, below.
+    let alreadyStored: Map<string, StoredArtifactRecord> | null | undefined;
 
     for (const item of validatedFiles) {
       // Read, verify, put, release: `body` is the only copy of any file's
@@ -514,7 +545,21 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
 
       // Precondition failed: object already exists in R2.
       // MUST NOT assume identical! Verify existing object hash.
-      const existingHead = await this.r2Bucket.head(item.fullKey);
+      if (alreadyStored === undefined) {
+        alreadyStored = await listStoredArtifactRecords(
+          this.r2Bucket,
+          artifactPrefix,
+        );
+      }
+      const listed = alreadyStored?.get(item.relPath);
+      const existingHead =
+        listed && listed.sha256 !== null
+          ? {
+              customMetadata: { sha256: listed.sha256 },
+              httpEtag: listed.httpEtag ?? undefined,
+              size: listed.size ?? undefined,
+            }
+          : await this.r2Bucket.head(item.fullKey);
       let existingSha256 = existingHead?.customMetadata?.sha256;
       let existingEtag = existingHead?.httpEtag;
       let existingSize = existingHead?.size;

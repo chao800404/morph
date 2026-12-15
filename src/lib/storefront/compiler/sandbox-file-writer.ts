@@ -164,3 +164,205 @@ export async function writeSandboxWorkspaceStream(
     );
   }
 }
+
+/** The most files one pack carries, whatever their size. */
+export const SANDBOX_PACK_MAX_FILES = 64;
+/** The most characters of one unpack command; a file's paths are in it twice. */
+const SANDBOX_UNPACK_COMMAND_CHARS = 48_000;
+
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes as BufferSource),
+  );
+  let out = "";
+  for (const byte of digest) out += byte.toString(16).padStart(2, "0");
+  return out;
+}
+
+export type SandboxPackedFile = Readonly<{
+  path: string;
+  sizeBytes: number;
+  /** Lowercase hex; what the file must hash to where it lands. */
+  sha256: string;
+}>;
+
+/**
+ * The command that cuts a pack into its files: each file is the pack's next
+ * `sizeBytes`, taken by its offset (`tail -c +N | head -c N`, which does not
+ * depend on where another command left a shared descriptor), written to its
+ * path and held there to its SHA-256. The pack is removed whether or not
+ * the files were what they should be; one file that is not fails the
+ * command. `&&` throughout, never `set -e`: the command runs in a session's
+ * shell, whose options are not this command's to change.
+ */
+export function sandboxUnpackCommand(
+  pack: string,
+  files: readonly SandboxPackedFile[],
+): string {
+  const quotedPack = shellSingleQuote(pack);
+  const directories = [
+    ...new Set(files.map((file) => dirnameOf(file.path))),
+  ].map(shellSingleQuote);
+  let offset = 1;
+  const steps = files.map((file) => {
+    const target = shellSingleQuote(file.path);
+    const step = `tail -c +${offset} ${quotedPack} | head -c ${file.sizeBytes} > ${target} && [ "$(sha256sum < ${target} | head -c 64)" = "${file.sha256}" ]`;
+    offset += file.sizeBytes;
+    return step;
+  });
+  return `{ mkdir -p ${directories.join(" ")} && ${steps.join(" && ")}; }; unpacked=$?; rm -f ${quotedPack}; [ "$unpacked" -eq 0 ]`;
+}
+
+/** Stored files written into a sandbox, small ones several to a call. */
+export type SandboxPackedWriter = Readonly<{
+  /**
+   * Takes one file. A file over a part's size is written at once, in parts
+   * (`writeSandboxWorkspaceStream`); a smaller one is read here and waits
+   * for the pack it travels in, so the body given is read to its end before
+   * this resolves. The body must be exactly `sizeBytes`.
+   */
+  write(file: {
+    path: string;
+    body: StoredArtifactBody;
+    sizeBytes: number;
+    sha256?: string;
+  }): Promise<void>;
+  /** Writes whatever is waiting. Nothing is in the sandbox for sure before. */
+  flush(): Promise<void>;
+}>;
+
+/**
+ * Writes stored files into a sandbox in as few calls as their bytes allow.
+ *
+ * Every call to a sandbox is a request the invocation makes, and an
+ * invocation has a bounded number of them (10,000 by default) beside the
+ * one to storage that each file already costs. A build may be 5000 files,
+ * most of them small, so one call per file is half that budget. Small files
+ * are therefore gathered into a pack of at most a part's bytes
+ * (`SANDBOX_WRITE_PART_BYTES`, what one call carried already) and at most
+ * `SANDBOX_PACK_MAX_FILES` files: one `writeFile` for the pack under
+ * `partsDirectory`, one command that cuts it into its files and checks each
+ * against its SHA-256 (`sandboxUnpackCommand`). A file with no known
+ * SHA-256 is checked against the one of the bytes sent. A pack of one file
+ * is that file, written as it always was.
+ *
+ * This holds a pack's bytes, about one part, whatever the build's size.
+ */
+export function sandboxPackedWriter(
+  session: SandboxPartsWriter,
+  options: Readonly<{
+    partsDirectory: string;
+    partBytes?: number;
+    maxPackFiles?: number;
+  }>,
+): SandboxPackedWriter {
+  const partBytes = options.partBytes ?? SANDBOX_WRITE_PART_BYTES;
+  const maxPackFiles = options.maxPackFiles ?? SANDBOX_PACK_MAX_FILES;
+  let waiting: Array<{ path: string; bytes: Uint8Array; sha256?: string }> = [];
+  let waitingBytes = 0;
+  let waitingChars = 0;
+  let packs = 0;
+
+  const flush = async (): Promise<void> => {
+    const files = waiting;
+    const totalBytes = waitingBytes;
+    waiting = [];
+    waitingBytes = 0;
+    waitingChars = 0;
+    if (files.length === 0) return;
+    if (files.length === 1) {
+      await session.writeFile(files[0]!.path, encodeBase64(files[0]!.bytes), {
+        encoding: "base64",
+      });
+      return;
+    }
+    const packed = new Uint8Array(totalBytes);
+    const described: SandboxPackedFile[] = [];
+    let offset = 0;
+    for (const file of files) {
+      packed.set(file.bytes, offset);
+      offset += file.bytes.byteLength;
+      described.push({
+        path: file.path,
+        sizeBytes: file.bytes.byteLength,
+        sha256: file.sha256 ?? (await sha256Hex(file.bytes)),
+      });
+    }
+    const pack = `${options.partsDirectory}/pack-${packs}`;
+    packs += 1;
+    await session.writeFile(pack, encodeBase64(packed), { encoding: "base64" });
+    const unpacked = await session
+      .exec(sandboxUnpackCommand(pack, described))
+      .catch(async (error: unknown) => {
+        await session
+          .exec(`rm -f ${shellSingleQuote(pack)}`)
+          .catch(() => undefined);
+        throw error;
+      });
+    if (!(unpacked.success ?? unpacked.exitCode === 0)) {
+      throw new Error(
+        `SANDBOX_FILE_NOT_WRITTEN: The ${described.length} files from "${described[0]!.path}" on were not written as the files they were described as${
+          unpacked.stderr ? `: ${unpacked.stderr.slice(0, 300)}` : "."
+        }`,
+      );
+    }
+  };
+
+  return {
+    flush,
+    async write(file) {
+      if (file.sha256 !== undefined && !SHA256_HEX.test(file.sha256)) {
+        await discardStoredArtifactBody(file.body);
+        throw new Error(
+          `SANDBOX_FILE_SHA256: "${file.path}" has no usable SHA-256.`,
+        );
+      }
+      if (file.sizeBytes > partBytes) {
+        // What waits is written first: a pack and a part are not both held.
+        await flush();
+        await writeSandboxWorkspaceStream(session, {
+          ...file,
+          partsDirectory: options.partsDirectory,
+          partBytes,
+        });
+        return;
+      }
+      const wrongSize = (actual: string) =>
+        new Error(
+          `SANDBOX_FILE_SIZE: "${file.path}" is ${actual}, not the ${file.sizeBytes} bytes it was described as.`,
+        );
+      let only: Uint8Array = new Uint8Array(0);
+      let pieces = 0;
+      try {
+        for await (const piece of storedArtifactChunks(file.body, partBytes)) {
+          pieces += 1;
+          if (pieces > 1) throw wrongSize(`over ${partBytes} bytes`);
+          only = piece;
+        }
+      } finally {
+        await discardStoredArtifactBody(file.body);
+      }
+      if (only.byteLength !== file.sizeBytes) {
+        throw wrongSize(`${only.byteLength} bytes`);
+      }
+      const chars = 2 * file.path.length + 160;
+      if (
+        waiting.length > 0 &&
+        (waitingBytes + only.byteLength > partBytes ||
+          waiting.length >= maxPackFiles ||
+          waitingChars + chars > SANDBOX_UNPACK_COMMAND_CHARS)
+      ) {
+        await flush();
+      }
+      waiting.push({
+        path: file.path,
+        bytes: only,
+        ...(file.sha256 ? { sha256: file.sha256.toLowerCase() } : {}),
+      });
+      waitingBytes += only.byteLength;
+      waitingChars += chars;
+    },
+  };
+}

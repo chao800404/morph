@@ -4,7 +4,7 @@ import {
   type BuildPreviewServer,
 } from "./build-preview-server.types";
 import { bytesToBase64 } from "./build-preview-wire";
-import { writeSandboxWorkspaceStream } from "@/lib/storefront/compiler/sandbox-file-writer";
+import { sandboxPackedWriter } from "@/lib/storefront/compiler/sandbox-file-writer";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/theme-toolchains";
 
 /**
@@ -20,9 +20,11 @@ import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/
  * (`build-preview-egress.ts`). It sleeps after `sleepAfter` without a
  * request, and the next request starts it again through Core.
  *
- * The build's files go from storage to the container one at a time, each as
- * a stream cut into parts (`writeSandboxWorkspaceStream`): this isolate holds
- * about one part of one file, whatever the build's size.
+ * The build's files go from storage to the container one at a time, a large
+ * one as a stream cut into parts and small ones several to a call
+ * (`sandboxPackedWriter`): this isolate holds about one part's bytes,
+ * whatever the build's size, and a start of 5000 files makes a few hundred
+ * calls to the container rather than 5000, beside the 5000 to storage.
  */
 
 export const BUILD_PREVIEW_CONTAINER_PORT = 8788;
@@ -186,15 +188,17 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       );
     }
     // One file at a time, in the order the artifact's files are opened in:
-    // modules, then assets. A file is opened, streamed in and let go before
-    // the next is touched.
+    // modules, then assets. A file is opened, read to its end and let go
+    // before the next is touched; small ones wait in a pack for the call
+    // that carries them, and each is checked in the container against the
+    // manifest's SHA-256.
+    const writer = sandboxPackedWriter(session, { partsDirectory: PARTS });
     const writeStored = async (entry: (typeof modules)[number]) =>
-      writeSandboxWorkspaceStream(session, {
+      writer.write({
         path: `${ROOT}/${entry.path}`,
         body: await entry.file.open(),
         sizeBytes: entry.file.sizeBytes,
         sha256: entry.file.sha256,
-        partsDirectory: PARTS,
       });
     const writeText = (entry: (typeof platformFiles)[number]) =>
       session.writeFile(
@@ -203,8 +207,10 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         { encoding: "base64" },
       );
     for (const entry of modules) await writeStored(entry);
+    await writer.flush();
     await writeText(platformFiles[0]!);
     for (const entry of assets) await writeStored(entry);
+    await writer.flush();
     await writeText(platformFiles[1]!);
 
     let output = "";

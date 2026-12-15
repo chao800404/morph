@@ -1,7 +1,7 @@
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "../theme-framework/theme-toolchains";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
-import { writeSandboxWorkspaceStream } from "@/lib/storefront/compiler/sandbox-file-writer";
+import { sandboxPackedWriter } from "@/lib/storefront/compiler/sandbox-file-writer";
 import {
   storedObjectSha256,
   type StoredArtifactBody,
@@ -409,22 +409,25 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       await sandbox.mkdir(CLIENT_DIR, { recursive: true });
       await sandbox.mkdir(PARTS_DIR, { recursive: true });
 
-      // One file at a time, each as a stream cut into parts: the isolate
-      // holds about one part of one file, whatever the build's size
-      // (`writeSandboxWorkspaceStream`).
-      const session = sandbox;
+      // One file at a time: a large one as a stream cut into parts, small
+      // ones several to a call. The isolate holds about one part's bytes,
+      // whatever the build's size, and a deployment of 5000 files makes a
+      // few hundred calls to the container rather than 5000, beside the
+      // 5000 to storage (`sandboxPackedWriter`).
+      const writer = sandboxPackedWriter(sandbox, {
+        partsDirectory: PARTS_DIR,
+      });
       const writeArtifact = (
         path: string,
         stored: NonNullable<
           Awaited<ReturnType<typeof openArtifactForDeployment>>
         >,
       ) =>
-        writeSandboxWorkspaceStream(session, {
+        writer.write({
           path,
           body: stored.body,
           sizeBytes: stored.sizeBytes,
           sha256: stored.sha256,
-          partsDirectory: PARTS_DIR,
         });
 
       for (const module of request.plan.modules) {
@@ -458,6 +461,7 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         }
         await writeArtifact(`${CLIENT_DIR}${asset.servedPath}`, bytes);
       }
+      await writer.flush();
 
       // Static assets can be answered before the Worker runs, so headers the
       // Worker sets never reach them; the platform's `_headers` does.
