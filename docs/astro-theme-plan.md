@@ -1279,7 +1279,7 @@ clientAssetsDirectory, routes }`，沒有 `previewEntry`。
 
 **網站層級的框架紀錄**（使用者決定：加欄位，驗收時直接寫入）：
 
-- `storefront_themes.framework`（migration 0077，只在本機套用，可為 NULL）。NULL 是框架被記錄之前的每個網站，讀成 TanStack Start。產品中還沒有任何地方寫入它；multi-runtime 第 6 步在建立網站時選擇。2.1 仍然成立：記錄一次，不轉換。
+- `storefront_themes.framework`（migration 0077，只在本機套用，可為 NULL）。NULL 是框架被記錄之前的每個網站，讀成 TanStack Start。當時產品中還沒有任何地方寫入它（2026-12-16 起由 `setThemeFramework` 寫入，見第 8 節）；multi-runtime 第 6 步在建立網站時選擇。2.1 仍然成立：記錄一次，不轉換。
 - 建置：`ThemeBuildService.requestPreviewBuild` 從網站紀錄讀框架，凍結進 build 紀錄（`framework`、工具鏈、hash 格式 2），之後每一步都讀 build 紀錄。原本可由呼叫端傳入的 `framework` 選項已移除，網站紀錄是唯一來源。不認得的值在建立 build 之前就以 `THEME_FRAMEWORK_UNKNOWN` 拒絕。`astro` 是否能建置，仍由 materializer 與 runner 依 `MORPH_ASTRO_THEMES` 判斷，關閉時以 `THEME_FRAMEWORK_UNAVAILABLE` 失敗、不執行。
 - Live Preview：編輯器 context 帶出網站的 `framework`，Live Preview 依它啟動。這是修正：原本沒有呼叫端傳入框架，Astro 網站的 Live Preview 會被當成 Start 啟動。現在在任何工作區或容器之前就以 `THEME_FRAMEWORK_UNAVAILABLE` 拒絕，直到 A6。
 
@@ -1639,6 +1639,10 @@ Node 端連 `workers.cloudflare.com:443`。建置 log 顯示這是 miniflare 取
 
 每一步各自一個 PR，各自有本機驗收；任何一步都不宣稱 Cloudflare 驗收完成。閘門沒有通過，就不開始下一步。
 Astro 相關的開關（伺服器端 `MORPH_ASTRO_THEMES=1`）預設關閉，正式環境一律拒絕，直到 A8。
+
+**Staging 例外（2026-12-16）**：`astroThemesEnabled` 多一個明確的正向訊號 `MORPH_DEPLOY_STAGE`，只有完全等於 `"staging"` 才算（沒設、空字串、`"production"`、`"Staging"`、`"stg"` 都是關）。`isProductionEnvironment` 不變，staging 在其他所有判斷上仍然是正式環境。已部署的 Worker 需要兩把鑰匙（`MORPH_ASTRO_THEMES=1` 與 `MORPH_DEPLOY_STAGE=staging`）才會開；repo 的 `wrangler.jsonc` 與 `.cloudflare/deploy.json` 都不含這兩個變數。部署時第三道鎖：部署目標檔要有 `"stage": "staging"`，`deploy-config-guard` 才接受這兩個變數，而且 `MORPH_DEPLOY_STAGE` 只接受 `"staging"`；正式環境的目標檔沒有 `stage`，所以 `pnpm run deploy` 在上傳前就拒絕。`pnpm build` 會實際執行建置產物裡的 `astroThemesEnabled`（`scripts/built-production-check.mjs`）：只有旗標時為 false，加上 `MORPH_DEPLOY_STAGE=staging` 才為 true。
+
+**把網站記為 Astro（2026-12-16）**：`setThemeFramework`（`commerceAdminMiddleware`，handler 第一步檢查 `astroThemesEnabled`，關閉時回 `THEME_FRAMEWORK_UNAVAILABLE`、不碰 DAL）→ `storefrontThemeDal.setFramework`：單一 `UPDATE`，以「目前沒有記錄框架」做 compare-and-set，同一句清掉 `preview_runtime`。只有單向 NULL → `astro`，沒有回頭路，也不會寫入 `tanstack-start`；2.1 的「記錄一次，不轉換」不變。它不是 Theme source：不讀也不動 `sourceGeneration`、不產生 revision、不碰 template。編輯器在 context 回報開關開啟（`astroThemesAvailable`）且 Theme 沒有記錄框架時，於預覽 runtime 選單提供這個項目，並先經確認對話框；授權仍然只在 server 判定。E2E 需要重設時仍用 harness 直接寫 D1。
 
 ### 8.1 獨立研究：不受 G0 阻擋
 

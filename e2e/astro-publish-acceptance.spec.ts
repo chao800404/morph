@@ -40,9 +40,11 @@ import {
  * and the CMS content it was sealed with stay paired through Build Preview,
  * publish, a refused stale publish, a concurrent draft change and rollback.
  *
- * The site is recorded as Astro straight in this run's D1: nothing in the
- * product records a framework yet (multi-runtime step 6 chooses it when a
- * site is created). The server builds Astro only with `MORPH_ASTRO_THEMES=1`.
+ * The site is recorded as Astro through the product's own write
+ * (`setThemeFramework`), which is open here because this server runs outside
+ * production with `MORPH_ASTRO_THEMES=1`, the switch the server also builds
+ * Astro under. That write goes one way only, so the reset before and after
+ * the run stays what it was: this run's D1, through the harness.
  * Astro has no Live Preview yet (A6), so drafts are written through the
  * editor's own draft write, the one every field edit sends, and nothing is
  * edited on the canvas.
@@ -61,6 +63,9 @@ import {
  * Container transport only, and the local deployer, as in
  * native-publish-acceptance.spec.ts.
  */
+const PREVIEW =
+  "/src/server/storefront/storefront-theme-preview-server.serverFn.ts";
+
 const STATE_DIR = process.env.MORPH_E2E_STATE_DIR;
 const TRANSPORT = process.env.E2E_EXPECT_PREVIEW_TRANSPORT;
 test.skip(
@@ -225,14 +230,29 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     ? storefrontHarness({ scope: scope!, stateDir: STATE_DIR })
     : null;
   let domainId: string | null = null;
+  /**
+   * The Live Preview runtime the site recorded before this run, which
+   * recording it as Astro clears; undefined until that was read.
+   */
+  let previewRuntimeBefore: string | null | undefined;
 
   test.afterAll(async ({ browser }) => {
     // The site goes back to recording nothing, for the specs after this one.
+    // Harness seeding: the product has no way back from a recorded framework.
     await harness?.writeD1(
       "UPDATE storefront_themes SET framework = NULL WHERE id = ?1 AND storefront_id = ?2",
       scope!.themeId,
       scope!.storefrontId,
     );
+    // And to the runtime it recorded, which the product write cleared.
+    if (typeof previewRuntimeBefore === "string") {
+      await harness?.writeD1(
+        "UPDATE storefront_themes SET preview_runtime = ?3 WHERE id = ?1 AND storefront_id = ?2",
+        scope!.themeId,
+        scope!.storefrontId,
+        previewRuntimeBefore,
+      );
+    }
     await harness?.dispose();
     const page = await signedInPage(browser);
     await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -267,14 +287,50 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     const paths = await serverFnPaths(page);
     const posts = countPosts(page, paths);
 
-    // 0. The site is recorded as Astro, here only.
+    // 0. The site is recorded as Astro through the product's own write.
+    //    It starts from recording nothing, whatever an interrupted run left
+    //    (harness seeding), since the write only goes from none to Astro.
     expect(
       await writeD1(
-        "UPDATE storefront_themes SET framework = 'astro' WHERE id = ?1 AND storefront_id = ?2",
+        "UPDATE storefront_themes SET framework = NULL WHERE id = ?1 AND storefront_id = ?2",
         scope!.themeId,
         scope!.storefrontId,
       ),
     ).toBe(1);
+    const before = (await editorContext(page, scope!)) as unknown as {
+      theme: { framework: string | null; previewRuntime: string | null };
+      astroThemesAvailable?: boolean;
+    };
+    expect(before.theme.framework).toBeNull();
+    // The editor is told the write is offered on this server.
+    expect(before.astroThemesAvailable).toBe(true);
+    previewRuntimeBefore = before.theme.previewRuntime;
+    const recordAstro = () =>
+      serverFn(page, PREVIEW, "setThemeFramework", {
+        ...scope!,
+        framework: "astro",
+        expectedFramework: null,
+      });
+    expect(await recordAstro()).toMatchObject({
+      success: true,
+      data: { framework: "astro", previewRuntime: null },
+    });
+    expect((await editorContext(page, scope!)) as unknown).toMatchObject({
+      theme: { framework: "astro", previewRuntime: null },
+    });
+    // Recorded once: a second write is a conflict, and there is no way back.
+    expect(await recordAstro()).toMatchObject({
+      success: false,
+      error: "THEME_FRAMEWORK_CONFLICT",
+      framework: "astro",
+    });
+    expect(
+      await serverFn(page, PREVIEW, "setThemeFramework", {
+        ...scope!,
+        framework: null,
+        expectedFramework: "astro",
+      }),
+    ).toMatchObject({ success: false, error: "INVALID_INPUT" });
     expect((await editorContext(page, scope!)) as unknown).toMatchObject({
       theme: { framework: "astro" },
     });
