@@ -21,6 +21,7 @@ import type {
   ThemeBuildRunnerLog,
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
+import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
 
 /**
  * A native build, run so that its result says whether the artifact carries
@@ -240,25 +241,19 @@ export function nativeBuildResult(options: {
       `LIMIT_EXCEEDED: Theme dist output file count (${files.length}) exceeds limit of ${limits.maxOutputFiles}`,
     );
   }
-  const artifacts: ThemeBuildArtifactFile[] = files.map(
-    ([relPath, content]) => {
-      const bytes =
-        typeof content === "string"
-          ? new TextEncoder().encode(content)
-          : content;
-      const mimeType = options.mimeType(relPath);
-      return {
-        path: relPath,
-        content: options.isText(mimeType)
-          ? new TextDecoder().decode(bytes)
-          : bytes,
-        mimeType,
-        sizeBytes: bytes.byteLength,
-      };
-    },
+  // The collector still works on outputs held whole in memory, so each file
+  // is described from the bytes in hand and stored as those bytes. Until the
+  // runners stop holding their outputs, this is where the build's size is
+  // bounded by memory, not by the limits below.
+  const artifacts: ThemeBuildArtifactFile[] = files.map(([relPath, content]) =>
+    themeBuildArtifactFromBytes({
+      path: relPath,
+      content,
+      mimeType: options.mimeType(relPath),
+    }),
   );
   const totalBytes = artifacts.reduce(
-    (sum, artifact) => sum + (artifact.sizeBytes ?? 0),
+    (sum, artifact) => sum + artifact.size,
     0,
   );
   if (totalBytes > limits.maxOutputSizeBytes) {
@@ -291,7 +286,7 @@ export function nativeBuildResult(options: {
     inputHash: input.inputHash,
     bundleFiles: artifacts.map((artifact) => ({
       path: artifact.path,
-      sizeBytes: artifact.sizeBytes ?? 0,
+      sizeBytes: artifact.size,
       mimeType: artifact.mimeType,
     })),
     cssChunks: artifacts

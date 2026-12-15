@@ -21,15 +21,36 @@ export type ThemeBuildRunnerLog = {
   message: string;
 };
 
+/**
+ * One file of a build's output, described without its bytes.
+ *
+ * A build may leave thousands of files and hundreds of megabytes; Core runs
+ * in 128 MB. So a file says what it is — where it goes, how many bytes, and
+ * their sha256 — and gives its bytes only when asked, one file at a time.
+ * Whoever reads a file checks the bytes against `size` and `sha256`
+ * (`readVerifiedThemeBuildArtifact`) and lets go of them before reading the
+ * next.
+ */
 export type ThemeBuildArtifactFile = {
   /** Relative path in dist bundle, e.g. "index.html", "assets/index.js", "assets/index.css" */
   path: string;
-  /** File contents in raw string or binary buffer */
-  content: string | Uint8Array;
   /** Standard MIME type (e.g. "text/html", "application/javascript", "text/css") */
   mimeType: string;
-  /** Size in bytes */
-  sizeBytes?: number;
+  /** The exact byte count of what `read` returns. */
+  size: number;
+  /**
+   * Lowercase hex SHA-256 of what `read` returns, taken where the bytes were
+   * produced (the build's container, or the local build's disk), not from a
+   * copy Core was handed.
+   */
+  sha256: string;
+  /**
+   * The file's bytes, exactly as produced, fetched when called. Each call is
+   * a fresh read and the file keeps no copy, so the caller alone decides how
+   * long the bytes live. May reject; never resolves to other bytes silently —
+   * the reader's check against `sha256` is what makes that true.
+   */
+  read(): Promise<Uint8Array>;
 };
 
 export type ThemeBuildArtifactManifest = {

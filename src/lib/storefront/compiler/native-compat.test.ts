@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -161,7 +162,7 @@ describe(
           return [calculateThemeSourceSha256(bytes), bytes] as const;
         }),
       );
-      const result = await new LocalViteThemeBuildRunner({
+      const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
         maxDurationMs: BUILD_BUDGET_MS,
       }).run({
         ...input(THEME_FILES as never, "native-compat"),
@@ -179,7 +180,7 @@ describe(
           if (!bytes) throw new Error("Missing fixture blob");
           return bytes;
         },
-      });
+      }));
       if (!result.success) throw new Error(result.errorMessage);
       const clientCode = result.artifacts
         .filter(
@@ -408,14 +409,14 @@ describe(
       // Every Theme build also runs a client-only preview build, whose stand-in
       // for `@tanstack/react-start/server` once lacked these names and failed
       // the whole build. The stub now exports every name the real module has.
-      const result = await new LocalViteThemeBuildRunner({
+      const result = await heldThemeBuildResult(new LocalViteThemeBuildRunner({
         maxDurationMs: BUILD_BUDGET_MS,
       }).run(
         input(
           [...THEME_FILES, ...NATIVE_COMPAT_COOKIE_HELPER_FILES] as never,
           "native-compat-cookies",
         ),
-      );
+      ));
       if (!result.success) throw new Error(result.errorMessage);
       dir = mkdtempSync(join(tmpdir(), "native-compat-cookies-"));
       for (const artifact of result.artifacts) {

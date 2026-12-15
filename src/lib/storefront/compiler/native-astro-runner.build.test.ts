@@ -1,5 +1,9 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
+import {
+  heldThemeBuildResult,
+  type HeldThemeBuildRunnerResult,
+} from "./theme-build-artifact-file.test-support";
 import { describe, expect, it } from "vitest";
 import { noisyPng } from "../theme-image.test-support";
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
@@ -15,7 +19,6 @@ import { astroToolchainInstalled } from "../theme-framework/astro-native-prerend
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import { LocalViteThemeBuildRunner } from "./local-vite-theme-build-runner";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
-import type { ThemeBuildRunnerResult } from "./theme-build-runner.types";
 
 /**
  * A native Astro build through the build runner, for real (docs/astro-theme-plan.md
@@ -100,10 +103,10 @@ const run = (
   input: ReturnType<typeof astroInput>,
   options: { astroThemes?: boolean } = { astroThemes: true },
 ) =>
-  new LocalViteThemeBuildRunner({
+  heldThemeBuildResult(new LocalViteThemeBuildRunner({
     maxDurationMs: 240_000,
     ...options,
-  }).run(input);
+  }).run(input));
 
 const text = (content: string | Uint8Array | undefined) =>
   content === undefined
@@ -112,7 +115,7 @@ const text = (content: string | Uint8Array | undefined) =>
       ? content
       : new TextDecoder().decode(content);
 
-const file = (result: ThemeBuildRunnerResult, path: string) => {
+const file = (result: HeldThemeBuildRunnerResult, path: string) => {
   if (!result.success) throw new Error(result.errorMessage);
   return text(result.artifacts.find((artifact) => artifact.path === path)?.content);
 };

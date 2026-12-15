@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
@@ -86,7 +87,7 @@ export default function HomePage() {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await heldThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(true);
     if (result.success) {
@@ -279,7 +280,7 @@ export const Route = createFileRoute("/")({ component: () => <main>Home</main> }
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await heldThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(true);
     if (result.success) {
@@ -669,7 +670,7 @@ describe(
       // so source positions would be unreadable weight — and would place Theme
       // source paths into stored build output.
       const runner = new LocalViteThemeBuildRunner({ maxDurationMs: BUILD_BUDGET_MS });
-      const result = await runner.run({
+      const result = await heldThemeBuildResult(runner.run({
         buildId: "loc-build",
         storefrontId: "storefront-1",
         themeId: "theme-1",
@@ -681,7 +682,7 @@ describe(
         compilerVersion: withThemeManagedStartBuildIdentity(TAILWIND_VERSION),
         toolchainId: START_TOOLCHAIN.id,
         files: STARTER_THEME_FILES as never,
-      } as never);
+      } as never));
 
       expect(
         result.success,

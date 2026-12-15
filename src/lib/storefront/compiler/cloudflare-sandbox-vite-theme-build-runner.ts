@@ -21,6 +21,7 @@ import {
   workspaceRouteSource,
 } from "../theme-framework/route-manifest-container";
 import type { ThemeBuildRouteManifest } from "./theme-build-runner.types";
+import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
 import { withThemeManagedStartBuildIdentity } from "./theme-morph-sdk";
 import type { Sandbox } from "@cloudflare/sandbox";
@@ -1135,12 +1136,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           };
         }
 
-        artifacts.push({
-          path: item.relPath,
-          content,
-          mimeType: item.mimeType,
-          sizeBytes,
-        });
+        artifacts.push(
+          themeBuildArtifactFromBytes({
+            path: item.relPath,
+            content,
+            mimeType: item.mimeType,
+          }),
+        );
       }
 
       themeFramework(input.framework).build.verifyArtifact({
@@ -1165,7 +1167,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         inputHash: input.inputHash,
         bundleFiles: artifacts.map((a) => ({
           path: a.path,
-          sizeBytes: a.sizeBytes ?? 0,
+          sizeBytes: a.size,
           mimeType: a.mimeType,
         })),
         cssChunks,

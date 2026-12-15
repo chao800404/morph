@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { themeBuildArtifactFromBytes } from "../compiler/theme-build-artifact-file";
 
 import { openMigratedD1 } from "@/lib/test-utils/real-d1";
 import type {
@@ -153,7 +154,7 @@ async function seedBuild(args: {
         content: `export const build = ${JSON.stringify(args.buildId)};`,
         mimeType: "application/javascript",
       },
-    ],
+    ].map(themeBuildArtifactFromBytes),
     runnerManifest: {
       artifactEntry: "runtime/server/index.js",
       metadata: {

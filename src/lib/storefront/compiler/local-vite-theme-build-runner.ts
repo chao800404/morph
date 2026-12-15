@@ -35,6 +35,7 @@ import type {
   ThemeBuildRunnerLog,
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
+import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
 import { createThemeBuildBootstrap } from "./theme-router-build-bootstrap";
 import { createThemePreviewServerStubPlugin } from "./theme-preview-server-stub";
 import { createThemeStartStaticPreviewPlugin } from "./theme-start-static-preview";
@@ -1157,14 +1158,13 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         const buffer = await fs.readFile(item.fullPath);
         totalOutputBytes += buffer.byteLength;
 
-        artifacts.push({
-          path: item.relPath,
-          content: item.isText
-            ? buffer.toString("utf8")
-            : new Uint8Array(buffer),
-          mimeType: item.mimeType,
-          sizeBytes: buffer.byteLength,
-        });
+        artifacts.push(
+          themeBuildArtifactFromBytes({
+            path: item.relPath,
+            content: new Uint8Array(buffer),
+            mimeType: item.mimeType,
+          }),
+        );
       }
 
       // One rule with the sandbox runner. That runner checks prerendered pages
@@ -1191,7 +1191,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         inputHash: input.inputHash,
         bundleFiles: artifacts.map((a) => ({
           path: a.path,
-          sizeBytes: a.sizeBytes ?? 0,
+          sizeBytes: a.size,
           mimeType: a.mimeType,
         })),
         cssChunks,

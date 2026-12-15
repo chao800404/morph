@@ -4,6 +4,7 @@ import {
   routeRecordKindAnswer,
   routeRecordTextAnswer,
 } from "../theme-framework/route-manifest-record.test-support";
+import { heldThemeBuildResult } from "./theme-build-artifact-file.test-support";
 import { posix as posixPath } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { TAILWIND_VERSION } from "./tailwind-builtin-stylesheets";
@@ -199,7 +200,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       },
     ]);
 
-    const result = await runner.run(input);
+    const result = await heldThemeBuildResult(runner.run(input));
 
     expect(result.success).toBe(true);
     expect(provider.getSandbox).toHaveBeenCalledWith(

@@ -5,6 +5,7 @@ import type {
   ThemeBuildRunnerInput,
   ThemeBuildRunnerResult,
 } from "./theme-build-runner.types";
+import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
 
 export type FakeThemeBuildRunnerOptions = {
   id?: string;
@@ -80,25 +81,14 @@ export class FakeThemeBuildRunner implements ThemeBuildRunner {
     const cssContent = `/* Compiled Tailwind CSS for ${input.buildId} */\n@layer base, components, utilities;`;
 
     const defaultArtifacts: ThemeBuildArtifactFile[] = [
-      {
-        path: "index.html",
-        content: htmlContent,
-        mimeType: "text/html",
-        sizeBytes: Buffer.byteLength(htmlContent, "utf8"),
-      },
+      { path: "index.html", content: htmlContent, mimeType: "text/html" },
       {
         path: "assets/index.js",
         content: jsContent,
         mimeType: "application/javascript",
-        sizeBytes: Buffer.byteLength(jsContent, "utf8"),
       },
-      {
-        path: "assets/index.css",
-        content: cssContent,
-        mimeType: "text/css",
-        sizeBytes: Buffer.byteLength(cssContent, "utf8"),
-      },
-    ];
+      { path: "assets/index.css", content: cssContent, mimeType: "text/css" },
+    ].map(themeBuildArtifactFromBytes);
 
 
     const artifacts = this.options.artifacts ?? defaultArtifacts;
@@ -109,7 +99,7 @@ export class FakeThemeBuildRunner implements ThemeBuildRunner {
       inputHash: input.inputHash,
       bundleFiles: artifacts.map((a) => ({
         path: a.path,
-        sizeBytes: a.sizeBytes ?? (typeof a.content === "string" ? a.content.length : a.content.byteLength),
+        sizeBytes: a.size,
         mimeType: a.mimeType,
       })),
       cssChunks: ["assets/index.css"],
