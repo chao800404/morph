@@ -61,6 +61,23 @@ const startsWith = (bytes: Uint8Array, signature: readonly number[], at = 0) =>
   signature.every((byte, index) => bytes[at + index] === byte);
 const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0));
 
+const SCRIPT_MIME_TYPE = "text/javascript; charset=utf-8";
+/** The first byte that is not JSON whitespace or a UTF-8 BOM. */
+function firstTextByte(bytes: Uint8Array): number | undefined {
+  let index = startsWith(bytes, [0xef, 0xbb, 0xbf]) ? 3 : 0;
+  while ([0x20, 0x09, 0x0a, 0x0d].includes(bytes[index] ?? -1)) index += 1;
+  return bytes[index];
+}
+function isScriptText(bytes: Uint8Array): boolean {
+  if (bytes.includes(0)) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const PNG: ThemePublicFormat = {
   mimeType: "image/png",
   matches: (bytes) =>
@@ -108,6 +125,43 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
     mimeType: "font/woff2",
     matches: (bytes) => startsWith(bytes, ascii("wOF2")),
   },
+  // Assets a page's own code fetches (3D models and textures, WebAssembly
+  // and the script that loads it): data to the browser unless the Theme's
+  // code, which the build already ships, asks for them. Held to their
+  // signature where the format has one.
+  glb: {
+    mimeType: "model/gltf-binary",
+    matches: (bytes) => startsWith(bytes, ascii("glTF")),
+  },
+  gltf: {
+    mimeType: "model/gltf+json",
+    matches: (bytes) => firstTextByte(bytes) === 0x7b,
+  },
+  wasm: {
+    mimeType: "application/wasm",
+    matches: (bytes) => startsWith(bytes, [0x00, 0x61, 0x73, 0x6d]),
+  },
+  ktx2: {
+    mimeType: "image/ktx2",
+    matches: (bytes) =>
+      startsWith(
+        bytes,
+        [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a],
+      ),
+  },
+  hdr: {
+    mimeType: "image/vnd.radiance",
+    matches: (bytes) => startsWith(bytes, ascii("#?")),
+  },
+  basis: {
+    mimeType: "application/octet-stream",
+    matches: (bytes) => startsWith(bytes, [0x73, 0x42]),
+  },
+  // A buffer a .gltf names: no signature exists, and it is served as bytes.
+  bin: { mimeType: "application/octet-stream", matches: () => true },
+  // Script text has no signature either; it must at least be text.
+  js: { mimeType: SCRIPT_MIME_TYPE, matches: isScriptText },
+  mjs: { mimeType: SCRIPT_MIME_TYPE, matches: isScriptText },
 };
 
 /**
@@ -258,6 +312,7 @@ export type ThemePublicPathRefusal =
   | "unsafe-path"
   | "hidden-file"
   | "platform-file"
+  | "root-script"
   | "reserved-prefix"
   | "route-collision"
   | "svg-not-allowed"
@@ -332,6 +387,13 @@ export function checkThemePublicPath(
     return { ok: false, reason: "route-collision" };
   }
   const extension = extensionOf(path);
+  // A script directly under public/ is served at the site's root, where a
+  // page could register it as a service worker for every URL of the store:
+  // that would keep answering after a rollback. In a folder its reach ends
+  // at the folder.
+  if ((extension === "js" || extension === "mjs") && segments.length === 1) {
+    return { ok: false, reason: "root-script" };
+  }
   if (extension === "svg" || extension === "svgz") {
     if (themePublicSvgGate() === "closed") {
       return { ok: false, reason: "svg-not-allowed" };
@@ -429,6 +491,8 @@ export function describeThemePublicProblem(
       return "Files and folders starting with a dot are not served.";
     case "platform-file":
       return "This name is reserved by the host (index.html, _headers, _redirects, …).";
+    case "root-script":
+      return "A script cannot sit directly in public/; put it in a folder (public/js/…).";
     case "reserved-prefix":
       return "This URL belongs to the platform (/_morph, /__morph, /assets, /_serverFn, /cdn-cgi, /api/store, /_storefront-media).";
     case "route-collision":

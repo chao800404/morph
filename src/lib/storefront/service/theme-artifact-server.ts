@@ -28,6 +28,9 @@ const MIME_FALLBACKS: Record<string, string> = {
   ".ttf": "font/ttf",
   ".otf": "font/otf",
   ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
 };
 
 export function resolveMimeFallback(filename: string): string {

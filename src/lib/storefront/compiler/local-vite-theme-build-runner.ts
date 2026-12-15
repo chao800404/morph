@@ -161,6 +161,10 @@ function getMimeType(filePath: string): string {
       return "font/woff";
     case ".ttf":
       return "font/ttf";
+    case ".wasm":
+      return "application/wasm";
+    case ".glb":
+      return "model/gltf-binary";
     default:
       return "application/octet-stream";
   }

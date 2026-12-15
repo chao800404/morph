@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import {
+  checkThemeBinaryPath,
   checkThemePublicFiles,
   checkThemePublicPath,
   describeThemePublicProblem,
@@ -172,6 +173,47 @@ describe("themePublicBytesMatch", () => {
     expect(
       themePublicBytesMatch("public/favicon.ico", bytes(0xff, 0xd8, 0xff)),
     ).toBe(false);
+  });
+
+  it("accepts the web asset formats a 3D or WebAssembly page loads, by signature where the format has one", () => {
+    expect(themePublicBytesMatch("public/m/a.glb", text("glTF\x02\0\0\0"))).toBe(true);
+    expect(themePublicBytesMatch("public/m/a.glb", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/d/a.wasm", bytes(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0))).toBe(true);
+    expect(themePublicBytesMatch("public/d/a.wasm", text("<html>"))).toBe(false);
+    expect(
+      themePublicBytesMatch("public/t/a.ktx2", bytes(0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a)),
+    ).toBe(true);
+    expect(themePublicBytesMatch("public/t/a.ktx2", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/t/a.hdr", text("#?RADIANCE\n"))).toBe(true);
+    expect(themePublicBytesMatch("public/t/a.hdr", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/t/a.basis", bytes(0x73, 0x42, 0x13, 0x00))).toBe(true);
+    expect(themePublicBytesMatch("public/t/a.basis", PNG)).toBe(false);
+    expect(themePublicBytesMatch("public/m/a.gltf", text(' {"asset":{"version":"2.0"}}'))).toBe(true);
+    expect(themePublicBytesMatch("public/m/a.gltf", text("<svg onload=x>"))).toBe(false);
+    // Script text: no signature, so text it must be.
+    expect(themePublicBytesMatch("public/d/a.js", text("var a = 1;"))).toBe(true);
+    expect(themePublicBytesMatch("public/d/a.mjs", text("export {};"))).toBe(true);
+    expect(themePublicBytesMatch("public/d/a.js", bytes(0x4d, 0x5a, 0x00, 0x00))).toBe(false);
+    // An opaque buffer a .gltf names has no signature at all.
+    expect(themePublicBytesMatch("public/m/a.bin", bytes(1, 2, 3))).toBe(true);
+    for (const [path, mimeType] of [
+      ["public/m/a.glb", "model/gltf-binary"],
+      ["public/m/a.gltf", "model/gltf+json"],
+      ["public/d/a.wasm", "application/wasm"],
+      ["public/d/a.js", "text/javascript; charset=utf-8"],
+      ["public/d/a.mjs", "text/javascript; charset=utf-8"],
+      ["public/m/a.bin", "application/octet-stream"],
+    ]) {
+      expect(checkThemePublicPath(path!)).toMatchObject({ ok: true, mimeType });
+    }
+    // Still not a place for pages or for the host's own instruction files.
+    expect(checkThemePublicPath("public/page.html")).toMatchObject({ ok: false });
+    expect(checkThemePublicPath("public/_worker.js")).toMatchObject({ ok: false, reason: "platform-file" });
+    // A script at the root could be registered as the whole store's service worker.
+    expect(checkThemePublicPath("public/sw.js")).toEqual({ ok: false, reason: "root-script" });
+    expect(checkThemePublicPath("public/sw.MJS")).toEqual({ ok: false, reason: "root-script" });
+    // src/ keeps its own, narrower list.
+    expect(checkThemeBinaryPath("src/a.glb")).toMatchObject({ ok: false });
   });
 
   it("refuses bytes that are something else under an image's name", () => {
