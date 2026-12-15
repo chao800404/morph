@@ -845,14 +845,17 @@ describe("reserved Core API namespace", () => {
   });
 });
 
-it("refuses a root service worker before any asset or Worker", async () => {
+it("retires a root service worker before any asset or Worker", async () => {
   const { service: core, theme, bucket } = service();
   const response = await core.handleRequest(
     new Request("https://" + HOST + "/sw.js", {
       headers: { "Service-Worker": "script" },
     }),
   );
-  expect(response.status).toBe(403);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("javascript");
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.text()).toContain("registration.unregister()");
   expect(theme.handle).not.toHaveBeenCalled();
   expect(bucket.get).not.toHaveBeenCalled();
 });

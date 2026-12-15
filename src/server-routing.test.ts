@@ -481,7 +481,8 @@ describe("preview namespace isolation", () => {
       const sw = await route(`${label}.${PREVIEW_HOSTNAME}`, "/sw.js", {
         headers: { "Service-Worker": "script" },
       });
-      expect(sw.status).toBe(403);
+      expect(sw.status).toBe(200);
+      expect(sw.body).toContain("registration.unregister()");
     },
   );
 });

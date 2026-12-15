@@ -58,7 +58,7 @@ type Options = {
     storefrontId: string,
     host: string,
   ) => Promise<StaffPrincipal | null>;
-  audit?: (event: Audit) => void;
+  audit?: (event: Audit) => void | Promise<void>;
   reserve?: (principal: StaffPrincipal, scope: StaffScope) => Promise<boolean>;
 };
 type Endpoint = {
@@ -102,7 +102,7 @@ function sameOrigin(r: Request) {
   if (site !== null && site !== "same-origin") return false;
   const origin = h.get("origin");
   return origin === null
-    ? r.method === "GET" && site === "same-origin"
+    ? (r.method === "GET" || r.method === "HEAD") && site === "same-origin"
     : origin === new URL(r.url).origin;
 }
 
@@ -206,9 +206,24 @@ export async function dispatchApi(
     }
     return target.handle(viewer, request);
   }
-  const response = await respond().catch(() =>
+  let response = await respond().catch(() =>
     failure(500, "internal_error", "Request failed."),
   );
+  const event = {
+    storefrontId,
+    credentialId,
+    route,
+    method,
+    origin: auditOrigin(request.headers),
+    status: response.status,
+  };
+  try {
+    if (options.audit) await options.audit(event);
+    else if (event.status !== 404)
+      console.info("[storefront-api]", JSON.stringify(event));
+  } catch {
+    response = failure(500, "internal_error", "Request failed.");
+  }
   const headers = new Headers(response.headers);
   for (const key of [...headers.keys()])
     if (
@@ -220,16 +235,6 @@ export async function dispatchApi(
       headers.delete(key);
   headers.set("cache-control", "private, no-store");
   headers.set("vary", "Cookie, Authorization");
-  const event = {
-    storefrontId,
-    credentialId,
-    route,
-    method,
-    origin: auditOrigin(request.headers),
-    status: response.status,
-  };
-  if (options.audit) options.audit(event);
-  else console.info("[storefront-api]", JSON.stringify(event));
   return new Response(method === "HEAD" ? null : response.body, {
     status: response.status,
     headers,
