@@ -137,8 +137,11 @@ describe.skipIf(!IMAGE)("a Theme's own packages in the Sandbox image", () => {
       );
     }
     const html = result.artifacts.filter((file) => file.path.endsWith(".html"));
+    const htmlTexts = await Promise.all(
+      html.map(async (file) => text(await file.read())),
+    );
     expect(
-      html.some((file) => text(file.content).includes(THEME_DEPS_MARKER)),
+      htmlTexts.some((body) => body.includes(THEME_DEPS_MARKER)),
       html.map((file) => file.path).join(", "),
     ).toBe(true);
     const logged = (result.logs ?? []).map((line) => line.message).join("\n");
