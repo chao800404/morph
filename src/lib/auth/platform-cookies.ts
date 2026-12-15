@@ -32,6 +32,8 @@ const PREVIEW_ACCESS_COOKIE_STEM = "morph-pv";
 export function isPlatformCredentialCookieName(name: string): boolean {
   const bare = name.trim().replace(/^__(?:secure|host)-/i, "");
   return (
+    bare === "morph-staff" ||
+    bare.startsWith("morph-staffb-") ||
     bare === RESET_ACCESS_COOKIE ||
     bare.startsWith(`${AUTH_COOKIE_PREFIX}.`) ||
     bare.startsWith(`${AUTH_COOKIE_PREFIX}-`) ||

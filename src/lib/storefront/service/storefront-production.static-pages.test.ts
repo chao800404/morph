@@ -828,3 +828,31 @@ describe("native SPA document routing", () => {
     }
   });
 });
+
+describe("reserved Core API namespace", () => {
+  it.each([
+    "/__morph/api/v1/unknown",
+    "/%5f_morph/api/v1/unknown",
+    "//__morph/api/v1/unknown",
+  ])("keeps %s away from Theme code", async (path) => {
+    const { service: core, theme, bucket } = service({});
+    const response = await core.handleRequest(
+      new Request("https://" + HOST + path),
+    );
+    expect(response.status).toBe(404);
+    expect(theme.handle).not.toHaveBeenCalled();
+    expect(bucket.get).not.toHaveBeenCalled();
+  });
+});
+
+it("refuses a root service worker before any asset or Worker", async () => {
+  const { service: core, theme, bucket } = service();
+  const response = await core.handleRequest(
+    new Request("https://" + HOST + "/sw.js", {
+      headers: { "Service-Worker": "script" },
+    }),
+  );
+  expect(response.status).toBe(403);
+  expect(theme.handle).not.toHaveBeenCalled();
+  expect(bucket.get).not.toHaveBeenCalled();
+});

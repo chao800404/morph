@@ -397,6 +397,24 @@ export default {
     }
     const url = new URL(request.url);
 
+    // These namespaces belong to Core even when the preview proxy would
+    // normally take every path. Live Preview's own exchange stays with Core.
+    if (url.hostname.startsWith("pv-") || url.hostname.startsWith("bp-")) {
+      const { canonicalStorefrontPath, isPlatformPath } =
+        await import("@/lib/storefront/storefront-path");
+      const path = canonicalStorefrontPath(url.pathname);
+      if (path === null || isPlatformPath(path)) {
+        const { previewHostKind } = await import("@/lib/storefront/service/platform-hostnames");
+        const { env } = await loadWorkersRuntime();
+        const kind = previewHostKind(url.hostname, env as unknown as Record<string, unknown>);
+        if ((kind === "build" || kind === "live") &&
+            !(kind === "live" && url.pathname.startsWith("/__morph/preview-auth/"))) {
+          const { dispatchApi } = await import("@/lib/storefront/service/storefront-api");
+          return dispatchApi(request, { storefrontId: null, preview: true });
+        }
+      }
+    }
+
     // A Build Preview host is the build's instance for every path, Store
     // APIs included; it decides for itself (null) when the host is not one.
     if (url.hostname.startsWith("bp-")) {

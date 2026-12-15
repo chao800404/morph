@@ -431,3 +431,26 @@ describe("the Worker entry's host routing", () => {
     });
   });
 });
+
+describe("Core API preview reservation", () => {
+  it.each([`bp-${TOKEN}`, `pv-${PREVIEW_ID}`])(
+    "never forwards %s API requests",
+    async (label) => {
+      const result = await route(
+        `${label}.${PREVIEW_HOSTNAME}`,
+        "/__morph/api/v1/auth/viewer",
+        {
+          headers: { cookie: "morph-pv-fixture=fixture" },
+        },
+      );
+      expect(result.status).toBe(403);
+      expect(JSON.parse(result.body).code).toBe("preview_unavailable");
+      expect(result.answered).toEqual({
+        buildPreview: 0,
+        sandbox: 0,
+        storefront: 0,
+        core: 0,
+      });
+    },
+  );
+});

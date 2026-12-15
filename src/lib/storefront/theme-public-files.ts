@@ -131,6 +131,7 @@ export const THEME_PUBLIC_ACCEPT = [
  */
 export const THEME_PUBLIC_RESERVED_URL_PREFIXES: readonly string[] = [
   "/_morph/",
+  "/__morph/",
   "/_serverfn/",
   "/_storefront-media/",
   "/api/store/",
@@ -425,7 +426,7 @@ export function describeThemePublicProblem(
     case "platform-file":
       return "This name is reserved by the host (index.html, _headers, _redirects, …).";
     case "reserved-prefix":
-      return "This URL belongs to the platform (/_morph, /assets, /_serverFn, /cdn-cgi, /api/store, /_storefront-media).";
+      return "This URL belongs to the platform (/_morph, /__morph, /assets, /_serverFn, /cdn-cgi, /api/store, /_storefront-media).";
     case "route-collision":
       return "A page of the Theme already answers this URL.";
     case "svg-not-allowed":
