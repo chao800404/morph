@@ -159,6 +159,13 @@ export function wranglerDeployConfig(
     // turning it off does not by itself turn preview URLs off.
     workers_dev: false,
     preview_urls: false,
+    // No source map is uploaded with a Theme Worker, as none was before.
+    // Written out because the default changed: since Wrangler 4.150.0 a
+    // deploy that leaves this unset uploads every source map it can resolve,
+    // and a plan's modules are all the files of the build's server
+    // directory, a `.map` a build wrote among them. A Wrangler upgrade does
+    // not change what is uploaded for a Theme.
+    upload_source_maps: false,
     // A native Start build's settings the Wrangler key contract keeps
     // (cloudflare-native-build.ts), taken from the plan, never copied from
     // the build's config. Every other plan has none, so its config is the
