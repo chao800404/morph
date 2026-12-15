@@ -2,6 +2,12 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { verifyRegisteredStaticPagesArtifact } from "./astro-static-release";
+import {
+  StorageMeter,
+  meteredBucket,
+  meteredFile,
+  type MeteredFile,
+} from "../compiler/stored-artifact-object.test-support";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const size = (text: string) => new TextEncoder().encode(text).byteLength;
@@ -178,5 +184,94 @@ describe("verifyRegisteredStaticPagesArtifact (Start native SSG R2 integrity)", 
         },
       }),
     ).rejects.toThrow(/STATIC_PAGES_RELEASE_INVALID/);
+  });
+});
+
+describe("verifying sealed static pages against the storage's record", () => {
+  const PAGES = 5000;
+
+  function sealedBuild(page: (index: number) => Partial<MeteredFile> = () => ({})) {
+    const meter = new StorageMeter();
+    const files = Array.from({ length: PAGES }, (_, index) => ({
+      route: `/p/${index}`,
+      path: `runtime/client/p/${index}/index.html`,
+      stored: meteredFile(index, 2048, page(index)),
+    }));
+    const manifestJson = startSsgManifest({
+      runtime: {
+        kind: "cloudflare-worker",
+        workerEntry: "runtime/server/index.js",
+        clientAssetsDirectory: "runtime/client",
+        staticPages: files.map((file) => ({
+          path: file.route,
+          artifactPath: file.path,
+          sha256: file.stored.sha256,
+        })),
+      },
+      files: [
+        {
+          path: "runtime/server/index.js",
+          sha256: sha("export default {};"),
+          sizeBytes: size("export default {};"),
+          contentType: "application/javascript",
+        },
+        ...files.map((file) => ({
+          path: file.path,
+          sha256: file.stored.sha256,
+          sizeBytes: file.stored.size,
+          contentType: "text/html; charset=utf-8",
+        })),
+      ],
+    });
+    const stored = meteredBucket(
+      meter,
+      new Map<string, MeteredFile | string>([
+        [`${PREFIX}/manifest.json`, JSON.stringify(manifestJson, null, 2)],
+        ...files.map(
+          (file) => [`${PREFIX}/${file.path}`, file.stored] as [string, MeteredFile],
+        ),
+      ]),
+    );
+    const verify = () =>
+      verifyRegisteredStaticPagesArtifact({
+        bucket: stored.bucket,
+        build: {
+          id: "bld_1",
+          storefrontId: "sf_1",
+          themeId: "th_1",
+          sourceRevisionId: "rev_1",
+          compilerId: "tanstack-start-native",
+          status: "succeeded",
+          contentPublicationId: "pub_1",
+          contentDependency: "dependent",
+          artifactPrefix: PREFIX,
+          manifestJson,
+        },
+      });
+    return { meter, verify, ...stored };
+  }
+
+  it("verifies 5000 pages without reading one of them", async () => {
+    const { meter, verify, calls } = sealedBuild();
+    await expect(verify()).resolves.toBeUndefined();
+    // Only the canonical manifest is fetched; every page is checked by the
+    // SHA-256 the storage recorded when it was stored.
+    expect(calls.get).toEqual([`${PREFIX}/manifest.json`]);
+    expect(calls.head).toHaveLength(PAGES);
+    expect(meter.pulled).toBe(0);
+  });
+
+  it("refuses a page whose recorded SHA-256 is not the manifest's, without reading it", async () => {
+    const { meter, verify } = sealedBuild((index) =>
+      index === 4321 ? { recordedSha256: "ef".repeat(32) } : {},
+    );
+    await expect(verify()).rejects.toThrow(/STATIC_PAGES_RELEASE_INVALID/);
+    expect(meter.pulled).toBe(0);
+  });
+
+  it("reads and hashes a page stored without a recorded SHA-256", async () => {
+    const { meter, verify } = sealedBuild(() => ({ recordedSha256: null }));
+    await expect(verify()).resolves.toBeUndefined();
+    expect(meter.readWhole).toHaveLength(PAGES);
   });
 });

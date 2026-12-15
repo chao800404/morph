@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { wranglerDeployConfig } from "../sandbox-wrangler-theme-worker-deployer";
 import { planThemeWorkerDeployment } from "../theme-worker-deployment-plan";
+import { readStoredArtifactBody } from "../../compiler/stored-artifact-object";
 import { readBuildPreviewArtifact } from "./build-preview-artifact";
 import { fixtureBuild } from "./build-preview-artifact.fixture";
 
@@ -42,7 +43,14 @@ describe("readBuildPreviewArtifact", () => {
 
     expect(artifact.modules.map((m) => m.path)).toEqual(["index.js"]);
     expect(artifact.assets.map((a) => a.path)).toEqual(["/app.css"]);
-    expect(text(artifact.assets[0]!.bytes)).toBe("body{color:red}");
+    // Described, not read: a file's bytes come when it is opened.
+    expect(artifact.assets[0]).toMatchObject({
+      sizeBytes: "body{color:red}".length,
+      sha256: createHash("sha256").update("body{color:red}").digest("hex"),
+    });
+    expect(
+      text(await readStoredArtifactBody(await artifact.assets[0]!.open())),
+    ).toBe("body{color:red}");
   });
 
   it("drops the author's name and variables, as a deployment does", async () => {

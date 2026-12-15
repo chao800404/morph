@@ -1,7 +1,25 @@
 import { createHash } from "node:crypto";
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
 import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
-import type { BuildPreviewBuildRecord } from "./build-preview-artifact";
+import type {
+  BuildPreviewArtifactFile,
+  BuildPreviewBuildRecord,
+} from "./build-preview-artifact";
+
+/** A previewed file whose bytes the test already holds. Test-only. */
+export function fixturePreviewFile(
+  path: string,
+  content: string | Uint8Array,
+): BuildPreviewArtifactFile {
+  const bytes =
+    typeof content === "string" ? new TextEncoder().encode(content) : content;
+  return {
+    path,
+    sizeBytes: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    open: async () => bytes,
+  };
+}
 
 /**
  * A succeeded build as the artifact store leaves it: files under an immutable

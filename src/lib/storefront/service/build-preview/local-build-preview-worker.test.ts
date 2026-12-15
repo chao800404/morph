@@ -3,7 +3,10 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readBuildPreviewArtifact } from "./build-preview-artifact";
-import { fixtureBuild } from "./build-preview-artifact.fixture";
+import {
+  fixtureBuild,
+  fixturePreviewFile,
+} from "./build-preview-artifact.fixture";
 import {
   BUILD_PREVIEW_EGRESS_DENIED,
   startLocalBuildPreviewWorker,
@@ -97,5 +100,28 @@ describe("a local Build Preview instance left idle", () => {
     });
     await worker.stopped;
     await expect(fetch(`${worker.origin}/`)).rejects.toThrow();
+  }, 60_000);
+});
+
+describe("a local Build Preview instance given a file that is not the build's", () => {
+  it("does not start, whichever way the bytes differ", async () => {
+    const { build, r2Bucket } = fixtureBuild();
+    const result = await readBuildPreviewArtifact({ build, r2Bucket });
+    if (!result.ok) throw new Error(result.message);
+    const real = result.artifact.assets[0]!;
+    for (const content of ["body{color:blue}", "body{color:red} "]) {
+      await expect(
+        startLocalBuildPreviewWorker({
+          ...result.artifact,
+          assets: [
+            {
+              ...real,
+              // The manifest's description, another file's bytes.
+              open: fixturePreviewFile(real.path, content).open,
+            },
+          ],
+        }),
+      ).rejects.toThrow(/BUILD_PREVIEW_FILE_INTEGRITY/);
+    }
   }, 60_000);
 });

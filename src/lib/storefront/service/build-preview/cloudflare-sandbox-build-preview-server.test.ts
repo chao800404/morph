@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BuildPreviewArtifact } from "./build-preview-artifact";
+import { fixturePreviewFile } from "./build-preview-artifact.fixture";
 import { BuildPreviewInstanceUnavailableError } from "./build-preview-server.types";
 import {
   BUILD_PREVIEW_CONTAINER_COMMAND,
@@ -17,7 +18,6 @@ import {
  * real container run, as the Live Preview's sandbox transport does.
  */
 
-const encoder = new TextEncoder();
 const artifact: BuildPreviewArtifact = {
   buildId: "build-1",
   storefrontId: "sf-1",
@@ -25,8 +25,8 @@ const artifact: BuildPreviewArtifact = {
   artifactPrefix: "builds/1/",
   plan: {} as never,
   workerConfig: { main: "index.js", assets: { directory: "../client" } },
-  modules: [{ path: "index.js", bytes: encoder.encode("export default {}") }],
-  assets: [{ path: "/assets/app.css", bytes: encoder.encode("body{}") }],
+  modules: [fixturePreviewFile("index.js", "export default {}")],
+  assets: [fixturePreviewFile("/assets/app.css", "body{}")],
   headersFile: "/*\n  X-Test: 1\n",
 };
 
@@ -215,7 +215,7 @@ describe("the container Build Preview transport", () => {
         instanceId: "cap-1",
         artifact: {
           ...artifact,
-          assets: [{ path: "/../../etc/x", bytes: encoder.encode("") }],
+          assets: [fixturePreviewFile("/../../etc/x", "")],
         },
         contentOrigin: "https://bp-x.preview.example.test",
       }),
