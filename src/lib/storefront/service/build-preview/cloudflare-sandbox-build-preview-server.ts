@@ -4,6 +4,7 @@ import {
   type BuildPreviewServer,
 } from "./build-preview-server.types";
 import { bytesToBase64 } from "./build-preview-wire";
+import { writeSandboxWorkspaceStream } from "@/lib/storefront/compiler/sandbox-file-writer";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/theme-toolchains";
 
 /**
@@ -18,10 +19,16 @@ import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/
  * thing — its own content — is answered by its class's outbound policy
  * (`build-preview-egress.ts`). It sleeps after `sleepAfter` without a
  * request, and the next request starts it again through Core.
+ *
+ * The build's files go from storage to the container one at a time, each as
+ * a stream cut into parts (`writeSandboxWorkspaceStream`): this isolate holds
+ * about one part of one file, whatever the build's size.
  */
 
 export const BUILD_PREVIEW_CONTAINER_PORT = 8788;
 const ROOT = "/workspace/build-preview";
+/** Where a large file's parts wait to be joined; never inside `ROOT`. */
+const PARTS = "/workspace/build-preview.parts";
 const READY_MARKER = "Ready on";
 const SAFE_PATH = /^[A-Za-z0-9._@/-]+$/;
 
@@ -147,46 +154,58 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     const session = await this.session(input.instanceId);
     if (await this.running(session)) return;
 
-    const files = [
-      ...input.artifact.modules.map((file) => ({
-        path: `server/${safePath(file.path)}`,
-        base64: bytesToBase64(file.bytes),
-      })),
+    // Every path is checked before anything is written or read.
+    const modules = input.artifact.modules.map((file) => ({
+      path: `server/${safePath(file.path)}`,
+      file,
+    }));
+    const assets = input.artifact.assets.map((file) => ({
+      path: `client/${safePath(file.path)}`,
+      file,
+    }));
+    const platformFiles = [
       {
         path: "server/wrangler.json",
-        base64: bytesToBase64(
-          new TextEncoder().encode(
-            `${JSON.stringify(input.artifact.workerConfig, null, 2)}\n`,
-          ),
-        ),
+        text: `${JSON.stringify(input.artifact.workerConfig, null, 2)}\n`,
       },
-      ...input.artifact.assets.map((file) => ({
-        path: `client/${safePath(file.path)}`,
-        base64: bytesToBase64(file.bytes),
-      })),
-      {
-        path: "client/_headers",
-        base64: bytesToBase64(
-          new TextEncoder().encode(input.artifact.headersFile),
-        ),
-      },
+      { path: "client/_headers", text: input.artifact.headersFile },
     ];
     const directories = [
-      ...new Set(files.map((file) => `${ROOT}/${dirname(file.path)}`)),
+      ...new Set(
+        [...modules, ...assets, ...platformFiles].map(
+          (entry) => `${ROOT}/${dirname(entry.path)}`,
+        ),
+      ),
     ];
     const prepared = await session.exec(
-      `rm -rf ${ROOT} && mkdir -p ${directories.map((dir) => `'${dir}'`).join(" ")}`,
+      `rm -rf ${ROOT} ${PARTS} && mkdir -p ${PARTS} ${directories.map((dir) => `'${dir}'`).join(" ")}`,
     );
     if (!prepared.success) {
       throw new Error(
         `BUILD_PREVIEW_CONTAINER_PREPARE: ${prepared.stderr ?? "mkdir failed"}`,
       );
     }
-    for (const file of files) {
-      await session.writeFile(`${ROOT}/${file.path}`, file.base64, {
-        encoding: "base64",
+    // One file at a time, in the order the artifact's files are opened in:
+    // modules, then assets. A file is opened, streamed in and let go before
+    // the next is touched.
+    const writeStored = async (entry: (typeof modules)[number]) =>
+      writeSandboxWorkspaceStream(session, {
+        path: `${ROOT}/${entry.path}`,
+        body: await entry.file.open(),
+        sizeBytes: entry.file.sizeBytes,
+        sha256: entry.file.sha256,
+        partsDirectory: PARTS,
       });
-    }
+    const writeText = (entry: (typeof platformFiles)[number]) =>
+      session.writeFile(
+        `${ROOT}/${entry.path}`,
+        bytesToBase64(new TextEncoder().encode(entry.text)),
+        { encoding: "base64" },
+      );
+    for (const entry of modules) await writeStored(entry);
+    await writeText(platformFiles[0]!);
+    for (const entry of assets) await writeStored(entry);
+    await writeText(platformFiles[1]!);
 
     let output = "";
     let settle!: (outcome: "ready" | Error) => void;

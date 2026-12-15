@@ -1,4 +1,9 @@
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
+import {
+  openStoredArtifact,
+  verifyStoredArtifact,
+  type StoredArtifactBody,
+} from "../../compiler/stored-artifact-object";
 import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
 import { svgIsolationHeadersFile } from "../../theme-svg-isolation";
 import { wranglerDeployConfig } from "../sandbox-wrangler-theme-worker-deployer";
@@ -24,6 +29,12 @@ import {
  * before it is handed on; the deployer itself does not re-check, so this is the
  * stronger of the two reads.
  *
+ * A build may be 5000 files and 300 MB, and this runs in an isolate of
+ * 128 MB, so the artifact describes its files and holds none of them: each
+ * is checked here by the SHA-256 the storage recorded for it, which costs no
+ * bytes, and gives its bytes only when a transport opens it — one file at a
+ * time, as a stream, checked again as it is opened.
+ *
  * Nothing here runs the Worker; see `local-build-preview-worker.ts` for the
  * local executor. Framework-neutral: any framework whose artifact describes a
  * Worker entry and client assets in the manifest is previewed the same way.
@@ -32,8 +43,30 @@ import {
 export type BuildPreviewArtifactFile = Readonly<{
   /** Path inside the Worker's own directory (`assets/x.js`) or served path (`/assets/x.css`). */
   path: string;
-  bytes: Uint8Array;
+  /** As the build's manifest records the file. */
+  sizeBytes: number;
+  sha256: string;
+  /**
+   * The file's bytes, from storage, as a stream where storage gives one.
+   * A transport opens the files one at a time, in order — every module,
+   * then every asset — and reads each to its end before the next: the
+   * local transport's files arrive on one connection and cannot be read any
+   * other way. Throws `BuildPreviewArtifactReadError` when the stored file
+   * is gone or is no longer the manifest's.
+   */
+  open(): Promise<StoredArtifactBody>;
 }>;
+
+/** A file that could not be opened as the manifest's, after the artifact was read. */
+export class BuildPreviewArtifactReadError extends Error {
+  constructor(
+    readonly reason: "ARTIFACT_UNREADABLE" | "ARTIFACT_INTEGRITY",
+    message: string,
+  ) {
+    super(message);
+    this.name = "BuildPreviewArtifactReadError";
+  }
+}
 
 export type BuildPreviewArtifact = Readonly<{
   buildId: string;
@@ -78,21 +111,6 @@ export type BuildPreviewBuildRecord = Readonly<{
   artifactPrefix: string | null;
   manifestJson: unknown;
 }>;
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function readBytes(
-  bucket: R2BucketLike,
-  key: string,
-): Promise<Uint8Array | null> {
-  const object = await bucket.get(key);
-  return object ? new Uint8Array(await object.arrayBuffer()) : null;
-}
 
 const refuse = (
   reason: BuildPreviewArtifactRefusal,
@@ -145,42 +163,78 @@ export async function readBuildPreviewArtifact(args: {
   if (!planned.success) return refuse("PLAN_REJECTED", planned.message);
 
   const recorded = new Map(
-    (manifest.files ?? []).map((file) => [file.path, file.sha256]),
+    (manifest.files ?? []).map((file) => [file.path, file]),
   );
-  const read = async (
+  const artifactPrefix = build.artifactPrefix;
+  const missing = (artifactPath: string) =>
+    `"${artifactPath}" is missing from the immutable artifact.`;
+  const mismatched = (artifactPath: string) =>
+    `"${artifactPath}" does not match the sha256 recorded in the build manifest.`;
+
+  /**
+   * Checks one file now and describes it; its bytes stay in storage. The
+   * check is the storage's record of the object against the manifest's, so
+   * it reads nothing (a file stored without that record is read and hashed
+   * here, alone, and let go).
+   */
+  const describe = async (
     artifactPath: string,
-  ): Promise<Uint8Array | BuildPreviewArtifactResult> => {
-    const bytes = await readBytes(
-      args.r2Bucket,
-      `${build.artifactPrefix}/${artifactPath}`,
-    );
-    if (!bytes) {
-      return refuse(
-        "ARTIFACT_UNREADABLE",
-        `"${artifactPath}" is missing from the immutable artifact.`,
-      );
+    path: string,
+  ): Promise<BuildPreviewArtifactFile | BuildPreviewArtifactResult> => {
+    const key = `${artifactPrefix}/${artifactPath}`;
+    const file = recorded.get(artifactPath);
+    if (!file || typeof file.sha256 !== "string") {
+      // A file the manifest does not record cannot be the manifest's; said
+      // as before, missing first.
+      const present = await args.r2Bucket.get(key);
+      if (!present) return refuse("ARTIFACT_UNREADABLE", missing(artifactPath));
+      await (present.body as ReadableStream | null | undefined)
+        ?.cancel()
+        .catch(() => undefined);
+      return refuse("ARTIFACT_INTEGRITY", mismatched(artifactPath));
     }
-    const expected = recorded.get(artifactPath);
-    if (!expected || (await sha256Hex(bytes)) !== expected) {
-      return refuse(
-        "ARTIFACT_INTEGRITY",
-        `"${artifactPath}" does not match the sha256 recorded in the build manifest.`,
-      );
+    const expected = { sizeBytes: file.sizeBytes, sha256: file.sha256 };
+    const verdict = await verifyStoredArtifact(args.r2Bucket, key, expected);
+    if (verdict === "MISSING") {
+      return refuse("ARTIFACT_UNREADABLE", missing(artifactPath));
     }
-    return bytes;
+    if (verdict === "MISMATCH") {
+      return refuse("ARTIFACT_INTEGRITY", mismatched(artifactPath));
+    }
+    return {
+      path,
+      sizeBytes: file.sizeBytes,
+      sha256: file.sha256,
+      async open() {
+        const opened = await openStoredArtifact(args.r2Bucket, key, expected);
+        if (opened.ok) return opened.body;
+        throw opened.reason === "MISSING"
+          ? new BuildPreviewArtifactReadError(
+              "ARTIFACT_UNREADABLE",
+              missing(artifactPath),
+            )
+          : new BuildPreviewArtifactReadError(
+              "ARTIFACT_INTEGRITY",
+              mismatched(artifactPath),
+            );
+      },
+    };
   };
+  const isRefusal = (
+    value: BuildPreviewArtifactFile | BuildPreviewArtifactResult,
+  ): value is BuildPreviewArtifactResult => "ok" in value;
 
   const modules: BuildPreviewArtifactFile[] = [];
   for (const module of planned.plan.modules) {
-    const bytes = await read(module.artifactPath);
-    if (!(bytes instanceof Uint8Array)) return bytes;
-    modules.push({ path: module.modulePath, bytes });
+    const file = await describe(module.artifactPath, module.modulePath);
+    if (isRefusal(file)) return file;
+    modules.push(file);
   }
   const assets: BuildPreviewArtifactFile[] = [];
   for (const asset of planned.plan.assets) {
-    const bytes = await read(asset.artifactPath);
-    if (!(bytes instanceof Uint8Array)) return bytes;
-    assets.push({ path: asset.servedPath, bytes });
+    const file = await describe(asset.artifactPath, asset.servedPath);
+    if (isRefusal(file)) return file;
+    assets.push(file);
   }
 
   return {

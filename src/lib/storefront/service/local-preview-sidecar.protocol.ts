@@ -186,6 +186,11 @@ export type LocalPreviewSidecarOperations = Readonly<{
     request: Uint8Array;
     response: { staged: true };
   }>;
+  /**
+   * A stream, not JSON: this head, then every file's bytes
+   * (`encodeBuildPreviewStart`). Bounded by what a build may hold, not by
+   * `LOCAL_PREVIEW_SIDECAR_MAX_BODY_BYTES`.
+   */
   buildPreviewStart: Readonly<{
     request: BuildPreviewStartWire;
     response: Record<string, never>;

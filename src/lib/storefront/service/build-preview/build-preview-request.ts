@@ -20,6 +20,7 @@ import {
 } from "../preview-proxy-credentials";
 import type { ContentRuntimePorts } from "../storefront-content-runtime";
 import {
+  BuildPreviewArtifactReadError,
   readBuildPreviewArtifact,
   type BuildPreviewBuildRecord,
 } from "./build-preview-artifact";
@@ -434,14 +435,22 @@ async function answerFromInstance(
     if (!artifact.ok) {
       return plain(409, `${artifact.reason}: ${artifact.message}`);
     }
-    await server.start({
-      instanceId: capability.id,
-      artifact: artifact.artifact,
-      contentOrigin,
-      ...(server.kind === "local-sidecar"
-        ? { contentUpstream: localContentUpstream(url) }
-        : {}),
-    });
+    try {
+      await server.start({
+        instanceId: capability.id,
+        artifact: artifact.artifact,
+        contentOrigin,
+        ...(server.kind === "local-sidecar"
+          ? { contentUpstream: localContentUpstream(url) }
+          : {}),
+      });
+    } catch (error) {
+      // The artifact describes its files and a transport reads each as it
+      // lays it out, so a file that left storage, or changed there, after
+      // the artifact was checked is refused here, in the same words.
+      if (!(error instanceof BuildPreviewArtifactReadError)) throw error;
+      return plain(409, `${error.reason}: ${error.message}`);
+    }
     response = await send();
     if (!response) {
       return plain(

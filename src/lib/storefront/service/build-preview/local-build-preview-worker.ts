@@ -1,10 +1,14 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { unstable_startWorker } from "wrangler";
-import type { BuildPreviewArtifact } from "./build-preview-artifact";
+import type {
+  BuildPreviewArtifact,
+  BuildPreviewArtifactFile,
+} from "./build-preview-artifact";
 import { isHopHeader } from "./build-preview-wire";
 
 /**
@@ -162,17 +166,68 @@ export function buildPreviewOutboundService(
   };
 }
 
+function targetIn(root: string, path: string): string {
+  const target = join(root, path.replace(/^\/+/, ""));
+  if (!target.startsWith(`${root}/`) && target !== root) {
+    throw new Error(`BUILD_PREVIEW_PATH_ESCAPE: "${path}"`);
+  }
+  return target;
+}
+
 async function writeFiles(
   root: string,
   files: readonly { path: string; bytes: Uint8Array | string }[],
 ) {
   for (const file of files) {
-    const target = join(root, file.path.replace(/^\/+/, ""));
-    if (!target.startsWith(`${root}/`) && target !== root) {
-      throw new Error(`BUILD_PREVIEW_PATH_ESCAPE: "${file.path}"`);
-    }
+    const target = targetIn(root, file.path);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, file.bytes);
+  }
+}
+
+/**
+ * The build's own files, one at a time and in order: each is opened, written
+ * to disk as its bytes arrive, and checked against the size and SHA-256 it
+ * was described with before the next is opened. This process holds a piece
+ * of one file, and an instance never starts from a file that arrived as
+ * anything but the manifest's.
+ */
+async function writeStoredFiles(
+  root: string,
+  files: readonly BuildPreviewArtifactFile[],
+) {
+  for (const file of files) {
+    const target = targetIn(root, file.path);
+    await mkdir(dirname(target), { recursive: true });
+    const body = await file.open();
+    const hash = createHash("sha256");
+    let size = 0;
+    async function* pieces() {
+      if (ArrayBuffer.isView(body)) {
+        hash.update(body);
+        size = body.byteLength;
+        yield body;
+        return;
+      }
+      const reader = body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          hash.update(value);
+          size += value.byteLength;
+          yield value;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    await writeFile(target, pieces());
+    if (size !== file.sizeBytes || hash.digest("hex") !== file.sha256) {
+      throw new Error(
+        `BUILD_PREVIEW_FILE_INTEGRITY: "${file.path}" did not arrive as the file the build's manifest records.`,
+      );
+    }
   }
 }
 
@@ -191,24 +246,15 @@ export async function startLocalBuildPreviewWorker(
   const clientDir = join(root, "client");
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | null = null;
   try {
-    await writeFiles(
-      serverDir,
-      artifact.modules.map((module) => ({
-        path: module.path,
-        bytes: module.bytes,
-      })),
-    );
+    await writeStoredFiles(serverDir, artifact.modules);
     await writeFiles(serverDir, [
       {
         path: "wrangler.json",
         bytes: `${JSON.stringify(artifact.workerConfig, null, 2)}\n`,
       },
     ]);
+    await writeStoredFiles(clientDir, artifact.assets);
     await writeFiles(clientDir, [
-      ...artifact.assets.map((asset) => ({
-        path: asset.path,
-        bytes: asset.bytes,
-      })),
       { path: "_headers", bytes: artifact.headersFile },
     ]);
 

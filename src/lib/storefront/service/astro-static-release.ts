@@ -1,5 +1,6 @@
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
+import { verifyStoredArtifact } from "../compiler/stored-artifact-object";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import {
@@ -28,6 +29,12 @@ type Build = {
   artifactPrefix: string | null;
 };
 
+/**
+ * One stored file against the manifest's size and SHA-256. By the storage's
+ * own record of the object, so a release of 5000 files is verified without
+ * fetching one; a file stored without that record is fetched and hashed,
+ * alone (`stored-artifact-object.ts`).
+ */
 async function verifyStoredR2ArtifactObject(args: {
   bucket: R2BucketLike;
   artifactPrefix: string;
@@ -36,15 +43,12 @@ async function verifyStoredR2ArtifactObject(args: {
   expectedSha256: string;
   fail: () => Error;
 }): Promise<void> {
-  const object = await args.bucket.get(`${args.artifactPrefix}/${args.path}`);
-  if (!object) throw args.fail();
-  const bytes = await object.arrayBuffer();
-  if (bytes.byteLength !== args.expectedSizeBytes) throw args.fail();
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const actual = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join(
-    "",
+  const verdict = await verifyStoredArtifact(
+    args.bucket,
+    `${args.artifactPrefix}/${args.path}`,
+    { sizeBytes: args.expectedSizeBytes, sha256: args.expectedSha256 },
   );
-  if (actual !== args.expectedSha256) throw args.fail();
+  if (verdict !== "OK") throw args.fail();
 }
 
 export function requiresStaticAstroVerification(

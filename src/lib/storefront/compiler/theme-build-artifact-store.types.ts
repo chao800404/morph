@@ -4,6 +4,10 @@ import type {
 } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 import type { NativeBuildProof } from "../theme-framework/native-start-proof";
+import type {
+  OpenedStoredArtifact,
+  StoredArtifactExpectation,
+} from "./stored-artifact-object";
 
 /**
  * Manifest file entry representing a single persisted artifact.
@@ -111,4 +115,18 @@ export interface ThemeBuildArtifactStore {
     buildId: string;
     path: string;
   }): Promise<ThemeBuildArtifactFile | null>;
+
+  /**
+   * Opens a single artifact file as a stream, for serving: checked against
+   * the manifest's record of it (`expected`) without reading it where the
+   * storage recorded its SHA-256. Refused, never served, when that record
+   * is not the manifest's.
+   */
+  openArtifactStream(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    path: string;
+    expected: StoredArtifactExpectation;
+  }): Promise<OpenedStoredArtifact>;
 }

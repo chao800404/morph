@@ -192,7 +192,7 @@ describe("reading the largest build for a Build Preview", () => {
     const artifact = await artifactOf(source);
     const first = artifact.assets[0]!;
     const body = await first.open();
-    expect(new Uint8Array(await new Response(body).arrayBuffer())).toEqual(
+    expect(new Uint8Array(await new Response(body as BodyInit).arrayBuffer())).toEqual(
       patternBytes(0, 0, 512),
     );
 
@@ -331,7 +331,7 @@ async function consume(
       let size = 0;
       const body = await file.open();
       const stream =
-        body instanceof Uint8Array ? new Response(body).body! : body;
+        body instanceof Uint8Array ? new Response(body as BodyInit).body! : body;
       const reader = stream.getReader();
       for (;;) {
         const { done, value } = await reader.read();

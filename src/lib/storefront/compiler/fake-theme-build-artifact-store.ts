@@ -14,6 +14,10 @@ import type {
   ThemeBuildArtifactStoreResult,
 } from "./theme-build-artifact-store.types";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
+import type {
+  OpenedStoredArtifact,
+  StoredArtifactExpectation,
+} from "./stored-artifact-object";
 import {
   assertThemeBuildArtifactDescription,
   readVerifiedThemeBuildArtifact,
@@ -237,5 +241,30 @@ export class FakeThemeBuildArtifactStore implements ThemeBuildArtifactStore {
       content: stored.content,
       mimeType: stored.mimeType,
     });
+  }
+
+  async openArtifactStream(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    path: string;
+    expected: StoredArtifactExpectation;
+  }): Promise<OpenedStoredArtifact> {
+    const relPath = validateAndCanonicalizeArtifactPath(params.path);
+    const prefix = buildThemeArtifactPrefix(params.storefrontId, params.themeId, params.buildId);
+    const stored = this.storedObjects.get(`${prefix}/${relPath}`);
+    if (!stored) return { ok: false, reason: "MISSING" };
+    // The recorded hash stands in for the storage's own record of the bytes.
+    if (
+      stored.sha256 !== params.expected.sha256 ||
+      stored.sizeBytes !== params.expected.sizeBytes
+    ) {
+      return { ok: false, reason: "MISMATCH" };
+    }
+    const bytes =
+      typeof stored.content === "string"
+        ? new TextEncoder().encode(stored.content)
+        : stored.content;
+    return { ok: true, body: bytes, verifiedBy: "storage-checksum" };
   }
 }

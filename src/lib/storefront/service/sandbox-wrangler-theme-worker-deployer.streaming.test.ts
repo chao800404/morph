@@ -25,7 +25,7 @@ const PREFIX = "storefronts/sf_1/themes/th_1/builds/bld_1";
 function largestDeployment(large: Partial<MeteredFile> = {}) {
   const meter = new StorageMeter();
   const stored = new Map<string, MeteredFile>();
-  const assets: ThemeWorkerDeploymentRequest["plan"]["assets"] = [];
+  const assets: Array<ThemeWorkerDeploymentRequest["plan"]["assets"][number]> = [];
   for (let index = 0; index < SMALL_FILES; index += 1) {
     stored.set(`${PREFIX}/runtime/client/a/${index}.bin`, meteredFile(index, 512));
     assets.push({

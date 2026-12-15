@@ -30,7 +30,6 @@ import {
   decodeBuildPreviewStart,
   isHopHeader,
   type BuildPreviewFetchWire,
-  type BuildPreviewStartWire,
 } from "./build-preview/build-preview-wire";
 import { LocalBuildPreviewExecutor } from "./build-preview/local-build-preview-executor";
 import { observeLocalPreviewSidecar } from "./local-preview-sidecar-observe";
@@ -257,6 +256,39 @@ export async function startLocalPreviewSidecar(
       return;
     }
 
+    // A stream, not JSON: the build's files arrive one after another and
+    // are written as they come, so a build of any permitted size starts
+    // without this process holding more than a piece of one file. Its
+    // bounds are a build's own (`decodeBuildPreviewStart`), not the JSON
+    // body limit below.
+    if (operation === "buildPreviewStart") {
+      let decoded: Awaited<ReturnType<typeof decodeBuildPreviewStart>>;
+      try {
+        decoded = await decodeBuildPreviewStart(
+          request as AsyncIterable<Uint8Array>,
+        );
+      } catch (error) {
+        respond(response, 400, {
+          error:
+            error instanceof Error
+              ? error.message
+              : "BUILD_PREVIEW_WIRE_HEAD",
+        });
+        request.resume();
+        return;
+      }
+      try {
+        await buildPreviews.start(decoded.start);
+        // An instance already running reads none of it.
+        await decoded.finish();
+      } catch (error) {
+        request.resume();
+        throw error;
+      }
+      respond(response, 200, {});
+      return;
+    }
+
     const body = await readBody(request, LOCAL_PREVIEW_SIDECAR_MAX_BODY_BYTES);
     if (!body.ok) {
       respond(response, 413, { error: body.reason });
@@ -271,12 +303,6 @@ export async function startLocalPreviewSidecar(
     }
 
     switch (operation) {
-      case "buildPreviewStart":
-        await buildPreviews.start(
-          decodeBuildPreviewStart(input as BuildPreviewStartWire),
-        );
-        respond(response, 200, {});
-        return;
       case "buildPreviewFetch": {
         const fetchInput = input as BuildPreviewFetchWire;
         const answer = await buildPreviews.fetch(fetchInput.instanceId, {

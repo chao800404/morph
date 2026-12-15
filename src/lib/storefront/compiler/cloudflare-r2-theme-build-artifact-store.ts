@@ -16,6 +16,11 @@ import type {
   ThemeBuildArtifactStoreResult,
 } from "./theme-build-artifact-store.types";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
+import {
+  openStoredArtifact,
+  type OpenedStoredArtifact,
+  type StoredArtifactExpectation,
+} from "./stored-artifact-object";
 import { registerThemeStaticPages } from "./theme-static-pages";
 import { isDocumentContentType } from "../service/theme-artifact-server";
 import { readNativeBuildProof } from "../theme-framework/native-start-proof";
@@ -69,6 +74,13 @@ function withNativeProof<T extends object>(
 }
 
 /**
+ * What the storage recorded of an object's bytes when it was put. R2 keeps
+ * the SHA-256 a put was checked against (`put(..., { sha256 })`) and gives
+ * it back as an `ArrayBuffer`; see `stored-artifact-object.ts`.
+ */
+export type R2ChecksumsLike = { sha256?: ArrayBuffer | ArrayBufferView | string };
+
+/**
  * Minimal interface representing Cloudflare R2 bucket binding operations.
  */
 export interface R2BucketLike {
@@ -85,6 +97,7 @@ export interface R2BucketLike {
       contentType?: string;
     };
     size?: number;
+    checksums?: R2ChecksumsLike;
   } | null>;
   head(
     key: string,
@@ -95,6 +108,7 @@ export interface R2BucketLike {
       contentType?: string;
     };
     size?: number;
+    checksums?: R2ChecksumsLike;
   } | null>;
   put(
     key: string,
@@ -670,5 +684,26 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     }
 
     return { path: relPath, mimeType, size, sha256, read: readBytes };
+  }
+
+  /**
+   * Opens one stored file for serving, as the storage's own stream: checked
+   * against `expected` by the SHA-256 the storage recorded, so no byte is
+   * read to hand it on (`stored-artifact-object.ts`). `getArtifact().read()`
+   * stays for small text and build-time checks, which want the bytes.
+   */
+  async openArtifactStream(params: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    path: string;
+    expected: StoredArtifactExpectation;
+  }): Promise<OpenedStoredArtifact> {
+    if (!this.r2Bucket) {
+      throw new Error("R2_BUCKET_UNAVAILABLE: Cloudflare R2 bucket binding is not configured.");
+    }
+    const relPath = validateAndCanonicalizeArtifactPath(params.path);
+    const prefix = buildThemeArtifactPrefix(params.storefrontId, params.themeId, params.buildId);
+    return openStoredArtifact(this.r2Bucket, `${prefix}/${relPath}`, params.expected);
   }
 }

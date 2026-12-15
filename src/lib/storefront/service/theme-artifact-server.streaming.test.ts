@@ -47,7 +47,7 @@ function build(files: Record<string, MeteredFile>) {
       verifySha256: true,
       verifySize: true,
     },
-    etagScope: string | undefined = "ssg:rel_1",
+    etagScope: string | null = "ssg:rel_1",
   ) =>
     serveThemeArtifact({
       request: new Request("https://shop.example/", init),
@@ -199,7 +199,7 @@ describe("serving a verified artifact file", () => {
   it("streams an unverified client asset as before, with the storage's ETag", async () => {
     const asset = meteredFile(2, LARGEST, { contentType: "model/gltf-binary" });
     const { meter, serve } = build({ "runtime/client/scene.glb": asset });
-    const result = await serve("runtime/client/scene.glb", {}, {}, undefined);
+    const result = await serve("runtime/client/scene.glb", {}, {}, null);
     if (!result.success) throw new Error(result.failure.kind);
     expect(result.response.headers.get("etag")).toBe(
       `"etag-${asset.sha256.slice(0, 8)}"`,
