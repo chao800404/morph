@@ -139,6 +139,13 @@ export interface StorefrontThemeEditorDTO {
    * editor cannot read the deployment's environment.
    */
   previewRuntimeDefault?: ThemePreviewRuntime;
+  /**
+   * Whether this deployment lets a site be recorded as Astro
+   * (`astroThemesEnabled`: local development, or a deployment that says it is
+   * staging). Server-provided, and only what the editor offers: the server
+   * function refuses the write wherever this is not true.
+   */
+  astroThemesAvailable?: boolean;
   panelWidths?: {
     left: number;
     right: number;

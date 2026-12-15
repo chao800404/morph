@@ -994,6 +994,85 @@ export const setThemePreviewRuntime = createServerFn({ method: "POST" })
     }
   });
 
+const setThemeFrameworkInputSchema = themePreviewServerInputSchema.extend({
+  /** The only framework this records: there is no way back from it. */
+  framework: z.literal("astro"),
+  /**
+   * What the author last saw the Theme record. Required, and only null: the
+   * write is a compare-and-set from "records no framework", never a blind
+   * overwrite and never a conversion of a recorded one.
+   */
+  expectedFramework: z.null(),
+});
+
+/**
+ * Records the site's Theme as an Astro project
+ * (`storefront_themes.framework`), where Astro Themes are available: local
+ * development, and a deployment that says it is staging
+ * (`astroThemesEnabled`). Everywhere else, production included, it answers
+ * `THEME_FRAMEWORK_UNAVAILABLE` before it reads its input or the database,
+ * so the write path does not exist there.
+ *
+ * One way only, from recording none to `astro`, as a compare-and-set
+ * (`storefrontThemeDal.setFramework`); a Theme that already records a
+ * framework is answered `THEME_FRAMEWORK_CONFLICT` with what it records. The
+ * Theme's files, templates, Documents, builds and releases are left as they
+ * are; the recorded Live Preview runtime is cleared with it. Takes effect on
+ * the preview's next start, which the editor asks for once this answers.
+ */
+export const setThemeFramework = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(setThemeFrameworkInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!astroThemesEnabled(env as unknown as Record<string, unknown>)) {
+      return fail("Astro Themes are not available on this deployment.", {
+        error: "THEME_FRAMEWORK_UNAVAILABLE",
+      });
+    }
+    if (!input.success) return input;
+    const { storefrontId, themeId, framework, expectedFramework } = input.data;
+    try {
+      const result = await storefrontThemeDal.setFramework({
+        storefrontId,
+        themeId,
+        framework,
+        expectedFramework,
+      });
+      if (!result) {
+        return fail("Storefront theme not found", { error: "NOT_FOUND" });
+      }
+      if (!result.ok && result.error === "THEME_FRAMEWORK_CONFLICT") {
+        return {
+          ...fail(
+            "This site already records a framework. Showing the current one.",
+            { error: result.error },
+          ),
+          // What the Theme records now, for the editor to show.
+          framework: result.framework,
+        };
+      }
+      if (!result.ok) {
+        return fail("A site can only be recorded as Astro here.", {
+          error: result.error,
+        });
+      }
+      return ok("Site recorded as Astro", {
+        framework: result.framework,
+        // Cleared with it: an Astro site records no Live Preview runtime.
+        previewRuntime: null,
+      });
+    } catch (error) {
+      return failure(
+        "Set theme framework error",
+        error,
+        "UPDATE_FAILED",
+        "Failed to record the site as Astro",
+      );
+    }
+  });
+
 /**
  * Keeps a preview someone is watching awake, and reports whether it still is.
  *

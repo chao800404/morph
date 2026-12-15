@@ -190,8 +190,10 @@ export const storefrontThemes = sqliteTable(
      * The framework the site is a project of (docs/astro-theme-plan.md 2.1),
      * recorded once and never converted. Each build freezes it into its own
      * record. NULL is every site from before it was recorded, and reads as
-     * TanStack Start; nothing in the product sets it yet (multi-runtime
-     * step 6 chooses it when a site is created).
+     * TanStack Start. The one product write is `setThemeFramework`, NULL to
+     * `astro` and never back, only where `astroThemesEnabled` is on (local
+     * development and a deployment that says it is staging); multi-runtime
+     * step 6 chooses it when a site is created.
      */
     framework: text("framework"),
     /**

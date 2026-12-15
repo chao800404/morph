@@ -11,12 +11,14 @@ import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-t
 import { useEditorWriteGateStore } from "@/lib/storefront/store/editor-write-gate-store";
 
 const setThemePreviewRuntime = vi.fn();
+const setThemeFramework = vi.fn();
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
 const toastInfo = vi.fn();
 
 vi.mock("@/server/storefront/storefront-theme-preview-server.serverFn", () => ({
   setThemePreviewRuntime: (args: unknown) => setThemePreviewRuntime(args),
+  setThemeFramework: (args: unknown) => setThemeFramework(args),
 }));
 vi.mock("sonner", () => ({
   toast: {
@@ -78,13 +80,16 @@ function renderMenu(context: StorefrontThemeEditorDTO) {
       />
     </QueryClientProvider>,
   );
-  const cachedRecord = () =>
+  const cachedTheme = () =>
     (
       queryClient.getQueryData(detailKey) as {
         data: StorefrontThemeEditorDTO;
       }
-    ).data.theme.previewRuntime;
-  return { cachedRecord, onRuntimeChanged };
+    ).data.theme;
+  const cachedRecord = () => cachedTheme().previewRuntime;
+  const contextIsStale = () =>
+    queryClient.getQueryState(detailKey)?.isInvalidated === true;
+  return { cachedRecord, cachedTheme, contextIsStale, onRuntimeChanged };
 }
 
 function openMenu() {
@@ -350,5 +355,137 @@ describe("EditorPreviewRuntimeMenu", () => {
     expect(
       screen.queryByRole("button", { name: /Live Preview runtime/ }),
     ).toBeNull();
+  });
+});
+
+describe("recording the site as Astro, from the runtime menu", () => {
+  const ITEM = "Record this site as Astro…";
+  const available = (
+    theme: Partial<StorefrontThemeEditorDTO["theme"]> = {},
+  ): StorefrontThemeEditorDTO => ({
+    ...editorContext(theme),
+    astroThemesAvailable: true,
+  });
+  const item = () => screen.queryByRole("menuitem", { name: ITEM });
+  const confirm = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Record as Astro" }));
+
+  it("is not offered where the editor context does not say Astro Themes are available", () => {
+    renderMenu(editorContext({}));
+    openMenu();
+    expect(item()).toBeNull();
+  });
+
+  it("is not offered where the context says they are not", () => {
+    renderMenu({ ...editorContext({}), astroThemesAvailable: false });
+    openMenu();
+    expect(item()).toBeNull();
+  });
+
+  it("is not offered for a Theme that already records a framework", () => {
+    renderMenu(available({ framework: "tanstack-start" }));
+    openMenu();
+    expect(item()).toBeNull();
+  });
+
+  it("asks before it sends anything, and says there is no way back", async () => {
+    renderMenu(available());
+    openMenu();
+    fireEvent.click(item()!);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("This cannot be switched back.");
+    expect(setThemeFramework).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the author cancels", async () => {
+    const { cachedTheme, onRuntimeChanged } = renderMenu(available());
+    openMenu();
+    fireEvent.click(item()!);
+    await screen.findByRole("alertdialog");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(setThemeFramework).not.toHaveBeenCalled();
+    expect(cachedTheme().framework).toBeNull();
+    expect(onRuntimeChanged).not.toHaveBeenCalled();
+  });
+
+  it("records Astro against a Theme recording none, then shows it, reads the context again and restarts the preview", async () => {
+    setThemeFramework.mockResolvedValue({
+      success: true,
+      message: "Site recorded as Astro",
+      data: { framework: "astro", previewRuntime: null },
+    });
+    const { cachedTheme, contextIsStale, onRuntimeChanged } = renderMenu(
+      available({ previewRuntime: "start" }),
+    );
+    openMenu();
+    fireEvent.click(item()!);
+    await screen.findByRole("alertdialog");
+    confirm();
+    await waitFor(() => expect(onRuntimeChanged).toHaveBeenCalledTimes(1));
+    expect(setThemeFramework).toHaveBeenCalledTimes(1);
+    expect(setThemeFramework).toHaveBeenCalledWith({
+      data: {
+        storefrontId: "storefront-1",
+        themeId: "theme-1",
+        framework: "astro",
+        expectedFramework: null,
+      },
+    });
+    expect(cachedTheme()).toMatchObject({
+      framework: "astro",
+      previewRuntime: null,
+    });
+    expect(contextIsStale()).toBe(true);
+    expect(toastSuccess).toHaveBeenCalledWith(
+      "This site is now recorded as Astro. Restarting the preview.",
+    );
+    expect(setThemePreviewRuntime).not.toHaveBeenCalled();
+  });
+
+  it("shows what the Theme records when it already records a framework, and restarts nothing", async () => {
+    setThemeFramework.mockResolvedValue({
+      success: false,
+      message:
+        "This site already records a framework. Showing the current one.",
+      error: "THEME_FRAMEWORK_CONFLICT",
+      framework: "tanstack-start",
+    });
+    const { cachedTheme, onRuntimeChanged } = renderMenu(
+      available({ previewRuntime: "start" }),
+    );
+    openMenu();
+    fireEvent.click(item()!);
+    await screen.findByRole("alertdialog");
+    confirm();
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1));
+    expect(cachedTheme()).toMatchObject({
+      framework: "tanstack-start",
+      previewRuntime: "start",
+    });
+    expect(onRuntimeChanged).not.toHaveBeenCalled();
+    expect(setThemeFramework).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the server refuses it as unavailable, and changes nothing", async () => {
+    setThemeFramework.mockResolvedValue({
+      success: false,
+      message: "Astro Themes are not available on this deployment.",
+      error: "THEME_FRAMEWORK_UNAVAILABLE",
+    });
+    const { cachedTheme, contextIsStale, onRuntimeChanged } =
+      renderMenu(available());
+    openMenu();
+    fireEvent.click(item()!);
+    await screen.findByRole("alertdialog");
+    confirm();
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        "Astro Themes are not available on this deployment.",
+      ),
+    );
+    expect(cachedTheme().framework).toBeNull();
+    expect(contextIsStale()).toBe(false);
+    expect(onRuntimeChanged).not.toHaveBeenCalled();
   });
 });

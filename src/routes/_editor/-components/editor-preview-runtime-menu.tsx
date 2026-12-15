@@ -2,10 +2,21 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Server } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -22,7 +33,10 @@ import {
   themeFrameworkAllowsPreviewRuntime,
   type ThemePreviewRuntime,
 } from "@/lib/storefront/theme-preview-runtime";
-import { setThemePreviewRuntime } from "@/server/storefront/storefront-theme-preview-server.serverFn";
+import {
+  setThemeFramework,
+  setThemePreviewRuntime,
+} from "@/server/storefront/storefront-theme-preview-server.serverFn";
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
 
 export const PREVIEW_RUNTIME_LABELS: Record<ThemePreviewRuntime, string> = {
@@ -242,6 +256,111 @@ export function usePreviewRuntimeSwitch({
   };
 }
 
+type FrameworkWriteOutcome =
+  | Readonly<{ kind: "saved" }>
+  /** The Theme already records a framework; nothing was written. */
+  | Readonly<{ kind: "conflict"; framework: string | null }>;
+
+/**
+ * Records the site's Theme as an Astro project (`setThemeFramework`), from
+ * recording no framework: a compare-and-set, one way, never sent again on the
+ * author's behalf. Once saved the editor context is read again, since what it
+ * holds was read for another framework, and the preview is restarted through
+ * the editor's own restart (`onRecorded`). Refused because the Theme already
+ * records one, the editor shows that one and restarts nothing.
+ *
+ * Offered only where the editor context says Astro Themes are available;
+ * that is what the editor shows, not the guard. The server refuses the write
+ * everywhere else.
+ */
+export function useRecordSiteAsAstro({
+  context,
+  onRecorded,
+}: {
+  context: StorefrontThemeEditorDTO;
+  onRecorded: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const storefrontId = context.storefront.id;
+  const themeId = context.theme.id;
+  const detailKey = storefrontThemeQueries.detail(
+    storefrontId,
+    themeId,
+  ).queryKey;
+
+  const showRecorded = (theme: Partial<StorefrontThemeEditorDTO["theme"]>) => {
+    queryClient.setQueryData<ServerResult<StorefrontThemeEditorDTO>>(
+      detailKey,
+      (current) =>
+        current?.success
+          ? {
+              ...current,
+              data: {
+                ...current.data,
+                theme: { ...current.data.theme, ...theme },
+              },
+            }
+          : current,
+    );
+  };
+
+  const mutation = useMutation({
+    mutationFn: async (): Promise<FrameworkWriteOutcome> => {
+      const result = await sendEditorWrite(
+        { storefrontId, themeId },
+        "theme",
+        () =>
+          setThemeFramework({
+            data: {
+              storefrontId,
+              themeId,
+              framework: "astro",
+              expectedFramework: null,
+            },
+          }),
+      );
+      if (result.success) return { kind: "saved" };
+      if (
+        result.error === "THEME_FRAMEWORK_CONFLICT" &&
+        "framework" in result
+      ) {
+        return {
+          kind: "conflict",
+          framework:
+            typeof result.framework === "string" ? result.framework : null,
+        };
+      }
+      throw new Error(result.message);
+    },
+    onSuccess: (outcome) => {
+      if (outcome.kind === "conflict") {
+        showRecorded({ framework: outcome.framework });
+        toast.info(
+          "This site already records a framework, so nothing was changed. The editor now shows the one it records.",
+        );
+        return;
+      }
+      showRecorded({ framework: "astro", previewRuntime: null });
+      toast.success(
+        "This site is now recorded as Astro. Restarting the preview.",
+      );
+      // The rest of the context (each page's source-derived view) was read
+      // for the framework the site recorded before.
+      void queryClient.invalidateQueries({ queryKey: detailKey });
+      onRecorded();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+
+  return {
+    /** Shown only for a Theme recording no framework, where the gate is on. */
+    offered:
+      context.astroThemesAvailable === true && context.theme.framework === null,
+    isPending: mutation.isPending,
+    record: () => mutation.mutate(),
+  };
+}
+
 /**
  * The Live Preview runtime of this Theme (R-0, R1): which one it is
  * previewed with, whether the Theme records it or inherits the deployment's,
@@ -249,6 +368,11 @@ export function usePreviewRuntimeSwitch({
  * (`usePreviewRuntimeSwitch`). Not shown for a framework other than TanStack
  * Start, which has only its own preview. Hiding it is not the guard: the
  * server refuses `start` for such a Theme.
+ *
+ * Where Astro Themes are available (`astroThemesAvailable`), a Theme that
+ * records no framework is also offered being recorded as Astro, behind a
+ * confirmation that says it cannot be switched back
+ * (`useRecordSiteAsAstro`).
  */
 export function EditorPreviewRuntimeMenu({
   context,
@@ -258,7 +382,13 @@ export function EditorPreviewRuntimeMenu({
   onRuntimeChanged: () => void;
 }) {
   const runtimeSwitch = usePreviewRuntimeSwitch({ context, onRuntimeChanged });
-  const { recorded, resolved, refusal, isPending } = runtimeSwitch;
+  const { recorded, resolved, refusal } = runtimeSwitch;
+  const astro = useRecordSiteAsAstro({
+    context,
+    onRecorded: onRuntimeChanged,
+  });
+  const [confirmingAstro, setConfirmingAstro] = useState(false);
+  const isPending = runtimeSwitch.isPending || astro.isPending;
   const deploymentRuntime = deploymentThemePreviewRuntime(
     context.previewRuntimeDefault,
   );
@@ -268,81 +398,126 @@ export function EditorPreviewRuntimeMenu({
   }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-7 shrink-0"
-          aria-label={`Live Preview runtime: ${PREVIEW_RUNTIME_LABELS[resolved.runtime]}`}
-          title="Choose the Live Preview runtime"
-          disabled={isPending}
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0"
+            aria-label={`Live Preview runtime: ${PREVIEW_RUNTIME_LABELS[resolved.runtime]}`}
+            title="Choose the Live Preview runtime"
+            disabled={isPending}
+          >
+            <Server />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          side="top"
+          align="start"
+          sideOffset={6}
+          className="w-60 p-1 text-xs"
         >
-          <Server />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        side="top"
-        align="start"
-        sideOffset={6}
-        className="w-60 p-1 text-xs"
-      >
-        <DropdownMenuLabel className="px-1.5 py-1 text-[11px] leading-none text-muted-foreground">
-          Preview runtime
-        </DropdownMenuLabel>
-        <p
-          className="px-1.5 pb-1 text-[11px] leading-snug text-muted-foreground"
-          data-testid="preview-runtime-source"
-        >
-          {resolved.source === "theme"
-            ? `${PREVIEW_RUNTIME_LABELS[resolved.runtime]}, recorded for this Theme.`
-            : `${PREVIEW_RUNTIME_LABELS[resolved.runtime]}, the deployment default. Not recorded for this Theme.`}
-        </p>
-        {refusal ? (
+          <DropdownMenuLabel className="px-1.5 py-1 text-[11px] leading-none text-muted-foreground">
+            Preview runtime
+          </DropdownMenuLabel>
           <p
-            className="px-1.5 pb-1 text-[11px] leading-snug text-destructive"
-            data-testid="preview-runtime-refusal"
+            className="px-1.5 pb-1 text-[11px] leading-snug text-muted-foreground"
+            data-testid="preview-runtime-source"
           >
-            {refusal}
+            {resolved.source === "theme"
+              ? `${PREVIEW_RUNTIME_LABELS[resolved.runtime]}, recorded for this Theme.`
+              : `${PREVIEW_RUNTIME_LABELS[resolved.runtime]}, the deployment default. Not recorded for this Theme.`}
           </p>
-        ) : null}
-        <DropdownMenuSeparator className="my-0.5" />
-        <DropdownMenuRadioGroup
-          value={recorded ?? INHERIT}
-          onValueChange={(value) => {
-            const next =
-              value === INHERIT
-                ? null
-                : isThemePreviewRuntime(value)
-                  ? value
-                  : undefined;
-            if (next === undefined || next === recorded) return;
-            runtimeSwitch.switchTo(next);
-          }}
-        >
-          <DropdownMenuRadioItem
-            value={INHERIT}
-            className={radioItemClassName}
-            disabled={isPending}
+          {refusal ? (
+            <p
+              className="px-1.5 pb-1 text-[11px] leading-snug text-destructive"
+              data-testid="preview-runtime-refusal"
+            >
+              {refusal}
+            </p>
+          ) : null}
+          <DropdownMenuSeparator className="my-0.5" />
+          <DropdownMenuRadioGroup
+            value={recorded ?? INHERIT}
+            onValueChange={(value) => {
+              const next =
+                value === INHERIT
+                  ? null
+                  : isThemePreviewRuntime(value)
+                    ? value
+                    : undefined;
+              if (next === undefined || next === recorded) return;
+              runtimeSwitch.switchTo(next);
+            }}
           >
-            {`Deployment default (${PREVIEW_RUNTIME_LABELS[deploymentRuntime]})`}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem
-            value="client"
-            className={radioItemClassName}
-            disabled={isPending}
-          >
-            {PREVIEW_RUNTIME_LABELS.client}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem
-            value="start"
-            className={radioItemClassName}
-            disabled={isPending}
-          >
-            {PREVIEW_RUNTIME_LABELS.start}
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+            <DropdownMenuRadioItem
+              value={INHERIT}
+              className={radioItemClassName}
+              disabled={isPending}
+            >
+              {`Deployment default (${PREVIEW_RUNTIME_LABELS[deploymentRuntime]})`}
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem
+              value="client"
+              className={radioItemClassName}
+              disabled={isPending}
+            >
+              {PREVIEW_RUNTIME_LABELS.client}
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem
+              value="start"
+              className={radioItemClassName}
+              disabled={isPending}
+            >
+              {PREVIEW_RUNTIME_LABELS.start}
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+          {astro.offered ? (
+            <>
+              <DropdownMenuSeparator className="my-0.5" />
+              <DropdownMenuItem
+                className="h-6 px-1.5 py-0 text-xs leading-none"
+                disabled={isPending}
+                onSelect={() => setConfirmingAstro(true)}
+              >
+                Record this site as Astro…
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AlertDialog
+        open={confirmingAstro && astro.offered}
+        onOpenChange={setConfirmingAstro}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Record this site as an Astro project?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Live Preview and new builds will treat this Theme as an Astro
+              project. Its files, pages and content stay as they are, and the
+              published site keeps serving its current release. Until the
+              Theme&apos;s code is replaced with an Astro project in Code mode,
+              the preview and new builds will fail. This cannot be switched
+              back.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmingAstro(false);
+                astro.record();
+              }}
+            >
+              Record as Astro
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   );
 }
