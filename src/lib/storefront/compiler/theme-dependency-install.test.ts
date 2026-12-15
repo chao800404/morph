@@ -2,7 +2,11 @@
 import { describe, expect, it } from "vitest";
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
-import { astroThemeFiles } from "../theme-framework/astro-native-prerender.fixtures";
+import { starterThemeWorkspaceFiles } from "../starter-theme-files";
+import {
+  ASTRO_PROJECT_PACKAGE_JSON,
+  astroThemeFiles,
+} from "../theme-framework/astro-native-prerender.fixtures";
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
 import { serializeCompilerInput } from "./theme-compiler-hasher";
@@ -104,6 +108,31 @@ describe("a Theme without a lockfile", () => {
         { path: "pnpm-lock.yaml", content: "lockfileVersion: '9.0'\n" },
       ]),
     ).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_UNSUPPORTED" });
+  });
+});
+
+describe("the Astro project the container checks save", () => {
+  it("is built on the toolchain's packages: its manifest declares none of its own", () => {
+    expect(
+      plan([{ path: "package.json", content: ASTRO_PROJECT_PACKAGE_JSON }]),
+    ).toEqual({ ok: true, install: null });
+    expect(plan([...astroThemeFiles()])).toEqual({ ok: true, install: null });
+  });
+
+  it("is refused where the Starter's Start package.json is left beside it", () => {
+    const starter = starterThemeWorkspaceFiles().find(
+      (file) => file.path === "package.json",
+    )!;
+    const refused = plan([
+      ...astroThemeFiles().filter((file) => file.path !== "package.json"),
+      { path: "package.json", content: starter.content },
+    ]);
+    expect(refused).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_MISSING" });
+    // A Start Theme keeps the toolchain link, whatever it declares.
+    expect(plan([{ path: "package.json", content: starter.content }], START)).toEqual({
+      ok: true,
+      install: null,
+    });
   });
 });
 

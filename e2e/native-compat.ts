@@ -88,6 +88,24 @@ export async function writeThemeFiles(
   );
 }
 
+/** A stored text file's content, or null where the Theme has none. */
+export async function readThemeFile(
+  page: Page,
+  scope: ThemeScope,
+  path: string,
+): Promise<string | null> {
+  return page.evaluate(
+    async ({ module, scope, path }) => {
+      const fns = await import(/* @vite-ignore */ module);
+      const loaded = await fns.getStorefrontThemeFile({ data: { ...scope, path } });
+      if (loaded?.success) return loaded.data.content as string;
+      if (loaded?.error === "NOT_FOUND") return null;
+      throw new Error(`Cannot read ${path}: ${JSON.stringify(loaded)}`);
+    },
+    { module: SERVER_FN_MODULE, scope, path },
+  );
+}
+
 /** Removes whichever of the paths exist, text or binary. */
 export async function removeThemeFiles(
   page: Page,
