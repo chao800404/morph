@@ -11,6 +11,7 @@
  * string only — so the compiler refuses one that does not.
  */
 
+import { createHash } from "node:crypto";
 import {
   discardStoredArtifactBody,
   storedArtifactChunks,
@@ -172,13 +173,10 @@ const SANDBOX_UNPACK_COMMAND_CHARS = 48_000;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", bytes as BufferSource),
-  );
-  let out = "";
-  for (const byte of digest) out += byte.toString(16).padStart(2, "0");
-  return out;
+// Hashed in the same turn (as `calculateArtifactSha256` does): a layout's
+// writes then follow one another with nothing between them but the calls.
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 export type SandboxPackedFile = Readonly<{
@@ -208,7 +206,14 @@ export function sandboxUnpackCommand(
   let offset = 1;
   const steps = files.map((file) => {
     const target = shellSingleQuote(file.path);
-    const step = `tail -c +${offset} ${quotedPack} | head -c ${file.sizeBytes} > ${target} && [ "$(sha256sum < ${target} | head -c 64)" = "${file.sha256}" ]`;
+    // An empty file is made by the shell itself: `head -c 0` is refused by
+    // BSD head ("illegal byte count"), and the container's tools are not
+    // promised to be GNU's. `tail -c +N` is POSIX.
+    const cut =
+      file.sizeBytes === 0
+        ? ":"
+        : `tail -c +${offset} ${quotedPack} | head -c ${file.sizeBytes}`;
+    const step = `${cut} > ${target} && [ "$(sha256sum < ${target} | head -c 64)" = "${file.sha256}" ]`;
     offset += file.sizeBytes;
     return step;
   });
@@ -287,7 +292,7 @@ export function sandboxPackedWriter(
       described.push({
         path: file.path,
         sizeBytes: file.bytes.byteLength,
-        sha256: file.sha256 ?? (await sha256Hex(file.bytes)),
+        sha256: file.sha256 ?? sha256Hex(file.bytes),
       });
     }
     const pack = `${options.partsDirectory}/pack-${packs}`;
@@ -363,6 +368,109 @@ export function sandboxPackedWriter(
       });
       waitingBytes += only.byteLength;
       waitingChars += chars;
+    },
+  };
+}
+
+/** Files and directories written into a sandbox in as few calls as they allow. */
+export type SandboxBulkWriter = Readonly<{
+  /** Creates directories (`mkdir -p`), as many to a command as fit one. */
+  mkdirs(directories: readonly string[]): Promise<void>;
+  /**
+   * Takes one file: text as its UTF-8 bytes, bytes as they are. Small files
+   * wait for the pack they travel in (`sandboxPackedWriter`).
+   */
+  write(file: {
+    path: string;
+    content: string | Uint8Array;
+    /** The SHA-256 the file must have where it lands, when it is known. */
+    sha256?: string;
+  }): Promise<void>;
+  /** Writes whatever is waiting. */
+  flush(): Promise<void>;
+  /** Removes the directory packs and parts waited in. Never throws. */
+  close(): Promise<void>;
+}>;
+
+/**
+ * A workspace laid out in a sandbox without a call per file or per
+ * directory: every call is a request the invocation makes, and laying out
+ * 5000 files one call each, beside one fetch from storage each, is all an
+ * invocation may make (10,000 by default). Directories are made several to
+ * a command; files go through `sandboxPackedWriter`, whose packs and parts
+ * wait under `partsDirectory`, a directory of this writer's own outside the
+ * tree being laid out, made on first use and removed by `close`.
+ */
+export function sandboxBulkWriter(
+  session: SandboxPartsWriter,
+  options: Readonly<{
+    partsDirectory: string;
+    partBytes?: number;
+    maxPackFiles?: number;
+  }>,
+): SandboxBulkWriter {
+  const packed = sandboxPackedWriter(session, options);
+  const run = async (command: string, what: string) => {
+    const answered = await session.exec(command);
+    if (!(answered.success ?? answered.exitCode === 0)) {
+      throw new Error(
+        `SANDBOX_DIRECTORY_NOT_MADE: ${what}${
+          answered.stderr ? `: ${answered.stderr.slice(0, 300)}` : "."
+        }`,
+      );
+    }
+  };
+  let ready: Promise<void> | undefined;
+  const mkdirs = async (directories: readonly string[]) => {
+    let command = "";
+    let first = "";
+    const send = async () => {
+      if (!command) return;
+      await run(`mkdir -p${command}`, `The directories from "${first}" on were not made`);
+      command = "";
+    };
+    for (const directory of new Set(directories)) {
+      const quoted = ` ${shellSingleQuote(directory)}`;
+      if (command && command.length + quoted.length > SANDBOX_UNPACK_COMMAND_CHARS) {
+        await send();
+      }
+      if (!command) first = directory;
+      command += quoted;
+    }
+    await send();
+  };
+  // With the first directories asked for, when there are any: one command.
+  const prepare = (also: readonly string[] = []) =>
+    (ready ??= mkdirs([options.partsDirectory, ...also]));
+
+  return {
+    async mkdirs(directories) {
+      if (ready) {
+        await ready;
+        await mkdirs(directories);
+        return;
+      }
+      await prepare(directories);
+    },
+    async write(file) {
+      await prepare();
+      const bytes =
+        typeof file.content === "string"
+          ? new TextEncoder().encode(file.content)
+          : file.content;
+      await packed.write({
+        path: file.path,
+        body: bytes,
+        sizeBytes: bytes.byteLength,
+        ...(file.sha256 ? { sha256: file.sha256 } : {}),
+      });
+    },
+    flush: () => packed.flush(),
+    async close() {
+      if (!ready) return;
+      await session
+        .exec(`rm -rf ${shellSingleQuote(options.partsDirectory)}`)
+        .catch(() => undefined);
     },
   };
 }

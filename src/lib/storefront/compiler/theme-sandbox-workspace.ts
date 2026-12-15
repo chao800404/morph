@@ -147,7 +147,26 @@ export type ThemeWorkspaceWriter = {
     }>;
   }>;
   deleteFile?(filePath: string): Promise<unknown>;
+  /**
+   * Present on a writer that can lay files out several to a call (a
+   * Sandbox session, through `sandboxBulkWriter`). A full materialization
+   * then goes through it: one call per file and per directory is more than
+   * an invocation may make for the largest Theme.
+   */
+  openBulk?(): ThemeWorkspaceBulkWriter;
 };
+
+/** See `SandboxBulkWriter` (sandbox-file-writer.ts), which this mirrors. */
+export type ThemeWorkspaceBulkWriter = Readonly<{
+  mkdirs(directories: readonly string[]): Promise<void>;
+  write(file: {
+    path: string;
+    content: string | Uint8Array;
+    sha256?: string;
+  }): Promise<void>;
+  flush(): Promise<void>;
+  close(): Promise<void>;
+}>;
 
 /**
  * A binary file by reference: its bytes stay in the immutable blob store
@@ -1596,11 +1615,6 @@ export async function materializeThemeSandboxWorkspace(
         .filter((dirPath) => dirPath && dirPath !== workspaceRoot),
     ),
   );
-  await runWithConcurrency(
-    directories,
-    WORKSPACE_WRITE_CONCURRENCY,
-    async (dirPath) => session.mkdir(dirPath, { recursive: true }),
-  );
   const textFiles = workspaceFiles.filter(
     (file): file is ThemeWorkspaceTextFile => !isBinaryWorkspaceFile(file),
   );
@@ -1610,6 +1624,56 @@ export async function materializeThemeSandboxWorkspace(
       "BINARY_LOADER_MISSING: The Theme workspace holds binary files but nothing can read their bytes.",
     );
   }
+  if (session.openBulk) {
+    // Several directories to a command and several files to a call. A
+    // binary file is still loaded only when it is about to be written, at
+    // most `WORKSPACE_BINARY_CONCURRENCY` at once, and handed over in turn;
+    // what waits for a call is at most one part's bytes.
+    const bulk = session.openBulk();
+    try {
+      await bulk.mkdirs(directories);
+      for (const file of textFiles) await bulk.write(file);
+      let held = 0;
+      let turn: Promise<void> = Promise.resolve();
+      await runWithConcurrency(
+        binaryFiles,
+        WORKSPACE_BINARY_CONCURRENCY,
+        async (file) => {
+          held += 1;
+          options.onBinaryHeld?.(held);
+          try {
+            const bytes = await options.loadBinary!(file.binary, file.path);
+            if (bytes.byteLength !== file.binary.sizeBytes) {
+              throw new Error(
+                `BINARY_SIZE_MISMATCH: "${file.path}" read ${bytes.byteLength} bytes, expected ${file.binary.sizeBytes}.`,
+              );
+            }
+            const mine = turn.then(() =>
+              bulk.write({
+                path: file.path,
+                content: bytes,
+                sha256: file.binary.digest,
+              }),
+            );
+            turn = mine.catch(() => undefined);
+            await mine;
+          } finally {
+            held -= 1;
+            options.onBinaryHeld?.(held);
+          }
+        },
+      );
+      await bulk.flush();
+    } finally {
+      await bulk.close();
+    }
+    return;
+  }
+  await runWithConcurrency(
+    directories,
+    WORKSPACE_WRITE_CONCURRENCY,
+    async (dirPath) => session.mkdir(dirPath, { recursive: true }),
+  );
   await runWithConcurrency(
     textFiles,
     WORKSPACE_WRITE_CONCURRENCY,

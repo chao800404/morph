@@ -1035,23 +1035,57 @@ async function materializeR2SourceRevision(
 
   validateManifest(manifest);
   const snapshot: StorefrontThemeRevisionDTO["snapshot"] = [];
+  // Each blob is read once, however many files name it: a read is a request
+  // to the blob store, and an invocation has a bounded number of them. What
+  // is kept of a blob is what every file naming it is checked against: its
+  // size, whether it hashes to its digest (asked only for a binary file),
+  // and its text (asked only for a text file, whose snapshot entry holds
+  // that same string anyway). The bytes themselves are let go.
+  const read = new Map<
+    string,
+    { sizeBytes: number; hashes?: boolean; text?: string | null }
+  >();
+  // Whether each digest is named as a binary file, as a text file, or both.
+  const named = new Map<string, { binary: boolean; text: boolean }>();
   for (const file of manifest.files) {
-    const bytes = await blobStore.getImmutable(file.digest);
-    if (!bytes) {
-      throw new Error(
-        `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${file.digest}" for "${file.path}" is missing.`,
-      );
+    const as = named.get(file.digest) ?? { binary: false, text: false };
+    if (file.encoding === "binary") as.binary = true;
+    else as.text = true;
+    named.set(file.digest, as);
+  }
+  for (const file of manifest.files) {
+    let blob = read.get(file.digest);
+    if (!blob) {
+      const bytes = await blobStore.getImmutable(file.digest);
+      if (!bytes) {
+        throw new Error(
+          `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${file.digest}" for "${file.path}" is missing.`,
+        );
+      }
+      const as = named.get(file.digest)!;
+      blob = { sizeBytes: bytes.byteLength };
+      if (as.binary) {
+        blob.hashes = calculateThemeSourceSha256(bytes) === file.digest;
+      }
+      if (as.text) {
+        try {
+          blob.text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          blob.text = null;
+        }
+      }
+      read.set(file.digest, blob);
     }
-    if (bytes.byteLength !== file.sizeBytes) {
+    if (blob.sizeBytes !== file.sizeBytes) {
       throw new Error(
-        `SOURCE_BLOB_SIZE_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" has size ${bytes.byteLength}, expected ${file.sizeBytes}.`,
+        `SOURCE_BLOB_SIZE_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" has size ${blob.sizeBytes}, expected ${file.sizeBytes}.`,
       );
     }
     if (file.encoding === "binary") {
       // Carried by reference, as the workspace holds it. The bytes are
       // checked against the digest here, so a revision can only name bytes
       // that are actually the file it recorded.
-      if (calculateThemeSourceSha256(bytes) !== file.digest) {
+      if (!blob.hashes) {
         throw new Error(
           `SOURCE_BLOB_DIGEST_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" does not hash to its digest.`,
         );
@@ -1066,14 +1100,12 @@ async function materializeR2SourceRevision(
       });
       continue;
     }
-    let content: string;
-    try {
-      content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
+    if (typeof blob.text !== "string") {
       throw new Error(
         `SOURCE_BLOB_NOT_TEXT: Immutable Theme source blob "${file.digest}" for "${file.path}" is not valid UTF-8 text.`,
       );
     }
+    const content = blob.text;
     snapshot.push({
       path: file.path,
       content,

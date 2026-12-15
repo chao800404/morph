@@ -40,6 +40,7 @@ import {
   type ThemePreviewRuntime,
 } from "./theme-sandbox-workspace";
 import {
+  sandboxBulkWriter,
   writeSandboxWorkspaceFile,
   type SandboxFileWriter,
 } from "./sandbox-file-writer";
@@ -1962,6 +1963,21 @@ export class CloudflareSandboxVitePreviewServer {
     const stagingWriter: ThemeWorkspaceWriter = {
       mkdir: (path, options) => writer.mkdir(toStaging(path), options),
       writeFile: (path, content) => writer.writeFile(toStaging(path), content),
+      ...(writer.openBulk
+        ? {
+            openBulk: () => {
+              const bulk = writer.openBulk!();
+              return {
+                mkdirs: (directories) =>
+                  bulk.mkdirs(directories.map(toStaging)),
+                write: (file) =>
+                  bulk.write({ ...file, path: toStaging(file.path) }),
+                flush: () => bulk.flush(),
+                close: () => bulk.close(),
+              };
+            },
+          }
+        : {}),
     };
 
     try {
@@ -2602,6 +2618,30 @@ export class CloudflareSandboxVitePreviewServer {
             "write",
           );
         },
+        // A full layout goes several files to a call. Each call is still
+        // one of the start's container steps, checked and measured as one.
+        openBulk: () =>
+          sandboxBulkWriter(
+            {
+              writeFile: async (path, content, options) => {
+                await beforeContainerStep();
+                return recordFilesystemCall(
+                  () => session!.writeFile(path, content, options),
+                  "write",
+                );
+              },
+              exec: async (command) => {
+                await beforeContainerStep();
+                return recordFilesystemCall(
+                  () => session!.exec(command),
+                  /^mkdir -p( '[^']*')+$/.test(command) ? "mkdir" : "write",
+                );
+              },
+            },
+            {
+              partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
+            },
+          ),
         ...(session.listFiles
           ? { listFiles: (path, options) => session!.listFiles!(path, options) }
           : {}),

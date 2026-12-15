@@ -75,7 +75,14 @@ import {
   PINNED_SANDBOX_DEPENDENCIES,
   type ThemeWorkspaceBinaryLoader,
 } from "./theme-sandbox-workspace";
-import { writeSandboxWorkspaceFile } from "./sandbox-file-writer";
+import {
+  sandboxBulkWriter,
+  writeSandboxWorkspaceFile,
+} from "./sandbox-file-writer";
+import {
+  sandboxPackedReader,
+  type SandboxListedFile,
+} from "./sandbox-packed-reader";
 import type { ThemeBuildBinaryFile } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import {
   SANDBOX_START_BUDGET_MS,
@@ -754,6 +761,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           mkdir: async (dirPath, options) => {
             await sandboxSession.mkdir(dirPath, options);
           },
+          openBulk: () => workspaceBulkWriter(sandboxSession),
         },
         prepared.workspaceFiles,
         { loadBinary },
@@ -1106,12 +1114,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
 
       // Each artifact is the listed file: read from the container only when
       // the store asks, and held there to the listing's size and sha256.
+      // Small files come several to a call (`outputReader`).
+      const readOutput = outputReader(sandboxSession, distDir, listed);
       const artifacts: ThemeBuildArtifactFile[] = listed.map((file) => ({
         path: file.path,
         mimeType: getMimeType(file.path),
         size: file.size,
         sha256: file.sha256,
-        read: () => readSandboxFile(sandboxSession, `${distDir}/${file.path}`),
+        read: () => readOutput(file.path),
       }));
 
       themeFramework(input.framework).build.verifyArtifact({
@@ -1309,6 +1319,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         mkdir: async (dirPath, options) => {
           await sandbox.mkdir(dirPath, options);
         },
+        openBulk: () => workspaceBulkWriter(sandbox),
       },
       [
         ...plan.workspaceFiles.map((file) => ({
@@ -1573,10 +1584,27 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       addLog,
       startTime,
     });
+    if (!result.success) return result;
+    // The checks above read the few files they scan one at a time. What is
+    // stored is every artifact, in order: those that are listed files are
+    // read several to a call from here on (`outputReader`), each still held
+    // to the listing's size and sha256 by whoever stores it.
+    const listedByRead = new Map(listed.map((file) => [file.read, file]));
+    const stored = result.artifacts.flatMap((artifact) => {
+      const file = listedByRead.get(artifact.read);
+      return file ? [file] : [];
+    });
+    const readStored = outputReader(sandbox, root, stored);
+    const artifacts = result.artifacts.map((artifact) => {
+      const file = listedByRead.get(artifact.read);
+      return file ? { ...artifact, read: () => readStored(file.path) } : artifact;
+    });
     // Only a build that succeeded carries its route manifest.
-    return result.success && routeManifest
-      ? { ...result, routeManifest }
-      : result;
+    return {
+      ...result,
+      artifacts,
+      ...(routeManifest ? { routeManifest } : {}),
+    };
   }
 }
 
@@ -1586,6 +1614,40 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
  * `MAX_PRERENDER_RECORD_BYTES` — its size is checked before its body is
  * read. A failed body read throws.
  */
+/** Where a workspace's packs and parts wait: this layout's own, outside it. */
+function workspaceBulkWriter(sandbox: CloudflareSandboxSession) {
+  return sandboxBulkWriter(sandbox, {
+    partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
+  });
+}
+
+/**
+ * Reads a build's listed files out of the container, small ones several to
+ * a call (`sandboxPackedReader`): a call per file, beside a put per file,
+ * is all the requests one invocation may make for the largest build.
+ */
+function outputReader(
+  sandbox: CloudflareSandboxSession,
+  root: string,
+  files: readonly SandboxListedFile[],
+): (path: string) => Promise<Uint8Array> {
+  return sandboxPackedReader(
+    {
+      exec: (command) =>
+        sandbox.exec(command, {
+          timeout: OUTPUT_LISTING_TIMEOUT_MS,
+          timeoutMs: OUTPUT_LISTING_TIMEOUT_MS,
+        }),
+      readBytes: (fullPath) => readSandboxFile(sandbox, fullPath),
+    },
+    {
+      root,
+      files,
+      packPath: `/tmp/morph-output-pack-${crypto.randomUUID()}`,
+    },
+  );
+}
+
 /** One file of the container, as its bytes exactly as they lie there. */
 async function readSandboxFile(
   sandbox: CloudflareSandboxSession,
