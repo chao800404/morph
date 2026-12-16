@@ -16,7 +16,10 @@ import { astroHidePreviewPlanText } from "./astro-hide-plan";
 import {
   astroConfig,
   astroThemeFiles,
+  collectionThemeFiles,
 } from "./astro-native-prerender.fixtures";
+import { COLLECTIONS_SCHEMA_FILE } from "../collections/astro-collection-loaders";
+import { parseThemeDeclarationAst } from "../ast/theme-content-fields-source";
 import {
   ASTRO_PREVIEW_CONFIG_PATH,
   ASTRO_PREVIEW_DEV_SERVER,
@@ -385,4 +388,65 @@ describe("an Astro Live Preview workspace and @morph/sdk/astro", () => {
     // The exact name, aliased to the platform's copy.
     expect(integration).toContain('".morph/sdk/astro/index.ts"');
   });
+
+  it("hands the content config's morphLoader this preview's drafts, with a schema from the workspace declaration", () => {
+    const { file } = planned(collectionThemeFiles());
+    // The field types, from the workspace draft of src/morph/collections.ts.
+    expect(JSON.parse(file(COLLECTIONS_SCHEMA_FILE)!)).toEqual({
+      collections: {
+        cases: { fields: { title: { type: "text" }, year: { type: "number" } } },
+      },
+    });
+    const integration = file(ASTRO_PREVIEW_INTEGRATION_PATH)!;
+    // Parses as the module it is written as.
+    expect(() => parseThemeDeclarationAst(integration)).not.toThrow();
+    expect(integration).toContain('Symbol.for("morph.sdk.collectionsSource")');
+    expect(integration).toContain('refreshContent({ loaders: ["morph-loader"] })');
+    // Fixed once set: Theme code cannot put another source in its place.
+    expect(integration).toContain("writable: false");
+    expect(integration).toContain("configurable: false");
+    // A Theme without the declaration gets an empty schema file, no refusal.
+    expect(
+      JSON.parse(planned(astroThemeFiles()).file(COLLECTIONS_SCHEMA_FILE)!),
+    ).toEqual({ collections: {} });
+  });
+
+  it("refuses a content config a build would refuse: a schema beside morphLoader, or a loader it cannot prove", () => {
+    const withConfig = (content: string) =>
+      planAstroPreviewWorkspace(
+        input(
+          collectionThemeFiles().map((entry) =>
+            entry.path === "src/content.config.ts" ? { ...entry, content } : entry,
+          ),
+        ),
+      );
+    const duplicate = withConfig(`import { defineCollection } from "astro:content";
+import { z } from "astro/zod";
+import { morphLoader } from "@morph/sdk/astro";
+export const collections = { cases: defineCollection({ loader: morphLoader("cases"), schema: z.object({}) }) };
+`);
+    expect(duplicate).toMatchObject({ ok: false, stage: "preview-workspace" });
+    expect(duplicate.ok ? "" : duplicate.errorMessage).toContain(
+      "COLLECTION_SCHEMA_DUPLICATE",
+    );
+    const unproven = withConfig(`import { defineCollection } from "astro:content";
+import { morphLoader } from "@morph/sdk/astro";
+const name = "cases";
+export const collections = { cases: defineCollection({ loader: morphLoader(name) }) };
+`);
+    expect(unproven.ok ? "" : unproven.errorMessage).toContain(
+      "COLLECTION_LOADER_UNPROVEN",
+    );
+  });
+
+  it("never lets the Theme write the collections schema file", () => {
+    const plan = planAstroPreviewWorkspace(
+      input([
+        ...astroThemeFiles(),
+        { path: COLLECTIONS_SCHEMA_FILE, content: "{}" },
+      ]),
+    );
+    expect(plan.ok).toBe(false);
+  });
 });
+
