@@ -20,6 +20,13 @@ import {
   astroConfig,
   collectionThemeFiles,
 } from "../src/lib/storefront/theme-framework/astro-native-prerender.fixtures";
+import {
+  D3_HERO,
+  D3_HERO_FIELDS_PATH,
+  D3_HERO_PATH,
+  d3HeroFields,
+  d3Row,
+} from "../src/lib/test-utils/astro-d3-cases";
 
 /**
  * Collections v1, design §5 steps 4, 6, 8 and 9 on a real Astro Theme in the
@@ -40,7 +47,7 @@ test.skip(
 );
 test.skip(
   TRANSPORT !== "cloudflare-sandbox",
-  "Astro static builds require the Sandbox container.",
+  "Astro builds require the Sandbox container.",
 );
 
 const COLLECTIONS = "/src/server/storefront/storefront-collections.serverFn.ts";
@@ -62,17 +69,21 @@ const KEPT = new Set([
   "src/pages/works/[slug].astro",
 ]);
 const files = [
-  {
-    path: "astro.config.mjs",
-    content: astroConfig().replace('"server"', '"static"'),
-  },
+  // Server output with the collection pages prerendered: a static-output
+  // Theme cannot have a dynamic route yet (ASTRO_STATIC_ROUTE_UNSUPPORTED).
+  { path: "astro.config.mjs", content: astroConfig() },
+  { path: D3_HERO_PATH, content: D3_HERO },
+  { path: D3_HERO_FIELDS_PATH, content: d3HeroFields() },
   ...collectionThemeFiles().filter((file) => KEPT.has(file.path)),
   {
     path: "src/pages/index.astro",
     content: `---
+import { morph } from "@morph/sdk/astro";
+import Hero from "../components/Hero.astro";
+const content = await morph.pages.get("/");
 ---
 <html lang="en"><head><title>Collections</title></head>
-<body><main><p>${HOME}</p><a href="/works/">Works</a></main></body></html>`,
+<body><main><div data-d3-case="intro"><Hero {...content.intro} /></div><a href="/works/">Works</a></main></body></html>`,
   },
 ];
 
@@ -108,7 +119,9 @@ test.describe("Astro collections", () => {
     expect(TRANSPORT).toBe("cloudflare-sandbox");
     expect(process.env.MORPH_ASTRO_THEMES).toBe("1");
     expect(theme).toBeTruthy();
-    await theme!.setUp(browser, files, { "/": { version: 1, sections: [] } });
+    await theme!.setUp(browser, files, {
+      "/": { version: 1, sections: [d3Row("intro", { title: HOME })] },
+    });
     const [storefront] = queryLifecycleD1(
       STATE_DIR!,
       "SELECT active_theme_id AS themeId FROM storefronts WHERE id = ?1",
@@ -259,6 +272,7 @@ test.describe("Astro collections", () => {
         },
       )) as Answer<unknown>;
       expect(answer.success, answer.message).toBe(true);
+      await theme!.harness.serveActiveRelease(HOME, releaseId, origin);
     };
 
     // Step 3's data, through the admin's own writes: two published items,
@@ -299,6 +313,7 @@ test.describe("Astro collections", () => {
     expect(sealed.body).toContain(TITLE_A);
     await first.close();
     const releaseA = await latestRelease(page, scope!);
+    await theme!.harness.serveActiveRelease(HOME, releaseA, origin);
     const siteA = await site();
     expect(siteA.urls).toEqual(["a", CHINESE]);
     expect(siteA.pages.a).toEqual({ status: 200, body: sealed.body });
@@ -322,6 +337,7 @@ test.describe("Astro collections", () => {
     await (await publishRelease()).close();
     const releaseB = await latestRelease(page, scope!);
     expect(releaseB).not.toBe(releaseA);
+    await theme!.harness.serveActiveRelease(HOME, releaseB, origin);
     const siteB = await site();
     expect(siteB.urls).toEqual(["a", "added-d"]);
     expect(siteB.pages.a!.body).toContain(TITLE_A_PREVIEWED);
