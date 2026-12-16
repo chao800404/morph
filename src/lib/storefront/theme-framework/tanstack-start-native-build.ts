@@ -14,6 +14,7 @@ import {
 } from "../compiler/theme-prerender-content";
 import { GENERATED_SANDBOX_DEPENDENCY_VERSIONS } from "../compiler/theme-sandbox-dependencies.generated";
 import { prepareSourcesForBuild } from "../source-language/tsx-source-language";
+import { routeManifestWorkspaceFiles } from "./route-manifest-container";
 import {
   NATIVE_PROOF_VERSION,
   NATIVE_RESOLUTION_PLUGIN_PATH,
@@ -209,6 +210,10 @@ export function planNativeStartBuild(
   // each entry carrying this pass's sentinel. Under .morph/, which a project
   // cannot carry (refuseNativeReservedPaths).
   workspaceFiles.push(...nativeStartSdkFiles(nonce));
+  // Route manifest capture (design-route-manifest.md, Start): hooks the
+  // framework's own route generator during the build so `route_manifest_json`
+  // is recorded for native Start builds just like managed Start and Astro builds.
+  workspaceFiles.push(...routeManifestWorkspaceFiles("build"));
   workspaceFiles.push({
     path: THEME_PRERENDER_CONTENT_FILE,
     content: JSON.stringify(

@@ -8,6 +8,10 @@ import {
   planNativeStartBuild,
 } from "./tanstack-start-native-build";
 import {
+  plannedRouteManifestCapture,
+  routeManifestWorkspaceFiles,
+} from "./route-manifest-container";
+import {
   NATIVE_ADAPTER_REFUSAL_PATH,
   NATIVE_BUILD_HOOKS_PATH,
   NATIVE_BUILD_LOADER_PATH,
@@ -631,5 +635,20 @@ describe("collectNativeStartArtifact", () => {
         officialOutputs({ "dist/server/.dev.vars": "SECRET=1" }),
       ),
     ).rejects.toThrow("NATIVE_SECRET_UNMAPPED");
+  });
+
+  it("plans Start route manifest capture in workspaceFiles for native builds", () => {
+    const plan = planNativeStartBuild(project(), { nonce: "test-nonce" });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(
+      plannedRouteManifestCapture(
+        plan.workspaceFiles.map((file) => ({ path: `/workspace/${file.path}` })),
+        "/workspace",
+      ),
+    ).toBe("tanstack-start");
+    for (const file of routeManifestWorkspaceFiles("build")) {
+      expect(plan.workspaceFiles.some((f) => f.path === file.path)).toBe(true);
+    }
   });
 });

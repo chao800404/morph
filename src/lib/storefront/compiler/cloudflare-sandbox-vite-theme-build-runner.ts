@@ -1464,27 +1464,57 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       if (!scripts.ok) return fail("theme-dependencies", scripts.message);
     }
 
-    // The route manifest of an Astro build (design-route-manifest.md,
-    // Astro): its plan lays out the capture, and the build's own
-    // astro:routes:resolved hook records it. No record of an earlier run can
-    // be read as this pass's. Evidence only: nothing here fails the build.
+    // The route manifest of a native build (design-route-manifest.md):
+    // - Astro: its plan lays out the capture, and the build's own
+    //   `astro:routes:resolved` hook records it.
+    // - TanStack Start: its plan lays out the generator hook and pre-pass,
+    //   and the build's own `@tanstack/router-generator` run records it.
+    // No record of an earlier run can be read as this pass's.
+    const plannedCapture = plannedRouteManifestCapture(
+      plan.workspaceFiles.map((file) => ({ path: `${root}/${file.path}` })),
+      root,
+    );
     const captureRoutes =
-      framework.id === "astro" &&
-      plannedRouteManifestCapture(
-        plan.workspaceFiles.map((file) => ({ path: `${root}/${file.path}` })),
-        root,
-      ) === "astro";
+      plannedCapture === framework.id ? plannedCapture : null;
     const routeRecord = `${root}/${ROUTE_MANIFEST_RECORD_PATH}`;
+    const prepassRecord = `/tmp/morph-route-manifest-${passNonce()}.json`;
     let routeRecordCleared = false;
+    let prepassRead: RouteRecordRead = { kind: "absent" };
+    let prepassCode: string | null = null;
     if (captureRoutes) {
       try {
-        const cleared = await sandbox.exec(`rm -f ${routeRecord}`, {
+        const clearCmd =
+          captureRoutes === "tanstack-start"
+            ? `rm -f ${routeRecord} ${prepassRecord}`
+            : `rm -f ${routeRecord}`;
+        const cleared = await sandbox.exec(clearCmd, {
           timeout: 10_000,
           timeoutMs: 10_000,
         });
         routeRecordCleared = cleared.success ?? cleared.exitCode === 0;
       } catch {
         routeRecordCleared = false;
+      }
+      if (captureRoutes === "tanstack-start") {
+        try {
+          const prepass = await sandbox.exec(
+            routeManifestPrepassCommand(root, prepassRecord),
+            {
+              cwd: root,
+              timeout: this.maxDurationMs,
+              timeoutMs: this.maxDurationMs,
+              env: { NODE_ENV: "production" },
+            },
+          );
+          if (prepass.success ?? prepass.exitCode === 0) {
+            prepassRead = await readRouteManifestRecord(sandbox, prepassRecord);
+            prepassCode = routeEvidenceCode("PREPASS", prepassRead);
+          } else {
+            prepassCode = "ROUTE_MANIFEST_PREPASS_REFUSED";
+          }
+        } catch {
+          prepassCode = "ROUTE_MANIFEST_PREPASS_FAILED";
+        }
       }
     }
 
@@ -1501,7 +1531,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         NODE_ENV: "production",
         ...plan.env,
         // The plan's options (its module hook) and this runner's own.
-        NODE_OPTIONS: ["--unhandled-rejections=strict", plan.env.NODE_OPTIONS]
+        NODE_OPTIONS: [
+          "--unhandled-rejections=strict",
+          plan.env.NODE_OPTIONS,
+          ...(captureRoutes === "tanstack-start"
+            ? [routeManifestNodeOption(root)]
+            : []),
+        ]
           .filter(Boolean)
           .join(" "),
       },
@@ -1648,11 +1684,12 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       maxReadBytes: this.maxOutputFileBytes,
     });
     // Read by the bounded read, never from the outputs above, and judged
-    // against the files this pass laid out, with Core's own Astro version.
+    // against the files this pass laid out, with Core's own framework version.
     // Shadow mode: a record Core does not accept is not stored, and the
-    // build is what it was without one.
+    // build is what it was without one (except a confirmed Start prepass vs
+    // build disagreement, which fails with ROUTE_MANIFEST_UNSTABLE).
     let routeManifest: ThemeBuildRouteManifest | null = null;
-    if (captureRoutes) {
+    if (captureRoutes === "astro") {
       let outcome: string;
       try {
         const judged = routeRecordCleared
@@ -1694,6 +1731,74 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           ? "Route manifest recorded for this build."
           : `Route manifest not stored for this build: ${outcome}`,
       );
+    } else if (captureRoutes === "tanstack-start") {
+      const recordedRead: RouteRecordRead = !routeRecordCleared
+        ? { kind: "absent" }
+        : await readRouteManifestRecord(sandbox, routeRecord);
+      if (
+        prepassRead.kind === "text" &&
+        recordedRead.kind === "text" &&
+        recordedRead.text !== prepassRead.text
+      ) {
+        const message = `${ROUTE_MANIFEST_UNSTABLE}: The route generator gave different routes in the build than in the pass before it (a manifest of ${prepassRead.text.length} characters before, one of ${recordedRead.text.length} in the build). Build again; if it repeats, a route file or the route config changes while the build runs.`;
+        addLog("error", message);
+        return {
+          success: false,
+          errorMessage: message,
+          diagnosticsJson: {
+            stage: "sandbox-route-manifest",
+            errors: [
+              {
+                severity: "error",
+                message,
+                code: ROUTE_MANIFEST_UNSTABLE,
+              },
+            ],
+          },
+          logs,
+          durationMs: Date.now() - startTime,
+        };
+      }
+      const missing = !routeRecordCleared
+        ? "ROUTE_MANIFEST_CLEAR_FAILED"
+        : [prepassCode, routeEvidenceCode("RECORD", recordedRead)]
+            .filter((code) => code !== null)
+            .join(", ");
+      const recorded =
+        missing === "" && recordedRead.kind === "text"
+          ? recordedRead.text
+          : null;
+      const judged =
+        recorded === null
+          ? null
+          : judgeStartRouteManifest({
+              text: recorded,
+              files: workspaceRouteSource(
+                plan.workspaceFiles.map((file) => ({
+                  path: `${root}/${file.path}`,
+                  content: file.content,
+                })),
+                root,
+              ),
+            });
+      if (judged?.status === "ok") {
+        routeManifest = {
+          json: judged.manifestJson,
+          digest: judged.inputDigest,
+        };
+        addLog("info", "Route manifest recorded for this build.");
+      } else {
+        addLog(
+          "warn",
+          `Route manifest not stored for this build: ${
+            judged === null
+              ? missing
+              : judged.status === "refused"
+                ? judged.code
+                : judged.reason
+          }`,
+        );
+      }
     }
 
     const result = await nativeBuildResult({
