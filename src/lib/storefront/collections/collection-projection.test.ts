@@ -85,6 +85,42 @@ describe("projectCollectionEntries", () => {
     expect(JSON.stringify(projected)).not.toContain("LEAK");
   });
 
+  it("keeps only the declared members of a list's rows", () => {
+    const withList = parseCollectionsDeclaration(`export const collections = {
+  cases: { label: "案例", fields: {
+    title: { type: "text", label: "標題" },
+    credits: { type: "array", label: "Credits", fields: {
+      role: { type: "text", label: "Role" },
+      name: { type: "text", label: "Name" },
+    } },
+  } },
+};`);
+    expect(withList.collections[0]).toMatchObject({ status: "valid" });
+    const projected = projectCollectionEntries(
+      [
+        entry("a", "2026-12-17T00:00:01.000Z", {
+          data: {
+            title: "A",
+            credits: [
+              { name: "N", role: "R", added: "by a newer declaration" },
+              { role: "only" },
+              "not a row",
+            ],
+          },
+        }),
+      ],
+      withList,
+    );
+    expect(projected.cases[0]!.data).toEqual({
+      title: "A",
+      credits: [{ role: "R", name: "N" }, { role: "only" }, "not a row"],
+    });
+    // In the declaration's order, so two projections are equal byte for byte.
+    expect(JSON.stringify(projected.cases[0]!.data.credits)).toBe(
+      '[{"role":"R","name":"N"},{"role":"only"},"not a row"]',
+    );
+  });
+
   it("serializes the same entries the same way, and any visible difference differently", () => {
     const base = [entry("a", "1"), entry("b", "2")];
     const one = serializeThemeBuildCollections(projectCollectionEntries(base, declaration));

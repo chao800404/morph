@@ -84,7 +84,8 @@ export function compareCollectionEntries(
  *   collection the declaration does not (validly) declare has no key, so a
  *   read of it is refused, and its stored items are left out.
  * - Tombstones are left out (`publishedCollectionEntries`).
- * - `data` keeps only the declared fields, in the declaration's order, so a
+ * - `data` keeps only the declared fields, in the declaration's order (and a
+ *   list's rows only their declared members, in theirs), so a
  *   value written under a newer declaration never reaches a build of an
  *   older source, and two projections of the same revisions are equal byte
  *   for byte.
@@ -101,6 +102,17 @@ export function projectCollectionEntries(
   for (const declared of declaration.collections) {
     if (declared.status !== "valid") continue;
     const fields = Object.keys(declared.declaration.fields);
+    // A list's rows keep their declared members only, as an entry keeps its
+    // declared fields: a member written under a newer declaration never
+    // reaches a build of an older source.
+    const rowFields = new Map<string, readonly string[]>();
+    for (const [field, definition] of Object.entries(
+      declared.declaration.fields,
+    )) {
+      if (definition.type === "array" && definition.fields) {
+        rowFields.set(field, Object.keys(definition.fields));
+      }
+    }
     projected[declared.key] = visible
       .filter((entry) => entry.collection === declared.key)
       .sort(compareCollectionEntries)
@@ -111,7 +123,26 @@ export function projectCollectionEntries(
             Object.prototype.hasOwnProperty.call(entry.data, field) &&
             entry.data[field] !== undefined
           ) {
-            data[field] = entry.data[field];
+            const value = entry.data[field];
+            const members = rowFields.get(field);
+            data[field] =
+              members && Array.isArray(value)
+                ? value.map((row: unknown) => {
+                    if (!row || typeof row !== "object" || Array.isArray(row)) {
+                      return row;
+                    }
+                    const kept: Record<string, unknown> = {};
+                    for (const member of members) {
+                      if (
+                        Object.prototype.hasOwnProperty.call(row, member) &&
+                        (row as Record<string, unknown>)[member] !== undefined
+                      ) {
+                        kept[member] = (row as Record<string, unknown>)[member];
+                      }
+                    }
+                    return kept;
+                  })
+                : value;
           }
         }
         return {
