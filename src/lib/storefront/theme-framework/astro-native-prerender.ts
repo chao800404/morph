@@ -315,6 +315,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const NONCE = ${JSON.stringify(options.nonce)};
 const FAIL_FAST = ${JSON.stringify(faults.failFast !== false)};
@@ -570,6 +571,10 @@ export function morphAstroBuild(options = {}) {
         // author's own middleware.
         addMiddleware({ order: "pre", entrypoint: path.join(root, MORPH_SDK_MIDDLEWARE) });
         updateConfig({
+          // Astro's own cache, where a build keeps the entries its loaders
+          // loaded (data-store.json): this build's, never the toolchain's
+          // node_modules/.astro, which every build on the machine shares.
+          cacheDir: pathToFileURL(path.join(buildViteCacheDir(), "astro") + path.sep),
           vite: {
             resolve: { alias: morphSdkAliases },
             cacheDir: buildViteCacheDir(),

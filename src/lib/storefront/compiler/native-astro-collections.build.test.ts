@@ -144,7 +144,11 @@ describe.skipIf(!astroToolchainInstalled)(
       BUILD,
       async () => {
         const result = await run(
-          astroInput("astro-collections-unsealed", collectionThemeFiles(), null),
+          astroInput(
+            "astro-collections-unsealed",
+            collectionThemeFiles(),
+            null,
+          ),
         );
         expect(result.success).toBe(false);
         if (result.success) return;
@@ -199,6 +203,48 @@ describe.skipIf(!astroToolchainInstalled)(
         );
         if (!result.success) throw new Error(result.errorMessage);
         expect(result.contentDependency).toBe("independent");
+      },
+    );
+
+    it(
+      "keeps two builds running at once to their own entries",
+      BUILD,
+      async () => {
+        // Astro keeps a build's loaded entries in a store under its cache
+        // directory; builds that share one (the toolchain's) bake each
+        // other's entries, or none, into their pages.
+        const entriesOf = (name: string) =>
+          Array.from({ length: 12 }, (_, index) => ({
+            slug: `${name}-${index + 1}`,
+            data: { title: `${name.toUpperCase()}-${index + 1}`, year: 2024 },
+          }));
+        const names = ["first", "second", "third"];
+        const results = await Promise.all(
+          names.map((name) =>
+            run(
+              astroInput(`astro-collections-${name}`, collectionThemeFiles(), {
+                cases: entriesOf(name),
+              }),
+            ),
+          ),
+        );
+        results.forEach((result, index) => {
+          if (!result.success) throw new Error(result.errorMessage);
+          const pages = result.artifacts
+            .map((artifact) => artifact.path)
+            .filter(
+              (path) =>
+                path.startsWith("runtime/client/works/") &&
+                path.endsWith("/index.html") &&
+                path !== "runtime/client/works/index.html",
+            )
+            .sort();
+          expect(pages, names[index]).toEqual(
+            entriesOf(names[index]!)
+              .map((entry) => `runtime/client/works/${entry.slug}/index.html`)
+              .sort(),
+          );
+        });
       },
     );
 
