@@ -98,6 +98,33 @@ export function projectCollectionEntries(
   resolveUrl: ThemeMediaUrlResolver = resolvePublishedThemeMediaUrl,
 ): StorefrontCollectionsContent {
   const projected: Record<string, StorefrontCollectionEntry[]> = {};
+  for (const [key, selected] of Object.entries(
+    selectDeclaredCollectionData(entries, declaration),
+  )) {
+    projected[key] = selected.map((entry) => ({
+      slug: entry.slug,
+      data: resolveThemeMediaInSlotValues(entry.data, resolveUrl),
+    }));
+  }
+  return projected;
+}
+
+/**
+ * The projection before media is resolved: each validly declared
+ * collection's visible entries, in list order, with the stored values of
+ * their declared fields (a media value still names its asset). What
+ * `projectCollectionEntries` resolves, and what a reader that needs the
+ * assets themselves reads (visitor media authorisation), so the two can
+ * never disagree about which values are published.
+ */
+export function selectDeclaredCollectionData(
+  entries: readonly CollectionEntrySource[],
+  declaration: CollectionsDeclarationResult,
+): Record<string, { slug: string; data: Record<string, unknown> }[]> {
+  const projected: Record<
+    string,
+    { slug: string; data: Record<string, unknown> }[]
+  > = {};
   const visible = publishedCollectionEntries(entries);
   for (const declared of declaration.collections) {
     if (declared.status !== "valid") continue;
@@ -145,10 +172,7 @@ export function projectCollectionEntries(
                 : value;
           }
         }
-        return {
-          slug: entry.slug,
-          data: resolveThemeMediaInSlotValues(data, resolveUrl),
-        };
+        return { slug: entry.slug, data };
       });
   }
   return projected;

@@ -344,6 +344,34 @@ async function publish(
   return live;
 }
 
+/**
+ * What a build reads of its sealed content, as `ThemeBuildService` reads it;
+ * with `sealSourceGeneration`, as the seal itself does.
+ */
+async function sealedSnapshotOf(
+  site: Site,
+  buildId: string,
+  options: {
+    declaration?: string | null;
+    sealSourceGeneration?: number | null;
+  } = {},
+) {
+  const build = (await first<{ publicationId: string }>(
+    "SELECT content_publication_id AS publicationId FROM storefront_theme_builds WHERE id = ?1",
+    buildId,
+  ))!;
+  return storefrontThemeBuildDal.readBuildContentSnapshot({
+    storefrontId: site.storefrontId,
+    themeId: site.themeId,
+    contentPublicationId: build.publicationId,
+    collectionsDeclarationSource:
+      options.declaration === undefined ? DECLARATION : options.declaration,
+    ...("sealSourceGeneration" in options
+      ? { sealSourceGeneration: options.sealSourceGeneration }
+      : {}),
+  });
+}
+
 /** Seal, build and publish in one step. */
 async function buildAndPublish(site: Site, declaration = DECLARATION) {
   const { buildId } = await sealBuild(site);
@@ -552,13 +580,58 @@ describe("a publication's collection items", () => {
     });
     const { publicationId } = await buildAndPublish(site);
 
-    const keys = await publicationDal.listPublishedAssetKeys(publicationId);
+    const keys = await publicationDal.listPublishedAssetKeys(publicationId, {
+      declarationSource: DECLARATION,
+    });
     expect([...keys.keys()]).toEqual(["asset-live"]);
     expect([...keys.get("asset-live")!]).toEqual(["assets/asset-live.png"]);
     // And the entry a Theme reads names the storefront's own media path.
     expect((await liveCases(site))[0].data.cover).toBe(
       "/_storefront-media/asset-live?version=assets%2Fasset-live.png",
     );
+  });
+
+  it("authorises entry media by the same projection reads use: nothing of an undeclared collection or field, nor without the release's declaration", async () => {
+    const site = await seedSite();
+    await createItem(site, "a", {
+      data: {
+        title: "A",
+        cover: asset("asset-cover"),
+        // Written under a declaration that has this field.
+        poster: asset("asset-poster"),
+      },
+    });
+    const { publicationId } = await buildAndPublish(site);
+    const authorised = async (declarationSource: string | null | undefined) => [
+      ...(
+        await publicationDal.listPublishedAssetKeys(
+          publicationId,
+          declarationSource === undefined ? undefined : { declarationSource },
+        )
+      ).keys(),
+    ];
+
+    // The release's source declares `cover` only: what its reads answer.
+    expect(await authorised(DECLARATION)).toEqual(["asset-cover"]);
+    expect(
+      (
+        await authorised(
+          DECLARATION.replace(
+            'cover: { type: "image", label: "封面" },',
+            'cover: { type: "image", label: "封面" },\n      poster: { type: "image", label: "海報" },',
+          ),
+        )
+      ).sort(),
+    ).toEqual(["asset-cover", "asset-poster"]);
+    // A source that does not declare the collection reads none of it.
+    expect(await authorised(null)).toEqual([]);
+    expect(
+      await authorised(
+        `export const collections = { other: { label: "Other", fields: { cover: { type: "image", label: "Cover" } } } };`,
+      ),
+    ).toEqual([]);
+    // No declaration named: collection entries authorise nothing.
+    expect(await authorised(undefined)).toEqual([]);
   });
 
   it("keeps an asset that a live or restorable release's entry uses from being deleted", async () => {
@@ -590,8 +663,11 @@ describe("a publication's collection items", () => {
     expect(await liveCases(site)).toHaveLength(COLLECTION_PUBLISHED_ITEM_LIMIT);
 
     await createItem(site, "one-too-many");
+    // The seal of a build for it fails where the build reads its content,
+    // projected by its own source.
+    const overLimit = await sealBuild(site);
     const before = await liveState(site);
-    await expect(sealBuild(site)).rejects.toThrow(
+    await expect(sealedSnapshotOf(site, overLimit.buildId)).rejects.toThrow(
       "COLLECTION_PUBLISHED_LIMIT_EXCEEDED",
     );
     // The earlier build cannot carry it either: the publish itself refuses.
@@ -601,6 +677,138 @@ describe("a publication's collection items", () => {
     expect(await liveState(site)).toEqual(before);
     expect(await liveCases(site)).toHaveLength(COLLECTION_PUBLISHED_ITEM_LIMIT);
   }, 120_000);
+
+  it("counts the limit after projection: a collection the source no longer declares never blocks a site publish", async () => {
+    const site = await seedSite();
+    for (let index = 0; index <= COLLECTION_PUBLISHED_ITEM_LIMIT; index += 1) {
+      await createItem(site, `item-${index}`);
+    }
+    // The source being built and published declares no collection: all 101
+    // items are projected out, and none of them is published.
+    const build = await sealBuild(site);
+    expect(
+      (await sealedSnapshotOf(site, build.buildId, { declaration: null }))
+        ?.collections,
+    ).toEqual({});
+    await publish(site, build.buildId, null);
+    expect(await liveState(site)).toMatchObject({
+      active: { active_release_id: expect.any(String) },
+    });
+    // A source that declares it is still held to the limit.
+    await expect(sealedSnapshotOf(site, build.buildId)).rejects.toThrow(
+      "COLLECTION_PUBLISHED_LIMIT_EXCEEDED",
+    );
+  }, 120_000);
+
+  describe("the seal's schema check (B3)", () => {
+    const TITLE_ONLY = `export const collections = {
+  cases: { label: "案例", fields: { title: { type: "text", label: "標題" } } },
+};
+`;
+    const TITLE_NUMBER = TITLE_ONLY.replace('type: "text"', 'type: "number"');
+    /** The declaration the admin's writes last accepted, at a generation. */
+    const accept = (site: Site, fields: object, generation: number) =>
+      run(
+        "UPDATE storefront_collections SET accepted_schema = ?2, accepted_source_generation = ?3 WHERE id = ?1",
+        site.basis.collectionId,
+        JSON.stringify({ key: "cases", label: "案例", fields }),
+        generation,
+      );
+    const ACCEPTED = {
+      title: { type: "text", label: "標題" },
+      cover: { type: "image", label: "封面" },
+    };
+
+    it("fails the seal when the source changes a field's type, and when it removes a field in use", async () => {
+      const site = await seedSite();
+      await createItem(site, "a", {
+        data: { title: "A", cover: asset("asset-a") },
+      });
+      await accept(site, ACCEPTED, 1);
+      const build = await sealBuild(site);
+
+      const typeChanged = sealedSnapshotOf(site, build.buildId, {
+        declaration: TITLE_NUMBER.replace(
+          "} } },",
+          '}, cover: { type: "image", label: "封面" } } },',
+        ),
+        sealSourceGeneration: 1,
+      });
+      await expect(typeChanged).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
+      await expect(typeChanged).rejects.toThrow('Field "title" changed type');
+
+      // `cover` holds a value in an item's current revisions.
+      const removedInUse = sealedSnapshotOf(site, build.buildId, {
+        declaration: TITLE_ONLY,
+        sealSourceGeneration: 1,
+      });
+      await expect(removedInUse).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
+      await expect(removedInUse).rejects.toThrow('Field "cover" was removed');
+    });
+
+    it("seals a source that removes a field nothing in use holds, or adds one", async () => {
+      const site = await seedSite();
+      await createItem(site, "a", { data: { title: "A" } });
+      await accept(site, ACCEPTED, 1);
+      const build = await sealBuild(site);
+      expect(
+        (
+          await sealedSnapshotOf(site, build.buildId, {
+            declaration: TITLE_ONLY,
+            sealSourceGeneration: 1,
+          })
+        )?.collections,
+      ).toEqual({ cases: [{ slug: "a", data: { title: "A" } }] });
+      expect(
+        (
+          await sealedSnapshotOf(site, build.buildId, {
+            declaration: DECLARATION_WITH_SUMMARY,
+            sealSourceGeneration: 2,
+          })
+        )?.collections?.cases,
+      ).toHaveLength(1);
+    });
+
+    it("does not judge a revision older than the accepted declaration: its missing fields are projected out", async () => {
+      const site = await seedSite();
+      await createItem(site, "a", {
+        data: { title: "A", cover: asset("asset-a") },
+      });
+      // Accepted at generation 5; the revision being built is from 3.
+      await accept(site, ACCEPTED, 5);
+      const build = await sealBuild(site);
+      expect(
+        (
+          await sealedSnapshotOf(site, build.buildId, {
+            declaration: TITLE_ONLY,
+            sealSourceGeneration: 3,
+          })
+        )?.collections,
+      ).toEqual({ cases: [{ slug: "a", data: { title: "A" } }] });
+      // The same source at the accepted generation or later is judged.
+      for (const sealSourceGeneration of [5, 6, null]) {
+        await expect(
+          sealedSnapshotOf(site, build.buildId, {
+            declaration: TITLE_ONLY,
+            sealSourceGeneration,
+          }),
+        ).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
+      }
+    });
+
+    it("is the seal's alone: a read that is not a seal projects without judging", async () => {
+      const site = await seedSite();
+      await createItem(site, "a", {
+        data: { title: "A", cover: asset("asset-a") },
+      });
+      await accept(site, ACCEPTED, 1);
+      const build = await sealBuild(site);
+      expect(
+        (await sealedSnapshotOf(site, build.buildId, { declaration: TITLE_ONLY }))
+          ?.collections,
+      ).toEqual({ cases: [{ slug: "a", data: { title: "A" } }] });
+    });
+  });
 
   it("leaves out the items of a deleted collection, though the live release pins them", async () => {
     const site = await seedSite();

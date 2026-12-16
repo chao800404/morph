@@ -1038,6 +1038,13 @@ export class StorefrontProductionService {
       storageKey: new URL(request.url).searchParams.get("version"),
       publicationId: resolved.contentPublicationId,
       ports: this.options.mediaPorts,
+      // The release's own source: collection media is authorised by its
+      // declaration, as the release's collection reads are answered.
+      source: {
+        storefrontId: resolved.storefrontId,
+        themeId: resolved.themeId,
+        sourceRevisionId: resolved.sourceRevisionId,
+      },
     });
     // Both cases answer the same way: whether an asset exists is not something
     // an unpublished id should be able to distinguish.

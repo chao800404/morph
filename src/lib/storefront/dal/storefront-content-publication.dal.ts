@@ -27,11 +27,11 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { storefrontPageDocumentSchema } from "@/lib/validations/storefront-page";
 import { isStorefrontTemplateType } from "../dto/storefront-content-publication.dto";
 import {
-  COLLECTION_PUBLISHED_ITEM_LIMIT,
-  COLLECTION_PUBLISHED_LIMIT_EXCEEDED,
   publishedCollectionEntries,
+  selectDeclaredCollectionData,
   type CollectionEntrySource,
 } from "../collections/collection-projection";
+import { parseCollectionsDeclaration } from "../collections/collection-declaration";
 import { normalizeDocumentRowIds } from "../editor/normalize-row-ids";
 import { DEPLOYED_THEME_BUILD_METADATA_KEY } from "../service/theme-worker-deployment-state";
 import { collectVisitorMediaKeys } from "../service/published-media-authorization";
@@ -1037,20 +1037,11 @@ export const storefrontContentPublicationDal = {
         ? [{ ...row, revisionId, slug: revision.slug, removed: revision.removed }]
         : [];
     });
-    // Design §10 decision 5: over the limit, the whole site publish (and the
-    // seal of a build for it) fails; nothing is published in part.
-    const publishedPerCollection = new Map<string, number>();
-    for (const item of publishedCollectionEntries(carriedCollectionItems))
-      publishedPerCollection.set(
-        item.collection,
-        (publishedPerCollection.get(item.collection) ?? 0) + 1,
-      );
-    for (const [collection, published] of publishedPerCollection) {
-      if (published > COLLECTION_PUBLISHED_ITEM_LIMIT)
-        throw new Error(
-          `${COLLECTION_PUBLISHED_LIMIT_EXCEEDED}: The collection "${collection}" has ${published} published items; a site publish carries at most ${COLLECTION_PUBLISHED_ITEM_LIMIT} per collection. Unpublish some items and publish again. Nothing was published.`,
-        );
-    }
+    // The limits of design §10 decision 5 are judged on what a reader gets,
+    // after projection by the source being built or published
+    // (`assertCollectionPublishLimits`, at a build's seal and at publish),
+    // never here: a collection the source no longer declares is projected
+    // out, and its items, however many, must not block every site publish.
     const publishedTemplates = templateRows.map((row) => ({
       ...row,
       revisionId: carried.get(`template:${row.id}`) ?? null,
@@ -1315,6 +1306,65 @@ export const storefrontContentPublicationDal = {
   },
 
   /**
+   * One publication's collection item revisions, as the projection takes
+   * them, for visitor media authorisation. The collection key is the one
+   * frozen in the publication item.
+   */
+  async listPublishedCollectionEntrySources(
+    publicationId: string,
+  ): Promise<CollectionEntrySource[]> {
+    const db = await getDb();
+    const rows = await db
+      .select({
+        itemId: storefrontContentPublicationItems.contentId,
+        revisionId: storefrontCollectionItemRevisions.id,
+        metadata: storefrontContentPublicationItems.metadata,
+        slug: storefrontCollectionItemRevisions.slug,
+        data: storefrontCollectionItemRevisions.data,
+        removed: storefrontCollectionItemRevisions.removed,
+      })
+      .from(storefrontContentPublicationItems)
+      .innerJoin(
+        storefrontCollectionItemRevisions,
+        and(
+          eq(
+            storefrontContentPublicationItems.revisionId,
+            storefrontCollectionItemRevisions.id,
+          ),
+          eq(
+            storefrontContentPublicationItems.contentId,
+            storefrontCollectionItemRevisions.itemId,
+          ),
+        ),
+      )
+      .where(
+        and(
+          sql`${storefrontContentPublicationItems.itemType} = ${COLLECTION_ITEM}`,
+          isNull(storefrontContentPublicationItems.deletedAt),
+          eq(storefrontContentPublicationItems.publicationId, publicationId),
+        ),
+      );
+    return rows.flatMap((row) => {
+      const collection = (row.metadata as { collection?: unknown } | null)
+        ?.collection;
+      return typeof collection === "string"
+        ? [
+            {
+              itemId: row.itemId,
+              revisionId: row.revisionId,
+              collection,
+              slug: row.slug,
+              removed: Boolean(row.removed),
+              data: row.data,
+              // Order does not matter to which assets are named.
+              createdAt: "",
+            },
+          ]
+        : [];
+    });
+  },
+
+  /**
    * The field values of every published collection entry in a publication
    * (tombstones hold none and are left out), for the two media readers.
    * Omitting `publicationId` reads every publication, as
@@ -1502,6 +1552,12 @@ export const storefrontContentPublicationDal = {
    */
   async listPublishedAssetKeys(
     publicationId: string,
+    /**
+     * The text of `src/morph/collections.ts` in the source revision of the
+     * release being served (null when it has none). Collection entries
+     * authorise media only by it; without it they authorise none.
+     */
+    collections?: Readonly<{ declarationSource: string | null }>,
   ): Promise<Map<string, Set<string>>> {
     const [documents, layout] = await Promise.all([
       this.listPublishedDocuments(publicationId),
@@ -1522,11 +1578,20 @@ export const storefrontContentPublicationDal = {
       known,
     });
     // A published collection entry's media, at the version its sealed
-    // revision names. An entry has no sections to hide: every published
-    // entry of the release is readable, so all of its media is. A tombstone
-    // and an unpublished draft are not in this list and authorise nothing.
-    for (const entry of await this.listPublishedCollectionData(publicationId))
-      collectAssetKeys(entry, authorised);
+    // revision names: exactly the values a read of the release answers
+    // (`selectDeclaredCollectionData`, the projection every reader uses, by
+    // the release's own source declaration). A tombstone, an unpublished
+    // draft, a collection the source does not declare and a field it does
+    // not declare are not read, and authorise nothing. Nor does anything
+    // when the caller names no declaration.
+    if (collections) {
+      const selected = selectDeclaredCollectionData(
+        await this.listPublishedCollectionEntrySources(publicationId),
+        parseCollectionsDeclaration(collections.declarationSource),
+      );
+      for (const entries of Object.values(selected))
+        for (const entry of entries) collectAssetKeys(entry.data, authorised);
+    }
     return authorised;
   },
 

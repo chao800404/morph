@@ -1,6 +1,13 @@
 import {
   parseCollectionsDeclaration,
+  type CollectionDeclaration,
 } from "../collections/collection-declaration";
+import {
+  COLLECTION_SCHEMA_BREAKING,
+  collectionSchemaUsageOf,
+  judgeCollectionSchemaChange,
+} from "../collections/collection-schema-compat";
+import { storefrontCollectionItemDal } from "./storefront-collection-item.dal";
 import type { StorefrontCollectionsContent } from "../collections/collection-read";
 import {
   assertCollectionPublishLimits,
@@ -27,6 +34,102 @@ import {
   isTerminalThemeBuildStatus,
 } from "@/lib/storefront/theme-build-status";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+
+/** A row's accepted declaration, as far as the judge reads it; else null. */
+function acceptedCollectionDeclaration(
+  value: unknown,
+): CollectionDeclaration | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const fields = (value as { fields?: unknown }).fields;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
+    return null;
+  }
+  for (const field of Object.values(fields)) {
+    if (
+      !field ||
+      typeof field !== "object" ||
+      typeof (field as { type?: unknown }).type !== "string"
+    ) {
+      return null;
+    }
+  }
+  return value as CollectionDeclaration;
+}
+
+/**
+ * The seal's schema check (collections v1 design, B3 "建置封存"): the
+ * declaration of the source revision being built, against the declaration
+ * last accepted for each collection, by the one compatibility function the
+ * admin's writes use. Reads only; never writes `storefront_collections`.
+ *
+ * - A revision older than the accepted declaration (`sourceGeneration` below
+ *   `accepted_source_generation`) is not judged: it lacks fields added since,
+ *   and the projection leaves those out.
+ * - Otherwise a breaking change (a field's type changed, a field or option
+ *   still in use removed) fails the seal. Projected instead, values of the
+ *   old type would reach the Theme as the new one, and a removed field's
+ *   values would vanish without a word.
+ * - A collection the revision does not declare, or declares wrongly, is not
+ *   judged: it is projected out, and a read of it is refused.
+ */
+async function assertCollectionSchemasSealable(input: {
+  storefrontId: string;
+  declared: readonly CollectionDeclaration[];
+  sourceGeneration: number | null;
+}): Promise<void> {
+  if (input.declared.length === 0) return;
+  const rows = new Map(
+    (await storefrontCollectionItemDal.listCollections(input.storefrontId)).map(
+      (row) => [row.key, row],
+    ),
+  );
+  const refusals: string[] = [];
+  for (const declared of input.declared) {
+    const row = rows.get(declared.key);
+    if (!row) continue;
+    if (
+      input.sourceGeneration !== null &&
+      input.sourceGeneration < row.acceptedSourceGeneration
+    ) {
+      continue;
+    }
+    const accepted = acceptedCollectionDeclaration(row.acceptedSchema);
+    if (!accepted) {
+      refusals.push(
+        `the stored declaration of "${declared.key}" could not be read.`,
+      );
+      continue;
+    }
+    // "In use" is read only when the verdict depends on it.
+    let asked = false;
+    const first = judgeCollectionSchemaChange(accepted, declared, {
+      itemsWithField: () => ((asked = true), 0),
+      itemsWithValue: () => ((asked = true), 0),
+    });
+    const verdict = asked
+      ? judgeCollectionSchemaChange(
+          accepted,
+          declared,
+          collectionSchemaUsageOf(
+            await storefrontCollectionItemDal.listRevisionDataInUse(
+              input.storefrontId,
+              row.id,
+            ),
+          ),
+        )
+      : first;
+    if (!verdict.compatible) {
+      refusals.push(
+        `collection "${declared.key}": ${verdict.problems.map((problem) => problem.message).join(" ")}`,
+      );
+    }
+  }
+  if (refusals.length > 0) {
+    throw new Error(
+      `${COLLECTION_SCHEMA_BREAKING}: This source's src/morph/collections.ts is not compatible with the stored items; ${refusals.join(" ")} Change the declaration back, or change the items in the admin first. Nothing was built.`,
+    );
+  }
+}
 
 function mapBuildRowToDTO(
   row: typeof storefrontThemeBuilds.$inferSelect,
@@ -230,6 +333,14 @@ export const storefrontThemeBuildDal = {
     themeId: string;
     contentPublicationId?: string | null;
     collectionsDeclarationSource?: string | null;
+    /**
+     * Given by the seal of a build (and by nothing else): the
+     * `source_generation` of the build's source revision, null when the
+     * revision records none. The revision's declaration is then judged
+     * against each collection's accepted one (design B3, "建置封存"), and a
+     * breaking change fails the seal with `COLLECTION_SCHEMA_BREAKING`.
+     */
+    sealSourceGeneration?: number | null;
   }): Promise<ThemeBuildContentSnapshot | undefined> {
     if (!data.contentPublicationId) return undefined;
     await storefrontContentPublicationDal.assertValidForRelease({
@@ -254,11 +365,23 @@ export const storefrontThemeBuildDal = {
         documents,
       };
     }
+    const declaration = parseCollectionsDeclaration(
+      data.collectionsDeclarationSource,
+    );
+    if (data.sealSourceGeneration !== undefined) {
+      await assertCollectionSchemasSealable({
+        storefrontId: data.storefrontId,
+        declared: declaration.collections.flatMap((collection) =>
+          collection.status === "valid" ? [collection.declaration] : [],
+        ),
+        sourceGeneration: data.sealSourceGeneration,
+      });
+    }
     const collections = projectCollectionEntries(
       await storefrontContentPublicationDal.readCollectionEntriesForDraft({
         publication,
       }),
-      parseCollectionsDeclaration(data.collectionsDeclarationSource),
+      declaration,
     );
     assertCollectionPublishLimits(collections);
     return {

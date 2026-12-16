@@ -507,6 +507,9 @@ export class ThemeBuildService {
             contentPublicationId: build.contentPublicationId,
             collectionsDeclarationSource:
               collectionsDeclarationSourceOf(revision),
+            // The seal: a declaration that breaks the stored items fails
+            // the build here (COLLECTION_SCHEMA_BREAKING).
+            sealSourceGeneration: revision.sourceGeneration ?? null,
           })
         : undefined;
       buildInput = this.materializer({

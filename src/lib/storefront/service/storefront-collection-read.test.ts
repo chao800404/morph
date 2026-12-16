@@ -258,4 +258,39 @@ describe("collection reads on the merchant host", () => {
       '"rel_a:collection:cases:a"',
     );
   });
+
+  it("asks for a visitor's media by the release's own source, so entry media follows that release's declaration", async () => {
+    const asked: unknown[][] = [];
+    const service = new StorefrontProductionService({
+      runtime: { kind: "local-direct", handle: vi.fn() } as never,
+      resolverDeps: resolverDeps(() => "rel_a"),
+      contentPorts,
+      r2Bucket: {
+        get: vi.fn(async () => ({
+          body: "png",
+          httpMetadata: { contentType: "image/png" },
+        })),
+      } as never,
+      mediaPorts: {
+        listPublishedAssetKeys: async (...args) => {
+          asked.push(args);
+          return new Map([
+            ["11111111-1111-4111-8111-111111111111", new Set(["assets/a.png"])],
+          ]);
+        },
+      },
+    });
+    const response = await service.handleRequest(
+      new Request(
+        `${BASE}/_storefront-media/11111111-1111-4111-8111-111111111111`,
+      ),
+    );
+    expect(response.status).toBe(200);
+    expect(asked).toEqual([
+      [
+        "pub_rel_a",
+        { storefrontId: "sf_1", themeId: "th_1", sourceRevisionId: "rev_1" },
+      ],
+    ]);
+  });
 });

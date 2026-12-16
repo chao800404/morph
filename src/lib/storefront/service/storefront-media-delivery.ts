@@ -113,6 +113,12 @@ export function assetReferenceKey(
   return { assetId, storageKey };
 }
 
+export type PublishedMediaSource = Readonly<{
+  storefrontId: string;
+  themeId: string;
+  sourceRevisionId: string;
+}>;
+
 export type PublishedMediaPorts = Readonly<{
   /**
    * The storage key each asset had *when the release was published*.
@@ -125,6 +131,12 @@ export type PublishedMediaPorts = Readonly<{
    */
   listPublishedAssetKeys(
     publicationId: string,
+    /**
+     * The source revision of the release being served. Collection entries
+     * authorise media by its declaration, as reads of the release are
+     * answered; without it they authorise none.
+     */
+    source?: PublishedMediaSource,
   ): Promise<ReadonlyMap<string, ReadonlySet<string>>>;
 }>;
 
@@ -144,15 +156,19 @@ export async function lookupPublishedMedia({
   storageKey: requestedKey,
   publicationId,
   ports,
+  source,
 }: {
   assetId: string;
   storageKey?: string | null;
   publicationId: string | null | undefined;
   ports: PublishedMediaPorts;
+  source?: PublishedMediaSource;
 }): Promise<PublishedMediaLookup> {
   if (!publicationId) return { status: "not-published" };
 
-  const published = await ports.listPublishedAssetKeys(publicationId);
+  const published = await (source
+    ? ports.listPublishedAssetKeys(publicationId, source)
+    : ports.listPublishedAssetKeys(publicationId));
   const versions = published.get(assetId);
   // Legacy URLs may resolve only when the publication names exactly one version.
   const storageKey = requestedKey
