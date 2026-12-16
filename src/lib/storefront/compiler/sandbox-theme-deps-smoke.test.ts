@@ -35,6 +35,7 @@ import {
   type CloudflareSandboxSession,
 } from "./cloudflare-sandbox-vite-theme-build-runner";
 import { dockerSandboxProvider } from "./docker-sandbox-session.test-support";
+import { SANDBOX_WRITE_PART_BYTES } from "./sandbox-file-writer";
 import {
   installThemeDependencies,
   prepareSandboxToolchain,
@@ -182,6 +183,10 @@ describe.skipIf(!IMAGE)("a Theme's own packages in the Sandbox image", () => {
     expect(manifest!.sizeBytes).toBe(
       manifest!.parts.reduce((sum, part) => sum + part.sizeBytes, 0),
     );
+    // Each part is one write into the container that restores it.
+    for (const part of manifest!.parts) {
+      expect(part.sizeBytes).toBeLessThanOrEqual(SANDBOX_WRITE_PART_BYTES);
+    }
   });
 
   it("gives a container without a network the same set, and installs nothing there", async () => {
