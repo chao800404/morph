@@ -17,13 +17,15 @@ export default function CollectionItemEdit() {
   if (!found)
     return (
       <RouteSurfaceMessage>
-        {query.data?.message ?? "Item not found"}
+        {query.data?.message ?? "找不到這個項目"}
       </RouteSurfaceMessage>
     );
   return (
-    // Remounted when the item is reloaded at another version only by the
-    // author's own save; a conflict keeps what was typed.
+    // One form per item: another id is another form. The same item loaded
+    // again (a refetch, or after a conflict) is handed to the mounted form,
+    // which keeps what was typed and decides what the newer draft means.
     <CollectionItemForm
+      key={found.item.id}
       entry={found.collection}
       item={found.item}
       storefrontId={found.storefrontId}

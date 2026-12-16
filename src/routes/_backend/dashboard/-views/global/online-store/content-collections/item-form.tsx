@@ -36,7 +36,7 @@ import {
 } from "@queries/content-collection.queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   awaitsSitePublish,
@@ -88,6 +88,60 @@ export function changedCollectionItemData(
   return data;
 }
 
+type FormState = { slug: string; values: Record<string, unknown> };
+type FormBase = Pick<StorefrontCollectionItemDTO, "slug" | "data">;
+
+/**
+ * What the author typed, moved onto a newer draft of the item.
+ *
+ * `base` is the draft the form was loaded from and `latest` the one another
+ * writer saved since. Only what the author changed against `base` is kept:
+ * those fields, and the slug when it was retyped. Everything else is taken
+ * from `latest`, so a save of the result sends the author's changes and
+ * leaves the other writer's fields as they are.
+ */
+export function rebaseCollectionItemForm(
+  entry: Pick<CollectionAdminEntry, "declaration">,
+  base: FormBase,
+  latest: FormBase,
+  form: FormState,
+): FormState {
+  const values: Record<string, unknown> = { ...latest.data };
+  for (const key of Object.keys(
+    changedCollectionItemData(entry, base.data, form.values),
+  )) {
+    values[key] = form.values[key];
+  }
+  return {
+    slug: form.slug !== base.slug ? form.slug : latest.slug,
+    values,
+  };
+}
+
+/**
+ * The fields (by key, `slug` for the slug) that the author and the other
+ * writer both changed since `base`, to different values. Keeping the
+ * author's changes overwrites these, so the form names them first.
+ */
+export function overlappingCollectionItemChanges(
+  entry: Pick<CollectionAdminEntry, "declaration">,
+  base: FormBase,
+  latest: FormBase,
+  form: FormState,
+): string[] {
+  const mine = changedCollectionItemData(entry, base.data, form.values);
+  const keys = Object.keys(mine).filter(
+    (key) =>
+      !sameValue(base.data[key], latest.data[key]) &&
+      !sameValue(mine[key], latest.data[key]),
+  );
+  return form.slug !== base.slug &&
+    latest.slug !== base.slug &&
+    latest.slug !== form.slug
+    ? ["slug", ...keys]
+    : keys;
+}
+
 /**
  * The form one collection item is created and edited with, drawn from the
  * collection's declaration: its slug, then one control per declared field.
@@ -95,6 +149,22 @@ export function changedCollectionItemData(
  * Saving writes a draft revision; "發布" also marks that revision as the
  * published one. Neither changes the live site: an item goes live with the
  * next publish of the whole site, and the form says where an item stands.
+ *
+ * The form is one view of one draft version, its base: the item as it was
+ * when the form took it. A save sends only what differs from the base, and
+ * names the base's version, so the server refuses it when the draft moved.
+ * `item` can be loaded again under an open form (a refetch on focus, or
+ * after a conflict). It then replaces the base only when that cannot lose
+ * anything:
+ *
+ * - nothing was typed: the form follows the latest draft;
+ * - something was typed: saving stops, and the author chooses between
+ *   keeping their changes on top of the latest draft
+ *   (`rebaseCollectionItemForm`) and dropping them for it. Either way the
+ *   form then shows exactly what a save will leave stored.
+ *
+ * Sending the newer version with the values loaded before it would write
+ * the other writer's fields back to what this form had, with no conflict.
  */
 export function CollectionItemForm({
   entry,
@@ -126,26 +196,60 @@ export function CollectionItemForm({
   const declaration = entry.declaration;
   const writable = entry.state.kind === "ready" && item?.status !== "archived";
 
+  // The draft this form shows and diffs against: the item as the form took
+  // it, not as it was last loaded (see the component's note).
+  const [base, setBase] = useState(item);
   const [slug, setSlug] = useState(item?.slug ?? "");
   const [values, setValues] = useState<Record<string, unknown>>(() => ({
     ...(item?.data ?? {}),
   }));
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
+  // Set once a write succeeded: the form is on its way out, and the reload
+  // that follows is the author's own write, not another writer's.
+  const [closing, setClosing] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [slugChange, setSlugChange] = useState<{
     oldUrl: string;
     newUrl: string;
     publish: boolean;
   } | null>(null);
-  // The item as last loaded. A save names its draft version, so after a
-  // conflict reloads it, saving again applies what was typed on top of the
-  // latest draft rather than over it.
-  const latest = useRef(item);
-  latest.current = item;
 
-  const finish = async (result: Answer, onConflict?: () => void) => {
-    setBusy(false);
+  const take = (next: StorefrontCollectionItemDTO, form: FormState) => {
+    setBase(next);
+    setSlug(form.slug);
+    setValues(form.values);
+    setErrors({});
+  };
+  const moved = item !== null && base !== null && item.version !== base.version;
+  const dirty =
+    base !== null &&
+    (slug !== base.slug ||
+      Object.keys(changedCollectionItemData(entry, base.data, values)).length >
+        0);
+  if (moved && !dirty) {
+    // Nothing typed, nothing to lose: the form follows the latest draft.
+    // (State set while rendering; React renders again before painting.)
+    take(item, { slug: item.slug, values: { ...item.data } });
+  }
+  // The draft moved under what was typed. Nothing is sent until the author
+  // chose what happens to their changes.
+  const stale = moved && dirty && !closing ? { base, latest: item } : null;
+  const overlap = stale
+    ? overlappingCollectionItemChanges(entry, stale.base, stale.latest, {
+        slug,
+        values,
+      })
+    : [];
+  const staleNotice = useRef<HTMLDivElement>(null);
+  const isStale = stale !== null;
+  useEffect(() => {
+    if (isStale) staleNotice.current?.scrollIntoView?.({ block: "nearest" });
+  }, [isStale]);
+
+  const finish = async (result: Answer) => {
     if (result.success) {
+      setClosing(true);
       await client.invalidateQueries({
         queryKey: contentCollectionQueries.all(),
       });
@@ -158,20 +262,22 @@ export function CollectionItemForm({
       result.error === COLLECTION_DECLARATION_CHANGED
     ) {
       // Changed elsewhere: the latest is loaded and the form stays open
-      // with what was typed. Nothing is resent on its own.
+      // with what was typed. Nothing is resent on its own; when the item
+      // itself moved, the reload raises the choice above.
       await client.invalidateQueries({
         queryKey: contentCollectionQueries.all(),
       });
-      onConflict?.();
     }
+    setBusy(false);
     setErrors(result.errors ?? {});
     toast.error(result.message, { position: "top-center" });
   };
 
   const save = async (publish: boolean, confirmSlugChange = false) => {
+    if (stale) return;
     setBusy(true);
     setErrors({});
-    const loaded = latest.current;
+    const loaded = base;
     const data = changedCollectionItemData(entry, loaded?.data ?? {}, values);
     const result = (await (loaded
       ? saveCollectionItem({
@@ -204,8 +310,8 @@ export function CollectionItemForm({
   };
 
   const act = async (action: "unpublish" | "delete") => {
-    const loaded = latest.current;
-    if (!loaded) return;
+    const loaded = base;
+    if (!loaded || stale) return;
     setBusy(true);
     const input = {
       data: { id: loaded.id, expectedDraftVersion: loaded.version },
@@ -218,7 +324,11 @@ export function CollectionItemForm({
   };
 
   const marked = item?.published && !item.published.removed;
+  const live = item?.live && !item.live.removed;
   const title = item ? `編輯${entry.label}` : `新增${entry.label}`;
+  const blocked = busy || stale !== null;
+  const fieldLabel = (key: string) =>
+    key === "slug" ? "Slug" : (declaration?.fields[key]?.label ?? key);
   const url = collectionItemUrl(declaration, slug || "…");
 
   return (
@@ -234,9 +344,9 @@ export function CollectionItemForm({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={busy}
+                disabled={blocked}
                 data-testid="collection-item-delete"
-                onClick={() => void act("delete")}
+                onClick={() => setConfirmingDelete(true)}
               >
                 刪除
               </Button>
@@ -246,7 +356,7 @@ export function CollectionItemForm({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={busy}
+                disabled={blocked}
                 data-testid="collection-item-unpublish"
                 onClick={() => void act("unpublish")}
               >
@@ -262,7 +372,7 @@ export function CollectionItemForm({
               disabled={busy}
               onClick={close}
             >
-              {writable ? "Cancel" : "Close"}
+              {writable ? "取消" : "關閉"}
             </Button>
             {writable ? (
               <>
@@ -270,7 +380,7 @@ export function CollectionItemForm({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={busy}
+                  disabled={blocked}
                   data-testid="collection-item-save"
                   onClick={() => void save(false)}
                 >
@@ -280,7 +390,7 @@ export function CollectionItemForm({
                   type="button"
                   variant="form"
                   size="sm"
-                  disabled={busy}
+                  disabled={blocked}
                   data-testid="collection-item-publish"
                   onClick={() => void save(true)}
                 >
@@ -300,10 +410,76 @@ export function CollectionItemForm({
 
         <div className="mt-6 flex flex-col gap-4">
           <CollectionStateNotice state={entry.state} />
+          {stale ? (
+            <Alert
+              ref={staleNotice}
+              variant="destructive"
+              data-testid="collection-item-stale"
+            >
+              <AlertTitle>
+                這個項目已在別處更新為 v{stale.latest.version}，儲存已暫停
+              </AlertTitle>
+              <AlertDescription className="flex flex-col gap-3">
+                <span>
+                  這份表單是從 v{stale.base.version}{" "}
+                  開啟的，而且有尚未儲存的修改。直接儲存會蓋掉對方的修改，所以請先選擇要怎麼處理你的修改。
+                </span>
+                {overlap.length > 0 ? (
+                  <span data-testid="collection-item-stale-overlap">
+                    你和對方都改了：{overlap.map(fieldLabel).join("、")}
+                    。保留你的修改時，這些欄位會以你的內容為準。
+                  </span>
+                ) : null}
+                <span className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    data-testid="collection-item-stale-keep"
+                    onClick={() =>
+                      take(
+                        stale.latest,
+                        rebaseCollectionItemForm(
+                          entry,
+                          stale.base,
+                          stale.latest,
+                          { slug, values },
+                        ),
+                      )
+                    }
+                  >
+                    保留我的修改，套用到最新版本
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    data-testid="collection-item-stale-reload"
+                    onClick={() =>
+                      take(stale.latest, {
+                        slug: stale.latest.slug,
+                        values: { ...stale.latest.data },
+                      })
+                    }
+                  >
+                    放棄我的修改，載入最新版本
+                  </Button>
+                </span>
+                <span>
+                  兩者都不會立刻儲存：表單會顯示之後將存下的內容，確認後再按儲存。
+                </span>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {item?.status === "archived" ? (
             <Alert variant="muted">
               <AlertTitle>這個項目已刪除</AlertTitle>
-              <AlertDescription>它只能檢視，不能再編輯。</AlertDescription>
+              <AlertDescription>
+                它只能檢視，不能再編輯，目前也無法復原。它的 slug
+                仍由這筆已刪除的項目保留，新項目請使用不同的 slug。
+              </AlertDescription>
             </Alert>
           ) : null}
           {item ? (
@@ -408,7 +584,7 @@ export function CollectionItemForm({
             <dd data-testid="collection-slug-new">{slugChange?.newUrl}</dd>
           </dl>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>取消</AlertDialogCancel>
             <Button
               variant="form"
               data-testid="collection-slug-confirm"
@@ -419,6 +595,45 @@ export function CollectionItemForm({
               }}
             >
               確認變更
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmingDelete} onOpenChange={setConfirmingDelete}>
+        <AlertDialogContent data-testid="collection-item-delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              刪除{entry.label}「{base?.slug}」？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              刪除後無法復原，也不能再編輯這個項目。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
+            <li>
+              slug「{base?.slug}
+              」會由這筆已刪除的項目保留，之後不能再用同一個 slug
+              新增項目。想沿用這個 slug，請改用「下架」或直接編輯這個項目。
+            </li>
+            {marked || live ? (
+              <li>
+                這個項目{live ? "目前在線上" : "已標記為發布"}
+                ：刪除只是標記，發布整站後才會從線上移除。
+              </li>
+            ) : null}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <Button
+              variant="destructive"
+              data-testid="collection-item-delete-confirm"
+              onClick={() => {
+                setConfirmingDelete(false);
+                void act("delete");
+              }}
+            >
+              刪除
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -194,7 +194,7 @@ function CollectionItems() {
       },
       {
         key: "updatedAt",
-        header: "Updated",
+        header: "更新時間",
         cell: (row) => new Date(row.updatedAt).toLocaleDateString(),
       },
     ];
@@ -291,16 +291,16 @@ function CollectionItems() {
         emptyDescription={
           writable ? "新增這個集合的第一個項目。" : "這個集合目前沒有項目。"
         }
-        searchPlaceholder="Search by slug"
+        searchPlaceholder="以 slug 搜尋"
         sortOptions={[
           { value: "name", label: "Slug" },
-          { value: "createdAt", label: "Created" },
-          { value: "updatedAt", label: "Updated" },
+          { value: "createdAt", label: "建立時間" },
+          { value: "updatedAt", label: "更新時間" },
         ]}
         onRowClick={(row) => openItem(row.id)}
         rowActions={(row) => [
           {
-            label: writable ? "Edit" : "View",
+            label: writable ? "編輯" : "檢視",
             icon: editActionIcon,
             onSelect: () => openItem(row.id),
           },
@@ -369,11 +369,11 @@ function DeleteRemovedCollection({
           <Input
             value={typed}
             onChange={(event) => setTyped(event.currentTarget.value)}
-            aria-label="Collection name"
+            aria-label="集合名稱"
             autoComplete="off"
           />
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
             <Button
               variant="destructive"
               disabled={busy || typed !== collection}
