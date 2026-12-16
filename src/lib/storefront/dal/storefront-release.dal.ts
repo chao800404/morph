@@ -258,7 +258,7 @@ export const storefrontReleaseDal = {
               AND NOT EXISTS (
                 SELECT 1 FROM storefront_content_publication_items i
                 WHERE i.publication_id = p.id AND (
-                  i.deleted_at IS NOT NULL OR i.item_type NOT IN ('template', 'page')
+                  i.deleted_at IS NOT NULL OR i.item_type NOT IN ('template', 'page', 'collection_item')
                   OR TRIM(i.content_id) = '' OR TRIM(i.revision_id) = ''
                   OR (i.item_type = 'template' AND NOT EXISTS (
                     SELECT 1 FROM storefront_theme_template_revisions tr
@@ -272,6 +272,12 @@ export const storefrontReleaseDal = {
                     INNER JOIN storefront_pages pg ON pg.id = pr.page_id
                     WHERE pr.id = i.revision_id AND pr.page_id = i.content_id
                       AND pg.storefront_id = r.storefront_id
+                  ))
+                  OR (i.item_type = 'collection_item' AND NOT EXISTS (
+                    SELECT 1 FROM storefront_collection_item_revisions cr
+                    INNER JOIN storefront_collection_items ci ON ci.id = cr.item_id
+                    WHERE cr.id = i.revision_id AND cr.item_id = i.content_id
+                      AND ci.storefront_id = r.storefront_id
                   ))
                 )
               )

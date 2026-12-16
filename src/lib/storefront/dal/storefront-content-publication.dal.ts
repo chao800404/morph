@@ -2,6 +2,9 @@ import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
 import { firstOrNull } from "@/lib/db/single-row";
 import {
+  storefrontCollectionItemRevisions,
+  storefrontCollectionItems,
+  storefrontCollections,
   storefrontContentPublicationItems,
   storefrontContentPublications,
   storefrontPages,
@@ -23,6 +26,12 @@ import type {
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { storefrontPageDocumentSchema } from "@/lib/validations/storefront-page";
 import { isStorefrontTemplateType } from "../dto/storefront-content-publication.dto";
+import {
+  COLLECTION_PUBLISHED_ITEM_LIMIT,
+  COLLECTION_PUBLISHED_LIMIT_EXCEEDED,
+  publishedCollectionEntries,
+  type CollectionEntrySource,
+} from "../collections/collection-projection";
 import { normalizeDocumentRowIds } from "../editor/normalize-row-ids";
 import { DEPLOYED_THEME_BUILD_METADATA_KEY } from "../service/theme-worker-deployment-state";
 import { collectVisitorMediaKeys } from "../service/published-media-authorization";
@@ -42,6 +51,39 @@ export type ThemeContentBuildPreconditions = {
 };
 
 export type StorefrontContentPublicationDraft = StorefrontContentPublicationDTO;
+
+/** The `item_type` a publication records a collection item under. */
+const COLLECTION_ITEM = "collection_item" as const;
+
+/**
+ * A `collection_item`'s frozen collection key, slug and tombstone mark; `{}`
+ * for every other item. An item of that type that does not name both is not
+ * one any reader can place, so it is refused rather than read as nothing.
+ */
+function collectionItemMetadata(
+  row: Pick<
+    typeof storefrontContentPublicationItems.$inferSelect,
+    "itemType" | "metadata"
+  >,
+): { collection?: string; slug?: string; removed?: true } {
+  if (row.itemType !== COLLECTION_ITEM) return {};
+  const collection = row.metadata?.collection;
+  const slug = row.metadata?.slug;
+  if (
+    typeof collection !== "string" ||
+    !collection ||
+    typeof slug !== "string" ||
+    !slug
+  )
+    throw new Error(
+      "CONTENT_PUBLICATION_INVALID: Collection item without its collection or slug.",
+    );
+  return {
+    collection,
+    slug,
+    ...(row.metadata?.removed === true ? { removed: true as const } : {}),
+  };
+}
 
 const mapItem = (
   row: typeof storefrontContentPublicationItems.$inferSelect,
@@ -67,6 +109,7 @@ const mapItem = (
     ...(typeof row.metadata?.routePath === "string"
       ? { routePath: row.metadata.routePath }
       : {}),
+    ...collectionItemMetadata(row),
   };
   return {
     id: row.id,
@@ -147,13 +190,14 @@ function visitAssetKeys(root: unknown, into: Map<string, Set<string>>): void {
   visit(root);
 }
 
-type CarriedItemType = "template" | "page";
+type CarriedItemType = "template" | "page" | "collection_item";
 
 /**
  * The revision each item a publish does not ship goes into the new release at.
  *
- * A template's or Page's `published_revision_id` records the revision its own
- * last publish chose. It is not what visitors see: that is the active
+ * A template's, Page's or collection item's `published_revision_id` records
+ * the revision its own last publish chose (for a collection item, a tombstone
+ * when it was unpublished: design B2). It is not what visitors see: that is the active
  * release's publication. The two part when a rollback moves the live pointer
  * back, which it does without touching any row. Reading the rows for every
  * item a publish carries over then put back each page's rolled-away content
@@ -445,6 +489,8 @@ export const storefrontContentPublicationDal = {
           "CONTENT_PUBLICATION_INVALID: Item belongs to another publication.",
         );
       }
+      // Not a Document: read by `readCollectionEntriesForDraft`.
+      if (item.itemType === COLLECTION_ITEM) continue;
       let document: unknown;
       let isLayout = false;
       if (item.itemType === "template") {
@@ -537,6 +583,109 @@ export const storefrontContentPublicationDal = {
     return documents;
   },
 
+  /**
+   * The collection item revisions a publication selected, tombstones
+   * included, each as its revision holds it (design B2). The exact
+   * references only, like `readDocumentsForDraft`: never an item's current
+   * draft or published pointer.
+   *
+   * An item deleted since (with its collection) is still read: a sealed
+   * publication keeps what it sealed. The collection key and the slug are
+   * the ones frozen in the publication item; a revision that disagrees with
+   * its item's frozen slug or tombstone mark is refused.
+   */
+  async readCollectionEntriesForDraft(data: {
+    publication: StorefrontContentPublicationDraft;
+  }): Promise<CollectionEntrySource[]> {
+    const items = data.publication.items.filter(
+      (item) => item.itemType === COLLECTION_ITEM,
+    );
+    if (items.length === 0) return [];
+    for (const item of items) {
+      if (item.publicationId !== data.publication.id)
+        throw new Error(
+          "CONTENT_PUBLICATION_INVALID: Item belongs to another publication.",
+        );
+      if (item.metadata?.templateType !== undefined)
+        throw new Error(
+          "CONTENT_PUBLICATION_INVALID: Template type on a non-template item.",
+        );
+      if (!item.metadata?.collection || !item.metadata.slug)
+        throw new Error(
+          "CONTENT_PUBLICATION_INVALID: Collection item without its collection or slug.",
+        );
+    }
+    const db = await getDb();
+    const revisions = new Map<
+      string,
+      {
+        itemId: string;
+        slug: string;
+        removed: boolean;
+        data: unknown;
+        createdAt: string;
+      }
+    >();
+    // D1 caps bound parameters per statement.
+    for (let start = 0; start < items.length; start += 50) {
+      for (const row of await db
+        .select({
+          id: storefrontCollectionItemRevisions.id,
+          itemId: storefrontCollectionItemRevisions.itemId,
+          slug: storefrontCollectionItemRevisions.slug,
+          removed: storefrontCollectionItemRevisions.removed,
+          data: storefrontCollectionItemRevisions.data,
+          createdAt: storefrontCollectionItems.createdAt,
+        })
+        .from(storefrontCollectionItemRevisions)
+        .innerJoin(
+          storefrontCollectionItems,
+          eq(
+            storefrontCollectionItemRevisions.itemId,
+            storefrontCollectionItems.id,
+          ),
+        )
+        .where(
+          and(
+            inArray(
+              storefrontCollectionItemRevisions.id,
+              items.slice(start, start + 50).map((item) => item.revisionId),
+            ),
+            eq(
+              storefrontCollectionItems.storefrontId,
+              data.publication.storefrontId,
+            ),
+          ),
+        ))
+        revisions.set(row.id, row);
+    }
+    return items.map((item) => {
+      const revision = revisions.get(item.revisionId);
+      const stored = parseStoredDocument(revision?.data);
+      if (
+        !revision ||
+        revision.itemId !== item.contentId ||
+        revision.slug !== item.metadata!.slug ||
+        revision.removed !== (item.metadata!.removed === true) ||
+        !stored ||
+        typeof stored !== "object" ||
+        Array.isArray(stored)
+      )
+        throw new Error(
+          "CONTENT_PUBLICATION_INVALID: Missing or malformed collection item snapshot.",
+        );
+      return {
+        itemId: item.contentId,
+        revisionId: item.revisionId,
+        collection: item.metadata!.collection!,
+        slug: revision.slug,
+        removed: revision.removed,
+        data: stored as Record<string, unknown>,
+        createdAt: revision.createdAt,
+      };
+    });
+  },
+
   async isRevisionReferenced(revisionId: string): Promise<boolean> {
     const db = await getDb();
     const [reference] = await db
@@ -595,11 +744,47 @@ export const storefrontContentPublicationDal = {
         contentId: storefrontContentPublicationItems.contentId,
         revisionId: storefrontContentPublicationItems.revisionId,
         deletedAt: storefrontContentPublicationItems.deletedAt,
+        metadata: storefrontContentPublicationItems.metadata,
       })
       .from(storefrontContentPublicationItems)
       .where(
         eq(storefrontContentPublicationItems.publicationId, data.publicationId),
       );
+    // Collection items, tombstones included: each revision must be its
+    // item's, and the item this storefront's. A tombstone is a valid
+    // reference; it is what keeps an unpublish across a rollback.
+    const collectionItems = items.filter(
+      (item) => item.itemType === COLLECTION_ITEM,
+    );
+    const ownedRevisions = new Map<string, string>();
+    // D1 caps bound parameters per statement.
+    for (let start = 0; start < collectionItems.length; start += 50) {
+      for (const row of await db
+        .select({
+          id: storefrontCollectionItemRevisions.id,
+          itemId: storefrontCollectionItemRevisions.itemId,
+        })
+        .from(storefrontCollectionItemRevisions)
+        .innerJoin(
+          storefrontCollectionItems,
+          eq(
+            storefrontCollectionItemRevisions.itemId,
+            storefrontCollectionItems.id,
+          ),
+        )
+        .where(
+          and(
+            inArray(
+              storefrontCollectionItemRevisions.id,
+              collectionItems
+                .slice(start, start + 50)
+                .map((item) => item.revisionId),
+            ),
+            eq(storefrontCollectionItems.storefrontId, data.storefrontId),
+          ),
+        ))
+        ownedRevisions.set(row.id, row.itemId);
+    }
     for (const item of items) {
       if (
         item.deletedAt !== null ||
@@ -611,6 +796,17 @@ export const storefrontContentPublicationDal = {
         );
       }
 
+      if (item.itemType === COLLECTION_ITEM) {
+        collectionItemMetadata(item);
+        if (
+          item.deletedAt === null &&
+          ownedRevisions.get(item.revisionId) === item.contentId
+        )
+          continue;
+        throw new Error(
+          "CONTENT_PUBLICATION_INVALID: Publication contains a collection item reference that is not this storefront's.",
+        );
+      }
       let document: unknown;
       if (item.itemType === "template") {
         const [revision] = await db
@@ -755,9 +951,34 @@ export const storefrontContentPublicationDal = {
         ),
       );
 
+    // Every collection item of the storefront, unpublished ones included:
+    // the row names a tombstone for those, and it is carried like any other
+    // revision (design B2). An item deleted with its collection is left out,
+    // as a deleted Page is.
+    const collectionItemRows = await db
+      .select({
+        id: storefrontCollectionItems.id,
+        rowRevisionId: storefrontCollectionItems.publishedRevisionId,
+        collection: storefrontCollections.key,
+      })
+      .from(storefrontCollectionItems)
+      .innerJoin(
+        storefrontCollections,
+        eq(storefrontCollectionItems.collectionId, storefrontCollections.id),
+      )
+      .where(
+        and(
+          eq(storefrontCollectionItems.storefrontId, data.storefrontId),
+          eq(storefrontCollections.storefrontId, data.storefrontId),
+          isNull(storefrontCollectionItems.deletedAt),
+          isNull(storefrontCollections.deletedAt),
+        ),
+      );
+
     // The target template is replaced with the revision being published (and
-    // a pending shell with its draft); all other templates/pages remain
-    // exactly as they are in the active release (`resolveCarriedRevisions`).
+    // a pending shell with its draft); all other templates/pages and every
+    // collection item remain exactly as they are in the active release
+    // (`resolveCarriedRevisions`).
     const carried = await resolveCarriedRevisions({
       storefrontId: data.storefrontId,
       themeId: data.themeId,
@@ -772,8 +993,64 @@ export const storefrontContentPublicationDal = {
           contentId: row.id,
           rowRevisionId: row.rowRevisionId,
         })),
+        ...collectionItemRows.map((row) => ({
+          itemType: COLLECTION_ITEM,
+          contentId: row.id,
+          rowRevisionId: row.rowRevisionId,
+        })),
       ],
     });
+
+    const collectionRevisionIds = collectionItemRows.flatMap((row) => {
+      const revisionId = carried.get(`${COLLECTION_ITEM}:${row.id}`);
+      return revisionId ? [revisionId] : [];
+    });
+    const collectionRevisions = new Map<
+      string,
+      { itemId: string; slug: string; removed: boolean }
+    >();
+    // D1 caps bound parameters per statement.
+    for (let start = 0; start < collectionRevisionIds.length; start += 50) {
+      for (const revision of await db
+        .select({
+          id: storefrontCollectionItemRevisions.id,
+          itemId: storefrontCollectionItemRevisions.itemId,
+          slug: storefrontCollectionItemRevisions.slug,
+          removed: storefrontCollectionItemRevisions.removed,
+        })
+        .from(storefrontCollectionItemRevisions)
+        .where(
+          inArray(
+            storefrontCollectionItemRevisions.id,
+            collectionRevisionIds.slice(start, start + 50),
+          ),
+        ))
+        collectionRevisions.set(revision.id, revision);
+    }
+    // An item whose revision is gone is left out, as a Page's is.
+    const carriedCollectionItems = collectionItemRows.flatMap((row) => {
+      const revisionId = carried.get(`${COLLECTION_ITEM}:${row.id}`);
+      const revision = revisionId
+        ? collectionRevisions.get(revisionId)
+        : undefined;
+      return revisionId && revision?.itemId === row.id
+        ? [{ ...row, revisionId, slug: revision.slug, removed: revision.removed }]
+        : [];
+    });
+    // Design §10 decision 5: over the limit, the whole site publish (and the
+    // seal of a build for it) fails; nothing is published in part.
+    const publishedPerCollection = new Map<string, number>();
+    for (const item of publishedCollectionEntries(carriedCollectionItems))
+      publishedPerCollection.set(
+        item.collection,
+        (publishedPerCollection.get(item.collection) ?? 0) + 1,
+      );
+    for (const [collection, published] of publishedPerCollection) {
+      if (published > COLLECTION_PUBLISHED_ITEM_LIMIT)
+        throw new Error(
+          `${COLLECTION_PUBLISHED_LIMIT_EXCEEDED}: The collection "${collection}" has ${published} published items; a site publish carries at most ${COLLECTION_PUBLISHED_ITEM_LIMIT} per collection. Unpublish some items and publish again. Nothing was published.`,
+        );
+    }
     const publishedTemplates = templateRows.map((row) => ({
       ...row,
       revisionId: carried.get(`template:${row.id}`) ?? null,
@@ -903,6 +1180,24 @@ export const storefrontContentPublicationDal = {
           createdAt: now,
           updatedAt: now,
         })),
+      ...carriedCollectionItems.map((item) => ({
+        id: crypto.randomUUID(),
+        publicationId,
+        itemType: COLLECTION_ITEM,
+        contentId: item.id,
+        revisionId: item.revisionId,
+        // Frozen like a Page's handle: the collection key and the slug the
+        // revision holds, and whether it is a tombstone. A tombstone is
+        // sealed too, or it would never count as served and a rollback
+        // could not take the unpublish back (design B2).
+        metadata: {
+          collection: item.collection,
+          slug: item.slug,
+          ...(item.removed ? { removed: true as const } : {}),
+        },
+        createdAt: now,
+        updatedAt: now,
+      })),
     ];
 
     return {
@@ -988,6 +1283,9 @@ export const storefrontContentPublicationDal = {
         )
       : isNull(storefrontContentPublicationItems.deletedAt);
 
+    // Documents only. A collection item is not one and is never returned
+    // here: its revision is in neither table joined below
+    // (`listPublishedCollectionData` reads those).
     const [templates, pages] = await Promise.all([
       db
         .select({ document: storefrontThemeTemplateRevisions.document })
@@ -1014,6 +1312,52 @@ export const storefrontContentPublicationDal = {
     ]);
 
     return [...templates, ...pages].map((row) => row.document);
+  },
+
+  /**
+   * The field values of every published collection entry in a publication
+   * (tombstones hold none and are left out), for the two media readers.
+   * Omitting `publicationId` reads every publication, as
+   * `listPublishedDocuments` does.
+   */
+  async listPublishedCollectionData(
+    publicationId?: string,
+  ): Promise<unknown[]> {
+    const db = await getDb();
+    const rows = await db
+      .select({
+        data: storefrontCollectionItemRevisions.data,
+        removed: storefrontCollectionItemRevisions.removed,
+      })
+      .from(storefrontContentPublicationItems)
+      .innerJoin(
+        storefrontCollectionItemRevisions,
+        and(
+          eq(
+            storefrontContentPublicationItems.revisionId,
+            storefrontCollectionItemRevisions.id,
+          ),
+          eq(
+            storefrontContentPublicationItems.contentId,
+            storefrontCollectionItemRevisions.itemId,
+          ),
+        ),
+      )
+      .where(
+        and(
+          sql`${storefrontContentPublicationItems.itemType} = ${COLLECTION_ITEM}`,
+          isNull(storefrontContentPublicationItems.deletedAt),
+          ...(publicationId
+            ? [
+                eq(
+                  storefrontContentPublicationItems.publicationId,
+                  publicationId,
+                ),
+              ]
+            : []),
+        ),
+      );
+    return publishedCollectionEntries(rows).map((row) => row.data);
   },
 
   /**
@@ -1169,7 +1513,7 @@ export const storefrontContentPublicationDal = {
     ]);
     const known = new Map<string, Set<string>>();
     for (const document of documents) collectAssetKeys(document, known);
-    return collectVisitorMediaKeys({
+    const authorised = collectVisitorMediaKeys({
       layoutDocument: asPublishedDocument(layout),
       documents: documents.flatMap((document) => {
         const parsed = asPublishedDocument(document);
@@ -1177,6 +1521,13 @@ export const storefrontContentPublicationDal = {
       }),
       known,
     });
+    // A published collection entry's media, at the version its sealed
+    // revision names. An entry has no sections to hide: every published
+    // entry of the release is readable, so all of its media is. A tombstone
+    // and an unpublished draft are not in this list and authorise nothing.
+    for (const entry of await this.listPublishedCollectionData(publicationId))
+      collectAssetKeys(entry, authorised);
+    return authorised;
   },
 
   /**
@@ -1198,7 +1549,12 @@ export const storefrontContentPublicationDal = {
     if (assetIds.length === 0) return referenced;
 
     const wanted = new Set(assetIds);
-    for (const document of await this.listPublishedDocuments()) {
+    // Collection entries of every publication too: one a rollback can
+    // restore needs its bytes as a Page's does.
+    for (const document of [
+      ...(await this.listPublishedDocuments()),
+      ...(await this.listPublishedCollectionData()),
+    ]) {
       const found = new Map<string, Set<string>>();
       collectAssetKeys(document, found);
       for (const id of found.keys()) if (wanted.has(id)) referenced.add(id);

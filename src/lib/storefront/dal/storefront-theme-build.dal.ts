@@ -1,3 +1,8 @@
+import { parseCollectionsDeclaration } from "../collections/collection-declaration";
+import {
+  assertCollectionPublishLimits,
+  projectCollectionEntries,
+} from "../collections/collection-projection";
 import { getDb } from "@/db";
 import {
   storefrontThemeBuilds,
@@ -69,10 +74,19 @@ function mapRevisionRowToDTO(
 }
 
 export const storefrontThemeBuildDal = {
+  /**
+   * `collectionsDeclarationSource` is the text of the build's source
+   * revision's `src/morph/collections.ts` (null when that revision has no
+   * such file): the publication's collection entries are projected by it and
+   * by nothing else (design B2). Left out, the snapshot carries no
+   * collection data and every collection read of it is refused; only a
+   * caller that validates the publication without building from it may.
+   */
   async readBuildContentSnapshot(data: {
     storefrontId: string;
     themeId: string;
     contentPublicationId?: string | null;
+    collectionsDeclarationSource?: string | null;
   }): Promise<ThemeBuildContentSnapshot | undefined> {
     if (!data.contentPublicationId) return undefined;
     await storefrontContentPublicationDal.assertValidForRelease({
@@ -89,11 +103,27 @@ export const storefrontThemeBuildDal = {
         themeId: data.themeId,
         publication,
       });
+    if (data.collectionsDeclarationSource === undefined) {
+      return {
+        publicationId: publication.id,
+        storefrontId: publication.storefrontId,
+        themeId: data.themeId,
+        documents,
+      };
+    }
+    const collections = projectCollectionEntries(
+      await storefrontContentPublicationDal.readCollectionEntriesForDraft({
+        publication,
+      }),
+      parseCollectionsDeclaration(data.collectionsDeclarationSource),
+    );
+    assertCollectionPublishLimits(collections);
     return {
       publicationId: publication.id,
       storefrontId: publication.storefrontId,
       themeId: data.themeId,
       documents,
+      collections,
     };
   },
 

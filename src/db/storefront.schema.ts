@@ -20,7 +20,7 @@ export type StorefrontThemeStatus = "draft" | "published" | "archived";
 /** Release lifecycle is independent from the production pointer. */
 export type StorefrontReleaseStatus = "available" | "invalidated";
 export type StorefrontContentPublicationItemType =
-  "template" | "page" | "navigation";
+  "template" | "page" | "navigation" | "collection_item";
 export type StorefrontPageStatus = "draft" | "published" | "archived";
 /** What the admin shows for a collection item; never what a build seals. */
 export type StorefrontCollectionItemStatus =

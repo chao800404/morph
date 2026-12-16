@@ -147,7 +147,46 @@ beforeEach(() => {
       item_type text NOT NULL,
       content_id text NOT NULL,
       revision_id text NOT NULL,
+      metadata text,
       deleted_at text
+    );
+    CREATE TABLE storefront_collections (
+      id text PRIMARY KEY NOT NULL,
+      storefront_id text NOT NULL,
+      key text NOT NULL,
+      accepted_schema text NOT NULL,
+      accepted_source_generation integer NOT NULL,
+      schema_generation integer DEFAULT 1 NOT NULL,
+      metadata text,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      deleted_at text
+    );
+    CREATE TABLE storefront_collection_items (
+      id text PRIMARY KEY NOT NULL,
+      storefront_id text NOT NULL,
+      collection_id text NOT NULL,
+      slug text NOT NULL,
+      slug_key text NOT NULL,
+      status text DEFAULT 'draft' NOT NULL,
+      draft_revision_id text,
+      published_revision_id text,
+      created_by text NOT NULL,
+      metadata text,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      deleted_at text
+    );
+    CREATE TABLE storefront_collection_item_revisions (
+      id text PRIMARY KEY NOT NULL,
+      item_id text NOT NULL,
+      version integer NOT NULL,
+      slug text NOT NULL,
+      data text NOT NULL,
+      removed integer DEFAULT false NOT NULL,
+      created_by text NOT NULL,
+      created_at text NOT NULL,
+      published_at text
     );
     CREATE TABLE storefront_releases (
       id text PRIMARY KEY,
