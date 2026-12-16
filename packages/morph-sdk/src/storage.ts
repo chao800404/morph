@@ -11,6 +11,24 @@ function browser() {
   if (typeof window === "undefined")
     throw new MorphError("invalid_request", null);
 }
+/** A refusal, with the service's code for it when the body carries one. */
+async function refused(response: Response) {
+  let reason: string | null = null;
+  try {
+    const data: unknown = await response.json();
+    if (
+      data &&
+      typeof data === "object" &&
+      "code" in data &&
+      typeof data.code === "string" &&
+      /^[a-z][a-z0-9_]{0,63}$/.test(data.code)
+    )
+      reason = data.code;
+  } catch {
+    // Not JSON: the status is all there is.
+  }
+  return new MorphError("store_error", null, response.status, reason);
+}
 async function send(
   path: string,
   method: string,
@@ -26,7 +44,7 @@ async function send(
     headers: { "X-Morph-Request": "1", ...headers },
     body,
   });
-  if (!response.ok) throw new MorphError("store_error", null, response.status);
+  if (!response.ok) throw await refused(response);
   return response;
 }
 function asset(value: unknown): StaffAsset {
@@ -123,8 +141,7 @@ export const storage = {
       redirect: "error",
       referrerPolicy: "no-referrer",
     });
-    if (!response.ok)
-      throw new MorphError("store_error", null, response.status);
+    if (!response.ok) throw await refused(response);
     return response;
   },
 };

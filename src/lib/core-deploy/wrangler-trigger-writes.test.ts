@@ -29,6 +29,8 @@ import {
  *   deploy and an assets-only deploy: the upload completes, `/subdomain` is
  *   told `{enabled:false, previews_enabled:false}`, and not one request goes
  *   to a Custom Domain or Workers Route endpoint;
+ * - a cron trigger (Core's storage sweep): one `PUT /schedules` carrying the
+ *   expression, and still no Custom Domain or Workers Route request;
  * - controls, to show the harness would see a write: a Custom Domain list is a
  *   replace-state changeset plus a records PUT carrying the non-TTY override
  *   flags; a wildcard-only list is a script-level `PUT /routes`; an
@@ -111,6 +113,9 @@ function workersHandler(worker: WorkerState): CustomHandler {
       return worker.routesAuthError
         ? apiError(403, 10000, "Authentication error")
         : ok((JSON.parse(request.body) as Array<{ pattern: string }>).map((r, i) => ({ id: `route-${i}`, ...r })));
+    }
+    if (method === "PUT" && p === `${script}/schedules`) {
+      return ok({ schedules: JSON.parse(request.body) as Array<{ cron: string }> });
     }
     if (method === "GET" && p === "/zones") return ok([{ id: ZONE, name: "example.com" }]);
     return undefined;
@@ -270,6 +275,19 @@ describe("what the pinned Wrangler writes for each route shape", () => {
       expect(bindingRequests(api.requests)).toEqual([]);
     }, 120_000);
   });
+
+  it("a cron trigger: one schedules PUT carrying the expression, and no binding request", async () => {
+    const { code, output, api } = await run({ triggers: { crons: ["*/5 * * * *"] } });
+    expect(code, output).toBe(0);
+    expect(uploaded(api, "script"), output).toBe(true);
+    const schedules = api.requests.filter((r) => /\/schedules$/.test(r.path));
+    expect(schedules.map((r) => `${r.method} ${r.path}`)).toEqual([
+      `PUT /accounts/${ACCOUNT}/workers/scripts/${SCRIPT}/schedules`,
+    ]);
+    expect(JSON.parse(schedules[0]!.body)).toEqual([{ cron: "*/5 * * * *" }]);
+    expect(subdomainBodies(api)).toEqual([{ enabled: false, previews_enabled: false }]);
+    expect(bindingRequests(api.requests)).toEqual([]);
+  }, 120_000);
 
   it("control: a Custom Domain list replaces the Worker's domains, with the non-TTY overrides forced", async () => {
     const { code, output, api } = await run({ routes: [{ pattern: "admin.example.com", custom_domain: true }] });

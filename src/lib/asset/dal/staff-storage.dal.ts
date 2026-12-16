@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
-import { and, eq, gt, lte, asc, sql } from "drizzle-orm";
+import { and, eq, gt, lte, asc, sql, inArray, notInArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { storefrontAssetUploads as uploads } from "@/db/asset.schema";
+import { firstOrNull } from "@/lib/db/single-row";
 
 export type StaffAsset = typeof uploads.$inferSelect;
 type Owner = { storefrontId: string; subject: string };
@@ -47,68 +48,80 @@ export const staffStorageDal = {
     if (created)
       return { kind: "reserved" as const, id: created.id, generation };
     const db = await getDb();
-    const [prior] = await db
-      .select()
-      .from(uploads)
-      .where(and(ownerFilter(owner), eq(uploads.uploadId, file.uploadId)))
-      .limit(1);
+    const prior = firstOrNull(
+      await db
+        .select()
+        .from(uploads)
+        .where(and(ownerFilter(owner), eq(uploads.uploadId, file.uploadId)))
+        .limit(1),
+    );
+    // No row and no insert: only the capacity conditions can have refused it.
+    if (!prior) return { kind: "quota" as const };
     if (
-      prior &&
-      (prior.bytes !== file.bytes ||
-        prior.digest !== file.digest ||
-        prior.mime !== file.mime)
+      prior.bytes !== file.bytes ||
+      prior.digest !== file.digest ||
+      prior.mime !== file.mime
     )
       return { kind: "conflict" as const };
-    if (prior?.state === "ready")
-      return { kind: "replay" as const, row: prior };
-    return {
-      kind:
-        !prior || prior.state === "released"
-          ? ("quota" as const)
-          : ("conflict" as const),
-    };
+    if (prior.state === "ready") return { kind: "replay" as const, row: prior };
+    if (prior.state === "released") return { kind: "quota" as const };
+    // The same file under the same ID, not settled yet. Past its deadline the
+    // attempt is dead and the caller may reclaim it; before it, it is running.
+    if (prior.state === "reserved" || prior.state === "cleaning")
+      return prior.deadline !== null && prior.deadline <= now
+        ? { kind: "expired" as const, generation: prior.generation }
+        : { kind: "busy" as const };
+    // Deleted or purged: the ID was used up by a file that is gone.
+    return { kind: "conflict" as const };
   },
   async commit(id: string, generation: string, now: number) {
     const db = await getDb();
-    const [row] = await db
-      .update(uploads)
-      .set({ state: "ready", deadline: null })
-      .where(
-        and(
-          eq(uploads.id, id),
-          eq(uploads.generation, generation),
-          eq(uploads.state, "reserved"),
-          gt(uploads.deadline, now),
-        ),
-      )
-      .returning();
-    return row;
+    return firstOrNull(
+      await db
+        .update(uploads)
+        .set({ state: "ready", deadline: null })
+        .where(
+          and(
+            eq(uploads.id, id),
+            eq(uploads.generation, generation),
+            eq(uploads.state, "reserved"),
+            gt(uploads.deadline, now),
+          ),
+        )
+        .returning(),
+    );
   },
   async get(owner: Owner, id: string) {
     const db = await getDb();
-    const [row] = await db
-      .select()
-      .from(uploads)
-      .where(
-        and(ownerFilter(owner), eq(uploads.id, id), eq(uploads.state, "ready")),
-      )
-      .limit(1);
-    return row;
+    return firstOrNull(
+      await db
+        .select()
+        .from(uploads)
+        .where(
+          and(
+            ownerFilter(owner),
+            eq(uploads.id, id),
+            eq(uploads.state, "ready"),
+          ),
+        )
+        .limit(1),
+    );
   },
   async signedCandidate(site: string, id: string) {
     const db = await getDb();
-    const [row] = await db
-      .select()
-      .from(uploads)
-      .where(
-        and(
-          eq(uploads.id, id),
-          eq(uploads.storefrontId, site),
-          eq(uploads.state, "ready"),
-        ),
-      )
-      .limit(1);
-    return row;
+    return firstOrNull(
+      await db
+        .select()
+        .from(uploads)
+        .where(
+          and(
+            eq(uploads.id, id),
+            eq(uploads.storefrontId, site),
+            eq(uploads.state, "ready"),
+          ),
+        )
+        .limit(1),
+    );
   },
   async list(owner: Owner, after: string, deleted: boolean) {
     const db = await getDb();
@@ -133,24 +146,26 @@ export const staffStorageDal = {
     version: number,
   ) {
     const db = await getDb();
-    const [row] = await db
-      .update(uploads)
-      .set({
-        state: restore ? "ready" : "deleted",
-        deadline: restore ? null : now + retentionMs,
-        version: sql`${uploads.version}+1`,
-      })
-      .where(
-        and(
-          ownerFilter(owner),
-          eq(uploads.id, id),
-          eq(uploads.state, restore ? "deleted" : "ready"),
-          restore ? gt(uploads.deadline, now) : undefined,
-          eq(uploads.version, version),
-        ),
-      )
-      .returning({ id: uploads.id });
-    return !!row;
+    const row = firstOrNull(
+      await db
+        .update(uploads)
+        .set({
+          state: restore ? "ready" : "deleted",
+          deadline: restore ? null : now + retentionMs,
+          version: sql`${uploads.version}+1`,
+        })
+        .where(
+          and(
+            ownerFilter(owner),
+            eq(uploads.id, id),
+            eq(uploads.state, restore ? "deleted" : "ready"),
+            restore ? gt(uploads.deadline, now) : undefined,
+            eq(uploads.version, version),
+          ),
+        )
+        .returning({ id: uploads.id }),
+    );
+    return row !== null;
   },
   async due(now: number) {
     const db = await getDb();
@@ -164,40 +179,69 @@ export const staffStorageDal = {
   async claim(generation: string, now: number, abort = false) {
     const db = await getDb();
     const lease = crypto.randomUUID();
-    const [row] = await db
-      .update(uploads)
-      .set({
-        state: sql`case when ${uploads.state} in ('deleted','purging') then 'purging' else 'cleaning' end`,
-        deadline: now + leaseMs,
-        lease,
-      })
-      .where(
-        and(
-          eq(uploads.generation, generation),
-          abort ? eq(uploads.state, "reserved") : lte(uploads.deadline, now),
-        ),
-      )
-      .returning();
-    return row;
+    return firstOrNull(
+      await db
+        .update(uploads)
+        .set({
+          state: sql`case when ${uploads.state} in ('deleted','purging') then 'purging' else 'cleaning' end`,
+          deadline: now + leaseMs,
+          lease,
+        })
+        .where(
+          and(
+            eq(uploads.generation, generation),
+            abort ? eq(uploads.state, "reserved") : lte(uploads.deadline, now),
+          ),
+        )
+        .returning(),
+    );
   },
+  /**
+   * Ends a cleanup under its lease. Answers how many times this row's cleanup
+   * has now failed: 0 after a success, or when the lease was no longer held.
+   */
   async settle(row: StaffAsset, success: boolean) {
     const db = await getDb();
     if (!row.lease) throw Error("No cleanup lease");
     const next =
       row.state === "purging" ? ("purged" as const) : ("released" as const);
-    await db
-      .update(uploads)
-      .set(
-        success
-          ? { state: next, lease: null, deadline: null }
-          : { failures: sql`${uploads.failures}+1` },
-      )
+    const settled = firstOrNull(
+      await db
+        .update(uploads)
+        .set(
+          success
+            ? { state: next, lease: null, deadline: null }
+            : { failures: sql`${uploads.failures}+1` },
+        )
+        .where(
+          and(
+            eq(uploads.generation, row.generation),
+            eq(uploads.lease, row.lease),
+            eq(uploads.state, row.state),
+          ),
+        )
+        .returning({ failures: uploads.failures }),
+    );
+    return success || !settled ? 0 : settled.failures;
+  },
+  /**
+   * Of these generations, the ones whose object must stay: a row exists and
+   * still charges capacity. A generation is written to R2 only after its row
+   * exists, and a row takes a new generation only once released, so one that
+   * is absent here, released or purged can never become readable.
+   */
+  async held(generations: string[]) {
+    if (generations.length === 0) return [];
+    const db = await getDb();
+    const rows = await db
+      .select({ generation: uploads.generation })
+      .from(uploads)
       .where(
         and(
-          eq(uploads.generation, row.generation),
-          eq(uploads.lease, row.lease),
-          eq(uploads.state, row.state),
+          inArray(uploads.generation, generations),
+          notInArray(uploads.state, ["released", "purged"]),
         ),
       );
+    return rows.map((row) => row.generation);
   },
 };

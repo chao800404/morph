@@ -34,6 +34,7 @@ beforeAll(async () => {
       name: "staff-storage-test",
       compatibility_date: "2025-09-02",
       r2_buckets: [{ binding: "R2_BUCKET", bucket_name: "staff-storage" }],
+      kv_namespaces: [{ binding: "KV", id: "staff-storage-kv" }],
       d1_databases: [
         {
           binding: "DATABASE",
@@ -70,8 +71,10 @@ beforeAll(async () => {
         return bucket.put(key, data, options);
       },
       get: (key: string) => bucket.get(key),
-      delete: (key: string) => bucket.delete(key),
+      delete: (keys: string | string[]) => bucket.delete(keys),
+      list: (options: R2ListOptions) => bucket.list(options),
     },
+    KV: (proxy.env as { KV: KVNamespace }).KV,
     BETTER_AUTH_SECRET: "fixture-storage-signing-secret-00000000",
   });
 }, 120_000);
@@ -168,10 +171,28 @@ function action(
 ) {
   return call(
     site,
-    new Request(endpoint + name + "?id=" + id + "&version=" + version, { method, headers }),
+    new Request(endpoint + name + "?id=" + id + "&version=" + version, {
+      method,
+      headers,
+    }),
     owner,
   );
 }
+const objectKey = (generation: string) => "private/staff-assets/" + generation;
+const upload = (uploadId: string) => ({
+  bytes: 32,
+  uploadId,
+  mime: "image/png",
+  digest: digest(png),
+});
+const generationOf = async (id: string) =>
+  (await d1
+    .prepare("SELECT generation FROM storefront_asset_uploads WHERE id=?")
+    .bind(id)
+    .first<{ generation: string }>())!.generation;
+const code = async (response: Response) =>
+  ((await response.json()) as { code: string }).code;
+
 describe("staff storage with D1 and R2", () => {
   it("reserves before writing and refuses exactly one upload when one byte short", async () => {
     const site = "race";
@@ -211,18 +232,23 @@ describe("staff storage with D1 and R2", () => {
   });
   it("requires a valid length and matching file type and releases failed writes", async () => {
     const site = "bad";
-    expect((await put(site, "bad-file", new Uint8Array(32))).status).toBe(415);
+    // One ID per file: a failed attempt still binds its ID to that file.
+    const header = await put(site, "bad-header", new Uint8Array(32));
+    expect([header.status, await code(header)]).toEqual([415, "invalid_file"]);
     expect(
-      (await put(site, "bad-file", png, { "content-length": "50000001" }))
+      (await put(site, "bad-large", png, { "content-length": "50000001" }))
         .status,
     ).toBe(413);
-    expect(
-      (await put(site, "bad-file", png, { "content-length": "33" })).ok,
-    ).toBe(false);
-    expect(
-      (await put(site, "bad-file", png, { "x-morph-sha256": "f".repeat(64) }))
-        .ok,
-    ).toBe(false);
+    const short = await put(site, "bad-short", png, {
+      "content-length": "33",
+    });
+    expect([short.status, await code(short)]).toEqual([415, "invalid_file"]);
+    // A wrong digest is the caller's mistake: retrying the same bytes cannot
+    // succeed, so it is not a 503.
+    const wrong = await put(site, "bad-digest", png, {
+      "x-morph-sha256": "f".repeat(64),
+    });
+    expect([wrong.status, await code(wrong)]).toEqual([400, "digest_mismatch"]);
     expect(await usage(site)).toBe(0);
   });
   it("undoes an R2 success if the D1 commit aborts and lets the same ID retry", async () => {
@@ -258,15 +284,38 @@ describe("staff storage with D1 and R2", () => {
         audit: vi.fn(),
       });
     expect(new Uint8Array(await (await download()).arrayBuffer())).toEqual(png);
+    // Another owner, or the same owner on another site, cannot delete it.
+    expect((await action(site, "delete", id, "POST", "other")).status).toBe(
+      409,
+    );
+    expect((await action("other", "delete", id)).status).toBe(409);
+    expect((await download()).status).toBe(200);
     expect((await action(site, "delete", id)).status).toBe(204);
     expect((await download()).status).toBe(404);
     expect(await usage(site)).toBe(32);
     expect((await put(site, "object-y")).status).toBe(429);
+    // Nor restore it, with the version that would work for its owner.
+    expect((await action(site, "restore", id, "POST", "other", 2)).status).toBe(
+      409,
+    );
+    expect(
+      (await action("other", "restore", id, "POST", "user-a", 2)).status,
+    ).toBe(409);
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM storefront_asset_uploads WHERE id=? AND state='deleted' AND version=2",
+        id,
+      ),
+    ).toBe(1);
     expect((await action(site, "restore", id)).status).toBe(409);
-    expect((await action(site, "restore", id, "POST", "user-a", 2)).status).toBe(204);
+    expect(
+      (await action(site, "restore", id, "POST", "user-a", 2)).status,
+    ).toBe(204);
     expect((await download()).status).toBe(404);
     expect((await action(site, "delete", id)).status).toBe(409);
-    expect((await action(site, "delete", id, "POST", "user-a", 3)).status).toBe(204);
+    expect((await action(site, "delete", id, "POST", "user-a", 3)).status).toBe(
+      204,
+    );
     const { sweepStaffStorage } = await import("./staff-storage");
     await sweepStaffStorage(Date.now() + 29 * 86400000);
     expect(await usage(site)).toBe(32);
@@ -275,7 +324,9 @@ describe("staff storage with D1 and R2", () => {
       sweepStaffStorage(Date.now() + 31 * 86400000),
     ]);
     expect(await usage(site)).toBe(0);
-    expect((await action(site, "restore", id, "POST", "user-a", 4)).status).toBe(409);
+    expect(
+      (await action(site, "restore", id, "POST", "user-a", 4)).status,
+    ).toBe(409);
   });
 });
 
@@ -340,9 +391,7 @@ describe("cleanup and retry fencing on D1", () => {
     const retry = await dal.reserve(owner, input, now + 1300001);
     if (retry.kind !== "reserved") throw Error("retry failed");
     expect(retry.generation).not.toBe(old.generation);
-    expect(
-      await dal.commit(old.id, old.generation, now + 1300010),
-    ).toBeUndefined();
+    expect(await dal.commit(old.id, old.generation, now + 1300010)).toBeNull();
     await dal.settle(claims.find(Boolean)!, true);
     expect(await usage(owner.storefrontId)).toBe(32);
     expect(
@@ -362,19 +411,168 @@ describe("cleanup and retry fencing on D1", () => {
       .mockRejectedValue(new Error("offline"));
     const alert = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      for (let attempt = 0; attempt < 3; attempt++)
+      const alerts = () =>
+        alert.mock.calls.filter(
+          ([message]) => message === "[staff-storage] repeated cleanup failure",
+        );
+      for (let attempt = 0; attempt < 2; attempt++)
         await sweepStaffStorage(when + attempt * 360000);
-      expect(alert).toHaveBeenCalledWith(
-        "[staff-storage] repeated cleanup failure",
-        { id },
-      );
+      expect(alerts()).toEqual([]);
+      // The third failure raises the alert, and later ones do not repeat it.
+      for (let attempt = 2; attempt < 5; attempt++)
+        await sweepStaffStorage(when + attempt * 360000);
+      expect(alerts()).toEqual([
+        ["[staff-storage] repeated cleanup failure", { id }],
+      ]);
       expect(await usage(site)).toBe(32);
     } finally {
       fail.mockRestore();
       alert.mockRestore();
     }
-    await sweepStaffStorage(when + 4 * 360000);
+    await sweepStaffStorage(when + 6 * 360000);
     expect(await usage(site)).toBe(0);
+  });
+  it("reclaims an expired reservation inline so the same ID retries before any sweep", async () => {
+    const { staffStorageDal: dal } = await import("./dal/staff-storage.dal");
+    const owner = { storefrontId: "expired", subject: "user-a" };
+    // An attempt that died 16 minutes ago, leaving a partial object behind.
+    const dead = await dal.reserve(
+      owner,
+      upload("stale"),
+      Date.now() - 16 * 60000,
+    );
+    if (dead.kind !== "reserved") throw Error("reservation failed");
+    await bucket.put(objectKey(dead.generation), png);
+    const retry = await put(owner.storefrontId, "stale");
+    expect(retry.status).toBe(201);
+    expect(await bucket.head(objectKey(dead.generation))).toBeNull();
+    expect(await usage(owner.storefrontId)).toBe(32);
+    // The dead attempt can no longer commit or refund.
+    expect(await dal.commit(dead.id, dead.generation, Date.now())).toBeNull();
+    expect(await dal.claim(dead.generation, Date.now(), true)).toBeNull();
+    const replay = await put(owner.storefrontId, "stale");
+    expect(replay.status).toBe(200);
+  });
+  it("keeps an expired reservation charged when its cleanup fails, and reports it as in progress", async () => {
+    const { staffStorageDal: dal } = await import("./dal/staff-storage.dal");
+    const owner = { storefrontId: "expired-offline", subject: "user-a" };
+    const dead = await dal.reserve(
+      owner,
+      upload("stale"),
+      Date.now() - 16 * 60000,
+    );
+    if (dead.kind !== "reserved") throw Error("reservation failed");
+    const fail = vi
+      .spyOn(env.R2_BUCKET, "delete")
+      .mockRejectedValue(new Error("offline"));
+    try {
+      const retry = await put(owner.storefrontId, "stale");
+      expect([retry.status, await code(retry)]).toEqual([
+        409,
+        "upload_in_progress",
+      ]);
+      expect(await usage(owner.storefrontId)).toBe(32);
+    } finally {
+      fail.mockRestore();
+    }
+  });
+  it("tells a retry during processing apart from the same ID with a different file", async () => {
+    const { staffStorageDal: dal } = await import("./dal/staff-storage.dal");
+    const owner = { storefrontId: "busy", subject: "user-a" };
+    const live = await dal.reserve(owner, upload("busy-id"), Date.now());
+    if (live.kind !== "reserved") throw Error("reservation failed");
+    const same = await put(owner.storefrontId, "busy-id");
+    expect([same.status, await code(same)]).toEqual([
+      409,
+      "upload_in_progress",
+    ]);
+    const different = await put(
+      owner.storefrontId,
+      "busy-id",
+      new Uint8Array([...png, 1]),
+    );
+    expect([different.status, await code(different)]).toEqual([
+      409,
+      "upload_conflict",
+    ]);
+    // Neither answer disturbed the attempt that is still running.
+    expect(await usage(owner.storefrontId)).toBe(32);
+    expect(await dal.commit(live.id, live.generation, Date.now())).toBeTruthy();
+  });
+  it("reconciles late orphan objects in bounded pages and never removes a live generation", async () => {
+    const { staffStorageDal: dal } = await import("./dal/staff-storage.dal");
+    const { sweepStaffStorage, reconcileStaffObjects } =
+      await import("./staff-storage");
+    const owner = { storefrontId: "orphans", subject: "user-a" };
+    const site = owner.storefrontId;
+    // A released attempt whose R2 write landed after its cleanup.
+    const late = await dal.reserve(owner, upload("late"), Date.now());
+    if (late.kind !== "reserved") throw Error("reservation failed");
+    const claimed = await dal.claim(late.generation, Date.now(), true);
+    await dal.settle(claimed!, true);
+    // Live generations: reserved, ready, and deleted inside retention.
+    const reserved = await dal.reserve(owner, upload("held"), Date.now());
+    if (reserved.kind !== "reserved") throw Error("reservation failed");
+    const ready = (await (await put(site, "kept")).json()) as { id: string };
+    const trashed = (await (await put(site, "trash")).json()) as {
+      id: string;
+    };
+    expect((await action(site, "delete", trashed.id)).status).toBe(204);
+    const live = [
+      reserved.generation,
+      await generationOf(ready.id),
+      await generationOf(trashed.id),
+    ];
+    const orphans = [late.generation, crypto.randomUUID()];
+    const plant = async () => {
+      for (const generation of [...orphans, reserved.generation])
+        await bucket.put(objectKey(generation), png);
+    };
+    const present = async (generations: string[]) =>
+      Promise.all(
+        generations.map(async (g) => !!(await bucket.head(objectKey(g)))),
+      );
+    await plant();
+
+    // One sweep covers a bucket smaller than a page.
+    await sweepStaffStorage();
+    expect(await present(orphans)).toEqual([false, false]);
+    expect(await present(live)).toEqual([true, true, true]);
+    expect(await usage(site)).toBe(96);
+
+    // Bounded: two keys a run, resuming where the last run stopped.
+    await plant();
+    const total = (await bucket.list({ prefix: "private/staff-assets/" }))
+      .objects.length;
+    expect(total).toBeGreaterThan(4);
+    const list = vi.spyOn(env.R2_BUCKET, "list");
+    try {
+      const starts: string[] = [];
+      let examined = 0;
+      for (let run = 0; run < Math.ceil(total / 2); run++) {
+        const page = await reconcileStaffObjects(2);
+        expect(page.examined).toBeLessThanOrEqual(2);
+        examined += page.examined;
+        const options = list.mock.calls.at(-1)![0]!;
+        expect(options.limit).toBe(2);
+        starts.push(options.startAfter ?? "");
+      }
+      expect(list).toHaveBeenCalledTimes(Math.ceil(total / 2));
+      expect(examined).toBe(total);
+      // Each run began after the previous run's last key.
+      expect(new Set(starts).size).toBe(starts.length);
+      expect([...starts].sort()).toEqual(starts);
+    } finally {
+      list.mockRestore();
+    }
+    expect(await present(orphans)).toEqual([false, false]);
+    expect(await present(live)).toEqual([true, true, true]);
+    // A rerun over a clean bucket removes nothing.
+    expect((await reconcileStaffObjects()).removed).toBe(0);
+    expect(await present(live)).toEqual([true, true, true]);
+    expect(
+      await dal.commit(reserved.id, reserved.generation, Date.now()),
+    ).toBeTruthy();
   });
   it("does not remove an object when the commit succeeded but its reply was lost", async () => {
     const { staffStorageDal: dal } = await import("./dal/staff-storage.dal");
@@ -405,33 +603,84 @@ describe("cleanup and retry fencing on D1", () => {
   });
 });
 
-it("refuses missing versions and does not issue private URLs to another tenant",async()=>{
- const site="versions";
- const {id}=await (await put(site,"v1")).json() as {id:string};
- const res=await call(site,new Request(endpoint+"delete?id="+id,{method:"POST",headers}));
- expect(res.status).toBe(400);
- const {url}=await (await action(site,"url",id,"GET")).json() as {url:string};
- for(const [siteId,host] of [["different",origin],[site,"https://another.example.test"]] as const){
- const wrong=await dispatchApi(new Request(new URL(url,host)),{storefrontId:siteId,audit:vi.fn()});
- expect(wrong.status).toBe(404);
- }
- const list=await (await call(site,new Request(endpoint+"list",{headers}))).json();
- expect(list).toEqual({items:[{id,version:1,bytes:32,mime:"image/png"}],next:null});
- const original=Date.now();
- const clock=vi.spyOn(Date,"now").mockReturnValue(original+61000);
- try{
- expect((await dispatchApi(new Request(new URL(url,origin)),{storefrontId:site,audit:vi.fn()})).status).toBe(404);
- }finally{clock.mockRestore()}
+it("refuses missing versions and does not issue private URLs to another tenant", async () => {
+  const site = "versions";
+  const { id } = (await (await put(site, "v1")).json()) as { id: string };
+  const res = await call(
+    site,
+    new Request(endpoint + "delete?id=" + id, { method: "POST", headers }),
+  );
+  expect(res.status).toBe(400);
+  const { url } = (await (await action(site, "url", id, "GET")).json()) as {
+    url: string;
+  };
+  for (const [siteId, host] of [
+    ["different", origin],
+    [site, "https://another.example.test"],
+  ] as const) {
+    const wrong = await dispatchApi(new Request(new URL(url, host)), {
+      storefrontId: siteId,
+      audit: vi.fn(),
+    });
+    expect(wrong.status).toBe(404);
+  }
+  const list = await (
+    await call(site, new Request(endpoint + "list", { headers }))
+  ).json();
+  expect(list).toEqual({
+    items: [{ id, version: 1, bytes: 32, mime: "image/png" }],
+    next: null,
+  });
+  const original = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(original + 61000);
+  try {
+    expect(
+      (
+        await dispatchApi(new Request(new URL(url, origin)), {
+          storefrontId: site,
+          audit: vi.fn(),
+        })
+      ).status,
+    ).toBe(404);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
-it("denies uploads before storage on missing length, missing scope or preview",async()=>{
- const source=()=>new Request(endpoint+"put",{method:"PUT",headers,body:png});
- expect((await call("none",source())).status).toBe(411);
- const audit=vi.fn();
- expect((await dispatchApi(source(),{storefrontId:"none",audit})).status).toBe(401);
- expect((await dispatchApi(source(),{storefrontId:"none",audit,preview:true})).status).toBe(403);
- expect((await dispatchApi(source(),{storefrontId:"none",audit,verify:async()=>({kind:"cookie",credentialId:"fixture",storefrontId:"none",subject:"x",expiresAt:Date.now()+60000,scopes:["storage:read"]})})).status).toBe(403);
- expect(await usage("none")).toBe(0);
+it("denies uploads before storage on missing length, missing scope or preview", async () => {
+  const source = () =>
+    new Request(endpoint + "put", { method: "PUT", headers, body: png });
+  expect((await call("none", source())).status).toBe(411);
+  const audit = vi.fn();
+  expect(
+    (await dispatchApi(source(), { storefrontId: "none", audit })).status,
+  ).toBe(401);
+  expect(
+    (
+      await dispatchApi(source(), {
+        storefrontId: "none",
+        audit,
+        preview: true,
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await dispatchApi(source(), {
+        storefrontId: "none",
+        audit,
+        verify: async () => ({
+          kind: "cookie",
+          credentialId: "fixture",
+          storefrontId: "none",
+          subject: "x",
+          expiresAt: Date.now() + 60000,
+          scopes: ["storage:read"],
+        }),
+      })
+    ).status,
+  ).toBe(403);
+  expect(await usage("none")).toBe(0);
 });
 
 describe("staff storage with real PR-2 staff sign-in on D1", () => {
@@ -455,7 +704,12 @@ describe("staff storage with real PR-2 staff sign-in on D1", () => {
         .prepare(
           "INSERT INTO users (id,name,email,role,updated_at) VALUES (?,?,?,'admin',?)",
         )
-        .bind(session.userId, "Storage Admin", "storage-admin@example.test", now),
+        .bind(
+          session.userId,
+          "Storage Admin",
+          "storage-admin@example.test",
+          now,
+        ),
       d1
         .prepare(
           "INSERT INTO sessions (id,user_id,token,expires_at,updated_at) VALUES (?,?,?,?,?)",
@@ -570,13 +824,16 @@ describe("staff storage with real PR-2 staff sign-in on D1", () => {
 
     // Wrong host with the real grant cookie is rejected.
     const wrongHost = await send(
-      new Request("https://other-host.example.test/__morph/api/v1/storage/list", {
-        headers: {
-          cookie: grant,
-          origin: "https://other-host.example.test",
-          "X-Morph-Request": "1",
+      new Request(
+        "https://other-host.example.test/__morph/api/v1/storage/list",
+        {
+          headers: {
+            cookie: grant,
+            origin: "https://other-host.example.test",
+            "X-Morph-Request": "1",
+          },
         },
-      }),
+      ),
     );
     expect(wrongHost.status).toBe(401);
 
@@ -610,7 +867,9 @@ describe("staff storage with real PR-2 staff sign-in on D1", () => {
       }),
     );
     expect(del.status).toBe(204);
-    expect((await send(new Request(new URL(url, staffOrigin)))).status).toBe(404);
+    expect((await send(new Request(new URL(url, staffOrigin)))).status).toBe(
+      404,
+    );
     expect(await usage(site)).toBe(32);
 
     // Restore makes a fresh signed URL work again.
@@ -645,7 +904,9 @@ describe("staff storage with real PR-2 staff sign-in on D1", () => {
     expect(
       (
         await send(
-          new Request(staffEndpoint + "list", { headers: authedHeaders(grant) }),
+          new Request(staffEndpoint + "list", {
+            headers: authedHeaders(grant),
+          }),
         )
       ).status,
     ).toBe(401);

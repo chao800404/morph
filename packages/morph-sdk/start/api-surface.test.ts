@@ -192,6 +192,7 @@ describe("@morph/sdk public surface", () => {
     expectTypeOf<MorphError["code"]>().toEqualTypeOf<MorphErrorCode>();
     expectTypeOf<MorphError["resource"]>().toEqualTypeOf<MorphErrorResource>();
     expectTypeOf<MorphError["status"]>().toEqualTypeOf<number | null>();
+    expectTypeOf<MorphError["reason"]>().toEqualTypeOf<string | null>();
     expectTypeOf<MorphErrorResource>().toEqualTypeOf<
       "page" | "product" | null
     >();

@@ -9,7 +9,11 @@ import {
   staffMime,
   uploadObject,
   deleteObject,
+  deleteObjects,
+  listObjects,
   readObject,
+  reconcileCursor,
+  DigestMismatch,
   InvalidAsset,
 } from "./staff-object-store";
 
@@ -22,18 +26,42 @@ const describeAsset = ({ id, bytes, mime, version }: StaffAsset) => ({
   mime,
   version,
 });
+// The cleanup failure of one object that raises the alert. Raised on exactly
+// that failure, not on each one after it.
+const alertAfterFailures = 3;
 async function clean(generation: string, now: number, abort = false) {
   const row = await dal.claim(generation, now, abort);
   if (!row) return;
   try {
     await deleteObject(generation);
   } catch {
-    await dal.settle(row, false);
-    if (row.failures >= 2)
+    if ((await dal.settle(row, false)) === alertAfterFailures)
       console.error("[staff-storage] repeated cleanup failure", { id: row.id });
     return;
   }
   await dal.settle(row, true);
+}
+
+// One D1 statement binds at most 100 parameters, and one run reads one page.
+const reconcilePage = 90;
+/**
+ * Removes objects no row accounts for: an R2 write that landed after its
+ * attempt was cleaned up and released. One page of the private prefix a run,
+ * resuming after the last key the previous run examined and starting over at
+ * the end. Deleting is repeatable, and the position moves only after the
+ * page's deletions succeeded, so an interrupted run repeats its page.
+ */
+export async function reconcileStaffObjects(limit = reconcilePage) {
+  const after = await reconcileCursor.read();
+  // Listed before D1 is asked: every object seen already had its row.
+  const page = await listObjects(after, Math.min(limit, reconcilePage));
+  const held = new Set(await dal.held(page.generations));
+  const orphans = page.generations.filter((each) => !held.has(each));
+  if (orphans.length > 0) await deleteObjects(orphans);
+  const last = page.generations.at(-1);
+  if (page.more && last) await reconcileCursor.write(last);
+  else if (after) await reconcileCursor.clear();
+  return { examined: page.generations.length, removed: orphans.length };
 }
 export async function sweepStaffStorage(now = Date.now()) {
   for (const row of await dal.due(now)) {
@@ -42,6 +70,11 @@ export async function sweepStaffStorage(now = Date.now()) {
     } catch {
       console.error("[staff-storage] cleanup unavailable");
     }
+  }
+  try {
+    await reconcileStaffObjects();
+  } catch {
+    console.error("[staff-storage] reconcile unavailable");
   }
 }
 
@@ -67,14 +100,22 @@ export async function reserveUpload(viewer: StaffPrincipal, request: Request) {
     !/^[a-zA-Z0-9_-]{1,96}$/.test(uploadId)
   )
     return failure(400, "invalid_upload");
-  const held = await dal.reserve(
-    viewer,
-    { bytes, mime, digest, uploadId },
-    Date.now(),
-  );
+  const file = { bytes, mime, digest, uploadId };
+  let held = await dal.reserve(viewer, file, Date.now());
+  if (held.kind === "expired") {
+    // A dead attempt must not refuse its own retry until the next sweep.
+    // Claim it as the sweeper would, by generation and only past its
+    // deadline, then ask once more. If the object could not be removed the
+    // row stays charged and the retry is told the upload is in progress.
+    await clean(held.generation, Date.now());
+    held = await dal.reserve(viewer, file, Date.now());
+  }
   if (held.kind === "quota") return failure(429, "quota_unavailable");
   if (held.kind === "replay") return Response.json(describeAsset(held.row));
-  if (held.kind !== "reserved") return failure(409, "upload_conflict");
+  // A different file under a used ID is refused for good; the same file
+  // still being processed is worth asking about again.
+  if (held.kind === "conflict") return failure(409, "upload_conflict");
+  if (held.kind !== "reserved") return failure(409, "upload_in_progress");
   const { generation, id } = held;
   return async () => {
     try {
@@ -87,9 +128,11 @@ export async function reserveUpload(viewer: StaffPrincipal, request: Request) {
       // An uncertain commit is not permission to delete. Claim only this
       // generation while still reserved. Otherwise a retry can read the result.
       await clean(generation, Date.now(), true);
-      return error instanceof InvalidAsset
-        ? failure(415, "invalid_file")
-        : failure(503, "upload_failed");
+      if (error instanceof InvalidAsset) return failure(415, "invalid_file");
+      // Sending the same bytes again cannot succeed, so not a 503.
+      if (error instanceof DigestMismatch)
+        return failure(400, "digest_mismatch");
+      return failure(503, "upload_failed");
     }
     // A lease expired while R2 was finishing. A late writer never touches the
     // replacement generation, even if the sweeper already removed this one.
@@ -118,13 +161,7 @@ export function reserveChange(viewer: StaffPrincipal, request: Request) {
   if (!id || !raw || !/^[1-9]\d{0,9}$/.test(raw))
     return failure(400, "invalid_asset");
   return async () =>
-    (await dal.change(
-      viewer,
-      id,
-      restore,
-      Date.now(),
-      Number(raw),
-    ))
+    (await dal.change(viewer, id, restore, Date.now(), Number(raw)))
       ? new Response(null, { status: 204 })
       : failure(409, "version_conflict");
 }

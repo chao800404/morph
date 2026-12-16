@@ -123,7 +123,7 @@ if (!morph.layouts.isHidden(layout, "header")) render(layout.header);
 
 ## Errors
 
-Every failure throws a `MorphError` with a `code`, a `resource` (`"page"`, `"product"`, or `null` for configuration), and the HTTP `status` when there was one.
+Every failure throws a `MorphError` with a `code`, a `resource` (`"page"`, `"product"`, or `null` for configuration), and the HTTP `status` when there was one. A refusal from a `storage` call also carries `reason`: the service's own identifier for it, or `null` (see "Private storefront uploads").
 
 - **Fixed messages.** Messages are written in the SDK. They never carry the response body, the address, the query or the underlying error.
 - **No silent fallback.** No failure falls back to `{}`, an empty page or an empty list.
@@ -233,7 +233,7 @@ This section covers `@morph/sdk` and `@morph/sdk/start`. `start/api-surface.test
 
 - Values:
   - `createMorph(options: MorphOptions): Morph`;
-  - `class MorphError extends Error { code: MorphErrorCode; resource: "page" | "product" | null; status: number | null }`;
+  - `class MorphError extends Error { code: MorphErrorCode; resource: "page" | "product" | null; status: number | null; reason: string | null }`;
   - `isMorphError(value: unknown): value is MorphError`.
 - Types: `Morph`, `MorphFetch`, `MorphLayout` (`= MorphPage`), `MorphLayoutName` (`"default"`), `MorphLayoutReadOptions` (`{ path: string }`), `MorphOptions` (`{ baseUrl: string; fetch?: MorphFetch }`), `MorphPage`, `MorphPageReadOptions` (`{ scope?: "page" }`), `MorphPagination`, `MorphProduct`, `MorphProductAsset`, `MorphProductList`, `MorphProductListItem`, `MorphProductListParams`, `MorphProductResult`, `MorphStoreContext`, `MorphErrorCode`, `MorphErrorResource`.
 - `Morph` methods:
@@ -356,7 +356,21 @@ const deleted = trash.items.find(item => item.id === asset.id);
 if (deleted) await storage.restore(deleted);
 ```
 
-Keep the same upload ID and identical file across retries, including a lost response. Concurrent duplicates can return 409 until the first request settles. A completed retry returns the same asset. Use a new upload ID for new content. The browser computes SHA-256 and supplies the Blob body. The browser manages Content-Length. Core rejects missing or inconsistent lengths and reserves capacity before streaming to R2.
+Keep the same upload ID and identical file across retries, including a lost response. A completed retry returns the same asset. Use a new upload ID for new content.
+
+A refused call throws a `MorphError` with code `store_error`, the HTTP `status`, and the service's identifier in `reason`. Two refusals share status 409 and need different handling:
+
+| `reason`             | Status | Meaning                                                                                   |
+| -------------------- | ------ | ----------------------------------------------------------------------------------------- |
+| `upload_in_progress` | 409    | The same file under this ID is still being processed. Ask again later with the same ID.    |
+| `upload_conflict`    | 409    | This ID already belongs to a different file, or to one since deleted. Use a new upload ID. |
+| `quota_unavailable`  | 429    | The site has no capacity left for this file.                                               |
+| `invalid_file`       | 415    | The bytes are not the declared type or length.                                             |
+| `digest_mismatch`    | 400    | The bytes received do not match the SHA-256 sent. Sending them again will not help.        |
+| `upload_failed`      | 503    | Storage failed. Retry with the same ID.                                                    |
+| `version_conflict`   | 409    | `delete` or `restore` was given a stale version (or a file that is not this user's).       |
+
+`reason` is `null` when the answer carried no identifier. Treat an unknown one as you would its status. The browser computes SHA-256 and supplies the Blob body. The browser manages Content-Length. Core rejects missing or inconsistent lengths and reserves capacity before streaming to R2.
 
 Each list page returns at most 50 entries. Pass the returned `next` cursor as `after` on the next call. Use the current entry version when deleting or restoring. Signed URLs expire in 60 seconds and must be treated as private. Deletion invalidates earlier URLs. Restoring requires requesting a fresh URL.
 
