@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
 import { EDITOR_PATH } from "./helpers";
+import { liveFrame } from "./helpers/astro-d3";
 import {
   BUILDS,
   BUILD_PREVIEW,
@@ -31,9 +32,15 @@ import {
   writeThemeFiles,
 } from "./native-compat";
 import {
+  ASTRO_75_PROJECT_MANIFEST,
+  astro75ProjectFiles,
+} from "../src/lib/storefront/compiler/theme-dependency-install.test-support";
+import {
   ASTRO_PROJECT_PACKAGE_JSON,
   astroConfig,
 } from "../src/lib/storefront/theme-framework/astro-native-prerender.fixtures";
+import { selectThemeToolchain } from "../src/lib/storefront/theme-framework/theme-toolchain-selection";
+import { themeToolchainForFramework } from "../src/lib/storefront/theme-framework/theme-toolchains";
 
 /**
  * G0's acceptance, for an Astro site (docs/astro-theme-plan.md A5): a build
@@ -59,6 +66,16 @@ import {
  *   the sealed content of a static path its own build has
  *   (`NATIVE_PRERENDER_PATH_NOT_SEALED` otherwise; docs/astro-theme-plan.md
  *   4.3), so it is the page whose content it shows.
+ *
+ * The second case is the same site written for Astro 7.5 the way its author
+ * writes it: `astro` 7.5 and `@astrojs/cloudflare` 15 in its own package.json
+ * and package-lock.json, a `cloudflare.config.ts` that names the Worker and
+ * its compatibility date, and no Wrangler file. Its files choose the Astro
+ * 7.5 toolchain (theme-toolchain-selection.ts); the build installs its
+ * lockfile and reads the Cloudflare Build Output; Build Preview, publish and
+ * the storefront serve its server-rendered and its prerendered page; and its
+ * Live Preview, which installs nothing, starts on the packages that build
+ * stored.
  *
  * Container transport only, and the local deployer, as in
  * native-publish-acceptance.spec.ts.
@@ -109,7 +126,7 @@ if (Astro.url.searchParams.get("idle") === "empty") return new Response(null, { 
 if (Astro.url.searchParams.get("idle") === "redirect") return new Response(null, {status:302,headers:{Location:"/astro-check"}});
 const slots = await homeSlots(Astro.request);
 ---
-<html><body><main data-astro-check=${JSON.stringify(marker)} data-home-content={JSON.stringify(slots)}>${marker}</main></body></html>
+<html><body><main data-astro-check=${JSON.stringify(marker)} data-generator={Astro.generator} data-home-content={JSON.stringify(slots)}>${marker}</main></body></html>
 `;
 const SSG_PAGE = `---
 import { homeSlots } from "../morph/astro-acceptance";
@@ -121,6 +138,8 @@ const renderedAt = String(Date.now());
 `;
 const OWN_PATHS = [
   "astro.config.mjs",
+  "cloudflare.config.ts",
+  "package-lock.json",
   "src/morph/astro-acceptance.ts",
   `src/pages${ROUTE}.astro`,
   SSG_FILE,
@@ -138,7 +157,13 @@ const ASTRO_PACKAGE = { path: PACKAGE, content: ASTRO_PROJECT_PACKAGE_JSON };
 let starterPackage: string | null = null;
 async function keepStarterPackage(page: Page) {
   const stored = await readThemeFile(page, scope!, PACKAGE);
-  if (stored !== null && stored !== ASTRO_PROJECT_PACKAGE_JSON) starterPackage = stored;
+  if (
+    stored !== null &&
+    stored !== ASTRO_PROJECT_PACKAGE_JSON &&
+    stored !== ASTRO_75_PROJECT_MANIFEST
+  ) {
+    starterPackage = stored;
+  }
 }
 async function restoreStarterPackage(page: Page) {
   if (starterPackage === null) return { success: true };
@@ -152,6 +177,19 @@ const themeFiles = (marker: string) => [
   { path: SSG_FILE, content: SSG_PAGE },
 ];
 
+/**
+ * The Astro 7.5 project: its own manifest, lockfile and Cloudflare config
+ * (no Wrangler file), with the same pages.
+ */
+const astro75ThemeFiles = (marker: string) => [
+  ...astro75ProjectFiles("morph-astro-75-acceptance"),
+  { path: "src/morph/astro-acceptance.ts", content: READER },
+  { path: `src/pages${ROUTE}.astro`, content: ssrPage(marker) },
+  { path: SSG_FILE, content: SSG_PAGE },
+];
+const ASTRO_74 = themeToolchainForFramework("astro");
+const ASTRO_75 = selectThemeToolchain("astro", astro75ThemeFiles("any"));
+
 const renderedAt = (html: string) =>
   /data-rendered-at="(\d+)"/.exec(html)?.[1] ?? null;
 
@@ -162,7 +200,13 @@ const renderedAt = (html: string) =>
  */
 async function expectServed(
   get: Fetcher,
-  expected: { code: string; content: string; absent: readonly string[] },
+  expected: {
+    code: string;
+    content: string;
+    absent: readonly string[];
+    /** The Astro that rendered the SSR page, as `Astro.generator` begins. */
+    generator?: string;
+  },
 ) {
   const ssr = await get(ROUTE);
   const ssg = await get(SSG_ROUTE);
@@ -172,6 +216,9 @@ async function expectServed(
   expect(ssr.status, ssr.body.slice(0, 500)).toBe(200);
   expect(ssr.body).toContain(`data-astro-check="${expected.code}"`);
   expect(ssr.body, "SSR renders the CMS content").toContain(expected.content);
+  if (expected.generator) {
+    expect(ssr.body).toContain(`data-generator="${expected.generator}`);
+  }
 
   expect(ssg.status, ssg.body.slice(0, 500)).toBe(200);
   expect(ssg.body, "the static page carries the CMS content").toContain(
@@ -221,6 +268,56 @@ async function heroDraft(page: Page) {
   );
 }
 
+/** Builds from the toolbar, in the container, and waits for it to end. */
+async function buildFromToolbar(page: Page) {
+  const build = page.locator("button[data-editor-build-action]");
+  await expect(build).toBeEnabled({ timeout: 30_000 });
+  await build.click();
+  await expect(build).toHaveAttribute("data-build-pending", "true", {
+    timeout: 30_000,
+  });
+  await expect(build).toHaveAttribute("data-build-pending", "false", {
+    timeout: 9 * 60_000,
+  });
+}
+
+/** The newest build, as recorded. */
+async function newestBuild(page: Page) {
+  const listed = (await serverFn(page, BUILDS, "listThemeBuilds", {
+    ...scope!,
+    limit: 1,
+  })) as {
+    success: boolean;
+    data: Array<{
+      id: string;
+      status: string;
+      framework: string | null;
+      toolchainId?: string | null;
+      errorMessage: string | null;
+    }>;
+  };
+  expect(listed.success).toBe(true);
+  return listed.data[0]!;
+}
+
+/** The isolated Build Preview the toolbar build opened, as a fetcher. */
+async function isolatedBuildPreview(page: Page) {
+  const frame = page.locator('iframe[data-build-preview="isolated"]');
+  await expect(frame).toBeVisible({ timeout: 60_000 });
+  const previewHost = new URL((await frame.getAttribute("src"))!).hostname;
+  const isolated = () =>
+    page.frame({ url: (url) => url.hostname === previewHost });
+  await expect.poll(isolated, { timeout: 120_000 }).toBeTruthy();
+  return {
+    frame,
+    isolated,
+    close: async () => {
+      await page.keyboard.press("Escape");
+      await expect(frame).toBeHidden({ timeout: 30_000 });
+    },
+  };
+}
+
 test.describe("an Astro site, from Code to a rolled-back storefront", () => {
   test.describe.configure({ mode: "serial" });
   test.setTimeout(40 * 60_000);
@@ -230,6 +327,16 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     ? storefrontHarness({ scope: scope!, stateDir: STATE_DIR })
     : null;
   let domainId: string | null = null;
+  /** The storefront's local hostname, created once for the cases here. */
+  async function ensureDomain(page: Page) {
+    if (domainId) return;
+    const domain = (await serverFn(page, DOMAINS, "createStorefrontDomain", {
+      storefrontId: scope!.storefrontId,
+      hostname: HOST,
+    })) as { success: boolean; message?: string; data?: { id: string } };
+    expect(domain.success, domain.message).toBe(true);
+    domainId = domain.data!.id;
+  }
   /**
    * The Live Preview runtime the site recorded before this run, which
    * recording it as Astro clears; undefined until that was read.
@@ -354,45 +461,25 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
 
     // 2. Built from the toolbar in the container, sealing draft A; the
     //    isolated Build Preview runs that build and shows A.
-    const build = page.locator("button[data-editor-build-action]");
-    await expect(build).toBeEnabled({ timeout: 30_000 });
-    await build.click();
-    await expect(build).toHaveAttribute("data-build-pending", "true", {
-      timeout: 30_000,
-    });
-    await expect(build).toHaveAttribute("data-build-pending", "false", {
-      timeout: 9 * 60_000,
-    });
+    await buildFromToolbar(page);
     expect(posts.build).toBe(1);
     // The build it made, as recorded: built as Astro, and why not if not.
-    const listed = (await serverFn(page, BUILDS, "listThemeBuilds", {
-      ...scope!,
-      limit: 1,
-    })) as {
-      success: boolean;
-      data: Array<{
-        status: string;
-        framework: string | null;
-        errorMessage: string | null;
-      }>;
-    };
-    expect(listed.success).toBe(true);
-    expect(listed.data[0], JSON.stringify(listed.data[0])).toMatchObject({
+    // A project that names no version stays on the baseline toolchain.
+    const listed = await newestBuild(page);
+    expect(listed, JSON.stringify(listed)).toMatchObject({
       status: "succeeded",
       framework: "astro",
+      toolchainId: ASTRO_74.id,
     });
-    const frame = page.locator('iframe[data-build-preview="isolated"]');
-    await expect(frame).toBeVisible({ timeout: 60_000 });
-    const previewHost = new URL((await frame.getAttribute("src"))!).hostname;
-    const isolated = () =>
-      page.frame({ url: (url) => url.hostname === previewHost });
-    await expect.poll(isolated, { timeout: 120_000 }).toBeTruthy();
+    const { isolated, close: closeBuildPreview } =
+      await isolatedBuildPreview(page);
     await expectServed(
       previewFetcher(() => isolated()!),
       {
         code: v1,
         content: contentA,
         absent: [],
+        generator: "Astro v7.4.",
       },
     );
     // workerd #7597: let the container tunnel expire before the first
@@ -424,8 +511,7 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
       expect(result.nextStatus, first).toBe(200);
       expect(result.body).toContain(v1);
     }
-    await page.keyboard.press("Escape");
-    await expect(frame).toBeHidden({ timeout: 30_000 });
+    await closeBuildPreview();
 
     // 3. Published, reusing that build: the release it shows carries v1
     //    and A, and the storefront serves it.
@@ -435,12 +521,7 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     await shown1.close();
     const release1 = await latestRelease(page, scope!);
     expect((await releaseBuild(release1)).dependency).toBe("dependent");
-    const domain = (await serverFn(page, DOMAINS, "createStorefrontDomain", {
-      storefrontId: scope!.storefrontId,
-      hostname: HOST,
-    })) as { success: boolean; message?: string; data?: { id: string } };
-    expect(domain.success, domain.message).toBe(true);
-    domainId = domain.data!.id;
+    await ensureDomain(page);
 
     const published1 = await serveActiveRelease(contentA, release1, origin);
     const built1 = (await serverFn(page, BUILDS, "getThemeBuild", {
@@ -635,6 +716,179 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
       code: v1,
       content: contentA,
       absent: [v2, contentB, contentC, contentD],
+    });
+  });
+
+  test("builds, publishes and previews an Astro 7.5 site configured by cloudflare.config.ts", async ({
+    page,
+  }) => {
+    const code = `astro75-${randomUUID()}`;
+    const content = `astro75-content-${randomUUID()}`;
+    const draft = `astro75-draft-${randomUUID()}`;
+    const origin = `http://${HOST}:${new URL(test.info().project.use.baseURL!).port}`;
+    const storefront = storefrontFetcher(origin);
+    const { serveActiveRelease, releaseBuild, writeD1 } = harness!;
+    const generator = "Astro v7.5.";
+
+    // The project's own files choose the Astro 7.5 toolchain, not the
+    // baseline one the case above was built on.
+    expect(ASTRO_75.directDependencies.astro).toMatch(/^7\.5\./);
+    expect(ASTRO_75.id).not.toBe(ASTRO_74.id);
+
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const paths = await serverFnPaths(page);
+    const posts = countPosts(page, paths);
+
+    // 0. Recorded as Astro through the product's own write, from recording
+    //    nothing (harness seeding), whatever the case above left.
+    expect(
+      await writeD1(
+        "UPDATE storefront_themes SET framework = NULL WHERE id = ?1 AND storefront_id = ?2",
+        scope!.themeId,
+        scope!.storefrontId,
+      ),
+    ).toBe(1);
+    const before = (await editorContext(page, scope!)) as unknown as {
+      theme: { previewRuntime: string | null };
+    };
+    if (previewRuntimeBefore === undefined) {
+      previewRuntimeBefore = before.theme.previewRuntime;
+    }
+    expect(
+      await serverFn(page, PREVIEW, "setThemeFramework", {
+        ...scope!,
+        framework: "astro",
+        expectedFramework: null,
+      }),
+    ).toMatchObject({ success: true, data: { framework: "astro" } });
+
+    // 1. The project, saved through Code: package.json and package-lock.json
+    //    for Astro 7.5, cloudflare.config.ts, and no Wrangler file.
+    const cleared = await removeThemeFiles(page, scope!, OWN_PATHS);
+    expect(cleared.success, JSON.stringify(cleared)).toBe(true);
+    await keepStarterPackage(page);
+    const files = astro75ThemeFiles(code);
+    expect(files.some((file) => /^wrangler\./.test(file.path))).toBe(false);
+    const saved = await writeThemeFiles(page, scope!, files);
+    expect(saved.success, JSON.stringify(saved)).toBe(true);
+    for (const wrangler of ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]) {
+      expect(await readThemeFile(page, scope!, wrangler), wrangler).toBeNull();
+    }
+    await writeDraftFieldRecordedAsStart(
+      page,
+      scope!,
+      await heroDraft(page),
+      content,
+      harness!,
+      "astro",
+    );
+    await savedField(page, scope!, content);
+    await openEditor(page);
+
+    // 2. Built from the toolbar on the Astro 7.5 toolchain, which installs
+    //    the lockfile and reads the Cloudflare Build Output; the isolated
+    //    Build Preview serves the SSR page and the prerendered page.
+    await buildFromToolbar(page);
+    expect(posts.build).toBe(1);
+    const listed = await newestBuild(page);
+    expect(listed, JSON.stringify(listed)).toMatchObject({
+      status: "succeeded",
+      framework: "astro",
+      toolchainId: ASTRO_75.id,
+    });
+    const { isolated, close: closeBuildPreview } =
+      await isolatedBuildPreview(page);
+    await expectServed(
+      previewFetcher(() => isolated()!),
+      { code, content, absent: [], generator },
+    );
+    await closeBuildPreview();
+
+    // 3. Published, reusing that build; the storefront serves both pages
+    //    from the Worker the platform's own Wrangler runs.
+    const shown = await publishShowingRelease(page);
+    expect(posts.build, "publish reuses the previewed build").toBe(1);
+    await expectServed(shown.fetch, { code, content, absent: [], generator });
+    await shown.close();
+    const release = await latestRelease(page, scope!);
+    expect((await releaseBuild(release)).dependency).toBe("dependent");
+    await ensureDomain(page);
+    const published = await serveActiveRelease(content, release, origin);
+    expect(published.buildId).toBe(listed.id);
+    const built = (await serverFn(page, BUILDS, "getThemeBuild", {
+      ...scope!,
+      buildId: published.buildId,
+    })) as {
+      success: boolean;
+      data: {
+        framework: string | null;
+        compilerId: string;
+        toolchainId?: string | null;
+        manifestJson: {
+          artifactEntry: string;
+          runtime?: { kind: string; workerEntry?: string };
+        };
+      };
+    };
+    expect(built.success).toBe(true);
+    expect(built.data).toMatchObject({
+      framework: "astro",
+      compilerId: "astro-native",
+      toolchainId: ASTRO_75.id,
+    });
+    // The Cloudflare Build Output, read into the layout every release has.
+    expect(built.data.manifestJson.artifactEntry).toBe(
+      "runtime/server/entry.mjs",
+    );
+    expect(built.data.manifestJson.runtime).toMatchObject({
+      kind: "cloudflare-worker",
+      workerEntry: "runtime/server/entry.mjs",
+    });
+    await expectServed(storefront, { code, content, absent: [], generator });
+    expect((await storefront(`/no-such-page-${randomUUID()}`)).status).toBe(
+      404,
+    );
+
+    // 4. The Live Preview: astro dev of Astro 7.5 in the container, on the
+    //    packages that build installed and stored (a preview container
+    //    installs nothing), serving a draft newer than the release.
+    await writeDraftFieldRecordedAsStart(
+      page,
+      scope!,
+      await savedField(page, scope!, content),
+      draft,
+      harness!,
+      "astro",
+    );
+    await openEditor(page);
+    let live = { status: 0, body: "" };
+    await expect
+      .poll(
+        async () => {
+          const frame = await liveFrame(page);
+          // The frame's first document is replaced by the preview's own
+          // page, which ends a fetch made from it: asked again then.
+          live = await frame
+            .evaluate(async (route) => {
+              const response = await fetch(route, { cache: "no-store" });
+              return { status: response.status, body: await response.text() };
+            }, ROUTE)
+            .catch((error: unknown) => ({ status: 0, body: String(error) }));
+          return live.body;
+        },
+        { timeout: 6 * 60_000, intervals: [2_000] },
+      )
+      .toContain(draft);
+    expect(live.status, live.body.slice(0, 500)).toBe(200);
+    expect(live.body).toContain(`data-astro-check="${code}"`);
+    expect(live.body).toContain(`data-generator="${generator}`);
+    expect(live.body).not.toContain(content);
+    // The release is untouched by the draft and by the preview.
+    await expectServed(storefront, {
+      code,
+      content,
+      absent: [draft],
+      generator,
     });
   });
 });

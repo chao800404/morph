@@ -7,7 +7,11 @@ import {
   ASTRO_PROJECT_PACKAGE_JSON,
   astroThemeFiles,
 } from "../theme-framework/astro-native-prerender.fixtures";
-import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
+import {
+  astroCloudflareSetup,
+  themeToolchainForFramework,
+} from "../theme-framework/theme-toolchains";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
 import { serializeCompilerInput } from "./theme-compiler-hasher";
 import {
@@ -16,7 +20,9 @@ import {
   themeNpmrcUse,
 } from "./theme-dependency-install";
 import {
+  ASTRO_75_PROJECT_LOCKFILE,
   THEME_DEPS_LOCKFILE,
+  astro75ProjectFiles,
   editedLockfile,
   editedManifest,
   themeDependencyFixtureFiles,
@@ -645,5 +651,42 @@ describe("what a notice may say of a Theme's .npmrc", () => {
     expect(
       themeNpmrcUse([lock, npmrc("//registry.example/:_authToken=secret-token\n")]),
     ).toBeNull();
+  });
+});
+
+/**
+ * The Astro 7.5 project the container acceptance saves
+ * (e2e/astro-publish-acceptance.spec.ts): its own files choose the toolchain,
+ * and its lockfile is one that toolchain installs.
+ */
+describe("the Astro 7.5 project fixture", () => {
+  const files = astro75ProjectFiles("morph-astro-75-fixture");
+  const toolchain = selectThemeToolchain("astro", files);
+
+  it("is built on the Astro 7.5 toolchain, chosen by its lockfile", () => {
+    expect(toolchain.directDependencies.astro).toMatch(/^7\.5\./);
+    expect(astroCloudflareSetup(toolchain)).toBe("cloudflare-config");
+    expect(toolchain.id).not.toBe(ASTRO.id);
+    expect(files.map((file) => file.path)).not.toContain("wrangler.jsonc");
+  });
+
+  it("installs its lockfile, with the adapter the lockfile holds", () => {
+    const planned = plan(files, toolchain);
+    if (!planned.ok || !planned.install) {
+      throw new Error(planned.ok ? "no install planned" : planned.message);
+    }
+    expect(planned.install.lockfile).toBe(ASTRO_75_PROJECT_LOCKFILE);
+    expect(planned.install.supplyFrom).toBeNull();
+    for (const name of ["astro", "@astrojs/cloudflare", "cf", "vite"]) {
+      expect(planned.install.packageNames).toContain(name);
+    }
+  });
+
+  it("is refused on the Astro 7.4 toolchain, naming the version it holds", () => {
+    const refused = plan(files, ASTRO);
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_THEME_TOOLCHAIN",
+    });
   });
 });
