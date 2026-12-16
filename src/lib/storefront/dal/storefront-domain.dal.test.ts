@@ -89,9 +89,11 @@ describe("storefrontDomainDal route_state lifecycle", () => {
       ]),
     );
 
+    const beforeUpdatedAt = (await storefrontDomainDal.findById("dom_member"))!
+      .updatedAt;
     await storefrontDomainDal.updateRouteStates("sf_1", [
-      { id: "dom_member", routeState: "missing" },
-      { id: "dom_blog", routeState: "unverified" },
+      { id: "dom_member", routePath: "/member", routeState: "missing" },
+      { id: "dom_blog", routePath: "/blog", routeState: "unverified" },
     ]);
 
     // Missing is excluded (main host stops 301-ing); unverified stays served.
@@ -101,11 +103,13 @@ describe("storefrontDomainDal route_state lifecycle", () => {
 
     const memberRow = await storefrontDomainDal.findByHostname("member.example.com");
     expect(memberRow?.routeState).toBe("missing");
+    // route_state writes must never bump updated_at (setRoutePath's OCC token).
+    expect(memberRow?.updatedAt).toBe(beforeUpdatedAt);
 
     // Rolling forward restores route_state='ok', resuming main-host 301s.
     await storefrontDomainDal.updateRouteStates("sf_1", [
-      { id: "dom_member", routeState: "ok" },
-      { id: "dom_blog", routeState: "ok" },
+      { id: "dom_member", routePath: "/member", routeState: "ok" },
+      { id: "dom_blog", routePath: "/blog", routeState: "ok" },
     ]);
     expect(await storefrontDomainDal.listServedRouteMappings("sf_1")).toEqual(
       expect.arrayContaining([
@@ -115,9 +119,42 @@ describe("storefrontDomainDal route_state lifecycle", () => {
     );
   });
 
+  it("does not overwrite a row whose route_path changed concurrently, and markMappedRoutesUnverified clears stale missing without bumping updated_at", async () => {
+    const before = (await storefrontDomainDal.findById("dom_member"))!;
+    // Admin changes route_path while a stale sync is judging "/member".
+    expect(
+      await storefrontDomainDal.setRoutePath({
+        id: "dom_member",
+        routePath: "/vip",
+        expectedUpdatedAt: before.updatedAt,
+      }),
+    ).toBe(true);
+    const afterAdminEdit = (await storefrontDomainDal.findById("dom_member"))!;
+
+    await storefrontDomainDal.updateRouteStates("sf_1", [
+      { id: "dom_member", routePath: "/member", routeState: "missing" },
+    ]);
+    const afterStaleSync = (await storefrontDomainDal.findById("dom_member"))!;
+    expect(afterStaleSync.routePath).toBe("/vip");
+    expect(afterStaleSync.routeState).toBe("ok");
+
+    // Mark dom_member missing under its current route_path, then verify fallback.
+    await storefrontDomainDal.updateRouteStates("sf_1", [
+      { id: "dom_member", routePath: "/vip", routeState: "missing" },
+    ]);
+    expect((await storefrontDomainDal.findById("dom_member"))?.routeState).toBe(
+      "missing",
+    );
+
+    await storefrontDomainDal.markMappedRoutesUnverified("sf_1");
+    const afterFallback = (await storefrontDomainDal.findById("dom_member"))!;
+    expect(afterFallback.routeState).toBe("unverified");
+    expect(afterFallback.updatedAt).toBe(afterAdminEdit.updatedAt);
+  });
+
   it("resets route_state to 'ok' when setRoutePath assigns a route and null when cleared", async () => {
     await storefrontDomainDal.updateRouteStates("sf_1", [
-      { id: "dom_member", routeState: "missing" },
+      { id: "dom_member", routePath: "/member", routeState: "missing" },
     ]);
     const before = await storefrontDomainDal.findById("dom_member");
     expect(before?.routeState).toBe("missing");

@@ -4654,13 +4654,14 @@ export const storefrontThemeDal = {
           env.DATABASE.prepare(
             `
             UPDATE storefront_domains
-            SET route_state = ?1, updated_at = ?2
-            WHERE storefront_id = ?3
+            SET route_state = ?1
+            WHERE storefront_id = ?2
               AND deleted_at IS NULL
               AND route_path IS NOT NULL
               AND status != 'failed'
+              AND (route_state IS NULL OR route_state != ?1)
           `,
-          ).bind(mappedRouteStateAfterPublish, now, data.storefrontId),
+          ).bind(mappedRouteStateAfterPublish, data.storefrontId),
         );
       }
     }

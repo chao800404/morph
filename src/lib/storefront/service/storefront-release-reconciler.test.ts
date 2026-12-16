@@ -1426,4 +1426,151 @@ describe("activating a sealed Astro site", () => {
     expect(failed.success).toBe(false);
     expect(syncMappedRouteStates).not.toHaveBeenCalled();
   });
+
+  it("syncs mapped route states on static Astro activation and falls back to unverified with a warning when sync throws", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const staticBucket = r2();
+      staticBucket.get.mockImplementation(async (key: string) =>
+        key.startsWith(prefix + "/")
+          ? {
+              text: async () => JSON.stringify(site, null, 2),
+              arrayBuffer: async () =>
+                new TextEncoder().encode(key === `${prefix}/${path}` ? "abc" : "")
+                  .buffer,
+            }
+          : null,
+      );
+      const staticRelease = {
+        id: "rel_static",
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        sourceRevisionId: "rev_1",
+        themeBuildId: "bld_1",
+        contentPublicationId: "pub_1",
+      };
+      const staticBuild = {
+        id: "bld_1",
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        status: "succeeded",
+        compilerId: "astro-native",
+        sourceRevisionId: "rev_1",
+        artifactPrefix: prefix,
+        contentDependency: "dependent",
+        contentPublicationId: "pub_1",
+        manifestJson: site,
+      };
+
+      const syncOk = vi.fn(async () => []);
+      const okStatic = await activateReleaseWithDeployment({
+        releaseId: "rel_static",
+        expectedActiveReleaseId: null,
+        deployer: new UnavailableThemeWorkerDeployer(),
+        r2Bucket: staticBucket,
+        astroThemes: true,
+        ports: ports({
+          getRelease: async () => staticRelease,
+          getBuild: async () => staticBuild,
+          deploymentLease: {
+            acquire: async () => true,
+            release: async () => {},
+          } as never,
+          syncMappedRouteStates: syncOk,
+        }),
+      });
+      expect(okStatic.success).toBe(true);
+      if (okStatic.success) expect(okStatic.bookkeepingWarning).toBeUndefined();
+      expect(syncOk).toHaveBeenCalledWith({
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        sourceRevisionId: "rev_1",
+      });
+
+      // Throwing sync on static Astro activation: still succeeds, logs structured error,
+      // marks mapped routes unverified, and returns bookkeepingWarning.
+      const markUnverifiedStatic = vi.fn(async () => undefined);
+      const throwingStatic = await activateReleaseWithDeployment({
+        releaseId: "rel_static",
+        expectedActiveReleaseId: null,
+        deployer: new UnavailableThemeWorkerDeployer(),
+        r2Bucket: staticBucket,
+        astroThemes: true,
+        ports: ports({
+          getRelease: async () => staticRelease,
+          getBuild: async () => staticBuild,
+          deploymentLease: {
+            acquire: async () => true,
+            release: async () => {},
+          } as never,
+          syncMappedRouteStates: async () => {
+            throw new Error("R2 transient failure (static)");
+          },
+          markMappedRoutesUnverified: markUnverifiedStatic,
+        }),
+      });
+      expect(throwingStatic.success).toBe(true);
+      if (throwingStatic.success) {
+        expect(throwingStatic.bookkeepingWarning).toMatch(/unverified/i);
+      }
+      expect(markUnverifiedStatic).toHaveBeenCalledWith("sf_1");
+
+      // Throwing sync on Worker activation: still succeeds, logs structured error,
+      // marks mapped routes unverified, and returns bookkeepingWarning.
+      const markUnverified = vi.fn(async () => undefined);
+      const throwingWorker = await activateReleaseWithDeployment({
+        releaseId: "rel_1",
+        expectedActiveReleaseId: null,
+        deployer: {
+          kind: "operator-managed",
+          deploy: async () => ({
+            success: true,
+            scriptName: "sf-sf_1",
+            deploymentId: "dep_1",
+            durationMs: 1,
+          }),
+        },
+        r2Bucket: {
+          get: async () => ({
+            body: null,
+            arrayBuffer: async () => new ArrayBuffer(0),
+            text: async () => JSON.stringify(WORKER_CONFIG),
+          }),
+          head: async () => null,
+          put: async () => null,
+          delete: async () => undefined,
+        },
+        ports: ports({
+          getRelease: async () => ({
+            id: "rel_1",
+            storefrontId: "sf_1",
+            themeId: "th_1",
+            sourceRevisionId: "rev_1",
+            themeBuildId: "bld_1",
+            contentPublicationId: "pub_1",
+          }),
+          syncMappedRouteStates: async () => {
+            throw new Error("R2 transient failure");
+          },
+          markMappedRoutesUnverified: markUnverified,
+        }),
+      });
+      expect(throwingWorker.success).toBe(true);
+      if (throwingWorker.success) {
+        expect(throwingWorker.bookkeepingWarning).toMatch(/unverified/i);
+      }
+      expect(markUnverified).toHaveBeenCalledWith("sf_1");
+      expect(errorSpy).toHaveBeenCalledWith(
+        "[storefront] Mapped route state sync failed",
+        expect.objectContaining({
+          code: "MAPPED_ROUTE_STATE_SYNC_FAILED",
+          storefrontId: "sf_1",
+          releaseId: "rel_1",
+          themeId: "th_1",
+        }),
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

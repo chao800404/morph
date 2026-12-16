@@ -104,6 +104,7 @@ export async function syncStorefrontMappedRouteStates(args: {
 
   const updates = mappings.map((mapping) => ({
     id: mapping.id,
+    routePath: mapping.routePath,
     routeState: (judged
       ? removedIds.has(mapping.id)
         ? "missing"

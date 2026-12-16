@@ -170,6 +170,58 @@ function subdomainRedirect(
   });
 }
 
+const ROUTE_MANIFEST_PATHS_CACHE_MAX = 64;
+const routeManifestPathsCache = new Map<string, readonly string[] | undefined>();
+
+/**
+ * Extracts page route patterns from an active build's `routeManifestJson` once
+ * per build (bounded cache), or `undefined` for legacy / unreadable / errored
+ * manifests (falling back to Rule 5).
+ */
+function parseManifestRoutePaths(
+  buildId: string,
+  routeManifestJson: string | null | undefined,
+): readonly string[] | undefined {
+  if (!routeManifestJson) return undefined;
+  const cacheKey = `${buildId}\0${routeManifestJson}`;
+  if (routeManifestPathsCache.has(cacheKey)) {
+    return routeManifestPathsCache.get(cacheKey);
+  }
+  let result: readonly string[] | undefined;
+  try {
+    const parsed = JSON.parse(routeManifestJson) as {
+      status?: unknown;
+      pages?: unknown;
+    };
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed.status === undefined || parsed.status === "ok") &&
+      Array.isArray(parsed.pages)
+    ) {
+      const paths: string[] = [];
+      for (const page of parsed.pages) {
+        if (
+          page &&
+          typeof page === "object" &&
+          typeof (page as { path?: unknown }).path === "string"
+        ) {
+          paths.push((page as { path: string }).path);
+        }
+      }
+      result = paths.length > 0 ? paths : undefined;
+    }
+  } catch {
+    result = undefined;
+  }
+  if (routeManifestPathsCache.size >= ROUTE_MANIFEST_PATHS_CACHE_MAX) {
+    const oldest = routeManifestPathsCache.keys().next().value;
+    if (oldest !== undefined) routeManifestPathsCache.delete(oldest);
+  }
+  routeManifestPathsCache.set(cacheKey, result);
+  return result;
+}
+
 function errorResponse(status: number, message: string): Response {
   return new Response(message, {
     status,
@@ -457,44 +509,6 @@ export class StorefrontProductionService {
    * a GET or HEAD of a path that is neither Core's nor one of the release's
    * own files: those are answered where they are, on every host.
    */
-  /**
-   * Extracts page route patterns from the active build's `routeManifestJson`,
-   * or `undefined` for legacy / unreadable / errored manifests (falling back
-   * to Rule 5).
-   */
-  private routePathsForManifest(
-    routeManifestJson: string | null | undefined,
-  ): readonly string[] | undefined {
-    if (!routeManifestJson) return undefined;
-    try {
-      const parsed = JSON.parse(routeManifestJson) as {
-        status?: unknown;
-        pages?: unknown;
-      };
-      if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        (parsed.status !== undefined && parsed.status !== "ok") ||
-        !Array.isArray(parsed.pages)
-      ) {
-        return undefined;
-      }
-      const paths: string[] = [];
-      for (const page of parsed.pages) {
-        if (
-          page &&
-          typeof page === "object" &&
-          typeof (page as { path?: unknown }).path === "string"
-        ) {
-          paths.push((page as { path: string }).path);
-        }
-      }
-      return paths.length > 0 ? paths : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   private async subdomainResolution(
     request: Request,
     url: URL,
@@ -512,13 +526,16 @@ export class StorefrontProductionService {
         { hostname: resolved.hostname, routePath: resolved.routePath },
       ];
       // Never let Rule 7 redirect a subtree client asset (e.g. `/logo.png` ->
-      // `/member/logo.png`) even if the manifest declares a root catch-all.
+      // `/member/logo.png`) even if the manifest declares a matching root route.
       const rewrittenCandidate =
         url.pathname === "/"
           ? resolved.routePath
           : `${resolved.routePath}${url.pathname}`;
       if (!(reads && isDeclaredClientFile(rewrittenCandidate, resolved))) {
-        routePaths = this.routePathsForManifest(resolved.routeManifestJson);
+        routePaths = parseManifestRoutePaths(
+          resolved.themeBuildId,
+          resolved.routeManifestJson,
+        );
       }
     } else {
       const domains = this.options.resolverDeps?.domainDal ?? storefrontDomainDal;

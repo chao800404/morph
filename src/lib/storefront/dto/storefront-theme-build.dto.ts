@@ -45,9 +45,9 @@ export type StorefrontThemeBuildDTO = {
    */
   contentDependency?: StorefrontThemeBuildContentDependency | null;
   /**
-   * Core's digest of the route files this build's route manifest was
-   * recorded for; null when the build stored none. The manifest itself is
-   * not part of this DTO: nothing reads it yet (route-manifest.ts).
+   * Serialized route manifest recorded for this build (`route-manifest.ts`),
+   * and Core's digest of the route files it was recorded for; null when the
+   * build stored none. Read by page-subdomain Rule 7 to identify main-site routes.
    */
   routeManifestJson?: string | null;
   routeManifestDigest?: string | null;

@@ -167,35 +167,65 @@ export const storefrontDomainDal = {
   },
   /**
    * Records each mapped domain's `route_state` against the live release.
-   * Scoped to `storefrontId` and non-deleted rows that still carry a `routePath`
-   * so an unmapped or another storefront's domain is never modified.
+   * Scoped to `storefrontId`, non-deleted non-failed rows, and the exact
+   * `routePath` that was judged so a concurrent admin edit to `route_path`
+   * is never overwritten. Does not touch `updated_at` (which is `setRoutePath`'s
+   * OCC token) and only writes rows whose `route_state` actually changes.
    */
   async updateRouteStates(
     storefrontId: string,
     updates: readonly Readonly<{
       id: string;
+      routePath: string;
       routeState: StorefrontDomainRouteState;
     }>[],
   ): Promise<void> {
     if (updates.length === 0) return;
     const db = await getDb();
-    const now = new Date().toISOString();
     const statements: BatchItem<"sqlite">[] = updates.map((entry) =>
       db
         .update(storefrontDomains)
-        .set({ routeState: entry.routeState, updatedAt: now })
+        .set({ routeState: entry.routeState })
         .where(
           and(
             eq(storefrontDomains.id, entry.id),
             eq(storefrontDomains.storefrontId, storefrontId),
             isNull(storefrontDomains.deletedAt),
-            isNotNull(storefrontDomains.routePath),
+            eq(storefrontDomains.routePath, entry.routePath),
+            ne(storefrontDomains.status, "failed"),
+            or(
+              isNull(storefrontDomains.routeState),
+              ne(storefrontDomains.routeState, entry.routeState),
+            ),
           ),
         ),
     );
     await db.batch(
       statements as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]],
     );
+  },
+  /**
+   * Fail-safe fallback when route-state sync fails after a release goes live:
+   * marks every mapped non-failed domain `"unverified"` without touching
+   * `updated_at`, so a stale `"missing"` can never 404 a route that exists.
+   */
+  async markMappedRoutesUnverified(storefrontId: string): Promise<void> {
+    const db = await getDb();
+    await db
+      .update(storefrontDomains)
+      .set({ routeState: "unverified" })
+      .where(
+        and(
+          eq(storefrontDomains.storefrontId, storefrontId),
+          isNull(storefrontDomains.deletedAt),
+          isNotNull(storefrontDomains.routePath),
+          ne(storefrontDomains.status, "failed"),
+          or(
+            isNull(storefrontDomains.routeState),
+            ne(storefrontDomains.routeState, "unverified"),
+          ),
+        ),
+      );
   },
   /**
    * Sets or clears a hostname's route, only on the row as the caller read it

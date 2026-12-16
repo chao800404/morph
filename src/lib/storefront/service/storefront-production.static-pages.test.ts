@@ -1502,6 +1502,37 @@ describe("a page on its own subdomain", () => {
     expect(theme.handle).not.toHaveBeenCalled();
   });
 
+  it("rule 7 does not redirect a subtree client asset even when a single-segment root route matches it but the rewritten path does not", async () => {
+    // `/$file` matches `/logo.png` and `/other.txt`, but does NOT match
+    // `/member/logo.png`. Without the `isDeclaredClientFile(rewrittenCandidate)`
+    // guard, `/logo.png` would 302 to the primary host instead of serving
+    // `runtime/client/member/logo.png`.
+    const routeManifestJson = JSON.stringify({
+      schema: "morph.route-manifest.v1",
+      framework: "tanstack-start",
+      status: "ok",
+      pages: [
+        { path: "/", routeId: "/", dynamic: false },
+        { path: "/$file", routeId: "/$file", dynamic: true },
+        { path: "/member", routeId: "/member", dynamic: false },
+      ],
+    });
+    const { core, theme } = mapped({
+      primaryHostname: HOST,
+      routeManifestJson,
+    });
+
+    const asset = await core.handleRequest(on(SUB, "/logo.png"));
+    expect(asset.status).toBe(200);
+    expect(asset.headers.has("location")).toBe(false);
+
+    // A non-asset path matching `/$file` still 302s to the primary host.
+    const nonAsset = await core.handleRequest(on(SUB, "/other.txt"));
+    expect(nonAsset.status).toBe(302);
+    expect(nonAsset.headers.get("location")).toBe(`https://${HOST}/other.txt`);
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
   it("rule 7 does not weaken the staff protected-path guard on a mapped subdomain", async () => {
     const routeManifestJson = JSON.stringify({
       schema: "morph.route-manifest.v1",
