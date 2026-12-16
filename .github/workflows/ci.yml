@@ -1416,11 +1416,14 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        astro: [astro-basis-ack, astro-design-release, astro-hide, astro-inspector-write, astro-island-hmr, astro-layout-inline, astro-list-parity, astro-preview-container, astro-publish-acceptance, astro-render-modes, astro-static-output]
+        astro: [astro-basis-ack, astro-collections, astro-design-release, astro-hide, astro-inspector-write, astro-island-hmr, astro-layout-inline, astro-list-parity, astro-preview-container, astro-publish-acceptance, astro-render-modes, astro-static-output]
         include:
           - astro: astro-basis-ack
             spec: e2e/astro-basis-ack.spec.ts
             target: scripts/container-acceptance-targets/astro-basis-ack.mjs
+          - astro: astro-collections
+            spec: e2e/astro-collections-acceptance.spec.ts
+            target: scripts/container-acceptance-targets/astro-collections.mjs
           - astro: astro-design-release
             spec: e2e/astro-design-release-acceptance.spec.ts
             target: scripts/container-acceptance-targets/astro-design-release.mjs

@@ -1,0 +1,315 @@
+import { randomUUID } from "node:crypto";
+
+import { expect, test } from "@playwright/test";
+
+import { EDITOR_PATH } from "./helpers";
+import { astroCaseTheme, liveFrame, openEditorAt } from "./helpers/astro-d3";
+import { execLocalD1 } from "./helpers/editor-writes-paused";
+import {
+  DOMAINS,
+  RELEASES,
+  latestRelease,
+  publishShowingRelease,
+  serverFn,
+  signedInPage,
+  storefrontFetcher,
+} from "./native-acceptance";
+import { themeScopeFromEditorPath, type ThemeScope } from "./native-compat";
+import { queryLifecycleD1 } from "../scripts/verify-published-artifact.mjs";
+import {
+  astroConfig,
+  collectionThemeFiles,
+} from "../src/lib/storefront/theme-framework/astro-native-prerender.fixtures";
+
+/**
+ * Collections v1, design §5 steps 4, 6, 8 and 9 on a real Astro Theme in the
+ * Sandbox container: the Live Preview reads drafts, a publish serves only
+ * what is marked as published, a second publish after items were added and
+ * removed builds again, and a rollback serves the first release's URLs and
+ * HTML again.
+ *
+ * The admin reads the declaration of the storefront's active Theme (design
+ * B4 rule 1), so this spec makes its own Theme the active one for its run
+ * and puts the suite's back afterwards.
+ */
+const STATE_DIR = process.env.MORPH_E2E_STATE_DIR;
+const TRANSPORT = process.env.E2E_EXPECT_PREVIEW_TRANSPORT;
+test.skip(
+  !EDITOR_PATH || !STATE_DIR,
+  "The editor runner supplies the site and its isolated state.",
+);
+test.skip(
+  TRANSPORT !== "cloudflare-sandbox",
+  "Astro static builds require the Sandbox container.",
+);
+
+const COLLECTIONS = "/src/server/storefront/storefront-collections.serverFn.ts";
+const HOST = "astro-collections.localhost";
+const HOME = "home-" + randomUUID();
+const TITLE_A = "case-a-" + randomUUID();
+const TITLE_A_EDITED = "case-a-edited-" + randomUUID();
+const TITLE_A_PREVIEWED = "case-a-previewed-" + randomUUID();
+const TITLE_TWO = "case-two-" + randomUUID();
+const TITLE_DRAFT = "case-draft-" + randomUUID();
+const TITLE_ADDED = "case-added-" + randomUUID();
+const CHINESE = "案例二";
+const SLUGS = ["a", CHINESE, "draft-c", "added-d"] as const;
+
+const KEPT = new Set([
+  "src/morph/collections.ts",
+  "src/content.config.ts",
+  "src/pages/works/index.astro",
+  "src/pages/works/[slug].astro",
+]);
+const files = [
+  {
+    path: "astro.config.mjs",
+    content: astroConfig().replace('"server"', '"static"'),
+  },
+  ...collectionThemeFiles().filter((file) => KEPT.has(file.path)),
+  {
+    path: "src/pages/index.astro",
+    content: `---
+---
+<html lang="en"><head><title>Collections</title></head>
+<body><main><p>${HOME}</p><a href="/works/">Works</a></main></body></html>`,
+  },
+];
+
+type Written = { id: string; version: number };
+type Answer<T> = { success: boolean; message?: string; data?: T };
+
+const workPath = (slug: string) => `/works/${encodeURIComponent(slug)}/`;
+
+/** The slugs the list page names, in its own order. */
+const listed = (html: string) =>
+  [...html.matchAll(/data-slug="([^"]*)"/g)].map((match) => match[1]);
+
+test.describe("Astro collections", () => {
+  test.setTimeout(40 * 60_000);
+  test.use({ actionTimeout: 60_000 });
+  const scope: ThemeScope | null = EDITOR_PATH
+    ? { ...themeScopeFromEditorPath(EDITOR_PATH), themeId: randomUUID() }
+    : null;
+  const theme =
+    EDITOR_PATH && STATE_DIR && scope
+      ? astroCaseTheme({
+          name: "astro-collections",
+          editorPath: EDITOR_PATH,
+          stateDir: STATE_DIR,
+          scope,
+        })
+      : null;
+  let origin = "";
+  let domainId: string | null = null;
+  let suiteThemeId: string | null = null;
+
+  test.beforeAll(async ({ browser }) => {
+    expect(TRANSPORT).toBe("cloudflare-sandbox");
+    expect(process.env.MORPH_ASTRO_THEMES).toBe("1");
+    expect(theme).toBeTruthy();
+    await theme!.setUp(browser, files, { "/": { version: 1, sections: [] } });
+    const [storefront] = queryLifecycleD1(
+      STATE_DIR!,
+      "SELECT active_theme_id AS themeId FROM storefronts WHERE id = ?1",
+      scope!.storefrontId,
+    ) as Array<{ themeId: string | null }>;
+    expect(storefront?.themeId, "the suite has an active Theme").toBeTruthy();
+    suiteThemeId = storefront!.themeId;
+    expect(
+      await theme!.harness.writeD1(
+        "UPDATE storefronts SET active_theme_id = ?1 WHERE id = ?2",
+        scope!.themeId,
+        scope!.storefrontId,
+      ),
+    ).toBe(1);
+    const page = await signedInPage(browser);
+    try {
+      await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
+      const domain = (await serverFn(page, DOMAINS, "createStorefrontDomain", {
+        storefrontId: scope!.storefrontId,
+        hostname: HOST,
+      })) as Answer<{ id: string }>;
+      expect(domain.success, domain.message).toBe(true);
+      domainId = domain.data!.id;
+      origin = `http://${HOST}:${new URL(test.info().project.use.baseURL!).port}`;
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  test.afterAll(async ({ browser }) => {
+    if (suiteThemeId) {
+      await theme!.harness.writeD1(
+        "UPDATE storefronts SET active_theme_id = ?1 WHERE id = ?2",
+        suiteThemeId,
+        scope!.storefrontId,
+      );
+    }
+    if (domainId) {
+      const page = await signedInPage(browser);
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        // As astro-static-output.spec.ts: the local stand-in domain has no
+        // Cloudflare custom domain, and a primary one cannot be deleted.
+        execLocalD1(
+          `UPDATE storefront_domains SET is_primary = 0, cloudflare_domain_id = NULL WHERE id = '${domainId}';`,
+        );
+        const removed = (await serverFn(
+          page,
+          DOMAINS,
+          "deleteStorefrontDomains",
+          { ids: [domainId] },
+        )) as Answer<unknown>;
+        expect(removed.success, removed.message).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    }
+    await theme?.tearDown(browser);
+  });
+
+  test("drafts preview, a publish serves published items only, and a rollback restores the first release's URLs and HTML", async ({
+    page,
+  }) => {
+    const write = async <T>(name: string, data: unknown) => {
+      const answer = (await serverFn(
+        page,
+        COLLECTIONS,
+        name,
+        data,
+      )) as Answer<T>;
+      expect(answer.success, `${name}: ${JSON.stringify(answer)}`).toBe(true);
+      return answer.data!;
+    };
+    const create = (slug: string, title: string, publish: boolean) =>
+      write<Written>("createCollectionItem", {
+        collection: "cases",
+        slug,
+        data: { title, year: 2024 },
+        publish,
+      });
+    const save = (
+      item: Written,
+      slug: string,
+      title: string,
+      publish: boolean,
+    ) =>
+      write<Written>("saveCollectionItem", {
+        id: item.id,
+        slug,
+        data: { title, year: 2024 },
+        publish,
+        expectedDraftVersion: item.version,
+      });
+    /** What the Live Preview answers for a path, read from inside its frame. */
+    const previewed = async (path: string) =>
+      (await liveFrame(page)).evaluate(async (path) => {
+        const response = await fetch(path, { cache: "no-store" });
+        return { status: response.status, body: await response.text() };
+      }, path);
+    /** Every URL the site could have, with what the public site answers. */
+    const site = async () => {
+      const publicSite = storefrontFetcher(origin);
+      const list = await publicSite("/works/");
+      expect(list.status).toBe(200);
+      const pages: Record<string, { status: number; body: string | null }> = {};
+      for (const slug of SLUGS) {
+        const answer = await publicSite(workPath(slug));
+        pages[slug] = {
+          status: answer.status,
+          body: answer.status === 200 ? answer.body : null,
+        };
+      }
+      return { urls: listed(list.body), list: list.body, pages };
+    };
+    const activate = async (releaseId: string, expected: string) => {
+      const answer = (await serverFn(
+        page,
+        RELEASES,
+        "activateStorefrontRelease",
+        {
+          storefrontId: scope!.storefrontId,
+          releaseId,
+          expectedActiveReleaseId: expected,
+        },
+      )) as Answer<unknown>;
+      expect(answer.success, answer.message).toBe(true);
+    };
+
+    // Step 3's data, through the admin's own writes: two published items,
+    // one of them edited since, and one that was never published.
+    await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
+    let a = await create("a", TITLE_A, true);
+    const two = await create(CHINESE, TITLE_TWO, true);
+    await create("draft-c", TITLE_DRAFT, false);
+    a = await save(a, "a", TITLE_A_EDITED, false);
+
+    // Step 4: the Live Preview reads drafts.
+    await openEditorAt(page, theme!.editorPath("/"));
+    await expect((await liveFrame(page)).getByText(HOME).first()).toBeVisible({
+      timeout: 180_000,
+    });
+    const draftPage = await previewed("/works/draft-c");
+    expect(draftPage.status, draftPage.body.slice(0, 400)).toBe(200);
+    expect(draftPage.body).toContain(TITLE_DRAFT);
+    expect((await previewed(encodeURI(`/works/${CHINESE}`))).body).toContain(
+      TITLE_TWO,
+    );
+    expect((await previewed("/works/a")).body).toContain(TITLE_A_EDITED);
+    // A title changed in the admin shows in the preview the editor has open
+    // once its content is synchronised again (opening the editor does).
+    a = await save(a, "a", TITLE_A_PREVIEWED, false);
+    await openEditorAt(page, theme!.editorPath("/"));
+    await expect
+      .poll(async () => (await previewed("/works/a")).body, {
+        timeout: 180_000,
+        intervals: [2_000],
+      })
+      .toContain(TITLE_A_PREVIEWED);
+
+    // Step 6: release A serves the published items only.
+    const first = await publishShowingRelease(page);
+    const sealed = await first.fetch(workPath("a"));
+    expect(sealed.status).toBe(200);
+    expect(sealed.body).toContain(TITLE_A);
+    await first.close();
+    const releaseA = await latestRelease(page, scope!);
+    const siteA = await site();
+    expect(siteA.urls).toEqual(["a", CHINESE]);
+    expect(siteA.pages.a).toEqual({ status: 200, body: sealed.body });
+    expect(siteA.pages.a!.body).not.toContain(TITLE_A_EDITED);
+    expect(siteA.pages.a!.body).not.toContain(TITLE_A_PREVIEWED);
+    expect(siteA.pages[CHINESE]!.status).toBe(200);
+    expect(siteA.pages[CHINESE]!.body).toContain(TITLE_TWO);
+    expect(siteA.pages["draft-c"]).toEqual({ status: 404, body: null });
+    expect(siteA.pages["added-d"]).toEqual({ status: 404, body: null });
+    expect(siteA.list).not.toContain(TITLE_DRAFT);
+
+    // Step 8: one item added, one taken down, one edit published; the
+    // publish has to build again and succeeds.
+    await create("added-d", TITLE_ADDED, true);
+    await write("unpublishCollectionItem", {
+      id: two.id,
+      expectedDraftVersion: two.version,
+    });
+    await save(a, "a", TITLE_A_PREVIEWED, true);
+    await openEditorAt(page, theme!.editorPath("/"));
+    await (await publishShowingRelease(page)).close();
+    const releaseB = await latestRelease(page, scope!);
+    expect(releaseB).not.toBe(releaseA);
+    const siteB = await site();
+    expect(siteB.urls).toEqual(["a", "added-d"]);
+    expect(siteB.pages.a!.body).toContain(TITLE_A_PREVIEWED);
+    expect(siteB.pages["added-d"]!.body).toContain(TITLE_ADDED);
+    expect(siteB.pages[CHINESE]).toEqual({ status: 404, body: null });
+    expect(siteB.pages["draft-c"]).toEqual({ status: 404, body: null });
+
+    // Step 9: rolled back, the site has release A's URLs and HTML again;
+    // activated again, release B's.
+    await activate(releaseA, releaseB);
+    expect(await site()).toEqual(siteA);
+    await activate(releaseB, releaseA);
+    expect(await site()).toEqual(siteB);
+  });
+});

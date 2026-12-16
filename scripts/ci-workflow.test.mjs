@@ -50,6 +50,7 @@ const jobs = ["validate-typecheck", "validate-test", "validate-build"];
  */
 const ASTRO_TARGETS = [
   "astro-basis-ack.mjs",
+  "astro-collections.mjs",
   "astro-design-release.mjs",
   "astro-hide.mjs",
   "astro-inspector-write.mjs",
