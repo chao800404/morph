@@ -475,6 +475,82 @@ describe("a dependency archive's parts", () => {
     expect(unpack[0]!.command).toContain(sha(whole));
   });
 
+  // The Sandbox SDK writes a command into the session's one long-lived
+  // shell, so `set -e`, `exit` and `cd` in a command are the session's from
+  // then on: after `set -e`, the next command that fails ends the shell
+  // (found 2026-12-16: a build's first prerender pass, which fails by
+  // design, ended the session of every Theme that installs its own packages).
+  it("never change the session's shell: its options, its directory, or whether it lives", async () => {
+    const changesShell = /(^|[;\n&|]\s*)(set -[a-z]|exit\b|cd\s|export\s)/;
+    const inSubshell = /^\(\s[\s\S]*\s\)$/;
+    const check = (calls: Call[]) => {
+      for (const { command } of calls) {
+        if (changesShell.test(command)) {
+          expect(command, command.slice(0, 80)).toMatch(inSubshell);
+        }
+      }
+    };
+    // An install that also takes the adapter from the toolchain, archived.
+    const installing = standIn();
+    expect(
+      await installThemeDependencies(
+        installing.session,
+        { ...INSTALL, supplyFrom: ASTRO.root },
+        { install: true, store: memoryDependencyArchiveStore(), addLog: logs().addLog },
+      ),
+    ).toMatchObject({ ok: true, source: "installed" });
+    expect(ran(installing.calls, /split -b/)).toHaveLength(1);
+    expect(ran(installing.calls, /cp -a/)).toHaveLength(1);
+    check(installing.calls);
+    // A restore from the stored archive, as a Live Preview makes.
+    const restoring = standIn();
+    expect(
+      await installThemeDependencies(restoring.session, INSTALL, {
+        install: false,
+        store: storedArchive(),
+        addLog: logs().addLog,
+        link: false,
+      }),
+    ).toMatchObject({ ok: true, source: "archive" });
+    expect(ran(restoring.calls, /tar -xzf/)).toHaveLength(1);
+    check(restoring.calls);
+  });
+
+  // The same, by a real shell that reads its commands as the session's does.
+  describe.skipIf(process.platform !== "linux")("in a shell that outlives the command", () => {
+    const session = (cwd: string, command: string) =>
+      spawnSync("bash", ["--norc"], {
+        cwd,
+        encoding: "utf8",
+        input: `${command}\nfalse\necho "SURVIVED:$PWD"\n`,
+      });
+
+    it("a later failing command does not end the shell after a pack", () => {
+      const dir = mkdtempSync(join(tmpdir(), "morph-deps-session-"));
+      try {
+        mkdirSync(join(dir, "node_modules/pkg"), { recursive: true });
+        writeFileSync(join(dir, "node_modules/pkg/index.bin"), randomBytes(9000));
+        const result = session(dir, packThemeDependencyArchiveCommand(4096));
+        expect(result.stdout, result.stderr).toContain(`SURVIVED:${dir}`);
+        expect(readdirSync(join(dir, ".parts")).length).toBeGreaterThan(1);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("a pack that fails does not end the shell either", () => {
+      const dir = mkdtempSync(join(tmpdir(), "morph-deps-session-"));
+      try {
+        // No node_modules: tar fails, and the command answers 1.
+        const result = session(dir, packThemeDependencyArchiveCommand(4096));
+        expect(result.stderr).toContain("tar could not pack node_modules");
+        expect(result.stdout, result.stderr).toContain(`SURVIVED:${dir}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   // GNU split, sha256sum and stat, as the Sandbox image has them.
   describe.skipIf(process.platform !== "linux")("packed by a real shell", () => {
     const pack = (cwd: string) =>

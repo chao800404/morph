@@ -203,6 +203,22 @@ async function readBytes(
 const partName = (index: number) => `part-${String(index).padStart(5, "0")}`;
 
 /**
+ * A command that sets shell options, changes directory or exits, kept to a
+ * shell of its own.
+ *
+ * The Sandbox SDK writes each command into the session's one long-lived
+ * shell. `set -e` there stays on for every later command, so the next one
+ * that fails ends the shell and the session with it; `exit` ends it at once;
+ * `cd` and `export` move every later command. A build's first prerender pass
+ * fails by design (it finds what content the pages read), and after an
+ * archive was packed with `set -e` that failure ended the build's session:
+ * every Theme that installs its own packages and prerenders a page reading
+ * content failed with "shell exited" (2026-12-16). In a subshell all of it
+ * ends with the command, whose status is the subshell's.
+ */
+const inOwnShell = (command: string) => `( ${command} )`;
+
+/**
  * Packs `node_modules` of the current directory into `.parts/part-NNNNN`,
  * and prints the archive's SHA-256, its size, then each part's SHA-256 and
  * size.
@@ -213,12 +229,13 @@ const partName = (index: number) => `part-${String(index).padStart(5, "0")}`;
  * measured, 2026-12-16). The digest and the size are read back from the
  * parts, which are what a restore joins. A pipeline answers with its last
  * command's status, so a tar that fails leaves a flag the next command reads;
- * nothing is printed and no part is left.
+ * nothing is printed and no part is left. In a shell of its own
+ * (`inOwnShell`): its `set -e` and `exit` are not the session's.
  */
 export function packThemeDependencyArchiveCommand(
   partBytes: number = THEME_DEPENDENCY_ARCHIVE_PART_BYTES,
 ): string {
-  return [
+  return inOwnShell([
     "set -e",
     "rm -rf .parts .archive.tgz .archive-failed",
     "mkdir .parts",
@@ -227,7 +244,7 @@ export function packThemeDependencyArchiveCommand(
     "cat .parts/part-* | sha256sum | cut -d' ' -f1",
     "cat .parts/part-* | wc -c",
     `for part in .parts/part-*; do echo "$(sha256sum "$part" | cut -d' ' -f1) $(stat -c %s "$part")"; done`,
-  ].join("; ");
+  ].join("; "));
 }
 
 /**
@@ -342,7 +359,9 @@ export async function installThemeDependencies(
       }
     }
     const unpacked = await run(
-      `set -e; export LC_ALL=C; cat .parts/part-* > .archive.tgz; rm -rf .parts; test "$(sha256sum .archive.tgz | cut -d' ' -f1)" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; printf %s "${installKey}" > ${INSTALLED_MARKER}`,
+      inOwnShell(
+        `set -e; export LC_ALL=C; cat .parts/part-* > .archive.tgz; rm -rf .parts; test "$(sha256sum .archive.tgz | cut -d' ' -f1)" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; printf %s "${installKey}" > ${INSTALLED_MARKER}`,
+      ),
       ARCHIVE_TIMEOUT_MS,
     );
     if (!succeeded(unpacked)) {
@@ -477,7 +496,7 @@ export async function installThemeDependencies(
  * plan's pins) and the adapter runs on the one copy of each.
  */
 function supplyToolchainPackagesCommand(toolchainRoot: string, root: string): string {
-  return [
+  return inOwnShell([
     "set -e",
     `cd ${toolchainRoot}/node_modules`,
     "count=0",
@@ -491,7 +510,7 @@ function supplyToolchainPackagesCommand(toolchainRoot: string, root: string): st
     "  fi",
     "done",
     "echo $count",
-  ].join("\n");
+  ].join("\n"));
 }
 
 async function archiveThemeDependencies(
