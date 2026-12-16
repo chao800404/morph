@@ -151,9 +151,7 @@ test("the sidebar lists the Theme's collections, and the form's fields are the d
   await expect(
     form.locator('textarea[data-content-field="summary"]'),
   ).toBeVisible();
-  await expect(
-    form.locator('input[type="number"][data-content-field="year"]'),
-  ).toBeVisible();
+  await expect(form.locator('input[data-content-field="year"]')).toBeVisible();
   await expect(
     form.locator('[data-content-field="featured"] [role="checkbox"]'),
   ).toBeVisible();
@@ -207,9 +205,7 @@ test("an item is saved as a draft, then marked as published and shown as not liv
   await expect(form).toBeVisible();
   await form.locator("#collection-item-slug").fill(slug);
   await form.locator('input[data-content-field="title"]').fill("第一個案例");
-  await form
-    .locator('input[type="number"][data-content-field="year"]')
-    .fill("2026");
+  await form.locator('input[data-content-field="year"]').fill("2026");
   await page.getByTestId("collection-item-save").click();
 
   // Saved as a draft: the form closes onto this collection's list.

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
 import { ContentFieldControl } from "./content-field-control";
@@ -67,13 +67,76 @@ describe("ContentFieldControl", () => {
 
   it("reports a number, and a cleared number as no value", () => {
     const onChange = control({ type: "number", min: 1, max: 9 }, 3);
-    const input = screen.getByRole("spinbutton") as HTMLInputElement;
+    const input = screen.getByLabelText("field") as HTMLInputElement;
     expect(input.value).toBe("3");
-    expect(input.min).toBe("1");
     fireEvent.change(input, { target: { value: "5" } });
     expect(onChange).toHaveBeenLastCalledWith(5);
     fireEvent.change(input, { target: { value: "" } });
     expect(onChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("keeps a number as it is being typed: a trailing dot, a leading minus", () => {
+    const onChange = control({ type: "number" }, 3);
+    const input = screen.getByLabelText("field") as HTMLInputElement;
+    // "1." on the way to "1.5": the dot stays, and 1 is the value so far.
+    fireEvent.change(input, { target: { value: "1." } });
+    expect(input.value).toBe("1.");
+    expect(onChange).toHaveBeenLastCalledWith(1);
+    fireEvent.change(input, { target: { value: "1.5" } });
+    expect(onChange).toHaveBeenLastCalledWith(1.5);
+    // "-" on the way to "-2": no number yet, and the minus stays.
+    fireEvent.change(input, { target: { value: "-" } });
+    expect(input.value).toBe("-");
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    fireEvent.change(input, { target: { value: "-2" } });
+    expect(input.value).toBe("-2");
+    expect(onChange).toHaveBeenLastCalledWith(-2);
+  });
+
+  it("settles what was typed into the number it stands for when the field is left", () => {
+    const Harness = () => {
+      const [value, setValue] = useState<unknown>(3);
+      return (
+        <ContentFieldControl
+          name="field"
+          definition={{ type: "number" }}
+          value={value}
+          onChange={setValue}
+        />
+      );
+    };
+    renderControl(<Harness />);
+    const input = screen.getByLabelText("field") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "1." } });
+    expect(input.value).toBe("1.");
+    fireEvent.blur(input);
+    expect(input.value).toBe("1");
+    // Text that is no number is no value, and is not left standing.
+    fireEvent.change(input, { target: { value: "1e" } });
+    expect(input.value).toBe("1e");
+    fireEvent.blur(input);
+    expect(input.value).toBe("");
+  });
+
+  it("shows a number set from outside the control", () => {
+    const client = new QueryClient();
+    const ui = (value: unknown) => (
+      <QueryClientProvider client={client}>
+        <ContentFieldControl
+          name="field"
+          definition={{ type: "number" }}
+          value={value}
+          onChange={() => {}}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(ui(3));
+    const input = screen.getByLabelText("field") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "7." } });
+    view.rerender(ui(2021));
+    expect(input.value).toBe("2021");
+    view.rerender(ui(undefined));
+    expect(input.value).toBe("");
   });
 
   it("toggles a boolean", () => {

@@ -3,6 +3,7 @@ import { Select, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
 import { normalizeThemeLinkValue } from "@/lib/storefront/theme-link";
+import { useState } from "react";
 import { EditorMediaField } from "../editor-media-field";
 import {
   InspectorSelectContent,
@@ -15,6 +16,75 @@ import {
   InspectorToggleField,
   inspectorFieldHintClassName,
 } from "./content-field-controls";
+
+const NUMBER_TEXT = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+
+/** The number a text stands for; undefined while it stands for none. */
+function numberOfText(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (!NUMBER_TEXT.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+const textOfNumber = (value: number | undefined) =>
+  value === undefined ? "" : String(value);
+
+/**
+ * A number typed as text.
+ *
+ * The text is the control's own while it is being typed: "1." on the way to
+ * "1.5" and "-" on the way to "-2" are not numbers yet, and an input bound
+ * straight to the parsed number would rewrite them ("1") or wipe them ("").
+ * Every keystroke reports the number the text stands for so far (none is
+ * `undefined`), so a save never waits for the field to be left; leaving it
+ * settles the text into that number. A value set from outside replaces the
+ * text.
+ *
+ * Not `type="number"`: there the browser, not this control, decides what
+ * text may stand in the field and reports an unfinished number as empty.
+ * The field's `min`, `max` and `step` are judged where the value is
+ * written, as every other limit of a field is.
+ */
+function NumberFieldInput({
+  name,
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  name: string;
+  label: string;
+  value: number | undefined;
+  disabled: boolean;
+  onChange: (next: number | undefined) => void;
+}) {
+  const [text, setText] = useState(() => textOfNumber(value));
+  const [seen, setSeen] = useState(value);
+  if (seen !== value) {
+    // Set from outside, or the echo of what was typed. Only the first
+    // replaces the text. (State set while rendering; React renders again.)
+    setSeen(value);
+    if (numberOfText(text) !== value) setText(textOfNumber(value));
+  }
+  return (
+    <Input
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      value={text}
+      onChange={(event) => {
+        const next = event.currentTarget.value;
+        setText(next);
+        onChange(numberOfText(next));
+      }}
+      onBlur={() => setText(textOfNumber(numberOfText(text)))}
+      disabled={disabled}
+      aria-label={label}
+      data-content-field={name}
+    />
+  );
+}
 
 /**
  * One declared content field, edited by value.
@@ -86,22 +156,12 @@ export function ContentFieldControl({
     case "number":
       return (
         <InspectorField label={label}>
-          <Input
-            type="number"
-            value={typeof value === "number" ? String(value) : ""}
-            onChange={(event) => {
-              const text = event.currentTarget.value;
-              const next = Number(text);
-              onChange(
-                text.trim() === "" || !Number.isFinite(next) ? undefined : next,
-              );
-            }}
+          <NumberFieldInput
+            name={name}
+            label={label}
+            value={typeof value === "number" ? value : undefined}
             disabled={disabled}
-            min={definition.min}
-            max={definition.max}
-            step={definition.step}
-            aria-label={label}
-            data-content-field={name}
+            onChange={onChange}
           />
           {hint}
         </InspectorField>
