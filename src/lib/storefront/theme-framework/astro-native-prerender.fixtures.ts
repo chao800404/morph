@@ -27,6 +27,15 @@ export default defineConfig({
 });
 `;
 
+/**
+ * The project's own manifest: no packages of its own, so it is built on the
+ * toolchain's (`planThemeDependencyInstall` answers the toolchain link). An
+ * Astro Theme whose package.json declares packages the toolchain does not
+ * hold needs a package-lock.json; the Starter's Start manifest is one.
+ */
+export const ASTRO_PROJECT_PACKAGE_JSON =
+  '{ "name": "morph-astro-a3", "type": "module" }\n';
+
 const WRANGLER = `{
   "name": "morph-astro-a3",
   "main": "@astrojs/cloudflare/entrypoints/server",
@@ -101,10 +110,7 @@ export function astroThemeFiles(
   return [
     { path: "astro.config.mjs", content: options.config ?? astroConfig() },
     { path: "wrangler.jsonc", content: WRANGLER },
-    {
-      path: "package.json",
-      content: '{ "name": "morph-astro-a3", "type": "module" }\n',
-    },
+    { path: "package.json", content: ASTRO_PROJECT_PACKAGE_JSON },
     { path: "src/morph/content.ts", content: CONTENT_READER },
     { path: "src/components/Hero.astro", content: HERO },
     { path: "src/pages/ssr.astro", content: SSR_PAGE },

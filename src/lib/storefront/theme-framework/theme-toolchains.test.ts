@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SANDBOX_TOOLCHAIN_ROOT } from "../compiler/theme-preview-dev-server";
-import { GENERATED_SANDBOX_TOOLCHAINS } from "./theme-toolchains.generated";
+import {
+  GENERATED_SANDBOX_PLATFORM_TOOLS,
+  GENERATED_SANDBOX_TOOLCHAINS,
+} from "./theme-toolchains.generated";
 import {
   RETIRED_THEME_TOOLCHAINS,
   RETIRED_THEME_TOOLCHAIN_IDS,
@@ -53,7 +56,7 @@ describe("the Sandbox toolchain registry", () => {
     );
     for (const [framework, directory] of [
       ["tanstack-start", "sandbox/toolchains/tanstack-start-1.170"],
-      ["astro", "sandbox/toolchains/astro-7.3"],
+      ["astro", "sandbox/toolchains/astro-7.4"],
     ] as const) {
       expect(byFramework[framework].packageJsonSha256).toBe(
         sha256(`${directory}/package.json`),
@@ -91,6 +94,86 @@ describe("the Sandbox toolchain registry", () => {
         );
       }
     }
+  });
+});
+
+describe("the platform's Workers runtime", () => {
+  /**
+   * The platform's Wrangler serves a Build Preview and deploys a release
+   * (SANDBOX_PLATFORM_WRANGLER_BIN), whatever toolchain built it. A project
+   * that sets no `compatibility_date` gets the default of its toolchain's
+   * Cloudflare plugin, which is the date of the workerd that plugin installs
+   * (`workerd` 1.YYYYMMDD.n). A workerd refuses a Worker dated after itself:
+   * on 2026-12-15 an Astro 7.4 build, dated 2026-10-23 by its toolchain, did
+   * not start under the platform's workerd 1.20261001.1 ("the newest date
+   * supported by this server binary is 2026-10-08"). So the platform's
+   * workerd is never older than a toolchain's. Read from the lockfiles: what
+   * the image installs.
+   */
+  const workerdVersions = (directory: string): string[] => {
+    const lock = JSON.parse(
+      readFileSync(`${directory}/package-lock.json`, "utf8"),
+    ) as { packages: Record<string, { version?: string }> };
+    return [
+      ...new Set(
+        Object.entries(lock.packages)
+          .filter(([position]) => position.endsWith("node_modules/workerd"))
+          .map(([, entry]) => entry.version ?? ""),
+      ),
+    ];
+  };
+  /** `1.20261023.1` is the runtime of 2026-10-23. */
+  const runtimeDate = (version: string): string => {
+    const match = /^1\.(\d{4})(\d{2})(\d{2})\.\d+$/.exec(version);
+    if (!match) throw new Error(`not a workerd version: "${version}"`);
+    return `${match[1]}-${match[2]}-${match[3]}`;
+  };
+  const PLATFORM = "sandbox/platform";
+  const TOOLCHAIN_DIRECTORIES = [
+    "sandbox/toolchains/tanstack-start-1.170",
+    "sandbox/toolchains/astro-7.4",
+  ] as const;
+
+  it("is one workerd, and never older than the workerd of any Theme toolchain", () => {
+    expect(registeredThemeToolchains().map((t) => t.root).sort()).toEqual(
+      TOOLCHAIN_DIRECTORIES.map((directory) =>
+        directory.replace("sandbox/toolchains", "/opt/morph-toolchain"),
+      ).sort(),
+    );
+    const platform = workerdVersions(PLATFORM);
+    expect(platform).toHaveLength(1);
+    const platformDate = runtimeDate(platform[0]!);
+    for (const directory of TOOLCHAIN_DIRECTORIES) {
+      const versions = workerdVersions(directory);
+      expect(versions.length, directory).toBeGreaterThan(0);
+      for (const version of versions) {
+        expect(
+          runtimeDate(version) <= platformDate,
+          `${directory} installs workerd ${version}; the platform's is ${platform[0]}, which cannot run a Worker dated ${runtimeDate(version)}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("is the Wrangler the Morph app itself pins, recorded from this repository's lockfile", () => {
+    const pinned = (
+      JSON.parse(readFileSync(`${PLATFORM}/package.json`, "utf8")) as {
+        dependencies: Record<string, string>;
+      }
+    ).dependencies.wrangler;
+    const app = JSON.parse(readFileSync("package.json", "utf8")) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(app.devDependencies.wrangler).toBe(pinned);
+    expect(GENERATED_SANDBOX_PLATFORM_TOOLS.directDependencies).toEqual({
+      wrangler: pinned,
+    });
+    expect(GENERATED_SANDBOX_PLATFORM_TOOLS.packageJsonSha256).toBe(
+      sha256(`${PLATFORM}/package.json`),
+    );
+    expect(GENERATED_SANDBOX_PLATFORM_TOOLS.packageLockSha256).toBe(
+      sha256(`${PLATFORM}/package-lock.json`),
+    );
   });
 });
 
@@ -151,19 +234,32 @@ describe("a toolchain Morph no longer installs", () => {
     "333ad450c68132f601b8e1995e86a740fe3d3a4d86e971594e2012767c6d2922";
   const VITE7_1_168_61 =
     "11e23388f3c8313ba5a36d8856c27629071a8e211b032f0e2ec378dca49a34a7";
+  // Replaced on 2026-12-15 by Astro 7.4.4.
+  const ASTRO_7_3_5 =
+    "4fcc4dcf91da2bb407a33f21b0d39b43c8f3c0a4b1f6dac3b9a871e59857a509";
 
-  it("keeps every Start toolchain a release may have been sealed on, and none that is registered", () => {
-    expect(RETIRED_THEME_TOOLCHAIN_IDS).toEqual([VITE7_1_168_32, VITE7_1_168_61]);
+  it("keeps every toolchain a release may have been sealed on, and none that is registered", () => {
+    expect(RETIRED_THEME_TOOLCHAIN_IDS).toEqual([
+      VITE7_1_168_32,
+      VITE7_1_168_61,
+      ASTRO_7_3_5,
+    ]);
     for (const retired of RETIRED_THEME_TOOLCHAINS) {
       expect(retired.id).toMatch(/^[0-9a-f]{64}$/);
-      expect(retired.framework).toBe("tanstack-start");
+      expect(retired.framework).toBe(
+        retired.id === ASTRO_7_3_5 ? "astro" : "tanstack-start",
+      );
       expect(themeToolchainById(retired.id)).toBeNull();
       expect(retired.id).not.toBe(START.id);
+      expect(retired.id).not.toBe(themeToolchainForFramework("astro").id);
       expect(retiredThemeToolchain(retired.id)).toBe(retired);
     }
     // The toolchain replaced on 2026-12-10 is named for what it was.
     expect(retiredThemeToolchain(VITE7_1_168_61)?.description).toContain(
       "react-start 1.168.61 on Vite 7.3.5",
+    );
+    expect(retiredThemeToolchain(ASTRO_7_3_5)?.description).toContain(
+      "Astro 7.3.5",
     );
     expect(retiredThemeToolchain(START.id)).toBeNull();
     expect(retiredThemeToolchain(VITE7_1_168_61.slice(0, 12))).toBeNull();

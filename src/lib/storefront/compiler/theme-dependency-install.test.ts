@@ -1,0 +1,617 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
+import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
+import { starterThemeWorkspaceFiles } from "../starter-theme-files";
+import {
+  ASTRO_PROJECT_PACKAGE_JSON,
+  astroThemeFiles,
+} from "../theme-framework/astro-native-prerender.fixtures";
+import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
+import { materializeThemeBuildInput } from "./theme-build-materializer";
+import { serializeCompilerInput } from "./theme-compiler-hasher";
+import {
+  THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
+  planThemeDependencyInstall,
+} from "./theme-dependency-install";
+import {
+  THEME_DEPS_LOCKFILE,
+  editedLockfile,
+  editedManifest,
+  themeDependencyFixtureFiles,
+} from "./theme-dependency-install.test-support";
+
+/**
+ * What Core decides about a Theme's own packages before any container
+ * starts (theme-dependency-install.ts): the refusals, the identity of what
+ * will be installed, and that identity's place in the build's input hash.
+ */
+const ASTRO = themeToolchainForFramework("astro");
+const START = themeToolchainForFramework("tanstack-start");
+
+const plan = (files: { path: string; content: string }[], toolchain = ASTRO) =>
+  planThemeDependencyInstall(files, toolchain);
+
+function install(files = themeDependencyFixtureFiles()) {
+  const planned = plan(files);
+  if (!planned.ok || !planned.install) {
+    throw new Error(planned.ok ? "no install planned" : planned.message);
+  }
+  return planned.install;
+}
+
+function materialize(files: { path: string; content: string }[]) {
+  return materializeThemeBuildInput({
+    build: {
+      id: "deps-build",
+      storefrontId: "store",
+      themeId: "theme",
+      sourceRevisionId: "rev",
+      status: "queued",
+      inputHash: null,
+      compilerId: null,
+      compilerVersion: null,
+      contentPublicationId: null,
+      framework: "astro",
+      inputHashFormat: 2,
+      toolchainId: ASTRO.id,
+    } as StorefrontThemeBuildDTO,
+    revision: {
+      id: "rev",
+      storefrontId: "store",
+      themeId: "theme",
+      revisionNumber: 1,
+      snapshot: files,
+    } as unknown as StorefrontThemeRevisionDTO,
+    astroThemes: true,
+  });
+}
+
+describe("a Theme without a lockfile", () => {
+  it("keeps the toolchain link when it declares nothing the toolchain lacks", () => {
+    expect(plan(astroThemeFiles().map((file) => ({ ...file })))).toEqual({
+      ok: true,
+      install: null,
+    });
+    expect(
+      plan(
+        themeDependencyFixtureFiles({
+          lockfile: null,
+          manifest: editedManifest((manifest) => {
+            delete manifest.dependencies.ms;
+          }),
+        }),
+      ),
+    ).toEqual({ ok: true, install: null });
+  });
+
+  it("is refused, naming the packages, when it declares one the toolchain lacks", () => {
+    const refused = plan(themeDependencyFixtureFiles({ lockfile: null }));
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_LOCKFILE_MISSING",
+    });
+    if (refused.ok) return;
+    expect(refused.message).toMatch(/^THEME_DEPS_LOCKFILE_MISSING: /);
+    expect(refused.message).toContain("ms");
+    expect(refused.message).toContain("package-lock.json");
+    // Refused before it is queued, by the same words.
+    expect(() =>
+      materialize(themeDependencyFixtureFiles({ lockfile: null })),
+    ).toThrow(/^THEME_DEPS_LOCKFILE_MISSING: /);
+  });
+
+  it("is told which lockfile Morph reads when it brings another manager's", () => {
+    expect(
+      plan([
+        ...themeDependencyFixtureFiles({ lockfile: null }),
+        { path: "pnpm-lock.yaml", content: "lockfileVersion: '9.0'\n" },
+      ]),
+    ).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_UNSUPPORTED" });
+  });
+});
+
+describe("the Astro project the container checks save", () => {
+  it("is built on the toolchain's packages: its manifest declares none of its own", () => {
+    expect(
+      plan([{ path: "package.json", content: ASTRO_PROJECT_PACKAGE_JSON }]),
+    ).toEqual({ ok: true, install: null });
+    expect(plan([...astroThemeFiles()])).toEqual({ ok: true, install: null });
+  });
+
+  it("is refused where the Starter's Start package.json is left beside it", () => {
+    const starter = starterThemeWorkspaceFiles().find(
+      (file) => file.path === "package.json",
+    )!;
+    const refused = plan([
+      ...astroThemeFiles().filter((file) => file.path !== "package.json"),
+      { path: "package.json", content: starter.content },
+    ]);
+    expect(refused).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_MISSING" });
+    // A Start Theme keeps the toolchain link, whatever it declares.
+    expect(plan([{ path: "package.json", content: starter.content }], START)).toEqual({
+      ok: true,
+      install: null,
+    });
+  });
+});
+
+describe("a lockfile that does not agree with package.json", () => {
+  it("is refused when package.json declares what the lockfile does not", () => {
+    const refused = plan(
+      themeDependencyFixtureFiles({
+        manifest: editedManifest((manifest) => {
+          manifest.dependencies.three = "^0.187.0";
+        }),
+      }),
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_LOCKFILE_OUT_OF_SYNC",
+    });
+    if (!refused.ok) expect(refused.message).toContain("three@^0.187.0");
+  });
+
+  it("is refused when the two name different versions of one package", () => {
+    const refused = plan(
+      themeDependencyFixtureFiles({
+        manifest: editedManifest((manifest) => {
+          manifest.dependencies.ms = "2.1.2";
+        }),
+      }),
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_LOCKFILE_OUT_OF_SYNC",
+    });
+    if (!refused.ok) {
+      expect(refused.message).toContain("package.json 2.1.2, lockfile 2.1.3");
+    }
+  });
+
+  it("is refused when the lockfile installs no copy of a declared package", () => {
+    expect(
+      plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            delete lock.packages["node_modules/ms"];
+          }),
+        }),
+      ),
+    ).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_OUT_OF_SYNC" });
+  });
+
+  it("is refused before the build is queued", () => {
+    expect(() =>
+      materialize(
+        themeDependencyFixtureFiles({
+          manifest: editedManifest((manifest) => {
+            manifest.dependencies.ms = "2.1.2";
+          }),
+        }),
+      ),
+    ).toThrow(/^THEME_DEPS_LOCKFILE_OUT_OF_SYNC: /);
+  });
+
+  it("is refused when it is not an npm lockfile of version 2 or 3", () => {
+    expect(
+      plan(
+        themeDependencyFixtureFiles({
+          lockfile: JSON.stringify({ lockfileVersion: 1, dependencies: {} }),
+        }),
+      ),
+    ).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_UNSUPPORTED" });
+    expect(
+      plan(themeDependencyFixtureFiles({ lockfile: "not json" })),
+    ).toMatchObject({ ok: false, code: "THEME_DEPS_LOCKFILE_UNSUPPORTED" });
+  });
+});
+
+describe("the platform's pinned packages", () => {
+  it("accepts a lockfile that holds them at the toolchain's versions", () => {
+    const planned = install();
+    expect(planned.packageNames).toContain("ms");
+    expect(planned.packageNames).toContain("astro");
+    expect(planned.rootScripts).toEqual(["postinstall"]);
+    expect(planned.root).toBe(`/opt/morph-deps/${planned.installKey}`);
+    // The install reads the Theme's manifest without its scripts.
+    expect(JSON.parse(planned.installManifest).scripts).toBeUndefined();
+    expect(JSON.parse(planned.installManifest).dependencies.ms).toBe("2.1.3");
+  });
+
+  it.each(["astro", "vite", "@astrojs/cloudflare", "@cloudflare/vite-plugin", "wrangler"])(
+    "refuses another version of %s, naming both and the remedy",
+    (name) => {
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            const entry = lock.packages[`node_modules/${name}`]!;
+            entry.version = "99.0.0";
+            entry.resolved = String(entry.resolved).replace(
+              /-\d[^/]*\.tgz$/,
+              "-99.0.0.tgz",
+            );
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      });
+      if (refused.ok) return;
+      expect(refused.message).toContain(`${name} 99.0.0`);
+      expect(refused.message).toContain(
+        `${name} ${ASTRO.directDependencies[name]}`,
+      );
+      expect(refused.message).toContain(
+        `install ${name}@${ASTRO.directDependencies[name]}`,
+      );
+    },
+  );
+
+  it("refuses a second, nested copy at another version", () => {
+    const refused = plan(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/ms/node_modules/vite"] = {
+            version: "7.3.5",
+            resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+            integrity: "sha512-AAAA",
+          };
+        }),
+      }),
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_THEME_TOOLCHAIN",
+    });
+    if (!refused.ok) {
+      expect(refused.message).toContain("node_modules/ms/node_modules/vite");
+    }
+  });
+
+  it("refuses the toolchain's version resolved from somewhere else", () => {
+    expect(
+      plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages["node_modules/astro"]!.resolved =
+              "https://registry.npmjs.org/not-astro/-/not-astro-7.4.4.tgz";
+          }),
+        }),
+      ),
+    ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+  });
+
+  it("refuses a lockfile that installs no framework at all", () => {
+    expect(
+      plan(
+        themeDependencyFixtureFiles({
+          manifest: editedManifest((manifest) => {
+            delete manifest.dependencies.astro;
+          }),
+          lockfile: editedLockfile((lock) => {
+            delete lock.packages["node_modules/astro"];
+            delete (lock.packages[""]!.dependencies as Record<string, string>).astro;
+          }),
+        }),
+      ),
+    ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+  });
+
+  it("refuses a Theme that installs a package of Morph's own", () => {
+    const refused = plan(
+      themeDependencyFixtureFiles({
+        manifest: editedManifest((manifest) => {
+          manifest.dependencies["@morph/sdk"] = "1.0.0";
+        }),
+        lockfile: editedLockfile((lock) => {
+          (lock.packages[""]!.dependencies as Record<string, string>)["@morph/sdk"] =
+            "1.0.0";
+          lock.packages["node_modules/@morph/sdk"] = {
+            version: "1.0.0",
+            resolved: "https://registry.npmjs.org/@morph/sdk/-/sdk-1.0.0.tgz",
+            integrity: "sha512-AAAA",
+          };
+        }),
+      }),
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_PLATFORM_PACKAGE",
+    });
+    expect(() =>
+      materialize(
+        themeDependencyFixtureFiles({
+          manifest: editedManifest((manifest) => {
+            manifest.dependencies["@morph/sdk"] = "1.0.0";
+          }),
+          lockfile: editedLockfile((lock) => {
+            (lock.packages[""]!.dependencies as Record<string, string>)["@morph/sdk"] =
+              "1.0.0";
+            lock.packages["node_modules/@morph/sdk"] = {
+              version: "1.0.0",
+              resolved: "https://registry.npmjs.org/@morph/sdk/-/sdk-1.0.0.tgz",
+              integrity: "sha512-AAAA",
+            };
+          }),
+        }),
+      ),
+    ).toThrow(/^THEME_DEPS_PLATFORM_PACKAGE: /);
+  });
+});
+
+describe("where a lockfile's packages come from", () => {
+  const withSource = (resolved: string, integrity?: string) =>
+    plan(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          const entry = lock.packages["node_modules/ms"]!;
+          entry.resolved = resolved;
+          if (integrity === undefined) delete entry.integrity;
+        }),
+      }),
+    );
+
+  it("accepts the public registry and a GitHub commit, pinned", () => {
+    expect(
+      withSource(
+        "git+ssh://git@github.com/vercel/ms.git#1da7fb0d29691f3e2e488e24b436261266c692ce",
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("refuses a git source that is not pinned to a commit", () => {
+    expect(
+      withSource("git+ssh://git@github.com/vercel/ms.git#main"),
+    ).toMatchObject({ ok: false, code: "THEME_DEPS_GIT_REF_UNPINNED" });
+  });
+
+  it("refuses another registry or git host, without echoing its address", () => {
+    const refused = withSource(
+      "https://user:npm_secrettoken@registry.example.com/ms/-/ms-2.1.3.tgz",
+      "sha512-AAAA",
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_SOURCE_NOT_ALLOWED",
+    });
+    if (!refused.ok) {
+      expect(refused.message).toContain("registry.example.com");
+      expect(refused.message).not.toContain("npm_secrettoken");
+    }
+    expect(
+      withSource(
+        "git+ssh://git@gitlab.com/vercel/ms.git#1da7fb0d29691f3e2e488e24b436261266c692ce",
+      ),
+    ).toMatchObject({ ok: false, code: "THEME_DEPS_SOURCE_NOT_ALLOWED" });
+  });
+
+  it("refuses a registry package without an integrity", () => {
+    expect(
+      withSource("https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"),
+    ).toMatchObject({ ok: false, code: "THEME_DEPS_SOURCE_NOT_ALLOWED" });
+  });
+});
+
+describe("the Theme's .npmrc", () => {
+  const withNpmrc = (content: string) =>
+    plan([...themeDependencyFixtureFiles(), { path: ".npmrc", content }]);
+
+  it("is honoured for install-behaviour keys, which then are part of the key", () => {
+    const planned = withNpmrc(
+      "# how this project installs\nlegacy-peer-deps=true\nengine-strict = true\nstrict-peer-deps=false\n",
+    );
+    expect(planned).toMatchObject({
+      ok: true,
+      install: { npmFlags: ["--engine-strict", "--legacy-peer-deps"] },
+    });
+    expect(planned.ok && planned.install?.installKey).not.toBe(
+      install().installKey,
+    );
+    expect(install().npmFlags).toEqual([]);
+  });
+
+  it("reads other harmless keys and uses none of them", () => {
+    expect(withNpmrc("fund=false\nsave-exact=true\n")).toMatchObject({
+      ok: true,
+      install: { npmFlags: [], ignoredNpmrcKeys: ["fund", "save-exact"] },
+    });
+  });
+
+  it.each([
+    ["registry=https://npm.example.com/", "registry"],
+    ["@acme:registry=https://npm.example.com/", "@acme:registry"],
+    ["//npm.example.com/:_authToken=npm_SECRETVALUE", ":_authToken"],
+    ["_auth=U0VDUkVUVkFMVUU=", "_auth"],
+    ["_authToken=npm_SECRETVALUE", "_authToken"],
+    ["cafile=/etc/SECRETVALUE.pem", "cafile"],
+    ["https-proxy=http://user:SECRETVALUE@proxy:8080", "https-proxy"],
+    ["strict-ssl=false", "strict-ssl"],
+    ["ignore-scripts=true", "ignore-scripts"],
+  ])("refuses %s, naming the key and never its value", (line, key) => {
+    const refused = withNpmrc(`legacy-peer-deps=true\n${line}\n`);
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_NPMRC_REFUSED",
+    });
+    if (refused.ok) return;
+    expect(refused.message).toContain(key);
+    expect(refused.message).not.toContain("SECRETVALUE");
+    expect(refused.message).not.toContain("npm.example.com");
+    expect(() =>
+      materialize([
+        ...themeDependencyFixtureFiles(),
+        { path: ".npmrc", content: `${line}\n` },
+      ]),
+    ).toThrow(/^THEME_DEPS_NPMRC_REFUSED: /);
+  });
+
+  it("refuses a honoured key with a value that is not a boolean", () => {
+    expect(withNpmrc("legacy-peer-deps=${SOME_ENV}\n")).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_NPMRC_REFUSED",
+    });
+  });
+
+  it("accepts any patch of the compiler's certified minor, and no other minor", () => {
+    const withCompiler = (version: string) =>
+      plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            const entry = lock.packages["node_modules/@astrojs/compiler-rs"]!;
+            entry.version = version;
+            entry.resolved = `https://registry.npmjs.org/@astrojs/compiler-rs/-/compiler-rs-${version}.tgz`;
+          }),
+        }),
+      );
+    expect(withCompiler("0.5.2")).toMatchObject({ ok: true });
+    expect(withCompiler("0.6.0")).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_THEME_TOOLCHAIN",
+    });
+  });
+});
+
+describe("the identity of what is installed", () => {
+  it("is the same for the same two files on the same toolchain", () => {
+    const first = install();
+    const second = install(themeDependencyFixtureFiles());
+    expect(second.installKey).toBe(first.installKey);
+    expect(first.installKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.policyVersion).toBe(THEME_DEPENDENCY_INSTALL_POLICY_VERSION);
+    // No other file of the Theme is part of it.
+    expect(
+      install([
+        ...themeDependencyFixtureFiles(),
+        { path: "src/pages/other.astro", content: "<p>other</p>\n" },
+      ]).installKey,
+    ).toBe(first.installKey);
+  });
+
+  it("changes with the lockfile, the declared dependencies and the toolchain", () => {
+    const base = install().installKey;
+    const relocked = install(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/ms"]!.integrity = "sha512-BBBB";
+        }),
+      }),
+    ).installKey;
+    expect(relocked).not.toBe(base);
+    const otherToolchain = planThemeDependencyInstall(
+      themeDependencyFixtureFiles(),
+      { ...ASTRO, id: "f".repeat(64) },
+    );
+    expect(otherToolchain.ok && otherToolchain.install?.installKey).not.toBe(base);
+  });
+
+  it("does not change with the Theme's scripts, which run after the install", () => {
+    const rescripted = install(
+      themeDependencyFixtureFiles({
+        manifest: editedManifest((manifest) => {
+          manifest.scripts.postinstall = "node tools/other.mjs";
+          manifest.scripts.prepare = "node tools/prepare.mjs";
+        }),
+      }),
+    );
+    expect(rescripted.installKey).toBe(install().installKey);
+    expect(rescripted.rootScripts).toEqual(["postinstall", "prepare"]);
+  });
+
+  it("adds the toolchain's Cloudflare adapter only where the lockfile installs none, under another key", () => {
+    expect(install().supplyFrom).toBeNull();
+    const adapterless = install(
+      themeDependencyFixtureFiles({
+        manifest: editedManifest((manifest) => {
+          delete manifest.dependencies["@astrojs/cloudflare"];
+        }),
+        lockfile: editedLockfile((lock) => {
+          delete lock.packages["node_modules/@astrojs/cloudflare"];
+          const root = lock.packages[""] as { dependencies: Record<string, string> };
+          delete root.dependencies["@astrojs/cloudflare"];
+        }),
+      }),
+    );
+    expect(adapterless.supplyFrom).toBe(ASTRO.root);
+    expect(adapterless.packageNames).not.toContain("@astrojs/cloudflare");
+    // Not the key of the same two files on a platform that added nothing.
+    expect(adapterless.installKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(adapterless.installKey).not.toBe(install().installKey);
+  });
+
+  it("is not planned for a TanStack Start Theme (v1), which keeps its link", () => {
+    expect(plan(themeDependencyFixtureFiles(), START)).toEqual({
+      ok: true,
+      install: null,
+    });
+  });
+});
+
+describe("the build's input hash", () => {
+  it("is the same for the same source, and names the installed set", () => {
+    const first = materialize(themeDependencyFixtureFiles());
+    const second = materialize(themeDependencyFixtureFiles());
+    expect(second.inputHash).toBe(first.inputHash);
+    const serialized = JSON.parse(
+      serializeCompilerInput(
+        {
+          files: first.files,
+          entry: first.entry,
+          framework: "astro",
+          inputHashFormat: 2,
+          toolchainId: ASTRO.id,
+          dependencyInstall: {
+            policyVersion: 1,
+            installKey: install().installKey,
+            rootScripts: ["postinstall"],
+          },
+        },
+        { id: first.compilerId, version: first.compilerVersion },
+      ),
+    );
+    expect(serialized.dependencyInstall).toEqual({
+      policyVersion: THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
+      installKey: install().installKey,
+      rootScripts: ["postinstall"],
+    });
+  });
+
+  it("changes when the lockfile changes", () => {
+    const base = materialize(themeDependencyFixtureFiles()).inputHash;
+    const relocked = materialize(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/ms"]!.integrity = "sha512-BBBB";
+        }),
+      }),
+    ).inputHash;
+    expect(relocked).not.toBe(base);
+    expect(THEME_DEPS_LOCKFILE).toContain('"node_modules/ms"');
+  });
+
+  it("hashes a Theme linked to the toolchain exactly as before installs existed", () => {
+    const files = astroThemeFiles().map((file) => ({ ...file }));
+    const input = materialize(files);
+    const serialized = serializeCompilerInput(
+      {
+        files: input.files,
+        entry: input.entry,
+        framework: "astro",
+        inputHashFormat: 2,
+        toolchainId: ASTRO.id,
+      },
+      { id: input.compilerId, version: input.compilerVersion },
+    );
+    expect(serialized).not.toContain("dependencyInstall");
+    expect(Object.keys(JSON.parse(serialized))).toEqual([
+      "inputHashFormat",
+      "framework",
+      "toolchainId",
+      "compilerId",
+      "compilerVersion",
+      "entry",
+      "files",
+    ]);
+  });
+});

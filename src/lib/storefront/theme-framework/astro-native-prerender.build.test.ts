@@ -154,8 +154,10 @@ describe.skipIf(missingToolchain)("an Astro build's prerendered content", () => 
           ).toEqual([]);
         }
         expect(toolchainViteCacheState()).toEqual(before);
-        // One cache per build, each holding its build's optimization; none left.
-        expect([...seen.values()]).toEqual([true, true]);
+        // One cache per build; none left. Astro 7.3.5 wrote its build's
+        // optimization (deps_ssr) there; Astro 7.4.4 on Vite 8.3.5 writes
+        // none during a build, so the directory is all there is to see.
+        expect(seen.size).toBe(2);
         expect(remaining).toEqual([]);
       } finally {
         watch.stop();
@@ -177,7 +179,7 @@ describe.skipIf(missingToolchain)("an Astro build's prerendered content", () => 
         });
         const { seen, remaining } = watch.stop();
         expect(run.exitCode).not.toBe(0);
-        expect([...seen.values()]).toEqual([true]);
+        expect(seen.size).toBe(1);
         expect(remaining).toEqual([]);
       } finally {
         watch.stop();

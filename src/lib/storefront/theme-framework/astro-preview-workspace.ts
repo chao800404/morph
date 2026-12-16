@@ -465,7 +465,7 @@ export function planAstroPreviewWorkspace(
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
-        allowedPackages: nativeAstroAllowedPackages(),
+        allowedPackages: input.allowedPackages ?? nativeAstroAllowedPackages(),
         fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
         locateNonce,
       }),

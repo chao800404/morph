@@ -5,6 +5,7 @@ import {
   THEME_PREVIEW_SERVER_PORT,
 } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
 import { readLocalPreviewOrigin } from "@/lib/storefront/compiler/local-preview-host";
+import { r2ThemeDependencyArchiveStore } from "@/lib/storefront/compiler/r2-theme-dependency-archive-store";
 import type { ThemePreviewServer } from "@/lib/storefront/compiler/theme-preview-server.types";
 import type { PreviewServedInstance } from "@/lib/storefront/editor/preview-protocol";
 import { isProductionEnvironment } from "./storefront-domain-provider";
@@ -147,6 +148,17 @@ export function createServerThemePreviewServer(
       kind: "cloudflare-sandbox",
       server: new CloudflareSandboxVitePreviewServer({
         sandboxBinding,
+        // A Theme's own packages are restored from the archive its build
+        // stored; a preview container has no network to install from.
+        ...(bindings.R2_BUCKET
+          ? {
+              dependencyArchiveStore: r2ThemeDependencyArchiveStore(
+                bindings.R2_BUCKET as Parameters<
+                  typeof r2ThemeDependencyArchiveStore
+                >[0],
+              ),
+            }
+          : {}),
         // Container-side request record for the container acceptance job;
         // see theme-preview-request-trace.ts. Never in production.
         requestTrace:

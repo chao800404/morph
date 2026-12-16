@@ -43,23 +43,23 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
     }
   },
   {
-    "id": "4fcc4dcf91da2bb407a33f21b0d39b43c8f3c0a4b1f6dac3b9a871e59857a509",
+    "id": "2dcba74a2784e2f4e178698b1032067e95b6c73142d5c4863201952ac88ac2e7",
     "framework": "astro",
-    "root": "/opt/morph-toolchain/astro-7.3",
+    "root": "/opt/morph-toolchain/astro-7.4",
     "manifestFormat": 1,
-    "packageJsonSha256": "7dc003cb4967390e5a2fdce6645311cf1f86dfab55cc64949070f17caf688b87",
-    "packageLockSha256": "53f07358971902578eb798c6123ce2716332649808456806fd055dbbb2194c85",
-    "installedPositions": 249,
+    "packageJsonSha256": "c9f5309423d46dd5eb3cf61ddddbe643e24a1b60ee4fd1104567ebe4e9356cc3",
+    "packageLockSha256": "f2fe23b9d92426f5a9c75635a08cf8b03835452caadc68cf59f43eb8ce538528",
+    "installedPositions": 252,
     "directDependencies": {
-      "@astrojs/cloudflare": "14.3.4",
+      "@astrojs/cloudflare": "14.4.5",
       "@astrojs/compiler-rs": "0.5.1",
-      "@astrojs/react": "7.0.0",
-      "@cloudflare/vite-plugin": "1.62.5",
-      "astro": "7.3.5",
-      "react": "19.3.0",
-      "react-dom": "19.3.0",
-      "vite": "8.3.3",
-      "wrangler": "4.147.0"
+      "@astrojs/react": "7.1.9",
+      "@cloudflare/vite-plugin": "1.66.0",
+      "astro": "7.4.4",
+      "react": "19.3.1",
+      "react-dom": "19.3.1",
+      "vite": "8.3.5",
+      "wrangler": "4.154.0"
     },
     "node": "v22.23.4",
     "npm": "10.9.9",
@@ -73,15 +73,15 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
 ] as const;
 // prettier-ignore
 export const GENERATED_SANDBOX_PLATFORM_TOOLS = {
-  "id": "149c893bb8219281e51ef60eeb6c078b326be7b9ef0c39b663c70192c6858089",
+  "id": "b9fdf4135fa5e755c7fd9f6b865872e18fa203beb051f3dd90505fa001f29330",
   "framework": "platform",
   "root": "/opt/morph-platform",
   "manifestFormat": 1,
-  "packageJsonSha256": "ebf1c6b046ef7fb3a3cb126fa200eb61a7e777ed49f7a689dfe2f297d55486b4",
-  "packageLockSha256": "2405585cd4243e9363d55bdcf61014efca55a98dc4d92be0b4b81b8efa53fc1b",
+  "packageJsonSha256": "676c4398a8bafc2be618b1c9b40dad8b9833f14d88f76b8ed6f08fb75b0b229b",
+  "packageLockSha256": "d3d1b9d2e05747065ee2521e0d5758b6e7680c79c0b139937c7f48e38860ee08",
   "installedPositions": 40,
   "directDependencies": {
-    "wrangler": "4.146.0"
+    "wrangler": "4.154.0"
   },
   "node": "v22.23.4",
   "npm": "10.9.9",

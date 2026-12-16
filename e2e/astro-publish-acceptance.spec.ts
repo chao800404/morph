@@ -25,11 +25,15 @@ import {
   type Fetcher,
 } from "./native-acceptance";
 import {
+  readThemeFile,
   removeThemeFiles,
   themeScopeFromEditorPath,
   writeThemeFiles,
 } from "./native-compat";
-import { astroConfig } from "../src/lib/storefront/theme-framework/astro-native-prerender.fixtures";
+import {
+  ASTRO_PROJECT_PACKAGE_JSON,
+  astroConfig,
+} from "../src/lib/storefront/theme-framework/astro-native-prerender.fixtures";
 
 /**
  * G0's acceptance, for an Astro site (docs/astro-theme-plan.md A5): a build
@@ -116,7 +120,27 @@ const OWN_PATHS = [
   `src/pages${ROUTE}.astro`,
   SSG_FILE,
 ];
+/**
+ * The project's package.json. The site is the Starter's, recorded as Astro
+ * here only, and the Starter's package.json declares the Start packages: an
+ * Astro Theme that declares packages its toolchain does not hold and has no
+ * package-lock.json is refused (THEME_DEPS_LOCKFILE_MISSING). So the Astro
+ * project brings its own manifest, and the Starter's is put back afterwards.
+ */
+const PACKAGE = "package.json";
+const ASTRO_PACKAGE = { path: PACKAGE, content: ASTRO_PROJECT_PACKAGE_JSON };
+/** The Starter's package.json, once this run has replaced it. */
+let starterPackage: string | null = null;
+async function keepStarterPackage(page: Page) {
+  const stored = await readThemeFile(page, scope!, PACKAGE);
+  if (stored !== null && stored !== ASTRO_PROJECT_PACKAGE_JSON) starterPackage = stored;
+}
+async function restoreStarterPackage(page: Page) {
+  if (starterPackage === null) return { success: true };
+  return writeThemeFiles(page, scope!, [{ path: PACKAGE, content: starterPackage }]);
+}
 const themeFiles = (marker: string) => [
+  ASTRO_PACKAGE,
   { path: "astro.config.mjs", content: astroConfig() },
   { path: "src/morph/astro-acceptance.ts", content: READER },
   { path: `src/pages${ROUTE}.astro`, content: ssrPage(marker) },
@@ -219,6 +243,8 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     }
     const removed = await removeThemeFiles(page, scope!, OWN_PATHS);
     expect(removed.success, JSON.stringify(removed)).toBe(true);
+    const restored = await restoreStarterPackage(page);
+    expect(restored.success, JSON.stringify(restored)).toBe(true);
     await page.context().close();
   });
 
@@ -256,6 +282,7 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     // 1. The project, saved through Code; draft A.
     const cleared = await removeThemeFiles(page, scope!, OWN_PATHS);
     expect(cleared.success, JSON.stringify(cleared)).toBe(true);
+    await keepStarterPackage(page);
     const saved = await writeThemeFiles(page, scope!, themeFiles(v1));
     expect(saved.success, JSON.stringify(saved)).toBe(true);
     await writeDraftFieldRecordedAsStart(

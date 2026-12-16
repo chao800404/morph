@@ -5,6 +5,7 @@ import { cmsConfig } from "@/cms.config";
 import { CloudflareR2ThemeBuildArtifactStore } from "@/lib/storefront/compiler/cloudflare-r2-theme-build-artifact-store";
 import { CloudflareSandboxThemeBuildTerminator } from "@/lib/storefront/compiler/cloudflare-sandbox-theme-build-terminator";
 import { CloudflareSandboxViteThemeBuildRunner } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-theme-build-runner";
+import { r2ThemeDependencyArchiveStore } from "@/lib/storefront/compiler/r2-theme-dependency-archive-store";
 import type { ThemeBuildArtifactStore } from "@/lib/storefront/compiler/theme-build-artifact-store.types";
 import { materializeThemeBuildInput } from "@/lib/storefront/compiler/theme-build-materializer";
 import type { ThemeBuildRunner } from "@/lib/storefront/compiler/theme-build-runner.types";
@@ -65,6 +66,11 @@ export function createServerThemeBuildService(options?: {
         ? Object.keys(configuredDependencies)
         : undefined,
       astroThemes,
+      // A Theme's installed packages, kept for the containers after the one
+      // that installed them (a Live Preview restores from here).
+      dependencyArchiveStore: r2ThemeDependencyArchiveStore(
+        (env as any).R2_BUCKET,
+      ),
     });
     artifactStore = new CloudflareR2ThemeBuildArtifactStore({
       r2Bucket: (env as any).R2_BUCKET,

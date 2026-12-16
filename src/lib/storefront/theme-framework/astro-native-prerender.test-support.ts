@@ -24,7 +24,7 @@ import {
  * the tests; a checkout without it skips the build tests and says so.
  */
 export const ASTRO_TOOLCHAIN_NODE_MODULES = path.resolve(
-  "sandbox/toolchains/astro-7.3/node_modules",
+  "sandbox/toolchains/astro-7.4/node_modules",
 );
 
 export const astroToolchainInstalled = fs.existsSync(

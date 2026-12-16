@@ -7,7 +7,7 @@
  * (`@astrojs/compiler-binding-linux-x64-gnu` in the Sandbox image). Positions
  * Morph reads with its parser have to match what Astro compiles, so the two
  * are kept to one version: a test checks this against the Astro toolchain's
- * lockfile (sandbox/toolchains/astro-7.3), both the version installed and the
+ * lockfile (sandbox/toolchains/astro-7.4), both the version installed and the
  * range `astro` itself requires.
  */
 export const MORPH_ASTRO_COMPILER_RS_VERSION = "0.5.1";

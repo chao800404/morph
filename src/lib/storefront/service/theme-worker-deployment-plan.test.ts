@@ -832,13 +832,34 @@ describe("the Wrangler key contract's admission boundary", () => {
       2,
     );
   };
+  /**
+   * The one key every deploy config has gained since 76efa42, for every
+   * target: `upload_source_maps: false`, written after `preview_urls`
+   * (2026-12-16). It changes nothing that is deployed. On 76efa42 the key was
+   * absent and the Wrangler of the day (before 4.150.0) uploaded no source
+   * map without it; since 4.150.0 an absent key uploads them, so the same
+   * behaviour is now stated. The recorded fixtures are left as they were
+   * recorded; this is the whole difference from them.
+   */
+  const withSourceMapsOff = (deployConfig: string): string => {
+    const entries = Object.entries(
+      JSON.parse(deployConfig) as Record<string, unknown>,
+    );
+    const at = entries.findIndex(([key]) => key === "preview_urls");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(entries.some(([key]) => key === "upload_source_maps")).toBe(false);
+    entries.splice(at + 1, 0, ["upload_source_maps", false]);
+    return JSON.stringify(Object.fromEntries(entries), null, 2);
+  };
   const expectedDeployConfig = (
     fixture: Fixture,
     target: ThemeWorkerDeploymentTarget,
   ): string =>
-    target === "production"
-      ? withPlatformFlags(fixture.mainAt76efa42.production.deployConfig)
-      : fixture.mainAt76efa42[target].deployConfig;
+    withSourceMapsOff(
+      target === "production"
+        ? withPlatformFlags(fixture.mainAt76efa42.production.deployConfig)
+        : fixture.mainAt76efa42[target].deployConfig,
+    );
   /** The plan as it was on 76efa42: without the production-only field. */
   const historicalPlan = (plan: ThemeWorkerDeploymentPlan) => {
     const { platformCompatibilityFlags: _platform, ...rest } = plan;
@@ -857,9 +878,10 @@ describe("the Wrangler key contract's admission boundary", () => {
         expectedDeployConfig(fixture, target),
       );
       if (target === "build-preview") {
-        // Byte for byte, the plan included: Build Preview gains nothing.
+        // Byte for byte but for that key, and the plan itself byte for
+        // byte: Build Preview gains nothing else.
         expect(JSON.stringify(wranglerDeployConfig(result.plan), null, 2)).toBe(
-          expected.deployConfig,
+          withSourceMapsOff(expected.deployConfig),
         );
         expect(sha256(JSON.stringify(result.plan))).toBe(expected.planSha256);
         expect(result.plan.platformCompatibilityFlags).toBeUndefined();
@@ -1008,7 +1030,7 @@ describe("the Wrangler key contract's admission boundary", () => {
     const result = planFor(fixture, "production", config);
     if (!result.success) throw new Error(result.message);
     expect(JSON.stringify(wranglerDeployConfig(result.plan), null, 2)).toBe(
-      withPlatformFlags(fixture.mainAt76efa42.production.deployConfig),
+      expectedDeployConfig(fixture, "production"),
     );
     // ...and is refused for what it was refused for before.
     expect(
@@ -1028,7 +1050,7 @@ describe("the Wrangler key contract's admission boundary", () => {
     if (!result.success) throw new Error(result.message);
     expect(result.plan.native).toBeUndefined();
     expect(JSON.stringify(wranglerDeployConfig(result.plan), null, 2)).toBe(
-      withPlatformFlags(native.mainAt76efa42.production.deployConfig),
+      expectedDeployConfig(native, "production"),
     );
   });
 
@@ -1264,6 +1286,8 @@ describe("the Wrangler key contract's admission boundary", () => {
         "rules",
         "workers_dev",
         "preview_urls",
+        // Morph's own, never the build's: the pre-4.150.0 Wrangler default.
+        "upload_source_maps",
         "vars",
         "keep_vars",
         "observability",

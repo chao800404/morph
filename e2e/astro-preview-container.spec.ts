@@ -11,12 +11,16 @@ import {
   writeDraftFieldRecordedAsStart,
 } from "./native-acceptance";
 import {
+  readThemeFile,
   removeThemeFiles,
   themeScopeFromEditorPath,
   writeThemeFiles,
 } from "./native-compat";
 import { LIVE_PREVIEW_ACCESS_BEGIN_PATH } from "../src/lib/storefront/editor/live-preview-access";
-import { astroConfig } from "../src/lib/storefront/theme-framework/astro-native-prerender.fixtures";
+import {
+  ASTRO_PROJECT_PACKAGE_JSON,
+  astroConfig,
+} from "../src/lib/storefront/theme-framework/astro-native-prerender.fixtures";
 
 /**
  * docs/astro-theme-plan.md A6c: an Astro site's Live Preview in the real
@@ -79,6 +83,26 @@ const OWN_PATHS = [
   `src/pages${NAV_ROUTE}.astro`,
   `src/pages${NAV_ROUTE_B}.astro`,
 ];
+
+/**
+ * The project's package.json. The site is the Starter's, recorded as Astro
+ * here only, and the Starter's package.json declares the Start packages: an
+ * Astro Theme that declares packages its toolchain does not hold and has no
+ * package-lock.json is refused (THEME_DEPS_LOCKFILE_MISSING). So the Astro
+ * project brings its own manifest, and the Starter's is put back afterwards.
+ */
+const PACKAGE = "package.json";
+const ASTRO_PACKAGE = { path: PACKAGE, content: ASTRO_PROJECT_PACKAGE_JSON };
+/** The Starter's package.json, once this run has replaced it. */
+let starterPackage: string | null = null;
+async function keepStarterPackage(page: Page) {
+  const stored = await readThemeFile(page, scope!, PACKAGE);
+  if (stored !== null && stored !== ASTRO_PROJECT_PACKAGE_JSON) starterPackage = stored;
+}
+async function restoreStarterPackage(page: Page) {
+  if (starterPackage === null) return { success: true };
+  return writeThemeFiles(page, scope!, [{ path: PACKAGE, content: starterPackage }]);
+}
 
 type Answer = { success: boolean; error?: string; message?: string; data?: { ticket: number } };
 
@@ -175,6 +199,7 @@ test.describe("an Astro site's Live Preview in the container (A6c)", () => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await serverFn(page, PREVIEW, "stopThemePreviewServer", scope).catch(() => {});
     await removeThemeFiles(page, scope!, OWN_PATHS);
+    await restoreStarterPackage(page);
     await page.close();
   });
 
@@ -197,7 +222,9 @@ test.describe("an Astro site's Live Preview in the container (A6c)", () => {
       ),
     ).toBe(1);
     await removeThemeFiles(page, scope!, OWN_PATHS);
+    await keepStarterPackage(page);
     const saved = await writeThemeFiles(page, scope!, [
+      ASTRO_PACKAGE,
       { path: "astro.config.mjs", content: astroConfig() },
       { path: "src/morph/astro-live.ts", content: READER },
       { path: `src/pages${ROUTE}.astro`, content: PAGE },
@@ -274,7 +301,9 @@ test.describe("an Astro site's Live Preview in the container (A6c)", () => {
       scope!.themeId,
       scope!.storefrontId,
     );
+    await keepStarterPackage(page);
     const saved = await writeThemeFiles(page, scope!, [
+      ASTRO_PACKAGE,
       { path: "astro.config.mjs", content: astroConfig() },
       {
         path: `src/pages${NAV_ROUTE}.astro`,

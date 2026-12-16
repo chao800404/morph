@@ -297,7 +297,7 @@ describe("judgeAstroRouteManifest: Core's own version and files", () => {
   });
 
   it("is the toolchain's own Astro, a version Morph supports", () => {
-    expect(version()).toBe("7.3.5");
+    expect(version()).toBe("7.4.4");
   });
 
   it("refuses a record of other page contents, and has none for a missing record", () => {

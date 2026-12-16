@@ -5,6 +5,11 @@ import { describe, expect, it } from "vitest";
 import { STARTER_THEME_FILES } from "../starter-theme-files";
 import { refuseNativeProjectFiles } from "../theme-framework/cloudflare-native-build";
 import { planNativeStartBuild } from "../theme-framework/tanstack-start-native-build";
+import { deploymentSandboxSessionId } from "../service/sandbox-wrangler-theme-worker-deployer";
+import {
+  THEME_INSTALL_ENVIRONMENT_KEYS,
+  themeInstallEnvironment,
+} from "./sandbox-toolchain";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { planThemeSandboxWorkspace } from "./theme-sandbox-workspace";
 import {
@@ -15,16 +20,19 @@ import {
 /**
  * Where packages get installed, pinned by structure (Category A design §4).
  *
- * Morph installs packages in three places only, each from a lockfile Morph
- * commits and each without running any package's install script: the Sandbox
- * image (Dockerfile.sandbox) and the two `toolchain:*` scripts that install
- * the same lockfiles into a checkout. Nothing installs a package while a
- * request, a build or a preview runs.
+ * Morph's own toolchains are installed in three places only, each from a
+ * lockfile Morph commits and each without running any package's install
+ * script: the Sandbox image (Dockerfile.sandbox) and the two `toolchain:*`
+ * scripts that install the same lockfiles into a checkout.
  *
- * The first install on behalf of a Theme, when one is added, has one home:
- * a function `installThemeDependencies` in `compiler/sandbox-toolchain.ts`.
- * It does not exist yet. This file names it so that it cannot appear
- * anywhere else, or without `--ignore-scripts`, unnoticed.
+ * A Theme's own packages are installed in one place: the function
+ * `installThemeDependencies` in `compiler/sandbox-toolchain.ts`
+ * (owner decision, 2026-12-15: a Theme's lockfile is installed exactly,
+ * lifecycle scripts included, in a container that holds no credential).
+ * This file names that home so an install cannot appear anywhere else
+ * unnoticed, and pins what keeps a credential away from it: the fixed
+ * environment every command there runs with, and that a build container is
+ * never the deployment container, the only one handed a Cloudflare token.
  */
 const REPOSITORY_ROOT = resolve(import.meta.dirname, "../../../..");
 
@@ -224,31 +232,158 @@ describe("nothing installs a package while Morph runs", () => {
         site.line > home.end,
     );
     expect(outside).toEqual([]);
-    // Inside it, when it exists: never without --ignore-scripts.
-    if (home !== null) {
-      const body = read(THEME_INSTALL_HOME.file)
-        .split("\n")
-        .slice(home.start - 1, home.end)
-        .join("\n");
-      expect(body).toContain("--ignore-scripts");
-    }
   });
 
-  it("is zero today: the home is named and its contract written, and the function does not exist yet", () => {
-    expect(installSites()).toEqual([]);
+  it("the one home installs a frozen lockfile only, with the fixed environment", () => {
     const source = read(THEME_INSTALL_HOME.file);
-    expect(functionSpan(source, THEME_INSTALL_HOME.function)).toBeNull();
-    // The contract the first install must meet, kept beside the link step
-    // it would replace.
-    expect(source).toContain(THEME_INSTALL_HOME.function);
+    const home = functionSpan(source, THEME_INSTALL_HOME.function);
+    expect(home).not.toBeNull();
+    const inside = installSites().filter(
+      (site) =>
+        site.file === THEME_INSTALL_HOME.file &&
+        site.line >= home!.start &&
+        site.line <= home!.end,
+    );
+    expect(inside.length).toBeGreaterThan(0);
+    // `npm ci`, never a verb that resolves a range.
+    for (const site of inside) {
+      expect(site.text, site.text).toMatch(/\bnpm ci\b/);
+      expect(site.text, site.text).not.toMatch(/\bnpm (?:install|i|add)\b/);
+    }
+    const body = withoutComments(source)
+      .split("\n")
+      .slice(home!.start - 1, home!.end)
+      .join("\n");
+    // Every command in it is given an environment, and the only one made
+    // there is the fixed list.
+    expect(body).toContain("const env = themeInstallEnvironment(root);");
+    const execs = body.match(/session\.exec\([\s\S]*?\n\s*\);/g) ?? [];
+    expect(execs.length).toBeGreaterThan(0);
+    for (const call of execs) expect(call, call).toMatch(/\benv\b/);
+    expect(body).not.toMatch(/process\.env|cloudflare:workers/);
+    // The contract, kept beside the function.
     for (const term of [
       "frozen lockfile",
-      "--ignore-scripts",
-      "fresh container per retry",
+      "lifecycle scripts run",
       "no platform credential",
+      "never a deployment",
     ]) {
       expect(source, term).toContain(term);
     }
+  });
+});
+
+/**
+ * No Cloudflare token, API key or Morph secret is where a Theme's install or
+ * build can read it: not in the environment its commands get, not in the
+ * container's own environment, and not in the same container at another
+ * time.
+ */
+describe("a Theme's install and build run beside no credential", () => {
+  const SECRET_NAME =
+    /TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|ACCESS_KEY|PRIVATE|CLOUDFLARE|BETTER_AUTH|DATABASE|R2_/i;
+
+  it("the install environment is a fixed list with no credential in it", () => {
+    const root = `/opt/morph-deps/${"a".repeat(64)}`;
+    const env = themeInstallEnvironment(root);
+    expect(Object.keys(env).sort()).toEqual([...THEME_INSTALL_ENVIRONMENT_KEYS]);
+    for (const [key, value] of Object.entries(env)) {
+      expect(key, key).not.toMatch(SECRET_NAME);
+      expect(value, key).not.toMatch(SECRET_NAME);
+    }
+    // npm reads no user or global configuration, so no `.npmrc` with a
+    // registry token is read from the image or a home directory.
+    expect(env.NPM_CONFIG_USERCONFIG).toBe("/dev/null");
+    expect(env.NPM_CONFIG_GLOBALCONFIG).toBe("/nonexistent/morph-no-global-npmrc");
+    expect(env.HOME.startsWith(`${root}/`)).toBe(true);
+  });
+
+  it("no code that builds or previews a Theme names a deployment credential", () => {
+    const named: string[] = [];
+    for (const path of [
+      ...sourceFiles(join(REPOSITORY_ROOT, "src/lib/storefront/compiler")),
+      ...sourceFiles(join(REPOSITORY_ROOT, "src/lib/storefront/theme-framework")),
+      join(REPOSITORY_ROOT, "src/server/build-sandbox.ts"),
+      join(REPOSITORY_ROOT, "src/server/preview-sandbox.ts"),
+      join(REPOSITORY_ROOT, "src/server/build-preview-sandbox.ts"),
+    ]) {
+      const source = withoutComments(readFileSync(path, "utf8"));
+      if (/CLOUDFLARE_API_TOKEN|CLOUDFLARE_API_KEY|BETTER_AUTH_SECRET/.test(source)) {
+        named.push(relative(REPOSITORY_ROOT, path).split("\\").join("/"));
+      }
+    }
+    expect(named).toEqual([]);
+  });
+
+  it("no container is started with variables from the Worker's environment", () => {
+    // The SDK starts a container with `envVars` (empty by default) and can be
+    // told more with `setEnvVars`; nothing in Morph does either, so a
+    // container's own environment is its image's.
+    const setters: string[] = [];
+    for (const root of ["src/lib", "src/server"]) {
+      for (const path of sourceFiles(join(REPOSITORY_ROOT, root))) {
+        const source = withoutComments(readFileSync(path, "utf8"));
+        if (/\benvVars\b|\bsetEnvVars\b/.test(source)) {
+          setters.push(relative(REPOSITORY_ROOT, path).split("\\").join("/"));
+        }
+      }
+    }
+    expect(setters).toEqual([]);
+    // What the SDK itself copies from the Worker's environment into a
+    // container: its two log settings, and nothing else. A new SDK that
+    // copies more fails here before it ships.
+    const sdkRoot = join(
+      REPOSITORY_ROOT,
+      "node_modules/@cloudflare/sandbox/dist",
+    );
+    const copied = readdirSync(sdkRoot)
+      .filter((name) => name.endsWith(".js"))
+      .flatMap((name) => {
+        const source = readFileSync(join(sdkRoot, name), "utf8");
+        return [
+          ...source.matchAll(
+            /\[([^\]]*)\]\.forEach\(\(key\) => \{\s*if \(envObj\?\.\[key\]\) this\.envVars\[key\]/g,
+          ),
+        ].map((match) => match[1]!.replace(/\s+/g, ""));
+      });
+    expect(copied).toEqual(['"SANDBOX_LOG_LEVEL","SANDBOX_LOG_FORMAT"']);
+    const assigned = readdirSync(sdkRoot)
+      .filter((name) => name.endsWith(".js"))
+      .flatMap((name) =>
+        [
+          ...readFileSync(join(sdkRoot, name), "utf8").matchAll(
+            /this\.envVars(?:\[[^\]]+\])? = /g,
+          ),
+        ].map(() => name),
+      );
+    // The log settings above, the HTTPS interception flag, and `setEnvVars`.
+    expect(assigned.length).toBeLessThanOrEqual(4);
+  });
+
+  it("the only code handed a Cloudflare token runs it in a container no build uses, and destroys it", async () => {
+    const deployer = withoutComments(
+      read("src/lib/storefront/service/sandbox-wrangler-theme-worker-deployer.ts"),
+    );
+    // The token is in one exec's environment, never written to a file.
+    expect(deployer).toMatch(/env: \{ \.\.\.invocation\.env \}/);
+    expect(deployer).not.toMatch(/writeFile\([^)]*apiToken/);
+    expect(deployer).toMatch(/finally \{[\s\S]*sandbox\?\.destroy\(\)/);
+    // Its container is named from the release; a build's is its build id, a
+    // UUID. The two can never be the same Durable Object, so never the same
+    // container.
+    const deployId = await deploymentSandboxSessionId(
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+    );
+    expect(deployId).toMatch(/^deploy-[0-9a-f]{32}$/);
+    expect(deployId).not.toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    const runner = withoutComments(
+      read("src/lib/storefront/compiler/cloudflare-sandbox-vite-theme-build-runner.ts"),
+    );
+    expect(runner).toMatch(/getSandbox\(this\.sandboxBinding, input\.buildId\)/);
+    expect(runner).toMatch(/getSandbox\(binding, input\.buildId\)/);
   });
 });
 

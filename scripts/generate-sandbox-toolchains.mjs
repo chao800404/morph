@@ -30,7 +30,7 @@ const TOOLCHAINS = [
     root: "/opt/morph-toolchain/tanstack-start-1.170",
     framework: "tanstack-start",
   },
-  { root: "/opt/morph-toolchain/astro-7.3", framework: "astro" },
+  { root: "/opt/morph-toolchain/astro-7.4", framework: "astro" },
 ];
 const PLATFORM = { root: "/opt/morph-platform", framework: "platform" };
 
@@ -114,7 +114,7 @@ assertRepositoryLockfiles(
   toolchains[0],
   "sandbox/toolchains/tanstack-start-1.170",
 );
-assertRepositoryLockfiles(toolchains[1], "sandbox/toolchains/astro-7.3");
+assertRepositoryLockfiles(toolchains[1], "sandbox/toolchains/astro-7.4");
 assertRepositoryLockfiles(platform, "sandbox/platform");
 
 const source = `/* eslint-disable */

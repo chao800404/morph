@@ -34,6 +34,15 @@ export type ThemeCompilerInput = {
   inputHashFormat?: 2;
   toolchainId?: string;
   dependencies?: Readonly<Record<string, string>>;
+  /**
+   * The Theme's own installed packages, when it installs any
+   * (theme-dependency-install.ts); absent, nothing is hashed for it.
+   */
+  dependencyInstall?: Readonly<{
+    policyVersion: number;
+    installKey: string;
+    rootScripts: readonly string[];
+  }>;
   contentSnapshot?: import("../dto/storefront-theme-build.dto").ThemeBuildContentSnapshot;
   sourceGeneration?: number;
   compilerId?: string;

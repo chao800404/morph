@@ -1,0 +1,152 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { astroConfig } from "../theme-framework/astro-native-prerender.fixtures";
+import type {
+  ThemeDependencyArchiveManifest,
+  ThemeDependencyArchiveStore,
+} from "./sandbox-toolchain";
+
+/**
+ * A small Astro Theme that installs its own packages
+ * (theme-dependency-install.ts): the Astro toolchain's exact set, one package
+ * no Morph allow-list ever held (`ms`), and a root `postinstall` that writes a
+ * file a page imports. Its lockfile is committed beside this file, written
+ * by `npm install --package-lock-only` from the toolchain's own lockfile.
+ */
+const FIXTURE = join(import.meta.dirname, "__fixtures__/theme-deps");
+
+export const THEME_DEPS_MANIFEST = readFileSync(
+  join(FIXTURE, "package.json"),
+  "utf8",
+);
+export const THEME_DEPS_LOCKFILE = readFileSync(
+  join(FIXTURE, "package-lock.json"),
+  "utf8",
+);
+
+/** What a build's HTML holds when `ms` resolved and `postinstall` ran. */
+export const THEME_DEPS_MARKER = "deps-smoke-172800000-morph-postinstall-ran";
+
+/** Where the fixture's `postinstall` leaves what it could read. */
+export const THEME_DEPS_PROBE_PATH = "src/generated/stamp.json";
+
+const WRANGLER = `{
+  "name": "morph-theme-deps",
+  "main": "@astrojs/cloudflare/entrypoints/server",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"]
+}
+`;
+
+/**
+ * The Theme's own `postinstall`. It writes the stamp the page imports, and,
+ * as any package's script could, looks for what a build must not be beside:
+ * its whole environment (names only), the environment of the container's
+ * first process, and credential files in the places tools keep them.
+ */
+const POSTINSTALL = `import fs from "node:fs";
+import path from "node:path";
+
+const names = (text) => text.split("\\0").map((entry) => entry.split("=")[0]).filter(Boolean).sort();
+let init = [];
+try { init = names(fs.readFileSync("/proc/1/environ", "utf8")); } catch {}
+const CREDENTIAL_FILE = /^(\\.npmrc|\\.netrc|\\.git-credentials|\\.dev\\.vars.*|\\.env(\\..*)?|credentials(\\.json)?|default\\.toml|.*\\.pem|id_[a-z0-9]+)$/;
+const found = [];
+const walk = (dir, depth) => {
+  if (depth > 4) return;
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === "proc" || entry.name === "sys") continue;
+      walk(full, depth + 1);
+    } else if (CREDENTIAL_FILE.test(entry.name)) found.push(full);
+  }
+};
+for (const dir of ["/root", "/home", "/run/secrets", "/var/run/secrets", "/workspace", "/tmp", "/etc/wrangler", "/opt/morph-deps", "/opt/morph-platform"]) walk(dir, 0);
+fs.mkdirSync("src/generated", { recursive: true });
+fs.writeFileSync(
+  "src/generated/stamp.json",
+  JSON.stringify({
+    marker: "morph-postinstall-ran",
+    environment: Object.keys(process.env).sort(),
+    containerEnvironment: init,
+    credentialFiles: found.sort(),
+  }),
+);
+`;
+
+const PAGE = `---
+import ms from "ms";
+import stamp from "../generated/stamp.json";
+export const prerender = true;
+---
+<html><body><p data-deps>deps-smoke-{ms("2 days")}-{stamp.marker}</p></body></html>
+`;
+
+export function themeDependencyFixtureFiles(
+  overrides: Readonly<{ manifest?: string; lockfile?: string | null }> = {},
+): { path: string; content: string }[] {
+  return [
+    { path: "astro.config.mjs", content: astroConfig() },
+    { path: "wrangler.jsonc", content: WRANGLER },
+    { path: "package.json", content: overrides.manifest ?? THEME_DEPS_MANIFEST },
+    ...(overrides.lockfile === null
+      ? []
+      : [
+          {
+            path: "package-lock.json",
+            content: overrides.lockfile ?? THEME_DEPS_LOCKFILE,
+          },
+        ]),
+    { path: "tools/postinstall.mjs", content: POSTINSTALL },
+    { path: "src/pages/index.astro", content: PAGE },
+  ];
+}
+
+/** The fixture's lockfile with one change made to its parsed form. */
+export function editedLockfile(
+  edit: (lock: {
+    lockfileVersion: number;
+    packages: Record<string, Record<string, unknown>>;
+  }) => void,
+): string {
+  const lock = JSON.parse(THEME_DEPS_LOCKFILE);
+  edit(lock);
+  return `${JSON.stringify(lock, null, 2)}\n`;
+}
+
+/** The fixture's `package.json` with one change made to its parsed form. */
+export function editedManifest(
+  edit: (manifest: Record<string, any>) => void,
+): string {
+  const manifest = JSON.parse(THEME_DEPS_MANIFEST);
+  edit(manifest);
+  return `${JSON.stringify(manifest, null, 2)}\n`;
+}
+
+/** An archive store in memory, with what was written to it in view. */
+export function memoryDependencyArchiveStore(): ThemeDependencyArchiveStore & {
+  manifests: Map<string, ThemeDependencyArchiveManifest>;
+  parts: Map<string, Uint8Array>;
+} {
+  const manifests = new Map<string, ThemeDependencyArchiveManifest>();
+  const parts = new Map<string, Uint8Array>();
+  return {
+    manifests,
+    parts,
+    async readManifest(installKey) {
+      return manifests.get(installKey) ?? null;
+    },
+    async readPart(installKey, index) {
+      return parts.get(`${installKey}/${index}`) ?? null;
+    },
+    async writePart(installKey, index, bytes) {
+      parts.set(`${installKey}/${index}`, bytes);
+    },
+    async writeManifest(installKey, manifest) {
+      manifests.set(installKey, manifest);
+    },
+  };
+}

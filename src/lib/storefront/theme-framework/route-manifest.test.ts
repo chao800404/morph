@@ -606,7 +606,7 @@ describe("versions and digests are Core's own, never the manifest's claim", () =
     });
     expect(SUPPORTED_ROUTE_GENERATORS.astro).toEqual({
       name: "astro",
-      versions: ["7.3.5"],
+      versions: ["7.4.4", "7.3.5"],
     });
     expect(isSupportedRouteGenerator("tanstack-start", "1.169.0")).toBe(true);
     expect(isSupportedRouteGenerator("tanstack-start", "1.167.41")).toBe(true);

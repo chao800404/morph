@@ -1,3 +1,4 @@
+import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
   listStaticFiles,
   staticCollectionFailure,
@@ -533,6 +534,31 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       }
 
       if (input.buildMode === "native") {
+        // This runner builds on the host, linked to the checkout's toolchain;
+        // it installs nothing. A Theme that brings its own lockfile is built
+        // by the Sandbox runner (theme-dependency-install.ts).
+        const recorded = input.toolchainId
+          ? themeToolchainById(input.toolchainId)
+          : null;
+        const dependencies = recorded
+          ? planThemeDependencyInstall(input.files, recorded)
+          : null;
+        if (dependencies && (!dependencies.ok || dependencies.install)) {
+          const msg = dependencies.ok
+            ? "THEME_DEPS_INSTALL_UNAVAILABLE: This Theme installs its own packages from package-lock.json, which the local build runner does not do; build it in a Sandbox container."
+            : dependencies.message;
+          addLog("error", msg);
+          return {
+            success: false,
+            errorMessage: msg,
+            diagnosticsJson: {
+              stage: "theme-dependencies",
+              errors: [{ severity: "error", message: msg }],
+            },
+            logs,
+            durationMs: Date.now() - startTime,
+          };
+        }
         return keepUntilReleased(
           await this.runNativeBuild(input, {
             tempDir,

@@ -94,7 +94,7 @@ describe("Core's record of the Astro toolchain's version", () => {
   it("is the astro the Sandbox toolchain's lockfile installs, and a supported one", () => {
     const lock = JSON.parse(
       fs.readFileSync(
-        path.join(process.cwd(), "sandbox/toolchains/astro-7.3/package-lock.json"),
+        path.join(process.cwd(), "sandbox/toolchains/astro-7.4/package-lock.json"),
         "utf8",
       ),
     ) as { packages: Record<string, { version?: string }> };

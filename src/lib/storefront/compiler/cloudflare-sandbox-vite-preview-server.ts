@@ -29,7 +29,17 @@ import {
   registeredThemeToolchains,
   themeToolchainForFramework,
 } from "../theme-framework/theme-toolchains";
-import { prepareSandboxToolchain } from "./sandbox-toolchain";
+import {
+  installThemeDependencies,
+  prepareSandboxToolchain,
+  runThemeRootInstallScripts,
+  type SandboxDependencySession,
+  type ThemeDependencyArchiveStore,
+} from "./sandbox-toolchain";
+import {
+  THEME_DEPENDENCY_ROOT,
+  planThemeDependencyInstall,
+} from "./theme-dependency-install";
 import {
   materializeThemeSandboxWorkspace,
   unplannedWorkspaceFiles,
@@ -161,9 +171,15 @@ const PREVIEW_VITE_BINS = registeredThemeToolchains().flatMap((toolchain) => [
   `${toolchain.root}/node_modules/.bin/vite`,
   `${toolchain.root}/node_modules/.bin/astro dev`,
 ]);
+/** The same server, started from a Theme's own installed packages. */
+const PREVIEW_DEPENDENCY_BIN = new RegExp(
+  `${THEME_DEPENDENCY_ROOT}/[0-9a-f]{64}/node_modules/\\.bin/astro dev`,
+);
 function isPreviewViteCommand(command: string | undefined): boolean {
   return Boolean(
-    command && PREVIEW_VITE_BINS.some((bin) => command.includes(bin)),
+    command &&
+      (PREVIEW_VITE_BINS.some((bin) => command.includes(bin)) ||
+        PREVIEW_DEPENDENCY_BIN.test(command)),
   );
 }
 
@@ -1244,6 +1260,12 @@ export type CloudflareSandboxVitePreviewServerOptions = Readonly<{
   sandboxProvider?: PreviewServerProvider;
   approvedDependencies?: readonly string[];
   /**
+   * Where the archive of a Theme's own installed packages is read from
+   * (theme-dependency-install.ts). A preview container has no network: it
+   * restores the set a build stored, and never installs.
+   */
+  dependencyArchiveStore?: ThemeDependencyArchiveStore;
+  /**
    * How long to wait for Vite to report itself ready.
    *
    * The container starts lazily on the first filesystem operation, then the
@@ -1362,6 +1384,7 @@ export class CloudflareSandboxVitePreviewServer {
   private readonly sandboxBinding?: unknown;
   private readonly sandboxProvider?: PreviewServerProvider;
   private readonly approvedDependencies: ReadonlySet<string>;
+  private readonly dependencyArchiveStore?: ThemeDependencyArchiveStore;
   private readonly readyTimeoutMs: number;
   private readonly stopTimeoutMs: number;
   private readonly sleepAfter: string | number;
@@ -1382,6 +1405,7 @@ export class CloudflareSandboxVitePreviewServer {
     this.approvedDependencies = new Set(
       options.approvedDependencies ?? DEFAULT_APPROVED_DEPENDENCIES,
     );
+    this.dependencyArchiveStore = options.dependencyArchiveStore;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 180_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
     this.sleepAfter = options.sleepAfter ?? "10m";
@@ -2410,6 +2434,28 @@ export class CloudflareSandboxVitePreviewServer {
     // A preview has no build record; it uses the registry's toolchain for its
     // framework, checked against the container's manifest before it starts.
     const toolchain = themeToolchainForFramework(framework.id);
+    // A Theme that brings its lockfile runs on the packages it installs, the
+    // set its build made (theme-dependency-install.ts). Decided from the
+    // source alone, before any container is asked for.
+    const dependencyPlan = planThemeDependencyInstall(
+      input.files.filter(
+        (file): file is Extract<typeof file, { content: string }> =>
+          !isBinaryWorkspaceFile(file),
+      ),
+      toolchain,
+    );
+    if (!dependencyPlan.ok) {
+      return {
+        ok: false,
+        stage: "preview-dependencies",
+        errorMessage: dependencyPlan.message,
+        logs,
+      };
+    }
+    const dependencyInstall = dependencyPlan.install;
+    // Where the workspace's packages are: the Theme's own set, or the
+    // toolchain.
+    const packagesRoot = dependencyInstall?.root ?? toolchain.root;
 
     let session: PreviewServerSession | null = null;
     // This attempt's own staging directory, from when it is written until
@@ -2693,7 +2739,10 @@ export class CloudflareSandboxVitePreviewServer {
         previewContent: input.previewContent,
         astroHidePlan: input.astroHidePlan,
         previewRuntime: input.previewRuntime,
-        toolchainRoot: toolchain.root,
+        toolchainRoot: packagesRoot,
+        ...(dependencyInstall
+          ? { allowedPackages: dependencyInstall.packageNames }
+          : {}),
         nativeStartBuild: input.nativeStartBuild === true,
       });
       const workspacePlanMs = Date.now() - workspacePlanStartedAt;
@@ -2868,6 +2917,30 @@ export class CloudflareSandboxVitePreviewServer {
           errorMessage: `${toolchainReady.code}: ${toolchainReady.message}`,
           logs,
         };
+      }
+      if (dependencyInstall) {
+        // Present already in a container that served this Theme before;
+        // otherwise restored from the build's archive, checked against its
+        // digests. Never installed here: this container has no network.
+        await beforeContainerStep();
+        const restored = await installThemeDependencies(
+          session as unknown as SandboxDependencySession,
+          dependencyInstall,
+          {
+            install: false,
+            store: this.dependencyArchiveStore,
+            addLog: (_level, message) => addLog(message),
+            link: false,
+          },
+        );
+        if (!restored.ok) {
+          return {
+            ok: false,
+            stage: "preview-dependencies",
+            errorMessage: restored.message,
+            logs,
+          };
+        }
       }
 
       // A committed marker is trusted only when the fence ledger vouches for
@@ -3249,7 +3322,7 @@ export class CloudflareSandboxVitePreviewServer {
           // The toolchain link, made in that same step (rm + ln before).
           link: {
             path: "node_modules",
-            target: `${toolchain.root}/node_modules`,
+            target: `${packagesRoot}/node_modules`,
           },
           // Content syncs reach a preview whose Worker reads the snapshot
           // (6.5), so only there is a newer snapshot kept and the server
@@ -3840,6 +3913,26 @@ export class CloudflareSandboxVitePreviewServer {
         }
       }
       await beforeContainerStep();
+      if (dependencyInstall && dependencyInstall.rootScripts.length > 0) {
+        // The Theme's own install scripts, in the workspace they were written
+        // for, before the server that reads what they write.
+        const scripted = await runThemeRootInstallScripts(
+          session as unknown as SandboxDependencySession,
+          dependencyInstall,
+          {
+            cwd: prepared.workspaceRoot,
+            addLog: (_level, message) => addLog(message),
+          },
+        );
+        if (!scripted.ok) {
+          return {
+            ok: false,
+            stage: "preview-dependencies",
+            errorMessage: scripted.message,
+            logs,
+          };
+        }
+      }
       // A strict port so the server cannot quietly land on another one and
       // leave the exposed URL pointing at nothing (`--strictPort` for
       // Vite; the Astro wrapper config sets `server.strictPort`). A Start
@@ -3847,7 +3940,7 @@ export class CloudflareSandboxVitePreviewServer {
       // wrapper around it (`vite-dev`), in the workspace root.
       const devServerCommand =
         launchedDevServer?.kind === "astro-dev"
-          ? `${toolchain.root}/node_modules/.bin/astro dev --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT}`
+          ? `${packagesRoot}/node_modules/.bin/astro dev --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT}`
           : launchedDevServer?.kind === "vite-dev"
             ? `${toolchain.root}/node_modules/.bin/vite --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`
             : `${toolchain.root}/node_modules/.bin/vite --config ${prepared.workspaceRoot}/vite.config.ts --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`;

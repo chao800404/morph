@@ -363,6 +363,28 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
     });
   });
 
+  it("states that no source map is uploaded, for every plan, whatever Wrangler's default is", () => {
+    // Since Wrangler 4.150.0 a deploy that leaves `upload_source_maps` unset
+    // uploads every source map it can resolve, and a plan's modules are all
+    // the files of the build's server directory, a `.map` among them. What
+    // is uploaded for a Theme does not change because Wrangler moved.
+    const plans = [
+      request.plan,
+      { ...request.plan, assetsBinding: "ASSETS" },
+      {
+        ...request.plan,
+        native: { vars: { STORE_LABEL: "probe" }, observabilityEnabled: true },
+      },
+    ];
+    for (const plan of plans) {
+      expect(wranglerDeployConfig(plan).upload_source_maps).toBe(false);
+      expect(
+        wranglerDeployConfig(plan, { themeBuildId: "bld_1" })
+          .upload_source_maps,
+      ).toBe(false);
+    }
+  });
+
   it("writes a native Start plan's kept settings, in full, and nothing for any other plan", () => {
     // No other plan gains a key: a platform or Astro deploy config is the
     // one it was before the Wrangler key contract.

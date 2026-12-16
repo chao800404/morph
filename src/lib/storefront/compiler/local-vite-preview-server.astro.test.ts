@@ -24,7 +24,7 @@ import {
  */
 const ASTRO_TOOLCHAIN = path.join(
   process.cwd(),
-  "sandbox/toolchains/astro-7.3/node_modules/astro/package.json",
+  "sandbox/toolchains/astro-7.4/node_modules/astro/package.json",
 );
 /**
  * One directory per run. A run stopped before `afterAll` leaves its workspace
@@ -271,7 +271,7 @@ describe.skipIf(!available)(
       const workspace = server.workspaceRootFor(PREVIEW_ID, "astro");
       expect(path.dirname(workspace)).toBe(WORKSPACES_ROOT);
       expect(await fs.readlink(path.join(workspace, "node_modules"))).toBe(
-        path.join(process.cwd(), "sandbox/toolchains/astro-7.3/node_modules"),
+        path.join(process.cwd(), "sandbox/toolchains/astro-7.4/node_modules"),
       );
       expect(
         await fs.lstat(path.join(WORKSPACES_ROOT, "node_modules")).catch(() => null),

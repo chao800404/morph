@@ -6,7 +6,7 @@ import { platformManifest } from "./platform-manifest";
  * The effective-config guard for a Core deploy (design 2, option B).
  *
  * Under option B, Core's deploy config never binds a hostname: no `route` or
- * `routes` key anywhere, in any form. The pinned Wrangler (4.146.0) sends no
+ * `routes` key anywhere, in any form. The pinned Wrangler (4.154.0) sends no
  * request to the Custom Domain or Workers Route write endpoints when the
  * effective route list is empty, so a deploy cannot remove a storefront's
  * Custom Domain. A non-empty Custom Domain list is sent as a replace-state

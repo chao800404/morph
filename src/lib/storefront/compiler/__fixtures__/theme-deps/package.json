@@ -1,0 +1,22 @@
+{
+  "name": "morph-theme-deps-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@astrojs/cloudflare": "14.4.5",
+    "@astrojs/compiler-rs": "0.5.1",
+    "@astrojs/react": "7.1.9",
+    "@cloudflare/vite-plugin": "1.66.0",
+    "astro": "7.4.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "8.3.5",
+    "wrangler": "4.154.0",
+    "ms": "2.1.3"
+  },
+  "version": "0.0.1",
+  "scripts": {
+    "build": "astro build",
+    "postinstall": "node tools/postinstall.mjs"
+  }
+}

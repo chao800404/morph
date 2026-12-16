@@ -97,6 +97,12 @@ export const RETIRED_THEME_TOOLCHAINS: readonly Readonly<{
     framework: "tanstack-start",
     description: "react-start 1.168.61 on Vite 7.3.5, retired 2026-12-10",
   },
+  {
+    id: "4fcc4dcf91da2bb407a33f21b0d39b43c8f3c0a4b1f6dac3b9a871e59857a509",
+    framework: "astro",
+    description:
+      "Astro 7.3.5 with @astrojs/cloudflare 14.3.4 on Vite 8.3.3, retired 2026-12-15",
+  },
 ];
 
 export const RETIRED_THEME_TOOLCHAIN_IDS: readonly string[] =
