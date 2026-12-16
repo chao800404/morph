@@ -470,7 +470,7 @@ describe("which workspaces capture Astro's routes", () => {
     expect(files).toContainEqual(astroRouteManifestWorkspaceFiles()[0]);
   });
 
-  it("an Astro build lays it out too; a native Start build does not", () => {
+  it("an Astro build lays it out too; a native Start build lays out Start's capture instead", () => {
     const astro = planNativeAstroBuild(astroThemeFiles());
     if (!astro.ok) throw new Error(astro.message);
     expect(astro.workspaceFiles).toContainEqual(
@@ -485,11 +485,15 @@ describe("which workspaces capture Astro's routes", () => {
       },
     ]);
     if (!start.ok) throw new Error(start.message);
+    // Start's own capture (its generator hook and pre-pass), never Astro's.
     expect(
       plannedRouteManifestCapture(
         start.workspaceFiles.map((file) => ({ path: `/workspace/${file.path}` })),
       ),
-    ).toBeNull();
+    ).toBe("tanstack-start");
+    expect(start.workspaceFiles.map((file) => file.path)).not.toContain(
+      astroRouteManifestWorkspaceFiles()[0]!.path,
+    );
   });
 
   it("tells the two frameworks' captures apart by what each plan lays out", () => {
