@@ -40,7 +40,8 @@ import {
  * - when a DNS-only CNAME chain under a preview Route leaves the zone (and
  *   only with `MORPH_INVENTORY_TOKEN_ALL_ZONES=1`), every zone of the
  *   account: a hop into any of them counts as captured, a hop into none of
- *   them is safe external.
+ *   them is safe external. A zone the list lacks but a Custom Domain names
+ *   (`unlistedZones`) leaves a hop that could lie inside it undecided.
  *
  * There is no count rule. A count can hide a dropped binding behind a new
  * one; every expectation is a hostname or pattern with its identity.
@@ -78,7 +79,16 @@ export type InventorySnapshot = Readonly<{
    * `followCnameChain`). No other zone's records are read.
    */
   accountZones?: readonly Zone[];
+  /**
+   * Zones of the account that `accountZones` lacks, known by id and name from
+   * the Custom Domains they hold (`readAccountZones`). A chain hop at or under
+   * one of these names cannot be decided.
+   */
+  unlistedZones?: readonly UnlistedZone[];
 }>;
+
+/** A zone the inventory token cannot list, as the account's Custom Domains name it. */
+export type UnlistedZone = Readonly<{ id: string; name: string }>;
 
 /**
  * The wildcard record `platform:ensure` creates for a preview namespace: a
@@ -115,12 +125,18 @@ export type DnsChainView = Readonly<{
   zone: string;
   records: readonly DnsRecord[];
   accountZones?: readonly Zone[];
+  unlistedZones?: readonly UnlistedZone[];
 }>;
 
-/** A chain's answer (with why, when captured for a reason worth naming), or the read it still needs. */
+/**
+ * A chain's answer (with why, when captured for a reason worth naming), or the
+ * read it still needs: the hop `target` left the platform zone, and either the
+ * account's zones were not read or `unlisted`, a zone the list lacks, could
+ * hold it.
+ */
 type ChainAnswer =
   | Readonly<{ proxied: boolean; reason?: string }>
-  | Readonly<{ need: "account-zones" }>;
+  | Readonly<{ need: "account-zones"; target: string; unlisted?: UnlistedZone }>;
 
 /** The longest CNAME chain followed: a chain of this many hops is read to its end; a longer one is taken as proxied. */
 export const MAX_CNAME_HOPS = 16;
@@ -147,10 +163,14 @@ const isUnder = (name: string, zoneName: string) => name === zoneName || name.en
  * - **In no zone of the account:** safe external; the chain ends there. DNS
  *   outside the account answers it, or another account refuses it (1014).
  *   Staging's `_domainconnect` -> GoDaddy is one.
+ * - **At or under the name of an unlisted zone** (a zone of the account the
+ *   zone list lacks, named by a Custom Domain in it), and in no listed zone:
+ *   undecided. The hop may be in that zone, and its records cannot be told
+ *   from here; a hop that is not under its name cannot be in it.
  *
  * Fail-closed: a missing in-zone target, a cycle, a chain longer than
- * `MAX_CNAME_HOPS`, and a hop outside the zone before the account's zones were
- * read all count as captured.
+ * `MAX_CNAME_HOPS`, a hop outside the zone before the account's zones were
+ * read, and a hop that an unlisted zone could hold all count as captured.
  */
 function followCnameChain(record: DnsRecord, view: DnsChainView): ChainAnswer {
   if (record.proxied) return { proxied: true };
@@ -166,9 +186,12 @@ function followCnameChain(record: DnsRecord, view: DnsChainView): ChainAnswer {
     if (visited.has(target)) return { proxied: true };
     visited.add(target);
     if (zoneName && !isUnder(target, zoneName)) {
-      if (!view.accountZones) return { need: "account-zones" };
+      if (!view.accountZones) return { need: "account-zones", target };
       const owner = view.accountZones.find((zone) => isUnder(target, hostnameOf(zone.name)));
-      if (!owner) return { proxied: false };
+      if (!owner) {
+        const unlisted = view.unlistedZones?.find((zone) => isUnder(target, hostnameOf(zone.name)));
+        return unlisted ? { need: "account-zones", target, unlisted } : { proxied: false };
+      }
       return {
         proxied: true,
         reason: `its CNAME chain reaches ${target}, in zone ${owner.name} (${owner.id}) of this account, which this check does not follow: a same-account hop may be proxied, and Cloudflare then proxies the whole chain`,
@@ -199,6 +222,7 @@ export function dnsChainView(snapshot: InventorySnapshot): DnsChainView {
     zone: snapshot.zone.name,
     records: snapshot.zoneDnsRecords ?? [],
     ...(snapshot.accountZones ? { accountZones: snapshot.accountZones } : {}),
+    ...(snapshot.unlistedZones ? { unlistedZones: snapshot.unlistedZones } : {}),
   };
 }
 
@@ -211,7 +235,11 @@ export function isEffectivelyProxied(record: DnsRecord, view: DnsChainView): boo
 /** Why a record counts as captured, when the rule has more to say than "effectively proxied". */
 export function captureReason(record: DnsRecord, snapshot: InventorySnapshot): string | null {
   const answer = followCnameChain(record, dnsChainView(snapshot));
-  if (!("proxied" in answer)) return "its CNAME chain leaves the zone and the account's zones were not read";
+  if (!("proxied" in answer)) {
+    return answer.unlisted
+      ? `its CNAME chain reaches ${answer.target}, which may be in zone ${answer.unlisted.name} (${answer.unlisted.id}) of this account, a zone the inventory token cannot see`
+      : "its CNAME chain leaves the zone and the account's zones were not read";
+  }
   return answer.reason ?? null;
 }
 
@@ -299,15 +327,21 @@ const OTHER_ZONES_SCOPE =
 
 /**
  * The account's zones, checked against the zones known to exist: the platform
- * zone and every zone that holds a Custom Domain of the account. A list shown
- * short is unavailable, never "nothing there".
+ * zone and every zone that holds a Custom Domain of the account.
+ *
+ * A list without the platform zone is unavailable. A list without a zone that
+ * holds a Custom Domain is returned with that zone in `unlisted`, by the name
+ * the Custom Domains give it: the caller decides whether a chain could enter
+ * it. That needs the name, so the read is unavailable when the Custom Domains
+ * of the zone do not all state one name that each of their hostnames is under.
+ * A list shown short is never "nothing there".
  */
 async function readAccountZones(
   api: InventoryApi,
   platform: Zone,
   customDomains: readonly WorkerDomain[],
   via: DnsRecord,
-): Promise<Zone[]> {
+): Promise<{ zones: Zone[]; unlisted: UnlistedZone[] }> {
   let zones: Zone[];
   try {
     zones = await api.listAccountZones();
@@ -317,19 +351,35 @@ async function readAccountZones(
     );
   }
   const listed = new Set(zones.map((zone) => zone.id));
-  const missing = [...new Set([platform.id, ...customDomains.map((domain) => domain.zoneId)])].filter((id) => !listed.has(id));
-  if (missing.length > 0) {
-    throw new CloudflareReadError(
-      `Zones: the inventory token cannot see every zone of the account (the list lacks ${missing.join(", ")}, which hold the platform zone or a Custom Domain), so a CNAME chain leaving zone ${platform.name} (${via.name}) cannot be decided; ${OTHER_ZONES_SCOPE}`,
+  const cannotDecide = (lacks: string) =>
+    new CloudflareReadError(
+      `Zones: the inventory token cannot see every zone of the account (the list lacks ${lacks}), so a CNAME chain leaving zone ${platform.name} (${via.name}) cannot be decided; ${OTHER_ZONES_SCOPE}`,
     );
+  if (!listed.has(platform.id)) throw cannotDecide(`${platform.id}, the platform zone`);
+  const unlisted: UnlistedZone[] = [];
+  for (const id of new Set(customDomains.map((domain) => domain.zoneId))) {
+    if (listed.has(id)) continue;
+    const held = customDomains.filter((domain) => domain.zoneId === id);
+    const names = new Set(held.map((domain) => (domain.zoneName === null ? "" : hostnameOf(domain.zoneName))));
+    const [name] = names;
+    if (names.size !== 1 || !name || !held.every((domain) => isUnder(hostnameOf(domain.hostname), name))) {
+      throw cannotDecide(
+        `${id}, which holds the Custom Domain ${held.map((domain) => domain.hostname).join(", ")} and whose name the Custom Domains list does not state, or not consistently`,
+      );
+    }
+    unlisted.push({ id, name });
   }
-  return zones;
+  return { zones, unlisted };
 }
 
 /**
  * Reads the account's zones when a DNS-only CNAME chain under a preview Route
  * leaves the platform zone, and only then. No other zone's records are read:
  * a hop into any zone of the account counts as captured.
+ *
+ * Every chain that leaves the platform zone is then checked, at the hop where
+ * it leaves, against the zones the list lacks: the read is unavailable when
+ * one of them could hold that hop.
  */
 async function readChainZones(
   api: InventoryApi,
@@ -338,15 +388,16 @@ async function readChainZones(
   customDomains: readonly WorkerDomain[],
   manifest: PlatformManifest,
   tokenCoversAllZones: boolean,
-): Promise<Pick<InventorySnapshot, "accountZones">> {
+): Promise<Pick<InventorySnapshot, "accountZones" | "unlistedZones">> {
   const view: DnsChainView = { zone: zone.name, records };
-  const via = records.find(
+  const leaving = records.filter(
     (record) =>
       !record.proxied &&
       record.type.toUpperCase() === "CNAME" &&
       manifest.routes.some(({ pattern }) => isCaptureCandidate(pattern, zone.name, record.name)) &&
       !("proxied" in followCnameChain(record, view)),
   );
+  const via = leaving[0];
   if (!via) return {};
   // The zone list cannot show that it is complete; only the operator's
   // statement about the token's scope lets a chain leave the zone.
@@ -355,7 +406,20 @@ async function readChainZones(
       `${via.name} is a DNS-only CNAME under the preview Route whose chain leaves zone ${zone.name} (to ${hostnameOf(via.content)}), and MORPH_INVENTORY_TOKEN_ALL_ZONES is not 1, so whether the wildcard Route captures it cannot be shown. Grant the inventory token (MORPH_INVENTORY_API_TOKEN) Zone → Zone → Read on all zones of the account, then set MORPH_INVENTORY_TOKEN_ALL_ZONES=1 (DEPLOY.md).`,
     );
   }
-  return { accountZones: await readAccountZones(api, zone, customDomains, via) };
+  const { zones, unlisted } = await readAccountZones(api, zone, customDomains, via);
+  if (unlisted.length === 0) return { accountZones: zones };
+  const withZones: DnsChainView = { ...view, accountZones: zones, unlistedZones: unlisted };
+  for (const record of leaving) {
+    const answer = followCnameChain(record, withZones);
+    if ("proxied" in answer) continue;
+    const blocking = answer.unlisted;
+    throw new CloudflareReadError(
+      blocking
+        ? `Zones: the inventory token cannot see zone ${blocking.name} (${blocking.id}), which holds a Custom Domain of the account, and the CNAME chain of ${record.name} reaches ${answer.target}, at or under that zone's name, so whether the wildcard Route captures ${record.name} cannot be decided. Point the record outside that zone, or: ${OTHER_ZONES_SCOPE}`
+        : `Zones: the CNAME chain of ${record.name} (to ${answer.target}) could not be decided against the account's zones`,
+    );
+  }
+  return { accountZones: zones, unlistedZones: unlisted };
 }
 
 function toRow(raw: Record<string, unknown>): StorefrontDomainRow {

@@ -494,9 +494,19 @@ all-zones scope below **and** `MORPH_INVENTORY_TOKEN_ALL_ZONES=1`.
 - Without the flag, a chain that leaves the zone is not decided at all: the
   check is unavailable, even for `_domainconnect`.
 - With the flag, the check is still unavailable, never clear, when the zone
-  list cannot be read (on any page), does not show the platform zone or a
-  zone that holds one of the account's Custom Domains, carries an entry of
-  another account, or fails the paged-list rules below.
+  list cannot be read (on any page), does not show the platform zone, carries
+  an entry of another account, or fails the paged-list rules below.
+- **A zone the list does not show, which holds one of the account's Custom
+  Domains,** is known by the `zone_name` those Custom Domains carry. It makes
+  the check unavailable only when a chain could enter it: when the hop at
+  which any DNS-only CNAME chain under the preview Route leaves the platform
+  zone is that zone's name or under it (and in no zone the list does show).
+  A hop that is not under its name cannot be in it, so the chain is decided
+  as above. The check is unavailable for every target when the Custom Domains
+  of that zone do not all state one name that their own hostnames are under.
+  This is what lets a staging token stay out of a production zone of the same
+  account: staging's `_domainconnect` → GoDaddy is decided, while a CNAME into
+  the production zone is not, and stops the command.
 
 **Paged lists: one page only.** The zone's DNS records and the account's
 zones are paginated lists. The inventory asks for the largest page each
@@ -558,6 +568,12 @@ asserts that `MORPH_INVENTORY_API_TOKEN` has Zone → Zone → Read on **all zon
 of the account**. The zone list cannot prove this itself: a token granted
 single zones lists only those, and a CNAME into a zone it cannot see would look
 like one in no zone of the account. Grant the scope first, then set the flag.
+The one zone a token may lack with the flag set is a zone that holds a Custom
+Domain of the account: the inventory sees that zone for itself and handles it
+as described above. Every other zone of the account is covered by the
+assertion alone, so a zone without a Custom Domain must never be left out. The exception holds only while that zone keeps a Custom
+Domain: if its last Custom Domain is removed, the inventory no longer knows
+the zone, and the flag is then false until the token is granted that zone.
 
 **Staging needs it.** Its `_domainconnect` CNAME leaves the zone. Before the
 next `platform:ensure` or `deploy:verify` (and before every deploy, whose

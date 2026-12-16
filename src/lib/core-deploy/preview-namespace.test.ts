@@ -777,12 +777,89 @@ describe("the wildcard capture check for CNAME chains (conservative rule)", () =
       expect(reason).toMatch(new RegExp(ZONE));
     });
 
-    it("is unavailable when the list does not show a zone that holds one of the account's Custom Domains", async () => {
-      const state = shopToNet(true);
-      state.domains.push(domain(`shop.${ORG.name}`, { service: "other-worker", zone_id: ORG.id, zone_name: ORG.name }));
-      const reason = await unavailable(state, () => {});
-      expect(reason).toMatch(/cannot see every zone/);
-      expect(reason).toMatch(new RegExp(ORG.id));
+    /**
+     * A zone the token cannot list, known only from a Custom Domain in it
+     * (staging: the production zone, kept out of the staging token on
+     * purpose). It blocks a chain only when a hop could lie inside it.
+     */
+    describe("a zone the list does not show, which holds one of the account's Custom Domains", () => {
+      const GODADDY = "_domainconnect.gd.domaincontrol.com";
+      /** `state`, plus a Custom Domain in ORG, a zone the zone list does not carry. */
+      const withUnlistedOrg = (state: MockState, overrides: Partial<Parameters<typeof domain>[1] & object> = {}) => {
+        state.domains.push(domain(`shop.${ORG.name}`, { service: "other-worker", zone_id: ORG.id, zone_name: ORG.name, ...overrides }));
+        return state;
+      };
+
+      it("decides a chain whose target lies outside that zone (the staging _domainconnect CNAME)", async () => {
+        await expectStrict((route) => withUnlistedOrg(account(route, [cname("dns-domainconnect", `_domainconnect.${APEX}`, GODADDY)], [{ zone: NET }])), []);
+        // A lookalike suffix of the unlisted zone's name is outside it too.
+        await expectStrict((route) => withUnlistedOrg(account(route, [cname("dns-shop", `shop.${APEX}`, `app.not${ORG.name}`)])), []);
+        // A hop into a zone the list does show is still captured.
+        await expectStrict((route) => withUnlistedOrg(shopToNet(route)), [["dns-shop", `shop.${APEX}`]]);
+      });
+
+      it("is unavailable when the target lies inside that zone, at its apex or under it", async () => {
+        for (const target of [`x.${ORG.name}`, `deep.x.${ORG.name}.`, ORG.name.toUpperCase()]) {
+          for (const route of [false, true]) {
+            const reason = await unavailable(withUnlistedOrg(account(route, [cname("dns-shop", `shop.${APEX}`, target)], [{ zone: NET }])), () => {});
+            expect(reason).toMatch(/cannot see zone example\.org/);
+            expect(reason).toMatch(new RegExp(ORG.id));
+            expect(reason).toMatch(/shop\.example\.com/);
+            expect(reason).toContain(target.toLowerCase().replace(/\.$/, ""));
+          }
+        }
+      });
+
+      it("is unavailable when a later hop enters that zone, and when only a later record does", async () => {
+        // shop -> hop (DNS-only, in the platform zone) -> x.example.org.
+        const viaHop = await unavailable(
+          withUnlistedOrg(account(true, [cname("dns-shop", `shop.${APEX}`, `hop.${APEX}`), cname("dns-hop", `hop.${APEX}`, `x.${ORG.name}`)], [{ zone: NET }])),
+          () => {},
+        );
+        expect(viaHop).toMatch(/cannot see zone example\.org/);
+        expect(viaHop).toMatch(/x\.example\.org/);
+        // The first chain that leaves the zone is decidable; the second is not.
+        const second = await unavailable(
+          withUnlistedOrg(account(true, [cname("dns-domainconnect", `_domainconnect.${APEX}`, GODADDY), cname("dns-shop", `shop.${APEX}`, `x.${ORG.name}`)])),
+          () => {},
+        );
+        expect(second).toMatch(/shop\.example\.com/);
+        expect(second).toMatch(/x\.example\.org/);
+        expect(second).not.toMatch(/gd\.domaincontrol\.com/);
+      });
+
+      it("writes nothing through ensure when a chain enters that zone", async () => {
+        const { api, inventory, bootstrap } = await start(withUnlistedOrg(account(false, [cname("dns-shop", `shop.${APEX}`, `x.${ORG.name}`)])));
+        await expect(
+          ensurePlatformBindings({
+            target: TARGET,
+            manifest: MANIFEST,
+            read: () => readInventory(inventory, TARGET, MANIFEST, undefined, ALL_ZONES),
+            api: bootstrap,
+          }),
+        ).rejects.toThrow(/cannot see zone example\.org/);
+        expect(api.writes()).toEqual([]);
+      });
+
+      it.each([
+        ["no name", [{ zone_name: "" }]],
+        ["two names", [{}, { hostname: `www.${ORG.name}`, zone_name: "example.info" }]],
+        ["a name its own hostname is not under", [{ zone_name: "example.info" }]],
+      ])("is unavailable when the Custom Domains give that zone %s, whatever the target", async (_label, domains) => {
+        const state = account(true, [cname("dns-domainconnect", `_domainconnect.${APEX}`, GODADDY)], [{ zone: NET }]);
+        for (const overrides of domains) withUnlistedOrg(state, overrides);
+        const reason = await unavailable(state, () => {});
+        expect(reason).toMatch(/cannot see every zone/);
+        expect(reason).toMatch(new RegExp(ORG.id));
+      });
+
+      it("is as before when the list shows that zone: outside it is clear, inside it is captured", async () => {
+        const listed = (route: boolean, target: string) =>
+          withUnlistedOrg(account(route, [cname("dns-shop", `shop.${APEX}`, target)], [{ zone: NET }, { zone: ORG }]));
+        await expectStrict((route) => listed(route, GODADDY), []);
+        const { after } = await expectStrict((route) => listed(route, `x.${ORG.name}`), [["dns-shop", `shop.${APEX}`]]);
+        expect(captureDetail(after, "dns-shop")).toMatch(/reaches x\.example\.org, in zone example\.org/);
+      });
     });
 
     // The strictness rules, on single-page answers.
