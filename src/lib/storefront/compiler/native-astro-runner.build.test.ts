@@ -9,12 +9,19 @@ import { noisyPng } from "../theme-image.test-support";
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
 import {
+  DYNAMIC_READING_PAGE,
   VALUE_DEFAULT,
   VALUE_SEALED,
   astroConfig,
   astroThemeFiles,
   sealedSnapshot,
 } from "../theme-framework/astro-native-prerender.fixtures";
+import {
+  CloudflareR2ThemeBuildArtifactStore,
+  type R2BucketLike,
+} from "./cloudflare-r2-theme-build-artifact-store";
+import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
+import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
 import {
   astro75ToolchainInstalled,
   astroToolchainInstalled,
@@ -643,6 +650,240 @@ const kinds = [typeof getImage, typeof defineMiddleware].join(",");
         ),
       );
       expect(file(result, "runtime/client/about/index.html")).toContain(VALUE_SEALED);
+    },
+  );
+
+  it(
+    "builds, persists to R2, and plans production publish for a dynamic getStaticPaths route over imported src/ JSON alongside sealed pages",
+    BUILD,
+    async () => {
+      const cases = [
+        { slug: "first-case", title: "CASE-TITLE-FIRST" },
+        { slug: "第二個案例", title: "CASE-TITLE-SECOND" },
+      ];
+      const input = astroInput(
+        "astro-runner-json-static-paths",
+        astroThemeFiles({
+          plain: true,
+          extra: [
+            {
+              path: "src/data/cases.json",
+              content: JSON.stringify(cases),
+            },
+            {
+              path: "src/pages/works/[slug].astro",
+              content: `---
+import cases from "../../data/cases.json";
+export const prerender = true;
+export function getStaticPaths() {
+  return cases.map((item) => ({
+    params: { slug: item.slug },
+    props: { title: item.title },
+  }));
+}
+const { title } = Astro.props;
+---
+<html><body><h1>{title}</h1></body></html>
+`,
+            },
+          ],
+        }),
+        ["/about"],
+      );
+      const result = await run(input);
+      if (!result.success) throw new Error(result.errorMessage);
+      expect(result.contentDependency).toBe("dependent");
+      expect(file(result, "runtime/client/about/index.html")).toContain(VALUE_SEALED);
+      expect(file(result, "runtime/client/about/index.html")).not.toContain(VALUE_DEFAULT);
+      expect(file(result, "runtime/client/works/first-case/index.html")).toContain(
+        "CASE-TITLE-FIRST",
+      );
+      expect(file(result, "runtime/client/works/第二個案例/index.html")).toContain(
+        "CASE-TITLE-SECOND",
+      );
+
+      // Persist the built artifacts through the real R2 store and verify the
+      // production deployment plan includes every prerendered JSON case page.
+      const objects = new Map<string, Uint8Array>();
+      const r2Bucket: R2BucketLike = {
+        get: async (key) => {
+          const bytes = objects.get(key);
+          if (!bytes) return null;
+          return {
+            body: null,
+            size: bytes.byteLength,
+            httpEtag: `etag-${bytes.byteLength}`,
+            arrayBuffer: async () =>
+              bytes.buffer.slice(
+                bytes.byteOffset,
+                bytes.byteOffset + bytes.byteLength,
+              ) as ArrayBuffer,
+            text: async () => new TextDecoder().decode(bytes),
+          };
+        },
+        head: async (key) => {
+          const bytes = objects.get(key);
+          if (!bytes) return null;
+          return { size: bytes.byteLength, httpEtag: `etag-${bytes.byteLength}` };
+        },
+        put: async (key, value, options) => {
+          if (options?.onlyIf?.etagDoesNotMatch === "*" && objects.has(key)) {
+            return null;
+          }
+          const bytes =
+            typeof value === "string"
+              ? new TextEncoder().encode(value)
+              : ArrayBuffer.isView(value)
+                ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+                : new Uint8Array(value as ArrayBuffer);
+          objects.set(key, new Uint8Array(bytes));
+          return {
+            key,
+            size: bytes.byteLength,
+            httpEtag: `etag-${bytes.byteLength}`,
+          };
+        },
+        delete: async (keys) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) {
+            objects.delete(key);
+          }
+        },
+      };
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const persisted = await store.persistBuildArtifacts({
+        build: {
+          id: input.buildId,
+          storefrontId: input.storefrontId,
+          themeId: input.themeId,
+          sourceRevisionId: input.sourceRevisionId,
+          status: "building",
+          inputHash: input.inputHash,
+          compilerId: input.compilerId,
+          compilerVersion: input.compilerVersion,
+          artifactPrefix: null,
+          startedAt: "2026-12-17T00:00:00.000Z",
+          createdAt: "2026-12-17T00:00:00.000Z",
+        } as StorefrontThemeBuildDTO,
+        buildInput: input,
+        artifacts: result.artifacts.map((artifact) =>
+          themeBuildArtifactFromBytes({
+            path: artifact.path,
+            content: artifact.content,
+            mimeType: artifact.mimeType,
+          }),
+        ),
+        runnerManifest: result.manifestJson,
+      });
+
+      const wranglerText = file(result, "runtime/server/wrangler.json");
+      expect(wranglerText).toBeTruthy();
+      const planned = planThemeWorkerDeployment({
+        target: "production",
+        storefrontId: input.storefrontId,
+        manifest: persisted.manifest,
+        workerConfig: JSON.parse(wranglerText!) as Record<string, unknown>,
+      });
+      expect(planned.success, planned.success ? undefined : planned.message).toBe(true);
+      if (!planned.success) return;
+
+      const servedPaths = new Set(planned.plan.assets.map((asset) => asset.servedPath));
+      expect(servedPaths.has("/works/first-case/index.html")).toBe(true);
+      expect(servedPaths.has("/works/第二個案例/index.html")).toBe(true);
+
+      const storedFirst = await store.getArtifact({
+        storefrontId: input.storefrontId,
+        themeId: input.themeId,
+        buildId: input.buildId,
+        path: "runtime/client/works/first-case/index.html",
+      });
+      const storedChinese = await store.getArtifact({
+        storefrontId: input.storefrontId,
+        themeId: input.themeId,
+        buildId: input.buildId,
+        path: "runtime/client/works/第二個案例/index.html",
+      });
+      expect(storedFirst).not.toBeNull();
+      expect(storedChinese).not.toBeNull();
+      expect(new TextDecoder().decode(await storedFirst!.read())).toContain(
+        "CASE-TITLE-FIRST",
+      );
+      expect(new TextDecoder().decode(await storedChinese!.read())).toContain(
+        "CASE-TITLE-SECOND",
+      );
+    },
+  );
+
+  it(
+    "builds a content-independent getStaticPaths JSON route on pass 1 without a sealed snapshot",
+    BUILD,
+    async () => {
+      const result = await run(
+        astroInput(
+          "astro-runner-json-independent",
+          astroThemeFiles({
+            pages: [],
+            extra: [
+              {
+                path: "src/data/cases.json",
+                content: JSON.stringify([
+                  { slug: "alpha", title: "INDEPENDENT-ALPHA" },
+                  { slug: "案例二", title: "INDEPENDENT-CHINESE" },
+                ]),
+              },
+              {
+                path: "src/pages/works/[slug].astro",
+                content: `---
+import cases from "../../data/cases.json";
+export const prerender = true;
+export function getStaticPaths() {
+  return cases.map((item) => ({
+    params: { slug: item.slug },
+    props: { title: item.title },
+  }));
+}
+const { title } = Astro.props;
+---
+<html><body><h1>{title}</h1></body></html>
+`,
+              },
+            ],
+          }),
+          null,
+        ),
+      );
+      if (!result.success) throw new Error(result.errorMessage);
+      expect(result.contentDependency).toBe("independent");
+      expect(file(result, "runtime/client/works/alpha/index.html")).toContain(
+        "INDEPENDENT-ALPHA",
+      );
+      expect(file(result, "runtime/client/works/案例二/index.html")).toContain(
+        "INDEPENDENT-CHINESE",
+      );
+    },
+  );
+
+  it(
+    "still refuses a dynamic getStaticPaths page that reads unsealed Morph content",
+    BUILD,
+    async () => {
+      const result = await run(
+        astroInput(
+          "astro-runner-dynamic-unsealed",
+          astroThemeFiles({
+            plain: true,
+            extra: [
+              {
+                path: "src/pages/blog/[slug].astro",
+                content: DYNAMIC_READING_PAGE,
+              },
+            ],
+          }),
+          ["/about"],
+        ),
+      );
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.errorMessage).toContain("NATIVE_PRERENDER_PATH_NOT_SEALED");
     },
   );
 });
