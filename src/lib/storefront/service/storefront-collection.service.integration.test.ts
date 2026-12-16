@@ -6,7 +6,15 @@
  * declaration last accepted for the collection.
  */
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { openMigratedD1 } from "@/lib/test-utils/real-d1";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
@@ -15,6 +23,7 @@ import {
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_READ_ONLY,
 } from "../collections/collection-write-errors";
+import { storefrontCollectionItemDal as dal } from "../dal/storefront-collection-item.dal";
 import {
   CollectionRefusal,
   storefrontCollectionService as service,
@@ -277,6 +286,77 @@ describe("the declaration the admin reads (B4)", () => {
     ).resolves.toEqual({ key: "cases" });
     expect(await states()).toEqual({});
   });
+
+  it("refuses the delete when the Theme declares the collection again before the delete lands", async () => {
+    await declare(file(CASES()));
+    const { id } = await create("a");
+    await declare(file());
+    // Between the service judging "removed" and its batch, a Code save
+    // brings the declaration back.
+    const original = dal.softDeleteCollection.bind(dal);
+    const raced = vi
+      .spyOn(dal, "softDeleteCollection")
+      .mockImplementationOnce(async (args) => {
+        await declare(file(CASES()));
+        return original(args);
+      });
+    try {
+      const refused = await refusal(
+        service.deleteRemovedCollection(storefrontId, {
+          collection: "cases",
+          confirmation: "cases",
+        }),
+      );
+      expect(refused.code).toBe("COLLECTION_CHANGED");
+    } finally {
+      raced.mockRestore();
+    }
+    expect(await states()).toEqual({ cases: "ready" });
+    expect((await service.getItem(storefrontId, id))?.item.slug).toBe("a");
+  });
+
+  it("deletes a removed collection of a storefront whose Theme was taken away, and refuses once a Theme is active again", async () => {
+    await declare(file(CASES()));
+    await create("a");
+    await run(
+      "UPDATE storefronts SET active_theme_id = NULL WHERE id = ?1",
+      storefrontId,
+    );
+    expect(await states()).toEqual({ cases: "removed" });
+    const original = dal.softDeleteCollection.bind(dal);
+    const raced = vi
+      .spyOn(dal, "softDeleteCollection")
+      .mockImplementationOnce(async (args) => {
+        await run(
+          "UPDATE storefronts SET active_theme_id = ?2 WHERE id = ?1",
+          storefrontId,
+          themeId,
+        );
+        return original(args);
+      });
+    try {
+      const refused = await refusal(
+        service.deleteRemovedCollection(storefrontId, {
+          collection: "cases",
+          confirmation: "cases",
+        }),
+      );
+      expect(refused.code).toBe("COLLECTION_CHANGED");
+    } finally {
+      raced.mockRestore();
+    }
+    expect(await states()).toEqual({ cases: "ready" });
+    await run(
+      "UPDATE storefronts SET active_theme_id = NULL WHERE id = ?1",
+      storefrontId,
+    );
+    await expect(
+      service.deleteRemovedCollection(storefrontId, {
+        collection: "cases",
+        confirmation: "cases",
+      }),
+    ).resolves.toEqual({ key: "cases" });
+  });
 });
 
 describe("a declaration change against the accepted one (B3)", () => {
@@ -512,8 +592,12 @@ describe("item writes", () => {
         )
       ).code,
     ).toBe("COLLECTION_ITEM_ARCHIVED");
-    // Its slug stays held, and the refusal says by what.
-    expect((await refusal(create("a"))).message).toContain("deleted item");
+    // Its slug stays held. The refusal says by what, and what can be done.
+    const held = await refusal(create("a"));
+    expect(held.code).toBe(COLLECTION_ITEM_SLUG_TAKEN);
+    expect(held.message).toContain("deleted item");
+    expect(held.message).toContain("cannot be restored");
+    expect(held.errors?.slug?.[0]).toContain("different slug");
   });
 
   it("answers not found for an item of another storefront", async () => {

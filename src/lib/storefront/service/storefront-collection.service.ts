@@ -29,6 +29,7 @@ import {
   storefrontCollectionItemDal,
   type CollectionWriteBasis,
 } from "../dal/storefront-collection-item.dal";
+import { storefrontThemeFileDal } from "../dal/storefront-theme-file.dal";
 import type {
   CollectionItemData,
   StorefrontCollectionItemDTO,
@@ -176,7 +177,7 @@ type Resolved = Readonly<{
 
 async function resolve(storefrontId: string): Promise<Resolved> {
   const [snapshot, rowList] = await Promise.all([
-    storefrontCollectionItemDal.readWorkspaceFile(
+    storefrontThemeFileDal.getActiveThemeSourceFile(
       storefrontId,
       COLLECTIONS_DECLARATION_PATH,
     ),
@@ -431,14 +432,27 @@ function slugOf(input: string) {
   return normalized;
 }
 
+/**
+ * A slug stays held by a deleted (archived) item: the row keeps its
+ * `slug_key`, and v1 has no way to restore or purge it. The refusal says so
+ * and what is left to do, instead of pointing at an item no list shows.
+ */
 const slugTaken = (archived: boolean) =>
-  new CollectionRefusal(
-    COLLECTION_ITEM_SLUG_TAKEN,
-    archived
-      ? "A deleted item of this collection still holds this slug."
-      : "Another item of this collection already uses this slug.",
-    { slug: ["Choose a slug no other item of this collection uses."] },
-  );
+  archived
+    ? new CollectionRefusal(
+        COLLECTION_ITEM_SLUG_TAKEN,
+        "A deleted item of this collection still holds this slug. A deleted item cannot be restored and its slug cannot be used again, so choose a different slug.",
+        {
+          slug: [
+            "This slug belongs to a deleted item and cannot be used again. Choose a different slug.",
+          ],
+        },
+      )
+    : new CollectionRefusal(
+        COLLECTION_ITEM_SLUG_TAKEN,
+        "Another item of this collection already uses this slug.",
+        { slug: ["Choose a slug no other item of this collection uses."] },
+      );
 
 /** The site path of one item, when the declaration names where it is shown. */
 export function collectionItemPath(
@@ -656,12 +670,16 @@ export const storefrontCollectionService = {
    * Deletes a collection the Theme no longer declares, with its items
    * (B4 rule 3). Only a `removed` collection, and only when its name was
    * typed again. A soft delete.
+   *
+   * `removed` is judged here from the declaration as the Theme's workspace
+   * has it now; the delete's own batch re-checks that the Theme did not
+   * move since, so a declaration restored in between refuses the delete.
    */
   async deleteRemovedCollection(
     storefrontId: string,
     input: { collection: string; confirmation: string },
   ): Promise<{ key: string }> {
-    const { overview, rows } = await resolve(storefrontId);
+    const { overview, rows, snapshot } = await resolve(storefrontId);
     const entry = overview.entries.find(
       (item) => item.key === input.collection,
     );
@@ -686,11 +704,17 @@ export const storefrontCollectionService = {
       storefrontId,
       collectionId: row.id,
       expectedSchemaGeneration: row.schemaGeneration,
+      theme: snapshot
+        ? {
+            themeId: snapshot.themeId,
+            expectedSourceGeneration: snapshot.sourceGeneration,
+          }
+        : null,
     });
     if (!deleted) {
       throw new CollectionRefusal(
         "COLLECTION_CHANGED",
-        "The collection changed while deleting it. Nothing was deleted.",
+        "The collection or the Theme changed while deleting it. Nothing was deleted; check the collection and try again.",
       );
     }
     return { key: entry.key };

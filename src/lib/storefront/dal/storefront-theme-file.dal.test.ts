@@ -1759,7 +1759,10 @@ describe("theme ownership against soft-deleted rows", () => {
       await storefrontThemeFileDal.listFiles("storefront-a", "theme-a"),
     ).toHaveLength(1);
     expect(
-      await storefrontThemeFileDal.listWorkspaceEntries("storefront-a", "theme-a"),
+      await storefrontThemeFileDal.listWorkspaceEntries(
+        "storefront-a",
+        "theme-a",
+      ),
     ).toHaveLength(1);
     sqlite.exec(
       `UPDATE storefronts SET deleted_at = 'deleted' WHERE id = 'storefront-a'`,
@@ -1794,7 +1797,12 @@ describe("the batch ownership guard against soft-deleted rows", () => {
         "SELECT id, content, version, deleted_at FROM storefront_theme_files WHERE path = 'src/a.ts'",
       )
       .get() as
-      | { id: string; content: string; version: number; deleted_at: string | null }
+      | {
+          id: string;
+          content: string;
+          version: number;
+          deleted_at: string | null;
+        }
       | undefined;
   const generation = () =>
     (
@@ -1870,7 +1878,11 @@ describe("the batch ownership guard against soft-deleted rows", () => {
   });
 
   it("reports D1 batch SQL duration and statement counts via onD1BatchMeta on saveFile and deleteFile", async () => {
-    const metas: Array<{ sqlDurationMs: number; wallMs: number; statements: number }> = [];
+    const metas: Array<{
+      sqlDurationMs: number;
+      wallMs: number;
+      statements: number;
+    }> = [];
     const saved = await storefrontThemeFileDal.saveFile(
       "storefront-a",
       "theme-a",
@@ -2370,10 +2382,11 @@ describe("getWorkspaceSnapshotWithGeneration", () => {
     );
 
     const batchSpy = vi.spyOn(env.DATABASE, "batch");
-    const snap = await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
-      "storefront-a",
-      "theme-a",
-    );
+    const snap =
+      await storefrontThemeFileDal.getWorkspaceSnapshotWithGeneration(
+        "storefront-a",
+        "theme-a",
+      );
     expect(batchSpy).toHaveBeenCalledTimes(1);
     expect(snap).not.toBeNull();
     expect(snap!.sourceGeneration).toBe(bin.sourceGeneration);
@@ -2462,5 +2475,149 @@ describe("getWorkspaceSnapshotWithGeneration", () => {
     expect(snapBefore!.entries[0]).toMatchObject({ content: "v1", version: 1 });
     expect(snapAfter!.sourceGeneration).toBe(3);
     expect(snapAfter!.entries[0]).toMatchObject({ content: "v2", version: 2 });
+  });
+});
+
+describe("getActiveThemeSourceFile", () => {
+  const PATH = "src/morph/collections.ts";
+  const activate = (themeId: string | null) =>
+    sqlite
+      .prepare(
+        "UPDATE storefronts SET active_theme_id = ? WHERE id = 'storefront-a'",
+      )
+      .run(themeId);
+
+  it("reads one UTF-8 file of the storefront's active Theme with its source generation, in one batch", async () => {
+    // No active Theme: nothing to read from.
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "storefront-a",
+        PATH,
+      ),
+    ).toBeNull();
+    activate("theme-a");
+    // The Theme has no such file.
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "storefront-a",
+        PATH,
+      ),
+    ).toEqual({ themeId: "theme-a", sourceGeneration: 1, content: null });
+
+    const saved = await storefrontThemeFileDal.saveFile(
+      "storefront-a",
+      "theme-a",
+      PATH,
+      "export const collections = {};",
+      "text/typescript",
+      { expectMissing: true, expectedSourceGeneration: 1 },
+    );
+    await storefrontThemeFileDal.saveFile(
+      "storefront-a",
+      "theme-a",
+      "src/other.ts",
+      "export {};",
+      "text/typescript",
+      {
+        expectMissing: true,
+        expectedSourceGeneration: saved.sourceGeneration!,
+      },
+    );
+    const batchSpy = vi.spyOn(env.DATABASE, "batch");
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "storefront-a",
+        PATH,
+      ),
+    ).toEqual({
+      themeId: "theme-a",
+      sourceGeneration: saved.sourceGeneration! + 1,
+      content: "export const collections = {};",
+    });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    batchSpy.mockRestore();
+
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "other-store",
+        PATH,
+      ),
+    ).toBeNull();
+  });
+
+  it("answers no content for a binary or deleted file, and nothing for a deleted Theme or storefront", async () => {
+    activate("theme-a");
+    const bin = await storefrontThemeFileDal.saveBinaryFile(
+      "storefront-a",
+      "theme-a",
+      {
+        path: "public/logo.png",
+        blobDigest: "b".repeat(64),
+        sizeBytes: 128,
+        mimeType: "image/png",
+        expectMissing: true,
+      },
+      { expectedSourceGeneration: 1 },
+    );
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "storefront-a",
+        "public/logo.png",
+      ),
+    ).toEqual({
+      themeId: "theme-a",
+      sourceGeneration: bin.sourceGeneration,
+      content: null,
+    });
+
+    sqlite
+      .prepare(
+        `INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at, deleted_at)
+         VALUES ('gone', 'storefront-a', 'theme-a', ?, 'old', 'now', 'now', 'deleted')`,
+      )
+      .run(PATH);
+    expect(
+      (
+        await storefrontThemeFileDal.getActiveThemeSourceFile(
+          "storefront-a",
+          PATH,
+        )
+      )?.content,
+    ).toBeNull();
+
+    sqlite.exec(
+      "UPDATE storefront_themes SET deleted_at = 'deleted' WHERE id = 'theme-a'",
+    );
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "storefront-a",
+        PATH,
+      ),
+    ).toBeNull();
+    sqlite.exec(
+      "UPDATE storefront_themes SET deleted_at = NULL WHERE id = 'theme-a'",
+    );
+    sqlite.exec(
+      "UPDATE storefronts SET deleted_at = 'deleted' WHERE id = 'storefront-a'",
+    );
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "storefront-a",
+        PATH,
+      ),
+    ).toBeNull();
+  });
+
+  it("does not read a Theme that belongs to another storefront, even when named as the active one", async () => {
+    sqlite.exec(`
+      INSERT INTO storefronts (id, sales_channel_id, name, status, active_theme_id, created_at, updated_at)
+      VALUES ('storefront-b', 'channel-b', 'Store B', 'draft', 'theme-a', 'now', 'now');
+    `);
+    expect(
+      await storefrontThemeFileDal.getActiveThemeSourceFile(
+        "storefront-b",
+        PATH,
+      ),
+    ).toBeNull();
   });
 });

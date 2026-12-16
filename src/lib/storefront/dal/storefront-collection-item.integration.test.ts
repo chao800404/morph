@@ -829,6 +829,7 @@ describe("softDeleteCollection", () => {
         storefrontId,
         collectionId: basis.collectionId,
         expectedSchemaGeneration: 5,
+        theme: { themeId, expectedSourceGeneration: 7 },
       }),
     ).toBe(false);
     expect(await dal.findCollectionByKey(storefrontId, "cases")).not.toBeNull();
@@ -837,6 +838,7 @@ describe("softDeleteCollection", () => {
         storefrontId,
         collectionId: basis.collectionId,
         expectedSchemaGeneration: 1,
+        theme: { themeId, expectedSourceGeneration: 7 },
       }),
     ).toBe(true);
     expect(await dal.findCollectionByKey(storefrontId, "cases")).toBeNull();
@@ -854,30 +856,45 @@ describe("softDeleteCollection", () => {
     });
     expect(again.id).not.toBe(basis.collectionId);
   });
-});
 
-describe("readWorkspaceFile", () => {
-  it("reads the active Theme's draft file with its source generation", async () => {
-    expect(
-      await dal.readWorkspaceFile(storefrontId, "src/morph/collections.ts"),
-    ).toEqual({ themeId, sourceGeneration: 7, content: null });
+  it("refuses when the Theme source moved since the collection was judged undeclared, and writes nothing", async () => {
+    await create("a");
+    const before = await state();
+    const remove = (
+      theme: { themeId: string; expectedSourceGeneration: number } | null,
+    ) =>
+      dal.softDeleteCollection({
+        storefrontId,
+        collectionId: basis.collectionId,
+        expectedSchemaGeneration: 1,
+        theme,
+      });
+    // A Code save since: the declaration may be back.
     await run(
-      `INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at)
-       VALUES (?1, ?2, ?3, 'src/morph/collections.ts', 'export const collections = {};', ?4, ?4)`,
-      randomUUID(),
-      storefrontId,
+      "UPDATE storefront_themes SET source_generation = 8 WHERE id = ?1",
       themeId,
+    );
+    expect(await remove({ themeId, expectedSourceGeneration: 7 })).toBe(false);
+    // Judged with no active Theme, while one is active.
+    expect(await remove(null)).toBe(false);
+    // Another Theme became the active one.
+    const other = randomUUID();
+    await run(
+      `INSERT INTO storefront_themes (id, storefront_id, name, source_generation, created_at, updated_at)
+       VALUES (?1, ?2, 'Other', 8, ?3, ?3)`,
+      other,
+      storefrontId,
       NOW,
     );
-    expect(
-      await dal.readWorkspaceFile(storefrontId, "src/morph/collections.ts"),
-    ).toEqual({
-      themeId,
-      sourceGeneration: 7,
-      content: "export const collections = {};",
-    });
-    expect(
-      await dal.readWorkspaceFile(randomUUID(), "src/morph/collections.ts"),
-    ).toBeNull();
+    await run(
+      "UPDATE storefronts SET active_theme_id = ?2 WHERE id = ?1",
+      storefrontId,
+      other,
+    );
+    expect(await remove({ themeId, expectedSourceGeneration: 8 })).toBe(false);
+    expect(await state()).toEqual(before);
+    expect(await remove({ themeId: other, expectedSourceGeneration: 8 })).toBe(
+      true,
+    );
   });
 });

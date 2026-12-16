@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { getDb } from "@/db";
 import type { JsonValue } from "@/db/json";
 import {
@@ -119,7 +118,13 @@ function itemDraftGuard(
 }
 
 /** Guard 2: the collection's accepted state is the one the write was judged on. */
-function schemaGenerationGuard(db: Db, basis: CollectionWriteBasis) {
+function schemaGenerationGuard(
+  db: Db,
+  basis: Pick<
+    CollectionWriteBasis,
+    "storefrontId" | "collectionId" | "expectedSchemaGeneration"
+  >,
+) {
   return batchGuard(
     db,
     sql`EXISTS ${db
@@ -169,6 +174,34 @@ function sourceGenerationGuard(
           eq(storefrontThemes.id, basis.themeId),
           eq(storefrontThemes.storefrontId, basis.storefrontId),
           eq(storefrontThemes.sourceGeneration, basis.expectedSourceGeneration),
+          isNull(storefrontThemes.deletedAt),
+          isNull(storefronts.deletedAt),
+        ),
+      )}`,
+  );
+}
+
+/**
+ * Guard 3 for a judgement made with no active Theme: the storefront still
+ * has none. An active Theme of its own that is not deleted is what
+ * `sourceGenerationGuard` accepts; this is its complement.
+ */
+function noActiveThemeGuard(db: Db, storefrontId: string) {
+  return batchGuard(
+    db,
+    sql`NOT EXISTS ${db
+      .select({ one: sql`1` })
+      .from(storefrontThemes)
+      .innerJoin(
+        storefronts,
+        and(
+          eq(storefronts.id, storefrontThemes.storefrontId),
+          eq(storefronts.activeThemeId, storefrontThemes.id),
+        ),
+      )
+      .where(
+        and(
+          eq(storefrontThemes.storefrontId, storefrontId),
           isNull(storefrontThemes.deletedAt),
           isNull(storefronts.deletedAt),
         ),
@@ -481,55 +514,6 @@ const itemOwned = (id: string, storefrontId: string) =>
   );
 
 export const storefrontCollectionItemDal = {
-  /**
-   * The storefront's active Theme, its `source_generation`, and the text of
-   * `path` in its workspace draft, read as one snapshot (one D1 batch is one
-   * transaction). `content` is null when the Theme has no such file; the
-   * answer is null when the storefront has no active Theme.
-   */
-  async readWorkspaceFile(
-    storefrontId: string,
-    path: string,
-  ): Promise<{
-    themeId: string;
-    sourceGeneration: number;
-    content: string | null;
-  } | null> {
-    const [themeResult, fileResult] = await env.DATABASE.batch([
-      env.DATABASE.prepare(
-        `SELECT th.id AS themeId, th.source_generation AS sourceGeneration
-           FROM storefronts s
-           JOIN storefront_themes th
-             ON th.id = s.active_theme_id AND th.storefront_id = s.id
-            AND th.deleted_at IS NULL
-          WHERE s.id = ?1 AND s.deleted_at IS NULL
-          LIMIT 1`,
-      ).bind(storefrontId),
-      env.DATABASE.prepare(
-        `SELECT f.content AS content
-           FROM storefronts s
-           JOIN storefront_themes th
-             ON th.id = s.active_theme_id AND th.storefront_id = s.id
-            AND th.deleted_at IS NULL
-           JOIN storefront_theme_files f
-             ON f.theme_id = th.id AND f.storefront_id = s.id
-            AND f.path = ?2 AND f.deleted_at IS NULL AND f.encoding = 'utf8'
-          WHERE s.id = ?1 AND s.deleted_at IS NULL
-          LIMIT 1`,
-      ).bind(storefrontId, path),
-    ]);
-    const theme = (themeResult?.results ?? [])[0] as
-      { themeId: string; sourceGeneration: number | null } | undefined;
-    if (!theme || typeof theme.sourceGeneration !== "number") return null;
-    const file = (fileResult?.results ?? [])[0] as
-      { content: string | null } | undefined;
-    return {
-      themeId: theme.themeId,
-      sourceGeneration: theme.sourceGeneration,
-      content: typeof file?.content === "string" ? file.content : null,
-    };
-  },
-
   async listCollections(
     storefrontId: string,
   ): Promise<StorefrontCollectionRowDTO[]> {
@@ -1027,26 +1011,40 @@ export const storefrontCollectionItemDal = {
 
   /**
    * Soft-deletes a collection the Theme no longer declares, with its items
-   * (design B4 rule 3). By CAS on its `schema_generation`; false when the
-   * row moved or is not this storefront's.
+   * (design B4 rule 3).
+   *
+   * "No longer declares" was judged from the active Theme's workspace at one
+   * `source_generation`, and that is what the batch re-checks, like every
+   * other write here (design B1, guard 3): the same Theme is still the
+   * active one at that generation, so its declaration file is the one that
+   * was read and the collection is still undeclared. `theme` is null when
+   * it was judged with no active Theme; the batch then requires there still
+   * to be none. Without this a declaration restored between the judgement
+   * and the batch would lose a collection the Theme declares.
+   *
+   * Also by CAS on the collection's `schema_generation`. False when either
+   * moved or the row is not this storefront's; nothing is written then.
    */
   async softDeleteCollection(data: {
     storefrontId: string;
     collectionId: string;
     expectedSchemaGeneration: number;
+    theme: { themeId: string; expectedSourceGeneration: number } | null;
   }): Promise<boolean> {
     const db = await getDb();
     const now = new Date().toISOString();
-    const basis = {
-      storefrontId: data.storefrontId,
-      collectionId: data.collectionId,
-      expectedSchemaGeneration: data.expectedSchemaGeneration,
-    } as CollectionWriteBasis;
     try {
       await runGuardedBatch(
         db,
         [
-          schemaGenerationGuard(db, basis),
+          data.theme
+            ? sourceGenerationGuard(db, {
+                storefrontId: data.storefrontId,
+                themeId: data.theme.themeId,
+                expectedSourceGeneration: data.theme.expectedSourceGeneration,
+              })
+            : noActiveThemeGuard(db, data.storefrontId),
+          schemaGenerationGuard(db, data),
           db
             .update(storefrontCollectionItems)
             .set({ deletedAt: now, updatedAt: now })

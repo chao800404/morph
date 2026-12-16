@@ -413,7 +413,10 @@ async function prepareAstroHiddenSourceGuard(args: {
   const guard = prepareThemeHiddenDraftGuard(args.themeId, hidden);
   if (hidden.length === 0) return { guard, hidden };
   const moved = new Map(
-    (args.routeMoves ?? []).map((move) => [move.fromRoutePath, move.toRoutePath]),
+    (args.routeMoves ?? []).map((move) => [
+      move.fromRoutePath,
+      move.toRoutePath,
+    ]),
   );
   const finalPlacement = finalDocumentRoutePaths(args.documentMoves ?? []);
   const judged = await findAstroHiddenSectionsUnguarded({
@@ -438,7 +441,9 @@ async function prepareAstroHiddenSourceGuard(args: {
     const others = judged.unguarded.length - 1;
     throw new Error(
       `${THEME_HIDDEN_SECTION_UNGUARDED}: The section "${first.sectionId}" of ${hiddenSectionPlace(first)} is hidden, and after this change Morph could no longer keep it hidden (${first.reason}: ${first.message})${
-        others > 0 ? `, and ${others} other hidden section${others === 1 ? "" : "s"} likewise` : ""
+        others > 0
+          ? `, and ${others} other hidden section${others === 1 ? "" : "s"} likewise`
+          : ""
       }. Show it again first, or keep the mount guardable. Nothing was saved.`,
     );
   }
@@ -1800,7 +1805,10 @@ export const storefrontThemeFileDal = {
     const savedBinaryFiles: ThemeBinaryFileWritten[] = [];
     for (const file of binaryFiles) {
       const replaces = !file.expectMissing;
-      if (replaces && (!file.expectedFileId || file.expectedVersion === undefined)) {
+      if (
+        replaces &&
+        (!file.expectedFileId || file.expectedVersion === undefined)
+      ) {
         throw new Error(
           `INVALID_WRITE_PRECONDITION: "${file.path}" requires either expectedFileId+expectedVersion or expectMissing=true.`,
         );
@@ -2472,6 +2480,65 @@ export const storefrontThemeFileDal = {
   },
 
   /**
+   * One source file of the storefront's active Theme, with the Theme and the
+   * generation it was read at: `getSourceSnapshot` for a single path, for a
+   * reader that starts from the storefront and needs one file (the
+   * collections declaration), not the whole workspace.
+   *
+   * One D1 batch, so the three are one snapshot; a write judged on the file
+   * then guards on `sourceGeneration` and is refused by anything that landed
+   * since. UTF-8 only: `content` is null when the Theme has no such file, or
+   * has a binary one there. Null when the storefront has no active Theme of
+   * its own that is not deleted.
+   */
+  async getActiveThemeSourceFile(
+    storefrontId: string,
+    path: string,
+  ): Promise<{
+    themeId: string;
+    sourceGeneration: number;
+    content: string | null;
+  } | null> {
+    const [themeResult, fileResult] = await env.DATABASE.batch([
+      env.DATABASE.prepare(
+        `SELECT th.id AS themeId, th.source_generation AS sourceGeneration
+         FROM storefronts s
+         JOIN storefront_themes th
+           ON th.id = s.active_theme_id
+          AND th.storefront_id = s.id
+          AND th.deleted_at IS NULL
+         WHERE s.id = ?1 AND s.deleted_at IS NULL
+         LIMIT 1`,
+      ).bind(storefrontId),
+      env.DATABASE.prepare(
+        `SELECT f.content AS content
+         FROM storefronts s
+         JOIN storefront_themes th
+           ON th.id = s.active_theme_id
+          AND th.storefront_id = s.id
+          AND th.deleted_at IS NULL
+         JOIN storefront_theme_files f
+           ON f.theme_id = th.id
+          AND f.storefront_id = s.id
+          AND f.path = ?2
+          AND f.deleted_at IS NULL AND f.encoding = 'utf8'
+         WHERE s.id = ?1 AND s.deleted_at IS NULL
+         LIMIT 1`,
+      ).bind(storefrontId, path),
+    ]);
+    const theme = (themeResult?.results ?? [])[0] as
+      { themeId: string; sourceGeneration: number | null } | undefined;
+    if (!theme || typeof theme.sourceGeneration !== "number") return null;
+    const file = (fileResult?.results ?? [])[0] as
+      { content: string | null } | undefined;
+    return {
+      themeId: theme.themeId,
+      sourceGeneration: theme.sourceGeneration,
+      content: typeof file?.content === "string" ? file.content : null,
+    };
+  },
+
+  /**
    * Returns the complete mutable workspace (UTF-8 source files and binary
    * blob references) paired with its `sourceGeneration` in one D1 `batch()`
    * transaction, while independently checking storefront/theme ownership and
@@ -2515,8 +2582,7 @@ export const storefrontThemeFileDal = {
       ).bind(storefrontId, themeId),
     ]);
     const theme = (themeResult?.results ?? [])[0] as
-      | { sourceGeneration: number | null }
-      | undefined;
+      { sourceGeneration: number | null } | undefined;
     if (!theme || typeof theme.sourceGeneration !== "number") return null;
     const rows = (filesResult?.results ?? []) as Array<
       Parameters<typeof mapWorkspaceRowToDTO>[0]
