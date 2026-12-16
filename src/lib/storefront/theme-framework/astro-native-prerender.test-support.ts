@@ -159,6 +159,7 @@ export async function runAstroPrerenderBuild(options: {
         nonce,
         collections: {
           loaders: loaders.collections,
+          loaderCalls: loaders.loaderCalls,
           declarationSource:
             options.files.find(
               (file) => file.path === COLLECTIONS_DECLARATION_PATH,

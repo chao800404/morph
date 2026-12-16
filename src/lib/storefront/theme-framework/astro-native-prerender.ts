@@ -23,6 +23,7 @@ import {
 } from "../collections/collection-read";
 import {
   COLLECTIONS_SCHEMA_FILE,
+  astroCollectionSchemasSource,
   collectionsSchemaFileContent,
 } from "../collections/astro-collection-loaders";
 import { normalizeRoutePath } from "../theme-template-routes";
@@ -141,6 +142,8 @@ export function astroPrerenderWorkspaceFiles(options: {
    */
   collections?: Readonly<{
     loaders: readonly string[];
+    /** The morphLoader calls proven in the content config, by name. */
+    loaderCalls?: Readonly<Record<string, number>>;
     declarationSource: string | null;
   }>;
   testFaults?: AstroPrerenderTestFaults;
@@ -159,6 +162,7 @@ export function astroPrerenderWorkspaceFiles(options: {
         nonce: options.nonce,
         allowedPackages: options.allowedPackages,
         expectedCollections: options.collections?.loaders ?? [],
+        expectedLoaderCalls: options.collections?.loaderCalls,
         testFaults: options.testFaults ?? {},
       }),
     },
@@ -255,6 +259,8 @@ export function astroBuildIntegrationSource(options: {
   allowedPackages?: readonly string[];
   /** The collections the content config loads with `morphLoader`. */
   expectedCollections?: readonly string[];
+  /** How many morphLoader calls the content config was proven to make, by name. */
+  expectedLoaderCalls?: Readonly<Record<string, number>>;
   testFaults: AstroPrerenderTestFaults;
 }): string {
   const faults = options.testFaults;
@@ -323,8 +329,15 @@ const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
 const VITE_CACHE_PREFIX = ${JSON.stringify(ASTRO_BUILD_VITE_CACHE_PREFIX)};
 const MAX_STAMP_BYTES = ${MAX_STAMP_BYTES};
 const WITHOUT_SNAPSHOT = ${JSON.stringify(NATIVE_PRERENDER_WITHOUT_SNAPSHOT)};
-const COLLECTIONS_SCHEMA_FILE = ${JSON.stringify(COLLECTIONS_SCHEMA_FILE)};
 const EXPECTED_COLLECTIONS = ${JSON.stringify([...new Set(options.expectedCollections ?? [])].sort())};
+// One call each unless the planner counted more (astro-collection-loaders.ts).
+const EXPECTED_LOADER_CALLS = ${JSON.stringify(
+    Object.fromEntries(
+      [...new Set(options.expectedCollections ?? [])]
+        .sort()
+        .map((name) => [name, options.expectedLoaderCalls?.[name] ?? 1]),
+    ),
+  )};
 // Where @morph/sdk/astro's morphLoader finds its source (MORPH_COLLECTIONS_SOURCE).
 const COLLECTIONS_SOURCE = Symbol.for("morph.sdk.collectionsSource");
 const VIRTUAL_ENTRY = "\\0morph-astro-prerender-entry";
@@ -484,39 +497,8 @@ function startContentServer() {
 }
 
 // Each declared collection's schema for its loader, from the field types Morph
-// wrote for this build: types only, every field optional (a collection has no
-// required field), and nothing dropped from a row.
-async function collectionSchemas() {
-  let declared;
-  try {
-    declared = JSON.parse(fs.readFileSync(path.join(root, COLLECTIONS_SCHEMA_FILE), "utf8")).collections;
-  } catch {
-    return {};
-  }
-  if (!declared || typeof declared !== "object") return {};
-  const { z } = await import("astro/zod");
-  const scalar = (type) =>
-    type === "number" ? z.number()
-      : type === "boolean" ? z.boolean()
-        : type === "text" || type === "textarea" || type === "url" || type === "select" ? z.string()
-          : z.unknown();
-  const loose = (shape) => (z.looseObject ? z.looseObject(shape) : z.object(shape).passthrough());
-  const fieldsOf = (fields) => {
-    const shape = {};
-    for (const [name, field] of Object.entries(fields || {})) {
-      const value = field.type === "array"
-        ? z.array(field.fields ? loose(fieldsOf(field.fields)) : z.unknown())
-        : scalar(field.type);
-      shape[name] = value.nullish();
-    }
-    return shape;
-  };
-  const schemas = {};
-  for (const [name, collection] of Object.entries(declared)) {
-    schemas[name] = z.object(fieldsOf(collection && collection.fields));
-  }
-  return schemas;
-}
+// wrote for this build (astro-collection-loaders.ts).
+${astroCollectionSchemasSource("root")}
 
 export function morphAstroBuild(options = {}) {
   // The project names no adapter (the wrapper config says so): every page is
@@ -526,7 +508,7 @@ export function morphAstroBuild(options = {}) {
   let origin = null;
   let entryHits = 0;
   // What the content config's morphLoader calls did (MorphCollectionsSource).
-  const collections = { declared: new Set(), loaded: new Set(), failed: new Map() };
+  const collections = { declared: new Map(), loaded: new Set(), failed: new Map() };
 
   const prerenderPlugin = {
     name: "morph:astro-prerender-content",
@@ -564,15 +546,24 @@ export function morphAstroBuild(options = {}) {
           server.unref();
           origin = "http://127.0.0.1:" + server.address().port;
           const schemas = await collectionSchemas();
-          globalThis[COLLECTIONS_SOURCE] = {
-            origin,
-            schema: (name) => (Object.hasOwn(schemas, name) ? schemas[name] : undefined),
-            declared: (name) => { collections.declared.add(String(name)); },
-            loaded: (name) => { collections.loaded.add(String(name)); },
-            failed: (name, error) => {
-              collections.failed.set(String(name), String((error && error.message) || error));
-            },
-          };
+          // Fixed for the life of the build: Theme code, which runs in this
+          // process, cannot put another source (or origin) in its place.
+          Object.defineProperty(globalThis, COLLECTIONS_SOURCE, {
+            value: Object.freeze({
+              origin,
+              schema: (name) => (Object.hasOwn(schemas, name) ? schemas[name] : undefined),
+              declared: (name) => {
+                collections.declared.set(String(name), (collections.declared.get(String(name)) || 0) + 1);
+              },
+              loaded: (name) => { collections.loaded.add(String(name)); },
+              failed: (name, error) => {
+                collections.failed.set(String(name), String((error && error.message) || error));
+              },
+            }),
+            writable: false,
+            configurable: false,
+            enumerable: false,
+          });
         }
         // Each render, prerendered ones included, runs as its own request's,
         // so @morph/sdk/astro reads the source the build names; before the
@@ -639,9 +630,13 @@ export function morphAstroBuild(options = {}) {
         // failed loader, or a content config it could not load, and builds on
         // with an empty collection. A refused read is already in the record,
         // which names the cause (failedBuildCause).
-        const unproven = [...collections.declared].filter((name) => !EXPECTED_COLLECTIONS.includes(name));
+        // Every call made is one the planner read in src/content.config: a
+        // name it did not see, or one more call of a name it did, is another
+        // module's morphLoader, whose collection may carry a schema of its own.
+        const unproven = [...collections.declared.keys()].filter((name) =>
+          !Object.hasOwn(EXPECTED_LOADER_CALLS, name) || collections.declared.get(name) !== EXPECTED_LOADER_CALLS[name]);
         if (unproven.length > 0) {
-          throw new Error("COLLECTION_LOADER_UNPROVEN: morphLoader was called for " + unproven.map((name) => JSON.stringify(name)).join(", ") + ", which src/content.config does not show as defineCollection({ loader: morphLoader('name') }).");
+          throw new Error("COLLECTION_LOADER_UNPROVEN: morphLoader was called for " + unproven.map((name) => JSON.stringify(name)).join(", ") + ", in a call src/content.config does not show as defineCollection({ loader: morphLoader('name') }). Call morphLoader only there, once for each collection it defines.");
         }
         const missing = EXPECTED_COLLECTIONS.filter((name) => !collections.loaded.has(name) || collections.failed.has(name));
         if (missing.length > 0) {

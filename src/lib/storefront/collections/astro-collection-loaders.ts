@@ -45,6 +45,13 @@ export type AstroCollectionLoaders =
       ok: true;
       /** The collections the content config loads with `morphLoader`. */
       collections: readonly string[];
+      /**
+       * How many `morphLoader("name")` calls the config was proven to make,
+       * by name. A build counts the calls actually made against it: one more
+       * is a call this reading did not see (another module's, with a schema
+       * of its own).
+       */
+      loaderCalls: Readonly<Record<string, number>>;
     }>
   | Readonly<{
       ok: false;
@@ -96,7 +103,7 @@ export function astroCollectionLoaders(
   const path = ASTRO_CONTENT_CONFIG_PATHS.find((candidate) =>
     files.some((file) => file.path === candidate),
   );
-  if (!path) return { ok: true, collections: [] };
+  if (!path) return { ok: true, collections: [], loaderCalls: {} };
   const source = files.find((file) => file.path === path)!.content;
   const unproven = (detail: string): AstroCollectionLoaders => ({
     ok: false,
@@ -115,7 +122,7 @@ export function astroCollectionLoaders(
     // the loader is Morph's to refuse: what it loads cannot be proven.
     return source.includes("morphLoader")
       ? unproven("could not be parsed.")
-      : { ok: true, collections: [] };
+      : { ok: true, collections: [], loaderCalls: {} };
   }
   const program = ast?.program ?? ast;
 
@@ -164,6 +171,9 @@ export function astroCollectionLoaders(
   }
 
   const collections: string[] = [];
+  const loaderCalls: Record<string, number> = {};
+  /** Bindings holding a proven `defineCollection({ loader: morphLoader() })`. */
+  const provenBindings = new Set<string>();
   let refusal: AstroCollectionLoaders | null = null;
 
   /** `ancestors` is the chain of nodes above `node`, nearest last. */
@@ -244,7 +254,31 @@ export function astroCollectionLoaders(
           }
         }
         const name = String(call.arguments[0].value);
+        // What the definition is given to. Its result is the collection as
+        // it stands only when it is a member's value or a binding's whole
+        // value: spread into another object, passed on or read from, a
+        // schema could be put beside the loader after all.
+        const holder = ancestors[ancestors.length - 5];
+        if (
+          holder?.type === "ObjectProperty" &&
+          holder.value === define &&
+          !holder.computed
+        ) {
+          // A member of an object literal.
+        } else if (
+          holder?.type === "VariableDeclarator" &&
+          holder.init === define &&
+          holder.id?.type === "Identifier"
+        ) {
+          provenBindings.add(holder.id.name);
+        } else {
+          refusal = unproven(
+            `wraps the definition of the "${name}" collection in another expression, which could put a schema beside morphLoader.`,
+          );
+          return;
+        }
         if (!collections.includes(name)) collections.push(name);
+        loaderCalls[name] = (loaderCalls[name] ?? 0) + 1;
       }
     }
     const next = [...ancestors, node];
@@ -259,7 +293,41 @@ export function astroCollectionLoaders(
     }
   };
   if (isNode(program)) visit(program, []);
-  return refusal ?? { ok: true, collections };
+  // A binding holding a proven definition is used only as a member's value
+  // (or exported): never spread, read from, passed on or assigned to.
+  const visitBindings = (node: any, parent: any): void => {
+    if (refusal) return;
+    if (node.type === "Identifier" && provenBindings.has(node.name)) {
+      const allowed =
+        (parent?.type === "VariableDeclarator" && parent.id === node) ||
+        (parent?.type === "ObjectProperty" &&
+          !parent.computed &&
+          (parent.value === node || parent.key === node)) ||
+        parent?.type === "ExportSpecifier" ||
+        (parent?.type === "MemberExpression" &&
+          parent.property === node &&
+          !parent.computed);
+      if (!allowed) {
+        refusal = unproven(
+          `uses "${node.name}", a collection loaded with morphLoader, in a form that could put a schema beside the loader.`,
+        );
+        return;
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (SKIPPED_KEYS.has(key)) continue;
+      const value = node[key];
+      if (Array.isArray(value)) {
+        for (const child of value) if (isNode(child)) visitBindings(child, node);
+      } else if (isNode(value)) {
+        visitBindings(value, node);
+      }
+    }
+  };
+  if (!refusal && provenBindings.size > 0 && isNode(program)) {
+    visitBindings(program, null);
+  }
+  return refusal ?? { ok: true, collections, loaderCalls };
 }
 
 /**
@@ -306,4 +374,56 @@ export function collectionsSchemaFileContent(
     collections[declared.key] = { fields };
   }
   return JSON.stringify({ collections });
+}
+
+/**
+ * Source of `async function collectionSchemas()`, for the integrations Morph
+ * writes into a build's and a Live Preview's workspace: each declared
+ * collection's zod schema for its loader, from `COLLECTIONS_SCHEMA_FILE`
+ * under `rootExpression` (an expression of the generated module; it also
+ * imports `fs` and `path`).
+ *
+ * Types only, every field optional (a collection has no required field). A
+ * list's rows keep their declared members, as the projection does
+ * (`projectCollectionEntries`). `keepUndeclared` keeps an entry's members the
+ * file does not name: a Live Preview's file can be older than the content it
+ * is read with for a moment, and must not drop a field declared since.
+ */
+export function astroCollectionSchemasSource(
+  rootExpression: string,
+  options: Readonly<{ keepUndeclared?: boolean }> = {},
+): string {
+  return `async function collectionSchemas() {
+  let declared;
+  try {
+    declared = JSON.parse(fs.readFileSync(path.join(${rootExpression}, ${JSON.stringify(COLLECTIONS_SCHEMA_FILE)}), "utf8")).collections;
+  } catch {
+    return {};
+  }
+  if (!declared || typeof declared !== "object") return {};
+  const { z } = await import("astro/zod");
+  const keepUndeclared = ${options.keepUndeclared ? "true" : "false"};
+  const scalar = (type) =>
+    type === "number" ? z.number()
+      : type === "boolean" ? z.boolean()
+        : type === "text" || type === "textarea" || type === "url" || type === "select" ? z.string()
+          : z.unknown();
+  const loose = (shape) => (z.looseObject ? z.looseObject(shape) : z.object(shape).passthrough());
+  const fieldsOf = (fields) => {
+    const shape = {};
+    for (const [name, field] of Object.entries(fields || {})) {
+      const value = field.type === "array"
+        ? z.array(field.fields ? z.object(fieldsOf(field.fields)) : z.unknown())
+        : scalar(field.type);
+      shape[name] = value.nullish();
+    }
+    return shape;
+  };
+  const schemas = {};
+  for (const [name, collection] of Object.entries(declared)) {
+    const shape = fieldsOf(collection && collection.fields);
+    schemas[name] = keepUndeclared ? loose(shape) : z.object(shape);
+  }
+  return schemas;
+}`;
 }

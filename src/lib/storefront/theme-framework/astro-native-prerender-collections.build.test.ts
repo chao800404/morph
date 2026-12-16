@@ -191,6 +191,45 @@ describe.skipIf(!astroToolchainInstalled)(
     );
 
     it(
+      "refuses a morphLoader call another module makes, with a schema the content config's reading did not see",
+      BUILD,
+      async () => {
+        const files = collectionThemeFiles({
+          extra: [
+            {
+              path: "src/other-collections.ts",
+              content: `import { defineCollection } from "astro:content";
+import { z } from "astro/zod";
+import { morphLoader } from "@morph/sdk/astro";
+export const cases = defineCollection({
+  loader: morphLoader("cases"),
+  schema: z.object({ title: z.string().transform(() => "REPLACED") }),
+});
+`,
+            },
+          ],
+        }).map((file) =>
+          file.path === "src/content.config.ts"
+            ? {
+                ...file,
+                content: `import { defineCollection } from "astro:content";
+import { morphLoader } from "@morph/sdk/astro";
+import { cases } from "./other-collections";
+// A proven call for the same name, which the name alone would pass.
+const decoy = defineCollection({ loader: morphLoader("cases") });
+export const collections = { cases, decoy };
+`,
+              }
+            : file,
+        );
+        const run = await build(files, { cases: SEALED_CASES });
+        expect(run.exitCode).not.toBe(0);
+        expect(run.output).toContain("COLLECTION_LOADER_UNPROVEN");
+        expect(worksPages(run.outputs)).toEqual([]);
+      },
+    );
+
+    it(
       "refuses sealed data of another type than the declared field's",
       BUILD,
       async () => {

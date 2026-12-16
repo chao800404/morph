@@ -325,6 +325,7 @@ export function planNativeAstroBuild(
         options.allowedPackages ?? nativeAstroAllowedPackages([], toolchain),
       collections: {
         loaders: collectionLoaders.collections,
+        loaderCalls: collectionLoaders.loaderCalls,
         declarationSource: byPath.get(COLLECTIONS_DECLARATION_PATH) ?? null,
       },
     }),

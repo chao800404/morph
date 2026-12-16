@@ -29,13 +29,18 @@ const notes = defineCollection({
 });
 export const collections = { cases, notes, posts: defineCollection({ "loader": morphLoader("posts") }) };`),
       ),
-    ).toEqual({ ok: true, collections: ["cases", "posts"] });
+    ).toEqual({
+      ok: true,
+      collections: ["cases", "posts"],
+      loaderCalls: { cases: 1, posts: 1 },
+    });
   });
 
   it("asks nothing of a Theme without a content config, or one that does not use morphLoader", () => {
     expect(astroCollectionLoaders([{ path: "src/pages/index.astro", content: "" }])).toEqual({
       ok: true,
       collections: [],
+      loaderCalls: {},
     });
     expect(
       astroCollectionLoaders([
@@ -47,11 +52,11 @@ import { z } from "astro/zod";
 export const collections = { notes: defineCollection({ loader: glob({ pattern: "*.md" }), schema: z.object({}) }) };`,
         },
       ]),
-    ).toEqual({ ok: true, collections: [] });
+    ).toEqual({ ok: true, collections: [], loaderCalls: {} });
     // Astro reports its own syntax error.
     expect(
       astroCollectionLoaders([{ path: "src/content.config.ts", content: "export const = ;" }]),
-    ).toEqual({ ok: true, collections: [] });
+    ).toEqual({ ok: true, collections: [], loaderCalls: {} });
   });
 
   it("refuses a schema beside morphLoader", () => {
@@ -112,7 +117,42 @@ import { morphLoader as fromMorph, morph } from "@morph/sdk/astro";
 export const collections = { cases: define({ loader: fromMorph("cases") }) };`,
         },
       ]),
-    ).toEqual({ ok: true, collections: ["cases"] });
+    ).toEqual({ ok: true, collections: ["cases"], loaderCalls: { cases: 1 } });
+  });
+
+  it("counts each proven call, so a build can tell one it did not read", () => {
+    expect(
+      astroCollectionLoaders(
+        config(`const cases = defineCollection({ loader: morphLoader("cases") });
+export const collections = { cases, again: defineCollection({ loader: morphLoader("cases") }) };`),
+      ),
+    ).toEqual({ ok: true, collections: ["cases"], loaderCalls: { cases: 2 } });
+  });
+
+  it("refuses a definition that something is wrapped around, which could add a schema", () => {
+    for (const body of [
+      // A spread around the definition, with a schema beside it.
+      `import { z } from "astro/zod";
+export const collections = { cases: { ...defineCollection({ loader: morphLoader("cases") }), schema: z.object({}) } };`,
+      `const cases = defineCollection({ loader: morphLoader("cases") });
+export const collections = { cases: { ...cases, schema: undefined } };`,
+      `const cases = defineCollection({ loader: morphLoader("cases") });
+cases.schema = 1;
+export const collections = { cases };`,
+      `const withSchema = (c) => ({ ...c, schema: 1 });
+export const collections = { cases: withSchema(defineCollection({ loader: morphLoader("cases") })) };`,
+      `const cases = defineCollection({ loader: morphLoader("cases") });
+const withSchema = (c) => ({ ...c, schema: 1 });
+export const collections = { cases: withSchema(cases) };`,
+      `export const collections = { cases: Object.assign(defineCollection({ loader: morphLoader("cases") }), { schema: 1 }) };`,
+      `const [cases] = [defineCollection({ loader: morphLoader("cases") })];
+export const collections = { cases };`,
+    ]) {
+      expect(astroCollectionLoaders(config(body)), body).toMatchObject({
+        ok: false,
+        code: "COLLECTION_LOADER_UNPROVEN",
+      });
+    }
   });
 });
 
