@@ -47,6 +47,11 @@ const spies = vi.hoisted(() => ({
   confirmContent: vi.fn(),
 }));
 
+// Draft collections are read beside the Documents; these tests mock the
+// DAL that read goes through, and are not about collections.
+vi.mock("@/lib/storefront/service/storefront-collection-preview", () => ({
+  readDraftCollections: vi.fn(async () => null),
+}));
 vi.mock("@tanstack/react-start", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-start")>();
   type Validator = (data: unknown) => unknown;

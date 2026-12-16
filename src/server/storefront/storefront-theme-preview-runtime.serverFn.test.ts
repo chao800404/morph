@@ -29,6 +29,11 @@ const dal = vi.hoisted(() => ({
   readOwnedFramework: vi.fn(),
 }));
 
+// Draft collections are read beside the Documents; these tests mock the
+// DAL that read goes through, and are not about collections.
+vi.mock("@/lib/storefront/service/storefront-collection-preview", () => ({
+  readDraftCollections: vi.fn(async () => null),
+}));
 vi.mock("@/lib/storefront/dal/storefront-theme-file.dal", () => ({
   storefrontThemeFileDal: {
     listSavedFiles: dal.listSavedFiles,
