@@ -1,0 +1,437 @@
+import { createSurface } from "@/components/dialog/create-surface";
+import { RouteFullscreenSurface } from "@/components/dialog/route-fullscreen-surface";
+import { useCloseOnEscape } from "@/components/dialog/route-modal-close";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  COLLECTION_DECLARATION_CHANGED,
+  COLLECTION_ITEM_CONFLICT,
+  COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
+} from "@/lib/storefront/collections/collection-write-errors";
+import type {
+  CollectionItemData,
+  StorefrontCollectionItemDTO,
+} from "@/lib/storefront/dto/storefront-collection.dto";
+import type { CollectionAdminEntry } from "@/lib/storefront/service/storefront-collection.service";
+import { ContentFieldControl } from "@/routes/_editor/-components/content-fields/content-field-control";
+import {
+  createCollectionItem,
+  deleteCollectionItem,
+  saveCollectionItem,
+  unpublishCollectionItem,
+} from "@/server/storefront/storefront-collections.serverFn";
+import {
+  CONTENT_COLLECTIONS_SLUG,
+  contentCollectionQueries,
+} from "@queries/content-collection.queries";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useCallback, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  awaitsSitePublish,
+  CollectionItemSiteBadge,
+  CollectionStateNotice,
+  collectionItemUrl,
+  liveVersionText,
+  PublishSiteLink,
+} from "./collection-shared";
+
+type Answer = {
+  success: boolean;
+  message: string;
+  error?: string;
+  errors?: Record<string, string[]>;
+};
+
+/** A field cleared in the form: nothing, or text with nothing in it. */
+const isBlank = (value: unknown) =>
+  value === undefined || value === null || value === "";
+
+const sameValue = (a: unknown, b: unknown) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * The values a save sends: only the fields the author changed, a cleared
+ * one as `null`. What is not sent is kept as stored, and is not judged
+ * again by a declaration whose limits moved since. A repeated field is
+ * never sent: this form cannot edit one.
+ */
+export function changedCollectionItemData(
+  entry: Pick<CollectionAdminEntry, "declaration">,
+  loaded: CollectionItemData,
+  values: Record<string, unknown>,
+): CollectionItemData {
+  const data: CollectionItemData = {};
+  for (const [key, definition] of Object.entries(
+    entry.declaration?.fields ?? {},
+  )) {
+    if (definition.type === "array") continue;
+    const next = values[key];
+    const stored = loaded[key];
+    if (isBlank(next)) {
+      if (!isBlank(stored)) data[key] = null;
+    } else if (!sameValue(next, stored)) {
+      data[key] = next as CollectionItemData[string];
+    }
+  }
+  return data;
+}
+
+/**
+ * The form one collection item is created and edited with, drawn from the
+ * collection's declaration: its slug, then one control per declared field.
+ *
+ * Saving writes a draft revision; "發布" also marks that revision as the
+ * published one. Neither changes the live site: an item goes live with the
+ * next publish of the whole site, and the form says where an item stands.
+ */
+export function CollectionItemForm({
+  entry,
+  item,
+  storefrontId,
+  themeId,
+}: {
+  entry: CollectionAdminEntry;
+  /** The item as last loaded; null when creating. */
+  item: StorefrontCollectionItemDTO | null;
+  storefrontId: string | null;
+  themeId: string | null;
+}) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  // Back to this collection's list. The shared close goes to the parent
+  // path alone, which would drop `?collection=` and land on the chooser.
+  const close = useCallback(
+    () =>
+      void navigate({
+        to: "/dashboard/$slug",
+        params: { slug: CONTENT_COLLECTIONS_SLUG },
+        search: { collection: entry.key },
+        replace: true,
+      }),
+    [navigate, entry.key],
+  );
+  useCloseOnEscape(close);
+  const declaration = entry.declaration;
+  const writable = entry.state.kind === "ready" && item?.status !== "archived";
+
+  const [slug, setSlug] = useState(item?.slug ?? "");
+  const [values, setValues] = useState<Record<string, unknown>>(() => ({
+    ...(item?.data ?? {}),
+  }));
+  const [errors, setErrors] = useState<Record<string, string[]>>({});
+  const [busy, setBusy] = useState(false);
+  const [slugChange, setSlugChange] = useState<{
+    oldUrl: string;
+    newUrl: string;
+    publish: boolean;
+  } | null>(null);
+  // The item as last loaded. A save names its draft version, so after a
+  // conflict reloads it, saving again applies what was typed on top of the
+  // latest draft rather than over it.
+  const latest = useRef(item);
+  latest.current = item;
+
+  const finish = async (result: Answer, onConflict?: () => void) => {
+    setBusy(false);
+    if (result.success) {
+      await client.invalidateQueries({
+        queryKey: contentCollectionQueries.all(),
+      });
+      toast.success(result.message, { position: "top-center" });
+      close();
+      return;
+    }
+    if (
+      result.error === COLLECTION_ITEM_CONFLICT ||
+      result.error === COLLECTION_DECLARATION_CHANGED
+    ) {
+      // Changed elsewhere: the latest is loaded and the form stays open
+      // with what was typed. Nothing is resent on its own.
+      await client.invalidateQueries({
+        queryKey: contentCollectionQueries.all(),
+      });
+      onConflict?.();
+    }
+    setErrors(result.errors ?? {});
+    toast.error(result.message, { position: "top-center" });
+  };
+
+  const save = async (publish: boolean, confirmSlugChange = false) => {
+    setBusy(true);
+    setErrors({});
+    const loaded = latest.current;
+    const data = changedCollectionItemData(entry, loaded?.data ?? {}, values);
+    const result = (await (loaded
+      ? saveCollectionItem({
+          data: {
+            id: loaded.id,
+            slug,
+            data,
+            publish,
+            expectedDraftVersion: loaded.version,
+            confirmSlugChange,
+          },
+        })
+      : createCollectionItem({
+          data: { collection: entry.key, slug, data, publish },
+        }))) as Answer;
+    if (
+      !result.success &&
+      result.error === COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED
+    ) {
+      // Nothing was written. The author sees both URLs before it is.
+      setBusy(false);
+      setSlugChange({
+        oldUrl: result.errors?.oldUrl?.[0] ?? loaded?.slug ?? "",
+        newUrl: result.errors?.newUrl?.[0] ?? slug,
+        publish,
+      });
+      return;
+    }
+    await finish(result);
+  };
+
+  const act = async (action: "unpublish" | "delete") => {
+    const loaded = latest.current;
+    if (!loaded) return;
+    setBusy(true);
+    const input = {
+      data: { id: loaded.id, expectedDraftVersion: loaded.version },
+    };
+    await finish(
+      (await (action === "delete"
+        ? deleteCollectionItem(input)
+        : unpublishCollectionItem(input))) as Answer,
+    );
+  };
+
+  const marked = item?.published && !item.published.removed;
+  const title = item ? `編輯${entry.label}` : `新增${entry.label}`;
+  const url = collectionItemUrl(declaration, slug || "…");
+
+  return (
+    <RouteFullscreenSurface
+      onClose={close}
+      label={title}
+      bodyClassName="overflow-y-auto"
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {item && writable ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                data-testid="collection-item-delete"
+                onClick={() => void act("delete")}
+              >
+                刪除
+              </Button>
+            ) : null}
+            {item && writable && marked ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                data-testid="collection-item-unpublish"
+                onClick={() => void act("unpublish")}
+              >
+                下架
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={close}
+            >
+              {writable ? "Cancel" : "Close"}
+            </Button>
+            {writable ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  data-testid="collection-item-save"
+                  onClick={() => void save(false)}
+                >
+                  儲存草稿
+                </Button>
+                <Button
+                  type="button"
+                  variant="form"
+                  size="sm"
+                  disabled={busy}
+                  data-testid="collection-item-publish"
+                  onClick={() => void save(true)}
+                >
+                  發布
+                </Button>
+              </>
+            ) : null}
+          </div>
+        </div>
+      }
+    >
+      <div className={createSurface.content} data-testid="collection-item-form">
+        <h2 className="text-md font-medium">{title}</h2>
+        <p className="text-base text-muted-foreground">
+          儲存會寫入新的草稿版本；發布只是標記，發布整站後才會上線。
+        </p>
+
+        <div className="mt-6 flex flex-col gap-4">
+          <CollectionStateNotice state={entry.state} />
+          {item?.status === "archived" ? (
+            <Alert variant="muted">
+              <AlertTitle>這個項目已刪除</AlertTitle>
+              <AlertDescription>它只能檢視，不能再編輯。</AlertDescription>
+            </Alert>
+          ) : null}
+          {item ? (
+            <dl
+              className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm"
+              data-testid="collection-item-status"
+            >
+              <dt className="text-muted-foreground">狀態</dt>
+              <dd>
+                <CollectionItemSiteBadge state={item.siteState} />
+              </dd>
+              <dt className="text-muted-foreground">線上版本</dt>
+              <dd data-testid="collection-item-live-version">
+                {liveVersionText(item)}
+              </dd>
+              <dt className="text-muted-foreground">工作區版本</dt>
+              <dd data-testid="collection-item-workspace-version">
+                v{item.version}
+                {item.hasUnpublishedChanges && marked
+                  ? `（已標記發布的是 v${item.published?.version}）`
+                  : ""}
+              </dd>
+            </dl>
+          ) : null}
+          {item && awaitsSitePublish(item.siteState) ? (
+            <Alert variant="muted" data-testid="collection-item-pending">
+              <AlertTitle>
+                {item.siteState === "pending-publish"
+                  ? "已標記為發布，尚未上線"
+                  : "已標記為下架，尚未生效"}
+              </AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center gap-3">
+                <span>發布整站後才會在線上生效。</span>
+                <PublishSiteLink
+                  storefrontId={storefrontId}
+                  themeId={themeId}
+                />
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
+
+        <div className="mt-8 flex flex-col gap-4">
+          <div className="space-y-1">
+            <label
+              htmlFor="collection-item-slug"
+              className="block text-[11px] font-medium text-muted-foreground"
+            >
+              Slug
+            </label>
+            <Input
+              id="collection-item-slug"
+              value={slug}
+              onChange={(event) => setSlug(event.currentTarget.value)}
+              disabled={!writable || busy}
+              autoComplete="off"
+              aria-invalid={errors.slug ? true : undefined}
+            />
+            {url ? (
+              <p className="text-[11px] text-muted-foreground">網址：{url}</p>
+            ) : null}
+            <FieldErrors errors={errors.slug} />
+          </div>
+
+          {Object.entries(declaration?.fields ?? {}).map(
+            ([key, definition]) => (
+              <div key={key} data-collection-field={key}>
+                <ContentFieldControl
+                  name={key}
+                  definition={definition}
+                  value={values[key]}
+                  disabled={!writable || busy}
+                  onChange={(next) =>
+                    setValues((current) => ({ ...current, [key]: next }))
+                  }
+                />
+                <FieldErrors errors={errors[key]} />
+              </div>
+            ),
+          )}
+        </div>
+      </div>
+
+      <AlertDialog
+        open={slugChange !== null}
+        onOpenChange={(open) => {
+          if (!open) setSlugChange(null);
+        }}
+      >
+        <AlertDialogContent data-testid="collection-slug-change">
+          <AlertDialogHeader>
+            <AlertDialogTitle>確認變更網址？</AlertDialogTitle>
+            <AlertDialogDescription>
+              這個項目已發布。變更 slug
+              會改變它的網址；發布整站後，舊網址將不再顯示這個項目。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            <dt className="text-muted-foreground">舊網址</dt>
+            <dd data-testid="collection-slug-old">{slugChange?.oldUrl}</dd>
+            <dt className="text-muted-foreground">新網址</dt>
+            <dd data-testid="collection-slug-new">{slugChange?.newUrl}</dd>
+          </dl>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <Button
+              variant="form"
+              data-testid="collection-slug-confirm"
+              onClick={() => {
+                const publish = slugChange?.publish ?? false;
+                setSlugChange(null);
+                void save(publish, true);
+              }}
+            >
+              確認變更
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </RouteFullscreenSurface>
+  );
+}
+
+function FieldErrors({ errors }: { errors?: string[] }) {
+  if (!errors?.length) return null;
+  return (
+    <p role="alert" className="mt-1 text-xs text-destructive">
+      {errors.join(" ")}
+    </p>
+  );
+}

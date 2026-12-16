@@ -1,0 +1,33 @@
+import { RouteSurfaceMessage } from "@/components/dialog/route-surface-message";
+import { RouteSurfacePending } from "@/components/dialog/route-surface-pending";
+import { contentCollectionQueries } from "@queries/content-collection.queries";
+import { useQuery } from "@tanstack/react-query";
+import { useParams } from "@tanstack/react-router";
+import { CollectionItemForm } from "./item-form";
+
+/**
+ * Edits one item, loaded by the id in the URL. Its collection comes with
+ * it, so the form does not depend on `?collection=`.
+ */
+export default function CollectionItemEdit() {
+  const { id } = useParams({ strict: false }) as { id: string };
+  const query = useQuery(contentCollectionQueries.detail(id));
+  if (query.isPending) return <RouteSurfacePending />;
+  const found = query.data?.success ? query.data.data : null;
+  if (!found)
+    return (
+      <RouteSurfaceMessage>
+        {query.data?.message ?? "Item not found"}
+      </RouteSurfaceMessage>
+    );
+  return (
+    // Remounted when the item is reloaded at another version only by the
+    // author's own save; a conflict keeps what was typed.
+    <CollectionItemForm
+      entry={found.collection}
+      item={found.item}
+      storefrontId={found.storefrontId}
+      themeId={found.themeId}
+    />
+  );
+}

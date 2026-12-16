@@ -83,6 +83,9 @@ export const EDITOR_SHARDS = [
     "public-svg.spec.ts",
     // Added after the duration measurement above; not in its projection.
     "frame-write-intent.spec.ts",
+    // Added after the duration measurement above; not in its projection.
+    // Dashboard only (no preview): the Theme's content collections.
+    "content-collections.spec.ts",
   ],
   [
     "preview-error-recovery.spec.ts",

@@ -12,6 +12,8 @@ const PagesIndexPendingView = createCollectionIndexPendingView(4);
 const PageCreatePendingView = createRouteSurfacePendingView(3);
 const PageEditPendingView = createRouteSurfacePendingView(3);
 const StorefrontEditPendingView = createRouteSurfacePendingView(4);
+const ContentCollectionsPendingView = createCollectionIndexPendingView(5);
+const CollectionItemPendingView = createRouteSurfacePendingView(4);
 const StorefrontAccessPendingView = createRouteSurfacePendingView(2);
 
 export const OnlineStore: CollectionGroup = {
@@ -177,6 +179,70 @@ export const OnlineStore: CollectionGroup = {
                   ),
                 );
               },
+            },
+          },
+        },
+        {
+          // One route for every content collection the Theme declares:
+          // `?collection=<name>` says which. The collections are data, so
+          // the sidebar lists them from a query (`dashboard.tsx`) and this
+          // entry itself is not listed.
+          title: "Content collections",
+          slug: "content-collections",
+          label: "Content collections",
+          hideInSidebar: true,
+          index: {
+            view: lazyView(
+              () => import("@views/global/online-store/content-collections"),
+            ),
+            pendingView: ContentCollectionsPendingView,
+            prefetch: async ({
+              queryClient,
+              search,
+            }: CollectionLoadContext) => {
+              const {
+                contentCollectionQueries,
+                normalizeCollectionItemListParams,
+              } = await import("@queries/content-collection.queries");
+              const params = normalizeCollectionItemListParams(search);
+              if (params) {
+                void queryClient.prefetchQuery(
+                  contentCollectionQueries.list(params),
+                );
+              } else {
+                void queryClient.prefetchQuery(
+                  contentCollectionQueries.overview(),
+                );
+              }
+            },
+          },
+          create: {
+            view: lazyView(
+              () =>
+                import(
+                  "@views/global/online-store/content-collections/item-create"
+                ),
+            ),
+            pendingView: CollectionItemPendingView,
+          },
+          edit: {
+            view: lazyView(
+              () =>
+                import(
+                  "@views/global/online-store/content-collections/item-edit"
+                ),
+            ),
+            pendingView: CollectionItemPendingView,
+            prefetch: async ({
+              queryClient,
+              params,
+            }: CollectionLoadContext) => {
+              if (!params.id) return;
+              const { contentCollectionQueries } =
+                await import("@queries/content-collection.queries");
+              void queryClient.prefetchQuery(
+                contentCollectionQueries.detail(params.id),
+              );
             },
           },
         },

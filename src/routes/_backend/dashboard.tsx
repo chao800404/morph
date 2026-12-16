@@ -17,7 +17,13 @@ import {
   useMatches,
   useRouterState,
 } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useMemo } from "react";
+import {
+  CONTENT_COLLECTIONS_SLUG,
+  contentCollectionQueries,
+  contentCollectionSidebarTitle,
+} from "./dashboard/-queries/content-collection.queries";
 import { DashboardAdapters } from "./dashboard/-components/dashboard-component-adapters";
 
 const EditDialog = lazy(() =>
@@ -73,23 +79,60 @@ function RouteComponent() {
     ? config.collections.settings
     : config.collections.global;
 
+  // The Theme's content collections, one sidebar entry each. A query of its
+  // own: while it loads or when it fails, only these entries are missing.
+  const collectionsQuery = useQuery({
+    ...contentCollectionQueries.overview(),
+    enabled: !isSettings,
+  });
+  const contentCollections = collectionsQuery.data?.success
+    ? collectionsQuery.data.data.collections
+    : undefined;
+  const activeCollection = useRouterState({
+    select: (state) =>
+      (state.location.search as { collection?: unknown }).collection,
+  });
+  const activeSearch = useMemo(
+    () => ({ collection: activeCollection }),
+    [activeCollection],
+  );
+
   const sideData = useMemo(
     () =>
       rawSideData.map((group) => ({
         title: group.title,
-        items: group.collections.map((item) => ({
-          title: item.title,
-          url: `/dashboard${group.slug === "/" ? "" : `/${group.slug}`}/${item.slug}`,
-          icon: item.icon,
-          // Nesting is a sidebar affordance only; a nested collection has its
-          // own flat URL, not one under its visual parent.
-          items: item.items?.map((sub) => ({
-            title: sub.title,
-            url: `/dashboard${group.slug === "/" ? "" : `/${group.slug}`}/${sub.slug}`,
-          })),
-        })),
+        items: group.collections.map((item) => {
+          const prefix = `/dashboard${group.slug === "/" ? "" : `/${group.slug}`}`;
+          const dynamic = item.items?.some(
+            (sub) => sub.slug === CONTENT_COLLECTIONS_SLUG,
+          )
+            ? (contentCollections ?? []).map((collection) => ({
+                title: contentCollectionSidebarTitle(collection),
+                url: `${prefix}/${CONTENT_COLLECTIONS_SLUG}`,
+                search: { collection: collection.key },
+              }))
+            : [];
+          return {
+            title: item.title,
+            url: `${prefix}/${item.slug}`,
+            icon: item.icon,
+            // Nesting is a sidebar affordance only; a nested collection has its
+            // own flat URL, not one under its visual parent.
+            items: item.items
+              ? [
+                  ...item.items
+                    .filter((sub) => !sub.hideInSidebar)
+                    .map((sub) => ({
+                      title: sub.title,
+                      url: `${prefix}/${sub.slug}`,
+                    })),
+                  ...dynamic,
+                ]
+              : undefined,
+          };
+        }),
       })),
-    [rawSideData],
+    [rawSideData, contentCollections],
   );
   const sidebarUser = useMemo(
     () => ({
@@ -147,6 +190,7 @@ function RouteComponent() {
             publicURL={publicURL}
             user={sidebarUser}
             activePathname={pathname}
+            activeSearch={activeSearch}
           />
           <SidebarInset>
             <DashboardHeader items={items} />
