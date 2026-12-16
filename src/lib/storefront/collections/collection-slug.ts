@@ -13,19 +13,29 @@ import { z } from "zod";
  *   not characters, because the output is a file.
  * - Everything else is refused, which covers whitespace, `.`, `/`, `\`, `%`
  *   and control characters without listing them.
+ * - A code point that draws nothing is refused even when it is a letter or
+ *   a mark by category (the combining grapheme joiner U+034F, the variation
+ *   selectors U+FE00 to U+FE0F, the Hangul filler U+3164): with one, two
+ *   slugs look the same in the admin and in a URL and are two items.
+ * - At least one letter or number: hyphens or combining marks alone name
+ *   nothing a person can read back.
  */
 export const COLLECTION_SLUG_MAX_BYTES = 255;
 
 const SLUG_CHARACTERS = /^[\p{L}\p{N}\p{M}-]+$/u;
+const INVISIBLE_CHARACTER = /\p{Default_Ignorable_Code_Point}/u;
+const LETTER_OR_NUMBER = /[\p{L}\p{N}]/u;
 
-export type CollectionSlugRefusal = "empty" | "characters" | "too-long";
+export type CollectionSlugRefusal =
+  "empty" | "characters" | "no-letter" | "too-long";
 
 export const COLLECTION_SLUG_REFUSAL_MESSAGES: Readonly<
   Record<CollectionSlugRefusal, string>
 > = {
   empty: "Enter a slug.",
   characters:
-    "A slug may contain letters, numbers and hyphens only (no spaces, dots, slashes or %).",
+    "A slug may contain letters, numbers and hyphens only (no spaces, dots, slashes, % or invisible characters).",
+  "no-letter": "A slug needs at least one letter or number.",
   "too-long": `A slug may be at most ${COLLECTION_SLUG_MAX_BYTES} bytes long.`,
 };
 
@@ -58,7 +68,10 @@ export function normalizeCollectionSlug(
   | { ok: false; reason: CollectionSlugRefusal } {
   const slug = input.normalize("NFC");
   if (slug.length === 0) return { ok: false, reason: "empty" };
-  if (!SLUG_CHARACTERS.test(slug)) return { ok: false, reason: "characters" };
+  if (!SLUG_CHARACTERS.test(slug) || INVISIBLE_CHARACTER.test(slug)) {
+    return { ok: false, reason: "characters" };
+  }
+  if (!LETTER_OR_NUMBER.test(slug)) return { ok: false, reason: "no-letter" };
   if (utf8ByteLength(slug) > COLLECTION_SLUG_MAX_BYTES) {
     return { ok: false, reason: "too-long" };
   }

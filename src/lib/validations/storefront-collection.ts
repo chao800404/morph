@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { isCollectionKey } from "@/lib/storefront/collections/collection-declaration";
+import { utf8ByteLength } from "@/lib/storefront/collections/collection-slug";
 
 /** A collection's key as the Theme declares it (`cases`). */
 export const collectionKeySchema = z
@@ -20,11 +21,16 @@ export const MAX_COLLECTION_ITEM_DATA_BYTES = 512 * 1024;
  * Field values by field key. `null` unsets a field. What each value must be
  * is the declaration's to say, checked by the service against the Theme's
  * current declaration.
+ *
+ * The limit is in bytes of the JSON as UTF-8, which is what is stored: a
+ * string's `length` counts UTF-16 units, and would let CJK text through at
+ * three times the size.
  */
 const itemDataSchema = z
   .record(z.string().max(64), z.json())
   .refine(
-    (data) => JSON.stringify(data).length <= MAX_COLLECTION_ITEM_DATA_BYTES,
+    (data) =>
+      utf8ByteLength(JSON.stringify(data)) <= MAX_COLLECTION_ITEM_DATA_BYTES,
     { message: "The item is too large to save." },
   );
 

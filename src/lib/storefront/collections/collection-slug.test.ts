@@ -51,8 +51,30 @@ describe("normalizeCollectionSlug", () => {
     ["a\u0000b", "characters"],
     ["a\tb", "characters"],
     ["a_b", "characters"],
+    // Code points that draw nothing: two slugs would look the same and be
+    // two items. Some of them are marks or letters by category.
+    ["a\u034Fb", "characters"], // combining grapheme joiner (a mark)
+    ["a\uFE0F", "characters"], // variation selector 16 (a mark)
+    ["a\uFE00b", "characters"], // variation selector 1 (a mark)
+    ["\u3164", "characters"], // Hangul filler (a letter)
+    ["a\u3164b", "characters"],
+    ["a\u115Fb", "characters"], // Hangul choseong filler (a letter)
+    ["a\u200Db", "characters"], // zero width joiner
+    ["a\u00ADb", "characters"], // soft hyphen
+    ["a\u{E0100}", "characters"], // variation selector 17 (a mark)
+    // Nothing to read: hyphens or marks alone.
+    ["-", "no-letter"],
+    ["---", "no-letter"],
+    ["\u0301", "no-letter"],
+    ["-\u0301-", "no-letter"],
   ])("refuses %j as %s", (input, reason) => {
     expect(normalizeCollectionSlug(input)).toEqual({ ok: false, reason });
+  });
+
+  it("accepts a slug with one letter or one number among hyphens", () => {
+    expect(normalizeCollectionSlug("-a-")).toMatchObject({ ok: true });
+    expect(normalizeCollectionSlug("--7")).toMatchObject({ ok: true });
+    expect(normalizeCollectionSlug("２０２６")).toMatchObject({ ok: true });
   });
 
   it("counts the limit in UTF-8 bytes, not characters", () => {
