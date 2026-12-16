@@ -31,6 +31,18 @@ export const astroToolchainInstalled = fs.existsSync(
   path.join(ASTRO_TOOLCHAIN_NODE_MODULES, "astro/package.json"),
 );
 
+/**
+ * The Astro 7.5 toolchain (`@astrojs/cloudflare` 15, `cloudflare.config.ts`),
+ * installed the same way (`pnpm toolchain:astro`, which installs both).
+ */
+export const ASTRO_75_TOOLCHAIN_NODE_MODULES = path.resolve(
+  "sandbox/toolchains/astro-7.5/node_modules",
+);
+
+export const astro75ToolchainInstalled = fs.existsSync(
+  path.join(ASTRO_75_TOOLCHAIN_NODE_MODULES, "astro/package.json"),
+);
+
 export const newNonce = () => randomBytes(16).toString("hex");
 
 /**
@@ -123,7 +135,11 @@ export async function runAstroPrerenderBuild(options: {
   workspace?: string;
   /** More environment for the build, e.g. a fixed `ASTRO_KEY`. */
   env?: Readonly<Record<string, string>>;
+  /** The toolchain's `node_modules`; absent, the Astro 7.4 toolchain's. */
+  toolchainModules?: string;
 }): Promise<AstroBuildRun> {
+  const toolchainModules =
+    options.toolchainModules ?? ASTRO_TOOLCHAIN_NODE_MODULES;
   const nonce = options.nonce ?? newNonce();
   const workspace = options.workspace
     ? (fs.mkdirSync(options.workspace, { recursive: true }), options.workspace)
@@ -150,10 +166,7 @@ export async function runAstroPrerenderBuild(options: {
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, file.content);
     }
-    fs.symlinkSync(
-      ASTRO_TOOLCHAIN_NODE_MODULES,
-      path.join(workspace, "node_modules"),
-    );
+    fs.symlinkSync(toolchainModules, path.join(workspace, "node_modules"));
     const { exitCode, output, workerdArgs } = await new Promise<{
       exitCode: number;
       output: string;
@@ -163,7 +176,7 @@ export async function runAstroPrerenderBuild(options: {
       const child = execFile(
         process.execPath,
         [
-          path.join(ASTRO_TOOLCHAIN_NODE_MODULES, "astro/bin/astro.mjs"),
+          path.join(toolchainModules, "astro/bin/astro.mjs"),
           "build",
           "--config",
           ASTRO_WRAPPER_CONFIG_PATH,

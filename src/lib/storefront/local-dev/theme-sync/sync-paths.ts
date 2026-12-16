@@ -26,6 +26,7 @@ const LOCAL_ONLY_DIRECTORIES = new Set([
   ".git",
   ".morph",
   ".wrangler",
+  ".cloudflare",
   ".output",
   ".tanstack",
   ".vinxi",

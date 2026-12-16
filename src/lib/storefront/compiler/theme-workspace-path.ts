@@ -85,7 +85,8 @@ export function isMorphWorkspaceStatePath(path: string): boolean {
  * `.morph/` (Morph's preview and build infrastructure: the SDK copy, the
  * section gate, the records, the Vite cache, and an own-config preview's
  * generated `.morph/vite.preview.config.ts`, its Wrangler copy and its
- * module hooks) and `.wrangler/` (the Cloudflare plugin's state).
+ * module hooks), `.wrangler/` and `.cloudflare/` (the Cloudflare plugin's
+ * state and build output).
  *
  * One rule for every writer of a Theme file into a workspace: the native
  * planner refuses a Theme that carries such a path
@@ -95,7 +96,14 @@ export function isMorphWorkspaceStatePath(path: string): boolean {
  * the generated config a running preview reloads. Any case, as the native
  * planner compares.
  */
-const RESERVED_WORKSPACE_DIRECTORIES = [".morph", ".wrangler"] as const;
+const RESERVED_WORKSPACE_DIRECTORIES = [
+  ".morph",
+  ".wrangler",
+  // The Cloudflare Build Output and Miniflare's state, as `@cloudflare/vite-plugin`
+  // 2 writes them (`.cloudflare/output/`, `.cloudflare/state/`): what a build
+  // of `@astrojs/cloudflare` 15 is collected from (cloudflare-build-output.ts).
+  ".cloudflare",
+] as const;
 
 export function isReservedWorkspaceDirectoryPath(path: string): boolean {
   const normalized = path.replace(/\\/g, "/").toLowerCase();

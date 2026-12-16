@@ -57,7 +57,11 @@ const toolchains = fs
 
 describe("every Sandbox toolchain generates routes with a supported version", () => {
   it("finds the toolchains", () => {
-    expect(toolchains).toEqual(["astro-7.4", "tanstack-start-1.170"]);
+    expect(toolchains).toEqual([
+      "astro-7.4",
+      "astro-7.5",
+      "tanstack-start-1.170",
+    ]);
   });
 
   for (const directory of toolchains) {
@@ -91,6 +95,7 @@ describe("every Sandbox toolchain generates routes with a supported version", ()
       "1.169.0",
     ]);
     expect(pinned("astro-7.4", "astro")).toEqual(["7.4.4"]);
+    expect(pinned("astro-7.5", "astro")).toEqual(["7.5.2"]);
   });
 });
 

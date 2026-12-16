@@ -15,8 +15,15 @@ import {
   astroThemeFiles,
   sealedSnapshot,
 } from "../theme-framework/astro-native-prerender.fixtures";
-import { astroToolchainInstalled } from "../theme-framework/astro-native-prerender.test-support";
-import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
+import {
+  astro75ToolchainInstalled,
+  astroToolchainInstalled,
+} from "../theme-framework/astro-native-prerender.test-support";
+import {
+  themeToolchainForFramework,
+  themeToolchainsForFramework,
+} from "../theme-framework/theme-toolchains";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
 import { LocalViteThemeBuildRunner } from "./local-vite-theme-build-runner";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
 
@@ -57,6 +64,7 @@ function astroInput(
   files: Files,
   sealed: readonly string[] | null,
   binaries: readonly { path: string; bytes: Uint8Array }[] = [],
+  toolchainId: string = themeToolchainForFramework("astro").id,
 ) {
   const snapshot = sealed ? sealedSnapshot(sealed) : undefined;
   const binary = binarySnapshot(binaries);
@@ -73,7 +81,7 @@ function astroInput(
       contentPublicationId: snapshot?.publicationId ?? null,
       framework: "astro",
       inputHashFormat: 2,
-      toolchainId: themeToolchainForFramework("astro").id,
+      toolchainId,
     } as StorefrontThemeBuildDTO,
     revision: {
       id: "rev",
@@ -638,3 +646,198 @@ const kinds = [typeof getImage, typeof defineMiddleware].join(",");
     },
   );
 });
+
+/**
+ * The same runner on the Astro 7.5 toolchain: `@astrojs/cloudflare` 15, whose
+ * config is `cloudflare.config.ts` and whose build writes the Cloudflare
+ * Build Output (cloudflare-build-output.ts). The toolchain is the one the
+ * project's own files choose, as a new build records it.
+ */
+describe.skipIf(!astro75ToolchainInstalled)(
+  "a native Astro 7.5 build with cloudflare.config.ts in the build runner",
+  () => {
+    const ASTRO_75 = themeToolchainsForFramework("astro").find(
+      (toolchain) => toolchain.directDependencies.astro === "7.5.2",
+    )!;
+    const cloudflareConfig = (worker: string) => ({
+      path: "cloudflare.config.ts",
+      content: `import { bindings, defineConfig } from "cf/config";
+export default defineConfig({
+  worker: {
+    name: "morph-astro-75",
+    compatibilityDate: "2026-11-01",
+    compatibilityFlags: ["nodejs_compat"],
+    ${worker}
+  },
+});
+void bindings;
+`,
+    });
+    /** The fixture project, moved to the official setup of the new adapter. */
+    const project = (options: Parameters<typeof astroThemeFiles>[0] = {}, worker = "") => [
+      ...astroThemeFiles(options).filter((file) => file.path !== "wrangler.jsonc"),
+      cloudflareConfig(worker),
+    ];
+    const input75 = (id: string, files: Files, sealed: readonly string[] | null) => {
+      const chosen = selectThemeToolchain("astro", files);
+      expect(chosen).toBe(ASTRO_75);
+      return astroInput(id, files, sealed, [], chosen.id);
+    };
+
+    it(
+      "builds the Worker and its prerendered pages from the Cloudflare Build Output",
+      BUILD,
+      async () => {
+        const input = input75("astro75-runner", project({ plain: true }), ["/about"]);
+        expect(input.compilerVersion).toMatch(/^7\.5\.2\+/);
+        const result = await run(input);
+        if (!result.success) throw new Error(result.errorMessage);
+        expect(result.contentDependency).toBe("dependent");
+        for (const page of ["runtime/client/index.html", "runtime/client/about/index.html"]) {
+          expect(file(result, page)).toContain(VALUE_SEALED);
+          expect(file(result, page)).not.toContain(VALUE_DEFAULT);
+        }
+        expect(result.manifestJson.artifactEntry).toBe("runtime/server/entry.mjs");
+        expect(result.manifestJson.metadata).toMatchObject({
+          framework: "astro",
+          build: "native",
+          runtime: "cloudflare-worker",
+          workerEntry: "runtime/server/entry.mjs",
+          clientAssetsDirectory: "runtime/client",
+        });
+        // What cloudflare.config.ts set, in the shape the deployment plan reads.
+        expect(JSON.parse(file(result, "runtime/server/wrangler.json")!)).toEqual({
+          name: "morph-astro-75",
+          main: "entry.mjs",
+          compatibility_date: "2026-11-01",
+          compatibility_flags: ["nodejs_compat"],
+          assets: { directory: "../client", binding: "ASSETS" },
+        });
+        const paths = result.artifacts.map((artifact) => artifact.path);
+        expect(paths).toContain("runtime/server/entry.mjs");
+        for (const forbidden of [".morph", ".prerender", ".cloudflare", ".wrangler"]) {
+          expect(paths.some((path) => path.includes(forbidden)), forbidden).toBe(false);
+        }
+        expect(paths.some((path) => /^runtime\/server\/.*\.map$/.test(path))).toBe(false);
+        const server = result.artifacts
+          .filter((artifact) => artifact.path.startsWith("runtime/server/"))
+          .map((artifact) => text(artifact.content))
+          .join("\n");
+        expect(server).not.toContain(VALUE_SEALED);
+        expect(server).not.toContain("__MORPH_ASTRO_PRERENDER_WRAPPER__");
+      },
+    );
+
+    it(
+      "builds a project with no Cloudflare config on the adapter's defaults",
+      BUILD,
+      async () => {
+        const files = [
+          ...astroThemeFiles({ plain: true }).filter(
+            (entry) => entry.path !== "wrangler.jsonc" && entry.path !== "package.json",
+          ),
+          {
+            path: "package.json",
+            content: '{ "name": "morph-astro-75", "type": "module", "dependencies": { "astro": "^7.5.0" } }\n',
+          },
+        ];
+        const result = await run(input75("astro75-runner-defaults", files, ["/about"]));
+        if (!result.success) throw new Error(result.errorMessage);
+        const worker = JSON.parse(file(result, "runtime/server/wrangler.json")!) as {
+          main?: string;
+          compatibility_date?: string;
+          assets?: { binding?: string };
+        };
+        expect(worker.main).toBe("entry.mjs");
+        // The adapter's default: the date of the workerd its plugin installs.
+        expect(worker.compatibility_date).toBe("2026-12-08");
+        expect(worker.assets?.binding).toBe("ASSETS");
+      },
+    );
+
+    it("emits a sealed static site without a Worker or deployment files", BUILD, async () => {
+      const config = astroConfig().replace('output: "server"', 'output: "static"');
+      const result = await run(input75(
+        "astro75-static",
+        project({ config, plain: true }).filter(({ path }) => path !== "src/pages/ssr.astro"),
+        ["/about"],
+      ));
+      if (!result.success) throw new Error(result.errorMessage);
+      expect(result.manifestJson.artifactEntry).toBe("runtime/client/index.html");
+      expect(result.manifestJson.metadata).toMatchObject({
+        framework: "astro", runtime: "static", clientAssetsDirectory: "runtime/client",
+      });
+      for (const page of ["runtime/client/index.html", "runtime/client/about/index.html"]) {
+        expect(file(result, page)).toContain(VALUE_SEALED);
+      }
+      for (const artifact of result.artifacts) {
+        expect(artifact.path).toMatch(/^runtime\/client\//);
+        expect(artifact.path).not.toMatch(/wrangler|_headers|\.prerender|worker\.config/);
+      }
+    });
+
+    it(
+      "is refused for a binding, a secret or a domain cloudflare.config.ts declares",
+      BUILD,
+      async () => {
+        for (const [worker, code] of [
+          ["env: { CACHE: bindings.kv() },", "NATIVE_BINDINGS_UNMAPPED"],
+          ["env: { TOKEN: bindings.secret() },", "NATIVE_SECRET_UNMAPPED"],
+          ['domains: ["shop.example.com"],', "NATIVE_ROUTE_CLAIM"],
+        ] as const) {
+          const result = await run(
+            input75(`astro75-${code}`, project({ pages: [], plain: true }, worker), null),
+          );
+          expect(result, worker).toMatchObject({
+            success: false,
+            diagnosticsJson: { stage: "output-collection" },
+          });
+          if (!result.success) {
+            expect(result.errorMessage).toMatch(new RegExp(`^${code}: `));
+            expect(result.errorMessage).toContain("cloudflare.config.ts");
+          }
+        }
+      },
+    );
+
+    it(
+      "is refused for the adapter's default SESSION binding, by name",
+      BUILD,
+      async () => {
+        const config = `import { defineConfig } from "astro/config";
+import cloudflare from "@astrojs/cloudflare";
+export default defineConfig({
+  output: "server",
+  adapter: cloudflare({ imageService: "passthrough" }),
+  devToolbar: { enabled: false },
+  telemetry: false,
+});
+`;
+        const result = await run(
+          input75("astro75-session", project({ config, pages: [], plain: true }), null),
+        );
+        expect(result).toMatchObject({
+          success: false,
+          diagnosticsJson: { stage: "output-collection" },
+        });
+        if (!result.success) {
+          expect(result.errorMessage).toMatch(/^ASTRO_SESSION_BINDING_UNSUPPORTED: /);
+        }
+      },
+    );
+
+    it("is refused before any build when it still has wrangler.jsonc and no cloudflare.config.ts", () => {
+      const files = [
+        ...astroThemeFiles({ plain: true }).filter((entry) => entry.path !== "package.json"),
+        {
+          path: "package.json",
+          content: '{ "name": "morph-astro-75", "type": "module", "dependencies": { "astro": "^7.5.0" } }\n',
+        },
+      ];
+      expect(selectThemeToolchain("astro", files)).toBe(ASTRO_75);
+      expect(() => astroInput("astro75-unmigrated", files, null, [], ASTRO_75.id)).toThrow(
+        /^NATIVE_CLOUDFLARE_CONFIG: .*cf migrate --bundler vite/,
+      );
+    });
+  },
+);

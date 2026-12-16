@@ -47,7 +47,11 @@ import {
   configDeclaresOptions,
   configDeclaresViteProxy,
 } from "./config-source";
-import { themeToolchainForFramework } from "./theme-toolchains";
+import { astroCloudflareSetup } from "./theme-toolchains";
+import {
+  ASTRO_CLOUDFLARE_CONFIG_PATH,
+  selectThemeToolchain,
+} from "./theme-toolchain-selection";
 import {
   PREVIEW_NAVIGATION_GLOBAL,
   THEME_FRAMEWORK_PREVIEW_NAVIGATION,
@@ -97,6 +101,18 @@ import {
  *
  * No file-language pass runs yet: `.astro` source gets no editor identity
  * until L1.5 (A6) and L2 (A7).
+ *
+ * On the Astro 7.5 toolchain (`@astrojs/cloudflare` 15, `astroCloudflareSetup`)
+ * the Cloudflare plugin reads no Wrangler config and no config path from the
+ * environment: its only config is the project's `cloudflare.config.ts`, which
+ * the preview leaves as written. The request path is kept another way. The
+ * adapter's Worker entry is `@astrojs/cloudflare/entrypoints/server`; Morph's
+ * integration resolves that specifier, for every importer but Morph's own
+ * preview Worker entry and installed packages, to the preview Worker entry,
+ * which wraps Astro's server entry exactly as above. No preview Wrangler
+ * config is written. A project that still has a Wrangler file and no
+ * `cloudflare.config.ts` is refused with the adapter's own remedy, as its
+ * build is (astro-native-build.ts).
  */
 
 /** The wrapper config `astro dev` is started with. */
@@ -241,10 +257,31 @@ function previewImportGuardSource(): string {
   }`;
 }
 
+/**
+ * `@astrojs/cloudflare` 15 only: the adapter's Worker entry, asked for by
+ * the Cloudflare plugin (no importer), by a virtual module or by a Theme's own
+ * Worker entry, is Morph's preview Worker entry. That entry's own import of
+ * the same specifier, and an installed package's, resolve as written.
+ */
+function previewWorkerEntryPluginSource(): string {
+  return `{
+    name: "morph:astro-preview-worker-entry",
+    enforce: "pre",
+    async resolveId(source, importer, options) {
+      if (source !== ${JSON.stringify(ASTRO_PRERENDER_ENTRY)}) return null;
+      const from = (importer ?? "").split("?")[0].replace(/\\\\/g, "/");
+      if (from === previewWorkerEntry || from.includes("/node_modules/")) return null;
+      return this.resolve(previewWorkerEntry, undefined, { ...options, skipSelf: true });
+    },
+  }`;
+}
+
 function integrationSource(options: {
   allowedPackages: readonly string[];
   fsAllow: readonly string[];
   locateNonce: string | null;
+  /** Whether the preview Worker entry is supplied by resolution (adapter 15). */
+  resolvesWorkerEntry: boolean;
 }): string {
   return `// Written by Morph for this Live Preview (astro-preview-workspace.ts).
 ${
@@ -275,7 +312,13 @@ const insideDepsCache = (file) => {
 };
 
 const importGuard = ${previewImportGuardSource()};
-const previewServerSourcePlugin = ${themePreviewServerSourcePluginSource()};
+${
+  options.resolvesWorkerEntry
+    ? `const previewWorkerEntry = path.join(workspaceRoot, ${JSON.stringify(THEME_PREVIEW_START_WORKER_PATH)}).replace(/\\\\/g, "/");
+const previewWorkerEntryPlugin = ${previewWorkerEntryPluginSource()};
+`
+    : ""
+}const previewServerSourcePlugin = ${themePreviewServerSourcePluginSource()};
 const previewSvgIsolationPlugin = ${svgIsolationVitePluginSource()};
 const previewContentPlugin = ${themePreviewContentPluginSource()};
 const previewHttpHmrPlugin = ${previewHttpHmrPluginSource()};
@@ -313,7 +356,7 @@ export function morphAstroPreview() {
               previewServerSourcePlugin,
               previewSvgIsolationPlugin,
               previewContentPlugin,
-              previewHttpHmrPlugin,
+              previewHttpHmrPlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}
               importGuard,
             ],
             server: {
@@ -389,7 +432,35 @@ export function planAstroPreviewWorkspace(
     );
   }
   const themeConfig = configs[0]!;
+  // The toolchain the Theme's own files choose, as its build records it
+  // (theme-toolchain-selection.ts), and the Cloudflare setup of its adapter.
+  const toolchain = selectThemeToolchain("astro", input.files);
+  const setup = astroCloudflareSetup(toolchain);
+  const authoredPaths = new Set(input.files.map((file) => file.path));
+  const adapterVersion = toolchain.directDependencies["@astrojs/cloudflare"] ?? "";
+  if (
+    setup === "cloudflare-config" &&
+    !authoredPaths.has(ASTRO_CLOUDFLARE_CONFIG_PATH)
+  ) {
+    const wranglerFile = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"].find(
+      (path) => authoredPaths.has(path),
+    );
+    if (wranglerFile) {
+      // The adapter refuses to start on such a project; said here, with its
+      // remedy, before a dev server is launched.
+      return refuse(
+        "preview-framework",
+        `NATIVE_CLOUDFLARE_CONFIG: The project has ${wranglerFile} but no ${ASTRO_CLOUDFLARE_CONFIG_PATH}, and it runs on Astro ${toolchain.directDependencies.astro ?? ""} with @astrojs/cloudflare ${adapterVersion}, which no longer reads Wrangler configuration files. Run \`cf migrate --bundler vite\` to write ${ASTRO_CLOUDFLARE_CONFIG_PATH}, then remove ${wranglerFile}; or remove ${wranglerFile} to use the adapter's defaults.`,
+      );
+    }
+  }
   const previewWarnings: Array<{ path: string; message: string }> = [];
+  if (setup === "wrangler" && authoredPaths.has(ASTRO_CLOUDFLARE_CONFIG_PATH)) {
+    previewWarnings.push({
+      path: ASTRO_CLOUDFLARE_CONFIG_PATH,
+      message: `${ASTRO_CLOUDFLARE_CONFIG_PATH} is not read: this Theme runs on @astrojs/cloudflare ${adapterVersion}, which reads wrangler.jsonc. A build refuses a project that has it; move the project to Astro 7.5 with @astrojs/cloudflare 15, or remove the file.`,
+    });
+  }
   const configText = isBinaryWorkspaceFile(themeConfig)
     ? ""
     : themeConfig.content;
@@ -447,8 +518,7 @@ export function planAstroPreviewWorkspace(
   // Source locations and boundary candidates (L1.5a): hints for the editor,
   // never a write target. This preview's own nonce tells its markers apart.
   const locateNonce = astroPreviewMarkerNonce(input.buildId);
-  const toolchainRoot =
-    input.toolchainRoot ?? themeToolchainForFramework("astro").root;
+  const toolchainRoot = input.toolchainRoot ?? toolchain.root;
   const at = (relative: string) => `${workspaceRoot}/${relative}`;
 
   // `.morph/records/` and `.morph/vite-cache/` are Morph's in every
@@ -474,15 +544,23 @@ export function planAstroPreviewWorkspace(
     {
       path: ASTRO_PREVIEW_INTEGRATION_PATH,
       content: integrationSource({
-        allowedPackages: input.allowedPackages ?? nativeAstroAllowedPackages(),
+        allowedPackages:
+          input.allowedPackages ?? nativeAstroAllowedPackages([], toolchain),
         fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
         locateNonce,
+        resolvesWorkerEntry: setup === "cloudflare-config",
       }),
     },
-    {
-      path: ASTRO_PREVIEW_WRANGLER_PATH,
-      content: previewWranglerSource(input.buildId),
-    },
+    // The adapter before 15 is given the preview Worker entry through a
+    // Wrangler config; 15 reads none (see the header).
+    ...(setup === "wrangler"
+      ? [
+          {
+            path: ASTRO_PREVIEW_WRANGLER_PATH,
+            content: previewWranglerSource(input.buildId),
+          },
+        ]
+      : []),
     // The route manifest's capture, which the integration's
     // astro:routes:resolved hook imports (route-manifest-container.ts).
     ...astroRouteManifestWorkspaceFiles(),

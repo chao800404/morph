@@ -6,6 +6,7 @@ import type {
   NativeThemeArtifact,
   NativeThemeBuildPlan,
 } from "./cloudflare-native-build";
+import type { ThemeToolchain } from "./theme-toolchains";
 import type {
   PlanThemeWorkspaceInput,
   PrepareThemeWorkspaceResult,
@@ -134,14 +135,24 @@ export type ThemeFrameworkAdapter = Readonly<{
      * is previewed by running its Worker.
      */
     native: Readonly<{
-      /** The compiler identity a native build of this framework records. */
-      compilerIdentity(): Readonly<{ id: string; version: string }>;
+      /**
+       * The compiler identity a native build of this framework records, on
+       * the toolchain the build records. Absent, the framework's baseline
+       * toolchain (theme-toolchains.ts): a framework with one toolchain
+       * ignores it.
+       */
+      compilerIdentity(
+        toolchain?: ThemeToolchain,
+      ): Readonly<{ id: string; version: string }>;
       /** The project's routes, or null if they cannot be read. */
       routeRegistry(
         files: readonly Readonly<{ path: string; content: string }>[],
       ): ThemeRouteRegistry | null;
       /** Packages a build may import: its toolchain's, plus `extra`. */
-      allowedPackages(extra?: Iterable<string>): readonly string[];
+      allowedPackages(
+        extra?: Iterable<string>,
+        toolchain?: ThemeToolchain,
+      ): readonly string[];
       plan(
         files: readonly Readonly<{ path: string; content: string }>[],
         options?: Readonly<{
@@ -149,6 +160,8 @@ export type ThemeFrameworkAdapter = Readonly<{
           prerenderContent?: NativePrerenderContent;
           /** The build pass's nonce, for frameworks whose records carry one. */
           nonce?: string;
+          /** The toolchain the build records; absent, the baseline. */
+          toolchain?: ThemeToolchain;
         }>,
       ): NativeThemeBuildPlan;
       /**

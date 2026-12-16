@@ -1528,6 +1528,8 @@ export function unplannedWorkspaceFiles(
         ) &&
         // The Cloudflare plugin's scratch space, in a Start preview.
         !filePath.startsWith(`${workspaceRoot}/.wrangler/`) &&
+        // ...and of `@cloudflare/vite-plugin` 2, in an Astro 7.5 preview.
+        !filePath.startsWith(`${workspaceRoot}/.cloudflare/`) &&
         !filePath.startsWith(`${workspaceRoot}/dist/`) &&
         // What a run records for Morph (the route manifest), written by
         // Morph's own code in the workspace, never planned and never a

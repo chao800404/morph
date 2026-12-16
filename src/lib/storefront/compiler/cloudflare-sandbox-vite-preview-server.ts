@@ -25,10 +25,8 @@ import {
   PREVIEW_REQUEST_TRACE_RECORD_PATH,
   PREVIEW_REQUEST_TRACE_STATUS_PATH,
 } from "./theme-preview-request-trace";
-import {
-  registeredThemeToolchains,
-  themeToolchainForFramework,
-} from "../theme-framework/theme-toolchains";
+import { registeredThemeToolchains } from "../theme-framework/theme-toolchains";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
 import {
   installThemeDependencies,
   prepareSandboxToolchain,
@@ -2432,8 +2430,10 @@ export class CloudflareSandboxVitePreviewServer {
     // 6.5, 6.6), as the local transport does.
     const confirmsContent = input.previewRuntime === "start" || Boolean(devServer);
     // A preview has no build record; it uses the registry's toolchain for its
-    // framework, checked against the container's manifest before it starts.
-    const toolchain = themeToolchainForFramework(framework.id);
+    // framework — of several, the one the Theme's own files choose, as a new
+    // build of them records (theme-toolchain-selection.ts) — checked against
+    // the container's manifest before it starts.
+    const toolchain = selectThemeToolchain(framework.id, input.files);
     // A Theme that brings its lockfile runs on the packages it installs, the
     // set its build made (theme-dependency-install.ts). Decided from the
     // source alone, before any container is asked for.

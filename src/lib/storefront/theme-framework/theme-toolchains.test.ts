@@ -14,7 +14,9 @@ import {
   retiredThemeToolchain,
   shortToolchainId,
   themeToolchainById,
+  astroCloudflareSetup,
   themeToolchainForFramework,
+  themeToolchainsForFramework,
   toolchainPublishProblem,
   unregisteredToolchainRefusal,
 } from "./theme-toolchains";
@@ -23,21 +25,55 @@ const sha256 = (path: string) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 
 describe("the Sandbox toolchain registry", () => {
-  it("names each toolchain by a full SHA-256 identity, one per framework", () => {
+  it("names each toolchain by a full SHA-256 identity: one for Start, one per supported Astro minor", () => {
     const toolchains = registeredThemeToolchains();
-    expect(toolchains.map((t) => t.framework).sort()).toEqual([
-      "astro",
-      "tanstack-start",
+    expect(toolchains.map((t) => t.root).sort()).toEqual([
+      "/opt/morph-toolchain/astro-7.4",
+      "/opt/morph-toolchain/astro-7.5",
+      "/opt/morph-toolchain/tanstack-start-1.170",
     ]);
+    expect(new Set(toolchains.map((t) => t.id)).size).toBe(toolchains.length);
     for (const toolchain of toolchains) {
       expect(toolchain.id).toMatch(/^[0-9a-f]{64}$/);
       expect(toolchain.root.startsWith("/opt/morph-toolchain/")).toBe(true);
       expect(toolchain.manifestPath).toBe(
         `${toolchain.root}/toolchain.manifest.json`,
       );
-      expect(themeToolchainForFramework(toolchain.framework)).toBe(toolchain);
+      expect(themeToolchainsForFramework(toolchain.framework)).toContain(
+        toolchain,
+      );
       expect(themeToolchainById(toolchain.id)).toBe(toolchain);
     }
+  });
+
+  it("keeps a framework's baseline: its only toolchain, or the one its Themes were built on before a second was registered", () => {
+    expect(themeToolchainsForFramework("tanstack-start")).toEqual([
+      themeToolchainForFramework("tanstack-start"),
+    ]);
+    // A Theme whose files name no Astro version stays on Astro 7.4.
+    const baseline = themeToolchainForFramework("astro");
+    expect(baseline.root).toBe("/opt/morph-toolchain/astro-7.4");
+    expect(baseline.directDependencies.astro).toBe("7.4.4");
+    expect(
+      themeToolchainsForFramework("astro").map(
+        (toolchain) => toolchain.directDependencies.astro,
+      ),
+    ).toEqual(["7.4.4", "7.5.2"]);
+  });
+
+  it("tells an Astro toolchain's Cloudflare setup from its adapter's major", () => {
+    const [astro74, astro75] = themeToolchainsForFramework("astro");
+    expect(astro74!.directDependencies["@astrojs/cloudflare"]).toBe("14.4.5");
+    expect(astroCloudflareSetup(astro74!)).toBe("wrangler");
+    // @astrojs/cloudflare 15 reads cloudflare.config.ts, with the plugin it
+    // asks for and the `cf` package whose `cf/config` such a config imports.
+    expect(astro75!.directDependencies).toMatchObject({
+      "@astrojs/cloudflare": "15.0.0",
+      "@cloudflare/vite-plugin": "2.0.3",
+      cf: "1.1.0",
+    });
+    expect(astro75!.directDependencies.wrangler).toBeUndefined();
+    expect(astroCloudflareSetup(astro75!)).toBe("cloudflare-config");
   });
 
   it("finds nothing for an unknown or malformed identity, and never a prefix match", () => {
@@ -51,17 +87,16 @@ describe("the Sandbox toolchain registry", () => {
   it("was generated from the lockfiles in this repository", () => {
     // The generator refuses an image whose package.json or lockfile differs
     // from these; this keeps the committed registry and files in step.
-    const byFramework = Object.fromEntries(
-      GENERATED_SANDBOX_TOOLCHAINS.map((t) => [t.framework, t]),
-    );
-    for (const [framework, directory] of [
-      ["tanstack-start", "sandbox/toolchains/tanstack-start-1.170"],
-      ["astro", "sandbox/toolchains/astro-7.4"],
-    ] as const) {
-      expect(byFramework[framework].packageJsonSha256).toBe(
+    expect(GENERATED_SANDBOX_TOOLCHAINS.length).toBeGreaterThan(0);
+    for (const toolchain of GENERATED_SANDBOX_TOOLCHAINS) {
+      const directory = toolchain.root.replace(
+        "/opt/morph-toolchain",
+        "sandbox/toolchains",
+      );
+      expect(toolchain.packageJsonSha256, directory).toBe(
         sha256(`${directory}/package.json`),
       );
-      expect(byFramework[framework].packageLockSha256).toBe(
+      expect(toolchain.packageLockSha256, directory).toBe(
         sha256(`${directory}/package-lock.json`),
       );
     }
@@ -132,6 +167,7 @@ describe("the platform's Workers runtime", () => {
   const TOOLCHAIN_DIRECTORIES = [
     "sandbox/toolchains/tanstack-start-1.170",
     "sandbox/toolchains/astro-7.4",
+    "sandbox/toolchains/astro-7.5",
   ] as const;
 
   it("is one workerd, and never older than the workerd of any Theme toolchain", () => {
@@ -251,7 +287,9 @@ describe("a toolchain Morph no longer installs", () => {
       );
       expect(themeToolchainById(retired.id)).toBeNull();
       expect(retired.id).not.toBe(START.id);
-      expect(retired.id).not.toBe(themeToolchainForFramework("astro").id);
+      expect(
+        themeToolchainsForFramework("astro").map((toolchain) => toolchain.id),
+      ).not.toContain(retired.id);
       expect(retiredThemeToolchain(retired.id)).toBe(retired);
     }
     // The toolchain replaced on 2026-12-10 is named for what it was.

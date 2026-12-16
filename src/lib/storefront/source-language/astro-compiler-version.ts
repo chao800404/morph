@@ -9,5 +9,9 @@
  * are kept to one version: a test checks this against the Astro toolchain's
  * lockfile (sandbox/toolchains/astro-7.4), both the version installed and the
  * range `astro` itself requires.
+ *
+ * The Astro 7.5 toolchain (sandbox/toolchains/astro-7.5) installs 0.6.0, which
+ * this parser is not yet measured against: positions read for a Theme on that
+ * toolchain are those of 0.5.1.
  */
 export const MORPH_ASTRO_COMPILER_RS_VERSION = "0.5.1";

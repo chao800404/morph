@@ -52,7 +52,20 @@ import {
   nativeBuildLoaderSource,
 } from "./tanstack-start-native-wrapper";
 import { parseJsonc } from "./jsonc";
-import { themeToolchainForFramework } from "./theme-toolchains";
+import {
+  astroCloudflareSetup,
+  themeToolchainForFramework,
+  type ThemeToolchain,
+} from "./theme-toolchains";
+import {
+  CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY,
+  CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY,
+  CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH,
+  CLOUDFLARE_BUILD_OUTPUT_ROOT,
+  collectCloudflareBuildOutputArtifact,
+  readCloudflareBuildOutputWorker,
+} from "./cloudflare-build-output";
+import { ASTRO_CLOUDFLARE_CONFIG_PATH } from "./theme-toolchain-selection";
 
 /**
  * Building an Astro project with its own configuration.
@@ -77,6 +90,18 @@ import { themeToolchainForFramework } from "./theme-toolchains";
  * The artifact is the Cloudflare plugin's, collected by the shared rule, after
  * the Astro-specific refusals of 5.2: Morph refuses at build time what it
  * would otherwise drop or reject only at deploy time.
+ *
+ * Two Cloudflare setups, by the toolchain the build records
+ * (`astroCloudflareSetup`, theme-toolchains.ts):
+ *
+ * - `wrangler` (`@astrojs/cloudflare` 14, Astro 7.4): everything above;
+ * - `cloudflare-config` (`@astrojs/cloudflare` 15, Astro 7.5): the project's
+ *   `cloudflare.config.ts` is the adapter's only config and is read by the
+ *   adapter itself, as written, from the project root. Morph supplies no
+ *   config copy and no config path, and the artifact is read from the
+ *   Cloudflare Build Output the plugin writes (cloudflare-build-output.ts).
+ *   A project that still has a Wrangler file and no `cloudflare.config.ts` is
+ *   refused with the adapter's own remedy, before a container starts.
  */
 
 export const NATIVE_ASTRO_COMPILER_ID = "astro-native";
@@ -90,12 +115,19 @@ const ASTRO_CONFIG_FILES = [
 
 type SourceFile = Readonly<{ path: string; content: string }>;
 
-/** The pinned Astro toolchain's compiler identity: Astro's own version. */
-export function nativeAstroCompilerIdentity(): Readonly<{
+/**
+ * An Astro toolchain's compiler identity: Astro's own version. `toolchain` is
+ * the one the build records; absent, the registry's baseline.
+ */
+export function nativeAstroCompilerIdentity(
+  toolchain: Pick<ThemeToolchain, "directDependencies"> = themeToolchainForFramework(
+    "astro",
+  ),
+): Readonly<{
   id: string;
   version: string;
 }> {
-  const version = themeToolchainForFramework("astro").directDependencies.astro;
+  const version = toolchain.directDependencies.astro;
   if (!version) {
     throw new Error("ASTRO_TOOLCHAIN_INCOMPLETE: the Astro toolchain has no astro.");
   }
@@ -117,14 +149,16 @@ export function nativeAstroCompilerIdentity(): Readonly<{
  */
 export function nativeAstroAllowedPackages(
   extra: Iterable<string> = [],
+  toolchain: Pick<ThemeToolchain, "directDependencies"> = themeToolchainForFramework(
+    "astro",
+  ),
 ): readonly string[] {
   return [
-    ...new Set([
-      ...Object.keys(themeToolchainForFramework("astro").directDependencies),
-      ...extra,
-    ]),
+    ...new Set([...Object.keys(toolchain.directDependencies), ...extra]),
   ].sort();
 }
+
+const ROOT_WRANGLER_FILES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
 
 /** Morph's own paths in an Astro build's workspace. */
 const MORPH_OWNED = new Set<string>([
@@ -151,8 +185,17 @@ export function planNativeAstroBuild(
      * from it can never be accepted.
      */
     nonce?: string;
+    /**
+     * The toolchain the build records; absent, the registry's baseline. It
+     * decides which Cloudflare config the adapter reads.
+     */
+    toolchain?: Pick<ThemeToolchain, "directDependencies">;
   }> = {},
 ): NativeThemeBuildPlan {
+  const toolchain = options.toolchain ?? themeToolchainForFramework("astro");
+  const setup = astroCloudflareSetup(toolchain);
+  const astroVersion = toolchain.directDependencies.astro ?? "";
+  const adapterVersion = toolchain.directDependencies["@astrojs/cloudflare"] ?? "";
   const warnings = [
     ...nativeProjectFileWarnings(
       files.map((file) => file.path),
@@ -197,6 +240,30 @@ export function planNativeAstroBuild(
       `${configs[0]} passes the Cloudflare adapter's options in a form Morph cannot read. Write them as a literal object (no variable, spread or computed key) in the cloudflare() call, so Morph can check that configPath is not among them.`,
     );
   }
+  const hasCloudflareConfig = byPath.has(ASTRO_CLOUDFLARE_CONFIG_PATH);
+  const rootWranglerFiles = ROOT_WRANGLER_FILES.filter((path) =>
+    byPath.has(path),
+  );
+  if (setup === "wrangler" && hasCloudflareConfig) {
+    // The adapter this toolchain installs reads no cloudflare.config.ts: the
+    // build would succeed with everything in it silently ignored.
+    return refuseNativeBuild(
+      "NATIVE_CLOUDFLARE_CONFIG",
+      `The project has ${ASTRO_CLOUDFLARE_CONFIG_PATH}, and it is built with Astro ${astroVersion} and @astrojs/cloudflare ${adapterVersion}, which reads wrangler.jsonc and would ignore that file. Move the project to Astro 7.5 with @astrojs/cloudflare 15 (package.json and package-lock.json together), or write its settings in wrangler.jsonc and remove ${ASTRO_CLOUDFLARE_CONFIG_PATH}.`,
+    );
+  }
+  if (
+    setup === "cloudflare-config" &&
+    !hasCloudflareConfig &&
+    rootWranglerFiles.length > 0
+  ) {
+    // The adapter's own refusal (`assertWranglerConfigMigrated`), made before
+    // a container starts, with its remedy.
+    return refuseNativeBuild(
+      "NATIVE_CLOUDFLARE_CONFIG",
+      `The project has ${rootWranglerFiles[0]} but no ${ASTRO_CLOUDFLARE_CONFIG_PATH}, and it is built with Astro ${astroVersion} and @astrojs/cloudflare ${adapterVersion}, which no longer reads Wrangler configuration files. Run \`cf migrate --bundler vite\` to write ${ASTRO_CLOUDFLARE_CONFIG_PATH}, then remove ${rootWranglerFiles[0]}; or remove ${rootWranglerFiles[0]} to use the adapter's defaults.`,
+    );
+  }
   const projectFiles = refuseNativeProjectFiles(
     authoredFiles.map((file) => file.path),
   );
@@ -216,12 +283,25 @@ export function planNativeAstroBuild(
   // A Wrangler config is optional for Astro: without one the adapter writes
   // its own defaults, as it does outside Morph. Either way the Worker config
   // the build writes is held to the same rules (collectNativeAstroArtifact).
+  //
+  // Only the `wrangler` setup reads one. With `cloudflare.config.ts` the
+  // adapter reads that file itself, from the project root, and a Wrangler
+  // file beside it is read by nothing: said in a notice, not copied.
   const hasOwnWranglerConfig =
     byPath.has("wrangler.jsonc") || byPath.has("wrangler.json");
-  const wrangler = hasOwnWranglerConfig
-    ? planNativeWranglerConfig(byPath)
-    : null;
+  const wrangler =
+    setup === "wrangler" && hasOwnWranglerConfig
+      ? planNativeWranglerConfig(byPath)
+      : null;
   if (wrangler && !wrangler.ok) return wrangler;
+  if (setup === "cloudflare-config" && hasOwnWranglerConfig) {
+    const ignored = byPath.has("wrangler.jsonc") ? "wrangler.jsonc" : "wrangler.json";
+    warnings.push({
+      code: "NATIVE_WRANGLER_CONFIG_IGNORED",
+      path: ignored,
+      message: `${ignored} is not read: this Theme is built with @astrojs/cloudflare ${adapterVersion}, whose only Cloudflare config is ${ASTRO_CLOUDFLARE_CONFIG_PATH}. Remove ${ignored}.`,
+    });
+  }
 
   const workspaceFiles: SourceFile[] = authoredFiles.filter(
     (file) => !MORPH_OWNED.has(file.path),
@@ -232,7 +312,8 @@ export function planNativeAstroBuild(
       themeConfigPath: configs[0]!,
       prerenderContent: options.prerenderContent,
       nonce: options.nonce ?? freshNonce(),
-      allowedPackages: options.allowedPackages ?? nativeAstroAllowedPackages(),
+      allowedPackages:
+        options.allowedPackages ?? nativeAstroAllowedPackages([], toolchain),
     }),
   );
   workspaceFiles.push({
@@ -338,6 +419,19 @@ export async function collectNativeAstroArtifact(
   const outputs = asThemeBuildOutputs(input);
   const isStatic = staticAstroConfig(sources);
   const deploy = await outputs.readText(NATIVE_DEPLOY_CONFIG_PATH);
+  // Which adapter built it is read from what it wrote: the Cloudflare Build
+  // Output (`@astrojs/cloudflare` 15) or the Wrangler deploy record (14).
+  // Both are tool state no Theme source can supply (theme-workspace-path.ts).
+  if (
+    (await outputs.readText(CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH)) !== undefined
+  ) {
+    if (deploy !== undefined) {
+      throw new Error(
+        `NATIVE_ARTIFACT_AMBIGUOUS: the build wrote both ${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} and ${NATIVE_DEPLOY_CONFIG_PATH}; Morph cannot tell which Worker it is to deploy.`,
+      );
+    }
+    return collectAstroBuildOutputArtifact(outputs, isStatic, sources);
+  }
   if (deploy !== undefined) {
     const configPath = (JSON.parse(deploy) as { configPath?: unknown })
       .configPath;
@@ -419,6 +513,118 @@ export async function collectNativeAstroArtifact(
     };
   }
   const artifact = await collectNativeCloudflareArtifact(outputs);
+  await refuseBuildMachineryInArtifact(artifact);
+  return artifact;
+}
+
+/**
+ * The 5.2 refusals, read from the Worker config `@astrojs/cloudflare` 15
+ * wrote: the same three settings, named the same way, where that config
+ * lists a binding by name under `env`.
+ */
+function refuseAstroBuildOutputWorker(
+  worker: Readonly<Record<string, unknown>>,
+): void {
+  const env =
+    worker.env && typeof worker.env === "object" && !Array.isArray(worker.env)
+      ? (worker.env as Record<string, unknown>)
+      : {};
+  const typeOf = (binding: unknown) =>
+    binding && typeof binding === "object"
+      ? (binding as { type?: unknown }).type
+      : undefined;
+  if (typeOf(env.SESSION) === "kv") {
+    throw new Error(
+      "ASTRO_SESSION_BINDING_UNSUPPORTED: The build adds a SESSION KV binding for Astro sessions, which Morph cannot provide yet. Set `session: false` in astro.config if the Theme does not use sessions.",
+    );
+  }
+  if (Object.values(env).some((binding) => typeOf(binding) === "images")) {
+    throw new Error(
+      'ASTRO_IMAGES_BINDING_UNSUPPORTED: The build adds an Images binding (the adapter\'s default imageService "cloudflare-binding"), which Morph cannot provide. Set `imageService: "passthrough"` or `"compile"` in the cloudflare() options.',
+    );
+  }
+  if (
+    worker.cache &&
+    typeof worker.cache === "object" &&
+    (worker.cache as { enabled?: unknown }).enabled === true
+  ) {
+    throw new Error(
+      "ASTRO_WORKER_CACHE_UNSUPPORTED: The build turns on the Worker's own cache (cache.provider cacheCloudflare()), which is not keyed by release, so a rollback could serve another release's pages. Remove the cache provider from astro.config.",
+    );
+  }
+}
+
+const ASTRO_STATIC_HEADERS =
+  "/_astro/*\n  Cache-Control: public, max-age=31536000, immutable\n";
+
+/**
+ * The artifact of a build `@astrojs/cloudflare` 15 made, from the Cloudflare
+ * Build Output: a Worker with its assets, or, for `output: "static"`, the
+ * pages alone, held to the same rules as a static build of the earlier
+ * adapter.
+ */
+async function collectAstroBuildOutputArtifact(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+  isStatic: boolean,
+  sources: readonly SourceFile[],
+): Promise<NativeThemeArtifact | NativeStaticArtifact> {
+  if (!isStatic) {
+    const artifact = await collectCloudflareBuildOutputArtifact(
+      outputs,
+      refuseAstroBuildOutputWorker,
+    );
+    await refuseBuildMachineryInArtifact(artifact);
+    return artifact;
+  }
+  const worker = await readCloudflareBuildOutputWorker(
+    outputs,
+    refuseAstroBuildOutputWorker,
+  );
+  const assetsPrefix = `${CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY}/`;
+  if (
+    worker.mainModule !== null ||
+    ((await outputs.readText(`${assetsPrefix}_headers`)) ?? "") !==
+      ASTRO_STATIC_HEADERS
+  ) {
+    throw new Error(
+      "ASTRO_STATIC_CONFIG_INVALID: Expected a client-only deployment.",
+    );
+  }
+  const pages = astroStaticPagePaths(sources)
+    .sort()
+    .map(prerenderedHtmlArtifactPath);
+  const files = new Map<string, ThemeBuildOutputFile>();
+  for (const value of outputs.values()) {
+    const key = value.path;
+    if (key.startsWith(`${CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY}/`)) {
+      throw new Error("ASTRO_STATIC_UNEXPECTED_OUTPUT: " + key);
+    }
+    if (key.startsWith("dist/")) {
+      throw new Error("ASTRO_STATIC_UNEXPECTED_OUTPUT: " + key);
+    }
+    if (!key.startsWith(`${CLOUDFLARE_BUILD_OUTPUT_ROOT}/`)) continue;
+    if (!key.startsWith(assetsPrefix)) continue;
+    const name = key.slice(assetsPrefix.length);
+    if (name === "_headers") continue;
+    const path = "runtime/client/" + name;
+    if (/\.html?$/i.test(name) && !pages.includes(path)) {
+      throw new Error("ASTRO_STATIC_UNREGISTERED_HTML: " + name);
+    }
+    files.set(path, value);
+  }
+  if (pages.some((page) => !files.has(page)))
+    throw new Error("ASTRO_STATIC_HTML_MISSING");
+  return {
+    files,
+    staticEntry: pages[0]!,
+    clientAssetsDirectory: "runtime/client",
+  };
+}
+
+/** Nothing of the prerender machinery or the build's tool state is deployed. */
+async function refuseBuildMachineryInArtifact(
+  artifact: NativeThemeArtifact,
+): Promise<void> {
   for (const [path, file] of artifact.files) {
     if (path.includes("/.prerender/")) {
       throw new Error(
@@ -435,7 +641,7 @@ export async function collectNativeAstroArtifact(
         `NATIVE_PRERENDER_SHIM_LEAKED: Morph's prerender wrapper is in the deployable Worker (${path}).`,
       );
     }
-    if (path.includes(".wrangler/")) {
+    if (path.includes(".wrangler/") || path.includes(".cloudflare/")) {
       throw new Error(
         `NATIVE_ARTIFACT_TOOL_STATE: the build's tool state is in the artifact (${path}).`,
       );
@@ -446,5 +652,4 @@ export async function collectNativeAstroArtifact(
       );
     }
   }
-  return artifact;
 }
