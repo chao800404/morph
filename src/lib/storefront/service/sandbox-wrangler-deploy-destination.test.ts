@@ -98,8 +98,13 @@ type Upload = Readonly<{ url: string; metadata: Record<string, unknown> }>;
  * assets need no upload — accepts the script upload, and records the upload's
  * multipart `metadata` part. Any later call is refused, which ends the run
  * after the upload; only the upload is checked.
+ *
+ * With `refuseUpload` the upload is recorded and then refused with that API
+ * error, the way Cloudflare refuses a script it could not start.
  */
-async function uploadAnsweringServer(): Promise<{
+async function uploadAnsweringServer(options?: {
+  refuseUpload?: Readonly<{ code: number; message: string }>;
+}): Promise<{
   origin: string;
   seen: Seen[];
   uploads: Upload[];
@@ -153,6 +158,9 @@ async function uploadAnsweringServer(): Promise<{
             body,
           )?.[1];
         uploads.push({ url, metadata: metadata ? JSON.parse(metadata) : {} });
+        if (options?.refuseUpload) {
+          return answer(response, 400, null, [options.refuseUpload]);
+        }
         return answer(response, 200, {
           id: "fake-script",
           etag: "fake-etag",
@@ -367,6 +375,87 @@ describe("where a deployment sends its token", () => {
     },
     120_000,
   );
+
+  /**
+   * A deployment never runs the Theme's code where the token is.
+   *
+   * When Cloudflare refuses an upload because the script exceeded a startup
+   * limit (error 10021), wrangler tries to explain it: it starts the Workers
+   * runtime locally, beside itself, and imports the Worker's main module to
+   * profile its startup. That import is made while answering a request, so
+   * the module's top level can use the network — in a container whose
+   * wrangler process holds the deploy credential. The invocation names a
+   * runtime that cannot be started, so the upload's error is reported and
+   * nothing is run.
+   *
+   * The Worker here exports a `then`, which awaiting the import calls inside
+   * that request, and calls a local listener from it; the listener hearing
+   * from it is the Worker's code having run with the network. (A call from
+   * the module's top level itself is refused by the runtime as global scope.)
+   */
+  async function startupRefusedDeployment() {
+    const api = await uploadAnsweringServer({
+      refuseUpload: {
+        code: 10021,
+        message: "Script startup exceeded CPU time limit.",
+      },
+    });
+    const listener = await recordingServer();
+    const dirs = await deploymentLayout("");
+    await writeFile(
+      path.join(dirs.server, "index.js"),
+      [
+        "export default { fetch() { return new Response('ok'); } };",
+        "export function then(resolve) {",
+        `  fetch(${JSON.stringify(`${listener.origin}/evaluated-at-startup`)}).then(() => resolve(), () => resolve());`,
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const invocation = wranglerDeployInvocation({
+      apiToken: FAKE_TOKEN,
+      accountId: FAKE_ACCOUNT,
+      wranglerBin: WRANGLER_BIN,
+      configPath: path.join(dirs.server, "wrangler.json"),
+      workingDir: dirs.run,
+      apiBaseUrl: `${api.origin}/client/v4`,
+    });
+    return { api, listener, dirs, invocation };
+  }
+
+  it("does not run the Worker locally when the upload is refused for its startup", async () => {
+    const { api, listener, dirs, invocation } =
+      await startupRefusedDeployment();
+
+    const output = await runWrangler(invocation.argv, invocation.cwd, {
+      ...baseEnv(dirs.home),
+      ...invocation.env,
+    });
+
+    expect(api.uploads, output).toHaveLength(1);
+    expect(listener.seen, output).toEqual([]);
+    // The refusal itself is still what the deployment reports.
+    expect(output).toContain("exceeded startup limits");
+    expect(output).toContain("Script startup exceeded CPU time limit.");
+    expect(output).not.toContain("CPU Profile");
+  }, 120_000);
+
+  it("control: the same refusal does run the Worker locally when nothing stops it", async () => {
+    const { api, listener, dirs, invocation } =
+      await startupRefusedDeployment();
+    const { MINIFLARE_WORKERD_PATH: _pinned, ...unpinned } = invocation.env;
+
+    const output = await runWrangler(invocation.argv, invocation.cwd, {
+      ...baseEnv(dirs.home),
+      ...unpinned,
+    });
+
+    expect(api.uploads, output).toHaveLength(1);
+    expect(
+      listener.seen.map((seen) => seen.url),
+      output,
+    ).toEqual(["/evaluated-at-startup"]);
+  }, 120_000);
 
   it("control: the same .env does move the token when nothing stops it", async () => {
     // Wrangler run as the deployer ran it before: from the directory holding

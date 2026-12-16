@@ -42,6 +42,26 @@ const DEFAULT_MAX_DURATION_MS = 180_000;
 export const CLOUDFLARE_API_BASE_URL = "https://api.cloudflare.com/client/v4";
 
 /**
+ * What a deployment's wrangler is given as the local Workers runtime: a
+ * program that exits at once, so no Worker code runs beside the credential.
+ *
+ * `wrangler deploy` only uploads, with one exception: when Cloudflare refuses
+ * a script for exceeding a startup limit (API error 10021), wrangler starts
+ * the Workers runtime locally and imports the Worker's main module to profile
+ * it. That import happens while a request is being answered, so the Theme's
+ * code could use the network from the deploy container, whose wrangler
+ * process holds the token. Miniflare starts whatever `MINIFLARE_WORKERD_PATH`
+ * names; with this, the start fails, wrangler drops the profile and reports
+ * the upload's own error as before.
+ *
+ * A program that exists and exits, not a missing path: a runtime that cannot
+ * be spawned at all ends wrangler with the spawn error instead of the
+ * upload's. Were this path ever missing, that is the failure, and still no
+ * Worker code runs.
+ */
+export const NO_LOCAL_WORKERS_RUNTIME = "/usr/bin/false";
+
+/**
  * How wrangler is run for a deployment: command, working directory and
  * environment. Shared with the test that runs the real wrangler against it.
  *
@@ -94,6 +114,8 @@ export function wranglerDeployInvocation(args: {
       CLOUDFLARE_COMPLIANCE_REGION: "public",
       WRANGLER_SEND_METRICS: "false",
       CI: "true",
+      // No Worker code is run where the token is (NO_LOCAL_WORKERS_RUNTIME).
+      MINIFLARE_WORKERD_PATH: NO_LOCAL_WORKERS_RUNTIME,
     },
   };
 }
