@@ -7,6 +7,7 @@ import {
 } from "../compiler/theme-build-outputs";
 import { staticAstroConfig } from "./astro-static-output";
 import { astroStaticPagePaths } from "../compiler/astro-route-registry";
+import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { prerenderedHtmlArtifactPath } from "../compiler/theme-prerender";
 import { withThemeMorphSdkIdentity } from "../compiler/theme-morph-sdk";
 import { withThemeWorkerGuardIdentity } from "../compiler/theme-worker-guard-version";
@@ -153,7 +154,10 @@ export function planNativeAstroBuild(
   }> = {},
 ): NativeThemeBuildPlan {
   const warnings = [
-    ...nativeProjectFileWarnings(files.map((file) => file.path)),
+    ...nativeProjectFileWarnings(
+      files.map((file) => file.path),
+      themeNpmrcUse(files),
+    ),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),

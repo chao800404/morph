@@ -13,6 +13,7 @@ import { serializeCompilerInput } from "./theme-compiler-hasher";
 import {
   THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
   planThemeDependencyInstall,
+  themeNpmrcUse,
 } from "./theme-dependency-install";
 import {
   THEME_DEPS_LOCKFILE,
@@ -613,5 +614,36 @@ describe("the build's input hash", () => {
       "entry",
       "files",
     ]);
+  });
+});
+
+describe("what a notice may say of a Theme's .npmrc", () => {
+  const lock = { path: "package-lock.json", content: "{}" };
+  const npmrc = (content: string) => ({ path: ".npmrc", content });
+
+  it("names the settings the install honours and the ones it does not, when the Theme installs from a lockfile", () => {
+    expect(
+      themeNpmrcUse([
+        lock,
+        npmrc("legacy-peer-deps=true\nsave-exact=true\nengine-strict=false\n"),
+      ]),
+    ).toEqual({
+      honoured: ["legacy-peer-deps"],
+      ignored: ["save-exact"],
+      supported: ["legacy-peer-deps", "strict-peer-deps", "engine-strict"],
+    });
+  });
+
+  it("says nothing where the file has no effect or is refused", () => {
+    // No lockfile: nothing is installed from the Theme, so nothing is read.
+    expect(themeNpmrcUse([npmrc("legacy-peer-deps=true\n")])).toBeNull();
+    // No root .npmrc.
+    expect(
+      themeNpmrcUse([lock, { path: "packages/app/.npmrc", content: "legacy-peer-deps=true\n" }]),
+    ).toBeNull();
+    // A refused key: the plan refuses the build with its own message.
+    expect(
+      themeNpmrcUse([lock, npmrc("//registry.example/:_authToken=secret-token\n")]),
+    ).toBeNull();
   });
 });

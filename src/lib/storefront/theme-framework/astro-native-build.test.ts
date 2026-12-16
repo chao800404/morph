@@ -195,6 +195,24 @@ describe("an Astro config's options", () => {
     expect(JSON.stringify(plan.warnings)).not.toContain("secret-token");
   });
 
+  it("says which .npmrc settings the install honours when the Theme installs from its lockfile", () => {
+    const plan = planNativeAstroBuild(
+      astroThemeFiles({
+        extra: [
+          { path: ".npmrc", content: "legacy-peer-deps=true\nsave-exact=true\n" },
+          { path: "package-lock.json", content: "{}" },
+        ],
+      }),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    const warning = (plan.warnings ?? []).find(
+      (entry) => entry.code === "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
+    );
+    expect(warning?.message).toContain("honours legacy-peer-deps");
+    expect(warning?.message).toContain("does not use save-exact");
+    expect(warning?.message).not.toContain("ignores this file");
+  });
+
   it("still refuses a real .env file", () => {
     const plan = planNativeAstroBuild(
       astroThemeFiles({

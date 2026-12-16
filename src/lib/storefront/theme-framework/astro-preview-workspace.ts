@@ -66,6 +66,7 @@ import {
   astroHidePreviewPlanText,
 } from "./astro-hide-plan";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "../compiler/atomic-write-temp";
+import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import {
   astroRouteManifestHookSource,
   astroRouteManifestWorkspaceFiles,
@@ -411,6 +412,14 @@ export function planAstroPreviewWorkspace(
   }
   for (const warning of nativeProjectFileWarnings(
     input.files.map((file) => file.path),
+    // The preview runs on the set a build installed, with these settings.
+    themeNpmrcUse(
+      input.files.flatMap((file) =>
+        "content" in file && typeof file.content === "string"
+          ? [{ path: file.path, content: file.content }]
+          : [],
+      ),
+    ),
   )) {
     previewWarnings.push({
       path: warning.path ?? themeConfig.path,

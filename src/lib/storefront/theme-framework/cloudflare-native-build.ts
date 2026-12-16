@@ -3,6 +3,7 @@ import {
   isPackageManagerConfigPath,
   isReservedWorkspaceSourcePath,
 } from "../compiler/theme-workspace-path";
+import type { ThemeNpmrcUse } from "../compiler/theme-dependency-install";
 import { parseJsonc } from "./jsonc";
 import {
   asThemeBuildOutputs,
@@ -980,9 +981,12 @@ function checkNameRegistry(
  * - `.env.example`, `.env.sample`, `.env.template` (and mode variants such as
  *   `.env.production.example`) are examples and are never loaded. They were
  *   previously refused as if they held secrets.
- * - `.npmrc` is a package manager's configuration. Morph installs packages
- *   from its own settings, so the file is ignored. Its contents can hold
- *   registry credentials, so a warning names the file, never its content.
+ * - `.npmrc` is a package manager's configuration and never reaches a
+ *   workspace or an artifact. A Theme that installs from its lockfile has
+ *   the install-behaviour keys of its root `.npmrc` honoured
+ *   (theme-dependency-install.ts); everything else about an install is
+ *   Morph's own. Its contents can hold registry credentials, so a warning
+ *   names the file and setting names, never a value.
  */
 function baseName(path: string): string {
   const normalized = path.replace(/\\/g, "/");
@@ -992,9 +996,29 @@ function baseName(path: string): string {
 /** The native build's name for the platform-wide ignored-project-file rule. */
 export const isIgnoredNativeProjectFile = isIgnoredThemeProjectFile;
 
-/** Non-blocking notices for the project files a native build leaves out. */
+/**
+ * What the notice says of the root `.npmrc` of a Theme that installs from
+ * its lockfile: the file is left out, and which of its settings the install
+ * honoured and which it did not.
+ */
+function rootNpmrcMessage(path: string, use: ThemeNpmrcUse): string {
+  const honoured =
+    use.honoured.length > 0
+      ? `honours ${use.honoured.join(", ")} from it`
+      : "honours no setting from it";
+  const ignored =
+    use.ignored.length > 0 ? ` and does not use ${use.ignored.join(", ")}` : "";
+  return `${path} is a package manager configuration. Morph does not include it in the build or deployment. The install of the Theme's packages ${honoured}${ignored}. Morph honours only ${use.supported.join(", ")}; every other install setting is its own.`;
+}
+
+/**
+ * Non-blocking notices for the project files a native build leaves out.
+ * `rootNpmrc` is what the install makes of the root `.npmrc`
+ * (`themeNpmrcUse`); absent or `null`, nothing of any `.npmrc` is used.
+ */
 export function nativeProjectFileWarnings(
   paths: readonly string[],
+  rootNpmrc: ThemeNpmrcUse | null = null,
 ): readonly NativeBuildWarning[] {
   const warnings: NativeBuildWarning[] = [];
   for (const path of paths) {
@@ -1005,7 +1029,10 @@ export function nativeProjectFileWarnings(
         ? {
             code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
             path,
-            message: `${path} is a package manager configuration. Morph ignores this file and does not include it in the build or deployment; Theme packages are installed with Morph's own settings.`,
+            message:
+              rootNpmrc && path === ".npmrc"
+                ? rootNpmrcMessage(path, rootNpmrc)
+                : `${path} is a package manager configuration. Morph ignores this file and does not include it in the build or deployment; Theme packages are installed with Morph's own settings.`,
           }
         : {
             code: "NATIVE_ENV_EXAMPLE_IGNORED",
