@@ -130,6 +130,32 @@ export const storefrontDomainDal = {
     );
   },
   /**
+   * The page subdomains the storefront serves now: active hostnames with a
+   * route. Unlike `listRouteMappings`, a pending one is left out, since a
+   * visitor sent to it would reach nothing yet. Read once per page request on
+   * the store's other hosts, through the route-path index.
+   */
+  async listServedRouteMappings(storefrontId: string) {
+    const db = await getDb();
+    const rows = await db
+      .select({
+        hostname: storefrontDomains.hostname,
+        routePath: storefrontDomains.routePath,
+      })
+      .from(storefrontDomains)
+      .where(
+        and(
+          eq(storefrontDomains.storefrontId, storefrontId),
+          isNull(storefrontDomains.deletedAt),
+          isNotNull(storefrontDomains.routePath),
+          eq(storefrontDomains.status, "active"),
+        ),
+      );
+    return rows.flatMap((row) =>
+      row.routePath ? [{ hostname: row.hostname, routePath: row.routePath }] : [],
+    );
+  },
+  /**
    * Sets or clears a hostname's route, only on the row as the caller read it
    * (`expectedUpdatedAt`) and never on the primary domain. False when no row
    * matched: it changed, became primary or was removed in the meantime. Two

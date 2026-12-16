@@ -5,7 +5,8 @@
  * A mapping is a `storefront_domains` row with a `routePath`. This module is
  * the rule for it, with no I/O: which route paths may be mapped, and what a
  * request's host and path mean under a set of mappings
- * ({@link resolveSubdomainMapping}). Request routing does not call it yet.
+ * ({@link resolveSubdomainMapping}). The published storefront applies it to
+ * every request (`StorefrontProductionService.handleRequest`).
  *
  * Pure and client-safe.
  */
@@ -18,11 +19,13 @@ export type SubdomainMapping = Readonly<{
 /**
  * First path segments that are Core's or the dashboard's, never a Theme
  * page's to hand to a subdomain. Compared without case, so no spelling of
- * one reaches a mapping.
+ * one reaches a mapping. `_storefront-media` is published media, which Core
+ * serves on every storefront host (`PUBLISHED_MEDIA_PATH_PREFIX`).
  */
 export const RESERVED_MAPPED_ROUTE_SEGMENTS = [
   "__morph",
   "_morph",
+  "_storefront-media",
   "api",
   "admin",
   "dashboard",
