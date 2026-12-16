@@ -236,6 +236,51 @@ describe("the container Build Preview transport", () => {
     expect(session.writeFile).not.toHaveBeenCalled();
   });
 
+  it("lays out a page whose path has letters of any script", async () => {
+    const { session, written, commands } = fakeSession();
+    const { server: target } = server(session as never);
+    await target.start({
+      instanceId: "cap-1",
+      artifact: {
+        ...artifact,
+        assets: [fixturePreviewFile("/works/案例二/index.html", "<p>二</p>")],
+      },
+      contentOrigin: "https://bp-x.preview.example.test",
+    });
+    expect([...written.keys()]).toContain(
+      "/workspace/build-preview/client/works/案例二/index.html",
+    );
+    expect(commands[0]).toContain(
+      "'/workspace/build-preview/client/works/案例二'",
+    );
+  });
+
+  it("refuses a file path with a character the shell or a path reads", async () => {
+    for (const path of [
+      "/a'b/x",
+      "/a b/x",
+      "/$(x)/y",
+      "/a;b",
+      "/a\\b",
+      "/a\nb",
+      "/a\u200bb/x",
+      "/a//b",
+      "/works/../x",
+    ]) {
+      const { session } = fakeSession();
+      const { server: target } = server(session as never);
+      await expect(
+        target.start({
+          instanceId: "cap-1",
+          artifact: { ...artifact, assets: [fixturePreviewFile(path, "")] },
+          contentOrigin: "https://bp-x.preview.example.test",
+        }),
+        JSON.stringify(path),
+      ).rejects.toThrow("BUILD_PREVIEW_PATH_UNSAFE");
+      expect(session.exec).not.toHaveBeenCalled();
+    }
+  });
+
   it("answers a request from the container only while it runs", async () => {
     const { session } = fakeSession();
     const { server: target } = server(session as never);

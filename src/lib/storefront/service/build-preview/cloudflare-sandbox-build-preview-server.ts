@@ -38,7 +38,12 @@ const ROOT = "/workspace/build-preview";
  */
 const PARTS = "/workspace/build-preview.parts";
 const READY_MARKER = "Ready on";
-const SAFE_PATH = /^[A-Za-z0-9._@/-]+$/;
+// Letters, digits and combining marks of any script (a page named in
+// Chinese is a file named in Chinese), and `. _ @ / -`. No quote, space,
+// control or other character a shell or a path gives a meaning to; and none
+// that does not show, as a collection item's slug allows none.
+const SAFE_PATH = /^[\p{L}\p{N}\p{M}._@/-]+$/u;
+const INVISIBLE_CHARACTER = /\p{Default_Ignorable_Code_Point}/u;
 
 export function buildPreviewSandboxName(instanceId: string): string {
   return `bp-${instanceId}`.toLowerCase();
@@ -87,6 +92,7 @@ function safePath(path: string): string {
   const relative = path.replace(/^\/+/, "");
   if (
     !SAFE_PATH.test(relative) ||
+    INVISIBLE_CHARACTER.test(relative) ||
     relative.split("/").some((segment) => segment === ".." || segment === "")
   ) {
     throw new Error(`BUILD_PREVIEW_PATH_UNSAFE: "${path}"`);
