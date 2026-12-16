@@ -10,6 +10,11 @@ import {
   type StorefrontContentResult,
 } from "@/lib/storefront/service/storefront-content-runtime";
 import {
+  answerCollectionRead,
+  storefrontCollectionRead,
+  type StorefrontCollectionsContent,
+} from "@/lib/storefront/collections/collection-read";
+import {
   storefrontContentScopedBody,
   storefrontContentScopedRead,
   storefrontScopedContent,
@@ -80,6 +85,15 @@ export type ThemePreviewContentSnapshot = Readonly<{
    * is refused, never answered with the merged content.
    */
   scopedIds?: ThemePreviewScopedIds;
+  /**
+   * The draft entries of each collection the workspace declares and can
+   * read (`collection-read.ts`): a key for every such collection, `[]` for
+   * one with no entry. A collection with no key here is refused, never
+   * answered empty. Absent from a snapshot written before collection reads,
+   * or for a Theme that is not the storefront's own; every collection read
+   * of such a snapshot is refused.
+   */
+  collections?: StorefrontCollectionsContent;
   /**
    * Where this snapshot stands among those written into one preview: the
    * ticket it was built under (`storefrontPreviewContentTicketDal`). A
@@ -208,6 +222,8 @@ export async function createThemePreviewContentSnapshot(args: {
     document: StorefrontPageDocument;
   }[];
   pages?: readonly { handle: string; document: StorefrontPageDocument }[];
+  /** The draft collection entries, already projected; see the type. */
+  collections?: StorefrontCollectionsContent | null;
 }): Promise<ThemePreviewContentSnapshot> {
   // Kept apart: a route's own document is typed `page`, and in the by-type map
   // it would stand in for every page — or be replaced by the one that does.
@@ -330,7 +346,14 @@ export async function createThemePreviewContentSnapshot(args: {
     ),
   };
 
-  return { templates, pages, routes, shell, scopedIds };
+  return {
+    templates,
+    pages,
+    routes,
+    shell,
+    scopedIds,
+    ...(args.collections ? { collections: args.collections } : {}),
+  };
 }
 
 /** The snapshot module a preview page loads its initial content from. */
@@ -518,6 +541,9 @@ export function previewContentForPath(pathname) {
 const storefrontContentScopedRead = (${storefrontContentScopedRead.toString()});
 const storefrontContentScopedBody = (${storefrontContentScopedBody.toString()});
 const storefrontScopedContent = (${storefrontScopedContent.toString()});
+// The collection reads (collection-read.ts), by source as well.
+const storefrontCollectionRead = (${storefrontCollectionRead.toString()});
+const answerCollectionRead = (${answerCollectionRead.toString()});
 
 function isPreviewIdList(value) {
   return Array.isArray(value) && value.every((id) => typeof id === "string");
@@ -585,12 +611,31 @@ function previewScopedContentFor(read) {
 }
 
 /**
- * The answer body for a content read's query: the legacy merged read (no
- * \`scope\`) exactly as \`previewContentForPath\` gives it, or a scoped
- * read's body naming its scope. Null when it cannot be answered, which every
- * reader refuses as it refuses an unreadable merged read.
+ * The answer body of a collection read, or null when the snapshot cannot
+ * answer it: it holds no collection data, or none for that collection (one
+ * the workspace does not declare, or declares in a way its stored items
+ * cannot be read by). Null is refused by every reader; it is never the
+ * content of a page, and never an empty list.
+ */
+function previewCollectionContentFor(read) {
+  if (!isPreviewContentRecord(snapshot)) return null;
+  if (!hasOwnPreviewEntry(snapshot, "collections")) return null;
+  if (!isPreviewContentRecord(snapshot.collections)) return null;
+  const answer = answerCollectionRead({ collections: snapshot.collections }, read);
+  return answer.body ? JSON.parse(JSON.stringify(answer.body)) : null;
+}
+
+/**
+ * The answer body for a content read's query: a collection read's body
+ * naming its collection; the legacy merged read (no \`scope\`) exactly as
+ * \`previewContentForPath\` gives it; or a scoped read's body naming its
+ * scope. Null when it cannot be answered, which every reader refuses as it
+ * refuses an unreadable merged read.
  */
 function previewContentForQuery(params) {
+  const collectionRead = storefrontCollectionRead(params);
+  if (collectionRead === "invalid") return null;
+  if (collectionRead !== null) return previewCollectionContentFor(collectionRead);
   const read = storefrontContentScopedRead(params);
   if (read === null) return previewContentForPath(params.get("path") || "/");
   if (read === "invalid") return null;

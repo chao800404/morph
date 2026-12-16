@@ -1,6 +1,7 @@
 import { previewConfigIdentity } from "@/lib/storefront/compiler/preview-config-identity";
 import { env } from "cloudflare:workers";
 import { fail } from "@/lib/db/server-result";
+import { storefrontCollectionDraftDal } from "@/lib/storefront/dal/storefront-collection-draft.dal";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
 import { storefrontPreviewContentTicketDal } from "@/lib/storefront/dal/storefront-preview-content-ticket.dal";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
@@ -13,6 +14,8 @@ import {
   type ThemePreviewContentSnapshot,
 } from "@/lib/storefront/compiler/theme-preview-content";
 import { readConsistentPreviewContent } from "@/lib/storefront/service/preview-content-read";
+import { readDraftCollections } from "@/lib/storefront/service/storefront-collection-preview";
+import { storefrontCollectionService } from "@/lib/storefront/service/storefront-collection.service";
 import { pickPlatformHostnameEnv } from "@/lib/storefront/service/storefront-request-routing";
 import {
   astroThemesEnabled,
@@ -159,12 +162,23 @@ export async function readPreviewContent(input: {
     pages = draftPages;
     versions = read.versions;
   }
+  // The draft collection entries, read beside the Documents. They are not
+  // part of the Documents' consistent read (`versions`); the snapshot's
+  // content hash covers them, so a changed entry is a changed snapshot.
+  const collections = await readDraftCollections(
+    { storefrontId, themeId },
+    {
+      overview: (id) => storefrontCollectionService.overview(id),
+      listDraftEntries: (id) => storefrontCollectionDraftDal.listDraftEntries(id),
+    },
+  );
   const d1Ms = Date.now() - d1StartedAt;
 
   const assembleStartedAt = Date.now();
   const rawSnapshot = await createThemePreviewContentSnapshot({
     templates,
     pages,
+    collections,
   });
   const assembleMs = Date.now() - assembleStartedAt;
 
