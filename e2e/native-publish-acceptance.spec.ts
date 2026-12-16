@@ -825,30 +825,23 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       expect(mainToSub.status).toBe(301);
       expect(mainToSub.headers.get("location")).toBe(`${subOrigin}/`);
 
-      // Rule 7: native Start builds do not capture route_manifest_json yet, so
-      // without one the subdomain falls back to Rule 5 (Theme 404). Once the
-      // build carries a route manifest, main-site paths on the subdomain 302
+      // Rule 7: using the real route_manifest_json recorded by the native
+      // Start build (no D1 seeding), main-site paths on the subdomain 302
       // to the primary host while platform paths stay unredirected.
-      const { buildId } = await harness!.releaseBuild(releaseWithAbout);
-      await harness!.writeD1(
-        `UPDATE storefront_theme_builds SET route_manifest_json = ?1 WHERE id = ?2`,
-        JSON.stringify({
-          schema: "morph.route-manifest.v1",
-          framework: "tanstack-start",
-          status: "ok",
-          pages: [
-            { path: "/", routeId: "/", dynamic: false },
-            { path: ROUTE, routeId: ROUTE, dynamic: false },
-            { path: SSG_ROUTE, routeId: SSG_ROUTE, dynamic: false },
-          ],
-        }),
-        buildId,
-      );
-
       const rule7 = await storefrontRequest(subOrigin, `${ROUTE}?from=sub`);
       expect(rule7.status).toBe(302);
       expect(rule7.headers.get("location")).toBe(`${origin}${ROUTE}?from=sub`);
       expect(rule7.headers.get("cache-control")).toBe("no-store");
+
+      // A subdomain path the manifest names no route for is no main-site
+      // page: it stays on the subdomain, under the mapped route, and is
+      // never sent to the primary host.
+      const notARoute = await storefrontRequest(
+        subOrigin,
+        `/not-a-route-${randomUUID()}`,
+      );
+      expect(notARoute.status).not.toBe(302);
+      expect(notARoute.headers.has("location")).toBe(false);
 
       // Platform paths on the subdomain are never redirected.
       const subContent = await storefrontRequest(subOrigin, HOME_CONTENT);

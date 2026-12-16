@@ -30,6 +30,10 @@ const artifact: BuildPreviewArtifact = {
   headersFile: "/*\n  X-Test: 1\n",
 };
 
+const ROOT = "/workspace/build-preview";
+/** The one command that moves a staged tree to `ROOT`; its stage is group 1. */
+const PROMOTION = /mv -T '([^']+)' '?\/workspace\/build-preview'?(?=[\s;]|$)/;
+
 function fakeSession(
   options: {
     ready?: boolean;
@@ -45,6 +49,15 @@ function fakeSession(
   const session = {
     exec: vi.fn(async (command: string) => {
       commands.push(command);
+      // The promotion: what was staged becomes the tree that is served.
+      const stage = PROMOTION.exec(command)?.[1];
+      if (stage) {
+        for (const [path, file] of [...written]) {
+          if (!path.startsWith(`${stage}/`)) continue;
+          written.delete(path);
+          written.set(`${ROOT}${path.slice(stage.length)}`, file);
+        }
+      }
       return { success: true };
     }),
     writeFile: vi.fn(
@@ -287,5 +300,314 @@ describe("the container Build Preview transport", () => {
     const { server: target } = server(session as never);
     await target.stop("cap-1");
     expect(session.destroy).toHaveBeenCalled();
+  });
+});
+
+/**
+ * Two requests for one Build Preview, each with a server of its own (the
+ * factory makes one per request) and nothing shared between them but the
+ * container. The stand-in is that container: one set of files, one process
+ * table and one port, whichever request asks. Its `wrangler` exits when the
+ * tree it is started on is not the whole build, or when the port is taken.
+ */
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+type Requester = "A" | "B";
+type PauseAt = "pack" | "headers" | "start";
+
+function sharedContainer() {
+  const files = new Map<string, string>();
+  const processes: Array<{
+    id: string;
+    command: string;
+    status: "running" | "failed" | "killed";
+    /** The files under `ROOT` when this process read them. */
+    tree: string[];
+  }> = [];
+  /** The directories under `/workspace` each request wrote into. */
+  const wrote: Record<Requester, Set<string>> = { A: new Set(), B: new Set() };
+  const removed: Array<{ by: Requester; path: string }> = [];
+  const pauses = new Map<
+    string,
+    {
+      reached: ReturnType<typeof deferred>;
+      release: ReturnType<typeof deferred>;
+    }
+  >();
+  const startProcess = vi.fn();
+
+  const top = (path: string) => path.split("/").slice(0, 3).join("/");
+  const unquote = (word: string) => word.replace(/^'|'$/g, "");
+  const under = (prefix: string) =>
+    [...files.keys()].filter(
+      (path) => path === prefix || path.startsWith(`${prefix}/`),
+    );
+  const remove = (by: Requester, prefix: string) => {
+    removed.push({ by, path: prefix });
+    for (const path of under(prefix)) files.delete(path);
+  };
+  const pause = (by: Requester, at: PauseAt) => {
+    const entry = { reached: deferred(), release: deferred() };
+    pauses.set(`${by}:${at}`, entry);
+    return {
+      reached: entry.reached.promise,
+      release: () => entry.release.resolve(),
+    };
+  };
+  const arrive = async (by: Requester, at: PauseAt) => {
+    const entry = pauses.get(`${by}:${at}`);
+    if (!entry) return;
+    pauses.delete(`${by}:${at}`);
+    entry.reached.resolve();
+    await entry.release.promise;
+  };
+  const serving = () =>
+    processes.filter((process) => process.status === "running");
+
+  const session = (by: Requester): BuildPreviewSandboxSession => ({
+    exec: async (command) => {
+      const stage = PROMOTION.exec(command)?.[1];
+      if (stage) {
+        // One command in the container: nothing comes between its check
+        // and its move. The first whole stage becomes `ROOT`; a later one
+        // is dropped.
+        if (under(ROOT).length > 0) {
+          remove(by, stage);
+          return { success: true };
+        }
+        const staged = under(stage).map(
+          (path) => [path.slice(stage.length), files.get(path)!] as const,
+        );
+        for (const path of under(stage)) files.delete(path);
+        for (const [rest, content] of staged)
+          files.set(`${ROOT}${rest}`, content);
+        return { success: true };
+      }
+      const cuts = [
+        ...command.matchAll(
+          /tail -c \+(\d+) '([^']+)' \| head -c (\d+) > '([^']+)'/g,
+        ),
+      ];
+      if (cuts.length > 0) {
+        const pack = cuts[0]![2]!;
+        const packed = files.get(pack);
+        if (packed === undefined) {
+          return {
+            success: false,
+            stderr: `tail: cannot open '${pack}' for reading: No such file or directory`,
+          };
+        }
+        const bytes = Buffer.from(packed, "base64");
+        for (const [, offset, , size, target] of cuts) {
+          const from = Number(offset) - 1;
+          files.set(
+            target!,
+            bytes.subarray(from, from + Number(size)).toString("base64"),
+          );
+          wrote[by].add(top(target!));
+        }
+        files.delete(pack);
+        return { success: true };
+      }
+      for (const step of command.split(/&&|;/)) {
+        const targets = /^\s*rm -r?f (.+)$/.exec(step)?.[1];
+        if (!targets) continue;
+        for (const word of targets.trim().split(/\s+/))
+          remove(by, unquote(word));
+      }
+      return { success: true };
+    },
+    writeFile: async (path, content) => {
+      files.set(path, content);
+      wrote[by].add(top(path));
+      if (/\/pack-\d+$/.test(path)) await arrive(by, "pack");
+      if (path.endsWith("/client/_headers")) await arrive(by, "headers");
+    },
+    startProcess: async (command, opts) => {
+      startProcess(by, command);
+      await arrive(by, "start");
+      const tree = under(ROOT).sort();
+      const taken = serving().length > 0;
+      const whole = EXPECTED_TREE.every((path) => files.has(path));
+      const process = {
+        id: `p${processes.length + 1}`,
+        command,
+        status: taken || !whole ? ("failed" as const) : ("running" as const),
+        tree,
+      };
+      processes.push(process);
+      queueMicrotask(() => {
+        if (process.status === "running") {
+          opts?.onOutput?.(
+            "stdout",
+            "[wrangler:info] Ready on http://0.0.0.0:8788",
+          );
+          return;
+        }
+        opts?.onOutput?.(
+          "stderr",
+          taken ? "✘ [ERROR] Address already in use" : "✘ [ERROR] no such file",
+        );
+        opts?.onExit?.(1);
+      });
+      return { id: process.id };
+    },
+    listProcesses: async () =>
+      processes.map(({ id, command, status }) => ({ id, command, status })),
+    killProcess: async (id) => {
+      const process = processes.find((candidate) => candidate.id === id);
+      if (process) process.status = "killed";
+    },
+    getProcessLogs: async () => ({}),
+    containerFetch: async () => new Response("ok"),
+    setSleepAfter: async () => undefined,
+    destroy: async () => undefined,
+  });
+
+  return {
+    files,
+    processes,
+    wrote,
+    removed,
+    pause,
+    serving,
+    session,
+    startProcess,
+    under,
+  };
+}
+
+const racedArtifact: BuildPreviewArtifact = {
+  ...artifact,
+  // Two small modules travel in one pack, under the parts directory.
+  modules: [
+    fixturePreviewFile("index.js", "export default {}"),
+    fixturePreviewFile("assets/chunk.js", "export const x = 1;"),
+  ],
+};
+
+const EXPECTED_TREE = [
+  `${ROOT}/client/_headers`,
+  `${ROOT}/client/assets/app.css`,
+  `${ROOT}/server/assets/chunk.js`,
+  `${ROOT}/server/index.js`,
+  `${ROOT}/server/wrangler.json`,
+];
+
+function restore(container: ReturnType<typeof sharedContainer>, by: Requester) {
+  return server(container.session(by)).server.start({
+    instanceId: "Cap-race",
+    artifact: racedArtifact,
+    contentOrigin: "https://bp-race.preview.example.test",
+  });
+}
+
+/** What holds of two restores of one build, however they interleave. */
+function expectOneWholePreview(container: ReturnType<typeof sharedContainer>) {
+  const { files, wrote, removed, serving, under } = container;
+  // Each restore wrote only into directories of its own, never the served
+  // tree and never the other's.
+  expect(wrote.A.size).toBeGreaterThan(0);
+  expect(wrote.B.size).toBeGreaterThan(0);
+  expect([...wrote.A].filter((directory) => wrote.B.has(directory))).toEqual(
+    [],
+  );
+  expect(wrote.A.has(ROOT) || wrote.B.has(ROOT)).toBe(false);
+  // Neither removed anything of the other's.
+  const other = { A: "B", B: "A" } as const;
+  expect(
+    removed.filter(({ by, path }) =>
+      [...wrote[other[by]]].some(
+        (directory) =>
+          path === directory ||
+          path.startsWith(`${directory}/`) ||
+          directory.startsWith(`${path}/`),
+      ),
+    ),
+  ).toEqual([]);
+  // The served tree, once laid out, was never removed.
+  expect(removed.filter(({ path }) => path === ROOT)).toEqual([]);
+  // One process serves, and the tree it read was the whole build.
+  expect(serving()).toHaveLength(1);
+  expect(serving()[0]!.tree).toEqual(EXPECTED_TREE);
+  expect(under(ROOT).sort()).toEqual(EXPECTED_TREE);
+  expect(atob(files.get(`${ROOT}/server/index.js`)!)).toBe("export default {}");
+  expect(atob(files.get(`${ROOT}/server/assets/chunk.js`)!)).toBe(
+    "export const x = 1;",
+  );
+  // Nothing of either restore is left beside the served tree.
+  expect(
+    [...files.keys()].filter((path) => !path.startsWith(`${ROOT}/`)),
+  ).toEqual([]);
+}
+
+describe("two requests restoring one Build Preview at once", () => {
+  it("keeps one restore's parts while another restores the whole build", async () => {
+    const container = sharedContainer();
+    const packed = container.pause("A", "pack");
+    const first = restore(container, "A");
+    await packed.reached;
+    // A's pack waits in the container while B restores from start to end.
+    await expect(restore(container, "B")).resolves.toBeUndefined();
+    packed.release();
+    await expect(first).resolves.toBeUndefined();
+
+    expectOneWholePreview(container);
+    expect(container.startProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("serves a whole tree when a second restore begins after the first has written its files", async () => {
+    const container = sharedContainer();
+    const written = container.pause("A", "headers");
+    const packed = container.pause("B", "pack");
+    const first = restore(container, "A");
+    await written.reached;
+    // A has written and verified every file; B begins and is mid-restore
+    // when A goes on to start the process.
+    const second = restore(container, "B");
+    await packed.reached;
+    written.release();
+    await expect(first).resolves.toBeUndefined();
+    packed.release();
+    await expect(second).resolves.toBeUndefined();
+
+    expectOneWholePreview(container);
+    expect(container.startProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers the request whose process lost the port from the one that is serving", async () => {
+    const container = sharedContainer();
+    const startA = container.pause("A", "start");
+    const startB = container.pause("B", "start");
+    const first = restore(container, "A");
+    const second = restore(container, "B");
+    // Both found nothing running and both ask for a process.
+    await Promise.all([startA.reached, startB.reached]);
+    startA.release();
+    await expect(first).resolves.toBeUndefined();
+    startB.release();
+    await expect(second).resolves.toBeUndefined();
+
+    expectOneWholePreview(container);
+    expect(container.startProcess).toHaveBeenCalledTimes(2);
+    expect(container.processes.map((process) => process.status)).toEqual([
+      "running",
+      "killed",
+    ]);
+  });
+
+  it("still reports a failed start when no other process is serving", async () => {
+    const { session } = fakeSession({ ready: false });
+    const { server: target } = server(session as never);
+    await expect(start(target)).rejects.toThrow(
+      "BUILD_PREVIEW_CONTAINER_EXITED",
+    );
+    expect(session.killProcess).toHaveBeenCalledWith("p1");
   });
 });
