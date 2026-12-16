@@ -247,12 +247,20 @@ describe("the container Build Preview transport", () => {
       },
       contentOrigin: "https://bp-x.preview.example.test",
     });
-    expect([...written.keys()]).toContain(
-      "/workspace/build-preview/client/works/案例二/index.html",
-    );
-    expect(commands[0]).toContain(
-      "'/workspace/build-preview/client/works/案例二'",
-    );
+    // Staged first and promoted (the layout test above); the page keeps
+    // its own name through both.
+    expect(
+      [...written.keys()].filter((path) =>
+        path.endsWith("/client/works/案例二/index.html"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      commands.some(
+        (command) =>
+          command.startsWith("mkdir -p ") &&
+          command.includes("/client/works/案例二'"),
+      ),
+    ).toBe(true);
   });
 
   it("refuses a file path with a character the shell or a path reads", async () => {
