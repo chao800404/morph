@@ -296,3 +296,22 @@ describe("resolveSubdomainMapping", () => {
     });
   });
 });
+
+describe("published media, which Core serves on every storefront host", () => {
+  const media = "/_storefront-media/11111111-1111-4111-8111-111111111111";
+
+  it("is never rewritten on a subdomain or redirected from the main host", () => {
+    expect(
+      resolveSubdomainMapping("member.example.com", media, mappings),
+    ).toEqual(none);
+    expect(
+      resolveSubdomainMapping("shop.example.com", media, [
+        { hostname: "m.example.com", routePath: "/_storefront-media" },
+      ]),
+    ).toEqual(none);
+  });
+
+  it("cannot be moved to a subdomain", () => {
+    expect(mappedRoutePathProblem("/_storefront-media")).toMatch(/reserved/);
+  });
+});

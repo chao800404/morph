@@ -209,4 +209,37 @@ describe("resolveStorefrontHost fail-closed boundaries", () => {
     if (result.success) return;
     expect(result.reason).toBe("RELEASE_BUILD_UNAVAILABLE");
   });
+
+  it("carries the page route a subdomain's domain row maps, and none for a plain host", async () => {
+    const mapped = await resolveStorefrontHost(
+      "member.example.com",
+      deps({
+        domain: {
+          id: "dom_2",
+          storefrontId: "sf_1",
+          hostname: "member.example.com",
+          status: "active",
+          routePath: "/member",
+        },
+      }),
+    );
+    expect(mapped.success && mapped.value.routePath).toBe("/member");
+
+    const plain = await resolveStorefrontHost(HOST, deps());
+    expect(plain.success && "routePath" in plain.value).toBe(false);
+
+    const cleared = await resolveStorefrontHost(
+      HOST,
+      deps({
+        domain: {
+          id: "dom_1",
+          storefrontId: "sf_1",
+          hostname: HOST,
+          status: "active",
+          routePath: null,
+        },
+      }),
+    );
+    expect(cleared.success && "routePath" in cleared.value).toBe(false);
+  });
 });

@@ -551,3 +551,46 @@ describe("the rest of the domain settings with a page subdomain", () => {
     });
   });
 });
+
+describe("the page subdomains the published storefront serves", () => {
+  it("are the active hostnames with a route: not a pending, failed, removed or unmapped one, nor another store's", async () => {
+    insertDomain({
+      id: "22222222-2222-4222-8222-222222222222",
+      hostname: "member.example.com",
+      routePath: "/member",
+    });
+    insertDomain({
+      id: "33333333-3333-4333-8333-333333333333",
+      hostname: "soon.example.com",
+      routePath: "/soon",
+      status: "pending",
+    });
+    insertDomain({
+      id: "44444444-4444-4444-8444-444444444444",
+      hostname: "broken.example.com",
+      routePath: "/broken",
+      status: "failed",
+    });
+    insertDomain({
+      id: "55555555-5555-4555-8555-555555555555",
+      hostname: "gone.example.com",
+      routePath: "/gone",
+      deletedAt: OLD,
+    });
+    insertDomain({
+      id: "66666666-6666-4666-8666-666666666666",
+      hostname: "www.example.com",
+    });
+
+    expect(
+      await storefrontDomainDal.listServedRouteMappings("storefront-a"),
+    ).toEqual([{ hostname: "member.example.com", routePath: "/member" }]);
+    expect(
+      await storefrontDomainDal.listServedRouteMappings("storefront-b"),
+    ).toEqual([]);
+    // What the request path reads for the subdomain itself: the same row.
+    expect(
+      await storefrontDomainDal.findByHostname("member.example.com"),
+    ).toMatchObject({ status: "active", routePath: "/member" });
+  });
+});
