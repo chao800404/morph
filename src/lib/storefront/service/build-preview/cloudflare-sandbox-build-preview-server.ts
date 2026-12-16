@@ -4,7 +4,10 @@ import {
   type BuildPreviewServer,
 } from "./build-preview-server.types";
 import { bytesToBase64 } from "./build-preview-wire";
-import { sandboxPackedWriter } from "@/lib/storefront/compiler/sandbox-file-writer";
+import {
+  sandboxPackedWriter,
+  shellSingleQuote,
+} from "@/lib/storefront/compiler/sandbox-file-writer";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/theme-toolchains";
 
 /**
@@ -29,7 +32,10 @@ import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/
 
 export const BUILD_PREVIEW_CONTAINER_PORT = 8788;
 const ROOT = "/workspace/build-preview";
-/** Where a large file's parts wait to be joined; never inside `ROOT`. */
+/**
+ * Where a large file's parts wait to be joined; never inside `ROOT`. Each
+ * restore has a directory of its own, `PARTS.<its id>`.
+ */
 const PARTS = "/workspace/build-preview.parts";
 const READY_MARKER = "Ready on";
 const SAFE_PATH = /^[A-Za-z0-9._@/-]+$/;
@@ -37,17 +43,6 @@ const SAFE_PATH = /^[A-Za-z0-9._@/-]+$/;
 export function buildPreviewSandboxName(instanceId: string): string {
   return `bp-${instanceId}`.toLowerCase();
 }
-
-/**
- * Single-flight restores per container name within an isolate.
- *
- * `createBuildPreviewServer` constructs a fresh server instance per request,
- * so this map lives at module scope: concurrent requests for the same Build
- * Preview container wait on the one in-flight restore and reuse its result
- * instead of racing `rm -rf` / `pack-0` against each other. Always cleared in
- * `finally` so a failed or timed-out restore never blocks a later retry.
- */
-const inFlightStarts = new Map<string, Promise<void>>();
 
 /** The sandbox surface this transport uses. */
 export type BuildPreviewSandboxSession = Readonly<{
@@ -103,9 +98,51 @@ function dirname(path: string): string {
   return path.slice(0, path.lastIndexOf("/"));
 }
 
+/** Whether the preview's process is among these, other than `except`. */
+function serves(
+  processes: ReadonlyArray<{ id?: string; command?: string; status?: string }>,
+  except?: string,
+): boolean {
+  return processes.some(
+    (process) =>
+      process.command === BUILD_PREVIEW_CONTAINER_COMMAND &&
+      (process.status === "running" || process.status === "starting") &&
+      (except === undefined || process.id !== except),
+  );
+}
+
 // The platform's Wrangler, by its absolute path: never a Theme toolchain's,
 // and not whatever `wrangler` the PATH would find.
 export const BUILD_PREVIEW_CONTAINER_COMMAND = `${SANDBOX_PLATFORM_WRANGLER_BIN} dev --config ${ROOT}/server/wrangler.json --ip 0.0.0.0 --port ${BUILD_PREVIEW_CONTAINER_PORT} --show-interactive-dev-session=false`;
+
+/**
+ * The one command that makes a staged tree the served one, or lets it go.
+ *
+ * Requests for one Build Preview can restore it at once, from one isolate or
+ * from several, and nothing in an isolate's memory is shared between them
+ * (nor may it be: a promise one request made is not another's to wait on).
+ * What they do share is the container, so the decision is made there, in
+ * one command: the first whole stage takes `ROOT`'s name by one rename, and
+ * every later one is dropped. `ROOT` therefore appears whole or not at all,
+ * and once there it is never removed, replaced or written to by a restore,
+ * whether the process reading it is running, starting or yet to be asked
+ * for. A later stage holds the same files: a container belongs to one
+ * capability, and a capability to one build for as long as it lives.
+ *
+ * It does not ask whether the preview's process is alive. The SDK's process
+ * list is another call, with a gap between its answer and the move; and
+ * `/proc` is not this container's alone where workerd runs containers
+ * locally (they share the host's process ids), so a second preview found
+ * the first one's process there and never laid out its own files.
+ *
+ * A rename onto `ROOT` fails once `ROOT` holds files, so of two restores
+ * that both found no `ROOT`, the second finds it on failing and drops its
+ * stage. Failing with no `ROOT` there fails the command.
+ */
+export function buildPreviewPromoteCommand(stage: string): string {
+  const staged = shellSingleQuote(stage);
+  return `if [ -d ${ROOT} ]; then rm -rf ${staged}; else mv -T ${staged} ${ROOT} 2>/dev/null || { [ -d ${ROOT} ] && rm -rf ${staged}; }; fi`;
+}
 
 export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
   readonly kind = "cloudflare-sandbox" as const;
@@ -155,30 +192,10 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
   }
 
   private async running(session: BuildPreviewSandboxSession) {
-    const processes = await this.listProcesses(session);
-    return processes.some(
-      (process) =>
-        process.command === BUILD_PREVIEW_CONTAINER_COMMAND &&
-        (process.status === "running" || process.status === "starting"),
-    );
+    return serves(await this.listProcesses(session));
   }
 
   async start(input: BuildPreviewInstanceStart): Promise<void> {
-    const key = buildPreviewSandboxName(input.instanceId);
-    const existing = inFlightStarts.get(key);
-    if (existing) return existing;
-    const promise = this.startOnce(input);
-    inFlightStarts.set(key, promise);
-    try {
-      await promise;
-    } finally {
-      if (inFlightStarts.get(key) === promise) {
-        inFlightStarts.delete(key);
-      }
-    }
-  }
-
-  private async startOnce(input: BuildPreviewInstanceStart): Promise<void> {
     const session = await this.session(input.instanceId);
     if (await this.running(session)) return;
 
@@ -198,20 +215,31 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       },
       { path: "client/_headers", text: input.artifact.headersFile },
     ];
+    // This restore's own stage and parts, beside `ROOT` and never in it.
+    // Another request may be restoring the same preview into the same
+    // container at this moment, from this isolate or another, and neither
+    // touches what the other is writing. What a request that was cancelled
+    // leaves behind stays until the container sleeps: sweeping
+    // `${ROOT}.*` here would remove a live restore's files.
+    const restoreId = crypto.randomUUID();
+    const stage = `${ROOT}.${restoreId}`;
+    const parts = `${PARTS}.${restoreId}`;
+    const discard = () =>
+      session
+        .exec(`rm -rf ${shellSingleQuote(parts)} ${shellSingleQuote(stage)}`)
+        .catch(() => {});
     const directories = [
       ...new Set(
         [...modules, ...assets, ...platformFiles].map(
-          (entry) => `${ROOT}/${dirname(entry.path)}`,
+          (entry) => `${stage}/${dirname(entry.path)}`,
         ),
       ),
     ];
-    // Unique staging parts directory per restore so even cross-isolate
-    // concurrent restores cannot wipe each other's `pack-0`.
-    const parts = `${PARTS}.${crypto.randomUUID()}`;
     const prepared = await session.exec(
-      `rm -rf ${ROOT} && mkdir -p '${parts}' ${directories.map((dir) => `'${dir}'`).join(" ")}`,
+      `mkdir -p ${[parts, ...directories].map(shellSingleQuote).join(" ")}`,
     );
     if (!prepared.success) {
+      await discard();
       throw new Error(
         `BUILD_PREVIEW_CONTAINER_PREPARE: ${prepared.stderr ?? "mkdir failed"}`,
       );
@@ -224,14 +252,14 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     const writer = sandboxPackedWriter(session, { partsDirectory: parts });
     const writeStored = async (entry: (typeof modules)[number]) =>
       writer.write({
-        path: `${ROOT}/${entry.path}`,
+        path: `${stage}/${entry.path}`,
         body: await entry.file.open(),
         sizeBytes: entry.file.sizeBytes,
         sha256: entry.file.sha256,
       });
     const writeText = (entry: (typeof platformFiles)[number]) =>
       session.writeFile(
-        `${ROOT}/${entry.path}`,
+        `${stage}/${entry.path}`,
         bytesToBase64(new TextEncoder().encode(entry.text)),
         { encoding: "base64" },
       );
@@ -242,9 +270,23 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       for (const entry of assets) await writeStored(entry);
       await writer.flush();
       await writeText(platformFiles[1]!);
-    } finally {
-      await session.exec(`rm -rf '${parts}'`).catch(() => {});
+    } catch (error) {
+      await discard();
+      throw error;
     }
+    await session.exec(`rm -rf ${shellSingleQuote(parts)}`).catch(() => {});
+
+    // Whole and checked: now, and only now, it may become the served tree.
+    const promoted = await session.exec(buildPreviewPromoteCommand(stage));
+    if (!promoted.success) {
+      await discard();
+      throw new Error(
+        `BUILD_PREVIEW_CONTAINER_PROMOTE: ${promoted.stderr ?? "the restored files were not put in place"}`,
+      );
+    }
+    // Another request may have laid out `ROOT` first and started the
+    // process since; a second process would only lose the port.
+    if (await this.running(session)) return;
 
     let output = "";
     let settle!: (outcome: "ready" | Error) => void;
@@ -258,6 +300,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     );
     let processId: string | undefined;
     try {
+      // The command names `ROOT` by its absolute path, never a stage.
       const process = await session.startProcess(
         BUILD_PREVIEW_CONTAINER_COMMAND,
         {
@@ -305,6 +348,12 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       const said =
         `${logs?.stdout ?? ""}${logs?.stderr ?? ""}`.trim() || output.trim();
       if (processId) await session.killProcess?.(processId).catch(() => {});
+      // Two requests can each find nothing running and each ask for a
+      // process; one takes the port and the other's exits. When the
+      // preview's process is there under another id, this request has
+      // what it came for, as it would had it arrived a moment later.
+      const others = await session.listProcesses().catch(() => []);
+      if (serves(others, processId)) return;
       throw new Error(
         `${result.message}${said ? `: ${said.slice(-600)}` : ""}`,
       );

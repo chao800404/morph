@@ -308,7 +308,26 @@ function containerSession(meter: StorageMeter) {
   const sink = sandboxFileSink(meter);
   let running = false;
   const session = {
-    exec: sink.exec,
+    // A restore is staged beside the served tree and moved to it by one
+    // command once every file is checked; the sink is told of the move.
+    async exec(command: string) {
+      const result = await sink.exec(command);
+      const stage =
+        /mv -T '([^']+)' \/workspace\/build-preview(?=[\s;]|$)/.exec(
+          command,
+        )?.[1];
+      if (stage) {
+        for (const [path, file] of [...sink.files]) {
+          if (!path.startsWith(`${stage}/`)) continue;
+          sink.files.delete(path);
+          sink.files.set(
+            `/workspace/build-preview${path.slice(stage.length)}`,
+            file,
+          );
+        }
+      }
+      return result;
+    },
     writeFile: sink.writeFile,
     async startProcess(
       command: string,
