@@ -160,6 +160,17 @@ export type ReleaseReconcilerPorts = Readonly<{
     /** `deployerUploadsPlan` of the deployer that just succeeded. */
     deploymentPolicyApplied: boolean;
   }): Promise<unknown>;
+  /**
+   * Recomputes `storefront_domains.route_state` for any page subdomains
+   * against the newly activated release's source revision (so a rollback to a
+   * release lacking a mapped route marks it `"missing"` instead of serving
+   * the Theme's 404 forever).
+   */
+  syncMappedRouteStates?(args: {
+    storefrontId: string;
+    themeId: string;
+    sourceRevisionId?: string;
+  }): Promise<unknown>;
 }>;
 
 /**
@@ -652,6 +663,15 @@ async function activateReleaseWithDeploymentUnsynchronised(
         message: "The static release could not be activated.",
       };
     }
+    try {
+      await args.ports.syncMappedRouteStates?.({
+        storefrontId: release.storefrontId,
+        themeId: release.themeId,
+        sourceRevisionId: release.sourceRevisionId,
+      });
+    } catch {
+      // The static release is already live; route_state sync is bookkeeping.
+    }
     return {
       success: true,
       releaseId: release.id,
@@ -771,6 +791,16 @@ async function activateReleaseWithDeploymentUnsynchronised(
       themeBuildId: build.id,
     },
   );
+
+  try {
+    await args.ports.syncMappedRouteStates?.({
+      storefrontId: release.storefrontId,
+      themeId: release.themeId,
+      sourceRevisionId: release.sourceRevisionId,
+    });
+  } catch {
+    // The release is already live; route_state sync is bookkeeping.
+  }
 
   return {
     success: true,

@@ -21,5 +21,6 @@ export const TARGET = Object.freeze({
     "a native Start build that prerenders, from Code to a refused publish › publishes sealed fixed pages, rolls back, and returns about to SSR",
     "a native Start build that prerenders, from Code to a refused publish › omits a hidden newsletter from published SSG HTML and restores it on rollback",
     "a native Start build that prerenders, from Code to a refused publish › hydrates the published SPA on a direct visit and reload with working server functions",
+    "a native Start build that prerenders, from Code to a refused publish › serves a mapped page subdomain, 302s main-site paths to primary, and fails closed after rollback",
   ]),
 });

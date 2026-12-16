@@ -70,7 +70,23 @@ export default function Domains() {
       {
         key: "routePath",
         header: "Serves",
-        cell: (row) => row.routePath ?? "Whole storefront",
+        cell: (row) =>
+          row.routePath ? (
+            <span className="inline-flex items-center gap-2">
+              <span>{row.routePath}</span>
+              {row.routeState === "missing" ? (
+                <StatusBadge variant="plain" color="red">
+                  Missing in live release
+                </StatusBadge>
+              ) : row.routeState === "unverified" ? (
+                <StatusBadge variant="plain" color="amber">
+                  Unverified
+                </StatusBadge>
+              ) : null}
+            </span>
+          ) : (
+            "Whole storefront"
+          ),
       },
       {
         key: "status",

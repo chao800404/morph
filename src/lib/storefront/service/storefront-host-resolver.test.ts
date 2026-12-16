@@ -242,4 +242,43 @@ describe("resolveStorefrontHost fail-closed boundaries", () => {
     );
     expect(cleared.success && "routePath" in cleared.value).toBe(false);
   });
+
+  it("propagates routeState, primaryHostname, and build routeManifestJson", async () => {
+    const manifestJsonStr = JSON.stringify({
+      version: 1,
+      framework: "tanstack-start",
+      pages: [{ path: "/", dynamic: false }],
+    });
+    const base = deps({
+      domain: {
+        id: "dom_2",
+        storefrontId: "sf_1",
+        hostname: "member.example.com",
+        status: "active",
+        routePath: "/member",
+        routeState: "missing",
+      },
+    });
+    const res = await resolveStorefrontHost("member.example.com", {
+      ...base,
+      storefrontDalRef: {
+        findActive: async () => ({
+          id: "sf_1",
+          status: "published",
+          domain: "Shop.Example.COM",
+        }),
+      },
+      buildDal: {
+        getBuildById: async () => ({
+          ...(await base.buildDal!.getBuildById("bld_1"))!,
+          routeManifestJson: manifestJsonStr,
+        }),
+      },
+    });
+    expect(res.success).toBe(true);
+    if (!res.success) return;
+    expect(res.value.routeState).toBe("missing");
+    expect(res.value.primaryHostname).toBe("shop.example.com");
+    expect(res.value.routeManifestJson).toBe(manifestJsonStr);
+  });
 });

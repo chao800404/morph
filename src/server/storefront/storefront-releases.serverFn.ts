@@ -4,6 +4,7 @@ import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { activateReleaseWithDeployment } from "@/lib/storefront/service/storefront-release-reconciler";
+import { syncStorefrontMappedRouteStates } from "@/lib/storefront/service/storefront-published-routes.server";
 import { releaseDeploymentFailureCode } from "@/lib/storefront/service/release-deployment-failure";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
 import {
@@ -132,6 +133,8 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
           // upload again.
           recordDeployedThemeBuild: (args) =>
             storefrontReleaseDal.recordDeployedThemeBuild(args),
+          syncMappedRouteStates: (args) =>
+            syncStorefrontMappedRouteStates(args),
           // Serialises the whole activate-and-deploy sequence for this
           // storefront, which the activation CAS alone does not cover.
           deploymentLease: {

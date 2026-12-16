@@ -37,6 +37,7 @@ function mapBuildRowToDTO(
     dependencies: row.dependenciesJson ?? null,
     contentPublicationId: row.contentPublicationId ?? null,
     contentDependency: row.contentDependency ?? null,
+    routeManifestJson: row.routeManifestJson ?? null,
     routeManifestDigest: row.routeManifestDigest ?? null,
     artifactPrefix: row.artifactPrefix,
     manifestJson: row.manifestJson,

@@ -49,6 +49,7 @@ export type StorefrontThemeBuildDTO = {
    * recorded for; null when the build stored none. The manifest itself is
    * not part of this DTO: nothing reads it yet (route-manifest.ts).
    */
+  routeManifestJson?: string | null;
   routeManifestDigest?: string | null;
   artifactPrefix: string | null;
   manifestJson: any | null;

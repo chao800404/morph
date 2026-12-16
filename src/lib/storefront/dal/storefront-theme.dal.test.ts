@@ -8129,6 +8129,7 @@ function Page() { return <main />; }`;
           cloudflare_domain_id text,
           error_message text,
           route_path text,
+          route_state text,
           created_at text NOT NULL,
           updated_at text NOT NULL,
           deleted_at text

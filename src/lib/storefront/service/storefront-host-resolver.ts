@@ -1,3 +1,4 @@
+import type { StorefrontDomainRouteState } from "@/db/storefront.schema";
 import { staffPathsForRelease } from "../staff-paths";
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import { storefrontDomainDal } from "../dal/storefront-domain.dal";
@@ -38,6 +39,22 @@ export type ResolvedStorefrontHost = Readonly<{
    * subdomain (`storefront_domains.route_path`). Absent for any other host.
    */
   routePath?: string;
+  /**
+   * Whether the live release serves `routePath` (`storefront_domains.route_state`).
+   * Absent when unset (treated as `"ok"`).
+   */
+  routeState?: StorefrontDomainRouteState;
+  /**
+   * The storefront's normalized primary hostname (`storefronts.domain`), when
+   * configured. Used by page-subdomain Rule 7 to redirect main-site paths back
+   * to the primary host.
+   */
+  primaryHostname?: string;
+  /**
+   * Serialized `ThemeRouteManifest` sealed on the active build, when present.
+   * Legacy builds without one omit it and fall back to Rule 5.
+   */
+  routeManifestJson?: string | null;
 }>;
 
 export type StorefrontHostResolution =
@@ -66,6 +83,7 @@ export type HostResolverDomainPort = Readonly<{
     hostname: string;
     status: string;
     routePath?: string | null;
+    routeState?: StorefrontDomainRouteState | null;
   } | null>;
   /**
    * The storefront's page subdomains in service (active rows with a route).
@@ -81,6 +99,7 @@ export type HostResolverStorefrontPort = Readonly<{
   findActive(id?: string): Promise<{
     id: string;
     status: string;
+    domain?: string | null;
   } | null>;
 }>;
 
@@ -107,6 +126,7 @@ export type HostResolverBuildPort = Readonly<{
     sourceRevisionId?: string;
     contentDependency?: string | null;
     contentPublicationId?: string | null;
+    routeManifestJson?: string | null;
   } | null>;
 }>;
 
@@ -254,11 +274,17 @@ export async function resolveStorefrontHost(
   } catch {
     return failure("RELEASE_BUILD_UNAVAILABLE", 503, "Invalid release access settings.");
   }
+  const primaryHostname = normalizeStorefrontHostname(storefront.domain ?? null);
   return {
     success: true,
     value: {
       ...(staffPaths.length ? { staffPaths } : {}),
       ...(domain.routePath ? { routePath: domain.routePath } : {}),
+      ...(domain.routeState ? { routeState: domain.routeState } : {}),
+      ...(primaryHostname ? { primaryHostname } : {}),
+      ...(build.routeManifestJson !== undefined
+        ? { routeManifestJson: build.routeManifestJson }
+        : {}),
       hostname,
       domainId: domain.id,
       storefrontId: storefront.id,

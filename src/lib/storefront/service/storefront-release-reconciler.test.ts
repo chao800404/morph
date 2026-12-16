@@ -1351,4 +1351,79 @@ describe("activating a sealed Astro site", () => {
     // Only the claim: an unverified static site is never pointed at again.
     expect(activateRelease).toHaveBeenCalledTimes(1);
   });
+
+  it("calls syncMappedRouteStates after a successful release activation and skips it on deploy failure", async () => {
+    const syncMappedRouteStates = vi.fn(async () => []);
+    const ok = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: null,
+      deployer: {
+        kind: "operator-managed",
+        deploy: async () => ({
+          success: true,
+          scriptName: "sf-sf_1",
+          deploymentId: "dep_1",
+          durationMs: 1,
+        }),
+      },
+      r2Bucket: {
+        get: async () => ({
+          body: null,
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => JSON.stringify(WORKER_CONFIG),
+        }),
+        head: async () => null,
+        put: async () => null,
+        delete: async () => undefined,
+      },
+      ports: ports({
+        getRelease: async () => ({
+          id: "rel_1",
+          storefrontId: "sf_1",
+          themeId: "th_1",
+          sourceRevisionId: "rev_1",
+          themeBuildId: "bld_1",
+          contentPublicationId: "pub_1",
+        }),
+        syncMappedRouteStates,
+      }),
+    });
+    expect(ok.success).toBe(true);
+    expect(syncMappedRouteStates).toHaveBeenCalledTimes(1);
+    expect(syncMappedRouteStates).toHaveBeenCalledWith({
+      storefrontId: "sf_1",
+      themeId: "th_1",
+      sourceRevisionId: "rev_1",
+    });
+
+    syncMappedRouteStates.mockClear();
+    const failed = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_0",
+      deployer: new UnavailableThemeWorkerDeployer(),
+      r2Bucket: {
+        get: async () => ({
+          body: null,
+          arrayBuffer: async () => new ArrayBuffer(0),
+          text: async () => JSON.stringify(WORKER_CONFIG),
+        }),
+        head: async () => null,
+        put: async () => null,
+        delete: async () => undefined,
+      },
+      ports: ports({
+        getRelease: async () => ({
+          id: "rel_1",
+          storefrontId: "sf_1",
+          themeId: "th_1",
+          sourceRevisionId: "rev_1",
+          themeBuildId: "bld_1",
+          contentPublicationId: "pub_1",
+        }),
+        syncMappedRouteStates,
+      }),
+    });
+    expect(failed.success).toBe(false);
+    expect(syncMappedRouteStates).not.toHaveBeenCalled();
+  });
 });

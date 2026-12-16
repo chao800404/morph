@@ -1,5 +1,9 @@
 import { getDb } from "@/db";
-import { storefrontDomains, storefronts } from "@/db/storefront.schema";
+import {
+  storefrontDomains,
+  storefronts,
+  type StorefrontDomainRouteState,
+} from "@/db/storefront.schema";
 import { likeContains } from "@/lib/db/like-query";
 import {
   and,
@@ -11,6 +15,7 @@ import {
   isNotNull,
   isNull,
   ne,
+  or,
   type SQL,
 } from "drizzle-orm";
 import type { StorefrontDomainDTO } from "../dto/storefront-domain.dto";
@@ -131,9 +136,10 @@ export const storefrontDomainDal = {
   },
   /**
    * The page subdomains the storefront serves now: active hostnames with a
-   * route. Unlike `listRouteMappings`, a pending one is left out, since a
-   * visitor sent to it would reach nothing yet. Read once per page request on
-   * the store's other hosts, through the route-path index.
+   * route whose `route_state` is not `"missing"`. Unlike `listRouteMappings`,
+   * a pending one or one whose route was rolled back is left out, since a
+   * visitor sent to it would reach nothing yet (or a 404). Read once per page
+   * request on the store's other hosts, through the route-path index.
    */
   async listServedRouteMappings(storefrontId: string) {
     const db = await getDb();
@@ -149,10 +155,46 @@ export const storefrontDomainDal = {
           isNull(storefrontDomains.deletedAt),
           isNotNull(storefrontDomains.routePath),
           eq(storefrontDomains.status, "active"),
+          or(
+            isNull(storefrontDomains.routeState),
+            ne(storefrontDomains.routeState, "missing"),
+          ),
         ),
       );
     return rows.flatMap((row) =>
       row.routePath ? [{ hostname: row.hostname, routePath: row.routePath }] : [],
+    );
+  },
+  /**
+   * Records each mapped domain's `route_state` against the live release.
+   * Scoped to `storefrontId` and non-deleted rows that still carry a `routePath`
+   * so an unmapped or another storefront's domain is never modified.
+   */
+  async updateRouteStates(
+    storefrontId: string,
+    updates: readonly Readonly<{
+      id: string;
+      routeState: StorefrontDomainRouteState;
+    }>[],
+  ): Promise<void> {
+    if (updates.length === 0) return;
+    const db = await getDb();
+    const now = new Date().toISOString();
+    const statements: BatchItem<"sqlite">[] = updates.map((entry) =>
+      db
+        .update(storefrontDomains)
+        .set({ routeState: entry.routeState, updatedAt: now })
+        .where(
+          and(
+            eq(storefrontDomains.id, entry.id),
+            eq(storefrontDomains.storefrontId, storefrontId),
+            isNull(storefrontDomains.deletedAt),
+            isNotNull(storefrontDomains.routePath),
+          ),
+        ),
+    );
+    await db.batch(
+      statements as [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]],
     );
   },
   /**
@@ -169,7 +211,11 @@ export const storefrontDomainDal = {
     const db = await getDb();
     const updated = await db
       .update(storefrontDomains)
-      .set({ routePath: data.routePath, updatedAt: new Date().toISOString() })
+      .set({
+        routePath: data.routePath,
+        routeState: data.routePath ? "ok" : null,
+        updatedAt: new Date().toISOString(),
+      })
       .where(
         and(
           eq(storefrontDomains.id, data.id),
@@ -192,6 +238,7 @@ export const storefrontDomainDal = {
     await db.insert(storefrontDomains).values({
       ...data,
       routePath: data.routePath ?? null,
+      routeState: data.routePath ? "ok" : null,
       cloudflareDomainId: null,
       isPrimary: false,
       status: "pending",

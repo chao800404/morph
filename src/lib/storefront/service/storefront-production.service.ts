@@ -157,11 +157,11 @@ function isDeclaredClientFile(
  */
 function subdomainRedirect(
   url: URL,
-  target: Readonly<{ host: string; path: string }>,
+  target: Readonly<{ status: 301 | 302; host: string; path: string }>,
 ): Response {
   const port = url.port ? `:${url.port}` : "";
   return new Response(null, {
-    status: 301,
+    status: target.status,
     headers: {
       Location: `${url.protocol}//${target.host}${port}${target.path}${url.search}`,
       "Cache-Control": "no-store",
@@ -457,6 +457,44 @@ export class StorefrontProductionService {
    * a GET or HEAD of a path that is neither Core's nor one of the release's
    * own files: those are answered where they are, on every host.
    */
+  /**
+   * Extracts page route patterns from the active build's `routeManifestJson`,
+   * or `undefined` for legacy / unreadable / errored manifests (falling back
+   * to Rule 5).
+   */
+  private routePathsForManifest(
+    routeManifestJson: string | null | undefined,
+  ): readonly string[] | undefined {
+    if (!routeManifestJson) return undefined;
+    try {
+      const parsed = JSON.parse(routeManifestJson) as {
+        status?: unknown;
+        pages?: unknown;
+      };
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        (parsed.status !== undefined && parsed.status !== "ok") ||
+        !Array.isArray(parsed.pages)
+      ) {
+        return undefined;
+      }
+      const paths: string[] = [];
+      for (const page of parsed.pages) {
+        if (
+          page &&
+          typeof page === "object" &&
+          typeof (page as { path?: unknown }).path === "string"
+        ) {
+          paths.push((page as { path: string }).path);
+        }
+      }
+      return paths.length > 0 ? paths : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async subdomainResolution(
     request: Request,
     url: URL,
@@ -468,10 +506,20 @@ export class StorefrontProductionService {
     if (isReservedMappedRoutePath(url.pathname)) return none;
     if (reads && isDeclaredClientFile(url.pathname, resolved)) return none;
     let mappings: readonly { hostname: string; routePath: string }[];
+    let routePaths: readonly string[] | undefined;
     if (resolved.routePath) {
       mappings = [
         { hostname: resolved.hostname, routePath: resolved.routePath },
       ];
+      // Never let Rule 7 redirect a subtree client asset (e.g. `/logo.png` ->
+      // `/member/logo.png`) even if the manifest declares a root catch-all.
+      const rewrittenCandidate =
+        url.pathname === "/"
+          ? resolved.routePath
+          : `${resolved.routePath}${url.pathname}`;
+      if (!(reads && isDeclaredClientFile(rewrittenCandidate, resolved))) {
+        routePaths = this.routePathsForManifest(resolved.routeManifestJson);
+      }
     } else {
       const domains = this.options.resolverDeps?.domainDal ?? storefrontDomainDal;
       mappings =
@@ -479,6 +527,8 @@ export class StorefrontProductionService {
     }
     return resolveSubdomainMapping(resolved.hostname, url.pathname, mappings, {
       method: request.method,
+      primaryHostname: resolved.primaryHostname,
+      routePaths,
     });
   }
 
@@ -510,6 +560,12 @@ export class StorefrontProductionService {
     }
     if (isRootServiceWorkerRequest(request, url.pathname)) {
       return retireRootServiceWorker();
+    }
+    if (resolved.routePath && resolved.routeState === "missing") {
+      return errorResponse(
+        404,
+        `Mapped route "${resolved.routePath}" is not present in the active release.`,
+      );
     }
 
     // A page subdomain is decided here: below Core's own `/__morph`, above
