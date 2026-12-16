@@ -519,12 +519,10 @@ export const storefrontCollectionItemDal = {
       ).bind(storefrontId, path),
     ]);
     const theme = (themeResult?.results ?? [])[0] as
-      | { themeId: string; sourceGeneration: number | null }
-      | undefined;
+      { themeId: string; sourceGeneration: number | null } | undefined;
     if (!theme || typeof theme.sourceGeneration !== "number") return null;
     const file = (fileResult?.results ?? [])[0] as
-      | { content: string | null }
-      | undefined;
+      { content: string | null } | undefined;
     return {
       themeId: theme.themeId,
       sourceGeneration: theme.sourceGeneration,
@@ -618,13 +616,17 @@ export const storefrontCollectionItemDal = {
         },
       );
     } catch (error) {
-      if (!(error instanceof Error && error.message === COLLECTION_KEY_UNIQUE)) {
+      if (!(
+        error instanceof Error && error.message === COLLECTION_KEY_UNIQUE
+      )) {
         throw error;
       }
     }
     const created = await this.findCollectionByKey(data.storefrontId, data.key);
     if (!created) {
-      throw new Error("COLLECTION_ROW_MISSING: the collection row was not created.");
+      throw new Error(
+        "COLLECTION_ROW_MISSING: the collection row was not created.",
+      );
     }
     return created;
   },

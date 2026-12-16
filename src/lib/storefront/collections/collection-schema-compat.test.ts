@@ -49,7 +49,10 @@ describe("judgeCollectionSchemaChange", () => {
     [
       "the collection's label and path",
       declaration({ a: { type: "text" } }),
-      declaration({ a: { type: "text" } }, { label: "Cases", path: "/w/[slug]" }),
+      declaration(
+        { a: { type: "text" } },
+        { label: "Cases", path: "/w/[slug]" },
+      ),
     ],
     [
       "a new select option",
@@ -75,18 +78,24 @@ describe("judgeCollectionSchemaChange", () => {
       "a new row field",
       declaration({ a: { type: "array", fields: { n: { type: "text" } } } }),
       declaration({
-        a: { type: "array", fields: { n: { type: "text" }, m: { type: "url" } } },
+        a: {
+          type: "array",
+          fields: { n: { type: "text" }, m: { type: "url" } },
+        },
       }),
     ],
-  ])("accepts %s even when the field is in use", (_name, accepted, declared) => {
-    expect(
-      judgeCollectionSchemaChange(
-        accepted,
-        declared,
-        usedBy({ a: "x" }, { a: "x" }),
-      ),
-    ).toEqual({ compatible: true, changed: true });
-  });
+  ])(
+    "accepts %s even when the field is in use",
+    (_name, accepted, declared) => {
+      expect(
+        judgeCollectionSchemaChange(
+          accepted,
+          declared,
+          usedBy({ a: "x" }, { a: "x" }),
+        ),
+      ).toEqual({ compatible: true, changed: true });
+    },
+  );
 
   it("accepts removing a field nothing in use holds", () => {
     expect(
@@ -145,7 +154,11 @@ describe("judgeCollectionSchemaChange", () => {
     ["text to url", { type: "text" }, { type: "url" }],
     ["url to link", { type: "url" }, { type: "link" }],
     ["image to video", { type: "image" }, { type: "video" }],
-    ["text to a list", { type: "text" }, { type: "array", fields: { n: { type: "text" } } }],
+    [
+      "text to a list",
+      { type: "text" },
+      { type: "array", fields: { n: { type: "text" } } },
+    ],
   ])("refuses a type change, %s, in use or not", (_name, before, after) => {
     expect(
       judgeCollectionSchemaChange(
@@ -161,7 +174,10 @@ describe("judgeCollectionSchemaChange", () => {
 
   it.each<[string, ThemeContentFieldDefinition]>([
     ["a row field removed", { type: "array", fields: { m: { type: "text" } } }],
-    ["a row field's type changed", { type: "array", fields: { n: { type: "number" } } }],
+    [
+      "a row field's type changed",
+      { type: "array", fields: { n: { type: "number" } } },
+    ],
   ])("refuses %s", (_name, after) => {
     expect(
       judgeCollectionSchemaChange(
@@ -181,10 +197,9 @@ describe("judgeCollectionSchemaChange", () => {
       declaration({ a: { type: "number" } }),
       usedBy({ b: "x" }),
     );
-    expect(verdict.compatible ? [] : verdict.problems.map((p) => p.kind)).toEqual([
-      "type-changed",
-      "field-removed-in-use",
-    ]);
+    expect(
+      verdict.compatible ? [] : verdict.problems.map((p) => p.kind),
+    ).toEqual(["type-changed", "field-removed-in-use"]);
   });
 });
 

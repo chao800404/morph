@@ -32,9 +32,15 @@ afterAll(async () => {
 });
 
 const run = (sql: string, ...args: unknown[]) =>
-  harness.d1.prepare(sql).bind(...args).run();
+  harness.d1
+    .prepare(sql)
+    .bind(...args)
+    .run();
 const first = <T>(sql: string, ...args: unknown[]) =>
-  harness.d1.prepare(sql).bind(...args).first<T>();
+  harness.d1
+    .prepare(sql)
+    .bind(...args)
+    .first<T>();
 
 let storefrontId = "";
 let themeId = "";
@@ -94,7 +100,11 @@ const CASES = (extra = "") =>
 const file = (...collections: string[]) =>
   `export const collections = {\n${collections.join("\n")}\n};\n`;
 
-const create = (slug: string, data: Record<string, unknown> = { title: slug }, publish = false) =>
+const create = (
+  slug: string,
+  data: Record<string, unknown> = { title: slug },
+  publish = false,
+) =>
   service.createItem(storefrontId, {
     collection: "cases",
     slug,
@@ -128,7 +138,10 @@ describe("the declaration the admin reads (B4)", () => {
       entries: [],
       themeId,
     });
-    await run("UPDATE storefronts SET active_theme_id = NULL WHERE id = ?1", storefrontId);
+    await run(
+      "UPDATE storefronts SET active_theme_id = NULL WHERE id = ?1",
+      storefrontId,
+    );
     expect(await service.overview(storefrontId)).toMatchObject({
       file: "absent",
       entries: [],
@@ -144,7 +157,9 @@ describe("the declaration the admin reads (B4)", () => {
     expect(overview.entries).toMatchObject([
       { key: "cases", label: "案例", state: { kind: "ready" }, stored: true },
     ]);
-    expect(Object.keys(overview.entries[0]!.declaration!.fields)).toContain("year");
+    expect(Object.keys(overview.entries[0]!.declaration!.fields)).toContain(
+      "year",
+    );
     // And it can be written, which accepts the new declaration.
     await create("b", { title: "b", year: 2026 });
     expect(
@@ -157,7 +172,10 @@ describe("the declaration the admin reads (B4)", () => {
 
   it("isolates a collection declared wrongly; the others stay usable", async () => {
     await declare(
-      file(CASES(), `news: { label: "News", fields: { body: { type: "richtext" } } },`),
+      file(
+        CASES(),
+        `news: { label: "News", fields: { body: { type: "richtext" } } },`,
+      ),
     );
     expect(await states()).toEqual({ cases: "ready", news: "invalid" });
     await expect(create("a")).resolves.toMatchObject({ version: 1 });
@@ -311,7 +329,9 @@ describe("a declaration change against the accepted one (B3)", () => {
 
 describe("item writes", () => {
   beforeEach(async () => {
-    await declare(file(CASES(`year: { type: "number", label: "年份", min: 2000 },`)));
+    await declare(
+      file(CASES(`year: { type: "number", label: "年份", min: 2000 },`)),
+    );
   });
 
   it("creates two items, one with a Chinese slug, and lists them", async () => {
@@ -364,7 +384,9 @@ describe("item writes", () => {
 
   it("does not judge a stored value again when its limits change, only a changed one", async () => {
     const { id } = await create("a", { title: "A", year: 2001 });
-    await declare(file(CASES(`year: { type: "number", label: "年份", min: 2020 },`)));
+    await declare(
+      file(CASES(`year: { type: "number", label: "年份", min: 2020 },`)),
+    );
     // 2001 is below the new minimum, and stays: only the title is written.
     await expect(
       service.saveItem(storefrontId, {
@@ -439,12 +461,16 @@ describe("item writes", () => {
       code: COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
       errors: { oldUrl: ["/works/a"], newUrl: ["/works/案例二"] },
     });
-    expect((await service.getItem(storefrontId, published.id))?.item).toMatchObject({
+    expect(
+      (await service.getItem(storefrontId, published.id))?.item,
+    ).toMatchObject({
       slug: "a",
       version: 1,
     });
     await expect(rename(true)).resolves.toMatchObject({ version: 2 });
-    expect((await service.getItem(storefrontId, published.id))?.item).toMatchObject({
+    expect(
+      (await service.getItem(storefrontId, published.id))?.item,
+    ).toMatchObject({
       slug: "案例二",
       // The revision marked as published still has the old slug.
       published: { slug: "a" },

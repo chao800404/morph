@@ -88,9 +88,8 @@ vi.mock(
 );
 
 const fns = await import("./storefront-collections.serverFn");
-const { CollectionRefusal } = await import(
-  "@/lib/storefront/service/storefront-collection.service"
-);
+const { CollectionRefusal } =
+  await import("@/lib/storefront/service/storefront-collection.service");
 
 const ITEM = "44444444-4444-4444-8444-444444444444";
 type Result = {
@@ -109,10 +108,18 @@ const reads = {
 } as const;
 const writes = {
   createCollectionItem: { collection: "cases", slug: "a", data: {} },
-  saveCollectionItem: { id: ITEM, slug: "a", data: {}, expectedDraftVersion: 1 },
+  saveCollectionItem: {
+    id: ITEM,
+    slug: "a",
+    data: {},
+    expectedDraftVersion: 1,
+  },
   unpublishCollectionItem: { id: ITEM, expectedDraftVersion: 1 },
   deleteCollectionItem: { id: ITEM, expectedDraftVersion: 1 },
-  deleteRemovedContentCollection: { collection: "cases", confirmation: "cases" },
+  deleteRemovedContentCollection: {
+    collection: "cases",
+    confirmation: "cases",
+  },
 } as const;
 
 beforeEach(() => {
@@ -145,18 +152,21 @@ describe("authorization", () => {
     );
   });
 
-  it.each(Object.entries(reads))("%s is a commerce read", async (name, input) => {
-    const fn = (fns as Record<string, unknown>)[name];
-    expect((fn as { middleware: unknown[] }).middleware).toEqual([
-      { allowed: ["admin", "user"] },
-    ]);
-    spies.role.current = "user";
-    await expect(call(fn, input)).resolves.toBeDefined();
-    spies.role.current = null;
-    await expect(call(fn, input)).rejects.toThrow("AUTH_REQUIRED");
-    spies.role.current = "customer";
-    await expect(call(fn, input)).rejects.toThrow("FORBIDDEN");
-  });
+  it.each(Object.entries(reads))(
+    "%s is a commerce read",
+    async (name, input) => {
+      const fn = (fns as Record<string, unknown>)[name];
+      expect((fn as { middleware: unknown[] }).middleware).toEqual([
+        { allowed: ["admin", "user"] },
+      ]);
+      spies.role.current = "user";
+      await expect(call(fn, input)).resolves.toBeDefined();
+      spies.role.current = null;
+      await expect(call(fn, input)).rejects.toThrow("AUTH_REQUIRED");
+      spies.role.current = "customer";
+      await expect(call(fn, input)).rejects.toThrow("FORBIDDEN");
+    },
+  );
 
   it.each(Object.entries(writes))(
     "%s is administrator-only and touches nothing otherwise",
@@ -210,11 +220,14 @@ describe("input", () => {
     ["deleteCollectionItem", { id: ITEM, expectedDraftVersion: 0 }],
     ["createCollectionItem", { collection: "bad key", slug: "a", data: {} }],
     ["listCollectionItems", { collection: "" }],
-  ])("%s refuses bad input as a failure, before any read", async (name, input) => {
-    const result = await call((fns as Record<string, unknown>)[name], input);
-    expect(result.success).toBe(false);
-    expect(spies.activeStorefront).not.toHaveBeenCalled();
-  });
+  ])(
+    "%s refuses bad input as a failure, before any read",
+    async (name, input) => {
+      const result = await call((fns as Record<string, unknown>)[name], input);
+      expect(result.success).toBe(false);
+      expect(spies.activeStorefront).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("answers", () => {
@@ -236,7 +249,10 @@ describe("answers", () => {
     );
     await expect(
       call(fns.saveCollectionItem, writes.saveCollectionItem),
-    ).resolves.toMatchObject({ success: false, error: COLLECTION_ITEM_CONFLICT });
+    ).resolves.toMatchObject({
+      success: false,
+      error: COLLECTION_ITEM_CONFLICT,
+    });
   });
 
   it.each([

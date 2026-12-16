@@ -42,11 +42,22 @@ afterAll(async () => {
 });
 
 const run = (sql: string, ...args: unknown[]) =>
-  harness.d1.prepare(sql).bind(...args).run();
+  harness.d1
+    .prepare(sql)
+    .bind(...args)
+    .run();
 const first = <T>(sql: string, ...args: unknown[]) =>
-  harness.d1.prepare(sql).bind(...args).first<T>();
+  harness.d1
+    .prepare(sql)
+    .bind(...args)
+    .first<T>();
 const all = async <T>(sql: string, ...args: unknown[]) =>
-  (await harness.d1.prepare(sql).bind(...args).all<T>()).results;
+  (
+    await harness.d1
+      .prepare(sql)
+      .bind(...args)
+      .all<T>()
+  ).results;
 
 let storefrontId = "";
 let themeId = "";
@@ -381,7 +392,10 @@ describe("saveItem", () => {
 
   it("moves the accepted declaration on in the same batch, by CAS", async () => {
     const { id } = await create("a");
-    const next = { ...SCHEMA, fields: { ...SCHEMA.fields, more: { type: "url" } } };
+    const next = {
+      ...SCHEMA,
+      fields: { ...SCHEMA.fields, more: { type: "url" } },
+    };
     await save(id, { basis: { ...basis, accept: { schema: next } } });
     expect((await state()).collection).toMatchObject({
       accepted_schema: JSON.stringify(next),
@@ -437,7 +451,10 @@ describe("saveItem", () => {
   it("freezes the slug in each revision, so a rename does not reach an older one", async () => {
     const { id } = await create("a", { publish: true });
     await save(id, { slug: "b", slugKey: "b" });
-    const revisions = (await state()).revisions as Array<{ version: number; slug: string }>;
+    const revisions = (await state()).revisions as Array<{
+      version: number;
+      slug: string;
+    }>;
     expect(revisions.map((r) => [r.version, r.slug])).toEqual([
       [1, "a"],
       [2, "b"],
@@ -604,12 +621,15 @@ describe("unpublishItem", () => {
       tombstoneVersion: null,
     });
     const after = await state();
-    expect(after.items.map((item) => (item as { status: string }).status)).toEqual([
-      "archived",
-      "archived",
-    ]);
+    expect(
+      after.items.map((item) => (item as { status: string }).status),
+    ).toEqual(["archived", "archived"]);
     // Nothing is deleted, and archived items leave the list.
-    expect(after.items.every((item) => (item as { deleted_at: null }).deleted_at === null)).toBe(true);
+    expect(
+      after.items.every(
+        (item) => (item as { deleted_at: null }).deleted_at === null,
+      ),
+    ).toBe(true);
     expect(
       (
         await dal.listItems({
@@ -689,13 +709,11 @@ describe("what the live site serves", () => {
   }
 
   const revisionIdOf = async (itemId: string, version: number) =>
-    (
-      await first<{ id: string }>(
-        "SELECT id FROM storefront_collection_item_revisions WHERE item_id = ?1 AND version = ?2",
-        itemId,
-        version,
-      )
-    )!.id;
+    (await first<{ id: string }>(
+      "SELECT id FROM storefront_collection_item_revisions WHERE item_id = ?1 AND version = ?2",
+      itemId,
+      version,
+    ))!.id;
 
   it("tells marked-as-published from live, by the active release", async () => {
     const a = await create("a", { publish: true });
@@ -760,14 +778,18 @@ describe("what the live site serves", () => {
       storefrontId,
       basis.collectionId,
     );
-    expect(inUse.filter((entry) => entry.data.title === "live")).toHaveLength(1);
+    expect(inUse.filter((entry) => entry.data.title === "live")).toHaveLength(
+      1,
+    );
   });
 });
 
 describe("listItems", () => {
   it("searches by slug, sorts with a stable tie-breaker, and pages", async () => {
     for (const slug of ["b", "a", "案例二", "c"]) await create(slug);
-    const list = (overrides: Partial<Parameters<typeof dal.listItems>[0]> = {}) =>
+    const list = (
+      overrides: Partial<Parameters<typeof dal.listItems>[0]> = {},
+    ) =>
       dal.listItems({
         storefrontId,
         collectionId: basis.collectionId,
@@ -784,9 +806,9 @@ describe("listItems", () => {
       "c",
       "案例二",
     ]);
-    expect((await list({ query: "案例" })).items.map((item) => item.slug)).toEqual([
-      "案例二",
-    ]);
+    expect(
+      (await list({ query: "案例" })).items.map((item) => item.slug),
+    ).toEqual(["案例二"]);
     // Equal sort values: the id decides, the same way every time.
     await run(
       "UPDATE storefront_collection_items SET updated_at = ?1 WHERE collection_id = ?2",
@@ -819,7 +841,9 @@ describe("softDeleteCollection", () => {
     ).toBe(true);
     expect(await dal.findCollectionByKey(storefrontId, "cases")).toBeNull();
     const after = await state();
-    expect((after.items[0] as { deleted_at: string | null }).deleted_at).not.toBeNull();
+    expect(
+      (after.items[0] as { deleted_at: string | null }).deleted_at,
+    ).not.toBeNull();
     // The key is free again, for an empty collection.
     const again = await dal.ensureCollection({
       storefrontId,
@@ -852,6 +876,8 @@ describe("readWorkspaceFile", () => {
       sourceGeneration: 7,
       content: "export const collections = {};",
     });
-    expect(await dal.readWorkspaceFile(randomUUID(), "src/morph/collections.ts")).toBeNull();
+    expect(
+      await dal.readWorkspaceFile(randomUUID(), "src/morph/collections.ts"),
+    ).toBeNull();
   });
 });

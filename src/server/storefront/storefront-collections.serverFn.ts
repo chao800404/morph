@@ -60,7 +60,9 @@ function answer(scope: string, error: unknown, code: string, fallback: string) {
   if (conflict === COLLECTION_ITEM_SLUG_TAKEN) {
     return fail("Another item of this collection already uses this slug.", {
       error: COLLECTION_ITEM_SLUG_TAKEN,
-      errors: { slug: ["Choose a slug no other item of this collection uses."] },
+      errors: {
+        slug: ["Choose a slug no other item of this collection uses."],
+      },
     });
   }
   if (conflict) {

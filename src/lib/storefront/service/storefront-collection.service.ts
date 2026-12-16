@@ -265,7 +265,8 @@ async function resolve(storefrontId: string): Promise<Resolved> {
     );
   }
   for (const row of rowList) {
-    if (!declaredKeys.has(row.key)) entries.push(stored(row, { kind: "removed" }));
+    if (!declaredKeys.has(row.key))
+      entries.push(stored(row, { kind: "removed" }));
   }
   return {
     overview: {
@@ -302,13 +303,20 @@ export const COLLECTION_READ_ONLY_REASONS: Readonly<
 async function writable(
   storefrontId: string,
   key: string,
-): Promise<{ declaration: CollectionDeclaration; basis: CollectionWriteBasis }> {
+): Promise<{
+  declaration: CollectionDeclaration;
+  basis: CollectionWriteBasis;
+}> {
   const resolved = await resolve(storefrontId);
   const entry = resolved.overview.entries.find((item) => item.key === key);
   if (!entry) {
     throw new CollectionRefusal(COLLECTION_NOT_FOUND, "Collection not found");
   }
-  if (entry.state.kind !== "ready" || !entry.declaration || !resolved.snapshot) {
+  if (
+    entry.state.kind !== "ready" ||
+    !entry.declaration ||
+    !resolved.snapshot
+  ) {
     throw new CollectionRefusal(
       COLLECTION_READ_ONLY,
       entry.state.kind === "ready"

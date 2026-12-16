@@ -66,7 +66,9 @@ describe("normalizeCollectionSlug", () => {
     });
     // 255 ASCII characters are 255 bytes and fit; the same count of CJK
     // characters does not.
-    expect(normalizeCollectionSlug("a".repeat(255))).toMatchObject({ ok: true });
+    expect(normalizeCollectionSlug("a".repeat(255))).toMatchObject({
+      ok: true,
+    });
     expect(normalizeCollectionSlug("a".repeat(256))).toMatchObject({
       ok: false,
     });

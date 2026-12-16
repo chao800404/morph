@@ -38,7 +38,8 @@ const COLLECTION_KEY = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const FIELD_KEY = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 const COLLECTION_PROPERTIES = new Set(["label", "path", "fields"]);
 /** `path` names where one item is shown: a site path with one `[slug]`. */
-const COLLECTION_PATH = /^\/(?:[A-Za-z0-9._~-]+\/)*\[slug\](?:\/[A-Za-z0-9._~-]+)*$/;
+const COLLECTION_PATH =
+  /^\/(?:[A-Za-z0-9._~-]+\/)*\[slug\](?:\/[A-Za-z0-9._~-]+)*$/;
 
 export function isCollectionKey(value: string): boolean {
   return COLLECTION_KEY.test(value);
@@ -54,8 +55,16 @@ export type CollectionDeclaration = Readonly<{
 }>;
 
 export type DeclaredCollection =
-  | Readonly<{ key: string; status: "valid"; declaration: CollectionDeclaration }>
-  | Readonly<{ key: string; status: "invalid"; diagnostics: readonly string[] }>;
+  | Readonly<{
+      key: string;
+      status: "valid";
+      declaration: CollectionDeclaration;
+    }>
+  | Readonly<{
+      key: string;
+      status: "invalid";
+      diagnostics: readonly string[];
+    }>;
 
 export type CollectionsDeclarationFileError = Readonly<{
   message: string;
@@ -278,7 +287,11 @@ function fileError(error: unknown): CollectionsDeclarationFileError {
 
 const invalidFile = (
   error: CollectionsDeclarationFileError,
-): CollectionsDeclarationResult => ({ file: "invalid", error, collections: [] });
+): CollectionsDeclarationResult => ({
+  file: "invalid",
+  error,
+  collections: [],
+});
 
 /**
  * Reads `src/morph/collections.ts`. `source` is the file's text; null or

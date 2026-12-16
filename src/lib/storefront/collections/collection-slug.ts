@@ -42,11 +42,7 @@ export function utf8ByteLength(value: string): number {
  * be two items writing one output file on a case-insensitive file system.
  */
 export function collectionSlugKey(slug: string): string {
-  return slug
-    .normalize("NFC")
-    .toUpperCase()
-    .toLowerCase()
-    .normalize("NFC");
+  return slug.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
 }
 
 export type NormalizedCollectionSlug = Readonly<{
