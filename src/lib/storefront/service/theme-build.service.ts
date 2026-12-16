@@ -265,13 +265,22 @@ export class ThemeBuildService {
         );
 
         if (revision) {
+          // `revision` is not materialized: of one stored as blobs its
+          // snapshot is empty. The declaration is read through the store, so
+          // this hash is the one the build itself records and a Theme that
+          // declares collections reuses its builds too.
           const contentSnapshot = options.contentPublicationId
             ? await this.dal.readBuildContentSnapshot({
                 storefrontId: options.storefrontId,
                 themeId: options.themeId,
                 contentPublicationId: options.contentPublicationId,
                 collectionsDeclarationSource:
-                  collectionsDeclarationSourceOf(revision),
+                  await this.revisionStore.readRevisionTextFile(
+                    options.storefrontId,
+                    options.themeId,
+                    options.sourceRevisionId,
+                    COLLECTIONS_DECLARATION_PATH,
+                  ),
               })
             : undefined;
           const computed = this.materializer({

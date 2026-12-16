@@ -361,6 +361,21 @@ export interface ThemeRevisionStore {
     revisionId: string,
   ): Promise<StorefrontThemeRevisionDTO>;
 
+  /**
+   * One text file of an immutable revision, by its path: its content, or
+   * null when the revision holds no text file there.
+   *
+   * For a reader that needs one file and not the build's whole snapshot: of a
+   * revision stored as blobs only that file's blob is read.
+   * `getRevision().snapshot` is not this: it is empty for such a revision.
+   */
+  readRevisionTextFile(
+    storefrontId: string,
+    themeId: string,
+    revisionId: string,
+    path: string,
+  ): Promise<string | null>;
+
   listRevisions(
     storefrontId: string,
     themeId: string,

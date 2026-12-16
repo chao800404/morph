@@ -12,6 +12,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { openMigratedD1 } from "@/lib/test-utils/real-d1";
+import { createD1ThemeRevisionStore } from "../storage/d1-theme-storage";
+import { persistThemeSourceRevisionBlobs } from "../storage/theme-source-revision-manifest";
+import type { ThemeSourceBlobStore } from "../storage/theme-storage.types";
 import { withThemeStartBuildIdentity } from "../compiler/theme-morph-sdk";
 import { withThemeWorkerGuardIdentity } from "../compiler/theme-worker-guard-version";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
@@ -816,18 +819,86 @@ describe("rollback and collection items", () => {
 
   it("answers a release's collection reads from that release alone, by its own source's declaration", async () => {
     const site = await seedSite();
-    await run(
-      "UPDATE storefront_theme_revisions SET snapshot = ?2 WHERE id = ?1",
-      site.sourceRevisionId,
-      JSON.stringify([
-        { path: COLLECTIONS_DECLARATION_PATH, content: DECLARATION },
-      ]),
+    // The revision as a publish makes it: its files are blobs its manifest
+    // names, and its D1 row holds none (`snapshot` is `[]`).
+    const blobs = new Map<string, Uint8Array>();
+    const blobStore: ThemeSourceBlobStore = {
+      async putImmutable(blob) {
+        blobs.set(
+          blob.digest,
+          typeof blob.content === "string"
+            ? new TextEncoder().encode(blob.content)
+            : blob.content,
+        );
+      },
+      getImmutable: async (digest) => blobs.get(digest) ?? null,
+    };
+    const manifest = await persistThemeSourceRevisionBlobs(
+      [
+        {
+          path: COLLECTIONS_DECLARATION_PATH,
+          content: DECLARATION,
+          mimeType: "text/typescript",
+          isEntry: false,
+        } as never,
+        {
+          path: "src/pages/index.astro",
+          content: "<h1>Home</h1>",
+          mimeType: "text/plain",
+          isEntry: true,
+        } as never,
+      ],
+      blobStore,
     );
+    await run(
+      "UPDATE storefront_theme_revisions SET snapshot = '[]', source_manifest = ?2 WHERE id = ?1",
+      site.sourceRevisionId,
+      JSON.stringify(manifest),
+    );
+    const revisions = createD1ThemeRevisionStore({ blobStore });
+    expect(
+      (
+        await revisions.getRevision(
+          site.storefrontId,
+          site.themeId,
+          site.sourceRevisionId,
+        )
+      )?.snapshot,
+    ).toEqual([]);
+    expect(
+      await revisions.readRevisionTextFile(
+        site.storefrontId,
+        site.themeId,
+        site.sourceRevisionId,
+        COLLECTIONS_DECLARATION_PATH,
+      ),
+    ).toBe(DECLARATION);
+    expect(
+      await revisions.readRevisionTextFile(
+        site.storefrontId,
+        site.themeId,
+        site.sourceRevisionId,
+        "src/morph/absent.ts",
+      ),
+    ).toBeNull();
+    const withRevisions = (storefrontId: string) => ({
+      readDeclarationSource: (source: {
+        themeId: string;
+        sourceRevisionId: string;
+      }) =>
+        revisions.readRevisionTextFile(
+          storefrontId,
+          source.themeId,
+          source.sourceRevisionId,
+          COLLECTIONS_DECLARATION_PATH,
+        ),
+    });
     const read = (release: { releaseId: string; publicationId: string }) =>
       storefrontThemeBuildDal.readReleaseCollections({
         storefrontId: site.storefrontId,
         releaseId: release.releaseId,
         publicationId: release.publicationId,
+        ...withRevisions(site.storefrontId),
       });
     const a = await createItem(site, "a");
     await createItem(site, "draft-only", { publish: false });
@@ -860,6 +931,7 @@ describe("rollback and collection items", () => {
         storefrontId: other.storefrontId,
         releaseId: releaseA.releaseId,
         publicationId: releaseA.publicationId,
+        ...withRevisions(other.storefrontId),
       }),
     ).toBeNull();
   });

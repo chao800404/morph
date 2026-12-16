@@ -1,5 +1,4 @@
 import {
-  COLLECTIONS_DECLARATION_PATH,
   parseCollectionsDeclaration,
 } from "../collections/collection-declaration";
 import type { StorefrontCollectionsContent } from "../collections/collection-read";
@@ -106,6 +105,17 @@ export const storefrontThemeBuildDal = {
     storefrontId: string;
     releaseId: string;
     publicationId: string | null;
+    /**
+     * The text of `src/morph/collections.ts` in the release's source
+     * revision, through the revision store
+     * (`ThemeRevisionStore.readRevisionTextFile`); null when the revision has
+     * no such file. Never `getRevision().snapshot`, which is empty for a
+     * revision stored as blobs.
+     */
+    readDeclarationSource(source: {
+      themeId: string;
+      sourceRevisionId: string;
+    }): Promise<string | null>;
   }): Promise<StorefrontCollectionsContent | null> {
     if (!data.publicationId) return null;
     const key = `${data.storefrontId}:${data.releaseId}`;
@@ -134,32 +144,22 @@ export const storefrontThemeBuildDal = {
     if (!release || release.contentPublicationId !== data.publicationId) {
       return null;
     }
-    const [revision, publication] = await Promise.all([
-      this.getRevision(
-        data.storefrontId,
-        release.themeId,
-        release.sourceRevisionId,
-      ),
+    const [declarationSource, publication] = await Promise.all([
+      data.readDeclarationSource({
+        themeId: release.themeId,
+        sourceRevisionId: release.sourceRevisionId,
+      }),
       storefrontContentPublicationDal.getById(
         data.storefrontId,
         data.publicationId,
       ),
     ]);
-    if (!revision || !publication) return null;
-    const declaration = revision.snapshot.find(
-      (file) => file.path === COLLECTIONS_DECLARATION_PATH,
-    );
+    if (!publication) return null;
     const collections = projectCollectionEntries(
       await storefrontContentPublicationDal.readCollectionEntriesForDraft({
         publication,
       }),
-      parseCollectionsDeclaration(
-        declaration &&
-          declaration.encoding !== "binary" &&
-          typeof declaration.content === "string"
-          ? declaration.content
-          : null,
-      ),
+      parseCollectionsDeclaration(declarationSource),
     );
     releaseCollections.set(key, {
       publicationId: data.publicationId,

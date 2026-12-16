@@ -225,10 +225,26 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
     },
     // A release's published collection entries, for morph.collections.
     collectionPorts: {
-      getReleaseCollections: async (input) =>
-        (
-          await import("@/lib/storefront/dal/storefront-theme-build.dal")
-        ).storefrontThemeBuildDal.readReleaseCollections(input),
+      getReleaseCollections: async (input) => {
+        const [{ storefrontThemeBuildDal }, { themeRevisionStore }, declaration] =
+          await Promise.all([
+            import("@/lib/storefront/dal/storefront-theme-build.dal"),
+            import("@/lib/storefront/storage/theme-storage.server"),
+            import("@/lib/storefront/collections/collection-declaration"),
+          ]);
+        return storefrontThemeBuildDal.readReleaseCollections({
+          ...input,
+          // Through the revision store: a revision stored as blobs holds no
+          // file in its D1 row.
+          readDeclarationSource: (source) =>
+            themeRevisionStore.readRevisionTextFile(
+              input.storefrontId,
+              source.themeId,
+              source.sourceRevisionId,
+              declaration.COLLECTIONS_DECLARATION_PATH,
+            ),
+        });
+      },
     },
     // Library media referenced by the live release, served to anonymous
     // visitors. The CMS `/assets` route needs a session, which a storefront
