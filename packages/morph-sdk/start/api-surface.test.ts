@@ -58,6 +58,7 @@ import type {
   MorphProductListParams,
   MorphProductResult,
   MorphStoreContext,
+  StaffAsset,
 } from "../src/index";
 import * as start from "./index";
 
@@ -66,6 +67,7 @@ const CORE_RUNTIME_EXPORTS = [
   "auth",
   "createMorph",
   "isMorphError",
+  "storage",
 ];
 const START_RUNTIME_EXPORTS = [
   ...CORE_RUNTIME_EXPORTS,
@@ -127,6 +129,15 @@ describe("@morph/sdk public surface", () => {
       "getViewer",
       "signInUrl",
       "signOut",
+    ]);
+    expect(Object.keys(core.storage).sort()).toEqual([
+      "delete",
+      "get",
+      "list",
+      "put",
+      "restore",
+      "uploadId",
+      "url",
     ]);
   });
 
@@ -191,6 +202,30 @@ describe("@morph/sdk public surface", () => {
       () => Promise<{ id: string } | null>
     >();
     expectTypeOf(core.auth.signOut).toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf(core.storage.uploadId).toEqualTypeOf<
+      () => `${string}-${string}-${string}-${string}-${string}`
+    >();
+    expectTypeOf(core.storage.put).toEqualTypeOf<
+      (blob: Blob, uploadId: string) => Promise<StaffAsset>
+    >();
+    expectTypeOf(core.storage.list).toEqualTypeOf<
+      (options?: {
+        after?: string;
+        deleted?: boolean;
+      }) => Promise<{ items: StaffAsset[]; next: string | null }>
+    >();
+    expectTypeOf(core.storage.delete).toEqualTypeOf<
+      (file: StaffAsset) => Promise<void>
+    >();
+    expectTypeOf(core.storage.restore).toEqualTypeOf<
+      (file: StaffAsset) => Promise<void>
+    >();
+    expectTypeOf(core.storage.url).toEqualTypeOf<
+      (id: string) => Promise<string>
+    >();
+    expectTypeOf(core.storage.get).toEqualTypeOf<
+      (id: string) => Promise<Response>
+    >();
     // Named so the type list above is used; a removed type fails the import.
     expectTypeOf<
       [
@@ -214,6 +249,7 @@ describe("@morph/sdk/start public surface", () => {
     expect(start.MorphError).toBe(core.MorphError);
     expect(start.isMorphError).toBe(core.isMorphError);
     expect(start.auth).toBe(core.auth);
+    expect(start.storage).toBe(core.storage);
   });
 
   it("keeps the request-scoped reader's methods and the header name", () => {

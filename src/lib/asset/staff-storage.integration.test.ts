@@ -17,6 +17,10 @@ import {
   dispatchApi,
   type StaffPrincipal,
 } from "../storefront/service/storefront-api";
+import {
+  authorizeStaff,
+  staffRequest,
+} from "../storefront/service/staff-access";
 let bucket: R2Bucket;
 let proxy: Awaited<ReturnType<typeof getPlatformProxy>> | null = null;
 let dir = "";
@@ -428,4 +432,244 @@ it("denies uploads before storage on missing length, missing scope or preview",a
  expect((await dispatchApi(source(),{storefrontId:"none",audit,preview:true})).status).toBe(403);
  expect((await dispatchApi(source(),{storefrontId:"none",audit,verify:async()=>({kind:"cookie",credentialId:"fixture",storefrontId:"none",subject:"x",expiresAt:Date.now()+60000,scopes:["storage:read"]})})).status).toBe(403);
  expect(await usage("none")).toBe(0);
+});
+
+describe("staff storage with real PR-2 staff sign-in on D1", () => {
+  const app = "https://admin.example.test";
+  const host = "member-files.example.test";
+  const staffOrigin = "https://" + host;
+  const staffEndpoint = staffOrigin + "/__morph/api/v1/storage/";
+  const site = "staff-signed-site";
+  const session = {
+    id: "storage-staff-session",
+    userId: "storage-staff-admin",
+    token: "storage-staff-session-token",
+  };
+  const send = (request: Request) => staffRequest(request, site, app);
+
+  beforeAll(async () => {
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
+    await d1.batch([
+      d1
+        .prepare(
+          "INSERT INTO users (id,name,email,role,updated_at) VALUES (?,?,?,'admin',?)",
+        )
+        .bind(session.userId, "Storage Admin", "storage-admin@example.test", now),
+      d1
+        .prepare(
+          "INSERT INTO sessions (id,user_id,token,expires_at,updated_at) VALUES (?,?,?,?,?)",
+        )
+        .bind(session.id, session.userId, session.token, now + 86400000, now),
+      d1
+        .prepare(
+          "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES (?,'storage-channel','Storage Site','published',?,?)",
+        )
+        .bind(site, iso, iso),
+      d1
+        .prepare(
+          "INSERT INTO storefront_domains (id,storefront_id,hostname,status,created_at,updated_at) VALUES ('storage-domain',?,?,'active',?,?)",
+        )
+        .bind(site, host, iso, iso),
+    ]);
+  });
+
+  async function signIn(): Promise<string> {
+    const begin = await send(
+      new Request(staffOrigin + "/__morph/staff-auth/begin?return=/member", {
+        headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+      }),
+    );
+    expect(begin.status).toBe(303);
+    const binder = begin.headers.getSetCookie()[0]!.split(";")[0]!;
+    const confirmUrl = begin.headers.get("location")!;
+    const confirmPage = await authorizeStaff(
+      new Request(confirmUrl),
+      app,
+      session,
+    );
+    const proof = (await confirmPage.text()).match(
+      /name="proof" value="([a-f0-9]+)"/,
+    )?.[1];
+    expect(proof).toBeTruthy();
+    const confirmed = await authorizeStaff(
+      new Request(confirmUrl, {
+        method: "POST",
+        headers: { origin: app },
+        body: new URLSearchParams({ proof: proof! }),
+      }),
+      app,
+      session,
+    );
+    expect(confirmed.status).toBe(303);
+    const redeemUrl = confirmed.headers.get("location")!;
+    const redeemed = await send(
+      new Request(redeemUrl, { headers: { cookie: binder } }),
+    );
+    expect(redeemed.status).toBe(303);
+    const grant = redeemed.headers
+      .getSetCookie()
+      .map((entry) => entry.split(";")[0]!)
+      .find((entry) => entry.startsWith("__Host-morph-staff="));
+    expect(grant).toBeTruthy();
+    return grant!;
+  }
+
+  function authedHeaders(cookie: string) {
+    return {
+      cookie,
+      origin: staffOrigin,
+      "X-Morph-Request": "1",
+    };
+  }
+
+  it("enforces real D1 staff grants across upload, private signed download, retention, sign-out and ban", async () => {
+    const unauthed = await send(
+      new Request(staffEndpoint + "put", {
+        method: "PUT",
+        headers: {
+          origin: staffOrigin,
+          "X-Morph-Request": "1",
+          "content-type": "image/png",
+          "content-length": String(png.length),
+          "x-morph-upload-id": "unauthed-1",
+          "x-morph-sha256": digest(png),
+        },
+        body: png,
+      }),
+    );
+    expect(unauthed.status).toBe(401);
+    expect(await usage(site)).toBe(0);
+
+    const grant = await signIn();
+
+    const uploaded = await send(
+      new Request(staffEndpoint + "put", {
+        method: "PUT",
+        headers: {
+          ...authedHeaders(grant),
+          "content-type": "image/png",
+          "content-length": String(png.length),
+          "x-morph-upload-id": "signed-in-1",
+          "x-morph-sha256": digest(png),
+        },
+        body: png,
+      }),
+    );
+    expect(uploaded.status).toBe(201);
+    expect(uploaded.headers.get("cache-control")).toBe("private, no-store");
+    const asset = (await uploaded.json()) as {
+      id: string;
+      version: number;
+      bytes: number;
+      mime: string;
+    };
+    expect(asset.bytes).toBe(32);
+    expect(asset.version).toBe(1);
+    expect(await usage(site)).toBe(32);
+
+    // Wrong host with the real grant cookie is rejected.
+    const wrongHost = await send(
+      new Request("https://other-host.example.test/__morph/api/v1/storage/list", {
+        headers: {
+          cookie: grant,
+          origin: "https://other-host.example.test",
+          "X-Morph-Request": "1",
+        },
+      }),
+    );
+    expect(wrongHost.status).toBe(401);
+
+    const listed = await send(
+      new Request(staffEndpoint + "list", { headers: authedHeaders(grant) }),
+    );
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({ items: [asset], next: null });
+
+    const signedRes = await send(
+      new Request(staffEndpoint + "url?id=" + asset.id, {
+        headers: authedHeaders(grant),
+      }),
+    );
+    expect(signedRes.status).toBe(200);
+    const { url } = (await signedRes.json()) as { url: string };
+    const downloaded = await send(new Request(new URL(url, staffOrigin)));
+    expect(downloaded.status).toBe(200);
+    expect(downloaded.headers.get("cache-control")).toBe("private, no-store");
+    expect(downloaded.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(downloaded.headers.get("cross-origin-resource-policy")).toBe(
+      "same-origin",
+    );
+    expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(png);
+
+    // Soft-delete stops download immediately while still charging quota.
+    const del = await send(
+      new Request(staffEndpoint + "delete?id=" + asset.id + "&version=1", {
+        method: "POST",
+        headers: authedHeaders(grant),
+      }),
+    );
+    expect(del.status).toBe(204);
+    expect((await send(new Request(new URL(url, staffOrigin)))).status).toBe(404);
+    expect(await usage(site)).toBe(32);
+
+    // Restore makes a fresh signed URL work again.
+    const rest = await send(
+      new Request(staffEndpoint + "restore?id=" + asset.id + "&version=2", {
+        method: "POST",
+        headers: authedHeaders(grant),
+      }),
+    );
+    expect(rest.status).toBe(204);
+    const freshUrl = (
+      (await (
+        await send(
+          new Request(staffEndpoint + "url?id=" + asset.id, {
+            headers: authedHeaders(grant),
+          }),
+        )
+      ).json()) as { url: string }
+    ).url;
+    expect(
+      (await send(new Request(new URL(freshUrl, staffOrigin)))).status,
+    ).toBe(200);
+
+    // Sign-out immediately revokes the grant for storage endpoints.
+    const signOut = await send(
+      new Request(staffOrigin + "/__morph/api/v1/auth/sign-out", {
+        method: "POST",
+        headers: authedHeaders(grant),
+      }),
+    );
+    expect(signOut.status).toBe(204);
+    expect(
+      (
+        await send(
+          new Request(staffEndpoint + "list", { headers: authedHeaders(grant) }),
+        )
+      ).status,
+    ).toBe(401);
+
+    // Banning the admin immediately revokes a newly issued grant before quota reservation.
+    const grant2 = await signIn();
+    await d1
+      .prepare("UPDATE users SET banned = 1 WHERE id = ?")
+      .bind(session.userId)
+      .run();
+    const afterBan = await send(
+      new Request(staffEndpoint + "put", {
+        method: "PUT",
+        headers: {
+          ...authedHeaders(grant2),
+          "content-type": "image/png",
+          "content-length": String(png.length),
+          "x-morph-upload-id": "banned-upload",
+          "x-morph-sha256": digest(png),
+        },
+        body: png,
+      }),
+    );
+    expect(afterBan.status).toBe(401);
+    expect(await usage(site)).toBe(32);
+  });
 });

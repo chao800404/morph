@@ -519,6 +519,13 @@
       "when": 1797412691507,
       "tag": "0087_storefront_domain_route_path",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "6",
+      "when": 1797421993381,
+      "tag": "0088_staff_storage",
+      "breakpoints": true
     }
   ]
 }
