@@ -24,6 +24,8 @@ import {
   themeToolchainById,
   unregisteredToolchainRefusal,
 } from "../theme-framework/theme-toolchains";
+import type { ThemeToolchain } from "../theme-framework/theme-toolchains";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
 import { THEME_FRAMEWORK_ROUTES } from "../theme-framework/theme-routes";
 import { normalizeThemeDependencyMap } from "./theme-dependency-policy";
 import {
@@ -82,6 +84,12 @@ export function normalizeRevisionSnapshot(
     framework?: string | null;
     /** The server's Astro switch; see `MaterializeThemeBuildInputParams`. */
     astroThemes?: boolean;
+    /**
+     * The toolchain the build records, which a native plan is made for.
+     * Absent (or for another framework), the one the revision's own files
+     * choose (`selectThemeToolchain`), which is what a new build records.
+     */
+    toolchain?: ThemeToolchain | null;
   } = {},
 ): {
   files: ThemeCompilerFile[];
@@ -372,7 +380,12 @@ export function normalizeRevisionSnapshot(
     // Refused here, before a build is queued, with the plan's own reasons:
     // a configuration Morph cannot build is not something to find out in
     // a container minutes later.
-    const plan = framework.build.native.plan(sortedFiles);
+    const plan = framework.build.native.plan(sortedFiles, {
+      toolchain:
+        options.toolchain && options.toolchain.framework === framework.id
+          ? options.toolchain
+          : selectThemeToolchain(framework.id, sortedFiles),
+    });
     if (!plan.ok) {
       throw new Error(`${plan.message} (source revision ${sourceRevisionId})`);
     }
@@ -431,6 +444,9 @@ export function materializeThemeBuildInput({
       nativeStartBuild,
       framework: build.framework,
       astroThemes,
+      toolchain: build.toolchainId
+        ? themeToolchainById(build.toolchainId)
+        : null,
     });
   // The hash format and toolchain come from the build's record, and only from
   // it: no step re-reads what is "current".
@@ -494,7 +510,9 @@ export function materializeThemeBuildInput({
   // A native build's identity is its framework's pinned toolchain version.
   const nativeIdentity =
     buildMode === "native"
-      ? themeFramework(framework, { astroThemes }).build.native.compilerIdentity()
+      ? themeFramework(framework, { astroThemes }).build.native.compilerIdentity(
+          recordedToolchain ?? undefined,
+        )
       : null;
   // A platform build is a TanStack Start build (Astro is native only), and its
   // workspace carries the Morph SDK, so its version names that SDK too

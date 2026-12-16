@@ -857,6 +857,38 @@ describe("project files a contract build refuses", () => {
     }
   });
 
+  it("says which settings of the root .npmrc the install honours and which it does not, by name", () => {
+    const supported = ["legacy-peer-deps", "strict-peer-deps", "engine-strict"];
+    const message = (use: { honoured: string[]; ignored: string[] }) =>
+      nativeProjectFileWarnings([".npmrc"], { ...use, supported })[0]!.message;
+
+    const both = message({ honoured: ["legacy-peer-deps"], ignored: ["save-exact"] });
+    expect(both).toContain("honours legacy-peer-deps from it");
+    expect(both).toContain("does not use save-exact");
+    expect(both).toContain("does not include it in the build or deployment");
+    // No longer the claim that nothing of the file is used.
+    expect(both).not.toContain("ignores this file");
+    expect(both).not.toContain("installed with Morph's own settings");
+
+    const none = message({ honoured: [], ignored: ["save-exact", "fund"] });
+    expect(none).toContain("honours no setting from it");
+    expect(none).toContain("does not use save-exact, fund");
+    expect(none).toContain("legacy-peer-deps, strict-peer-deps, engine-strict");
+
+    // A nested .npmrc is never read: only the root one reaches the install.
+    expect(
+      nativeProjectFileWarnings(["packages/app/.npmrc"], {
+        honoured: ["legacy-peer-deps"],
+        ignored: [],
+        supported,
+      })[0]!.message,
+    ).toContain("ignores this file");
+    // Without a lockfile install nothing of it is used, as before.
+    expect(nativeProjectFileWarnings([".npmrc"], null)[0]!.message).toContain(
+      "ignores this file",
+    );
+  });
+
   it("still refuses an example or .npmrc that reaches the build output", () => {
     for (const [path, code] of [
       [".env.example", "NATIVE_SECRET_UNMAPPED"],

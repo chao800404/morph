@@ -599,7 +599,7 @@ staff browser only, no privilege escalation). Recovery: clear site data for
 
 ### Why `routes` is refused
 
-Wrangler 4.154.0 sends no request to the Custom Domain or Workers Route write
+Wrangler 4.173.1 sends no request to the Custom Domain or Workers Route write
 endpoints when the effective route list is empty. A non-empty Custom Domain
 list is sent as a replace-state changeset, which removes every Custom Domain
 the list does not name, and without a terminal it also forces the override of
@@ -622,7 +622,7 @@ the deprecated aliases the pinned Wrangler still reads (`CF_API_KEY`,
 `CF_EMAIL`, `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_BASE_URL`),
 `WRANGLER_CF_AUTHORIZATION_TOKEN`, and any API address but the official one.
 
-Wrangler is pinned to exactly 4.154.0 and the Vite plugin, whose output the
+Wrangler is pinned to exactly 4.173.1 and the Vite plugin, whose output the
 guard reads, to exactly 1.62.4, both in `package.json` (where each must be
 declared) and installed. Upgrading either means re-reading the route handling
 in its source and re-running `src/lib/core-deploy/wrangler-trigger-writes.test.ts`

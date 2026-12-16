@@ -10,13 +10,15 @@
 import { describe, expect, it } from "vitest";
 import { astroConfig, astroThemeFiles } from "./astro-native-prerender.fixtures";
 import {
+  ASTRO_75_TOOLCHAIN_NODE_MODULES,
+  ASTRO_TOOLCHAIN_NODE_MODULES,
+  astro75ToolchainInstalled,
   astroToolchainInstalled,
   runAstroPrerenderBuild,
   text,
 } from "./astro-native-prerender.test-support";
 import {
   judgeRouteRecordRead,
-  managedAstroRouteGeneratorVersion,
   ROUTE_MANIFEST_RECORD_PATH,
 } from "./route-manifest-container";
 import {
@@ -25,7 +27,7 @@ import {
   type AstroRouteManifest,
 } from "./route-manifest";
 
-const missingToolchain = !astroToolchainInstalled;
+const missingToolchain = !astroToolchainInstalled || !astro75ToolchainInstalled;
 if (missingToolchain && process.env.CI) {
   throw new Error(
     "The Astro toolchain is not installed; CI installs it with pnpm toolchain:astro.",
@@ -72,6 +74,32 @@ export const prerender = true;
 <html><body><p>${marker}</p></body></html>
 `;
 
+/**
+ * Each registered Astro toolchain, with the Cloudflare config its adapter
+ * reads: the fixture's wrangler.jsonc, or a cloudflare.config.ts in its
+ * place (which is also what chooses the Astro 7.5 toolchain for the files).
+ */
+const TOOLCHAINS = [
+  { astro: "7.4.4", modules: ASTRO_TOOLCHAIN_NODE_MODULES },
+  { astro: "7.5.2", modules: ASTRO_75_TOOLCHAIN_NODE_MODULES },
+] as const;
+type Toolchain = (typeof TOOLCHAINS)[number];
+
+const forToolchain = (
+  toolchain: Toolchain,
+  source: ReturnType<typeof astroThemeFiles>,
+) =>
+  toolchain.astro === "7.4.4"
+    ? source
+    : [
+        ...source.filter((file) => file.path !== "wrangler.jsonc"),
+        {
+          path: "cloudflare.config.ts",
+          content:
+            'import { defineConfig } from "cf/config";\nexport default defineConfig({ worker: { name: "morph-route-manifest", compatibilityDate: "2026-11-01", compatibilityFlags: ["nodejs_compat"] } });\n',
+        },
+      ];
+
 const files = (home = "HOME-V1") =>
   astroThemeFiles({
     config: CONFIG,
@@ -107,9 +135,12 @@ export const prerender = false;
 
 type Seen = { pattern: string; entrypoint: string; type: string; origin: string };
 
-async function build(home?: string) {
-  const source = files(home);
-  const run = await runAstroPrerenderBuild({ files: source });
+async function build(toolchain: Toolchain, home?: string) {
+  const source = forToolchain(toolchain, files(home));
+  const run = await runAstroPrerenderBuild({
+    files: source,
+    toolchainModules: toolchain.modules,
+  });
   if (run.exitCode !== 0) throw new Error(run.output);
   const record = text(run.outputs.get(ROUTE_MANIFEST_RECORD_PATH));
   const seen = JSON.parse(text(run.outputs.get(ORDER)) ?? "[]") as Seen[];
@@ -121,14 +152,14 @@ const withoutDigest = (manifest: AstroRouteManifest) => {
   return rest;
 };
 
-describe.skipIf(missingToolchain)(
-  "the route manifest an Astro build records from astro:routes:resolved",
-  () => {
+describe.skipIf(missingToolchain).each(TOOLCHAINS)(
+  "the route manifest an Astro $astro build records from astro:routes:resolved",
+  (toolchain) => {
     it(
       "binds pages through their entrypoint in Astro's own priority order, injected routes not editable, endpoints no page; Core accepts it with its own version; editing only contents changes nothing but the digest",
       BUILD,
       async () => {
-        const first = await build();
+        const first = await build(toolchain);
         expect(first.record, first.output).toBeTruthy();
         const manifest = JSON.parse(first.record!) as AstroRouteManifest;
         const node = (id: string) =>
@@ -203,7 +234,7 @@ describe.skipIf(missingToolchain)(
         expect(judged).toMatchObject({
           status: "ok",
           framework: "astro",
-          generatorVersion: managedAstroRouteGeneratorVersion(),
+          generatorVersion: toolchain.astro,
           // "/404" is Astro's own default 404 page (origin "internal").
           pages: ["/", "/404", "/injected", "/plain", "/ssr"],
         });
@@ -211,7 +242,7 @@ describe.skipIf(missingToolchain)(
         if (judged.status !== "ok") return;
         const read = readRouteManifest(first.record!, {
           framework: "astro",
-          generatorVersion: managedAstroRouteGeneratorVersion(),
+          generatorVersion: toolchain.astro,
           inputDigest: judged.inputDigest,
           config: null,
           sourcePaths: new Set(first.source.map((file) => file.path)),
@@ -230,7 +261,7 @@ describe.skipIf(missingToolchain)(
 
         // Only the contents of a page changed: the same routes and pages, a
         // new digest, and the old record is stale for the new files.
-        const second = await build("HOME-V2");
+        const second = await build(toolchain, "HOME-V2");
         const next = JSON.parse(second.record!) as AstroRouteManifest;
         expect(withoutDigest(next)).toEqual(withoutDigest(manifest));
         expect(next.inputDigest).not.toBe(manifest.inputDigest);

@@ -1,3 +1,4 @@
+import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { buildThemeRouteRegistry } from "../compiler/theme-route-registry";
 import {
   asThemeBuildOutputs,
@@ -129,7 +130,10 @@ export function planNativeStartBuild(
   }> = {},
 ): NativeStartBuildPlan {
   const warnings = [
-    ...nativeProjectFileWarnings(files.map((file) => file.path)),
+    ...nativeProjectFileWarnings(
+      files.map((file) => file.path),
+      themeNpmrcUse(files),
+    ),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),

@@ -24,6 +24,59 @@ export const THEME_DEPS_LOCKFILE = readFileSync(
   "utf8",
 );
 
+/**
+ * An Astro 7.5 project as its author writes it: `astro` 7.5 with
+ * `@astrojs/cloudflare` 15 and `cf` (whose `cf/config` the Cloudflare config
+ * imports), a `cloudflare.config.ts` naming only the Worker and its
+ * compatibility date, and no Wrangler file. Its lockfile is committed beside
+ * this file, written by `npm install --package-lock-only` from the Astro 7.5
+ * toolchain's own lockfile, so the packages the platform pins are the
+ * toolchain's versions.
+ */
+const ASTRO_75_FIXTURE = join(
+  import.meta.dirname,
+  "__fixtures__/theme-deps-astro-7.5",
+);
+
+export const ASTRO_75_PROJECT_MANIFEST = readFileSync(
+  join(ASTRO_75_FIXTURE, "package.json"),
+  "utf8",
+);
+export const ASTRO_75_PROJECT_LOCKFILE = readFileSync(
+  join(ASTRO_75_FIXTURE, "package-lock.json"),
+  "utf8",
+);
+
+/** The newest compatibility date the Astro 7.5 toolchain's workerd supports. */
+export const ASTRO_75_COMPATIBILITY_DATE = "2026-12-08";
+
+export const astro75CloudflareConfig = (
+  workerName: string,
+) => `import { defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    name: ${JSON.stringify(workerName)},
+    compatibilityDate: ${JSON.stringify(ASTRO_75_COMPATIBILITY_DATE)},
+  },
+});
+`;
+
+/**
+ * The files that make a project an Astro 7.5 one: its manifest, its lockfile,
+ * its Astro config and its Cloudflare config. Pages are the caller's.
+ */
+export function astro75ProjectFiles(
+  workerName: string,
+): { path: string; content: string }[] {
+  return [
+    { path: "package.json", content: ASTRO_75_PROJECT_MANIFEST },
+    { path: "package-lock.json", content: ASTRO_75_PROJECT_LOCKFILE },
+    { path: "astro.config.mjs", content: astroConfig() },
+    { path: "cloudflare.config.ts", content: astro75CloudflareConfig(workerName) },
+  ];
+}
+
 /** What a build's HTML holds when `ms` resolved and `postinstall` ran. */
 export const THEME_DEPS_MARKER = "deps-smoke-172800000-morph-postinstall-ran";
 

@@ -41,7 +41,24 @@ const workerEntry = (lastOperand, { name = "isProductionRuntime", extra = "" } =
 
 const MODULE_FILE = "assets/storefront-domain-provider-LoHcRGpV.js";
 const ENTRY_FILE = "assets/worker-entry-Cgup1Ny3.js";
-const PASSING = { [MODULE_FILE]: moduleChunk("true"), [ENTRY_FILE]: workerEntry("true") };
+const GATE_FILE = "assets/astro-themes-enabled-D0oPZQMJ.js";
+
+/** The gate's body as emitted today: the flag, and staging or not production. */
+const GATE_BODY =
+  'bindings.MORPH_ASTRO_THEMES==="1"&&(bindings.MORPH_DEPLOY_STAGE==="staging"||!isProductionEnvironment(bindings))';
+
+/**
+ * `astroThemesEnabled`'s chunk as emitted today: it imports the production
+ * predicate from the module chunk and exports the gate under its own name.
+ */
+const gateChunk = (body = GATE_BODY, exportClause = "astroThemesEnabled", prelude = "") =>
+  `${prelude}import{i as isProductionEnvironment}from"./storefront-domain-provider-LoHcRGpV.js";function astroThemesEnabled(bindings){return ${body}}export{${exportClause}};\n`;
+
+const PASSING = {
+  [MODULE_FILE]: moduleChunk("true"),
+  [ENTRY_FILE]: workerEntry("true"),
+  [GATE_FILE]: gateChunk(),
+};
 
 /**
  * A copy of the exact name that answers `true`, where a decoy could hide.
@@ -98,6 +115,7 @@ describe("checkBuiltProduction", () => {
       `isProductionEnvironment in ${join("assets", "storefront-domain-provider-LoHcRGpV.js")}`,
       `isProductionRuntime in ${join("assets", "worker-entry-Cgup1Ny3.js")}`,
       `isProductionEnvironment exported by ${join("assets", "storefront-domain-provider-LoHcRGpV.js")}`,
+      `astroThemesEnabled exported by ${join("assets", "astro-themes-enabled-D0oPZQMJ.js")}`,
     ]);
   });
 
@@ -214,7 +232,7 @@ describe("checkBuiltProduction", () => {
   it("is not rescued by NODE_ENV=production on the machine running it, and restores it", async () => {
     await withNodeEnv("production", async () => {
       const { failures } = await checkBuiltProduction(
-        server({ [MODULE_FILE]: moduleChunk(UNREPLACED), [ENTRY_FILE]: workerEntry(UNREPLACED) }),
+        server({ ...PASSING, [MODULE_FILE]: moduleChunk(UNREPLACED), [ENTRY_FILE]: workerEntry(UNREPLACED) }),
       );
       assert.ok(failures.length > 0);
       assert.equal(process.env.NODE_ENV, "production");
@@ -291,6 +309,158 @@ describe("checkBuiltProduction", () => {
   });
 });
 
+// Astro staging gate: the built `astroThemesEnabled`, run as the Worker runs it.
+describe("checkBuiltProduction on the Astro gate", () => {
+  const gateFailures = (failures) => failures.filter((line) => line.includes("astroThemesEnabled("));
+
+  it("passes the gate the build emits today: off on the flag alone, on with the staging stage", async () => {
+    const { failures } = await checkBuiltProduction(server(PASSING));
+    assert.deepEqual(failures, []);
+  });
+
+  it("refuses a gate that never opens for staging (the gate before the stage existed)", async () => {
+    const { failures } = await checkBuiltProduction(
+      server({ ...PASSING, [GATE_FILE]: gateChunk('bindings.MORPH_ASTRO_THEMES==="1"&&!isProductionEnvironment(bindings)') }),
+    );
+    assert.ok(failures.length > 0);
+    assert.ok(failures.every((line) => line.includes("returned false, expected true")));
+    assert.ok(failures.some((line) => line.includes('"MORPH_DEPLOY_STAGE":"staging"')));
+  });
+
+  it("refuses a gate that opens on the flag alone", async () => {
+    const { failures } = await checkBuiltProduction(
+      server({ ...PASSING, [GATE_FILE]: gateChunk('bindings.MORPH_ASTRO_THEMES==="1"') }),
+    );
+    assert.ok(
+      gateFailures(failures).some((line) =>
+        line.includes('astroThemesEnabled({"MORPH_ASTRO_THEMES":"1"}) with NODE_ENV unset returned true, expected false'),
+      ),
+    );
+  });
+
+  it("refuses a gate that opens on the flag alone because NODE_ENV was left for runtime", async () => {
+    const { failures } = await checkBuiltProduction(
+      server({ ...PASSING, [MODULE_FILE]: moduleChunk(UNREPLACED) }),
+    );
+    assert.ok(
+      gateFailures(failures).some((line) =>
+        line.includes('astroThemesEnabled({"MORPH_ASTRO_THEMES":"1"}) with NODE_ENV unset returned true, expected false'),
+      ),
+    );
+    assert.ok(
+      gateFailures(failures).some((line) => line.includes('NODE_ENV "development" returned true, expected false')),
+    );
+  });
+
+  for (const [label, body, binding] of [
+    [
+      "any stage that is set",
+      'bindings.MORPH_ASTRO_THEMES==="1"&&(!!bindings.MORPH_DEPLOY_STAGE||!isProductionEnvironment(bindings))',
+      '"MORPH_DEPLOY_STAGE":"stg"',
+    ],
+    [
+      "a stage compared without regard to case",
+      'bindings.MORPH_ASTRO_THEMES==="1"&&(String(bindings.MORPH_DEPLOY_STAGE).toLowerCase()==="staging"||!isProductionEnvironment(bindings))',
+      '"MORPH_DEPLOY_STAGE":"Staging"',
+    ],
+    [
+      "a stage that is anything but production",
+      'bindings.MORPH_ASTRO_THEMES==="1"&&(bindings.MORPH_DEPLOY_STAGE!=="production"||!isProductionEnvironment(bindings))',
+      '"MORPH_DEPLOY_STAGE":""',
+    ],
+    [
+      "the stage without the flag",
+      'bindings.MORPH_DEPLOY_STAGE==="staging"||bindings.MORPH_ASTRO_THEMES==="1"&&!isProductionEnvironment(bindings)',
+      '{"MORPH_DEPLOY_STAGE":"staging"}',
+    ],
+  ]) {
+    it(`refuses a gate that opens on ${label}`, async () => {
+      const { failures } = await checkBuiltProduction(server({ ...PASSING, [GATE_FILE]: gateChunk(body) }));
+      assert.ok(gateFailures(failures).length > 0);
+      assert.ok(
+        gateFailures(failures).some((line) => line.includes(binding) && line.includes("returned true, expected false")),
+        failures.join("\n"),
+      );
+    });
+  }
+
+  it("refuses a gate that throws", async () => {
+    const { failures } = await checkBuiltProduction(
+      server({ ...PASSING, [GATE_FILE]: gateChunk("bindings.missing.MORPH_ASTRO_THEMES") }),
+    );
+    assert.ok(gateFailures(failures).some((line) => line.includes("returned threw")));
+  });
+
+  it("is not rescued by NODE_ENV=production on the machine running it", async () => {
+    await withNodeEnv("production", async () => {
+      const { failures } = await checkBuiltProduction(
+        server({ ...PASSING, [MODULE_FILE]: moduleChunk(UNREPLACED) }),
+      );
+      assert.ok(gateFailures(failures).some((line) => line.includes("returned true, expected false")));
+      assert.equal(process.env.NODE_ENV, "production");
+    });
+  });
+
+  for (const [label, files, code] of [
+    [
+      "no gate chunk",
+      { [MODULE_FILE]: moduleChunk("true"), [ENTRY_FILE]: workerEntry("true") },
+      "BUILT_PRODUCTION_ASTRO_GATE_CHUNK_NOT_FOUND",
+    ],
+    [
+      "two gate chunks",
+      { ...PASSING, "assets/astro-themes-enabled-DeF456.js": gateChunk() },
+      "BUILT_PRODUCTION_ASTRO_GATE_CHUNK_NOT_FOUND",
+    ],
+    [
+      "a gate chunk that no longer exports the gate",
+      { ...PASSING, [GATE_FILE]: gateChunk(GATE_BODY, "astroThemesEnabled$1 as x").replace("function astroThemesEnabled(", "function astroThemesEnabled$1(").replace("export{astroThemesEnabled$1 as x}", "export{}") },
+      "BUILT_PRODUCTION_ASTRO_GATE_EXPORT_NOT_FOUND",
+    ],
+    [
+      "a gate chunk Node cannot import",
+      { ...PASSING, [GATE_FILE]: gateChunk(GATE_BODY, "astroThemesEnabled", 'import "cloudflare:workers";') },
+      "BUILT_PRODUCTION_ASTRO_GATE_CHUNK_NOT_LOADABLE",
+    ],
+    [
+      "a second copy of the gate inlined in another chunk, which was not run",
+      {
+        ...PASSING,
+        [ENTRY_FILE]: workerEntry("true", {
+          extra: 'function astroThemesEnabled(bindings){return bindings.MORPH_ASTRO_THEMES==="1"}',
+        }),
+      },
+      "BUILT_PRODUCTION_ASTRO_GATE_COPY_UNCHECKED",
+    ],
+    [
+      "a renamed second copy of the gate in its own chunk",
+      {
+        ...PASSING,
+        [GATE_FILE]: gateChunk().replace(
+          "export{",
+          'function astroThemesEnabled$1(bindings){return bindings.MORPH_ASTRO_THEMES==="1"}export{',
+        ),
+      },
+      "BUILT_PRODUCTION_ASTRO_GATE_COPY_UNCHECKED",
+    ],
+  ]) {
+    it(`fails loudly on ${label}`, async () => {
+      await assert.rejects(checkBuiltProduction(server(files)), (error) => {
+        assert.equal(error.code, code);
+        return true;
+      });
+    });
+  }
+
+  it("runs a gate the chunk exports under another name", async () => {
+    const { checked, failures } = await checkBuiltProduction(
+      server({ ...PASSING, [GATE_FILE]: gateChunk(GATE_BODY, "astroThemesEnabled as a") }),
+    );
+    assert.deepEqual(failures, []);
+    assert.ok(checked.some((line) => line.startsWith("astroThemesEnabled exported by")));
+  });
+});
+
 describe("check-built-production.mjs", () => {
   const run = (directory) =>
     spawnSync(process.execPath, [join(projectRoot, "scripts", "check-built-production.mjs"), directory], {
@@ -307,6 +477,13 @@ describe("check-built-production.mjs", () => {
     const result = run(server({ ...PASSING, [MODULE_FILE]: moduleChunk(UNREPLACED) }));
     assert.equal(result.status, 1);
     assert.match(result.stderr, /\[check-built-production\] FAIL/);
+  });
+
+  it("exits non-zero when the Astro gate opens on the flag alone", () => {
+    const result = run(server({ ...PASSING, [GATE_FILE]: gateChunk('bindings.MORPH_ASTRO_THEMES==="1"') }));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /\[check-built-production\] FAIL/);
+    assert.match(result.stderr, /astroThemesEnabled\(/);
   });
 
   it("exits non-zero when there is nothing to check", () => {

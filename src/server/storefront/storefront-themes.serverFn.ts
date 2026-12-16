@@ -125,6 +125,11 @@ export const getStorefrontThemeEditor = createServerFn({ method: "POST" })
               (cloudflareEnv as unknown as Record<string, unknown>)
                 .MORPH_THEME_PREVIEW_RUNTIME,
             ),
+            // Whether this deployment lets a site be recorded as Astro, for
+            // the editor to offer it; `setThemeFramework` decides again.
+            astroThemesAvailable: astroThemesEnabled(
+              cloudflareEnv as unknown as Record<string, unknown>,
+            ),
             previewChannel: {
               editorOrigin,
               sessionId: crypto.randomUUID(),

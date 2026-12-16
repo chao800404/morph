@@ -5,7 +5,11 @@ import { describe, expect, it } from "vitest";
 import { STARTER_THEME_FILES } from "../starter-theme-files";
 import { refuseNativeProjectFiles } from "../theme-framework/cloudflare-native-build";
 import { planNativeStartBuild } from "../theme-framework/tanstack-start-native-build";
-import { deploymentSandboxSessionId } from "../service/sandbox-wrangler-theme-worker-deployer";
+import {
+  NO_LOCAL_WORKERS_RUNTIME,
+  deploymentSandboxSessionId,
+  wranglerDeployInvocation,
+} from "../service/sandbox-wrangler-theme-worker-deployer";
 import {
   THEME_INSTALL_ENVIRONMENT_KEYS,
   themeInstallEnvironment,
@@ -86,8 +90,9 @@ describe("the installs Morph pins run no package's install script", () => {
       .flatMap((instruction) => instruction.slice(4).split("&&"))
       .map((command) => command.trim());
     const installs = commands.filter((command) => INSTALL_COMMAND.test(command));
-    // The platform toolchain, the Start toolchain and the Astro toolchain.
-    expect(installs).toHaveLength(3);
+    // The platform toolchain, the Start toolchain and the two Astro
+    // toolchains (7.4 and 7.5).
+    expect(installs).toHaveLength(4);
     for (const install of installs) {
       expect(install, install).toMatch(/^npm ci --ignore-scripts /);
     }
@@ -384,6 +389,28 @@ describe("a Theme's install and build run beside no credential", () => {
     );
     expect(runner).toMatch(/getSandbox\(this\.sandboxBinding, input\.buildId\)/);
     expect(runner).toMatch(/getSandbox\(binding, input\.buildId\)/);
+  });
+
+  it("the deployment's wrangler is given no Workers runtime to run a Theme's code with", () => {
+    // wrangler profiles a Worker locally when its upload is refused for a
+    // startup limit; that would run Theme code beside the token. What it
+    // would start is named here, and is not a runtime. That this stops the
+    // run is shown with the real wrangler in
+    // sandbox-wrangler-deploy-destination.test.ts.
+    const invocation = wranglerDeployInvocation({
+      apiToken: "fake-token",
+      accountId: "fake-account",
+    });
+    expect(NO_LOCAL_WORKERS_RUNTIME).toBe("/usr/bin/false");
+    expect(invocation.env.MINIFLARE_WORKERD_PATH).toBe(NO_LOCAL_WORKERS_RUNTIME);
+    // Only uploads: no flag that builds, profiles or previews.
+    expect(invocation.argv.slice(1)).toEqual([
+      "deploy",
+      "--config",
+      "/workspace/deploy/server/wrangler.json",
+      "--env-file",
+      "/dev/null",
+    ]);
   });
 });
 

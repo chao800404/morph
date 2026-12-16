@@ -2186,6 +2186,88 @@ export const storefrontThemeDal = {
     };
   },
 
+  /**
+   * Records a site as an Astro project (`storefront_themes.framework`), the
+   * one product write of that column. Whether it may be called at all is the
+   * server function's to say (`astroThemesEnabled`); this is the write.
+   *
+   * One way only: from recording no framework (NULL) to `astro`. Nothing
+   * recorded is ever converted, so there is no way back and `tanstack-start`
+   * is never written here; anything else asked for is refused as
+   * `THEME_FRAMEWORK_UNSUPPORTED` before the database is read.
+   *
+   * One statement, a compare-and-set on the column itself: written only
+   * while the Theme is this storefront's, neither is deleted, and it still
+   * records no framework. `preview_runtime` is cleared in the same statement,
+   * because an Astro site never records `start`
+   * (`themeFrameworkAllowsPreviewRuntime`). A miss is read back: null when
+   * the storefront has no such Theme, otherwise `THEME_FRAMEWORK_CONFLICT`
+   * with what it records.
+   *
+   * It is not Theme source: it neither takes nor moves `sourceGeneration`,
+   * makes no revision and touches no template. Builds already made keep the
+   * framework frozen into their own records.
+   */
+  async setFramework(input: {
+    storefrontId: string;
+    themeId: string;
+    framework: "astro";
+    expectedFramework: null;
+  }): Promise<
+    | Readonly<{ ok: true; framework: "astro" }>
+    | Readonly<{ ok: false; error: "THEME_FRAMEWORK_UNSUPPORTED" }>
+    | Readonly<{
+        ok: false;
+        error: "THEME_FRAMEWORK_CONFLICT";
+        framework: string | null;
+      }>
+    | null
+  > {
+    // Checked at runtime too: the types do not survive a caller that casts.
+    if (input.framework !== "astro" || input.expectedFramework !== null) {
+      return { ok: false, error: "THEME_FRAMEWORK_UNSUPPORTED" };
+    }
+    const db = await getDb();
+    const owned = and(
+      eq(storefrontThemes.id, input.themeId),
+      eq(storefrontThemes.storefrontId, input.storefrontId),
+      isNull(storefrontThemes.deletedAt),
+      inArray(
+        storefrontThemes.storefrontId,
+        db
+          .select({ id: storefronts.id })
+          .from(storefronts)
+          .where(
+            and(
+              eq(storefronts.id, input.storefrontId),
+              isNull(storefronts.deletedAt),
+            ),
+          ),
+      ),
+    );
+    const [written] = await db
+      .update(storefrontThemes)
+      .set({
+        framework: "astro",
+        previewRuntime: null,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(and(owned, isNull(storefrontThemes.framework)))
+      .returning({ framework: storefrontThemes.framework });
+    if (written) return { ok: true, framework: "astro" };
+    const [current] = await db
+      .select({ framework: storefrontThemes.framework })
+      .from(storefrontThemes)
+      .where(owned)
+      .limit(1);
+    if (!current) return null;
+    return {
+      ok: false,
+      error: "THEME_FRAMEWORK_CONFLICT",
+      framework: current.framework,
+    };
+  },
+
   async findEditorContext(
     storefrontId: string,
     themeId: string,

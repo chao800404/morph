@@ -46,29 +46,69 @@ export function themeToolchainById(id: string): ThemeToolchain | null {
 }
 
 /**
- * The registry's toolchain for a framework. Asked in two places only: when a
- * build record is created (which then records the identity, and every later
- * step reads that, never this again), and by a Live Preview, which has no
- * build record.
+ * The toolchain a framework's Theme is built on when its own files name no
+ * version (`selectThemeToolchain`, theme-toolchain-selection.ts): the one
+ * every Theme of that framework was built on before a second was registered,
+ * so a Theme that says nothing keeps the toolchain it had.
+ *
+ * Only for a framework with more than one registered toolchain; a framework
+ * with one has that one.
+ */
+const BASELINE_TOOLCHAIN_ROOTS: Readonly<Partial<Record<ThemeFrameworkId, string>>> =
+  {
+    astro: "/opt/morph-toolchain/astro-7.4",
+  };
+
+/** Every registered toolchain of a framework, in the registry's order. */
+export function themeToolchainsForFramework(
+  framework: ThemeFrameworkId,
+): readonly ThemeToolchain[] {
+  return TOOLCHAINS.filter((toolchain) => toolchain.framework === framework);
+}
+
+/**
+ * The registry's baseline toolchain for a framework: its only one, or, of
+ * several, the one `BASELINE_TOOLCHAIN_ROOTS` names. A new build record and a
+ * Live Preview choose by the Theme's own files first
+ * (`selectThemeToolchain`); this is what they fall back to, and what code
+ * that has no Theme at hand (tests, Start-only checks) asks for.
  */
 export function themeToolchainForFramework(
   framework: ThemeFrameworkId,
 ): ThemeToolchain {
-  const matches = TOOLCHAINS.filter(
-    (toolchain) => toolchain.framework === framework,
-  );
-  if (matches.length !== 1) {
+  const matches = themeToolchainsForFramework(framework);
+  if (matches.length === 1) return matches[0];
+  const baselineRoot = BASELINE_TOOLCHAIN_ROOTS[framework];
+  const baseline = matches.filter((toolchain) => toolchain.root === baselineRoot);
+  if (baseline.length !== 1) {
     throw new Error(
-      `THEME_TOOLCHAIN_UNAVAILABLE: ${matches.length} registered toolchains for framework "${framework}"; a new build needs exactly one.`,
+      `THEME_TOOLCHAIN_UNAVAILABLE: ${matches.length} registered toolchains for framework "${framework}" and no single baseline among them; a new build needs one.`,
     );
   }
-  return matches[0];
+  return baseline[0];
 }
 
 /**
- * Toolchains that were registered once and are no longer installed: each move
- * of a framework's pins replaces its toolchain (one per framework), and the
- * identity it had is recorded here.
+ * How an Astro toolchain's Cloudflare adapter is configured and what it
+ * writes. `@astrojs/cloudflare` 15 reads `cloudflare.config.ts` and writes the
+ * Cloudflare Build Output (`.cloudflare/output/v1/`); earlier majors read
+ * `wrangler.jsonc` and write `dist/` with `.wrangler/deploy/config.json`.
+ */
+export type AstroCloudflareSetup = "wrangler" | "cloudflare-config";
+
+export function astroCloudflareSetup(
+  toolchain: Pick<ThemeToolchain, "directDependencies">,
+): AstroCloudflareSetup {
+  const major = Number.parseInt(
+    toolchain.directDependencies["@astrojs/cloudflare"] ?? "",
+    10,
+  );
+  return Number.isFinite(major) && major >= 15 ? "cloudflare-config" : "wrangler";
+}
+
+/**
+ * Toolchains that were registered once and are no longer installed: a move of
+ * a toolchain's pins replaces it, and the identity it had is recorded here.
  *
  * A build record or a sealed release that names one stays what it is. Its
  * artifact was built and stored then, so the release is still served and can

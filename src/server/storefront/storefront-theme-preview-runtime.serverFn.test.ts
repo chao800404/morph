@@ -19,6 +19,7 @@ const source = vi.hoisted(() => ({ generation: 7 }));
 
 const dal = vi.hoisted(() => ({
   setPreviewRuntime: vi.fn(),
+  setFramework: vi.fn(),
   findEditorContext: vi.fn(),
   verifyThemeOwnership: vi.fn(),
   nextTicket: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock("cloudflare:workers", () => ({ env: state.env }));
 vi.mock("@/lib/storefront/dal/storefront-theme.dal", () => ({
   storefrontThemeDal: {
     setPreviewRuntime: dal.setPreviewRuntime,
+    setFramework: dal.setFramework,
     findEditorContext: dal.findEditorContext,
   },
 }));
@@ -129,10 +131,15 @@ vi.mock("@/lib/storefront/service/theme-preview-workspace-files", () => ({
   }),
   themePreviewEntry: (entry: string) => ({ ok: true, entry }),
 }));
-vi.mock("@/lib/storefront/service/theme-build-service.factory", () => ({
-  astroThemesEnabled: () => false,
-  nativeStartBuildEnabled: () => false,
-}));
+vi.mock("@/lib/storefront/service/theme-build-service.factory", async () => {
+  // The real gate, read from the stubbed bindings (cleared before each test,
+  // so it is off unless a test opens it); only the factory around it is not
+  // loaded.
+  const { astroThemesEnabled } = await vi.importActual<
+    typeof import("@/lib/storefront/service/astro-themes-enabled")
+  >("@/lib/storefront/service/astro-themes-enabled");
+  return { astroThemesEnabled, nativeStartBuildEnabled: () => false };
+});
 vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
   createServerThemePreviewServer: () => ({
     enabled: true,
@@ -148,8 +155,12 @@ vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
   }),
 }));
 
-const { applyThemePreviewFiles, setThemePreviewRuntime, startThemePreviewServer } =
-  await import("./storefront-theme-preview-server.serverFn");
+const {
+  applyThemePreviewFiles,
+  setThemeFramework,
+  setThemePreviewRuntime,
+  startThemePreviewServer,
+} = await import("./storefront-theme-preview-server.serverFn");
 
 const STOREFRONT = "11111111-1111-4111-8111-111111111111";
 const THEME = "22222222-2222-4222-8222-222222222222";
@@ -186,6 +197,147 @@ beforeEach(() => {
     readyMs: 0,
     timings: {},
     hoistedContentFields: [],
+  });
+});
+
+describe("setThemeFramework", () => {
+  const input = {
+    storefrontId: STOREFRONT,
+    themeId: THEME,
+    framework: "astro",
+    expectedFramework: null,
+  };
+  const FLAG = { MORPH_ASTRO_THEMES: "1" };
+  const open = (bindings: Record<string, unknown> = FLAG) =>
+    Object.assign(state.env, bindings);
+
+  it("records Astro for the storefront and Theme asked for, while the gate is on", async () => {
+    open();
+    dal.setFramework.mockResolvedValue({ ok: true, framework: "astro" });
+    const result = await call(setThemeFramework, input);
+    expect(result).toMatchObject({
+      success: true,
+      data: { framework: "astro", previewRuntime: null },
+    });
+    expect(dal.setFramework).toHaveBeenCalledTimes(1);
+    expect(dal.setFramework).toHaveBeenCalledWith({
+      storefrontId: STOREFRONT,
+      themeId: THEME,
+      framework: "astro",
+      expectedFramework: null,
+    });
+  });
+
+  it("is open on a deployment that says it is staging, with both keys", async () => {
+    open({ ...FLAG, ENVIRONMENT: "production", MORPH_DEPLOY_STAGE: "staging" });
+    dal.setFramework.mockResolvedValue({ ok: true, framework: "astro" });
+    expect(await call(setThemeFramework, input)).toMatchObject({
+      success: true,
+    });
+  });
+
+  it.each([
+    ["nothing is set", {}],
+    ["production has the flag and no stage", { ...FLAG, ENVIRONMENT: "production" }],
+    [
+      "production has the flag and another stage",
+      { ...FLAG, ENVIRONMENT: "production", MORPH_DEPLOY_STAGE: "production" },
+    ],
+    [
+      "staging has no flag",
+      { ENVIRONMENT: "production", MORPH_DEPLOY_STAGE: "staging" },
+    ],
+  ])("is refused as unavailable when %s, and the DAL is not called", async (_label, bindings) => {
+    open(bindings);
+    const result = await call(setThemeFramework, input);
+    expect(result).toMatchObject({
+      success: false,
+      error: "THEME_FRAMEWORK_UNAVAILABLE",
+    });
+    expect(dal.setFramework).not.toHaveBeenCalled();
+  });
+
+  it("answers unavailable before it says anything about the input, while the gate is off", async () => {
+    const result = await call(setThemeFramework, { framework: "vue" });
+    expect(result).toMatchObject({
+      success: false,
+      error: "THEME_FRAMEWORK_UNAVAILABLE",
+    });
+    expect(dal.setFramework).not.toHaveBeenCalled();
+  });
+
+  it("refuses a caller who is not signed in, before the gate or the DAL", async () => {
+    open();
+    state.session = null;
+    expect(await refusalOf(setThemeFramework, input)).toBe("AUTH_REQUIRED");
+    expect(dal.setFramework).not.toHaveBeenCalled();
+  });
+
+  it("refuses a signed-in account that is not an administrator", async () => {
+    open();
+    state.session = { user: { id: "user-1", role: "user" } };
+    expect(await refusalOf(setThemeFramework, input)).toBe("ACCESS_DENIED");
+    expect(dal.setFramework).not.toHaveBeenCalled();
+  });
+
+  it.each([[null], ["tanstack-start"], ["Astro"], [""], [undefined]])(
+    "refuses %j as the framework without writing: the only direction is to astro",
+    async (framework) => {
+      open();
+      const result = await call(setThemeFramework, { ...input, framework });
+      expect(result).toMatchObject({ success: false, error: "INVALID_INPUT" });
+      expect(dal.setFramework).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([["astro"], ["tanstack-start"], [""], [undefined]])(
+    "refuses %j as the expected framework without writing: only a Theme recording none is switched",
+    async (expectedFramework) => {
+      open();
+      const { expectedFramework: _omitted, ...rest } = input;
+      const result = await call(
+        setThemeFramework,
+        expectedFramework === undefined ? rest : { ...rest, expectedFramework },
+      );
+      expect(result).toMatchObject({ success: false, error: "INVALID_INPUT" });
+      expect(dal.setFramework).not.toHaveBeenCalled();
+    },
+  );
+
+  it("answers a Theme that already records a framework as a conflict, with what it records", async () => {
+    open();
+    dal.setFramework.mockResolvedValue({
+      ok: false,
+      error: "THEME_FRAMEWORK_CONFLICT",
+      framework: "astro",
+    });
+    const result = await call(setThemeFramework, input);
+    expect(result).toMatchObject({
+      success: false,
+      error: "THEME_FRAMEWORK_CONFLICT",
+      framework: "astro",
+    });
+  });
+
+  it("answers not found for a Theme this storefront does not have", async () => {
+    open();
+    dal.setFramework.mockResolvedValue(null);
+    expect(await call(setThemeFramework, input)).toMatchObject({
+      success: false,
+      error: "NOT_FOUND",
+    });
+  });
+
+  it("passes on the DAL's own refusal of anything but astro", async () => {
+    open();
+    dal.setFramework.mockResolvedValue({
+      ok: false,
+      error: "THEME_FRAMEWORK_UNSUPPORTED",
+    });
+    expect(await call(setThemeFramework, input)).toMatchObject({
+      success: false,
+      error: "THEME_FRAMEWORK_UNSUPPORTED",
+    });
   });
 });
 

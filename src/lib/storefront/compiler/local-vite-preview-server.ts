@@ -94,7 +94,9 @@ import {
   localThemeToolchainModules,
   localThemeToolchainProblem,
   localThemeToolchainRoot,
+  type LocalThemeToolchainRef,
 } from "./local-theme-toolchain";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
 
 /**
  * The second implementation of `ThemePreviewServer`: a real Vite dev server on
@@ -1001,7 +1003,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
   private startWorkspacesParentFor(framework: ThemeFrameworkAdapter): string {
     return startWorkspacesParent(
       this.workspacesRoot,
-      path.join(this.toolchainRootFor(framework), "node_modules"),
+      path.join(this.toolchainRootFor(framework.id), "node_modules"),
     );
   }
 
@@ -1017,14 +1019,18 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
    * Without it the start is refused in one sentence, instead of failing as a
    * resolution error several layers down that reads like a Theme bug.
    */
-  private toolchainProblem(framework: ThemeFrameworkAdapter): string | null {
-    const problem = localThemeToolchainProblem(framework.id, this.toolchainRoot);
+  private toolchainProblem(toolchain: LocalThemeToolchainRef): string | null {
+    const problem = localThemeToolchainProblem(toolchain, this.toolchainRoot);
     return problem ? `LOCAL_PREVIEW_TOOLCHAIN_MISSING: ${problem}` : null;
   }
 
-  /** Where a framework's toolchain is in this checkout; see `toolchainProblem`. */
-  private toolchainRootFor(framework: ThemeFrameworkAdapter): string {
-    return localThemeToolchainRoot(framework.id, this.toolchainRoot);
+  /**
+   * Where a toolchain is in this checkout; see `toolchainProblem`. A
+   * framework's baseline, or the toolchain a Theme's own files choose
+   * (theme-toolchain-selection.ts).
+   */
+  private toolchainRootFor(toolchain: LocalThemeToolchainRef): string {
+    return localThemeToolchainRoot(toolchain, this.toolchainRoot);
   }
 
   /**
@@ -1105,7 +1111,10 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
     const framework = recordedFramework.framework;
 
     const root = this.workspaceRootIn(input.previewId, framework);
-    const toolchainFailure = this.toolchainProblem(framework);
+    // A preview has no build record: its toolchain is the one the Theme's
+    // own files choose, as a new build of them records.
+    const toolchain = selectThemeToolchain(framework.id, input.files);
+    const toolchainFailure = this.toolchainProblem(toolchain);
     if (toolchainFailure) {
       return {
         ok: false,
@@ -1131,7 +1140,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
       astroHidePlan: input.astroHidePlan,
       previewRuntime: input.previewRuntime,
       hostWorkspaceRoot,
-      toolchainRoot: this.toolchainRootFor(framework).split(path.sep).join("/"),
+      toolchainRoot: this.toolchainRootFor(toolchain).split(path.sep).join("/"),
       nativeStartBuild: input.nativeStartBuild === true,
     });
     const workspacePlanMs = Date.now() - workspacePlanStartedAt;
@@ -1308,7 +1317,7 @@ export class LocalVitePreviewServer implements ThemePreviewServer {
         };
 
         const toolchainModules = path.join(
-          this.toolchainRootFor(framework),
+          this.toolchainRootFor(toolchain),
           "node_modules",
         );
         try {

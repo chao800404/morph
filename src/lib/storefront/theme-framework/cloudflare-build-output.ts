@@ -1,0 +1,541 @@
+import {
+  asThemeBuildOutputs,
+  heldThemeBuildOutputFile,
+  type ThemeBuildOutputFile,
+  type ThemeBuildOutputsInput,
+} from "../compiler/theme-build-outputs";
+import type { NativeThemeArtifact } from "./cloudflare-native-build";
+
+/**
+ * Reading the Cloudflare Build Output (`.cloudflare/output/v1/`).
+ *
+ * `@cloudflare/vite-plugin` 2 — the plugin `@astrojs/cloudflare` 15 builds
+ * with — reads the project's `cloudflare.config.ts` and writes no `dist/` and
+ * no `.wrangler/deploy/config.json`. It writes, as measured on Astro 7.5.2
+ * with `@astrojs/cloudflare` 15.0.0 and the plugin 2.0.3 (2026-12-16):
+ *
+ * - `.cloudflare/output/v1/config.json`: who wrote the output and in which
+ *   mode, and the `accountId` a config named;
+ * - `.cloudflare/output/v1/workers/default/worker.config.json`: the Worker's
+ *   name, `compatibilityDate`, `compatibilityFlags`, every binding it reads
+ *   (`env`, by name, each with a `type`), and, for a Worker with code,
+ *   `manifest.mainModule`;
+ * - `.cloudflare/output/v1/workers/default/bundle/`: the Worker's modules;
+ * - `.cloudflare/output/v1/workers/default/assets/`: its static assets;
+ * - `.cloudflare/output/v1/workers/prerender/worker.config.json`: the config
+ *   of the Worker the adapter prerendered through. No code of it is written.
+ *
+ * Morph deploys a Theme Worker with its own generated Wrangler config
+ * (sandbox-wrangler-theme-worker-deployer.ts), which takes from a build only
+ * its entry, its compatibility date and flags, and its assets. So this module
+ * moves the Worker and its assets into Morph's artifact layout
+ * (`runtime/server/`, `runtime/client/`) and writes, beside the Worker, the
+ * same `runtime/server/wrangler.json` a build with the earlier adapter
+ * leaves: the deployment plan, Build Preview and publish read that one shape
+ * whichever adapter built the Theme.
+ *
+ * Everything else a `cloudflare.config.ts` can declare is refused here, on
+ * the build's own output, rather than dropped at deploy: a domain, a binding,
+ * a secret, a variable, a trigger, a log destination, a limit. Keys Morph has
+ * not decided on are refused too (fail closed).
+ */
+
+export const CLOUDFLARE_BUILD_OUTPUT_ROOT = ".cloudflare/output/v1";
+/** The record whose presence says the build wrote a Cloudflare Build Output. */
+export const CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH = `${CLOUDFLARE_BUILD_OUTPUT_ROOT}/config.json`;
+const WORKERS_ROOT = `${CLOUDFLARE_BUILD_OUTPUT_ROOT}/workers`;
+const WORKER_ROOT = `${WORKERS_ROOT}/default`;
+export const CLOUDFLARE_BUILD_OUTPUT_WORKER_CONFIG_PATH = `${WORKER_ROOT}/worker.config.json`;
+export const CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY = `${WORKER_ROOT}/bundle`;
+export const CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY = `${WORKER_ROOT}/assets`;
+/** The prerender Worker's config: the only file of any other Worker. */
+const PRERENDER_WORKER_CONFIG_PATH = `${WORKERS_ROOT}/prerender/worker.config.json`;
+
+/** The file an author changes to clear a refusal. */
+const AUTHOR_CONFIG = "cloudflare.config.ts";
+const EMITTED_LABEL = `${CLOUDFLARE_BUILD_OUTPUT_WORKER_CONFIG_PATH} (the Worker config the build wrote from ${AUTHOR_CONFIG})`;
+
+const SERVER_PREFIX = "runtime/server";
+const CLIENT_PREFIX = "runtime/client";
+
+/** What Wrangler accepts as a binding name. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const COMPATIBILITY_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+const OWNERSHIP =
+  "Domains, bindings and secrets of a Theme Worker are Morph's: a domain is connected in Settings > Domains, and resources and secrets reach a Theme only from Morph.";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether a setting holds anything: an empty list or object declares nothing. */
+function declaresSomething(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (isRecord(value)) return Object.keys(value).length > 0;
+  return true;
+}
+
+const refusal = (code: string, message: string) =>
+  new Error(`${code}: ${message}`);
+
+/** What Morph takes from the Worker config a build wrote. */
+export type CloudflareBuildOutputWorker = Readonly<{
+  name: string;
+  compatibilityDate: string;
+  compatibilityFlags: readonly string[];
+  /** The name the Worker reads its static assets through. */
+  assetsBinding: string | null;
+  /** `manifest.mainModule`, or null for a Worker with assets only. */
+  mainModule: string | null;
+}>;
+
+type Refusal = Readonly<{ code: string; why: string; remedy: string }>;
+
+const SCHEDULE: Refusal = {
+  code: "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+  why: "Scheduled and queue-driven invocations are not available to Theme Workers yet",
+  remedy: `Remove "{key}" from ${AUTHOR_CONFIG}`,
+};
+const LOG_DESTINATION: Refusal = {
+  code: "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+  why: "It would send the storefront's logs and traces to a destination Morph does not control",
+  remedy: `Remove "{key}" from ${AUTHOR_CONFIG}`,
+};
+const PLATFORM_OWNED: Refusal = {
+  code: "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+  why: "Morph sets the Theme Worker's limits, placement and exports itself",
+  remedy: `Remove "{key}" from ${AUTHOR_CONFIG}`,
+};
+
+/** Keys refused once they declare anything. */
+const REFUSED_WORKER_KEYS: Readonly<Record<string, Refusal>> = {
+  domains: {
+    code: "NATIVE_ROUTE_CLAIM",
+    why: "Morph serves the storefront on its connected domains through Core; a Theme Worker cannot claim routes or domains",
+    remedy: `Remove "{key}" from ${AUTHOR_CONFIG} and connect the domain in Settings > Domains`,
+  },
+  routes: {
+    code: "NATIVE_ROUTE_CLAIM",
+    why: "Morph serves the storefront on its connected domains through Core; a Theme Worker cannot claim routes or domains",
+    remedy: `Remove "{key}" from ${AUTHOR_CONFIG} and connect the domain in Settings > Domains`,
+  },
+  triggers: SCHEDULE,
+  tailConsumers: LOG_DESTINATION,
+  streamingTailConsumers: LOG_DESTINATION,
+  logpush: LOG_DESTINATION,
+  placement: PLATFORM_OWNED,
+  limits: PLATFORM_OWNED,
+  exports: PLATFORM_OWNED,
+};
+
+/** Binding types that are a variable's value, not a resource. */
+const VARIABLE_TYPES = new Set(["text", "json"]);
+
+/**
+ * Holds the Worker config a build wrote to what Morph deploys, and returns
+ * the part Morph takes. Throws the first refusal, as `CODE: message`.
+ */
+export function checkCloudflareBuildOutputWorker(
+  config: unknown,
+): CloudflareBuildOutputWorker {
+  if (!isRecord(config)) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      `${CLOUDFLARE_BUILD_OUTPUT_WORKER_CONFIG_PATH} is not a JSON object.`,
+    );
+  }
+  let assetsBinding: string | null = null;
+  let mainModule: string | null = null;
+  for (const [key, value] of Object.entries(config)) {
+    switch (key) {
+      case "name":
+        if (typeof value !== "string") {
+          throw refusal(
+            "NATIVE_ARTIFACT_INCOMPLETE",
+            `${EMITTED_LABEL} names the Worker with something that is not a string.`,
+          );
+        }
+        continue;
+      case "compatibilityDate":
+      case "compatibilityFlags":
+        // Checked below, once.
+        continue;
+      case "observability": {
+        // `enabled` alone, which Morph decides for an Astro Theme Worker
+        // itself, as it does for one built from wrangler.jsonc.
+        if (!isRecord(value)) {
+          throw refusal(
+            "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+            `${EMITTED_LABEL} sets observability to something that is not an object. Fix "observability" in ${AUTHOR_CONFIG}.`,
+          );
+        }
+        for (const [field, inner] of Object.entries(value)) {
+          if (field === "enabled" && typeof inner === "boolean") continue;
+          throw refusal(
+            LOG_DESTINATION.code,
+            `${EMITTED_LABEL} sets observability.${field}. Morph controls log sampling and destinations for Theme Workers, whose logs can hold shopper data. Remove "observability.${field}" from ${AUTHOR_CONFIG}; only observability.enabled is accepted.`,
+          );
+        }
+        continue;
+      }
+      case "cache":
+        if (isRecord(value) && value.enabled === true) {
+          throw refusal(
+            "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+            `${EMITTED_LABEL} turns on the Worker's own cache, which is not keyed by release, so a rollback could serve another release's pages. Remove "cache" from ${AUTHOR_CONFIG}.`,
+          );
+        }
+        if (
+          value !== undefined &&
+          !(
+            isRecord(value) &&
+            Object.keys(value).every((field) => field === "enabled")
+          )
+        ) {
+          throw refusal(
+            "NATIVE_WRANGLER_SETTING_UNKNOWN",
+            `${EMITTED_LABEL} sets cache to a value Morph has not checked. Remove "cache" from ${AUTHOR_CONFIG}.`,
+          );
+        }
+        continue;
+      case "assets":
+        // Routing of static assets against the Worker is Core's.
+        if (declaresSomething(value)) {
+          const fields = isRecord(value) ? Object.keys(value) : [];
+          const setting = fields.length > 0 ? `assets.${fields[0]}` : "assets";
+          throw refusal(
+            "NATIVE_WRANGLER_ASSET_ROUTING",
+            `${EMITTED_LABEL} sets ${setting}. It decides whether a request reaches a static file or the Worker first, and Core decides the storefront's routing. Remove "${setting}" from ${AUTHOR_CONFIG}.`,
+          );
+        }
+        continue;
+      case "env": {
+        if (!isRecord(value)) {
+          throw refusal(
+            "NATIVE_ARTIFACT_INCOMPLETE",
+            `${EMITTED_LABEL} lists its bindings as something that is not an object.`,
+          );
+        }
+        const resources: string[] = [];
+        const secrets: string[] = [];
+        const variables: string[] = [];
+        const assets: string[] = [];
+        for (const [name, binding] of Object.entries(value)) {
+          const type = isRecord(binding) ? binding.type : undefined;
+          if (type === "assets") assets.push(name);
+          else if (type === "secret") secrets.push(name);
+          else if (typeof type === "string" && VARIABLE_TYPES.has(type)) {
+            variables.push(name);
+          } else {
+            resources.push(
+              `${name} (${typeof type === "string" ? type : "unknown type"})`,
+            );
+          }
+        }
+        // Names only: a variable's or a secret's value never appears here.
+        if (resources.length > 0) {
+          throw refusal(
+            "NATIVE_BINDINGS_UNMAPPED",
+            `${EMITTED_LABEL} declares ${listed(resources)}, which Morph cannot map to its own resources yet. Remove ${resources.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG}, or read data through the Morph SDK. ${OWNERSHIP}`,
+          );
+        }
+        if (secrets.length > 0) {
+          throw refusal(
+            "NATIVE_SECRET_UNMAPPED",
+            `${EMITTED_LABEL} declares the secret${secrets.length === 1 ? "" : "s"} ${listed(secrets)}. Secrets reach a Theme Worker only from Morph. Remove ${secrets.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG}. ${OWNERSHIP}`,
+          );
+        }
+        if (variables.length > 0) {
+          throw refusal(
+            "NATIVE_VARS_UNMAPPED",
+            `${EMITTED_LABEL} declares the variable${variables.length === 1 ? "" : "s"} ${listed(variables)}. Morph deploys an Astro Theme Worker without variables yet, so the published site would read ${variables.length === 1 ? "it" : "them"} as undefined while the build read a value. Remove ${variables.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG} and write the value in the Theme's source.`,
+          );
+        }
+        if (assets.length > 1) {
+          throw refusal(
+            "NATIVE_BINDINGS_UNMAPPED",
+            `${EMITTED_LABEL} declares ${assets.length} static assets bindings (${listed(assets)}); a Theme Worker has one. Keep one in ${AUTHOR_CONFIG}.`,
+          );
+        }
+        if (assets.length === 1) {
+          if (!ENV_NAME.test(assets[0]!)) {
+            throw refusal(
+              "NATIVE_ARTIFACT_INCOMPLETE",
+              `${EMITTED_LABEL} names an assets binding that is not a binding name.`,
+            );
+          }
+          if (/^MORPH_/i.test(assets[0]!)) {
+            throw refusal(
+              "NATIVE_BINDING_NAME_CLASH",
+              `${EMITTED_LABEL} names its assets binding ${assets[0]}. Names starting with MORPH_ are reserved for what Morph puts in the Theme Worker's env. Rename it in ${AUTHOR_CONFIG}.`,
+            );
+          }
+          assetsBinding = assets[0]!;
+        }
+        continue;
+      }
+      case "manifest": {
+        if (
+          !isRecord(value) ||
+          value.type !== "partial" ||
+          typeof value.mainModule !== "string" ||
+          (value.modules !== undefined && declaresSomething(value.modules)) ||
+          Object.keys(value).some(
+            (field) => !["type", "mainModule", "modules"].includes(field),
+          )
+        ) {
+          throw refusal(
+            "NATIVE_BUILD_OUTPUT_UNSUPPORTED",
+            `${EMITTED_LABEL} describes the Worker's modules in a form Morph has not checked (manifest). Morph deploys the modules of the bundle directory with one entry module.`,
+          );
+        }
+        mainModule = value.mainModule;
+        continue;
+      }
+      default: {
+        const refused = REFUSED_WORKER_KEYS[key];
+        if (!refused) {
+          throw refusal(
+            "NATIVE_WRANGLER_SETTING_UNKNOWN",
+            `${EMITTED_LABEL} sets ${key}. Morph deploys only the Worker settings it has checked, so a new or misspelled setting is refused rather than dropped. Remove "${key}" from ${AUTHOR_CONFIG}.`,
+          );
+        }
+        if (declaresSomething(value)) {
+          throw refusal(
+            refused.code,
+            `${EMITTED_LABEL} sets ${key}. ${refused.why}. ${refused.remedy.replaceAll("{key}", key)}.${refused.code === "NATIVE_ROUTE_CLAIM" ? ` ${OWNERSHIP}` : ""}`,
+          );
+        }
+      }
+    }
+  }
+  const compatibilityDate = config.compatibilityDate;
+  if (
+    typeof compatibilityDate !== "string" ||
+    !COMPATIBILITY_DATE.test(compatibilityDate)
+  ) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      `${EMITTED_LABEL} sets no compatibilityDate. The Worker's runtime behaviour is pinned by it.`,
+    );
+  }
+  const flags = config.compatibilityFlags ?? [];
+  if (!Array.isArray(flags) || !flags.every((flag) => typeof flag === "string")) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      `${EMITTED_LABEL} sets compatibilityFlags to something that is not a list of strings.`,
+    );
+  }
+  return {
+    name: typeof config.name === "string" ? config.name : "theme",
+    compatibilityDate,
+    compatibilityFlags: flags as string[],
+    assetsBinding,
+    mainModule,
+  };
+}
+
+function listed(names: readonly string[]): string {
+  return `${names.slice(0, 5).join(", ")}${names.length > 5 ? ` and ${names.length - 5} more` : ""}`;
+}
+
+/**
+ * The output's own record: written by the Cloudflare Vite plugin, for
+ * production, naming no account. Morph deploys every Theme Worker to its own
+ * account, so an `accountId` a config names is refused, not ignored.
+ */
+function checkBuildOutputRecord(text: string): void {
+  let record: unknown;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    record = null;
+  }
+  if (!isRecord(record)) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      `${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} is not a JSON object.`,
+    );
+  }
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "producer") continue;
+    if (key === "buildContext") {
+      if (isRecord(value) && value.isPreview === true) {
+        throw refusal(
+          "NATIVE_BUILD_OUTPUT_UNSUPPORTED",
+          `${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} records a Cloudflare preview build; Morph builds a Theme for production and runs its own previews.`,
+        );
+      }
+      continue;
+    }
+    if (key === "settings") {
+      const settings = isRecord(value) ? value : {};
+      for (const [setting, inner] of Object.entries(settings)) {
+        if (!declaresSomething(inner)) continue;
+        if (setting === "accountId") {
+          throw refusal(
+            "NATIVE_DEPLOY_TARGET",
+            `${AUTHOR_CONFIG} sets accountId. Morph deploys every Theme Worker to Morph's own Cloudflare account. Remove "accountId".`,
+          );
+        }
+        throw refusal(
+          "NATIVE_WRANGLER_SETTING_UNKNOWN",
+          `${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} records the setting ${setting}, which Morph has not checked. Remove it from ${AUTHOR_CONFIG}.`,
+        );
+      }
+      continue;
+    }
+    throw refusal(
+      "NATIVE_BUILD_OUTPUT_UNSUPPORTED",
+      `${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} has the key ${key}, which Morph has not checked.`,
+    );
+  }
+}
+
+/**
+ * The checked Worker config of a Cloudflare Build Output, and the config as
+ * the build wrote it (for a framework's own refusals, made first).
+ *
+ * `refuseFirst` is given the raw config before Morph's own table reads it, so
+ * a framework can name its own setting (Astro's session and image bindings)
+ * instead of a generic binding refusal.
+ */
+export async function readCloudflareBuildOutputWorker(
+  input: ThemeBuildOutputsInput,
+  refuseFirst?: (worker: Readonly<Record<string, unknown>>) => void,
+): Promise<CloudflareBuildOutputWorker> {
+  const outputs = asThemeBuildOutputs(input);
+  const record = await outputs.readText(CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH);
+  if (record === undefined) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      `the build wrote no ${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH}.`,
+    );
+  }
+  checkBuildOutputRecord(record);
+  const text = await outputs.readText(
+    CLOUDFLARE_BUILD_OUTPUT_WORKER_CONFIG_PATH,
+  );
+  if (text === undefined) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      `the build wrote no ${CLOUDFLARE_BUILD_OUTPUT_WORKER_CONFIG_PATH}.`,
+    );
+  }
+  let worker: unknown;
+  try {
+    worker = JSON.parse(text);
+  } catch {
+    worker = null;
+  }
+  if (isRecord(worker)) refuseFirst?.(worker);
+  // No Worker but the Theme's own: an auxiliary Worker would be deployed by
+  // nothing, and the prerender Worker leaves its config only.
+  for (const file of outputs.values()) {
+    const path = file.path;
+    if (!path.startsWith(`${WORKERS_ROOT}/`)) continue;
+    if (path.startsWith(`${WORKER_ROOT}/`)) continue;
+    if (path === PRERENDER_WORKER_CONFIG_PATH) continue;
+    throw refusal(
+      "NATIVE_BUILD_OUTPUT_UNSUPPORTED",
+      `the build wrote ${path}: a second Worker, which Morph does not deploy. A Theme is one Worker; remove auxiliary Workers from ${AUTHOR_CONFIG} and the adapter's options.`,
+    );
+  }
+  return checkCloudflareBuildOutputWorker(worker);
+}
+
+/**
+ * The Worker and its assets of a Cloudflare Build Output, in Morph's artifact
+ * layout, with the Worker config Morph's deployment plan reads beside the
+ * Worker. The Worker's source maps are left out, as for every Theme Worker.
+ */
+export async function collectCloudflareBuildOutputArtifact(
+  input: ThemeBuildOutputsInput,
+  refuseFirst?: (worker: Readonly<Record<string, unknown>>) => void,
+): Promise<NativeThemeArtifact> {
+  const outputs = asThemeBuildOutputs(input);
+  const worker = await readCloudflareBuildOutputWorker(outputs, refuseFirst);
+  const main = worker.mainModule;
+  if (
+    main === null ||
+    main.startsWith("/") ||
+    main.split("/").some((part) => part === ".." || part === "." || part === "") ||
+    !outputs.has(`${CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY}/${main}`)
+  ) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      "the Worker config names an entry the build did not write.",
+    );
+  }
+  if (worker.assetsBinding === null) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      "the Worker config names no static assets binding.",
+    );
+  }
+  const files = new Map<string, ThemeBuildOutputFile>();
+  for (const file of outputs.values()) {
+    const path = file.path;
+    if (path.startsWith(`${CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY}/`)) {
+      if (/\.map$/i.test(path)) continue;
+      files.set(
+        `${SERVER_PREFIX}/${path.slice(CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY.length + 1)}`,
+        file,
+      );
+    } else if (path.startsWith(`${CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY}/`)) {
+      files.set(
+        `${CLIENT_PREFIX}/${path.slice(CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY.length + 1)}`,
+        file,
+      );
+    }
+  }
+  if (![...files.keys()].some((path) => path.startsWith(`${CLIENT_PREFIX}/`))) {
+    throw refusal(
+      "NATIVE_ARTIFACT_INCOMPLETE",
+      "the build wrote no static assets.",
+    );
+  }
+  if (files.has(`${SERVER_PREFIX}/wrangler.json`)) {
+    throw refusal(
+      "NATIVE_BUILD_OUTPUT_UNSUPPORTED",
+      "the Worker's bundle holds a wrangler.json, where Morph writes the Worker config it deploys from.",
+    );
+  }
+  files.set(
+    `${SERVER_PREFIX}/wrangler.json`,
+    heldThemeBuildOutputFile(
+      `${SERVER_PREFIX}/wrangler.json`,
+      `${JSON.stringify(cloudflareBuildOutputWranglerConfig(worker), null, 2)}\n`,
+    ),
+  );
+  return {
+    files,
+    workerEntry: `${SERVER_PREFIX}/${main}`,
+    clientAssetsDirectory: CLIENT_PREFIX,
+    sourceDirectories: {
+      server: CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY,
+      client: CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY,
+    },
+  };
+}
+
+/**
+ * The checked Worker config in the shape `runtime/server/wrangler.json` has
+ * for every other build: what the deployment plan reads, and nothing else.
+ */
+export function cloudflareBuildOutputWranglerConfig(
+  worker: CloudflareBuildOutputWorker,
+): Record<string, unknown> {
+  return {
+    name: worker.name,
+    ...(worker.mainModule ? { main: worker.mainModule } : {}),
+    compatibility_date: worker.compatibilityDate,
+    compatibility_flags: [...worker.compatibilityFlags],
+    assets: {
+      directory: "../client",
+      ...(worker.assetsBinding ? { binding: worker.assetsBinding } : {}),
+    },
+  };
+}

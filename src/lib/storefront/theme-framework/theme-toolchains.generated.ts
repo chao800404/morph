@@ -69,19 +69,47 @@ export const GENERATED_SANDBOX_TOOLCHAINS = [
       "libc": "glibc 2.35",
       "os": "linux"
     }
+  },
+  {
+    "id": "de2e9f72979ed8c677802c3730b1feb0c57884c35ba4a2073ee4e558be1f662b",
+    "framework": "astro",
+    "root": "/opt/morph-toolchain/astro-7.5",
+    "manifestFormat": 1,
+    "packageJsonSha256": "cdda323d75dac5294efe1499869c53c64cb5e3efa7f0252fa826ea8a8166a34e",
+    "packageLockSha256": "7a33d44b6252db53247d6a7c56336611f775fc999f237cba2e5a7d660ef708af",
+    "installedPositions": 254,
+    "directDependencies": {
+      "@astrojs/cloudflare": "15.0.0",
+      "@astrojs/compiler-rs": "0.6.0",
+      "@astrojs/react": "7.1.10",
+      "@cloudflare/vite-plugin": "2.0.3",
+      "astro": "7.5.2",
+      "cf": "1.1.0",
+      "react": "19.3.1",
+      "react-dom": "19.3.1",
+      "vite": "8.4.4"
+    },
+    "node": "v22.23.4",
+    "npm": "10.9.9",
+    "baseImage": "docker.io/cloudflare/sandbox:0.12.14@sha256:b8175e89ae5efd83987ffd5056f57c28c390fd5706d42ef70fb669e275248e7b",
+    "platform": {
+      "arch": "x64",
+      "libc": "glibc 2.35",
+      "os": "linux"
+    }
   }
 ] as const;
 // prettier-ignore
 export const GENERATED_SANDBOX_PLATFORM_TOOLS = {
-  "id": "b9fdf4135fa5e755c7fd9f6b865872e18fa203beb051f3dd90505fa001f29330",
+  "id": "ea97bb24a360506eedda8a3473a4d44d06171ffdba322cdcc266c7f96fdb52e8",
   "framework": "platform",
   "root": "/opt/morph-platform",
   "manifestFormat": 1,
-  "packageJsonSha256": "676c4398a8bafc2be618b1c9b40dad8b9833f14d88f76b8ed6f08fb75b0b229b",
-  "packageLockSha256": "d3d1b9d2e05747065ee2521e0d5758b6e7680c79c0b139937c7f48e38860ee08",
-  "installedPositions": 40,
+  "packageJsonSha256": "05579d7ee36b71d139a988f99d9eb92aa4bbb559653f9a93bae4a77a80acd580",
+  "packageLockSha256": "8f065fbbaf1c4cdc9c467cb26d0482333e8e03975e40fa19094db70fa56d2e3b",
+  "installedPositions": 85,
   "directDependencies": {
-    "wrangler": "4.154.0"
+    "wrangler": "4.173.1"
   },
   "node": "v22.23.4",
   "npm": "10.9.9",

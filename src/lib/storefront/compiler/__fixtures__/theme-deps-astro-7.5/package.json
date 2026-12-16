@@ -1,0 +1,14 @@
+{
+  "name": "morph-astro-75-fixture",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "astro build"
+  },
+  "dependencies": {
+    "@astrojs/cloudflare": "15.0.0",
+    "astro": "7.5.2",
+    "cf": "1.1.0"
+  }
+}

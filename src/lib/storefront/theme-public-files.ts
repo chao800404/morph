@@ -77,6 +77,12 @@ function isScriptText(bytes: Uint8Array): boolean {
     return false;
   }
 }
+/** An MPEG audio frame header: 0xFF, then a byte whose top three bits are set. */
+const isMpegFrameSync = (bytes: Uint8Array) =>
+  bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0;
+/** An ADTS (raw AAC) header: sync 0xFFF with layer bits 00, unlike MPEG audio. */
+const isAdtsFrame = (bytes: Uint8Array) =>
+  bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xf6) === 0xf0;
 
 const PNG: ThemePublicFormat = {
   mimeType: "image/png",
@@ -146,7 +152,10 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
     matches: (bytes) =>
       startsWith(
         bytes,
-        [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a],
+        [
+          0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a,
+          0x0a,
+        ],
       ),
   },
   hdr: {
@@ -162,6 +171,30 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
   // Script text has no signature either; it must at least be text.
   js: { mimeType: SCRIPT_MIME_TYPE, matches: isScriptText },
   mjs: { mimeType: SCRIPT_MIME_TYPE, matches: isScriptText },
+  // Audio a page plays (sound effects, music). Data to the browser, held to
+  // the signature the container format carries.
+  mp3: {
+    mimeType: "audio/mpeg",
+    matches: (bytes) =>
+      startsWith(bytes, ascii("ID3")) || isMpegFrameSync(bytes),
+  },
+  wav: {
+    mimeType: "audio/wav",
+    matches: (bytes) =>
+      startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WAVE"), 8),
+  },
+  ogg: {
+    mimeType: "audio/ogg",
+    matches: (bytes) => startsWith(bytes, ascii("OggS")),
+  },
+  m4a: {
+    mimeType: "audio/mp4",
+    matches: (bytes) =>
+      startsWith(bytes, ascii("ftyp"), 4) &&
+      (startsWith(bytes, ascii("M4A "), 8) ||
+        startsWith(bytes, ascii("M4B "), 8)),
+  },
+  aac: { mimeType: "audio/aac", matches: isAdtsFrame },
 };
 
 /**

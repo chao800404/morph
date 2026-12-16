@@ -29,12 +29,23 @@
 import { afterAll, describe, expect, it } from "vitest";
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
-import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
+import { wranglerDeployConfig } from "../service/sandbox-wrangler-theme-worker-deployer";
+import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
+import {
+  VALUE_DEFAULT,
+  astroThemeFiles,
+} from "../theme-framework/astro-native-prerender.fixtures";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
+import {
+  SANDBOX_PLATFORM_WRANGLER_BIN,
+  themeToolchainForFramework,
+} from "../theme-framework/theme-toolchains";
 import {
   CloudflareSandboxViteThemeBuildRunner,
   type CloudflareSandboxSession,
 } from "./cloudflare-sandbox-vite-theme-build-runner";
 import { dockerSandboxProvider } from "./docker-sandbox-session.test-support";
+import { SANDBOX_WRITE_PART_BYTES } from "./sandbox-file-writer";
 import {
   installThemeDependencies,
   prepareSandboxToolchain,
@@ -182,6 +193,10 @@ describe.skipIf(!IMAGE)("a Theme's own packages in the Sandbox image", () => {
     expect(manifest!.sizeBytes).toBe(
       manifest!.parts.reduce((sum, part) => sum + part.sizeBytes, 0),
     );
+    // Each part is one write into the container that restores it.
+    for (const part of manifest!.parts) {
+      expect(part.sizeBytes).toBeLessThanOrEqual(SANDBOX_WRITE_PART_BYTES);
+    }
   });
 
   it("gives a container without a network the same set, and installs nothing there", async () => {
@@ -234,4 +249,175 @@ describe.skipIf(!IMAGE)("a Theme's own packages in the Sandbox image", () => {
       `2.1.3 ${ASTRO.directDependencies.astro} ${install.root}/node_modules`,
     );
   }, 600_000);
+});
+
+/**
+ * The official Cloudflare setup of Astro 7.5 in the same image: a project
+ * with `cloudflare.config.ts` and no Wrangler file, on the toolchain its own
+ * files choose (theme-toolchain-selection.ts), built by the real `astro build`
+ * of `@astrojs/cloudflare` 15 in the container. The build writes the
+ * Cloudflare Build Output; what the runner hands back is Morph's artifact
+ * layout with the Worker's settings as the deployment plan reads them
+ * (cloudflare-build-output.ts).
+ *
+ * Then the built Worker is started in the container by the platform's own
+ * Wrangler, from the config a Build Preview and a publish generate, and
+ * answers a server-rendered and a prerendered page: the platform's workerd
+ * runs the newest compatibility date the toolchain's own workerd supports.
+ */
+describe.skipIf(!IMAGE)("an Astro 7.5 Theme with cloudflare.config.ts in the Sandbox image", () => {
+  const files = [
+    ...astroThemeFiles({ pages: [], plain: true }).filter(
+      (file) => file.path !== "wrangler.jsonc",
+    ),
+    {
+      path: "cloudflare.config.ts",
+      content: `import { defineConfig } from "cf/config";
+export default defineConfig({
+  worker: { name: "morph-astro-75-smoke", compatibilityDate: "2026-12-08" },
+});
+`,
+    },
+  ];
+  const ASTRO_75 = selectThemeToolchain("astro", files);
+  const owned: CloudflareSandboxSession[] = [];
+  let result: ThemeBuildRunnerResult;
+
+  afterAll(async () => {
+    for (const session of owned) await session.destroy().catch(() => {});
+  });
+
+  it("chooses the Astro 7.5 toolchain from the project's files", () => {
+    expect(ASTRO_75.directDependencies.astro).toMatch(/^7\.5\./);
+    expect(ASTRO_75.directDependencies["@astrojs/cloudflare"]).toMatch(/^15\./);
+    expect(ASTRO_75.id).not.toBe(ASTRO.id);
+  });
+
+  it("builds the Worker and its assets from the Cloudflare Build Output", async () => {
+    const docker = dockerSandboxProvider({
+      image: IMAGE,
+      namePrefix: `${NAME_PREFIX}-a75`,
+    });
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      astroThemes: true,
+      sandboxBinding: {},
+      maxDurationMs: 300_000,
+      dependencyArchiveStore: memoryDependencyArchiveStore(),
+      sandboxProvider: {
+        async getSandbox(binding, id) {
+          const session = await docker.getSandbox(binding, id);
+          owned.push(session);
+          return { ...session, destroy: async () => {} };
+        },
+      },
+    });
+    result = await runner.run(
+      materializeThemeBuildInput({
+        build: {
+          id: "0b1c2d3e-0000-4000-8000-0000000a7505",
+          storefrontId: "store",
+          themeId: "theme",
+          sourceRevisionId: "rev",
+          status: "queued",
+          inputHash: null,
+          compilerId: null,
+          compilerVersion: null,
+          contentPublicationId: null,
+          framework: "astro",
+          inputHashFormat: 2,
+          toolchainId: ASTRO_75.id,
+        } as StorefrontThemeBuildDTO,
+        revision: {
+          id: "rev",
+          storefrontId: "store",
+          themeId: "theme",
+          revisionNumber: 1,
+          snapshot: files.map((file) => ({ path: file.path, content: file.content })),
+        } as unknown as StorefrontThemeRevisionDTO,
+        astroThemes: true,
+      }),
+    );
+    if (!result.success) {
+      throw new Error(
+        `${result.errorMessage}\n${(result.logs ?? []).map((line) => line.message).join("\n").slice(-4000)}`,
+      );
+    }
+    const paths = result.artifacts.map((file) => file.path);
+    expect(paths).toContain("runtime/server/entry.mjs");
+    expect(paths).toContain("runtime/client/plain/index.html");
+    for (const forbidden of [".cloudflare", ".wrangler", ".morph"]) {
+      expect(paths.some((path) => path.includes(forbidden)), forbidden).toBe(false);
+    }
+    const config = result.artifacts.find(
+      (file) => file.path === "runtime/server/wrangler.json",
+    )!;
+    expect(JSON.parse(text(await config.read()))).toEqual({
+      name: "morph-astro-75-smoke",
+      main: "entry.mjs",
+      // The newest date the toolchain's own workerd supports, which is the
+      // adapter's default for a project without a Cloudflare config.
+      compatibility_date: "2026-12-08",
+      compatibility_flags: [],
+      assets: { directory: "../client", binding: "ASSETS" },
+    });
+  }, 900_000);
+
+  it("runs that Worker on the platform's Wrangler, from the config a Build Preview generates", async () => {
+    if (!result?.success) throw new Error("no build to run");
+    const config = result.artifacts.find(
+      (file) => file.path === "runtime/server/wrangler.json",
+    )!;
+    const planned = planThemeWorkerDeployment({
+      target: "build-preview",
+      storefrontId: "store",
+      manifest: {
+        runtime: {
+          workerEntry: "runtime/server/entry.mjs",
+          clientAssetsDirectory: "runtime/client",
+        },
+        files: result.artifacts.map((file) => ({
+          path: file.path,
+          size: 1,
+          sha256: "0".repeat(64),
+        })),
+      },
+      workerConfig: JSON.parse(text(await config.read())),
+    } as unknown as Parameters<typeof planThemeWorkerDeployment>[0]);
+    if (!planned.success) throw new Error(JSON.stringify(planned));
+
+    const session = owned[0]!;
+    const root = "/tmp/morph-a75-worker";
+    for (const [files, directory] of [
+      [planned.plan.modules.map((m) => [m.artifactPath, m.modulePath] as const), "server"],
+      [planned.plan.assets.map((a) => [a.artifactPath, a.servedPath] as const), "client"],
+    ] as const) {
+      for (const [artifactPath, relative] of files) {
+        const file = result.artifacts.find((entry) => entry.path === artifactPath)!;
+        const target = `${root}/${directory}/${relative.replace(/^\/+/, "")}`;
+        await session.mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true });
+        const body = await file.read();
+        const bytes =
+          typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body as Uint8Array);
+        await session.writeFile(target, bytes.toString("base64"), { encoding: "base64" });
+      }
+    }
+    await session.writeFile(
+      `${root}/server/wrangler.json`,
+      `${JSON.stringify(wranglerDeployConfig(planned.plan), null, 2)}\n`,
+    );
+    const served = await session.exec(
+      [
+        `(${SANDBOX_PLATFORM_WRANGLER_BIN} dev --config ${root}/server/wrangler.json --ip 127.0.0.1 --port 8791 --show-interactive-dev-session=false > ${root}/dev.log 2>&1 &)`,
+        "for i in $(seq 1 90); do curl -fsS -m 2 -o /dev/null http://127.0.0.1:8791/plain/ 2>/dev/null && break; sleep 1; done",
+        'echo "ssr=$(curl -sS -m 10 -o /tmp/morph-a75-ssr.html -w "%{http_code}" http://127.0.0.1:8791/ssr)"',
+        'echo "plain=$(curl -sS -m 10 http://127.0.0.1:8791/plain/)"',
+        "echo ssr-body=$(cat /tmp/morph-a75-ssr.html)",
+        `echo ---; tail -n 30 ${root}/dev.log`,
+      ].join("\n"),
+      { cwd: "/", env: { WRANGLER_SEND_METRICS: "false", HOME: "/tmp" }, timeoutMs: 180_000 },
+    );
+    expect(served.stdout, served.stderr).toContain("ssr=200");
+    expect(served.stdout).toContain("A3-PLAIN-PAGE");
+    expect(served.stdout).toContain(VALUE_DEFAULT);
+  }, 300_000);
 });

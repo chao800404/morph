@@ -358,6 +358,69 @@ lockfile 只消除版本解析的漂移，不是完整的環境重現；Node、n
   的回滾在 migration 後仍可運作（release 指向的 build 與產物不受影響）。
 - 新建置一律使用新格式與已記錄的工具鏈，不假裝使用舊工具鏈。
 
+### 2.2.2 兩套 Astro 工具鏈：7.4 與 7.5（2026-12-16）
+
+映像同時安裝兩套 Astro 工具鏈。兩套的差別在 Cloudflare 轉接器讀哪一份設定、寫出什麼產物；
+Morph 的產物格式、Build Preview、發布與回滾不分工具鏈。
+
+| | `astro-7.4`（基準） | `astro-7.5` |
+| --- | --- | --- |
+| 根目錄 | `/opt/morph-toolchain/astro-7.4` | `/opt/morph-toolchain/astro-7.5` |
+| 版本 | astro 7.4.4、`@astrojs/cloudflare` 14.4.5、`@cloudflare/vite-plugin` 1.66.0、vite 8.3.5、wrangler 4.154.0 | astro 7.5.2、`@astrojs/cloudflare` 15.0.0、`@cloudflare/vite-plugin` 2.0.3、vite 8.4.4、`cf` 1.1.0（沒有 wrangler） |
+| Theme 的 Cloudflare 設定 | `wrangler.jsonc`／`wrangler.json`，可省略（5.2.4） | 根目錄的 `cloudflare.config.ts`（`defineConfig` 來自 `cf/config`），可省略；不讀任何 Wrangler 檔 |
+| `astro build` 的輸出 | `dist/` 與 `.wrangler/deploy/config.json` | Cloudflare Build Output v1：`.cloudflare/output/v1/`（`config.json`、`workers/default/worker.config.json`、`bundle/`、`assets/`） |
+| Morph 怎麼讀 | 沿用既有的 Astro 產物規則（5.2） | `theme-framework/cloudflare-build-output.ts` 把 Worker 與靜態資源搬進 `runtime/server/`、`runtime/client/`，並寫出與 7.4 路徑相同形狀的 `runtime/server/wrangler.json`（只含 name、main、compatibility_date、compatibility_flags、assets） |
+
+部署、Build Preview 與本機 release 都用平台自己的 Wrangler（`sandbox/platform`，4.173.1），不是工具鏈裡的
+那一份；它的 workerd 支援 7.5 工具鏈的 workerd 所支援的最新 compatibility date（2026-12-08）。
+
+**選擇順序**（`theme-framework/theme-toolchain-selection.ts` 的 `selectThemeToolchain`，只看 Theme 自己的檔案，
+先符合的先用）：
+
+1. `package-lock.json`：`node_modules/astro` 的 minor。沒有對應的工具鏈時，較新的版本歸到最新的工具鏈、
+   其餘歸到基準，再由安裝步驟以 `UNSUPPORTED_THEME_TOOLCHAIN` 拒絕並指出支援的版本。
+2. `package.json`：`astro` 版本範圍起點的 minor；沒有對應時看 `@astrojs/cloudflare` 的 major
+   （15 以上為 `cloudflare.config.ts` 那一套，否則為 Wrangler 那一套）。
+3. Cloudflare 設定檔：有根目錄 `cloudflare.config.ts` 選 7.5；有 `wrangler.jsonc`／`wrangler.json`／
+   `wrangler.toml` 選 7.4。
+4. 都沒有：基準 `astro-7.4`。沒有指名版本的既有 Theme 因此留在原本的工具鏈。
+
+建立 build 記錄時選一次，識別寫進記錄，之後每一步只讀記錄。Live Preview 沒有記錄，每次啟動依當下的檔案選。
+
+**拒絕代碼**（7.5 路徑新增或沿用的；訊息都指出要改 `cloudflare.config.ts` 的哪一項）：
+
+| 代碼 | 什麼時候 |
+| --- | --- |
+| `NATIVE_CLOUDFLARE_CONFIG` | 設定檔與工具鏈不相符：7.4 工具鏈的專案有 `cloudflare.config.ts`（轉接器會忽略它）；或 7.5 工具鏈的專案有 Wrangler 檔卻沒有 `cloudflare.config.ts`。建置在容器啟動前拒絕。Live Preview 只拒絕後者；前者照常啟動並附提示（`cloudflare.config.ts` 沒有人讀） |
+| `UNSUPPORTED_THEME_TOOLCHAIN` | lockfile 沒有安裝 `astro`，或平台固定的套件（`astro`、`@astrojs/cloudflare`、`@astrojs/compiler-rs`、`@cloudflare/vite-plugin`、`vite`、`wrangler`）與所選工具鏈的版本不同（`@astrojs/compiler-rs` 只比對 minor） |
+| `THEME_DEPS_NOT_INSTALLED` | 有 lockfile 的 Theme 還沒建置過就開 Live Preview：預覽容器沒有網路、不安裝套件，要先做一次 Build Preview |
+| `NATIVE_ROUTE_CLAIM` | `domains`、`routes` |
+| `NATIVE_BINDINGS_UNMAPPED` | `env` 宣告了資源綁定，或一個以上的 assets 綁定 |
+| `NATIVE_SECRET_UNMAPPED`／`NATIVE_VARS_UNMAPPED` | `env` 宣告了 secret／變數 |
+| `NATIVE_BINDING_NAME_CLASH` | assets 綁定的名稱以 `MORPH_` 開頭 |
+| `NATIVE_WRANGLER_ASSET_ROUTING` | `assets` 下的任何設定 |
+| `NATIVE_WRANGLER_SETTING_UNSUPPORTED` | 排程與佇列觸發、log 目的地（`observability` 只接受 `enabled`）、limits／placement／exports、`cache.enabled: true` |
+| `NATIVE_WRANGLER_SETTING_UNKNOWN` | Morph 沒有檢查過的 Worker 設定或 `settings`（fail closed） |
+| `NATIVE_DEPLOY_TARGET` | `accountId` |
+| `NATIVE_BUILD_OUTPUT_UNSUPPORTED` | 輸出的形狀 Morph 沒有檢查過（`manifest`、其他 Worker、preview 建置、未知的頂層鍵） |
+| `NATIVE_ARTIFACT_INCOMPLETE`／`NATIVE_ARTIFACT_AMBIGUOUS` | 輸出缺檔或不是預期的型別；或同時寫出 Build Output 與 `.wrangler/deploy/config.json` |
+
+7.5 工具鏈的專案若同時留著 `wrangler.jsonc`／`wrangler.json` 與 `cloudflare.config.ts`，不拒絕，建置附上
+`NATIVE_WRANGLER_CONFIG_IGNORED` 提示：那份 Wrangler 檔沒有人讀。`SESSION`、Images 綁定與 Worker 快取的
+既有拒絕（`ASTRO_SESSION_BINDING_UNSUPPORTED`、`ASTRO_IMAGES_BINDING_UNSUPPORTED`、
+`ASTRO_WORKER_CACHE_UNSUPPORTED`）兩套工具鏈都適用。
+
+**驗收**：`e2e/astro-publish-acceptance.spec.ts` 的第二個案例以真實容器跑 7.5（自己的 `package.json`、
+`package-lock.json`、`cloudflare.config.ts`，沒有 Wrangler 檔）：建置、Build Preview、發布、本機 storefront 的
+SSR 與預先渲染頁面、以及 Live Preview。Docker smoke（`sandbox-theme-deps-smoke.test.ts`）涵蓋映像內的建置與
+平台 Wrangler 執行。Cloudflare 上未驗。
+
+這個案例第一次執行時找到一個與版本無關的問題：Sandbox SDK 把每個指令寫進 session 的同一個長駐 shell，
+套件封存指令裡的 `set -e` 因此留在 session 上；預先渲染會讀內容的頁面時，建置的第一輪依設計會失敗，
+那次失敗就讓 shell 結束（`SessionTerminatedError: shell exited`）。凡是自帶 lockfile 又預先渲染讀內容頁面的
+Theme 都會遇到；Docker smoke 每個指令各開一個 shell，所以沒有發現。現在這類指令（`set -e`、`exit`、`cd`）
+一律包在 subshell 裡（`sandbox-toolchain.ts` 的 `inOwnShell`）。
+
 ### 2.3 工作區規劃：保留哪些 Theme 設定檔
 
 阻礙 B3：規劃器（`isThemeSourceOnlyPath`、`planThemeSandboxWorkspace`）會丟掉 Theme 的 `wrangler.json(c)`，
@@ -1279,7 +1342,7 @@ clientAssetsDirectory, routes }`，沒有 `previewEntry`。
 
 **網站層級的框架紀錄**（使用者決定：加欄位，驗收時直接寫入）：
 
-- `storefront_themes.framework`（migration 0077，只在本機套用，可為 NULL）。NULL 是框架被記錄之前的每個網站，讀成 TanStack Start。產品中還沒有任何地方寫入它；multi-runtime 第 6 步在建立網站時選擇。2.1 仍然成立：記錄一次，不轉換。
+- `storefront_themes.framework`（migration 0077，只在本機套用，可為 NULL）。NULL 是框架被記錄之前的每個網站，讀成 TanStack Start。當時產品中還沒有任何地方寫入它（2026-12-16 起由 `setThemeFramework` 寫入，見第 8 節）；multi-runtime 第 6 步在建立網站時選擇。2.1 仍然成立：記錄一次，不轉換。
 - 建置：`ThemeBuildService.requestPreviewBuild` 從網站紀錄讀框架，凍結進 build 紀錄（`framework`、工具鏈、hash 格式 2），之後每一步都讀 build 紀錄。原本可由呼叫端傳入的 `framework` 選項已移除，網站紀錄是唯一來源。不認得的值在建立 build 之前就以 `THEME_FRAMEWORK_UNKNOWN` 拒絕。`astro` 是否能建置，仍由 materializer 與 runner 依 `MORPH_ASTRO_THEMES` 判斷，關閉時以 `THEME_FRAMEWORK_UNAVAILABLE` 失敗、不執行。
 - Live Preview：編輯器 context 帶出網站的 `framework`，Live Preview 依它啟動。這是修正：原本沒有呼叫端傳入框架，Astro 網站的 Live Preview 會被當成 Start 啟動。現在在任何工作區或容器之前就以 `THEME_FRAMEWORK_UNAVAILABLE` 拒絕，直到 A6。
 
@@ -1639,6 +1702,10 @@ Node 端連 `workers.cloudflare.com:443`。建置 log 顯示這是 miniflare 取
 
 每一步各自一個 PR，各自有本機驗收；任何一步都不宣稱 Cloudflare 驗收完成。閘門沒有通過，就不開始下一步。
 Astro 相關的開關（伺服器端 `MORPH_ASTRO_THEMES=1`）預設關閉，正式環境一律拒絕，直到 A8。
+
+**Staging 例外（2026-12-16）**：`astroThemesEnabled` 多一個明確的正向訊號 `MORPH_DEPLOY_STAGE`，只有完全等於 `"staging"` 才算（沒設、空字串、`"production"`、`"Staging"`、`"stg"` 都是關）。`isProductionEnvironment` 不變，staging 在其他所有判斷上仍然是正式環境。已部署的 Worker 需要兩把鑰匙（`MORPH_ASTRO_THEMES=1` 與 `MORPH_DEPLOY_STAGE=staging`）才會開；repo 的 `wrangler.jsonc` 與 `.cloudflare/deploy.json` 都不含這兩個變數。部署時第三道鎖：部署目標檔要有 `"stage": "staging"`，`deploy-config-guard` 才接受這兩個變數，而且 `MORPH_DEPLOY_STAGE` 只接受 `"staging"`；正式環境的目標檔沒有 `stage`，所以 `pnpm run deploy` 在上傳前就拒絕。`pnpm build` 會實際執行建置產物裡的 `astroThemesEnabled`（`scripts/built-production-check.mjs`）：只有旗標時為 false，加上 `MORPH_DEPLOY_STAGE=staging` 才為 true。
+
+**把網站記為 Astro（2026-12-16）**：`setThemeFramework`（`commerceAdminMiddleware`，handler 第一步檢查 `astroThemesEnabled`，關閉時回 `THEME_FRAMEWORK_UNAVAILABLE`、不碰 DAL）→ `storefrontThemeDal.setFramework`：單一 `UPDATE`，以「目前沒有記錄框架」做 compare-and-set，同一句清掉 `preview_runtime`。只有單向 NULL → `astro`，沒有回頭路，也不會寫入 `tanstack-start`；2.1 的「記錄一次，不轉換」不變。它不是 Theme source：不讀也不動 `sourceGeneration`、不產生 revision、不碰 template。編輯器在 context 回報開關開啟（`astroThemesAvailable`）且 Theme 沒有記錄框架時，於預覽 runtime 選單提供這個項目，並先經確認對話框；授權仍然只在 server 判定。E2E 需要重設時仍用 harness 直接寫 D1。
 
 ### 8.1 獨立研究：不受 G0 阻擋
 

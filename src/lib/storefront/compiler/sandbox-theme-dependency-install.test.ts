@@ -1,5 +1,9 @@
 // @vitest-environment node
-import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({ env: {} }));
@@ -11,9 +15,13 @@ import {
   CloudflareSandboxViteThemeBuildRunner,
   type CloudflareSandboxSession,
 } from "./cloudflare-sandbox-vite-theme-build-runner";
+import { parseJsonc } from "../theme-framework/jsonc";
+import { SANDBOX_WRITE_PART_BYTES } from "./sandbox-file-writer";
 import {
+  THEME_DEPENDENCY_ARCHIVE_PART_BYTES,
   THEME_INSTALL_ENVIRONMENT_KEYS,
   installThemeDependencies,
+  packThemeDependencyArchiveCommand,
   runThemeRootInstallScripts,
   type SandboxDependencySession,
 } from "./sandbox-toolchain";
@@ -397,6 +405,226 @@ describe("a container without a network gets the set the build side produced", (
     });
     expect(result).toEqual({ ok: true, source: "container" });
     expect(ran(calls, /\bnpm\b|tar /)).toEqual([]);
+  });
+});
+
+describe("a dependency archive's parts", () => {
+  it("are each what one write into a container carries, from the writer's own number", async () => {
+    expect(THEME_DEPENDENCY_ARCHIVE_PART_BYTES).toBe(SANDBOX_WRITE_PART_BYTES);
+    const { session, calls } = standIn();
+    await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store: memoryDependencyArchiveStore(),
+      addLog: logs().addLog,
+    });
+    const packed = ran(calls, /split -b/);
+    expect(packed).toHaveLength(1);
+    expect(packed[0]!.command).toContain(
+      `split -b ${SANDBOX_WRITE_PART_BYTES} `,
+    );
+  });
+
+  it("are cut from tar's own output, so the whole archive is never a file beside them", () => {
+    const command = packThemeDependencyArchiveCommand();
+    expect(command).toMatch(/\{ tar -czf - node_modules .*\} \| split -b/);
+    expect(command).not.toMatch(/tar -czf \.archive\.tgz|> ?\.archive\.tgz/);
+  });
+
+  it("of an archive stored in larger parts are written in pieces no write exceeds, in the part's place", async () => {
+    // As an archive stored before the part size followed the writer's limit.
+    const large = new Uint8Array(randomBytes(4 * 1024 * 1024));
+    const last = new Uint8Array(Buffer.from("the-last-part"));
+    const whole = new Uint8Array(Buffer.concat([large, last]));
+    const store = memoryDependencyArchiveStore();
+    store.parts.set(`${INSTALL.installKey}/0`, large);
+    store.parts.set(`${INSTALL.installKey}/1`, last);
+    store.manifests.set(INSTALL.installKey, {
+      format: 1,
+      installKey: INSTALL.installKey,
+      sha256: sha(whole),
+      sizeBytes: whole.byteLength,
+      parts: [
+        { sha256: sha(large), sizeBytes: large.byteLength },
+        { sha256: sha(last), sizeBytes: last.byteLength },
+      ],
+    });
+    const { session, calls, written } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store,
+      addLog: logs().addLog,
+      link: false,
+    });
+    expect(result).toEqual({ ok: true, source: "archive" });
+    const parts = [...written.entries()]
+      .filter(([path]) => path.startsWith(`${ROOT}/.parts/`))
+      // Byte order, as the container's join reads them (LC_ALL=C).
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    expect(parts.length).toBe(3);
+    for (const [path, bytes] of parts) {
+      expect(bytes.byteLength, path).toBeLessThanOrEqual(
+        SANDBOX_WRITE_PART_BYTES,
+      );
+    }
+    expect(
+      sha(new Uint8Array(Buffer.concat(parts.map(([, bytes]) => bytes)))),
+    ).toBe(sha(whole));
+    const unpack = ran(calls, /tar -xzf/);
+    expect(unpack).toHaveLength(1);
+    expect(unpack[0]!.command).toContain("LC_ALL=C");
+    expect(unpack[0]!.command).toContain(sha(whole));
+  });
+
+  // The Sandbox SDK writes a command into the session's one long-lived
+  // shell, so `set -e`, `exit` and `cd` in a command are the session's from
+  // then on: after `set -e`, the next command that fails ends the shell
+  // (found 2026-12-16: a build's first prerender pass, which fails by
+  // design, ended the session of every Theme that installs its own packages).
+  it("never change the session's shell: its options, its directory, or whether it lives", async () => {
+    const changesShell = /(^|[;\n&|]\s*)(set -[a-z]|exit\b|cd\s|export\s)/;
+    const inSubshell = /^\(\s[\s\S]*\s\)$/;
+    const check = (calls: Call[]) => {
+      for (const { command } of calls) {
+        if (changesShell.test(command)) {
+          expect(command, command.slice(0, 80)).toMatch(inSubshell);
+        }
+      }
+    };
+    // An install that also takes the adapter from the toolchain, archived.
+    const installing = standIn();
+    expect(
+      await installThemeDependencies(
+        installing.session,
+        { ...INSTALL, supplyFrom: ASTRO.root },
+        { install: true, store: memoryDependencyArchiveStore(), addLog: logs().addLog },
+      ),
+    ).toMatchObject({ ok: true, source: "installed" });
+    expect(ran(installing.calls, /split -b/)).toHaveLength(1);
+    expect(ran(installing.calls, /cp -a/)).toHaveLength(1);
+    check(installing.calls);
+    // A restore from the stored archive, as a Live Preview makes.
+    const restoring = standIn();
+    expect(
+      await installThemeDependencies(restoring.session, INSTALL, {
+        install: false,
+        store: storedArchive(),
+        addLog: logs().addLog,
+        link: false,
+      }),
+    ).toMatchObject({ ok: true, source: "archive" });
+    expect(ran(restoring.calls, /tar -xzf/)).toHaveLength(1);
+    check(restoring.calls);
+  });
+
+  // The same, by a real shell that reads its commands as the session's does.
+  describe.skipIf(process.platform !== "linux")("in a shell that outlives the command", () => {
+    const session = (cwd: string, command: string) =>
+      spawnSync("bash", ["--norc"], {
+        cwd,
+        encoding: "utf8",
+        input: `${command}\nfalse\necho "SURVIVED:$PWD"\n`,
+      });
+
+    it("a later failing command does not end the shell after a pack", () => {
+      const dir = mkdtempSync(join(tmpdir(), "morph-deps-session-"));
+      try {
+        mkdirSync(join(dir, "node_modules/pkg"), { recursive: true });
+        writeFileSync(join(dir, "node_modules/pkg/index.bin"), randomBytes(9000));
+        const result = session(dir, packThemeDependencyArchiveCommand(4096));
+        expect(result.stdout, result.stderr).toContain(`SURVIVED:${dir}`);
+        expect(readdirSync(join(dir, ".parts")).length).toBeGreaterThan(1);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("a pack that fails does not end the shell either", () => {
+      const dir = mkdtempSync(join(tmpdir(), "morph-deps-session-"));
+      try {
+        // No node_modules: tar fails, and the command answers 1.
+        const result = session(dir, packThemeDependencyArchiveCommand(4096));
+        expect(result.stderr).toContain("tar could not pack node_modules");
+        expect(result.stdout, result.stderr).toContain(`SURVIVED:${dir}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  // GNU split, sha256sum and stat, as the Sandbox image has them.
+  describe.skipIf(process.platform !== "linux")("packed by a real shell", () => {
+    const pack = (cwd: string) =>
+      spawnSync("sh", ["-c", packThemeDependencyArchiveCommand(4096)], {
+        cwd,
+        encoding: "utf8",
+      });
+
+    it("reports the digest, size and parts of an archive that unpacks to the same files", () => {
+      const dir = mkdtempSync(join(tmpdir(), "morph-deps-pack-"));
+      try {
+        mkdirSync(join(dir, "node_modules/pkg"), { recursive: true });
+        const body = randomBytes(40_000);
+        writeFileSync(join(dir, "node_modules/pkg/index.bin"), body);
+        const packed = pack(dir);
+        expect(packed.status, packed.stderr).toBe(0);
+        const lines = packed.stdout.trim().split("\n");
+        const names = readdirSync(join(dir, ".parts")).sort();
+        expect(names.length).toBeGreaterThan(1);
+        expect(readdirSync(dir).sort()).toEqual([".parts", "node_modules"]);
+        const bytes = names.map((name) => readFileSync(join(dir, ".parts", name)));
+        const whole = Buffer.concat(bytes);
+        expect(lines[0]).toBe(sha(new Uint8Array(whole)));
+        expect(Number.parseInt(lines[1]!, 10)).toBe(whole.byteLength);
+        expect(lines.slice(2)).toEqual(
+          bytes.map((part) => `${sha(new Uint8Array(part))} ${part.byteLength}`),
+        );
+        for (const part of bytes) expect(part.byteLength).toBeLessThanOrEqual(4096);
+        mkdirSync(join(dir, "out"));
+        execFileSync("tar", ["-xzf", "-", "-C", join(dir, "out")], { input: whole });
+        expect(
+          readFileSync(join(dir, "out/node_modules/pkg/index.bin")).equals(body),
+        ).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("fails, prints no listing and leaves no part when tar fails", () => {
+      const dir = mkdtempSync(join(tmpdir(), "morph-deps-pack-"));
+      try {
+        // No node_modules: tar fails after split has started.
+        const packed = pack(dir);
+        expect(packed.status).not.toBe(0);
+        expect(packed.stdout.trim()).toBe("");
+        expect(readdirSync(dir)).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+});
+
+describe("the build container's disk", () => {
+  const sandbox = (
+    parseJsonc(readFileSync("wrangler.jsonc", "utf8")) as {
+      containers: {
+        class_name: string;
+        instance_type: { vcpu: number; memory_mib: number; disk_mb: number };
+      }[];
+    }
+  ).containers.find((container) => container.class_name === "Sandbox")!;
+
+  it("holds the largest install measured with room to spare, within what its memory allows", () => {
+    const { memory_mib, disk_mb } = sandbox.instance_type;
+    // 2026-12-16, 1 vCPU / 3 GiB: image, a 1.1 GB installed set, its
+    // archive and the build peaked at 3.65 GB while the archive was still
+    // written whole beside its parts (321 MB more than now).
+    const MEASURED_PEAK_MB = 3650;
+    expect(disk_mb).toBeGreaterThanOrEqual(Math.ceil(MEASURED_PEAK_MB * 1.5));
+    // Cloudflare's custom instance types: at most 2 GB of disk per GiB of
+    // memory, and 20 GB for an instance.
+    expect(disk_mb).toBeLessThanOrEqual((memory_mib / 1024) * 2000);
+    expect(disk_mb).toBeLessThanOrEqual(20_000);
   });
 });
 

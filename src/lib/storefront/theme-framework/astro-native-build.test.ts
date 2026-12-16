@@ -195,6 +195,24 @@ describe("an Astro config's options", () => {
     expect(JSON.stringify(plan.warnings)).not.toContain("secret-token");
   });
 
+  it("says which .npmrc settings the install honours when the Theme installs from its lockfile", () => {
+    const plan = planNativeAstroBuild(
+      astroThemeFiles({
+        extra: [
+          { path: ".npmrc", content: "legacy-peer-deps=true\nsave-exact=true\n" },
+          { path: "package-lock.json", content: "{}" },
+        ],
+      }),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    const warning = (plan.warnings ?? []).find(
+      (entry) => entry.code === "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED",
+    );
+    expect(warning?.message).toContain("honours legacy-peer-deps");
+    expect(warning?.message).toContain("does not use save-exact");
+    expect(warning?.message).not.toContain("ignores this file");
+  });
+
   it("still refuses a real .env file", () => {
     const plan = planNativeAstroBuild(
       astroThemeFiles({
@@ -274,6 +292,32 @@ describe("the Worker config an Astro build wrote", () => {
     expect(
       [...artifact.files.keys()].some((path) => path.includes(".wrangler")),
     ).toBe(false);
+  });
+
+  it("leaves the Worker's source maps out of the artifact, as none is deployed with it", async () => {
+    const artifact = await collectNativeAstroArtifact(
+      built(
+        {},
+        {
+          "dist/server/entry.mjs.map": "{}",
+          "dist/server/chunks/page_abc.mjs": "export {}",
+          "dist/server/chunks/page_abc.mjs.map": "{}",
+          "dist/server/chunks/Page.MAP": "{}",
+          // A static asset is the author's to publish; only the Worker's
+          // own maps are the build's by-product.
+          "dist/client/_astro/app.js.map": "{}",
+        },
+      ),
+    );
+    const paths = [...artifact.files.keys()].sort();
+    expect(
+      paths.filter(
+        (path) => path.startsWith("runtime/server/") && /\.map$/i.test(path),
+      ),
+    ).toEqual([]);
+    expect(paths).toContain("runtime/server/entry.mjs");
+    expect(paths).toContain("runtime/server/chunks/page_abc.mjs");
+    expect(paths).toContain("runtime/client/_astro/app.js.map");
   });
 
   it("is refused when it declares a binding Morph cannot map, whoever wrote it", async () => {

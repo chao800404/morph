@@ -2,7 +2,10 @@ import {
   shortToolchainId,
   type ThemeToolchain,
 } from "../theme-framework/theme-toolchains";
-import { writeSandboxWorkspaceFile } from "./sandbox-file-writer";
+import {
+  SANDBOX_WRITE_PART_BYTES,
+  writeSandboxWorkspaceFile,
+} from "./sandbox-file-writer";
 
 /** The one session capability this needs, as both build and preview sessions have it. */
 export type SandboxToolchainSession = {
@@ -75,8 +78,13 @@ export function themeInstallEnvironment(
   };
 }
 
-/** One part of an archive, as the store holds it. */
-export const THEME_DEPENDENCY_ARCHIVE_PART_BYTES = 4 * 1024 * 1024;
+/**
+ * One part of an archive, as the store holds it: the most one `writeFile`
+ * carries (sandbox-file-writer.ts), because a restore writes each part into
+ * the container in one call. One number, there.
+ */
+export const THEME_DEPENDENCY_ARCHIVE_PART_BYTES = SANDBOX_WRITE_PART_BYTES;
+/** At most 1200 MiB of archive; each part is one read and one write. */
 const MAX_ARCHIVE_PARTS = 400;
 const INSTALL_TIMEOUT_MS = 600_000;
 const ARCHIVE_TIMEOUT_MS = 300_000;
@@ -195,6 +203,51 @@ async function readBytes(
 const partName = (index: number) => `part-${String(index).padStart(5, "0")}`;
 
 /**
+ * A command that sets shell options, changes directory or exits, kept to a
+ * shell of its own.
+ *
+ * The Sandbox SDK writes each command into the session's one long-lived
+ * shell. `set -e` there stays on for every later command, so the next one
+ * that fails ends the shell and the session with it; `exit` ends it at once;
+ * `cd` and `export` move every later command. A build's first prerender pass
+ * fails by design (it finds what content the pages read), and after an
+ * archive was packed with `set -e` that failure ended the build's session:
+ * every Theme that installs its own packages and prerenders a page reading
+ * content failed with "shell exited" (2026-12-16). In a subshell all of it
+ * ends with the command, whose status is the subshell's.
+ */
+const inOwnShell = (command: string) => `( ${command} )`;
+
+/**
+ * Packs `node_modules` of the current directory into `.parts/part-NNNNN`,
+ * and prints the archive's SHA-256, its size, then each part's SHA-256 and
+ * size.
+ *
+ * tar writes into split, so the whole archive is never a file: beside the
+ * installed set the disk holds the parts only, not the parts and the archive
+ * they were cut from (321 MB less at the peak of the largest install
+ * measured, 2026-12-16). The digest and the size are read back from the
+ * parts, which are what a restore joins. A pipeline answers with its last
+ * command's status, so a tar that fails leaves a flag the next command reads;
+ * nothing is printed and no part is left. In a shell of its own
+ * (`inOwnShell`): its `set -e` and `exit` are not the session's.
+ */
+export function packThemeDependencyArchiveCommand(
+  partBytes: number = THEME_DEPENDENCY_ARCHIVE_PART_BYTES,
+): string {
+  return inOwnShell([
+    "set -e",
+    "rm -rf .parts .archive.tgz .archive-failed",
+    "mkdir .parts",
+    `{ tar -czf - node_modules || : > .archive-failed; } | split -b ${partBytes} -d -a 5 - .parts/part-`,
+    "if [ -e .archive-failed ]; then rm -rf .parts .archive-failed; echo 'tar could not pack node_modules' >&2; exit 1; fi",
+    "cat .parts/part-* | sha256sum | cut -d' ' -f1",
+    "cat .parts/part-* | wc -c",
+    `for part in .parts/part-*; do echo "$(sha256sum "$part" | cut -d' ' -f1) $(stat -c %s "$part")"; done`,
+  ].join("; "));
+}
+
+/**
  * Makes the installed set of `set.installKey` present at `set.root` in this
  * container, and links the workspace to it.
  *
@@ -282,14 +335,33 @@ export async function installThemeDependencies(
           `Part ${index + 1} of ${manifest.parts.length} of the stored dependency archive ${short} is missing or is not the part its manifest records. Nothing was installed from it.`,
         );
       }
-      await writeSandboxWorkspaceFile(
-        session,
-        `${root}/.parts/${partName(index)}`,
-        bytes,
-      );
+      // A part is one write. An archive stored before parts were held to
+      // the writer's limit has larger ones: each is written as pieces that
+      // sort where the part does, so the join below reads the same bytes.
+      if (bytes.byteLength <= SANDBOX_WRITE_PART_BYTES) {
+        await writeSandboxWorkspaceFile(
+          session,
+          `${root}/.parts/${partName(index)}`,
+          bytes,
+        );
+        continue;
+      }
+      for (
+        let offset = 0, piece = 0;
+        offset < bytes.byteLength;
+        offset += SANDBOX_WRITE_PART_BYTES, piece += 1
+      ) {
+        await writeSandboxWorkspaceFile(
+          session,
+          `${root}/.parts/${partName(index)}.${String(piece).padStart(3, "0")}`,
+          bytes.subarray(offset, offset + SANDBOX_WRITE_PART_BYTES),
+        );
+      }
     }
     const unpacked = await run(
-      `set -e; cat .parts/part-* > .archive.tgz; rm -rf .parts; test "$(sha256sum .archive.tgz | cut -d' ' -f1)" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; printf %s "${installKey}" > ${INSTALLED_MARKER}`,
+      inOwnShell(
+        `set -e; export LC_ALL=C; cat .parts/part-* > .archive.tgz; rm -rf .parts; test "$(sha256sum .archive.tgz | cut -d' ' -f1)" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; printf %s "${installKey}" > ${INSTALLED_MARKER}`,
+      ),
       ARCHIVE_TIMEOUT_MS,
     );
     if (!succeeded(unpacked)) {
@@ -424,7 +496,7 @@ export async function installThemeDependencies(
  * plan's pins) and the adapter runs on the one copy of each.
  */
 function supplyToolchainPackagesCommand(toolchainRoot: string, root: string): string {
-  return [
+  return inOwnShell([
     "set -e",
     `cd ${toolchainRoot}/node_modules`,
     "count=0",
@@ -438,7 +510,7 @@ function supplyToolchainPackagesCommand(toolchainRoot: string, root: string): st
     "  fi",
     "done",
     "echo $count",
-  ].join("\n");
+  ].join("\n"));
 }
 
 async function archiveThemeDependencies(
@@ -452,7 +524,7 @@ async function archiveThemeDependencies(
 ): Promise<void> {
   const { root, installKey } = set;
   const packed = await run(
-    `set -e; rm -rf .parts .archive.tgz; mkdir .parts; tar -czf .archive.tgz node_modules; split -b ${THEME_DEPENDENCY_ARCHIVE_PART_BYTES} -d -a 5 .archive.tgz .parts/part-; sha256sum .archive.tgz | cut -d' ' -f1; stat -c %s .archive.tgz; rm -f .archive.tgz; for part in .parts/part-*; do echo "$(sha256sum "$part" | cut -d' ' -f1) $(stat -c %s "$part")"; done`,
+    packThemeDependencyArchiveCommand(),
     ARCHIVE_TIMEOUT_MS,
   );
   if (!succeeded(packed)) {

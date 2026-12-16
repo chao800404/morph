@@ -259,6 +259,42 @@ export function readThemeNpmrc(
   return { ok: true, flags: [...flags].sort(), ignored: [...ignored].sort() };
 }
 
+/**
+ * What an install makes of a Theme's root `.npmrc`, for a notice: the keys it
+ * honours as set, the keys it does not use, and every key it would honour.
+ * Names only, never a value.
+ */
+export type ThemeNpmrcUse = Readonly<{
+  honoured: readonly string[];
+  ignored: readonly string[];
+  supported: readonly string[];
+}>;
+
+/**
+ * `null` where there is nothing to say of it: no root `.npmrc`; no root
+ * `package-lock.json`, so nothing is installed from the Theme and the file is
+ * not read at all; or a key the plan refuses, which is the build's refusal
+ * to make (`planThemeDependencyInstall`), in its own words.
+ */
+export function themeNpmrcUse(
+  files: readonly SourceFile[],
+): ThemeNpmrcUse | null {
+  let content: string | undefined;
+  let lockfile = false;
+  for (const file of files) {
+    if (file.path === THEME_NPMRC_PATH) content = file.content;
+    else if (file.path === "package-lock.json") lockfile = true;
+  }
+  if (content === undefined || !lockfile) return null;
+  const read = readThemeNpmrc(content);
+  if (!read.ok) return null;
+  return {
+    honoured: read.flags.map((flag) => flag.replace(/^--/, "")),
+    ignored: read.ignored,
+    supported: Object.keys(NPMRC_HONOURED),
+  };
+}
+
 const refuse = (
   code: ThemeDependencyRefusalCode,
   message: string,

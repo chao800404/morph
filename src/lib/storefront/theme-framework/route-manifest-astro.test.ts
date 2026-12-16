@@ -300,6 +300,35 @@ describe("judgeAstroRouteManifest: Core's own version and files", () => {
     expect(version()).toBe("7.4.4");
   });
 
+  it("is the Astro of the toolchain the Theme's own files choose", () => {
+    expect(managedAstroRouteGeneratorVersion(FILES)).toBe("7.4.4");
+    const on75 = [
+      ...FILES,
+      { path: "cloudflare.config.ts", content: "export default {};\n" },
+    ];
+    expect(managedAstroRouteGeneratorVersion(on75)).toBe("7.5.2");
+    // A record made by Astro 7.4 is not this Theme's: its toolchain is 7.5.
+    expect(
+      judgeAstroRouteManifest({ text: manifestText(), files: on75 }),
+    ).toMatchObject({ status: "refused" });
+    const text75 = JSON.stringify(
+      astroRouteManifest({
+        routes: ROUTES,
+        generatorVersion: "7.5.2",
+        inputDigest: routeManifestInputDigest({
+          framework: "astro",
+          generatorVersion: "7.5.2",
+          config: null,
+          files: on75,
+        }),
+      }),
+    );
+    expect(judgeAstroRouteManifest({ text: text75, files: on75 })).toMatchObject({
+      status: "ok",
+      generatorVersion: "7.5.2",
+    });
+  });
+
   it("refuses a record of other page contents, and has none for a missing record", () => {
     const edited = FILES.map((file) =>
       file.path === "src/pages/about.astro"

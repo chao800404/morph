@@ -174,6 +174,16 @@ function getMimeType(filePath: string): string {
       return "application/wasm";
     case ".glb":
       return "model/gltf-binary";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".wav":
+      return "audio/wav";
+    case ".ogg":
+      return "audio/ogg";
+    case ".m4a":
+      return "audio/mp4";
+    case ".aac":
+      return "audio/aac";
     default:
       return "application/octet-stream";
   }
@@ -308,9 +318,17 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     // Guard 0b: Verify Compiler Identity
     // A native build is the project's own toolchain run at its framework's
     // pinned version; a platform build is this runner's.
+    // ...on the toolchain the build records (judged in full by Guard 0c).
+    const identityToolchain = input.toolchainId
+      ? themeToolchainById(input.toolchainId)
+      : null;
     const nativeIdentity =
       input.buildMode === "native"
-        ? recordedFramework.framework.build.native.compilerIdentity()
+        ? recordedFramework.framework.build.native.compilerIdentity(
+            identityToolchain?.framework === recordedFramework.framework.id
+              ? identityToolchain
+              : undefined,
+          )
         : null;
     const expectedCompilerId = nativeIdentity?.id ?? this.compilerId;
     const expectedCompilerVersion =
@@ -453,7 +471,9 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
       // lockfile (local-theme-toolchain.ts). The workspace links it as its
       // own node_modules, as a container's workspace does, so the Theme and
       // every plugin resolve one tree and never the Morph app's packages.
-      const toolchainFramework = recordedFramework.framework.id;
+      // Guard 0c proved the record names a registered toolchain of this
+      // framework: its directory here is the registry's, by name.
+      const toolchainFramework = themeToolchainById(input.toolchainId!)!;
       const toolchainProblem = localThemeToolchainProblem(toolchainFramework);
       if (toolchainProblem) {
         const message = `LOCAL_TOOLCHAIN_MISSING: ${toolchainProblem}`;
@@ -1339,10 +1359,15 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     const routeRegistry = native.routeRegistry(input.files);
     // This pass's own: records the build leaves are accepted only with it.
     const nonce = randomBytes(16).toString("hex");
+    const recordedToolchain = themeToolchainById(input.toolchainId!)!;
     const plan = native.plan(input.files, {
-      allowedPackages: native.allowedPackages(this.approvedDependencies),
+      allowedPackages: native.allowedPackages(
+        this.approvedDependencies,
+        recordedToolchain,
+      ),
       prerenderContent,
       nonce,
+      toolchain: recordedToolchain,
     });
     if (!plan.ok) return fail("native-plan", plan.message);
     const planWarnings = plan.warnings ?? [];
@@ -1364,7 +1389,7 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
     }
     // The pinned toolchain, linked as the workspace's node_modules when the
     // workspace was laid out; each pass's copy carries the link.
-    const toolchainModules = localThemeToolchainModules(framework.id);
+    const toolchainModules = localThemeToolchainModules(recordedToolchain);
 
     const [command, ...args] = plan.command;
     const cli =

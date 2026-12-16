@@ -36,9 +36,22 @@ RUN cd /opt/morph-toolchain/tanstack-start-1.170 \
   && node /opt/morph-sandbox/toolchain-smoke.mjs . \
   && node /opt/morph-sandbox/toolchain-manifest.mjs tanstack-start .
 
-# Astro: installed and recorded only. Not offered to any Theme yet.
+# Astro. Offered only where Astro Themes are on (`astroThemesEnabled`): local
+# development, CI and a deployment that says it is staging.
 COPY sandbox/toolchains/astro-7.4/package.json sandbox/toolchains/astro-7.4/package-lock.json /opt/morph-toolchain/astro-7.4/
 RUN cd /opt/morph-toolchain/astro-7.4 \
+  && npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/morph-npm-cache \
+  && rm -rf /tmp/morph-npm-cache \
+  && node /opt/morph-sandbox/toolchain-smoke.mjs . \
+  && node /opt/morph-sandbox/toolchain-manifest.mjs astro .
+
+# Astro 7.5 with @astrojs/cloudflare 15, whose Cloudflare setup is
+# `cloudflare.config.ts` and the Build Output directory (`.cloudflare/output`).
+# Beside the 7.4 toolchain, not in place of it: a Theme is built on the one its
+# own files name (theme-toolchain-selection.ts), and a build record names its
+# toolchain by identity.
+COPY sandbox/toolchains/astro-7.5/package.json sandbox/toolchains/astro-7.5/package-lock.json /opt/morph-toolchain/astro-7.5/
+RUN cd /opt/morph-toolchain/astro-7.5 \
   && npm ci --ignore-scripts --no-audit --no-fund --cache /tmp/morph-npm-cache \
   && rm -rf /tmp/morph-npm-cache \
   && node /opt/morph-sandbox/toolchain-smoke.mjs . \

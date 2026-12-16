@@ -18,6 +18,7 @@ import {
 } from "./route-manifest-runtime.generated";
 import type { ThemeFrameworkId } from "./theme-framework.types";
 import { themeToolchainForFramework } from "./theme-toolchains";
+import { selectThemeToolchain } from "./theme-toolchain-selection";
 
 /**
  * The route manifest between Core and a workspace (design-route-manifest.md
@@ -268,13 +269,22 @@ export function routeManifestCaptureMarker(
 }
 
 /**
- * The Astro of the managed Astro toolchain, from Core's own record of it:
- * the toolchain registry (`sandbox/toolchains/astro-7.4`), whose lockfile the
- * Sandbox image installs and the local preview links. A manifest's own
- * report of its Astro is a claim, checked against this.
+ * The Astro of the managed Astro toolchain a Theme runs on, from Core's own
+ * record of it: the toolchain registry (`sandbox/toolchains/astro-7.4`,
+ * `astro-7.5`), whose lockfiles the Sandbox image installs and the local
+ * preview links. Which of them is the one the Theme's own files choose
+ * (`selectThemeToolchain`), as its build record and its Live Preview do;
+ * with no files, the baseline. A manifest's own report of its Astro is a
+ * claim, checked against this.
  */
-export function managedAstroRouteGeneratorVersion(): string {
-  const version = themeToolchainForFramework("astro").directDependencies.astro;
+export function managedAstroRouteGeneratorVersion(
+  files?: readonly Readonly<{ path: string; content?: unknown }>[],
+): string {
+  const version = (
+    files
+      ? selectThemeToolchain("astro", files)
+      : themeToolchainForFramework("astro")
+  ).directDependencies.astro;
   if (!version) {
     throw new Error("ASTRO_TOOLCHAIN_INCOMPLETE: the Astro toolchain has no astro.");
   }
@@ -582,7 +592,7 @@ export function judgeRouteManifest(input: {
   const config = framework === "astro" ? null : MANAGED_START_ROUTE_CONFIG;
   const generatorVersion =
     framework === "astro"
-      ? managedAstroRouteGeneratorVersion()
+      ? managedAstroRouteGeneratorVersion(input.files)
       : MANAGED_START_ROUTE_GENERATOR_VERSION;
   const directory = routeManifestSourceDirectory(framework);
   const inRoutes = (file: RouteSourceFile) =>

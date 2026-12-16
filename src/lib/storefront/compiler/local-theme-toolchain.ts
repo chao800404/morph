@@ -2,7 +2,21 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ThemeFrameworkId } from "../theme-framework/theme-framework.types";
-import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
+import {
+  themeToolchainForFramework,
+  type ThemeToolchain,
+} from "../theme-framework/theme-toolchains";
+
+/**
+ * A framework, for its baseline toolchain, or one registered toolchain: the
+ * one a build records or a Theme's files choose (theme-toolchain-selection.ts).
+ */
+export type LocalThemeToolchainRef =
+  | ThemeFrameworkId
+  | Pick<ThemeToolchain, "framework" | "root">;
+
+const refToolchain = (ref: LocalThemeToolchainRef) =>
+  typeof ref === "string" ? themeToolchainForFramework(ref) : ref;
 
 /**
  * A framework's toolchain in this checkout, for the code that runs a Theme on
@@ -22,20 +36,20 @@ export function localThemeToolchainScript(framework: ThemeFrameworkId): string {
 
 /** `<checkout>/sandbox/toolchains/<the registry's directory name>`. */
 export function localThemeToolchainRoot(
-  framework: ThemeFrameworkId,
+  framework: LocalThemeToolchainRef,
   checkoutRoot: string = process.cwd(),
 ): string {
   return path.join(
     checkoutRoot,
     "sandbox",
     "toolchains",
-    path.basename(themeToolchainForFramework(framework).root),
+    path.basename(refToolchain(framework).root),
   );
 }
 
 /** That toolchain's `node_modules`. */
 export function localThemeToolchainModules(
-  framework: ThemeFrameworkId,
+  framework: LocalThemeToolchainRef,
   checkoutRoot: string = process.cwd(),
 ): string {
   return path.join(localThemeToolchainRoot(framework, checkoutRoot), "node_modules");
@@ -78,10 +92,11 @@ export function localPreviewViteCacheDir(workspaceRoot: string): string {
  * remedy and never a resolution error several layers down.
  */
 export function localThemeToolchainProblem(
-  framework: ThemeFrameworkId,
+  ref: LocalThemeToolchainRef,
   checkoutRoot: string = process.cwd(),
 ): string | null {
-  const modules = localThemeToolchainModules(framework, checkoutRoot);
+  const framework = refToolchain(ref).framework;
+  const modules = localThemeToolchainModules(ref, checkoutRoot);
   const probe = framework === "astro" ? "astro" : "vite";
   return existsSync(path.join(modules, probe, "package.json"))
     ? null

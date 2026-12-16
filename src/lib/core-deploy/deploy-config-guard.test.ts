@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -268,4 +269,119 @@ describe("parser parity with the pinned Wrangler (round 5)", () => {
       expect(checkNormalizedConfig(normalized(overrides), TARGET).length).toBeGreaterThan(0);
     });
   });
+});
+
+describe("the staging-only vars (Astro staging gate)", () => {
+  const sourcePath = "/repo/wrangler.jsonc";
+  const STAGING: DeployTarget = { ...TARGET, stage: "staging" };
+  const withVars = (vars: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    config({ vars: { ...(config().vars as object), ...vars }, ...extra });
+  const stageProblems = (problems: string[]) =>
+    problems.filter((p) => /MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES/.test(p));
+
+  it.each([
+    ["MORPH_DEPLOY_STAGE", { MORPH_DEPLOY_STAGE: "staging" }],
+    ["MORPH_ASTRO_THEMES", { MORPH_ASTRO_THEMES: "1" }],
+    ["MORPH_ASTRO_THEMES switched off", { MORPH_ASTRO_THEMES: "0" }],
+    ["an empty MORPH_DEPLOY_STAGE", { MORPH_DEPLOY_STAGE: "" }],
+    ["both", { MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" }],
+  ])("refuses %s in vars for a target that is not staging", (_label, vars) => {
+    const source = withVars(vars);
+    expect(stageProblems(checkSourceConfig(source, TARGET))).toHaveLength(Object.keys(vars).length);
+    expect(stageProblems(checkArtifactConfig(source, source, TARGET, sourcePath))).toHaveLength(
+      Object.keys(vars).length,
+    );
+  });
+
+  it("says the target must be marked staging", () => {
+    const problems = checkSourceConfig(withVars({ MORPH_ASTRO_THEMES: "1" }), TARGET);
+    expect(problems).toEqual([expect.stringMatching(/vars\.MORPH_ASTRO_THEMES.*"stage": "staging"/)]);
+  });
+
+  it("accepts both vars for a target marked staging", () => {
+    const source = withVars({ MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" });
+    expect(checkSourceConfig(source, STAGING)).toEqual([]);
+    expect(checkArtifactConfig(source, source, STAGING, sourcePath)).toEqual([]);
+  });
+
+  it("accepts a staging target whose config holds neither var", () => {
+    expect(checkSourceConfig(config(), STAGING)).toEqual([]);
+  });
+
+  it.each([["production"], ["Staging"], ["stg"], [""], [" staging"], [true], [null]])(
+    "refuses MORPH_DEPLOY_STAGE %j even for a staging target",
+    (value) => {
+      const source = withVars({ MORPH_DEPLOY_STAGE: value });
+      expect(checkSourceConfig(source, STAGING)).toEqual([
+        expect.stringContaining('vars.MORPH_DEPLOY_STAGE'),
+      ]);
+      expect(checkArtifactConfig(source, source, STAGING, sourcePath)).toEqual([
+        expect.stringContaining('vars.MORPH_DEPLOY_STAGE'),
+      ]);
+    },
+  );
+
+  it("refuses the vars in an environment section too", () => {
+    const problems = checkSourceConfig(
+      config({ env: { other: { vars: { MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" } } } }),
+      TARGET,
+    );
+    expect(stageProblems(problems)).toEqual([
+      expect.stringContaining("env.other vars.MORPH_DEPLOY_STAGE"),
+      expect.stringContaining("env.other vars.MORPH_ASTRO_THEMES"),
+    ]);
+  });
+
+  it("refuses vars a section inherits rather than owns", () => {
+    const inherited = withVars({});
+    inherited.vars = Object.assign(Object.create({ MORPH_DEPLOY_STAGE: "staging" }), inherited.vars);
+    expect(stageProblems(checkSourceConfig(inherited, TARGET))).toHaveLength(1);
+  });
+
+  it("refuses them in what Wrangler's reader normalized, for a target that is not staging", () => {
+    const normalized = {
+      name: WORKER,
+      workers_dev: false,
+      preview_urls: false,
+      unsafe: {},
+      d1_databases: [{ binding: "DATABASE", database_id: D1_ID }],
+      vars: { MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" },
+    };
+    expect(stageProblems(checkNormalizedConfig(normalized, TARGET))).toHaveLength(2);
+    expect(checkNormalizedConfig(normalized, STAGING)).toEqual([]);
+  });
+
+  it("the repository's wrangler.jsonc holds neither var, in any section or comment", () => {
+    const text = readFileSync(path.resolve(__dirname, "../../../wrangler.jsonc"), "utf8");
+    expect(text).not.toMatch(/MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES/);
+  });
+
+  it("the one-click deploy manifest holds neither var", () => {
+    const text = readFileSync(path.resolve(__dirname, "../../../.cloudflare/deploy.json"), "utf8");
+    expect(text).not.toMatch(/MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES/);
+  });
+});
+
+describe("the deploy target's stage", () => {
+  it("has no stage unless the file says so", () => {
+    const parsed = parseDeployTarget({ ...TARGET });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect("stage" in parsed.value).toBe(false);
+  });
+
+  it('accepts "stage": "staging"', () => {
+    expect(parseDeployTarget({ ...TARGET, stage: "staging" })).toEqual({
+      ok: true,
+      value: { ...TARGET, stage: "staging" },
+    });
+  });
+
+  it.each([["production"], ["Staging"], ["stg"], [""], [true], [null], [["staging"]]])(
+    "refuses stage %j",
+    (stage) => {
+      const parsed = parseDeployTarget({ ...TARGET, stage });
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) expect(parsed.problems.join("\n")).toMatch(/target\.stage/);
+    },
+  );
 });

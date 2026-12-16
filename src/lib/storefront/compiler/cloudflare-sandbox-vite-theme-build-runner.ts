@@ -225,6 +225,16 @@ function getMimeType(filePath: string): string {
       return "application/wasm";
     case ".glb":
       return "model/gltf-binary";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".wav":
+      return "audio/wav";
+    case ".ogg":
+      return "audio/ogg";
+    case ".m4a":
+      return "audio/mp4";
+    case ".aac":
+      return "audio/aac";
     default:
       return "application/octet-stream";
   }
@@ -437,9 +447,17 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // Guard 0b: Verify Compiler Identity. A native build is the project's own
     // toolchain at its framework's pinned version; a platform build is this
     // runner's.
+    // ...on the toolchain the build records (judged in full by Guard 0c).
+    const identityToolchain = input.toolchainId
+      ? themeToolchainById(input.toolchainId)
+      : null;
     const nativeIdentity =
       input.buildMode === "native"
-        ? recordedFramework.framework.build.native.compilerIdentity()
+        ? recordedFramework.framework.build.native.compilerIdentity(
+            identityToolchain?.framework === recordedFramework.framework.id
+              ? identityToolchain
+              : undefined,
+          )
         : null;
     const expectedCompilerId = nativeIdentity?.id ?? this.compilerId;
     const expectedCompilerVersion =
@@ -1387,9 +1405,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         context.dependencyInstall
           ? context.dependencyInstall.packageNames
           : this.approvedDependencies,
+        context.toolchain,
       ),
       prerenderContent,
       nonce,
+      toolchain: context.toolchain,
     });
     if (!plan.ok) return fail("native-plan", plan.message);
     const planWarnings = plan.warnings ?? [];

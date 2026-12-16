@@ -30,7 +30,11 @@ import {
   UNRECORDED_THEME_FRAMEWORK,
   type ThemeFrameworkId,
 } from "@/lib/storefront/theme-framework";
-import { themeToolchainForFramework } from "@/lib/storefront/theme-framework/theme-toolchains";
+import {
+  themeToolchainForFramework,
+  themeToolchainsForFramework,
+} from "@/lib/storefront/theme-framework/theme-toolchains";
+import { selectThemeToolchain } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
 
 /**
  * The framework a new build records, from the site's record: none (or no
@@ -143,6 +147,45 @@ export class ThemeBuildService {
   }
 
   /**
+   * The toolchain a new build records. A framework with one toolchain has
+   * that one. One with several (Astro: one per supported minor) is chosen by
+   * the bound revision's own files (`selectThemeToolchain`): its lockfile,
+   * its package.json, its Cloudflare config. Decided once, here; every later
+   * step reads the record.
+   *
+   * A revision that cannot be read chooses nothing, so the baseline is
+   * recorded; the build then fails where it always did, when its revision is
+   * materialized.
+   */
+  private async toolchainForNewBuild(
+    framework: Parameters<typeof themeToolchainForFramework>[0],
+    options: Pick<
+      RequestPreviewBuildOptions,
+      "storefrontId" | "themeId" | "sourceRevisionId"
+    >,
+  ) {
+    const baseline = themeToolchainForFramework(framework);
+    if (themeToolchainsForFramework(framework).length < 2) return baseline;
+    try {
+      const revision = await this.revisionStore.materializeRevision(
+        options.storefrontId,
+        options.themeId,
+        options.sourceRevisionId,
+      );
+      return selectThemeToolchain(
+        framework,
+        revision.snapshot.flatMap((file) =>
+          "content" in file && typeof file.content === "string"
+            ? [{ path: file.path, content: file.content }]
+            : [],
+        ),
+      );
+    } catch {
+      return baseline;
+    }
+  }
+
+  /**
    * High-level entry point: requests or orchestrates a theme preview build.
    *
    * Idempotency & Reuse Policy:
@@ -167,7 +210,7 @@ export class ThemeBuildService {
     const recordedIdentity = {
       framework,
       inputHashFormat: 2 as const,
-      toolchainId: themeToolchainForFramework(framework).id,
+      toolchainId: (await this.toolchainForNewBuild(framework, options)).id,
     };
 
     // 1. Identity-based reuse check. Revision bytes are obtained through the
