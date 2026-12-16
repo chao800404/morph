@@ -16,9 +16,11 @@ import { execLocalD1, queryLocalD1 } from "./helpers/editor-writes-paused";
  * that mark is what the last case reads back.
  */
 
-const EDITOR_PATH = process.env.E2E_EDITOR_PATH ?? "";
-const [, STOREFRONT_ID = "", THEME_ID = ""] =
-  /\/store\/([^/]+)\/themes\/([^/]+)\//.exec(EDITOR_PATH) ?? [];
+// The storefront the admin serves and its active Theme, read by the rule the
+// server reads them by. Not taken from E2E_EDITOR_PATH: a lane may point the
+// editor at a Theme of its own, and the admin reads the active one.
+let STOREFRONT_ID = "";
+let THEME_ID = "";
 const DECLARATION_PATH = "src/morph/collections.ts";
 const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -95,8 +97,14 @@ async function openCollection(page: Page, collection: string) {
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(() => {
-  expect(STOREFRONT_ID, "E2E_EDITOR_PATH names the storefront").not.toBe("");
-  expect(THEME_ID, "E2E_EDITOR_PATH names the Theme").not.toBe("");
+  const [storefront] = queryLocalD1<{ id: string; themeId: string | null }>(
+    `SELECT id, active_theme_id AS themeId FROM storefronts
+      WHERE deleted_at IS NULL ORDER BY created_at ASC LIMIT 1`,
+  );
+  STOREFRONT_ID = storefront?.id ?? "";
+  THEME_ID = storefront?.themeId ?? "";
+  expect(STOREFRONT_ID, "the suite's storefront exists").not.toBe("");
+  expect(THEME_ID, "the storefront has an active Theme").not.toBe("");
   removeCollections();
   declare(DECLARATION);
 });
@@ -209,7 +217,8 @@ test("an item is saved as a draft, then marked as published and shown as not liv
   await expect(page).toHaveURL(
     /\/dashboard\/content-collections\?collection=cases/,
   );
-  const row = page.getByRole("row").filter({ hasText: slug });
+  // A row that opens its record is a link, not a `row`, to assistive tech.
+  const row = page.locator("tbody tr").filter({ hasText: slug });
   await expect(row).toBeVisible();
   await expect(row.locator("[data-site-state]")).toHaveAttribute(
     "data-site-state",
@@ -233,7 +242,11 @@ test("an item is saved as a draft, then marked as published and shown as not liv
   await expect(
     page.getByTestId("collection-item-workspace-version"),
   ).toHaveText("v1");
-  await page.getByTestId("collection-item-publish").click();
+  // By keyboard: the dev server's TanStack Devtools button sits over the
+  // form's bottom-right corner, where the publish button is, and takes the
+  // click.
+  await page.getByTestId("collection-item-publish").focus();
+  await page.keyboard.press("Enter");
   await expect(form).toHaveCount(0);
 
   await expect(row.locator("[data-site-state]")).toHaveAttribute(
