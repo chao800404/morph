@@ -333,6 +333,14 @@ test.describe("Astro collections", () => {
       expectedDraftVersion: two.version,
     });
     await save(a, "a", TITLE_A_PREVIEWED, true);
+    // The editor offers Publish for a change to the page, the layout or the
+    // source, as it does for Pages marked in the admin; item marks alone do
+    // not light it. The home page's draft changes too, as an author's edit
+    // would leave it.
+    await theme!.seedDraft("/", {
+      version: 1,
+      sections: [d3Row("intro", { title: `${HOME} second` })],
+    });
     await openEditorAt(page, theme!.editorPath("/"));
     await (await publishRelease()).close();
     const releaseB = await latestRelease(page, scope!);
