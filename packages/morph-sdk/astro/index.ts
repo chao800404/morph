@@ -38,6 +38,7 @@ import {
 import { MorphError } from "../src/index";
 import type {
   Morph,
+  MorphCollectionEntry,
   MorphLayout,
   MorphLayoutName,
   MorphLayoutReadOptions,
@@ -134,6 +135,17 @@ export const morph: Morph = {
       return layout._hidden.includes(slotId);
     },
   },
+  collections: {
+    async list(name: string): Promise<readonly MorphCollectionEntry[]> {
+      return morphForRequest().collections.list(name);
+    },
+    async get(
+      name: string,
+      slug: string,
+    ): Promise<MorphCollectionEntry | null> {
+      return morphForRequest().collections.get(name, slug);
+    },
+  },
   products: {
     async list(params?: MorphProductListParams): Promise<MorphProductList> {
       return morphForRequest().products.list(params);
@@ -143,3 +155,108 @@ export const morph: Morph = {
     },
   },
 };
+
+/**
+ * Where the platform hands a build's (or a Live Preview's) content source to
+ * `morphLoader`. A content loader runs in Astro's own process during content
+ * sync, outside any render, so no request names the source; Morph's
+ * integration, which starts the content server, sets this before the content
+ * config is read. Kept on `globalThis` under a registered symbol because the
+ * integration and this module are loaded by different module loaders in the
+ * one process. Never set by a Theme.
+ */
+export const MORPH_COLLECTIONS_SOURCE = "morph.sdk.collectionsSource";
+
+/** What the platform's integration hands to `morphLoader`. */
+export interface MorphCollectionsSource {
+  /** The content origin collection reads go to. */
+  readonly origin: string;
+  /** The schema of a declared collection, built by the platform, or none. */
+  schema?(name: string): unknown;
+  /** Told of each `morphLoader(name)` the content config makes. */
+  declared?(name: string): void;
+  /** Told when a collection was read and stored whole. */
+  loaded?(name: string): void;
+  /** Told when a collection could not be read or stored. */
+  failed?(name: string, error: unknown): void;
+}
+
+function collectionsSource(): MorphCollectionsSource | undefined {
+  return (globalThis as Record<symbol, unknown>)[
+    Symbol.for(MORPH_COLLECTIONS_SOURCE)
+  ] as MorphCollectionsSource | undefined;
+}
+
+/** The part of Astro's loader context `morphLoader` uses. */
+export interface MorphLoaderContext {
+  store: {
+    clear(): void;
+    set(entry: { id: string; data: Record<string, unknown>; digest?: string }): unknown;
+  };
+  parseData(props: {
+    id: string;
+    data: Record<string, unknown>;
+  }): Promise<Record<string, unknown>>;
+  generateDigest(data: Record<string, unknown>): string;
+}
+
+/** An Astro content loader (`Loader`), as far as this package names it. */
+export interface MorphLoader {
+  name: string;
+  schema?: any;
+  load(context: MorphLoaderContext): Promise<void>;
+}
+
+/**
+ * The Astro content loader of one collection the Theme declares in
+ * `src/morph/collections.ts`:
+ *
+ *   defineCollection({ loader: morphLoader("cases") })
+ *
+ * Write no `schema` beside it: the fields are the declaration's, and the
+ * platform gives the loader a schema built from it. An entry's `id` is its
+ * slug and its `data` its field values, as `morph.collections.list` reads
+ * them; this is that same read, from the source the platform names.
+ *
+ * A read that fails throws; the loader never stores an empty collection in
+ * place of one it could not read.
+ */
+export function morphLoader(name: string): MorphLoader {
+  const source = collectionsSource();
+  source?.declared?.(name);
+  const schema = source?.schema?.(name);
+  return {
+    name: "morph-loader",
+    ...(schema ? { schema } : {}),
+    async load(context: MorphLoaderContext): Promise<void> {
+      const current = collectionsSource();
+      try {
+        if (!current) throw new MorphError("no_content_source", null);
+        const entries = await createMorphReader(
+          { baseUrl: current.origin },
+          { mediaUrls: "relative" },
+        ).collections.list(name);
+        // Every entry is checked before any is stored: all or none.
+        const parsed: { id: string; data: Record<string, unknown> }[] = [];
+        for (const entry of entries) {
+          parsed.push({
+            id: entry.slug,
+            data: await context.parseData({ id: entry.slug, data: entry.data }),
+          });
+        }
+        context.store.clear();
+        for (const entry of parsed) {
+          context.store.set({
+            id: entry.id,
+            data: entry.data,
+            digest: context.generateDigest(entry.data),
+          });
+        }
+        current.loaded?.(name);
+      } catch (error) {
+        current?.failed?.(name, error);
+        throw error;
+      }
+    },
+  };
+}

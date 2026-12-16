@@ -7,6 +7,7 @@ export {
 } from "./errors";
 export type {
   Morph,
+  MorphCollectionEntry,
   MorphFetch,
   MorphLayout,
   MorphLayoutName,

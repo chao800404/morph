@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { NativePrerenderContent } from "../compiler/theme-prerender-content";
+import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
+import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
 import {
   NATIVE_BUILD_HOOKS_PATH,
   NATIVE_BUILD_LOADER_PATH,
@@ -141,6 +143,9 @@ export async function runAstroPrerenderBuild(options: {
   const toolchainModules =
     options.toolchainModules ?? ASTRO_TOOLCHAIN_NODE_MODULES;
   const nonce = options.nonce ?? newNonce();
+  // As a native build plans it (astro-native-build.ts).
+  const loaders = astroCollectionLoaders(options.files);
+  if (!loaders.ok) throw new Error(loaders.message);
   const workspace = options.workspace
     ? (fs.mkdirSync(options.workspace, { recursive: true }), options.workspace)
     : fs.mkdtempSync(path.join(os.tmpdir(), "morph-astro-a3-"));
@@ -152,6 +157,13 @@ export async function runAstroPrerenderBuild(options: {
         themeConfigPath: "astro.config.mjs",
         prerenderContent: options.prerenderContent,
         nonce,
+        collections: {
+          loaders: loaders.collections,
+          declarationSource:
+            options.files.find(
+              (file) => file.path === COLLECTIONS_DECLARATION_PATH,
+            )?.content ?? null,
+        },
         testFaults: options.testFaults,
       }),
       ...(options.inspectorHook

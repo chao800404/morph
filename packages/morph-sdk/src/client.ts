@@ -1,6 +1,7 @@
 import { MorphError, type MorphErrorResource } from "./errors";
 import type {
   Morph,
+  MorphCollectionEntry,
   MorphFetch,
   MorphLayout,
   MorphLayoutName,
@@ -17,6 +18,13 @@ import { resolveMorphPaths, type MorphMediaUrls } from "./urls";
 const TIMEOUT_MS = 15_000;
 /** The same cap as the local development proxy (`DEFAULT_MAX_BYTES`). */
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+/**
+ * A collection read's cap: a site publish carries at most 5 MiB of collection
+ * data in all (the server's limit), so one collection's list always fits.
+ */
+const MAX_COLLECTION_RESPONSE_BYTES = 6 * 1024 * 1024;
+const COLLECTION_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
+const MAX_SLUG_BYTES = 255;
 const MAX_PATH_LENGTH = 500;
 const MAX_QUERY_LENGTH = 200;
 const MAX_PAGE = 10_000;
@@ -90,8 +98,12 @@ async function readCapped(
   response: Response,
   resource: Exclude<MorphErrorResource, null>,
 ): Promise<string> {
+  const cap =
+    resource === "collection"
+      ? MAX_COLLECTION_RESPONSE_BYTES
+      : MAX_RESPONSE_BYTES;
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+  if (Number.isFinite(declared) && declared > cap) {
     discard(response);
     throw new MorphError("response_too_large", resource, response.status);
   }
@@ -108,7 +120,7 @@ async function readCapped(
     }
     if (next.done) break;
     total += next.value.byteLength;
-    if (total > MAX_RESPONSE_BYTES) {
+    if (total > cap) {
       reader.cancel().catch(() => {});
       throw new MorphError("response_too_large", resource, response.status);
     }
@@ -239,9 +251,13 @@ export function createMorphReader(
     }
     // Content answers a missing path with 200, so any 404 on a page read is
     // the host lookup, as the Starter reads it.
+    // A collection read is refused the same way: with 404, by a source that
+    // holds no such collection, or by the host lookup.
     if (
       answer.status === 404 &&
-      (resource === "page" || answer.body === NOT_JSON)
+      (resource === "page" ||
+        resource === "collection" ||
+        answer.body === NOT_JSON)
     ) {
       return new MorphError("content_not_found", resource, answer.status);
     }
@@ -351,6 +367,56 @@ export function createMorphReader(
     }
   }
 
+  /** A collection's name, as `src/morph/collections.ts` may declare it. */
+  function checkCollection(name: unknown): asserts name is string {
+    if (typeof name !== "string" || !COLLECTION_NAME_PATTERN.test(name)) {
+      throw new MorphError("invalid_request", "collection");
+    }
+  }
+
+  /** One entry of a collection answer, in the reader's media URL mode. */
+  function readEntry(value: unknown, status: number): MorphCollectionEntry {
+    if (
+      !isRecord(value) ||
+      typeof value.slug !== "string" ||
+      !isRecord(value.data)
+    ) {
+      throw new MorphError("invalid_response", "collection", status);
+    }
+    return {
+      slug: value.slug,
+      data: resolveMorphPaths(value.data, origin, mediaUrls),
+    };
+  }
+
+  /**
+   * A collection read (collection-read.ts on the server). The answer must
+   * name the collection it answers: a source from before collection reads
+   * ignores the parameter and answers page content, which is refused here
+   * rather than read as an empty collection.
+   */
+  async function readCollection(
+    name: string,
+    slug: string | null,
+  ): Promise<Record<string, unknown>> {
+    if (inBrowser()) {
+      throw new MorphError("invalid_content_origin", "collection");
+    }
+    const answer = await request(
+      origin +
+        "/_morph/content?collection=" +
+        encodeURIComponent(name) +
+        (slug === null ? "" : "&entry=" + encodeURIComponent(slug)),
+      "collection",
+      contentHeaders(),
+    );
+    if (!answer.ok) throw refusal(answer, "collection");
+    if (!isRecord(answer.body) || answer.body.collection !== name) {
+      throw new MorphError("invalid_response", "collection", answer.status);
+    }
+    return { ...answer.body, status: answer.status };
+  }
+
   /** Only `{}`, `{ scope: undefined }` and `{ scope: "page" }` are read. */
   function pageScope(options: unknown): "page" | null {
     if (options === undefined) return null;
@@ -425,6 +491,48 @@ export function createMorphReader(
       },
       isHidden(layout: MorphLayout, slotId: string): boolean {
         return layout._hidden.includes(slotId);
+      },
+    },
+    collections: {
+      async list(name: string): Promise<readonly MorphCollectionEntry[]> {
+        checkCollection(name);
+        const body = await readCollection(name, null);
+        if (!Array.isArray(body.entries)) {
+          throw new MorphError(
+            "invalid_response",
+            "collection",
+            body.status as number,
+          );
+        }
+        return body.entries.map((entry) =>
+          readEntry(entry, body.status as number),
+        );
+      },
+      async get(
+        name: string,
+        slug: string,
+      ): Promise<MorphCollectionEntry | null> {
+        checkCollection(name);
+        if (typeof slug !== "string") {
+          throw new MorphError("invalid_request", "collection");
+        }
+        // Compared as it is stored: NFC.
+        const normalized = slug.normalize("NFC");
+        const bytes = new TextEncoder().encode(normalized).length;
+        if (bytes === 0 || bytes > MAX_SLUG_BYTES) {
+          throw new MorphError("invalid_request", "collection");
+        }
+        const body = await readCollection(name, normalized);
+        if (!Object.prototype.hasOwnProperty.call(body, "entry")) {
+          throw new MorphError(
+            "invalid_response",
+            "collection",
+            body.status as number,
+          );
+        }
+        return body.entry === null
+          ? null
+          : readEntry(body.entry, body.status as number);
       },
     },
     products: {

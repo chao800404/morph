@@ -163,12 +163,14 @@ const { title } = Astro.props;
     );
 
     it(
-      "refuses a dynamic page that reads content, as a known gap",
+      "refuses a dynamic page that reads page content, which no build seals",
       BUILD,
       async () => {
-        // getStaticPaths paths are not known before the build, so nothing is
-        // sealed for them (docs/astro-theme-plan.md 4.3): the page cannot
-        // prerender with content, and the build says why.
+        // getStaticPaths paths are not known before the build, so no page
+        // content is sealed for them (docs/astro-theme-plan.md 4.3): the page
+        // cannot prerender with it, and the build says why. A dynamic page
+        // reads a collection instead
+        // (astro-native-prerender-collections.build.test.ts).
         const run = await build(
           astroThemeFiles({
             extra: [

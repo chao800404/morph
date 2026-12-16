@@ -40,6 +40,7 @@ async function withRequest<T>(
 import * as core from "../src/index";
 import type {
   Morph,
+  MorphCollectionEntry,
   MorphError,
   MorphErrorCode,
   MorphErrorResource,
@@ -118,10 +119,12 @@ describe("@morph/sdk public surface", () => {
   it("returns a reader with exactly these methods", () => {
     const reader = core.createMorph({ baseUrl: "https://shop.example.com" });
     expect(Object.keys(reader).sort()).toEqual([
+      "collections",
       "layouts",
       "pages",
       "products",
     ]);
+    expect(Object.keys(reader.collections).sort()).toEqual(["get", "list"]);
     expect(Object.keys(reader.pages).sort()).toEqual(["get", "isHidden"]);
     expect(Object.keys(reader.layouts).sort()).toEqual(["get", "isHidden"]);
     expect(Object.keys(reader.products).sort()).toEqual(["get", "list"]);
@@ -193,8 +196,15 @@ describe("@morph/sdk public surface", () => {
     expectTypeOf<MorphError["resource"]>().toEqualTypeOf<MorphErrorResource>();
     expectTypeOf<MorphError["status"]>().toEqualTypeOf<number | null>();
     expectTypeOf<MorphError["reason"]>().toEqualTypeOf<string | null>();
+    // Widened additively by the collection reads.
     expectTypeOf<MorphErrorResource>().toEqualTypeOf<
-      "page" | "product" | null
+      "page" | "product" | "collection" | null
+    >();
+    expectTypeOf<Morph["collections"]["list"]>().toEqualTypeOf<
+      (name: string) => Promise<readonly MorphCollectionEntry[]>
+    >();
+    expectTypeOf<Morph["collections"]["get"]>().toEqualTypeOf<
+      (name: string, slug: string) => Promise<MorphCollectionEntry | null>
     >();
     expectTypeOf(core.auth.signInUrl).toEqualTypeOf<
       (returnTo: string) => string
@@ -256,6 +266,7 @@ describe("@morph/sdk/start public surface", () => {
   it("keeps the request-scoped reader's methods and the header name", () => {
     expect(start.MORPH_CONTENT_ORIGIN_HEADER).toBe("x-morph-content-origin");
     expect(Object.keys(start.morph).sort()).toEqual([
+      "collections",
       "layouts",
       "pages",
       "products",
@@ -266,6 +277,10 @@ describe("@morph/sdk/start public surface", () => {
       "isHidden",
     ]);
     expect(Object.keys(start.morph.products).sort()).toEqual(["get", "list"]);
+    expect(Object.keys(start.morph.collections).sort()).toEqual([
+      "get",
+      "list",
+    ]);
   });
 
   it("keeps each entry's media URL mode: createMorph absolute, the hosted entry relative", async () => {
