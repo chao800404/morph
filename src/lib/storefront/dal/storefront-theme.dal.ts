@@ -3986,7 +3986,18 @@ export const storefrontThemeDal = {
             live.get(`${item.itemType}:${item.contentId}`) !== item.revisionId,
         );
     }
-    const unchanged = alreadyLive && !carriesNewContent;
+    // Nor while the live release seals other staff prefixes than this publish
+    // would. They are read from the release at request time, so a release
+    // sealed before its source declared any (or before a declaration changed
+    // or went away) keeps the wrong guard until a new release is sealed; the
+    // revision, build and content can all be the live ones.
+    const liveStaffPaths = (
+      activeRelease?.metadata as Record<string, unknown> | null | undefined
+    )?.staffPaths;
+    const staffPathsUnchanged =
+      JSON.stringify(Array.isArray(liveStaffPaths) ? liveStaffPaths : []) ===
+      JSON.stringify(staffPaths);
+    const unchanged = alreadyLive && !carriesNewContent && staffPathsUnchanged;
     const releaseId = unchanged
       ? (activeRelease?.id ?? null)
       : crypto.randomUUID();

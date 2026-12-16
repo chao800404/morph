@@ -24,6 +24,7 @@ import { PublishHiddenSectionsError } from "../content/section-hide-check";
 import { withThemeStartBuildIdentity } from "../compiler/theme-morph-sdk";
 import { STARTER_THEME_CONTENT_MODULE_SOURCE } from "../starter-theme-v3-files";
 import { storefrontPageDal } from "./storefront-page.dal";
+import { storefrontReleaseDal } from "./storefront-release.dal";
 import { storefrontThemeDal } from "./storefront-theme.dal";
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import { showTemplateSectionAgain } from "./storefront-template-show-again.dal";
@@ -295,6 +296,67 @@ describe("publish refused for a hidden section: the refusal as data and what mus
     await run("UPDATE storefront_theme_builds SET manifest_json = ?1 WHERE id = ?2",JSON.stringify({runtime:{kind:"cloudflare-worker"}}),seeded.buildId);
     const published=await publish(seeded, files);
     expect(await first("SELECT json_extract(metadata,'$.staffPaths[0]') AS path FROM storefront_releases WHERE id=?1",published!.releaseId!)).toEqual({path:"/member"});
+  });
+
+  it("republishing a live revision seals staff prefixes the live release lacks", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    await run(
+      "UPDATE storefront_theme_builds SET manifest_json = ?1 WHERE id = ?2",
+      JSON.stringify({ runtime: { kind: "cloudflare-worker" } }),
+      seeded.buildId,
+    );
+    const staffPathsOf = (releaseId: string) =>
+      first(
+        "SELECT json_extract(metadata,'$.staffPaths') AS paths FROM storefront_releases WHERE id = ?1",
+        releaseId,
+      );
+    // What a landed deployment records on its release; without it no
+    // publish is "already live" (theme-worker-deployment-state.ts).
+    const deployed = (releaseId: string) =>
+      storefrontReleaseDal.recordDeployedThemeBuild({
+        storefrontId: seeded.storefrontId,
+        releaseId,
+        themeBuildId: seeded.buildId,
+        deploymentPolicyApplied: true,
+      });
+    const activeReleaseId = async () =>
+      (await first<{ active_release_id: string }>(
+        "SELECT active_release_id FROM storefronts WHERE id = ?1",
+        seeded.storefrontId,
+      ))!.active_release_id;
+
+    // Live without the guard: the same revision and build, sealed with no
+    // staff prefixes.
+    const unguarded = await publish(seeded);
+    expect(await staffPathsOf(unguarded!.releaseId!)).toEqual({ paths: null });
+    await deployed(unguarded!.releaseId!);
+    const again = await publish(seeded);
+    expect(again!.releaseId, "an identical publish stays a no-op").toBe(
+      unguarded!.releaseId,
+    );
+
+    const files = [
+      {
+        path: "src/morph.staff.json",
+        content: JSON.stringify({ paths: ["/member"] }),
+      },
+    ];
+    const guarded = await publish(seeded, files);
+    expect(guarded!.releaseId).not.toBe(unguarded!.releaseId);
+    expect(await staffPathsOf(guarded!.releaseId!)).toEqual({
+      paths: '["/member"]',
+    });
+    expect(await activeReleaseId()).toBe(guarded!.releaseId);
+    await deployed(guarded!.releaseId!);
+
+    // Sealed once: the same publish again is the no-op it was.
+    const settled = await publish(seeded, files);
+    expect(settled!.releaseId).toBe(guarded!.releaseId);
+
+    // And dropping the declaration unseals it the same way.
+    const dropped = await publish(seeded);
+    expect(dropped!.releaseId).not.toBe(guarded!.releaseId);
+    expect(await staffPathsOf(dropped!.releaseId!)).toEqual({ paths: null });
   });
 
   it("rechecks legacy build routes before switching releases", async () => {
