@@ -79,9 +79,9 @@ describe("Build Preview collection reads", () => {
   };
   const read = (
     query: string,
-    getBuildCollections:
-      | ReturnType<typeof vi.fn>
-      | undefined = vi.fn(async () => collections),
+    getBuildCollections: ReturnType<typeof vi.fn> | null = vi.fn(
+      async () => collections,
+    ),
     contentPorts = ports(),
   ) =>
     serveBuildPreviewContent({
@@ -125,7 +125,7 @@ describe("Build Preview collection reads", () => {
   it("never answers a collection read as a page read", async () => {
     const contentPorts = ports();
     for (const getBuildCollections of [
-      undefined,
+      null,
       vi.fn(async () => null),
       vi.fn(async () => collections),
     ]) {
