@@ -921,6 +921,25 @@ describe("rollback and collection items", () => {
       cases: [{ slug: "a", data: { title: "T-a" } }],
     });
 
+    // A Build Preview reads a publication by a build's own source revision.
+    const buildCollections = (storefrontId: string, publicationId: string) =>
+      storefrontThemeBuildDal.readBuildCollections({
+        storefrontId,
+        themeId: site.themeId,
+        buildId: releaseA.buildId,
+        publicationId,
+        ...withRevisions(storefrontId),
+      });
+    expect(
+      await buildCollections(site.storefrontId, releaseA.publicationId),
+    ).toEqual({ cases: [{ slug: "a", data: { title: "T-a" } }] });
+    expect(
+      await buildCollections(site.storefrontId, releaseB.publicationId),
+    ).toEqual(await read(releaseB));
+    expect(
+      await buildCollections(randomUUID(), releaseA.publicationId),
+    ).toBeNull();
+
     // Not this release's publication, not this storefront's release.
     expect(
       await read({ ...releaseA, publicationId: releaseB.publicationId }),

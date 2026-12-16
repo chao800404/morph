@@ -172,6 +172,52 @@ export const storefrontThemeBuildDal = {
   },
 
   /**
+   * The collection entries a Build Preview reads: `publicationId`'s (the
+   * content the preview shows), projected by the declaration of the build's
+   * own source revision, as the build's seal was (design B2). Null when the
+   * build is not this storefront's and Theme's, or the publication is not
+   * this storefront's; every collection read is then refused.
+   */
+  async readBuildCollections(data: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    publicationId: string | null;
+    /** As `readReleaseCollections` takes it. */
+    readDeclarationSource(source: {
+      themeId: string;
+      sourceRevisionId: string;
+    }): Promise<string | null>;
+  }): Promise<StorefrontCollectionsContent | null> {
+    if (!data.publicationId) return null;
+    const build = await this.getBuildById(data.buildId);
+    if (
+      !build ||
+      build.storefrontId !== data.storefrontId ||
+      build.themeId !== data.themeId
+    ) {
+      return null;
+    }
+    const [declarationSource, publication] = await Promise.all([
+      data.readDeclarationSource({
+        themeId: build.themeId,
+        sourceRevisionId: build.sourceRevisionId,
+      }),
+      storefrontContentPublicationDal.getById(
+        data.storefrontId,
+        data.publicationId,
+      ),
+    ]);
+    if (!publication) return null;
+    return projectCollectionEntries(
+      await storefrontContentPublicationDal.readCollectionEntriesForDraft({
+        publication,
+      }),
+      parseCollectionsDeclaration(declarationSource),
+    );
+  },
+
+  /**
    * `collectionsDeclarationSource` is the text of the build's source
    * revision's `src/morph/collections.ts` (null when that revision has no
    * such file): the publication's collection entries are projected by it and

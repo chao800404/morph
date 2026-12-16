@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { storefrontBuildPreviewCapabilityDal } from "@/lib/storefront/dal/storefront-build-preview-capability.dal";
 import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
+import { buildPreviewCollectionPorts } from "./build-preview-collections";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { handleBuildPreviewRequest } from "@/lib/storefront/service/build-preview/build-preview-request";
 import { createBuildPreviewServer } from "@/lib/storefront/service/build-preview/build-preview-server.factory";
@@ -30,6 +31,7 @@ export function serveBuildPreviewRequest(
           args,
         ) as never,
     },
+    collectionPorts: buildPreviewCollectionPorts,
     server: () => createBuildPreviewServer(bindings),
   });
 }

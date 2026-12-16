@@ -2,6 +2,7 @@ import { reservePreviewTunnelSlots } from "./preview-tunnel";
 import { Sandbox } from "@cloudflare/sandbox";
 import { storefrontBuildPreviewCapabilityDal } from "@/lib/storefront/dal/storefront-build-preview-capability.dal";
 import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
+import { buildPreviewCollectionPorts } from "./build-preview-collections";
 import { answerBuildPreviewEgress } from "@/lib/storefront/service/build-preview/build-preview-egress";
 import { buildPreviewSandboxName } from "@/lib/storefront/service/build-preview/cloudflare-sandbox-build-preview-server";
 
@@ -54,6 +55,7 @@ BuildPreviewSandbox.outbound = (request, env, ctx) => {
           args,
         ) as never,
     },
+    collectionPorts: buildPreviewCollectionPorts,
     containerIdFor: (capabilityId) =>
       namespace.idFromName(buildPreviewSandboxName(capabilityId)).toString(),
   });
