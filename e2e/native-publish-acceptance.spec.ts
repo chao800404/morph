@@ -833,6 +833,16 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
       expect(rule7.headers.get("location")).toBe(`${origin}${ROUTE}?from=sub`);
       expect(rule7.headers.get("cache-control")).toBe("no-store");
 
+      // A subdomain path the manifest names no route for is no main-site
+      // page: it stays on the subdomain, under the mapped route, and is
+      // never sent to the primary host.
+      const notARoute = await storefrontRequest(
+        subOrigin,
+        `/not-a-route-${randomUUID()}`,
+      );
+      expect(notARoute.status).not.toBe(302);
+      expect(notARoute.headers.has("location")).toBe(false);
+
       // Platform paths on the subdomain are never redirected.
       const subContent = await storefrontRequest(subOrigin, HOME_CONTENT);
       expect(subContent.status).toBe(200);

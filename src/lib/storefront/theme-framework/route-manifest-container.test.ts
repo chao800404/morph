@@ -33,6 +33,7 @@ import {
   judgeRouteRecordRead,
   parseRouteRecordRead,
   routeRecordReadCommand,
+  startRouteRecordDifference,
   judgeStartRouteManifest,
   MANAGED_START_ROUTE_CONFIG,
   MANAGED_START_ROUTE_GENERATOR_VERSION,
@@ -820,5 +821,68 @@ describe("judgeStartRouteManifest: Core's own config, version and files", () => 
       { path: "src/routes/index.tsx", content: "a" },
       { path: "src/logo.png", binary: true },
     ]);
+  });
+});
+
+describe("startRouteRecordDifference: how a pre-pass record and a build's differ", () => {
+  const record = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      generator: { name: "@tanstack/router-generator", version: "1.169.0" },
+      config: MANAGED_START_ROUTE_CONFIG,
+      inputDigest: "a".repeat(64),
+      pages: [{ path: "/", routeId: "/", dynamic: false }],
+      ...overrides,
+    });
+
+  it("names a Theme's own generator config before anything else, whatever order its keys are in", () => {
+    const own = { ...MANAGED_START_ROUTE_CONFIG, routeFileIgnorePrefix: "_" };
+    expect(
+      startRouteRecordDifference(
+        record(),
+        record({ config: own, inputDigest: "b".repeat(64) }),
+      ),
+    ).toBe("config");
+    // The same config with its keys in another order is the same config.
+    const reordered = Object.fromEntries(
+      Object.entries(MANAGED_START_ROUTE_CONFIG).reverse(),
+    );
+    expect(
+      startRouteRecordDifference(
+        record(),
+        record({ config: reordered, inputDigest: "b".repeat(64) }),
+      ),
+    ).toBe("inputs");
+  });
+
+  it("is `inputs` only for the same config and generator with another digest of the route files", () => {
+    expect(
+      startRouteRecordDifference(record(), record({ inputDigest: "b".repeat(64) })),
+    ).toBe("inputs");
+    expect(
+      startRouteRecordDifference(
+        record(),
+        record({
+          generator: { name: "@tanstack/router-generator", version: "1.170.0" },
+          inputDigest: "b".repeat(64),
+        }),
+      ),
+    ).toBe("generator");
+    expect(startRouteRecordDifference(record(), record({ pages: [] }))).toBe(
+      "routes",
+    );
+    expect(
+      startRouteRecordDifference(record(), record({ inputDigest: 7 })),
+    ).toBe("routes");
+  });
+
+  it("compares nothing with a record that is no manifest with a config", () => {
+    for (const other of ["", "not json", "null", "[]", "7", '{"config":null}', '{"config":[]}']) {
+      expect(startRouteRecordDifference(record(), other), other).toBe(
+        "uncomparable",
+      );
+      expect(startRouteRecordDifference(other, record()), other).toBe(
+        "uncomparable",
+      );
+    }
   });
 });

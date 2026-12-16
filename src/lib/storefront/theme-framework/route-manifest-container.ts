@@ -31,8 +31,9 @@ import { selectThemeToolchain } from "./theme-toolchain-selection";
  *
  * Capture is wired into each launch explicitly, never assumed from a global
  * `NODE_OPTIONS` (C1):
- * - the managed build's runtime `vite build` and the container preview's
- *   `vite` are started with `routeManifestNodeOption`;
+ * - the managed build's runtime `vite build`, a native Start build's
+ *   `vite build` and the container preview's `vite` are started with
+ *   `routeManifestNodeOption`;
  * - the local preview creates its Vite server in its own process and
  *   installs the capture there (local-vite-preview-server.ts).
  *
@@ -660,6 +661,71 @@ export function judgeRouteManifest(input: {
       ),
     ].sort(compareText),
   };
+}
+
+/** JSON with every object's keys in order, so equal values give equal text. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * How two Start records whose texts differ differ, by what each declares:
+ *
+ * - `uncomparable`: one is no manifest with a config to compare;
+ * - `config`: they declare different generator configs. A native build runs
+ *   the generator under the Theme's own config and the pre-pass under the
+ *   managed one (`MANAGED_START_PREPASS_INLINE_CONFIG`), so this is no
+ *   instability of the build;
+ * - `generator`: the same config, another generator;
+ * - `inputs`: the same config and generator, and different digests of the
+ *   route files under it: the files one run read are not the other's;
+ * - `routes`: all of those agree, and the routes do not. Nothing in the
+ *   records says why.
+ *
+ * Only `inputs` shows route files changing between the two runs.
+ */
+export function startRouteRecordDifference(
+  prepassText: string,
+  recordedText: string,
+): "uncomparable" | "config" | "generator" | "inputs" | "routes" {
+  const declared = (text: string) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const { config, generator, inputDigest } = parsed as Record<string, unknown>;
+    if (config === null || typeof config !== "object" || Array.isArray(config)) {
+      return null;
+    }
+    return { config, generator, inputDigest };
+  };
+  const prepass = declared(prepassText);
+  const recorded = declared(recordedText);
+  if (!prepass || !recorded) return "uncomparable";
+  if (canonicalJson(prepass.config) !== canonicalJson(recorded.config)) {
+    return "config";
+  }
+  if (canonicalJson(prepass.generator) !== canonicalJson(recorded.generator)) {
+    return "generator";
+  }
+  return typeof prepass.inputDigest === "string" &&
+    typeof recorded.inputDigest === "string" &&
+    prepass.inputDigest !== recorded.inputDigest
+    ? "inputs"
+    : "routes";
 }
 
 /** `judgeRouteManifest` of a managed Start workspace's record. */

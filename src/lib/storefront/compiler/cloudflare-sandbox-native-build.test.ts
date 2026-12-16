@@ -20,6 +20,19 @@ import { NATIVE_START_COMPILER_ID } from "./theme-build-materializer";
 import type { ThemeBuildRunnerInput } from "./theme-build-runner.types";
 import { THEME_START_TOOLCHAIN } from "./theme-start-toolchain";
 import { nativeStartProofRecordsForTest } from "../theme-framework/native-start-proof.test-support";
+import {
+  MANAGED_START_ROUTE_CONFIG,
+  MANAGED_START_ROUTE_GENERATOR_VERSION,
+  ROUTE_MANIFEST_HOOKS_PATH,
+  ROUTE_MANIFEST_PREPASS_PATH,
+  ROUTE_MANIFEST_RECORD_PATH,
+  routeRecordReadCommand,
+} from "../theme-framework/route-manifest-container";
+import {
+  routeManifestInputDigest,
+  type StartRouteManifestConfig,
+} from "../theme-framework/route-manifest";
+import { routeRecordAnswerFor } from "../theme-framework/route-manifest-record.test-support";
 
 /**
  * The Sandbox runner's native build against a stand-in container: what it
@@ -120,6 +133,57 @@ const BUILT: Record<string, string> = {
   "dist/client/assets/app.css": "body{}",
 };
 
+const ROUTE_RECORD = `/workspace/${ROUTE_MANIFEST_RECORD_PATH}`;
+
+/**
+ * A Start manifest for route files, as the capture runtime writes one: under
+ * the generator config it ran with, with the digest of those files under it.
+ */
+const manifestOf = (
+  overrides: {
+    config?: Partial<StartRouteManifestConfig>;
+    routes?: ReadonlyArray<{ path: string; content: string }>;
+    pages?: unknown[];
+  } = {},
+) => {
+  const config = { ...MANAGED_START_ROUTE_CONFIG, ...overrides.config };
+  return JSON.stringify({
+    schema: "morph.route-manifest/1",
+    framework: "tanstack-start",
+    generator: {
+      name: "@tanstack/router-generator",
+      version: MANAGED_START_ROUTE_GENERATOR_VERSION,
+    },
+    config,
+    inputDigest: routeManifestInputDigest({
+      framework: "tanstack-start",
+      generatorVersion: MANAGED_START_ROUTE_GENERATOR_VERSION,
+      config,
+      files: [...(overrides.routes ?? ROUTES)],
+    }),
+    status: "ok",
+    nodes: [
+      {
+        id: "__root__",
+        fullPath: "/",
+        filePath: "src/routes/__root.tsx",
+        parentId: null,
+        kind: "root",
+        virtual: false,
+      },
+      {
+        id: "/",
+        fullPath: "/",
+        filePath: "src/routes/index.tsx",
+        parentId: "__root__",
+        kind: "index",
+        virtual: false,
+      },
+    ],
+    pages: overrides.pages ?? [{ path: "/", routeId: "/", dynamic: false }],
+  });
+};
+
 function fakeSandbox(
   options: {
     buildFails?: boolean;
@@ -129,9 +193,16 @@ function fakeSandbox(
     refusedOnFirstBuildOnly?: boolean;
     /** The build leaves no SDK resolution record (a plugin stopped Morph's). */
     noRecords?: boolean;
+    /**
+     * The two route manifest records: what the pre-pass wrote (null when it
+     * refused the source) and what the build's wrapped generator recorded
+     * (null for nothing). Without it the container answers neither read.
+     */
+    routes?: { prepass: string | null; recorded: string | null };
   } = {},
 ) {
   let builds = 0;
+  let prepassOut = "";
   const files = new Map<string, string>();
   const commands: Array<{
     command: string;
@@ -155,6 +226,34 @@ function fakeSandbox(
         const toolchainAnswer = answerToolchainCommand(command);
         if (toolchainAnswer) return toolchainAnswer;
         commands.push({ command, cwd: opts?.cwd, env: opts?.env });
+        if (options.routes) {
+          const prepass = /route-manifest\.mjs --out (\S+)$/.exec(command);
+          if (prepass) {
+            prepassOut = prepass[1]!;
+            return options.routes.prepass === null
+              ? {
+                  exitCode: 3,
+                  success: false,
+                  stdout: "",
+                  stderr: "ROUTE_MANIFEST_VIRTUAL_ROUTES",
+                }
+              : { exitCode: 0, success: true, stdout: "", stderr: "" };
+          }
+          for (const [file, text] of [
+            [ROUTE_RECORD, options.routes.recorded],
+            [prepassOut, options.routes.prepass],
+          ] as const) {
+            if (file && command === routeRecordReadCommand(file)) {
+              const answered = routeRecordAnswerFor(text);
+              return {
+                exitCode: answered.exitCode,
+                success: answered.exitCode === 0,
+                stdout: answered.stdout,
+                stderr: "",
+              };
+            }
+          }
+        }
         if (command.includes("vite") && command.includes(" build")) {
           if (options.buildFails) {
             return {
@@ -249,9 +348,9 @@ describe("the Sandbox runner's native build", () => {
       "NODE_OPTIONS",
     ]);
     // The runner's own option and the plan's module hook, neither replacing
-    // the other.
+    // the other; then the route manifest's capture hook, by absolute path.
     expect(build?.env?.NODE_OPTIONS).toBe(
-      "--unhandled-rejections=strict --import=./.morph/native-build-hooks.mjs",
+      `--unhandled-rejections=strict --import=./.morph/native-build-hooks.mjs --import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
     );
   });
 
@@ -385,6 +484,163 @@ describe("the Sandbox runner's native build", () => {
     expect(result).toMatchObject({
       success: false,
       diagnosticsJson: { stage: "output-limits" },
+    });
+  });
+
+  describe("the route manifest of a native Start build (design-route-manifest.md C1)", () => {
+    const withRoutes = (): ThemeBuildRunnerInput => ({
+      ...input(),
+      files: [...input().files, ...ROUTES],
+    });
+    const nativeBuild = async (routes: {
+      prepass: string | null;
+      recorded: string | null;
+    }) => {
+      const sandbox = fakeSandbox({ routes });
+      return { ...sandbox, result: await sandbox.runner.run(withRoutes()) };
+    };
+    type Built = Awaited<ReturnType<typeof nativeBuild>>["result"];
+    const failure = (result: Built) =>
+      result.success
+        ? ""
+        : `${result.diagnosticsJson?.stage}: ${result.errorMessage}`;
+
+    /** The build succeeded with no manifest, and its log names why by code. */
+    const expectBuiltWithout = (result: Built, code: string) => {
+      expect(result.success, failure(result)).toBe(true);
+      if (!result.success) return;
+      expect(result.routeManifest ?? null).toBeNull();
+      const lines = (result.logs ?? []).map((line) => line.message);
+      expect(
+        lines.filter((line) => line.includes("Route manifest not stored")),
+      ).toEqual([`Route manifest not stored for this build: ${code}`]);
+      expect(lines.join("\n")).not.toContain("ROUTE_MANIFEST_UNSTABLE");
+    };
+
+    it("runs the pre-pass in the workspace before the build, and returns the manifest both gave", async () => {
+      const text = manifestOf();
+      const { result, commands } = await nativeBuild({
+        prepass: text,
+        recorded: text,
+      });
+      expect(result.success, failure(result)).toBe(true);
+      const prepassAt = commands.findIndex((entry) =>
+        entry.command.startsWith(
+          `node /workspace/${ROUTE_MANIFEST_PREPASS_PATH} --out /tmp/`,
+        ),
+      );
+      const buildAt = commands.findIndex((entry) =>
+        entry.command.includes("/vite build "),
+      );
+      expect(prepassAt).toBeGreaterThan(-1);
+      expect(buildAt).toBeGreaterThan(prepassAt);
+      expect(commands[prepassAt]!.cwd).toBe("/workspace");
+      // The pre-pass is given no path in the workspace to write to.
+      expect(commands[prepassAt]!.command).not.toContain(".morph/records");
+      // No record of an earlier run can be read as this build's.
+      const cleared = commands.findIndex(
+        (entry) =>
+          entry.command.startsWith("rm -f ") &&
+          entry.command.includes(ROUTE_RECORD),
+      );
+      expect(cleared).toBeGreaterThan(-1);
+      expect(cleared).toBeLessThan(buildAt);
+      // Read by the one bounded command, and never part of the artifact.
+      expect(commands.map((entry) => entry.command)).toContain(
+        routeRecordReadCommand(ROUTE_RECORD),
+      );
+      if (!result.success) return;
+      expect(result.routeManifest).toEqual({
+        json: text,
+        digest: JSON.parse(text).inputDigest,
+      });
+      expect(result.artifacts.map((file) => file.path).join("\n")).not.toContain(
+        "route-manifest",
+      );
+    });
+
+    it("fails with ROUTE_MANIFEST_UNSTABLE when the build's generator read other route files than the pre-pass, under the same config", async () => {
+      const { result } = await nativeBuild({
+        prepass: manifestOf(),
+        // A route file written while the build ran.
+        recorded: manifestOf({
+          routes: [
+            ...ROUTES,
+            { path: "src/routes/late.tsx", content: "export {};\n" },
+          ],
+        }),
+      });
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.errorMessage).toMatch(/^ROUTE_MANIFEST_UNSTABLE: /);
+      expect(result.errorMessage).toContain("route files");
+      expect(result.diagnosticsJson).toMatchObject({
+        stage: "sandbox-route-manifest",
+        errors: [{ code: "ROUTE_MANIFEST_UNSTABLE" }],
+      });
+    });
+
+    it("a Theme's own generator config is no instability: the build succeeds and stores nothing", async () => {
+      // The pre-pass runs with the managed config; the build with the
+      // Theme's, as in `tanstackStart({ router: { ... } })`. Each of these
+      // is a valid native build.
+      const own: Array<Partial<StartRouteManifestConfig>> = [
+        { routeFileIgnorePrefix: "_" },
+        { routeToken: "layout" },
+        { indexToken: "home" },
+        { routeFilePrefix: "r-" },
+        { routesDirectory: "app/routes" },
+      ];
+      for (const config of own) {
+        const { result } = await nativeBuild({
+          prepass: manifestOf(),
+          recorded: manifestOf({ config }),
+        });
+        expect(result.success, `${JSON.stringify(config)} ${failure(result)}`).toBe(
+          true,
+        );
+        expectBuiltWithout(result, "ROUTE_MANIFEST_NATIVE_CONFIG_DIFFERS");
+      }
+    });
+
+    it("records that differ with nothing to show a route file changed fail no build and store nothing", async () => {
+      // The same config and the same files' digest, other routes.
+      expectBuiltWithout(
+        (
+          await nativeBuild({
+            prepass: manifestOf(),
+            recorded: manifestOf({ pages: [] }),
+          })
+        ).result,
+        "ROUTE_MANIFEST_NATIVE_ROUTES_DIFFER",
+      );
+      // A record that is no manifest to compare: the Theme's build wrote it.
+      expectBuiltWithout(
+        (await nativeBuild({ prepass: manifestOf(), recorded: "not json" }))
+          .result,
+        "ROUTE_MANIFEST_NATIVE_RECORD_UNCOMPARABLE",
+      );
+    });
+
+    it("a pre-pass that refused the source, or a build that recorded nothing, is evidence only", async () => {
+      expectBuiltWithout(
+        (await nativeBuild({ prepass: null, recorded: manifestOf() })).result,
+        "ROUTE_MANIFEST_PREPASS_REFUSED",
+      );
+      expectBuiltWithout(
+        (await nativeBuild({ prepass: manifestOf(), recorded: null })).result,
+        "ROUTE_MANIFEST_RECORD_ABSENT",
+      );
+    });
+
+    it("a manifest both runs agree on under the Theme's own config is not Core's to store", async () => {
+      // Agreement is no acceptance: the judge holds the record to the
+      // managed config, and this one declares another.
+      const text = manifestOf({ config: { routeFileIgnorePrefix: "_" } });
+      const { result } = await nativeBuild({ prepass: text, recorded: text });
+      expect(result.success, failure(result)).toBe(true);
+      if (!result.success) return;
+      expect(result.routeManifest ?? null).toBeNull();
     });
   });
 

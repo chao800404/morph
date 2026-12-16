@@ -210,9 +210,13 @@ export function planNativeStartBuild(
   // each entry carrying this pass's sentinel. Under .morph/, which a project
   // cannot carry (refuseNativeReservedPaths).
   workspaceFiles.push(...nativeStartSdkFiles(nonce));
-  // Route manifest capture (design-route-manifest.md, Start): hooks the
-  // framework's own route generator during the build so `route_manifest_json`
-  // is recorded for native Start builds just like managed Start and Astro builds.
+  // Route manifest capture (design-route-manifest.md, Start): the hook that
+  // records the build's own route generator run, and the pre-pass. Unlike a
+  // managed Start build, the generator here runs under the Theme's own config
+  // (`tanstackStart({ router })`, `tsr.config.json`), while the pre-pass and
+  // Core's judge use the managed one: a Theme with its own generator config
+  // builds as before and stores no manifest (the runner's
+  // `beginStartRouteManifestCapture`).
   workspaceFiles.push(...routeManifestWorkspaceFiles("build"));
   workspaceFiles.push({
     path: THEME_PRERENDER_CONTENT_FILE,

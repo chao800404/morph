@@ -857,6 +857,48 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     });
   });
 
+  it("a build that lays out no route capture runs no pre-pass, loads no hook and reads no record", async () => {
+    const calls: Array<{ command: string; options: any }> = [];
+    const mock = createMockSandbox();
+    const answer = mock.session.exec;
+    mock.session.exec = vi.fn(async (command: string, options?: any) => {
+      calls.push({ command, options });
+      return answer(command, options);
+    }) as any;
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      sandboxProvider: {
+        getSandbox: vi.fn(async () =>
+          sandboxPackAware(mock.session, { text: true }),
+        ),
+      },
+    });
+    const result = await runner.run(
+      createInput([
+        {
+          path: "src/pages/index.tsx",
+          content: "export default () => <h1>Home</h1>;",
+          isEntry: true,
+        },
+      ]),
+    );
+    expect(result.success, !result.success ? result.errorMessage : "").toBe(
+      true,
+    );
+    if (result.success) expect(result.routeManifest ?? null).toBeNull();
+    expect(
+      calls.filter(
+        (call) =>
+          call.command.includes("route-manifest") ||
+          String(call.options?.env?.NODE_OPTIONS ?? "").includes("--import"),
+      ),
+    ).toEqual([]);
+    expect(
+      (result.logs ?? []).filter((line) =>
+        line.message.includes("Route manifest"),
+      ),
+    ).toEqual([]);
+  });
+
   it("blocks path traversal escape before files are sent to sandbox", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {

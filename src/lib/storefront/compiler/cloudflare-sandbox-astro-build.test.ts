@@ -327,6 +327,24 @@ describe("the Sandbox runner's native Astro build", () => {
     );
   });
 
+  it("runs no Start route pre-pass and loads no Start capture hook", async () => {
+    const { runner, commands } = fakeSandbox(["built"], undefined, "valid");
+    const result = await runner.run(astroInput(false));
+    expect(result.success).toBe(true);
+    expect(
+      commands.filter((entry) => entry.command.includes("route-manifest.mjs")),
+    ).toEqual([]);
+    expect(builds(commands)[0]?.env?.NODE_OPTIONS).not.toContain(
+      "route-manifest-hooks",
+    );
+    // Its own record is cleared alone: there is no pre-pass record to clear.
+    expect(
+      commands.filter((entry) => entry.command.startsWith("rm -f ")).map(
+        (entry) => entry.command,
+      ),
+    ).toEqual([`rm -f ${ROUTE_RECORD}`]);
+  });
+
   it("returns the Astro artifact when every prerendered page has its stamp", async () => {
     const { runner } = fakeSandbox(["built"]);
     const result = await runner.run(astroInput(false));

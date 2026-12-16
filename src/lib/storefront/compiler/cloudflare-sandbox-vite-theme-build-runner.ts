@@ -18,6 +18,8 @@ import {
   ROUTE_MANIFEST_UNSTABLE,
   routeManifestNodeOption,
   routeManifestPrepassCommand,
+  type RouteSourceFile,
+  startRouteRecordDifference,
   workspaceRouteSource,
 } from "../theme-framework/route-manifest-container";
 import type { ThemeBuildRouteManifest } from "./theme-build-runner.types";
@@ -801,13 +803,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const loadBinary: ThemeWorkspaceBinaryLoader | undefined = readBinaryFile
         ? (ref) => readBinaryFile(ref.digest)
         : undefined;
-      // A native Start build records no route manifest yet: its launch loads
-      // only the native build hook, and the capture below is the managed
-      // lane's. Native Start capture is deferred to the PR that wires the
-      // native lane (with the fixture's own router pair under the contract
-      // test); until then it stores NULL in both route manifest columns. An
-      // Astro build records from its own astro:routes:resolved hook
-      // (runNativeBuildPass).
+      // A native build records its route manifest in its own pass
+      // (runNativeBuildPass): Start with the same pre-pass and capture hook
+      // as the managed lane below (`beginStartRouteManifestCapture`), Astro
+      // from its own astro:routes:resolved hook.
       if (input.buildMode === "native") {
         return keepUntilReleased(
           await this.runNativeBuild(input, {
@@ -893,55 +892,18 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         // pre-pass: the workspace's own generator on a temporary copy,
         // writing outside the workspace. Then the runtime build below runs
         // that generator for real, started with the hook that records it.
-        const captureRoutes = plansRouteManifestCapture(
+        const startRoutes = plansRouteManifestCapture(
           prepared.workspaceFiles,
           workspaceRoot,
-        );
-        const routeRecord = `${workspaceRoot}/${ROUTE_MANIFEST_RECORD_PATH}`;
-        const prepassRecord = `/tmp/morph-route-manifest-${passNonce()}.json`;
-        // Reading evidence is not building: nothing in this block or in the
-        // read after the build can fail the build. A step the sandbox could
-        // not do is named by a fixed code and the build goes on without a
-        // manifest.
-        let prepassRead: RouteRecordRead = { kind: "absent" };
-        let prepassCode: string | null = null;
-        let clearFailed = false;
-        if (captureRoutes) {
-          try {
-            // No record of an earlier run can be read as this build's.
-            const cleared = await sandbox.exec(
-              `rm -f ${routeRecord} ${prepassRecord}`,
-              { timeout: 10_000, timeoutMs: 10_000 },
-            );
-            clearFailed = !(cleared.success ?? cleared.exitCode === 0);
-          } catch {
-            clearFailed = true;
-          }
-          try {
-            const prepass = await sandbox.exec(
-              routeManifestPrepassCommand(workspaceRoot, prepassRecord),
-              {
-                cwd: workspaceRoot,
-                timeout: this.maxDurationMs,
-                timeoutMs: this.maxDurationMs,
-                env: { NODE_ENV: "production" },
-              },
-            );
-            if (prepass.success ?? prepass.exitCode === 0) {
-              prepassRead = await readRouteManifestRecord(
-                sandboxSession,
-                prepassRecord,
-              );
-              prepassCode = routeEvidenceCode("PREPASS", prepassRead);
-            } else {
-              // It ran and refused the source, or failed on it.
-              prepassCode = "ROUTE_MANIFEST_PREPASS_REFUSED";
-            }
-          } catch {
-            // The sandbox could not run it at all.
-            prepassCode = "ROUTE_MANIFEST_PREPASS_FAILED";
-          }
-        }
+        )
+          ? await beginStartRouteManifestCapture(sandboxSession, {
+              root: workspaceRoot,
+              timeoutMs: this.maxDurationMs,
+              build: "managed",
+              addLog,
+            })
+          : null;
+        const captureRoutes = startRoutes !== null;
         const startExecResult = await sandbox.exec(
           `${toolchain.root}/node_modules/.bin/vite build --config ${workspaceRoot}/vite.config.ts`,
           {
@@ -1008,82 +970,19 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             durationMs: Date.now() - startTime,
           };
         }
-        if (captureRoutes) {
-          const recordedRead: RouteRecordRead = clearFailed
-            ? { kind: "absent" }
-            : await readRouteManifestRecord(sandboxSession, routeRecord);
-          // The same generator on the same files gives the same routes. Only
-          // a confirmed disagreement fails the build: both records were read,
-          // and their bytes differ. Then the routes this artifact was built
-          // from are not the ones a manifest would name.
-          if (
-            prepassRead.kind === "text" &&
-            recordedRead.kind === "text" &&
-            recordedRead.text !== prepassRead.text
-          ) {
-            const message = `${ROUTE_MANIFEST_UNSTABLE}: The route generator gave different routes in the build than in the pass before it (a manifest of ${prepassRead.text.length} characters before, one of ${recordedRead.text.length} in the build). Build again; if it repeats, a route file or the route config changes while the build runs.`;
-            addLog("error", message);
-            return {
-              success: false,
-              errorMessage: message,
-              diagnosticsJson: {
-                stage: "sandbox-route-manifest",
-                errors: [
-                  {
-                    severity: "error",
-                    message,
-                    code: ROUTE_MANIFEST_UNSTABLE,
-                  },
-                ],
-              },
-              logs,
-              durationMs: Date.now() - startTime,
-            };
-          }
-          // Anything short of two records read is evidence Morph could not
-          // collect, never a reason to fail a build that built: the columns
-          // stay NULL and the log names which side, and whether it was not
-          // there or could not be read.
-          const missing = clearFailed
-            ? "ROUTE_MANIFEST_CLEAR_FAILED"
-            : [prepassCode, routeEvidenceCode("RECORD", recordedRead)]
-                .filter((code) => code !== null)
-                .join(", ");
-          const recorded =
-            missing === "" && recordedRead.kind === "text"
-              ? recordedRead.text
-              : null;
+        if (startRoutes) {
           // Judged against the files this build laid out, with Core's own
-          // config and version. Shadow mode: a manifest Core does not accept
-          // is not stored, and the build is what it was without one.
-          const judged =
-            recorded === null
-              ? null
-              : judgeStartRouteManifest({
-                  text: recorded,
-                  files: workspaceRouteSource(
-                    prepared.workspaceFiles,
-                    workspaceRoot,
-                  ),
-                });
-          if (judged?.status === "ok") {
-            routeManifest = {
-              json: judged.manifestJson,
-              digest: judged.inputDigest,
-            };
-            addLog("info", "Route manifest recorded for this build.");
-          } else {
-            addLog(
-              "warn",
-              `Route manifest not stored for this build: ${
-                judged === null
-                  ? missing
-                  : judged.status === "refused"
-                    ? judged.code
-                    : judged.reason
-              }`,
-            );
+          // config and version.
+          const settled = await startRoutes.settle(
+            workspaceRouteSource(prepared.workspaceFiles, workspaceRoot),
+          );
+          if (settled.unstable !== undefined) {
+            return routeManifestUnstableResult(settled.unstable, {
+              logs,
+              startTime,
+            });
           }
+          routeManifest = settled.routeManifest;
         }
       }
 
@@ -1477,17 +1376,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     const captureRoutes =
       plannedCapture === framework.id ? plannedCapture : null;
     const routeRecord = `${root}/${ROUTE_MANIFEST_RECORD_PATH}`;
-    const prepassRecord = `/tmp/morph-route-manifest-${passNonce()}.json`;
     let routeRecordCleared = false;
-    let prepassRead: RouteRecordRead = { kind: "absent" };
-    let prepassCode: string | null = null;
-    if (captureRoutes) {
+    if (captureRoutes === "astro") {
       try {
-        const clearCmd =
-          captureRoutes === "tanstack-start"
-            ? `rm -f ${routeRecord} ${prepassRecord}`
-            : `rm -f ${routeRecord}`;
-        const cleared = await sandbox.exec(clearCmd, {
+        const cleared = await sandbox.exec(`rm -f ${routeRecord}`, {
           timeout: 10_000,
           timeoutMs: 10_000,
         });
@@ -1495,28 +1387,18 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       } catch {
         routeRecordCleared = false;
       }
-      if (captureRoutes === "tanstack-start") {
-        try {
-          const prepass = await sandbox.exec(
-            routeManifestPrepassCommand(root, prepassRecord),
-            {
-              cwd: root,
-              timeout: this.maxDurationMs,
-              timeoutMs: this.maxDurationMs,
-              env: { NODE_ENV: "production" },
-            },
-          );
-          if (prepass.success ?? prepass.exitCode === 0) {
-            prepassRead = await readRouteManifestRecord(sandbox, prepassRecord);
-            prepassCode = routeEvidenceCode("PREPASS", prepassRead);
-          } else {
-            prepassCode = "ROUTE_MANIFEST_PREPASS_REFUSED";
-          }
-        } catch {
-          prepassCode = "ROUTE_MANIFEST_PREPASS_FAILED";
-        }
-      }
     }
+    // The managed lane's own steps, with the native rule for two records
+    // that differ: the Theme's config is not the pre-pass's to know.
+    const startRoutes =
+      captureRoutes === "tanstack-start"
+        ? await beginStartRouteManifestCapture(sandbox, {
+            root,
+            timeoutMs: this.maxDurationMs,
+            build: "native",
+            addLog,
+          })
+        : null;
 
     addLog(
       "info",
@@ -1534,9 +1416,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         NODE_OPTIONS: [
           "--unhandled-rejections=strict",
           plan.env.NODE_OPTIONS,
-          ...(captureRoutes === "tanstack-start"
-            ? [routeManifestNodeOption(root)]
-            : []),
+          ...(startRoutes ? [routeManifestNodeOption(root)] : []),
         ]
           .filter(Boolean)
           .join(" "),
@@ -1686,8 +1566,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // Read by the bounded read, never from the outputs above, and judged
     // against the files this pass laid out, with Core's own framework version.
     // Shadow mode: a record Core does not accept is not stored, and the
-    // build is what it was without one (except a confirmed Start prepass vs
-    // build disagreement, which fails with ROUTE_MANIFEST_UNSTABLE).
+    // build is what it was without one (except a Start build whose route
+    // files changed between its two generator runs, which fails with
+    // ROUTE_MANIFEST_UNSTABLE: `beginStartRouteManifestCapture`).
+    // A native manifest is asserted by the Theme, whose own code runs in the
+    // build that records it: safety rests on the consumer guards in
+    // subdomain-mapping.ts and storefront-production.service.ts, not on the
+    // judge.
     let routeManifest: ThemeBuildRouteManifest | null = null;
     if (captureRoutes === "astro") {
       let outcome: string;
@@ -1731,74 +1616,21 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           ? "Route manifest recorded for this build."
           : `Route manifest not stored for this build: ${outcome}`,
       );
-    } else if (captureRoutes === "tanstack-start") {
-      const recordedRead: RouteRecordRead = !routeRecordCleared
-        ? { kind: "absent" }
-        : await readRouteManifestRecord(sandbox, routeRecord);
-      if (
-        prepassRead.kind === "text" &&
-        recordedRead.kind === "text" &&
-        recordedRead.text !== prepassRead.text
-      ) {
-        const message = `${ROUTE_MANIFEST_UNSTABLE}: The route generator gave different routes in the build than in the pass before it (a manifest of ${prepassRead.text.length} characters before, one of ${recordedRead.text.length} in the build). Build again; if it repeats, a route file or the route config changes while the build runs.`;
-        addLog("error", message);
-        return {
-          success: false,
-          errorMessage: message,
-          diagnosticsJson: {
-            stage: "sandbox-route-manifest",
-            errors: [
-              {
-                severity: "error",
-                message,
-                code: ROUTE_MANIFEST_UNSTABLE,
-              },
-            ],
-          },
+    } else if (startRoutes) {
+      const settled = await startRoutes.settle([
+        ...plan.workspaceFiles.map((file) => ({
+          path: file.path,
+          content: file.content,
+        })),
+        ...binaryFiles.map((file) => ({ path: file.path, binary: true })),
+      ]);
+      if (settled.unstable !== undefined) {
+        return routeManifestUnstableResult(settled.unstable, {
           logs,
-          durationMs: Date.now() - startTime,
-        };
+          startTime,
+        });
       }
-      const missing = !routeRecordCleared
-        ? "ROUTE_MANIFEST_CLEAR_FAILED"
-        : [prepassCode, routeEvidenceCode("RECORD", recordedRead)]
-            .filter((code) => code !== null)
-            .join(", ");
-      const recorded =
-        missing === "" && recordedRead.kind === "text"
-          ? recordedRead.text
-          : null;
-      const judged =
-        recorded === null
-          ? null
-          : judgeStartRouteManifest({
-              text: recorded,
-              files: workspaceRouteSource(
-                plan.workspaceFiles.map((file) => ({
-                  path: `${root}/${file.path}`,
-                  content: file.content,
-                })),
-                root,
-              ),
-            });
-      if (judged?.status === "ok") {
-        routeManifest = {
-          json: judged.manifestJson,
-          digest: judged.inputDigest,
-        };
-        addLog("info", "Route manifest recorded for this build.");
-      } else {
-        addLog(
-          "warn",
-          `Route manifest not stored for this build: ${
-            judged === null
-              ? missing
-              : judged.status === "refused"
-                ? judged.code
-                : judged.reason
-          }`,
-        );
-      }
+      routeManifest = settled.routeManifest;
     }
 
     const result = await nativeBuildResult({
@@ -1911,6 +1743,197 @@ async function readBuildRecord(
   const raw =
     read && typeof read === "object" && "content" in read ? read.content : read;
   return fileContentToUint8Array(raw);
+}
+
+/** What a Start build's two generator runs came to. */
+type StartRouteManifestOutcome =
+  /** The build fails with this `ROUTE_MANIFEST_UNSTABLE` message, already logged. */
+  | Readonly<{ unstable: string }>
+  /** The build stands; `null` when no manifest is stored (the log says why). */
+  | Readonly<{
+      unstable?: undefined;
+      routeManifest: ThemeBuildRouteManifest | null;
+    }>;
+
+/** The log's fixed codes for two native records that differ and fail no build. */
+const NATIVE_ROUTE_RECORDS_DIFFER = {
+  config: "ROUTE_MANIFEST_NATIVE_CONFIG_DIFFERS",
+  generator: "ROUTE_MANIFEST_NATIVE_GENERATOR_DIFFERS",
+  routes: "ROUTE_MANIFEST_NATIVE_ROUTES_DIFFER",
+  uncomparable: "ROUTE_MANIFEST_NATIVE_RECORD_UNCOMPARABLE",
+} as const;
+
+/**
+ * The route manifest of a Start build (design-route-manifest.md C1), for the
+ * managed lane and the native one alike: every step but the build itself.
+ *
+ * Called before the build, it clears both records, so none of an earlier run
+ * can be read as this build's, and runs the pre-pass: the workspace's own
+ * generator on a temporary copy, writing outside the workspace. The caller
+ * then runs its build with `routeManifestNodeOption(root)`, and calls
+ * `settle` with the files it laid out, by workspace-relative path.
+ *
+ * Reading evidence is not building: a step the sandbox could not do is named
+ * by a fixed code, the build goes on, and nothing is stored. Only a confirmed
+ * disagreement of two records read whole fails a build:
+ *
+ * - `managed`: any difference. Both runs are the same generator on the same
+ *   files under Core's own config, so differing bytes mean the routes this
+ *   artifact was built from are not the ones a manifest would name.
+ * - `native`: only route files that changed between the runs, which the two
+ *   records prove by declaring the same config and generator and another
+ *   digest of the files under it. The build runs under the Theme's own
+ *   config (`tanstackStart({ router })`, `tsr.config.json`, `srcDirectory`)
+ *   and the pre-pass under the managed one, so any other difference is no
+ *   fault of the build's: it is not stored, by code.
+ *
+ * A manifest is stored only when both records agree and Core's judge, with
+ * its own config and version, accepts the build's.
+ */
+async function beginStartRouteManifestCapture(
+  sandbox: CloudflareSandboxSession,
+  options: Readonly<{
+    root: string;
+    /** The pre-pass's time limit: the build's own. */
+    timeoutMs: number;
+    build: "managed" | "native";
+    addLog: (level: "info" | "warn" | "error", message: string) => void;
+  }>,
+): Promise<{
+  settle(files: readonly RouteSourceFile[]): Promise<StartRouteManifestOutcome>;
+}> {
+  const { root, addLog } = options;
+  const routeRecord = `${root}/${ROUTE_MANIFEST_RECORD_PATH}`;
+  const prepassRecord = `/tmp/morph-route-manifest-${passNonce()}.json`;
+  let prepassRead: RouteRecordRead = { kind: "absent" };
+  let prepassCode: string | null = null;
+  let clearFailed = false;
+  try {
+    const cleared = await sandbox.exec(`rm -f ${routeRecord} ${prepassRecord}`, {
+      timeout: 10_000,
+      timeoutMs: 10_000,
+    });
+    clearFailed = !(cleared.success ?? cleared.exitCode === 0);
+  } catch {
+    clearFailed = true;
+  }
+  try {
+    const prepass = await sandbox.exec(
+      routeManifestPrepassCommand(root, prepassRecord),
+      {
+        cwd: root,
+        timeout: options.timeoutMs,
+        timeoutMs: options.timeoutMs,
+        env: { NODE_ENV: "production" },
+      },
+    );
+    if (prepass.success ?? prepass.exitCode === 0) {
+      prepassRead = await readRouteManifestRecord(sandbox, prepassRecord);
+      prepassCode = routeEvidenceCode("PREPASS", prepassRead);
+    } else {
+      // It ran and refused the source, or failed on it.
+      prepassCode = "ROUTE_MANIFEST_PREPASS_REFUSED";
+    }
+  } catch {
+    // The sandbox could not run it at all.
+    prepassCode = "ROUTE_MANIFEST_PREPASS_FAILED";
+  }
+
+  const settle = async (
+    files: readonly RouteSourceFile[],
+  ): Promise<StartRouteManifestOutcome> => {
+    const recordedRead: RouteRecordRead = clearFailed
+      ? { kind: "absent" }
+      : await readRouteManifestRecord(sandbox, routeRecord);
+    /** Two native records that differ without failing the build, by code. */
+    let differs: string | null = null;
+    if (
+      prepassRead.kind === "text" &&
+      recordedRead.kind === "text" &&
+      recordedRead.text !== prepassRead.text
+    ) {
+      const sizes = `a manifest of ${prepassRead.text.length} characters before, one of ${recordedRead.text.length} in the build`;
+      let message: string | null = null;
+      if (options.build === "managed") {
+        message = `${ROUTE_MANIFEST_UNSTABLE}: The route generator gave different routes in the build than in the pass before it (${sizes}). Build again; if it repeats, a route file or the route config changes while the build runs.`;
+      } else {
+        const difference = startRouteRecordDifference(
+          prepassRead.text,
+          recordedRead.text,
+        );
+        if (difference === "inputs") {
+          message = `${ROUTE_MANIFEST_UNSTABLE}: The route files the build's route generator read are not the ones read in the pass just before it, under the same generator config (${sizes}). Build again; if it repeats, something writes route files while the build runs.`;
+        } else {
+          differs = NATIVE_ROUTE_RECORDS_DIFFER[difference];
+        }
+      }
+      if (message !== null) {
+        addLog("error", message);
+        return { unstable: message };
+      }
+    }
+    // Anything short of two records read is evidence Morph could not
+    // collect, never a reason to fail a build that built: the columns stay
+    // NULL and the log names which side, and whether it was not there or
+    // could not be read.
+    const missing = clearFailed
+      ? "ROUTE_MANIFEST_CLEAR_FAILED"
+      : [prepassCode, routeEvidenceCode("RECORD", recordedRead), differs]
+          .filter((code) => code !== null)
+          .join(", ");
+    const recorded =
+      missing === "" && recordedRead.kind === "text" ? recordedRead.text : null;
+    // Shadow mode: a manifest Core does not accept is not stored, and the
+    // build is what it was without one.
+    const judged =
+      recorded === null
+        ? null
+        : judgeStartRouteManifest({ text: recorded, files });
+    if (judged?.status === "ok") {
+      addLog("info", "Route manifest recorded for this build.");
+      return {
+        routeManifest: {
+          json: judged.manifestJson,
+          digest: judged.inputDigest,
+        },
+      };
+    }
+    addLog(
+      "warn",
+      `Route manifest not stored for this build: ${
+        judged === null
+          ? missing
+          : judged.status === "refused"
+            ? judged.code
+            : judged.reason
+      }`,
+    );
+    return { routeManifest: null };
+  };
+  return { settle };
+}
+
+/** The failed build of a `ROUTE_MANIFEST_UNSTABLE` outcome. */
+function routeManifestUnstableResult(
+  message: string,
+  context: Readonly<{ logs: ThemeBuildRunnerLog[]; startTime: number }>,
+): ThemeBuildRunnerResult {
+  return {
+    success: false,
+    errorMessage: message,
+    diagnosticsJson: {
+      stage: "sandbox-route-manifest",
+      errors: [
+        {
+          severity: "error",
+          message,
+          code: ROUTE_MANIFEST_UNSTABLE,
+        },
+      ],
+    },
+    logs: context.logs,
+    durationMs: Date.now() - context.startTime,
+  };
 }
 
 /** The log's fixed code for a record that was not read; null for one that was. */
