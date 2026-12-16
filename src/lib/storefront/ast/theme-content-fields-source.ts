@@ -32,7 +32,7 @@ export type ColocatedContentFieldsResult = Readonly<{
   diagnostics: readonly string[];
 }>;
 
-function parseAst(sourceCode: string) {
+export function parseThemeDeclarationAst(sourceCode: string) {
   return parse(sourceCode, {
     sourceType: "module",
     plugins: ["jsx", "typescript"],
@@ -46,7 +46,7 @@ function parseAst(sourceCode: string) {
  * values could not be shown in the editor before the Theme runs, so it is
  * refused rather than partially understood.
  */
-function readStaticLiteral(
+export function readStaticLiteral(
   node: any,
 ): { ok: true; value: unknown } | { ok: false } {
   if (!node) return { ok: false };
@@ -193,7 +193,7 @@ export function parseColocatedContentFields(
     ast = parsedAst;
   } else {
     try {
-      ast = parseAst(sourceCode);
+      ast = parseThemeDeclarationAst(sourceCode);
     } catch (error) {
       return cacheParse(sourceCode, {
         declaration: "invalid",
