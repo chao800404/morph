@@ -813,4 +813,54 @@ describe("rollback and collection items", () => {
     await rollbackTo(site, releaseA.releaseId);
     expect(await slugs(site)).toEqual(["a"]);
   });
+
+  it("answers a release's collection reads from that release alone, by its own source's declaration", async () => {
+    const site = await seedSite();
+    await run(
+      "UPDATE storefront_theme_revisions SET snapshot = ?2 WHERE id = ?1",
+      site.sourceRevisionId,
+      JSON.stringify([
+        { path: COLLECTIONS_DECLARATION_PATH, content: DECLARATION },
+      ]),
+    );
+    const read = (release: { releaseId: string; publicationId: string }) =>
+      storefrontThemeBuildDal.readReleaseCollections({
+        storefrontId: site.storefrontId,
+        releaseId: release.releaseId,
+        publicationId: release.publicationId,
+      });
+    const a = await createItem(site, "a");
+    await createItem(site, "draft-only", { publish: false });
+    const releaseA = await buildAndPublish(site);
+    expect(await read(releaseA)).toEqual({
+      cases: [{ slug: "a", data: { title: "T-a" } }],
+    });
+
+    // A later draft, and a later release, change nothing of release A.
+    await saveItem(site, a, { data: { title: "SECOND" } });
+    await createItem(site, "b");
+    const releaseB = await buildAndPublish(site);
+    expect(await read(releaseB)).toEqual({
+      cases: [
+        { slug: "a", data: { title: "SECOND" } },
+        { slug: "b", data: { title: "T-b" } },
+      ],
+    });
+    expect(await read(releaseA)).toEqual({
+      cases: [{ slug: "a", data: { title: "T-a" } }],
+    });
+
+    // Not this release's publication, not this storefront's release.
+    expect(
+      await read({ ...releaseA, publicationId: releaseB.publicationId }),
+    ).toBeNull();
+    const other = await seedSite();
+    expect(
+      await storefrontThemeBuildDal.readReleaseCollections({
+        storefrontId: other.storefrontId,
+        releaseId: releaseA.releaseId,
+        publicationId: releaseA.publicationId,
+      }),
+    ).toBeNull();
+  });
 });

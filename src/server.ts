@@ -223,6 +223,13 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
           args,
         ) as never,
     },
+    // A release's published collection entries, for morph.collections.
+    collectionPorts: {
+      getReleaseCollections: async (input) =>
+        (
+          await import("@/lib/storefront/dal/storefront-theme-build.dal")
+        ).storefrontThemeBuildDal.readReleaseCollections(input),
+    },
     // Library media referenced by the live release, served to anonymous
     // visitors. The CMS `/assets` route needs a session, which a storefront
     // visitor does not have.

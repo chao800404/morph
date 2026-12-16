@@ -1,10 +1,15 @@
-import { parseCollectionsDeclaration } from "../collections/collection-declaration";
+import {
+  COLLECTIONS_DECLARATION_PATH,
+  parseCollectionsDeclaration,
+} from "../collections/collection-declaration";
+import type { StorefrontCollectionsContent } from "../collections/collection-read";
 import {
   assertCollectionPublishLimits,
   projectCollectionEntries,
 } from "../collections/collection-projection";
 import { getDb } from "@/db";
 import {
+  storefrontReleases,
   storefrontThemeBuilds,
   storefrontThemeRevisions,
   storefrontThemes,
@@ -73,7 +78,99 @@ function mapRevisionRowToDTO(
   };
 }
 
+/**
+ * A release's projected collections, by storefront and release. A release's
+ * publication and source revision never change, so neither does this; kept
+ * for the few releases a Worker instance answers for (the active one, and
+ * one a render is still pinned to across a publish).
+ */
+const RELEASE_COLLECTIONS_KEPT = 4;
+const releaseCollections = new Map<
+  string,
+  Readonly<{ publicationId: string; collections: StorefrontCollectionsContent }>
+>();
+
 export const storefrontThemeBuildDal = {
+  /**
+   * What a release answers a collection read with (`collection-read.ts`):
+   * the collection entries its publication sealed, projected by the
+   * declaration of the release's own source revision, through the same
+   * function its build was sealed and its publish was compared with (design
+   * B2). Never an item's draft, and never another release's content.
+   *
+   * `publicationId` is the publication the read was resolved to (the active
+   * release's, or a render context's pin); null when the release is not this
+   * storefront's or does not hold that publication.
+   */
+  async readReleaseCollections(data: {
+    storefrontId: string;
+    releaseId: string;
+    publicationId: string | null;
+  }): Promise<StorefrontCollectionsContent | null> {
+    if (!data.publicationId) return null;
+    const key = `${data.storefrontId}:${data.releaseId}`;
+    const kept = releaseCollections.get(key);
+    if (kept) {
+      return kept.publicationId === data.publicationId
+        ? kept.collections
+        : null;
+    }
+    const db = await getDb();
+    const [release] = await db
+      .select({
+        themeId: storefrontReleases.themeId,
+        sourceRevisionId: storefrontReleases.sourceRevisionId,
+        contentPublicationId: storefrontReleases.contentPublicationId,
+      })
+      .from(storefrontReleases)
+      .where(
+        and(
+          eq(storefrontReleases.id, data.releaseId),
+          eq(storefrontReleases.storefrontId, data.storefrontId),
+          isNull(storefrontReleases.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (!release || release.contentPublicationId !== data.publicationId) {
+      return null;
+    }
+    const [revision, publication] = await Promise.all([
+      this.getRevision(
+        data.storefrontId,
+        release.themeId,
+        release.sourceRevisionId,
+      ),
+      storefrontContentPublicationDal.getById(
+        data.storefrontId,
+        data.publicationId,
+      ),
+    ]);
+    if (!revision || !publication) return null;
+    const declaration = revision.snapshot.find(
+      (file) => file.path === COLLECTIONS_DECLARATION_PATH,
+    );
+    const collections = projectCollectionEntries(
+      await storefrontContentPublicationDal.readCollectionEntriesForDraft({
+        publication,
+      }),
+      parseCollectionsDeclaration(
+        declaration &&
+          declaration.encoding !== "binary" &&
+          typeof declaration.content === "string"
+          ? declaration.content
+          : null,
+      ),
+    );
+    releaseCollections.set(key, {
+      publicationId: data.publicationId,
+      collections,
+    });
+    while (releaseCollections.size > RELEASE_COLLECTIONS_KEPT) {
+      releaseCollections.delete(releaseCollections.keys().next().value!);
+    }
+    return collections;
+  },
+
   /**
    * `collectionsDeclarationSource` is the text of the build's source
    * revision's `src/morph/collections.ts` (null when that revision has no
