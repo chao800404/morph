@@ -223,6 +223,30 @@ test.describe("Astro collections", () => {
       }
       return { urls: listed(list.body), list: list.body, pages };
     };
+    /**
+     * Publishes; a publish that does not finish is reported with what its
+     * build recorded, which the editor's status alone does not say.
+     */
+    const publishRelease = async () => {
+      try {
+        return await publishShowingRelease(page);
+      } catch (error) {
+        const [build] = queryLifecycleD1(
+          STATE_DIR!,
+          "SELECT * FROM storefront_theme_builds WHERE theme_id = ?1 ORDER BY created_at DESC LIMIT 1",
+          scope!.themeId,
+        ) as Array<Record<string, unknown>>;
+        const recorded = Object.fromEntries(
+          Object.entries(build ?? {}).map(([key, value]) => [
+            key,
+            typeof value === "string" ? value.slice(0, 600) : value,
+          ]),
+        );
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}\nlatest build: ${JSON.stringify(recorded)}`,
+        );
+      }
+    };
     const activate = async (releaseId: string, expected: string) => {
       const answer = (await serverFn(
         page,
@@ -269,7 +293,7 @@ test.describe("Astro collections", () => {
       .toContain(TITLE_A_PREVIEWED);
 
     // Step 6: release A serves the published items only.
-    const first = await publishShowingRelease(page);
+    const first = await publishRelease();
     const sealed = await first.fetch(workPath("a"));
     expect(sealed.status).toBe(200);
     expect(sealed.body).toContain(TITLE_A);
@@ -295,7 +319,7 @@ test.describe("Astro collections", () => {
     });
     await save(a, "a", TITLE_A_PREVIEWED, true);
     await openEditorAt(page, theme!.editorPath("/"));
-    await (await publishShowingRelease(page)).close();
+    await (await publishRelease()).close();
     const releaseB = await latestRelease(page, scope!);
     expect(releaseB).not.toBe(releaseA);
     const siteB = await site();
