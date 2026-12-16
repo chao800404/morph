@@ -2,6 +2,6 @@
   "name": "morph-sandbox-platform",
   "private": true,
   "dependencies": {
-    "wrangler": "4.154.0"
+    "wrangler": "4.173.1"
   }
 }
