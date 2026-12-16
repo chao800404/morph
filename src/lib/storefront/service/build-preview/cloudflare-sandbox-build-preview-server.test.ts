@@ -288,4 +288,164 @@ describe("the container Build Preview transport", () => {
     await target.stop("cap-1");
     expect(session.destroy).toHaveBeenCalled();
   });
+
+  it("serializes concurrent restores for the same container so one never wipes another's pack-0", async () => {
+    const twoFileArtifact: BuildPreviewArtifact = {
+      ...artifact,
+      modules: [
+        fixturePreviewFile("index.js", "export default {}"),
+        fixturePreviewFile("assets/chunk.js", "export const x = 1;"),
+      ],
+    };
+    const openSpy = vi.spyOn(twoFileArtifact.modules[0]!, "open");
+
+    let running = false;
+    const files = new Map<string, string>();
+    let releaseFirstPack!: () => void;
+    let firstPackWritten!: () => void;
+    const firstPackReady = new Promise<void>((resolve) => {
+      firstPackWritten = resolve;
+    });
+    const firstPackGate = new Promise<void>((resolve) => {
+      releaseFirstPack = resolve;
+    });
+    let packWrites = 0;
+
+    const session: BuildPreviewSandboxSession = {
+      exec: vi.fn(async (command: string) => {
+        // Simulate real `rm -rf <paths>`: remove any staged files under those prefixes.
+        const rmMatch = /^rm -rf ([^&]+)/.exec(command);
+        if (rmMatch) {
+          for (const prefix of rmMatch[1]!.trim().split(/\s+/)) {
+            const clean = prefix.replace(/^'+|'+$/g, "");
+            for (const key of [...files.keys()]) {
+              if (key === clean || key.startsWith(`${clean}/`)) files.delete(key);
+            }
+          }
+          return { success: true };
+        }
+        // Simulate real `sandboxUnpackCommand`: fail with ENOENT if pack-0 was deleted,
+        // and remove the pack after unpacking (as `rm -f '<pack>'` does).
+        const packMatch = /'([^']*\/pack-\d+)'/.exec(command);
+        if (packMatch) {
+          if (!files.has(packMatch[1]!)) {
+            return {
+              success: false,
+              stderr: `tail: cannot open '${packMatch[1]!}' for reading: No such file or directory`,
+            };
+          }
+          files.delete(packMatch[1]!);
+        }
+        return { success: true };
+      }),
+      writeFile: vi.fn(async (path: string, content: string) => {
+        files.set(path, content);
+        if (/\/pack-0$/.test(path) && packWrites === 0) {
+          packWrites += 1;
+          firstPackWritten();
+          await firstPackGate;
+        }
+      }),
+      startProcess: vi.fn(async (_command, opts) => {
+        queueMicrotask(() => {
+          running = true;
+          opts?.onOutput?.("stdout", "[wrangler:info] Ready on http://0.0.0.0:8788");
+        });
+        return { id: "p1" };
+      }),
+      listProcesses: vi.fn(async () =>
+        running
+          ? [{ id: "p1", command: BUILD_PREVIEW_CONTAINER_COMMAND, status: "running" }]
+          : [],
+      ),
+      containerFetch: vi.fn(async () => new Response("ok")),
+      getProcessLogs: vi.fn(async () => ({})),
+      killProcess: vi.fn(async () => undefined),
+      setSleepAfter: vi.fn(async () => undefined),
+      destroy: vi.fn(async () => undefined),
+    };
+
+    // Two separate server instances (as `createBuildPreviewServer` creates per request)
+    // targeting the same Build Preview container concurrently.
+    const first = server(session).server.start({
+      instanceId: "Cap-race",
+      artifact: twoFileArtifact,
+      contentOrigin: "https://bp-race.preview.example.test",
+    });
+    await firstPackReady;
+    const second = server(session).server.start({
+      instanceId: "Cap-race",
+      artifact: twoFileArtifact,
+      contentOrigin: "https://bp-race.preview.example.test",
+    });
+    // Let the second call enter `start()` while the first is still mid-restore.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseFirstPack();
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(session.startProcess).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the in-flight restore lock after a timeout so a later retry starts cleanly", async () => {
+    let attempt = 0;
+    let running = false;
+    const session: BuildPreviewSandboxSession = {
+      exec: vi.fn(async () => ({ success: true })),
+      writeFile: vi.fn(async () => undefined),
+      startProcess: vi.fn(async (_command, opts) => {
+        attempt += 1;
+        if (attempt === 1) {
+          // Never emits READY_MARKER -> triggers BUILD_PREVIEW_CONTAINER_TIMEOUT.
+          return { id: "p1" };
+        }
+        queueMicrotask(() => {
+          running = true;
+          opts?.onOutput?.("stdout", "[wrangler:info] Ready on http://0.0.0.0:8788");
+        });
+        return { id: "p2" };
+      }),
+      listProcesses: vi.fn(async () =>
+        running
+          ? [{ id: "p2", command: BUILD_PREVIEW_CONTAINER_COMMAND, status: "running" }]
+          : [],
+      ),
+      containerFetch: vi.fn(async () => new Response("ok")),
+      getProcessLogs: vi.fn(async () => ({})),
+      killProcess: vi.fn(async () => undefined),
+      setSleepAfter: vi.fn(async () => undefined),
+      destroy: vi.fn(async () => undefined),
+    };
+
+    const timedOut = new CloudflareSandboxBuildPreviewServer({
+      provider: { getSandbox: async () => session },
+      readyTimeoutMs: 50,
+      startRetryDelayMs: 0,
+    });
+    await expect(
+      timedOut.start({
+        instanceId: "Cap-retry",
+        artifact,
+        contentOrigin: "https://bp-retry.preview.example.test",
+      }),
+    ).rejects.toThrow("BUILD_PREVIEW_CONTAINER_TIMEOUT");
+
+    // Next request must start a fresh restore and succeed.
+    const retried = new CloudflareSandboxBuildPreviewServer({
+      provider: { getSandbox: async () => session },
+      readyTimeoutMs: 1_000,
+      startRetryDelayMs: 0,
+    });
+    await expect(
+      retried.start({
+        instanceId: "Cap-retry",
+        artifact,
+        contentOrigin: "https://bp-retry.preview.example.test",
+      }),
+    ).resolves.toBeUndefined();
+    expect(session.startProcess).toHaveBeenCalledTimes(2);
+  });
 });

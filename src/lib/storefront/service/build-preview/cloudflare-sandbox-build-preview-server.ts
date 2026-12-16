@@ -38,6 +38,17 @@ export function buildPreviewSandboxName(instanceId: string): string {
   return `bp-${instanceId}`.toLowerCase();
 }
 
+/**
+ * Single-flight restores per container name within an isolate.
+ *
+ * `createBuildPreviewServer` constructs a fresh server instance per request,
+ * so this map lives at module scope: concurrent requests for the same Build
+ * Preview container wait on the one in-flight restore and reuse its result
+ * instead of racing `rm -rf` / `pack-0` against each other. Always cleared in
+ * `finally` so a failed or timed-out restore never blocks a later retry.
+ */
+const inFlightStarts = new Map<string, Promise<void>>();
+
 /** The sandbox surface this transport uses. */
 export type BuildPreviewSandboxSession = Readonly<{
   exec(command: string): Promise<{ success: boolean; stderr?: string }>;
@@ -153,6 +164,21 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
   }
 
   async start(input: BuildPreviewInstanceStart): Promise<void> {
+    const key = buildPreviewSandboxName(input.instanceId);
+    const existing = inFlightStarts.get(key);
+    if (existing) return existing;
+    const promise = this.startOnce(input);
+    inFlightStarts.set(key, promise);
+    try {
+      await promise;
+    } finally {
+      if (inFlightStarts.get(key) === promise) {
+        inFlightStarts.delete(key);
+      }
+    }
+  }
+
+  private async startOnce(input: BuildPreviewInstanceStart): Promise<void> {
     const session = await this.session(input.instanceId);
     if (await this.running(session)) return;
 
@@ -179,8 +205,11 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         ),
       ),
     ];
+    // Unique staging parts directory per restore so even cross-isolate
+    // concurrent restores cannot wipe each other's `pack-0`.
+    const parts = `${PARTS}.${crypto.randomUUID()}`;
     const prepared = await session.exec(
-      `rm -rf ${ROOT} ${PARTS} && mkdir -p ${PARTS} ${directories.map((dir) => `'${dir}'`).join(" ")}`,
+      `rm -rf ${ROOT} && mkdir -p '${parts}' ${directories.map((dir) => `'${dir}'`).join(" ")}`,
     );
     if (!prepared.success) {
       throw new Error(
@@ -192,7 +221,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     // before the next is touched; small ones wait in a pack for the call
     // that carries them, and each is checked in the container against the
     // manifest's SHA-256.
-    const writer = sandboxPackedWriter(session, { partsDirectory: PARTS });
+    const writer = sandboxPackedWriter(session, { partsDirectory: parts });
     const writeStored = async (entry: (typeof modules)[number]) =>
       writer.write({
         path: `${ROOT}/${entry.path}`,
@@ -206,12 +235,16 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         bytesToBase64(new TextEncoder().encode(entry.text)),
         { encoding: "base64" },
       );
-    for (const entry of modules) await writeStored(entry);
-    await writer.flush();
-    await writeText(platformFiles[0]!);
-    for (const entry of assets) await writeStored(entry);
-    await writer.flush();
-    await writeText(platformFiles[1]!);
+    try {
+      for (const entry of modules) await writeStored(entry);
+      await writer.flush();
+      await writeText(platformFiles[0]!);
+      for (const entry of assets) await writeStored(entry);
+      await writer.flush();
+      await writeText(platformFiles[1]!);
+    } finally {
+      await session.exec(`rm -rf '${parts}'`).catch(() => {});
+    }
 
     let output = "";
     let settle!: (outcome: "ready" | Error) => void;
