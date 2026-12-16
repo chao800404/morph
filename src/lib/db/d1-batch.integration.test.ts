@@ -636,7 +636,31 @@ describe("staff exchange on D1", () => {
     const { redeem, cookie } = await start();
     const bad = await redeem(cookie.split("=")[0] + "=" + "f".repeat(64));
     expect(bad.status).toBe(403);
-    expect((await redeem()).status).toBe(403);
+    // A refusal clears the flow's binder and nothing else.
+    const cleared = [
+      cookie.split("=")[0] +
+        "=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+    ];
+    expect(bad.headers.getSetCookie()).toEqual(cleared);
+    const replay = await redeem();
+    expect(replay.status).toBe(403);
+    expect(replay.headers.getSetCookie()).toEqual(cleared);
+    expect(await replay.json()).toEqual({
+      code: "exchange_invalid",
+      message: "Sign-in failed.",
+    });
+  });
+  it("names no cookie when the refused redeem carries no well-formed flow", async () => {
+    const { redeem, cookie, url } = await start();
+    for (const flow of [null, "not-a-flow", "A".repeat(64)]) {
+      const target = new URL(url);
+      if (flow === null) target.searchParams.delete("flow");
+      else target.searchParams.set("flow", flow);
+      target.searchParams.set("code", "a".repeat(64));
+      const refused = await redeem(cookie, target.href);
+      expect(refused.status).toBe(403);
+      expect(refused.headers.getSetCookie()).toEqual([]);
+    }
   });
   it("revokes the current grant once and never reopens it with the previous cookie", async () => {
     const { redeem } = await start();

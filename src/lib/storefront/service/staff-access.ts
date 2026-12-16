@@ -33,11 +33,15 @@ const privateHeaders = {
   "X-Content-Type-Options": "nosniff",
   Vary: "Cookie, Authorization",
 };
-const refuse = () =>
-  Response.json(
+function refused(cookies: string[] = []) {
+  const headers = new Headers(privateHeaders);
+  for (const line of cookies) headers.append("Set-Cookie", line);
+  return Response.json(
     { code: "exchange_invalid", message: "Sign-in failed." },
-    { status: 403, headers: privateHeaders },
+    { status: 403, headers },
   );
+}
+const refuse = () => refused();
 const cookie = (name: string, value: string, seconds: number) =>
   name +
   "=" +
@@ -173,13 +177,23 @@ async function redeem(
   url: URL,
   credentialId: string,
 ) {
+  // Every refusal below is the same 403 and clears only the binder of the
+  // flow this request named, as a preview refusal does. A flow that is not
+  // well-formed names no cookie.
+  const named = url.searchParams.get("flow");
+  const refuse = () =>
+    refused(
+      named && validSecret.test(named)
+        ? [cookie(binderPrefix + named, "", 0)]
+        : [],
+    );
   const code = url.searchParams.get("code");
   if (!code || !validSecret.test(code)) return refuse();
   const now = Date.now();
   const exchange = await dal.consume(await hash(code), now);
   if (
     !exchange ||
-    exchange.flow !== url.searchParams.get("flow") ||
+    exchange.flow !== named ||
     exchange.hostname !== url.hostname ||
     exchange.storefrontId !== site
   )
