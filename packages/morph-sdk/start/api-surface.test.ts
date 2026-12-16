@@ -61,7 +61,12 @@ import type {
 } from "../src/index";
 import * as start from "./index";
 
-const CORE_RUNTIME_EXPORTS = ["MorphError", "createMorph", "isMorphError"];
+const CORE_RUNTIME_EXPORTS = [
+  "MorphError",
+  "auth",
+  "createMorph",
+  "isMorphError",
+];
 const START_RUNTIME_EXPORTS = [
   ...CORE_RUNTIME_EXPORTS,
   "MORPH_CONTENT_ORIGIN_HEADER",
@@ -118,6 +123,11 @@ describe("@morph/sdk public surface", () => {
     expect(Object.keys(reader.pages).sort()).toEqual(["get", "isHidden"]);
     expect(Object.keys(reader.layouts).sort()).toEqual(["get", "isHidden"]);
     expect(Object.keys(reader.products).sort()).toEqual(["get", "list"]);
+    expect(Object.keys(core.auth).sort()).toEqual([
+      "getViewer",
+      "signInUrl",
+      "signOut",
+    ]);
   });
 
   it("keeps every error code, each with its own message", () => {
@@ -174,6 +184,13 @@ describe("@morph/sdk public surface", () => {
     expectTypeOf<MorphErrorResource>().toEqualTypeOf<
       "page" | "product" | null
     >();
+    expectTypeOf(core.auth.signInUrl).toEqualTypeOf<
+      (returnTo: string) => string
+    >();
+    expectTypeOf(core.auth.getViewer).toEqualTypeOf<
+      () => Promise<{ id: string } | null>
+    >();
+    expectTypeOf(core.auth.signOut).toEqualTypeOf<() => Promise<void>>();
     // Named so the type list above is used; a removed type fails the import.
     expectTypeOf<
       [
@@ -196,6 +213,7 @@ describe("@morph/sdk/start public surface", () => {
     expect(start.createMorph).toBe(core.createMorph);
     expect(start.MorphError).toBe(core.MorphError);
     expect(start.isMorphError).toBe(core.isMorphError);
+    expect(start.auth).toBe(core.auth);
   });
 
   it("keeps the request-scoped reader's methods and the header name", () => {

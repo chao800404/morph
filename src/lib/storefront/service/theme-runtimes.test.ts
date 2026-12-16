@@ -33,6 +33,23 @@ function rpcStubLikeBinding(
 }
 
 describe("ServiceBindingThemeRuntime with an RPC-stub-like binding", () => {
+  it("never forwards a staff grant, binder or inbound viewer to Theme code", async () => {
+    const binding = rpcStubLikeBinding(async request =>
+      Response.json([request.headers.get("cookie"), request.headers.get("x-morph-viewer")]),
+    );
+    const result = await new ServiceBindingThemeRuntime(() => ({ ok: true, binding })).handle({
+      request: new Request(`https://${HOST}/member`, {
+        headers: {
+          cookie: "__Host-morph-staff=grant; __Host-morph-staffb-flow=binder; cart=abc",
+          "x-morph-viewer": "admin",
+        },
+      }),
+      resolved,
+    });
+    if (!result.success) throw Error("Theme dispatch failed");
+    expect(await result.response.json()).toEqual(["cart=abc", null]);
+  });
+
   it("forwards to a binding that claims every property", async () => {
     let seen: Request | null = null;
     const binding = rpcStubLikeBinding(async (request) => {

@@ -34,7 +34,12 @@ export function isServiceWorkerRequest(request: Request) {
 }
 
 export function isRootServiceWorkerRequest(request: Request, path: string) {
-  return path.lastIndexOf("/") === 0 && isServiceWorkerRequest(request);
+  return (
+    request.method === "GET" &&
+    path.lastIndexOf("/") === 0 &&
+    (request.headers.get("service-worker")?.toLowerCase() === "script" ||
+      request.headers.get("sec-fetch-dest") === "serviceworker")
+  );
 }
 
 // A failed update leaves an installed worker in control. Replace it with
@@ -74,8 +79,23 @@ function rows(value: unknown) {
 // namespace was reserved. The route registry omits underscore-prefixed pages.
 export function hasPlatformSourceRoute(files: readonly { path: string }[]) {
   return files.some(({ path }) => {
+    if (path.startsWith("src/routes/")) {
+      // Directory layouts starting with _ have no URL segment. Escaping
+      // the underscore instead gives Start a literal path segment.
+      const route = path
+        .slice("src/routes/".length)
+        .replace(/\.[cm]?[jt]sx?$/i, "");
+      const dirs = route.split("/");
+      const leaf = dirs.pop()!;
+      const first = [...dirs.filter((part) => !part.startsWith("_")), leaf]
+        .flatMap((part) => part.split("."))
+        .find((part) => !/^\(.*\)$/.test(part));
+      return (
+        !!first && isPlatformPath("/" + first.replace(/\[([^\]]+)\]/g, "$1"))
+      );
+    }
     const file = path.replace(
-      /^(?:public|runtime\/client|dist\/client|src\/(?:pages|routes))\//,
+      /^(?:public|runtime\/client|dist\/client|src\/pages)\//,
       "/",
     );
     return (

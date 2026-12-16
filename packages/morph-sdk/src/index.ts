@@ -23,3 +23,4 @@ export type {
   MorphProductResult,
   MorphStoreContext,
 } from "./types";
+export { auth } from "./auth";

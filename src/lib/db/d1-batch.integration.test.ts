@@ -438,3 +438,336 @@ describe("the DAL writes that failed only on real D1", () => {
     ).toBe(3000);
   });
 });
+
+import { storefrontPreviewAccessDal as dal } from "../storefront/dal/storefront-preview-access.dal";
+import {
+  createPreviewAccessSecret,
+  hashPreviewAccessSecret,
+  issuePreviewAccessExchange,
+} from "../storefront/service/preview-access/preview-access";
+import {
+  handlePreviewAccessRequest,
+  previewAccessHostname,
+} from "../storefront/service/preview-access/preview-access-request";
+
+it("consumes one preview code once through concurrent HTTP requests on D1", async () => {
+  const now = new Date(NOW);
+  const parent = "preview.example.test";
+  const app = "https://app.example.test";
+  const previewId = "fedcba9876543210fedcba9876543210";
+  const host = previewAccessHostname(previewId, parent);
+  const flow = createPreviewAccessSecret().slice(0, 32);
+  const binder = createPreviewAccessSecret();
+  await d1.batch([
+    d1
+      .prepare(
+        "INSERT INTO users (id,name,email,role,updated_at) VALUES ('p-admin','a','p@example.test','admin',?)",
+      )
+      .bind(now.getTime()),
+    d1
+      .prepare(
+        "INSERT INTO sessions (id,user_id,token,expires_at,updated_at) VALUES ('p-session','p-admin','p-token',?,?)",
+      )
+      .bind(now.getTime() + 86400000, now.getTime()),
+    d1
+      .prepare(
+        "INSERT INTO storefronts (id,sales_channel_id,name,created_at,updated_at) VALUES ('p-store','p-channel','a',?,?)",
+      )
+      .bind(NOW, NOW),
+    d1
+      .prepare(
+        "INSERT INTO storefront_themes (id,storefront_id,name,created_at,updated_at) VALUES ('p-theme','p-store','a',?,?)",
+      )
+      .bind(NOW, NOW),
+  ]);
+  const issued = await issuePreviewAccessExchange({
+    dal,
+    kind: "iframe",
+    sessionId: "p-session",
+    userId: "p-admin",
+    storefrontId: "p-store",
+    themeId: "p-theme",
+    previewId,
+    previewHost: host,
+    flowId: flow,
+    binderHash: await hashPreviewAccessSecret(binder),
+    now,
+  });
+  if (!issued.ok) throw new Error(issued.reason);
+  const send = async () => {
+    const origin = "https://" + host;
+    const req = new Request(origin + "/__morph/preview-auth/redeem", {
+      method: "POST",
+      headers: {
+        origin,
+        cookie: "__Host-morph-pvb-" + flow + "=" + binder,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        flow,
+        code: issued.code,
+        editorOrigin: app,
+        return:
+          "/?editorOrigin=https%3A%2F%2Fapp.example.test&previewSession=s1",
+      }).toString(),
+    });
+    const response = await handlePreviewAccessRequest(req, {
+      previewParentHostname: parent,
+      dal,
+      now: () => now,
+      isAppOrigin: (o) => o === app,
+      stripCredentials: (r) => r,
+      forward: async () => {
+        throw Error("unexpected proxy");
+      },
+    });
+    if (!response) throw Error("no response");
+    return response;
+  };
+  const responses = await Promise.all([send(), send()]);
+  expect(responses.map((r) => r.status).sort()).toEqual([200, 403]);
+  expect(await responses.find((r) => !r.ok)!.json()).toEqual({
+    ok: false,
+    reason: "EXCHANGE_INVALID",
+  });
+  expect(
+    await count(
+      "SELECT count(*) AS n FROM storefront_preview_access_grants WHERE session_id='p-session'",
+    ),
+  ).toBe(1);
+  expect(
+    await count(
+      "SELECT count(*) AS n FROM storefront_preview_access_exchanges WHERE session_id='p-session' AND consumed_at IS NOT NULL",
+    ),
+  ).toBe(1);
+});
+
+import {
+  authorizeStaff,
+  staffRequest,
+} from "../storefront/service/staff-access";
+
+describe("staff exchange on D1", () => {
+  const app = "https://admin.example.test",
+    host = "member.example.test",
+    origin = "https://" + host;
+  const site = "staff-store",
+    session = {
+      id: "staff-session",
+      userId: "staff-admin",
+      token: "staff-session-token",
+    };
+  const staff = (request: Request) => staffRequest(request, site, app);
+  beforeAll(async () => {
+    const now = Date.now();
+    await d1.batch([
+      d1
+        .prepare(
+          "INSERT INTO users (id,name,email,role,updated_at) VALUES ('staff-admin','Admin','staff@example.test','admin',?)",
+        )
+        .bind(now),
+      d1
+        .prepare(
+          "INSERT INTO sessions (id,user_id,token,expires_at,updated_at) VALUES (?,?,?,?,?)",
+        )
+        .bind(session.id, session.userId, session.token, now + 86400000, now),
+      d1
+        .prepare(
+          "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES (?,'staff-channel','Staff','published',?,?)",
+        )
+        .bind(site, NOW, NOW),
+      d1
+        .prepare(
+          "INSERT INTO storefront_domains (id,storefront_id,hostname,status,created_at,updated_at) VALUES ('staff-domain',?,?,'active',?,?)",
+        )
+        .bind(site, host, NOW, NOW),
+    ]);
+  });
+  async function start() {
+    const begin = await staff(
+      new Request(origin + "/__morph/staff-auth/begin?return=/member", {
+        headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+      }),
+    );
+    expect(begin.status).toBe(303);
+    const cookie = begin.headers.getSetCookie()[0]!.split(";")[0]!;
+    const confirm = begin.headers.get("location")!;
+    expect(new URL(confirm).origin).toBe(app);
+    const page = await authorizeStaff(new Request(confirm), app, session);
+    expect(page.headers.get("referrer-policy")).toBe("same-origin");
+    expect(page.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+    const proof = (await page.text()).match(
+      /name="proof" value="([a-f0-9]+)"/,
+    )?.[1];
+    if (!proof) throw Error("missing confirmation");
+    const post = (from: string) =>
+      authorizeStaff(
+        new Request(confirm, {
+          method: "POST",
+          headers: { origin: from },
+          body: new URLSearchParams({ proof }),
+        }),
+        app,
+        session,
+      );
+    expect((await post(origin)).status).toBe(403);
+    const redirect = await post(app);
+    expect(redirect.status).toBe(303);
+    const url = redirect.headers.get("location")!;
+    const redeem = (token = cookie, target = url) =>
+      staff(new Request(target, { headers: { cookie: token } }));
+    return { redeem, cookie, url };
+  }
+  it("refuses scripted or framed login initiation without creating a binder", async () => {
+    for (const dest of ["empty", "iframe"]) {
+      const r = await staff(
+        new Request(origin + "/__morph/staff-auth/begin", {
+          headers: {
+            "sec-fetch-mode": dest === "iframe" ? "navigate" : "cors",
+            "sec-fetch-dest": dest,
+          },
+        }),
+      );
+      expect(r.status).toBe(403);
+      expect(r.headers.has("set-cookie")).toBe(false);
+    }
+  });
+  it("burns a valid code on the first presentation even with a wrong binder", async () => {
+    const { redeem, cookie } = await start();
+    const bad = await redeem(cookie.split("=")[0] + "=" + "f".repeat(64));
+    expect(bad.status).toBe(403);
+    // A refusal clears the flow's binder and nothing else.
+    const cleared = [
+      cookie.split("=")[0] +
+        "=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+    ];
+    expect(bad.headers.getSetCookie()).toEqual(cleared);
+    const replay = await redeem();
+    expect(replay.status).toBe(403);
+    expect(replay.headers.getSetCookie()).toEqual(cleared);
+    expect(await replay.json()).toEqual({
+      code: "exchange_invalid",
+      message: "Sign-in failed.",
+    });
+  });
+  it("names no cookie when the refused redeem carries no well-formed flow", async () => {
+    const { redeem, cookie, url } = await start();
+    for (const flow of [null, "not-a-flow", "A".repeat(64)]) {
+      const target = new URL(url);
+      if (flow === null) target.searchParams.delete("flow");
+      else target.searchParams.set("flow", flow);
+      target.searchParams.set("code", "a".repeat(64));
+      const refused = await redeem(cookie, target.href);
+      expect(refused.status).toBe(403);
+      expect(refused.headers.getSetCookie()).toEqual([]);
+    }
+  });
+  it("revokes the current grant once and never reopens it with the previous cookie", async () => {
+    const { redeem } = await start();
+    const signedIn = await redeem();
+    const line = signedIn.headers
+      .getSetCookie()
+      .find((l) => l.startsWith("__Host-morph-staff="))!;
+    expect(line).toMatch(/Max-Age=14[34]\d{2}/);
+    const cookie = line.split(";")[0]!;
+    const logout = (from: string) =>
+      staff(
+        new Request(origin + "/__morph/api/v1/auth/sign-out", {
+          method: "POST",
+          headers: { cookie, origin: from, "X-Morph-Request": "1" },
+        }),
+      );
+    expect((await logout(app)).status).toBe(403);
+    const out = await logout(origin);
+    expect(out.status).toBe(204);
+    expect(out.headers.get("clear-site-data")).toBe('"cache", "storage"');
+    expect(out.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect((await logout(origin)).status).toBe(401);
+  });
+  it("rejects revoked exchanges and an external return path", async () => {
+    const { redeem } = await start();
+    await d1
+      .prepare(
+        "UPDATE storefront_staff_access_exchanges SET revoked_at=1 WHERE consumed_at IS NULL",
+      )
+      .run();
+    expect((await redeem()).status).toBe(403);
+    for (const path of [
+      "//bad.example",
+      "/__morph/api/v1/x",
+      "/a/../__morph",
+      "/%2f%2fbad.example",
+    ]) {
+      const response = await staff(
+        new Request(
+          origin +
+            "/__morph/staff-auth/begin?return=" +
+            encodeURIComponent(path),
+          {
+            headers: {
+              "sec-fetch-mode": "navigate",
+              "sec-fetch-dest": "document",
+            },
+          },
+        ),
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.getSetCookie()).toHaveLength(0);
+    }
+  });
+  it("produces one grant, hides expiry and replay, and checks revocation on the next request", async () => {
+    const { redeem, url, cookie } = await start();
+    const results = await Promise.all([redeem(), redeem()]);
+    expect(results.map((r) => r.status).sort()).toEqual([303, 403]);
+    expect(
+      await count(
+        "SELECT count(*) AS n FROM storefront_staff_access_grants WHERE session_id=? AND revoked_at IS NULL",
+        session.id,
+      ),
+    ).toBe(1);
+    const good = results.find((r) => r.status === 303)!;
+    expect(good.headers.get("location")).toBe(origin + "/member");
+    const grant = good.headers
+      .getSetCookie()
+      .find((l) => l.startsWith("__Host-morph-staff="))!;
+    expect(grant).toContain("HttpOnly");
+    expect(grant).toContain("Secure");
+    const unknown = new URL(url);
+    unknown.searchParams.set("code", "a".repeat(64));
+    const expired = await start();
+    await d1
+      .prepare(
+        "UPDATE storefront_staff_access_exchanges SET expires_at=0 WHERE consumed_at IS NULL",
+      )
+      .run();
+    for (const r of [
+      results.find((r) => r.status === 403)!,
+      await redeem(cookie, unknown.href),
+      await expired.redeem(),
+    ]) {
+      expect(r.status).toBe(403);
+      expect(await r.json()).toEqual({
+        code: "exchange_invalid",
+        message: "Sign-in failed.",
+      });
+    }
+    const viewer = () =>
+      staff(
+        new Request(origin + "/__morph/api/v1/auth/viewer", {
+          headers: {
+            cookie: grant.split(";")[0]!,
+            origin,
+            "X-Morph-Request": "1",
+          },
+        }),
+      );
+    const ok = await viewer();
+    expect(ok.headers.has("set-cookie")).toBe(false);
+    expect(await ok.json()).toEqual({ id: session.userId });
+    await d1
+      .prepare("UPDATE users SET banned=1 WHERE id=?")
+      .bind(session.userId)
+      .run();
+    expect((await viewer()).status).toBe(401);
+  });
+});

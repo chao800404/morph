@@ -1359,6 +1359,61 @@ describe("the pv- authorization flow", () => {
     expect(res!.headers.getSetCookie()).toEqual([]);
   });
 
+  it("issues one grant for concurrent HTTP exchanges and hides the cause of refusal", async () => {
+    const flow = newFlowId();
+    const { binderHash, jar } = await begin(flow);
+    const code = await issueFor(flow, binderHash);
+    const send = async (value: string, now = later(1000)) => {
+      const response = await handlePreviewAccessRequest(
+        redeemRequest(
+          { flow, return: RETURN, editorOrigin: APP_ORIGIN, code: value },
+          jar,
+        ),
+        deps({ now: () => now }),
+      );
+      if (!response) throw new Error("Exchange reached the preview proxy");
+      return response;
+    };
+    const results = await Promise.all([send(code), send(code)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
+    expect(grantCount()).toBe(1);
+    const success = results.find((r) => r.ok)!;
+    expect(
+      success.headers
+        .getSetCookie()
+        .filter((line) => line.startsWith(PREVIEW_ACCESS_GRANT_COOKIE_PREFIX)),
+    ).toHaveLength(1);
+
+    const expiredFlow = newFlowId();
+    const expired = await begin(expiredFlow);
+    const expiredCode = await issueFor(expiredFlow, expired.binderHash);
+    const timeout = await handlePreviewAccessRequest(
+      redeemRequest(
+        {
+          flow: expiredFlow,
+          return: RETURN,
+          editorOrigin: APP_ORIGIN,
+          code: expiredCode,
+        },
+        expired.jar,
+      ),
+      deps({ now: () => later(PREVIEW_ACCESS_EXCHANGE_TTL_MS) }),
+    );
+    const unknown = await send(createPreviewAccessSecret());
+    for (const refusal of [results.find((r) => !r.ok)!, timeout!, unknown]) {
+      expect(refusal.status).toBe(403);
+      expect(await refusal.json()).toEqual({
+        ok: false,
+        reason: "EXCHANGE_INVALID",
+      });
+      expect(refusal.headers.getSetCookie()).toHaveLength(1);
+      expect(refusal.headers.getSetCookie()[0]).toMatch(
+        /^__Host-morph-pvb-.*Max-Age=0/,
+      );
+    }
+    expect(grantCount()).toBe(1);
+  });
+
   it("redeems the editor's code with the browser's binder, sets the grant, and the next request is served", async () => {
     const flowId = newFlowId();
     const { binderHash: reported, jar } = await begin(flowId);

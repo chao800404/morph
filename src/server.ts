@@ -97,6 +97,14 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
   };
 
   const service = new StorefrontProductionService({
+    verifyStaff: async (...args) => (await loadStaffAccess()).verifyStaff(...args),
+    staffHandler: async (request, site) => {
+      const [{ staffRequest }, { resolveAuthBaseURL }] = await Promise.all([
+        loadStaffAccess(),
+        loadStaffAuth(),
+      ]);
+      return staffRequest(request, site, new URL(resolveAuthBaseURL(env)).origin);
+    },
     astroThemes: astroThemesEnabled(env as unknown as Record<string, unknown>),
     runtime: routing.createThemeRuntime(
       env as unknown as Record<string, unknown>,
@@ -232,6 +240,10 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
 // Loaded on first use and then kept; see keep-import.ts for why a bare
 // `await import()` here cost a round trip to Vite on every request in dev.
 // Modules only: `env` and everything read from a request stay per request.
+const loadStaffAccess = keepImport(
+  () => import("@/lib/storefront/service/staff-access"),
+);
+const loadStaffAuth = keepImport(() => import("@/auth"));
 const loadPlatformHostnames = keepImport(
   () => import("@/lib/storefront/service/platform-hostnames"),
 );
@@ -468,6 +480,20 @@ export default {
     if (plane === "refused") return notFound();
 
     if (plane === "platform") {
+      if (url.pathname === "/staff-access/authorize") {
+        try {
+          const [{ serveStaffAuthorization }, { env }] = await Promise.all([
+            import("@/server/staff-authorization"),
+            loadWorkersRuntime(),
+          ]);
+          return await serveStaffAuthorization(request, env);
+        } catch {
+          return new Response("Sign-in unavailable.", {
+            status: 503,
+            headers: { "Cache-Control": "private, no-store", Vary: "Cookie, Authorization" },
+          });
+        }
+      }
       // Morph's own static files: public, and read no cookie.
       const [{ servePlatformAsset }, { env }] = await Promise.all([
         import("@/server/platform-assets"),

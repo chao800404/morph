@@ -321,3 +321,20 @@ Because every next build picks up the current SDK, a change here reaches every h
   - The import scan above covers both entries.
   - The package's own `tsconfig.json` and the bundles cover only `.`.
   - `./start` is type-checked by the app's `pnpm typecheck` and tested in `pnpm test`, including real preview and Start builds (see "Media URL mode").
+
+## Staff access on a published site
+
+Use the named `auth` export from `@morph/sdk` in browser code on the storefront origin. This API uses same-origin cookies and never takes a token or a configurable API origin.
+
+```ts
+import { auth } from "@morph/sdk";
+
+const viewer = await auth.getViewer();
+if (!viewer) {
+  window.location.assign(auth.signInUrl("/member"));
+}
+```
+
+Start sign-in with a top-level navigation. An administrator confirms the target site on the CMS for every login. The grant is tied to that hostname, the storefront and the CMS session for at most four hours. Only the viewer ID is returned. Treat any JavaScript on the site as able to exercise the grant. Scope checks still run in Core. Use `await auth.signOut()` to revoke the website grant and clear site storage and caches. Preview is unavailable (403). Server-side Theme code cannot obtain the grant.
+
+To guard server-rendered pages and their private assets, add `src/morph.staff.json` to the Theme source with e.g. `{"paths":["/member"]}`. Use up to 32 absolute ASCII path prefixes made of letters, digits, underscores and hyphens. Core stores them with the release, so rollback restores the previous list. Staff pages require SSR. A static build or a registered static page under a protected prefix prevents publication. Put sensitive data behind authorized APIs. A route prefix does not secure a separate public URL serving the same content.

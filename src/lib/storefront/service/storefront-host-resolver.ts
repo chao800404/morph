@@ -1,3 +1,4 @@
+import { staffPathsForRelease } from "../staff-paths";
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import { storefrontDomainDal } from "../dal/storefront-domain.dal";
 import { storefrontReleaseDal } from "../dal/storefront-release.dal";
@@ -31,6 +32,7 @@ export type ResolvedStorefrontHost = Readonly<{
   contentPublicationId: string | null;
   artifactPrefix: string;
   manifest: CanonicalThemeBuildManifest;
+  staffPaths?: readonly string[];
 }>;
 
 export type StorefrontHostResolution =
@@ -73,6 +75,7 @@ export type HostResolverReleasePort = Readonly<{
     id: string;
     themeId: string;
     sourceRevisionId: string;
+    metadata?: unknown;
     themeBuildId: string;
     contentPublicationId: string | null;
   } | null>;
@@ -231,9 +234,16 @@ export async function resolveStorefrontHost(
     }
   }
 
+  let staffPaths: string[];
+  try {
+    staffPaths = staffPathsForRelease(release.metadata);
+  } catch {
+    return failure("RELEASE_BUILD_UNAVAILABLE", 503, "Invalid release access settings.");
+  }
   return {
     success: true,
     value: {
+      ...(staffPaths.length ? { staffPaths } : {}),
       hostname,
       domainId: domain.id,
       storefrontId: storefront.id,
