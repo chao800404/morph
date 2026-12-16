@@ -73,6 +73,14 @@ export type ApiRoute = Endpoint &
         handle: (principal: Anonymous) => Promise<Response>;
       }
     | {
+        access: "cookie:storage:write";
+        method: "PUT" | "POST";
+        reserve: (
+          principal: StaffPrincipal,
+          request: Request,
+        ) => Promise<Response | (() => Promise<Response>)>;
+      }
+    | {
         access: `cookie:${StaffScope}`;
         handle: (
           principal: StaffPrincipal,
@@ -80,7 +88,43 @@ export type ApiRoute = Endpoint &
         ) => Promise<Response>;
       }
   );
+const storage = () => import("../../asset/staff-storage");
 export const apiRoutes: readonly ApiRoute[] = [
+  {
+    path: "/__morph/api/v1/storage/put",
+    method: "PUT",
+    access: "cookie:storage:write",
+    reserve: async (viewer, request) =>
+      (await storage()).reserveUpload(viewer, request),
+  },
+  {
+    path: "/__morph/api/v1/storage/delete",
+    method: "POST",
+    access: "cookie:storage:write",
+    reserve: async (viewer, request) =>
+      (await storage()).reserveChange(viewer, request),
+  },
+  {
+    path: "/__morph/api/v1/storage/restore",
+    method: "POST",
+    access: "cookie:storage:write",
+    reserve: async (viewer, request) =>
+      (await storage()).reserveChange(viewer, request),
+  },
+  {
+    path: "/__morph/api/v1/storage/list",
+    method: "GET",
+    access: "cookie:storage:read",
+    handle: async (viewer, request) =>
+      (await storage()).listAssets(viewer, request),
+  },
+  {
+    path: "/__morph/api/v1/storage/url",
+    method: "GET",
+    access: "cookie:storage:read",
+    handle: async (viewer, request) =>
+      (await storage()).downloadUrl(viewer, request),
+  },
   {
     path: "/__morph/api/v1/auth/viewer",
     method: "GET",
@@ -172,6 +216,16 @@ export async function dispatchApi(
       );
     if (options.preview)
       return failure(403, "preview_unavailable", "此功能在發布後的網站使用");
+    // A short-lived delivery signature is the sole credential on this
+    // non-API path. Cookie presence cannot grant access to a private object.
+    if (
+      storefrontId &&
+      method === "GET" &&
+      url.pathname === "/__morph/storage/file"
+    ) {
+      route = url.pathname;
+      return (await storage()).signedFile(storefrontId, request);
+    }
     route = routes.find((r) => r.path === url.pathname)?.path ?? null;
     const target =
       routes.find((r) => r.method === method && r.path === url.pathname) ??
@@ -217,6 +271,10 @@ export async function dispatchApi(
     );
     if (!scope || !viewer.scopes.includes(scope))
       return failure(403, "forbidden", "Access denied.");
+    if ("reserve" in target) {
+      const reserved = await target.reserve(viewer, request);
+      return typeof reserved === "function" ? reserved() : reserved;
+    }
     if (method === "GET" || method === "HEAD") {
       if (scope !== "auth:viewer" && !scope.endsWith(":read"))
         return failure(403, "forbidden", "Read only.");

@@ -564,6 +564,10 @@ export default {
       await import("@/server/cms-frame-protection");
     return withCmsFrameProtection(response);
   },
+  async scheduled(): Promise<void> {
+    const { sweepStaffStorage } = await import("@/lib/asset/staff-storage");
+    await sweepStaffStorage();
+  },
   async queue(batch: WorkerQueueBatch): Promise<void> {
     if (batch.queue === "morph-inventory-exports") {
       const { processInventoryExportQueue } =

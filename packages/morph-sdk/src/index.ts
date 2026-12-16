@@ -24,3 +24,4 @@ export type {
   MorphStoreContext,
 } from "./types";
 export { auth } from "./auth";
+export { storage, type StaffAsset } from "./storage";

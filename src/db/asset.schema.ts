@@ -92,3 +92,64 @@ export const assets = sqliteTable(
     check("assets_size_check", sql`${table.size} > 0`),
   ],
 );
+
+// Kept apart from the public library: a staff object's only delivery path
+// requires a scoped, expiring signature and a live metadata check.
+export const storefrontStorageLimits = sqliteTable(
+  "storefront_storage_limits",
+  {
+    storefrontId: text("storefront_id").primaryKey(),
+    capacity: integer("capacity").notNull(),
+    fileLimit: integer("file_limit").notNull(),
+  },
+  (t) => [
+    check("staff_capacity", sql`${t.capacity} >= 0`),
+    check("staff_file_limit", sql`${t.fileLimit} BETWEEN 0 AND 50000000`),
+  ],
+);
+
+export const storefrontAssetUploads = sqliteTable(
+  "storefront_asset_uploads",
+  {
+    id: text("id").primaryKey(),
+    storefrontId: text("storefront_id").notNull(),
+    ownerId: text("owner_id").notNull(),
+    uploadId: text("upload_id").notNull(),
+    generation: text("generation").notNull().unique(),
+    bytes: integer("bytes").notNull(),
+    digest: text("digest").notNull(),
+    mime: text("mime").notNull(),
+    state: text("state", {
+      enum: [
+        "reserved",
+        "ready",
+        "deleted",
+        "cleaning",
+        "purging",
+        "released",
+        "purged",
+      ],
+    }).notNull(),
+    version: integer("version").notNull().default(1),
+    deadline: integer("deadline"),
+    lease: text("lease"),
+    failures: integer("failures").notNull().default(0),
+  },
+  (t) => [
+    uniqueIndex("staff_assets_upload").on(
+      t.storefrontId,
+      t.ownerId,
+      t.uploadId,
+    ),
+    index("staff_assets_usage").on(t.storefrontId, t.state, t.bytes),
+    index("staff_assets_list").on(t.storefrontId, t.ownerId, t.state, t.id),
+    index("staff_assets_sweep")
+      .on(t.deadline)
+      .where(sql`${t.deadline} IS NOT NULL`),
+    check("staff_asset_bytes", sql`${t.bytes} BETWEEN 1 AND 50000000`),
+    check(
+      "staff_asset_state",
+      sql`${t.state} IN ('reserved','ready','deleted','cleaning','purging','released','purged')`,
+    ),
+  ],
+);

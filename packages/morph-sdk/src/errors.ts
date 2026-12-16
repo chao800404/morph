@@ -56,17 +56,26 @@ export class MorphError extends Error {
   readonly resource: MorphErrorResource;
   /** The HTTP status when the service answered, otherwise `null`. */
   readonly status: number | null;
+  /**
+   * The service's own name for a refusal, when it sent one: a short lowercase
+   * identifier such as `upload_in_progress`, for telling apart refusals that
+   * share a status. Storage calls set it; otherwise `null`. Only the
+   * identifier is kept. The message is still this package's.
+   */
+  readonly reason: string | null;
 
   constructor(
     code: MorphErrorCode,
     resource: MorphErrorResource,
     status: number | null = null,
+    reason: string | null = null,
   ) {
     super(MESSAGES[code]);
     this.name = "MorphError";
     this.code = code;
     this.resource = resource;
     this.status = status;
+    this.reason = reason;
   }
 }
 
