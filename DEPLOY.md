@@ -571,7 +571,9 @@ like one in no zone of the account. Grant the scope first, then set the flag.
 The one zone a token may lack with the flag set is a zone that holds a Custom
 Domain of the account: the inventory sees that zone for itself and handles it
 as described above. Every other zone of the account is covered by the
-assertion alone, so a zone without a Custom Domain must never be left out.
+assertion alone, so a zone without a Custom Domain must never be left out. The exception holds only while that zone keeps a Custom
+Domain: if its last Custom Domain is removed, the inventory no longer knows
+the zone, and the flag is then false until the token is granted that zone.
 
 **Staging needs it.** Its `_domainconnect` CNAME leaves the zone. Before the
 next `platform:ensure` or `deploy:verify` (and before every deploy, whose
