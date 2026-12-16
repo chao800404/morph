@@ -22,6 +22,9 @@ export type StorefrontReleaseStatus = "available" | "invalidated";
 export type StorefrontContentPublicationItemType =
   "template" | "page" | "navigation";
 export type StorefrontPageStatus = "draft" | "published" | "archived";
+/** What the admin shows for a collection item; never what a build seals. */
+export type StorefrontCollectionItemStatus =
+  "draft" | "published" | "unpublished" | "archived";
 export type StorefrontDomainStatus = "pending" | "active" | "failed";
 export type StorefrontDomainRouteState = "ok" | "missing" | "unverified";
 export type StorefrontCommentThreadStatus = "open" | "resolved" | "archived";
@@ -388,6 +391,113 @@ export const storefrontPageRevisions = sqliteTable(
     index("storefront_page_revisions_page_created_idx").on(
       table.pageId,
       table.createdAt,
+    ),
+  ],
+);
+
+/**
+ * A content collection a Theme declares in `src/morph/collections.ts`
+ * (collections v1 design, B1). The row remembers the last declaration Morph
+ * accepted for it, so a later declaration is judged against what the stored
+ * items were written under. It outlives the declaration: a collection the
+ * Theme no longer declares keeps its row and its items, read-only.
+ */
+export const storefrontCollections = sqliteTable(
+  "storefront_collections",
+  {
+    id: text("id").primaryKey(),
+    storefrontId: text("storefront_id")
+      .notNull()
+      .references(() => storefronts.id, { onDelete: "cascade" }),
+    /** The declaration's key, e.g. `cases`. */
+    key: text("key").notNull(),
+    /** The last accepted declaration of this collection. */
+    acceptedSchema: text("accepted_schema", { mode: "json" })
+      .$type<JsonValue>()
+      .notNull(),
+    /** The Theme `source_generation` that declaration was read at. */
+    acceptedSourceGeneration: integer("accepted_source_generation").notNull(),
+    /** OCC over the accepted state; every change of it adds one. */
+    schemaGeneration: integer("schema_generation").notNull().default(1),
+    metadata: metadata(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("storefront_collections_active_key_unique")
+      .on(table.storefrontId, table.key)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
+/**
+ * One entry of a content collection. Not a Page: its own slug space per
+ * collection, flat field values, no sections.
+ *
+ * `status` is what the admin shows and never decides what a build seals;
+ * that is `publishedRevisionId`, through the publication's carry-forward.
+ */
+export const storefrontCollectionItems = sqliteTable(
+  "storefront_collection_items",
+  {
+    id: text("id").primaryKey(),
+    storefrontId: text("storefront_id")
+      .notNull()
+      .references(() => storefronts.id, { onDelete: "cascade" }),
+    collectionId: text("collection_id")
+      .notNull()
+      .references(() => storefrontCollections.id, { onDelete: "cascade" }),
+    /** As the author wrote it, NFC. */
+    slug: text("slug").notNull(),
+    /** `slug` case-folded and NFC again: what uniqueness compares. */
+    slugKey: text("slug_key").notNull(),
+    status: text("status")
+      .$type<StorefrontCollectionItemStatus>()
+      .notNull()
+      .default("draft"),
+    draftRevisionId: text("draft_revision_id"),
+    publishedRevisionId: text("published_revision_id"),
+    createdBy: text("created_by").notNull(),
+    metadata: metadata(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("storefront_collection_items_active_slug_key_unique")
+      .on(table.collectionId, table.slugKey)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index("storefront_collection_items_collection_status_idx").on(
+      table.collectionId,
+      table.status,
+      table.deletedAt,
+    ),
+  ],
+);
+
+/**
+ * Immutable snapshots of a collection item. `slug` is frozen here so a
+ * rename never leaks into an older publication; `removed` marks the
+ * tombstone an unpublish writes (design B2).
+ */
+export const storefrontCollectionItemRevisions = sqliteTable(
+  "storefront_collection_item_revisions",
+  {
+    id: text("id").primaryKey(),
+    itemId: text("item_id")
+      .notNull()
+      .references(() => storefrontCollectionItems.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    slug: text("slug").notNull(),
+    data: text("data", { mode: "json" })
+      .$type<Record<string, JsonValue>>()
+      .notNull(),
+    removed: integer("removed", { mode: "boolean" }).notNull().default(false),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull(),
+    publishedAt: text("published_at"),
+  },
+  (table) => [
+    uniqueIndex("storefront_collection_item_revisions_item_version_unique").on(
+      table.itemId,
+      table.version,
     ),
   ],
 );

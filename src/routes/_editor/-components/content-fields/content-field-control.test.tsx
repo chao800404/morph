@@ -1,0 +1,198 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { useState, type ReactElement } from "react";
+import { describe, expect, it, vi } from "vitest";
+import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
+import { ContentFieldControl } from "./content-field-control";
+
+vi.mock("@/server/asset/get-media-asset.serverFn", () => ({
+  getMediaAsset: vi.fn(async () => ({
+    success: true,
+    message: "",
+    data: { status: "missing" },
+  })),
+}));
+vi.mock("@/components/asset/asset-library-picker", () => ({
+  AssetLibraryPicker: () => null,
+}));
+
+function renderControl(ui: ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
+  );
+}
+
+const control = (
+  definition: ThemeContentFieldDefinition,
+  value: unknown,
+  onChange = vi.fn(),
+  disabled = false,
+) => {
+  renderControl(
+    <ContentFieldControl
+      name="field"
+      definition={definition}
+      value={value}
+      disabled={disabled}
+      onChange={onChange}
+    />,
+  );
+  return onChange;
+};
+
+describe("ContentFieldControl", () => {
+  it("labels a field by its declaration, or by its key", () => {
+    control({ type: "text", label: "標題" }, "A");
+    expect(screen.getByText("標題")).toBeTruthy();
+    control({ type: "text" }, "B");
+    expect(screen.getByText("field")).toBeTruthy();
+  });
+
+  it("edits text and reports what was typed", () => {
+    const onChange = control({ type: "text", maxLength: 10 }, "A");
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    expect(input.value).toBe("A");
+    expect(input.maxLength).toBe(10);
+    fireEvent.change(input, { target: { value: "AB" } });
+    expect(onChange).toHaveBeenCalledWith("AB");
+  });
+
+  it("draws a textarea for long text", () => {
+    control({ type: "textarea" }, "long");
+    expect(screen.getByRole("textbox").tagName).toBe("TEXTAREA");
+  });
+
+  it("reports a number, and a cleared number as no value", () => {
+    const onChange = control({ type: "number", min: 1, max: 9 }, 3);
+    const input = screen.getByLabelText("field") as HTMLInputElement;
+    expect(input.value).toBe("3");
+    fireEvent.change(input, { target: { value: "5" } });
+    expect(onChange).toHaveBeenLastCalledWith(5);
+    fireEvent.change(input, { target: { value: "" } });
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("keeps a number as it is being typed: a trailing dot, a leading minus", () => {
+    const onChange = control({ type: "number" }, 3);
+    const input = screen.getByLabelText("field") as HTMLInputElement;
+    // "1." on the way to "1.5": the dot stays, and 1 is the value so far.
+    fireEvent.change(input, { target: { value: "1." } });
+    expect(input.value).toBe("1.");
+    expect(onChange).toHaveBeenLastCalledWith(1);
+    fireEvent.change(input, { target: { value: "1.5" } });
+    expect(onChange).toHaveBeenLastCalledWith(1.5);
+    // "-" on the way to "-2": no number yet, and the minus stays.
+    fireEvent.change(input, { target: { value: "-" } });
+    expect(input.value).toBe("-");
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    fireEvent.change(input, { target: { value: "-2" } });
+    expect(input.value).toBe("-2");
+    expect(onChange).toHaveBeenLastCalledWith(-2);
+  });
+
+  it("settles what was typed into the number it stands for when the field is left", () => {
+    const Harness = () => {
+      const [value, setValue] = useState<unknown>(3);
+      return (
+        <ContentFieldControl
+          name="field"
+          definition={{ type: "number" }}
+          value={value}
+          onChange={setValue}
+        />
+      );
+    };
+    renderControl(<Harness />);
+    const input = screen.getByLabelText("field") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "1." } });
+    expect(input.value).toBe("1.");
+    fireEvent.blur(input);
+    expect(input.value).toBe("1");
+    // Text that is no number is no value, and is not left standing.
+    fireEvent.change(input, { target: { value: "1e" } });
+    expect(input.value).toBe("1e");
+    fireEvent.blur(input);
+    expect(input.value).toBe("");
+  });
+
+  it("shows a number set from outside the control", () => {
+    const client = new QueryClient();
+    const ui = (value: unknown) => (
+      <QueryClientProvider client={client}>
+        <ContentFieldControl
+          name="field"
+          definition={{ type: "number" }}
+          value={value}
+          onChange={() => {}}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(ui(3));
+    const input = screen.getByLabelText("field") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "7." } });
+    view.rerender(ui(2021));
+    expect(input.value).toBe("2021");
+    view.rerender(ui(undefined));
+    expect(input.value).toBe("");
+  });
+
+  it("toggles a boolean", () => {
+    const onChange = control({ type: "boolean", label: "精選" }, false);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it("shows a select's stored option, and nothing for a value it no longer has", () => {
+    const definition: ThemeContentFieldDefinition = {
+      type: "select",
+      options: [
+        { label: "住宅", value: "home" },
+        { label: "商業", value: "commercial" },
+      ],
+    };
+    control(definition, "home");
+    expect(screen.getByRole("combobox").textContent).toContain("住宅");
+    control(definition, "gone");
+    expect(screen.getAllByRole("combobox")[1]?.textContent).toContain("Choose");
+  });
+
+  it("edits a link as a typed address, with no route picker", () => {
+    const onChange = control({ type: "link", label: "連結" }, { href: "/a" });
+    const input = screen.getByLabelText("連結 path or URL") as HTMLInputElement;
+    expect(input.value).toBe("/a");
+    fireEvent.blur(input, { target: { value: "https://example.com" } });
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ href: "https://example.com" }),
+    );
+    expect(screen.queryByLabelText("Link destination mode")).toBeNull();
+    expect(screen.queryByLabelText("Link destination kind")).toBeNull();
+  });
+
+  it("draws the media field for an image", () => {
+    control({ type: "image", label: "封面" }, undefined);
+    expect(screen.getByText("封面")).toBeTruthy();
+    expect(
+      screen.getByRole("group", { name: "Media source kind" }),
+    ).toBeTruthy();
+  });
+
+  it("shows a repeated field and offers nothing to edit it with", () => {
+    control({ type: "array", fields: { name: { type: "text" } } }, [
+      { name: "a" },
+      { name: "b" },
+    ]);
+    expect(screen.getByText(/2 rows/)).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("disables its control", () => {
+    control({ type: "text" }, "A", vi.fn(), true);
+    expect((screen.getByRole("textbox") as HTMLInputElement).disabled).toBe(
+      true,
+    );
+  });
+});

@@ -1,0 +1,308 @@
+import {
+  fail,
+  failure,
+  ok,
+  paginationOf,
+  parseInput,
+} from "@/lib/db/server-result";
+import {
+  COLLECTION_DECLARATION_CHANGED,
+  COLLECTION_DECLARATION_CHANGED_MESSAGE,
+  COLLECTION_ITEM_CONFLICT,
+  COLLECTION_ITEM_CONFLICT_MESSAGE,
+  COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+  COLLECTION_ITEM_SLUG_TAKEN,
+  COLLECTION_NOT_FOUND,
+  collectionWriteErrorCode,
+} from "@/lib/storefront/collections/collection-write-errors";
+import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
+import {
+  CollectionRefusal,
+  storefrontCollectionService,
+} from "@/lib/storefront/service/storefront-collection.service";
+import {
+  collectionItemActionInputSchema,
+  createCollectionItemInputSchema,
+  deleteCollectionInputSchema,
+  getCollectionItemInputSchema,
+  listCollectionItemsInputSchema,
+  saveCollectionItemInputSchema,
+} from "@/lib/validations/storefront-collection";
+import { createServerFn } from "@tanstack/react-start";
+import {
+  commerceAdminMiddleware,
+  commerceReadMiddleware,
+} from "../middleware/auth.middleware";
+
+/**
+ * Content collections in the admin (collections v1, PR 1).
+ *
+ * Reads are `commerceReadMiddleware`, writes `commerceAdminMiddleware`, as
+ * Pages are. Input is parsed with `parseInput`, never in a throwing
+ * validator; the actor is the session's user. Which declaration is read,
+ * and what a collection can do under it, is the service's rule (B4).
+ */
+
+/** A refusal or a refused batch, as the failure the admin renders. */
+function answer(scope: string, error: unknown, code: string, fallback: string) {
+  if (error instanceof CollectionRefusal) {
+    return fail(error.message, {
+      error: error.code,
+      ...(error.errors ? { errors: error.errors } : {}),
+    });
+  }
+  const conflict = collectionWriteErrorCode(error);
+  if (conflict === COLLECTION_ITEM_DRAFT_VERSION_MISMATCH) {
+    return fail(COLLECTION_ITEM_CONFLICT_MESSAGE, {
+      error: COLLECTION_ITEM_CONFLICT,
+    });
+  }
+  if (conflict === COLLECTION_ITEM_SLUG_TAKEN) {
+    return fail("Another item of this collection already uses this slug.", {
+      error: COLLECTION_ITEM_SLUG_TAKEN,
+      errors: {
+        slug: ["Choose a slug no other item of this collection uses."],
+      },
+    });
+  }
+  if (conflict) {
+    return fail(COLLECTION_DECLARATION_CHANGED_MESSAGE, {
+      error: COLLECTION_DECLARATION_CHANGED,
+    });
+  }
+  return failure(scope, error, code, fallback);
+}
+
+const noStorefront = () =>
+  fail("Create an online storefront first", { error: "NOT_FOUND" });
+
+/** The collections the sidebar and the chooser list, with their state. */
+export const listContentCollections = createServerFn({ method: "POST" })
+  .middleware([commerceReadMiddleware])
+  .handler(async () => {
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) {
+        return ok("Collections fetched", {
+          storefrontId: null,
+          themeId: null,
+          file: "absent" as const,
+          fileError: null,
+          collections: [],
+        });
+      }
+      const overview = await storefrontCollectionService.overview(
+        storefront.id,
+      );
+      return ok("Collections fetched", {
+        storefrontId: storefront.id,
+        themeId: overview.themeId,
+        file: overview.file,
+        fileError: overview.fileError,
+        collections: overview.entries.map((entry) => ({
+          key: entry.key,
+          label: entry.label,
+          state: entry.state.kind,
+        })),
+      });
+    } catch (error) {
+      return failure(
+        "List content collections error",
+        error,
+        "LIST_FAILED",
+        "Failed to fetch collections",
+      );
+    }
+  });
+
+export const listCollectionItems = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(listCollectionItemsInputSchema, data),
+  )
+  .middleware([commerceReadMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    const data = input.data;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const listed = await storefrontCollectionService.listItems(
+        storefront.id,
+        data,
+      );
+      if (!listed.entry) {
+        return fail("Collection not found", { error: COLLECTION_NOT_FOUND });
+      }
+      return ok("Items fetched", {
+        storefrontId: storefront.id,
+        themeId: listed.overview.themeId,
+        collection: listed.entry,
+        items: listed.items,
+        pagination: paginationOf(listed.total, data.page, data.limit),
+      });
+    } catch (error) {
+      return failure(
+        "List collection items error",
+        error,
+        "LIST_FAILED",
+        "Failed to fetch items",
+      );
+    }
+  });
+
+export const getCollectionItem = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(getCollectionItemInputSchema, data))
+  .middleware([commerceReadMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const found = await storefrontCollectionService.getItem(
+        storefront.id,
+        input.data.id,
+      );
+      return found
+        ? ok("Item fetched", {
+            storefrontId: storefront.id,
+            themeId: found.overview.themeId,
+            collection: found.entry,
+            item: found.item,
+          })
+        : fail("Item not found", { error: "NOT_FOUND" });
+    } catch (error) {
+      return failure(
+        "Get collection item error",
+        error,
+        "GET_FAILED",
+        "Failed to fetch item",
+      );
+    }
+  });
+
+export const createCollectionItem = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(createCollectionItemInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const created = await storefrontCollectionService.createItem(
+        storefront.id,
+        { ...input.data, createdBy: context.user.id },
+      );
+      return ok(
+        input.data.publish ? "Item marked as published" : "Draft saved",
+        created,
+      );
+    } catch (error) {
+      return answer(
+        "Create collection item error",
+        error,
+        "CREATE_FAILED",
+        "Failed to create item",
+      );
+    }
+  });
+
+export const saveCollectionItem = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(saveCollectionItemInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const saved = await storefrontCollectionService.saveItem(storefront.id, {
+        ...input.data,
+        createdBy: context.user.id,
+      });
+      return ok(
+        input.data.publish ? "Item marked as published" : "Draft saved",
+        saved,
+      );
+    } catch (error) {
+      return answer(
+        "Save collection item error",
+        error,
+        "UPDATE_FAILED",
+        "Failed to save item",
+      );
+    }
+  });
+
+export const unpublishCollectionItem = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(collectionItemActionInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const result = await storefrontCollectionService.unpublishItem(
+        storefront.id,
+        { ...input.data, archive: false, createdBy: context.user.id },
+      );
+      return ok("Item marked as unpublished", result);
+    } catch (error) {
+      return answer(
+        "Unpublish collection item error",
+        error,
+        "UPDATE_FAILED",
+        "Failed to unpublish item",
+      );
+    }
+  });
+
+export const deleteCollectionItem = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(collectionItemActionInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const result = await storefrontCollectionService.unpublishItem(
+        storefront.id,
+        { ...input.data, archive: true, createdBy: context.user.id },
+      );
+      return ok("Item deleted", result);
+    } catch (error) {
+      return answer(
+        "Delete collection item error",
+        error,
+        "DELETE_FAILED",
+        "Failed to delete item",
+      );
+    }
+  });
+
+export const deleteRemovedContentCollection = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(deleteCollectionInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const result = await storefrontCollectionService.deleteRemovedCollection(
+        storefront.id,
+        input.data,
+      );
+      return ok("Collection deleted", result);
+    } catch (error) {
+      return answer(
+        "Delete content collection error",
+        error,
+        "DELETE_FAILED",
+        "Failed to delete collection",
+      );
+    }
+  });

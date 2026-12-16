@@ -266,6 +266,12 @@ export interface CollectionItem {
     title: string;
     slug: string;
     label?: string;
+    /**
+     * Addressable, and not listed in the sidebar by its own title. For a
+     * route whose sidebar entries come from data: the Theme's content
+     * collections share one route and are listed one entry each.
+     */
+    hideInSidebar?: boolean;
     index?: CollectionIndex;
     create?: CollectionCreate;
     preview?: CollectionPreview;

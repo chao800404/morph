@@ -1,0 +1,80 @@
+import { z } from "zod";
+
+import { isCollectionKey } from "@/lib/storefront/collections/collection-declaration";
+import { utf8ByteLength } from "@/lib/storefront/collections/collection-slug";
+
+/** A collection's key as the Theme declares it (`cases`). */
+export const collectionKeySchema = z
+  .string()
+  .refine(isCollectionKey, { message: "Unknown collection" });
+
+/**
+ * The slug as typed. Its rule (NFC, characters, byte length) is applied by
+ * the service, which answers the reason as a field error; here it is only
+ * bounded so an oversized input is refused before any work.
+ */
+const slugInputSchema = z.string().min(1, "Enter a slug.").max(1_024);
+
+export const MAX_COLLECTION_ITEM_DATA_BYTES = 512 * 1024;
+
+/**
+ * Field values by field key. `null` unsets a field. What each value must be
+ * is the declaration's to say, checked by the service against the Theme's
+ * current declaration.
+ *
+ * The limit is in bytes of the JSON as UTF-8, which is what is stored: a
+ * string's `length` counts UTF-16 units, and would let CJK text through at
+ * three times the size.
+ */
+const itemDataSchema = z
+  .record(z.string().max(64), z.json())
+  .refine(
+    (data) =>
+      utf8ByteLength(JSON.stringify(data)) <= MAX_COLLECTION_ITEM_DATA_BYTES,
+    { message: "The item is too large to save." },
+  );
+
+/** Every item write names the draft revision `version` its caller read. */
+const expectedDraftVersionSchema = z.number().int().min(1);
+
+export const listCollectionItemsInputSchema = z.object({
+  collection: collectionKeySchema,
+  query: z.string().trim().max(200).nullish(),
+  sortBy: z.enum(["slug", "createdAt", "updatedAt"]).default("updatedAt"),
+  sortOrder: z.enum(["asc", "desc"]).default("desc"),
+  page: z.number().int().min(1).max(10_000).default(1),
+  limit: z.number().int().min(1).max(100).default(20),
+});
+
+export const getCollectionItemInputSchema = z.object({ id: z.uuid() });
+
+export const createCollectionItemInputSchema = z.object({
+  collection: collectionKeySchema,
+  slug: slugInputSchema,
+  data: itemDataSchema,
+  publish: z.boolean().default(false),
+});
+
+export const saveCollectionItemInputSchema = z.object({
+  id: z.uuid(),
+  slug: slugInputSchema,
+  data: itemDataSchema,
+  publish: z.boolean().default(false),
+  expectedDraftVersion: expectedDraftVersionSchema,
+  /**
+   * The author saw the old and new URL and confirmed. Required to change
+   * the slug of an item that is marked as published or live.
+   */
+  confirmSlugChange: z.boolean().default(false),
+});
+
+export const collectionItemActionInputSchema = z.object({
+  id: z.uuid(),
+  expectedDraftVersion: expectedDraftVersionSchema,
+});
+
+export const deleteCollectionInputSchema = z.object({
+  collection: collectionKeySchema,
+  /** The collection's name typed again, as the confirmation. */
+  confirmation: z.string().max(64),
+});

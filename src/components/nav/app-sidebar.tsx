@@ -27,6 +27,8 @@ type Props = React.ComponentProps<typeof Sidebar> &
     sideData?: NavMainProps[];
     publicURL: string;
     activePathname: string;
+    /** The current search state, for entries that link with one. */
+    activeSearch?: Readonly<Record<string, unknown>>;
   };
 
 function AppSidebarComponent({
@@ -36,6 +38,7 @@ function AppSidebarComponent({
   showSettings = true,
   publicURL,
   activePathname,
+  activeSearch,
   ...props
 }: Props) {
   const navigate = useNavigate();
@@ -84,6 +87,7 @@ function AppSidebarComponent({
               key={`${data.title}-${idx}`}
               items={data.items}
               activePathname={activePathname}
+              activeSearch={activeSearch}
             />
           ))}
         </Suspense>

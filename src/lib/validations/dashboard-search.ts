@@ -135,6 +135,13 @@ export const dashboardSearchSchema = z.object({
    * refresh and a pasted link, which is the whole reason these are routes.
    */
   returnTo: z.string().optional(),
+  /**
+   * Which of the Theme's content collections the shared
+   * `/dashboard/content-collections` route shows. Only bounded here: whether
+   * the Theme declares it is the server's answer, so an unknown name is a
+   * page saying so, not a failed route.
+   */
+  collection: z.string().max(64).optional(),
   q: z.string().optional(),
   /**
    * A scalar keeps old/shareable single-sort URLs valid. Assets promotes these

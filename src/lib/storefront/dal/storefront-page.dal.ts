@@ -28,6 +28,7 @@ import {
 import { assertShownSectionMatchesSource } from "./storefront-theme.dal";
 import { PAGE_DRAFT_VERSION_MISMATCH } from "../page-write-errors";
 import { batchGuard } from "@/lib/db/batch-guard";
+import { guardedBatchRefusal, runGuardedBatch } from "@/lib/db/guarded-batch";
 import type { BatchItem } from "drizzle-orm/batch";
 
 type Db = Awaited<ReturnType<typeof getDb>>;
@@ -75,34 +76,23 @@ function pageDraftGuard(
  * writers allocating the same next version meet. Any other failure — another
  * constraint included — stays the failure it is.
  */
+const PAGE_DRAFT_UNIQUE_CONSTRAINTS = [
+  "storefront_page_revisions.page_id, storefront_page_revisions.version",
+] as const;
+
 function isPageDraftBatchConflict(error: unknown): boolean {
-  const messages: string[] = [];
-  for (
-    let current: unknown = error, depth = 0;
-    current instanceof Error && depth < 4;
-    current = (current as { cause?: unknown }).cause, depth += 1
-  ) {
-    messages.push(current.message);
-  }
-  return messages.some(
-    (message) =>
-      message.includes("malformed JSON") ||
-      message.includes(
-        "UNIQUE constraint failed: storefront_page_revisions.page_id, storefront_page_revisions.version",
-      ),
-  );
+  return guardedBatchRefusal(error, PAGE_DRAFT_UNIQUE_CONSTRAINTS) !== null;
 }
 
-async function runPageDraftBatch(
+/** The guarded draft batch every revisioned write shares (`guarded-batch.ts`). */
+function runPageDraftBatch(
   db: Db,
   statements: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]],
 ) {
-  try {
-    await db.batch(statements);
-  } catch (error) {
-    if (isPageDraftBatchConflict(error)) throw pageDraftConflict();
-    throw error;
-  }
+  return runGuardedBatch(db, statements, {
+    uniqueConstraints: PAGE_DRAFT_UNIQUE_CONSTRAINTS,
+    onRefusal: pageDraftConflict,
+  });
 }
 
 const activeStorefront = async () => {
