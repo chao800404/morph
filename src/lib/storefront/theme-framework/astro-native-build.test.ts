@@ -294,6 +294,32 @@ describe("the Worker config an Astro build wrote", () => {
     ).toBe(false);
   });
 
+  it("leaves the Worker's source maps out of the artifact, as none is deployed with it", async () => {
+    const artifact = await collectNativeAstroArtifact(
+      built(
+        {},
+        {
+          "dist/server/entry.mjs.map": "{}",
+          "dist/server/chunks/page_abc.mjs": "export {}",
+          "dist/server/chunks/page_abc.mjs.map": "{}",
+          "dist/server/chunks/Page.MAP": "{}",
+          // A static asset is the author's to publish; only the Worker's
+          // own maps are the build's by-product.
+          "dist/client/_astro/app.js.map": "{}",
+        },
+      ),
+    );
+    const paths = [...artifact.files.keys()].sort();
+    expect(
+      paths.filter(
+        (path) => path.startsWith("runtime/server/") && /\.map$/i.test(path),
+      ),
+    ).toEqual([]);
+    expect(paths).toContain("runtime/server/entry.mjs");
+    expect(paths).toContain("runtime/server/chunks/page_abc.mjs");
+    expect(paths).toContain("runtime/client/_astro/app.js.map");
+  });
+
   it("is refused when it declares a binding Morph cannot map, whoever wrote it", async () => {
     for (const worker of [
       { d1_databases: [{ binding: "DB" }] },

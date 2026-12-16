@@ -1297,7 +1297,7 @@ function normalizeRelative(path: string): string | null {
 /**
  * Reads where the Cloudflare plugin put the Worker and its assets, and moves
  * them into Morph's artifact layout. Anything the build wrote outside those
- * two directories is left out.
+ * two directories is left out, and so are the Worker's source maps.
  *
  * `outputs` are the workspace's files after the build, by workspace-relative
  * path.
@@ -1362,6 +1362,12 @@ export async function collectNativeCloudflareArtifact(
     const path = file.path;
     if (path === serverConfigPath) continue;
     if (path.startsWith(`${serverDir}/`)) {
+      // No source map is deployed with a Theme Worker
+      // (`upload_source_maps: false`, sandbox-wrangler-theme-worker-deployer.ts),
+      // so a map the build wrote beside the Worker's modules is not stored
+      // either. A static asset's map, in the client directory, is the
+      // author's file and is kept.
+      if (/\.map$/i.test(path)) continue;
       files.set(`${SERVER_PREFIX}/${path.slice(serverDir.length + 1)}`, file);
     } else if (path.startsWith(`${clientDir}/`)) {
       files.set(`${CLIENT_PREFIX}/${path.slice(clientDir.length + 1)}`, file);
