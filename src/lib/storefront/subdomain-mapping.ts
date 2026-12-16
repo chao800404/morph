@@ -93,8 +93,8 @@ export type SubdomainResolution =
   | Readonly<{ kind: "none" }>
   /** Serve `path` (a Theme path) for this request, on the host it came to. */
   | Readonly<{ kind: "rewrite"; path: string }>
-  /** Answer 301 to `https://{host}{path}` (the caller appends the query). */
-  | Readonly<{ kind: "redirect"; status: 301; host: string; path: string }>;
+  /** Answer 301 or 302 to `https://{host}{path}` (the caller appends the query). */
+  | Readonly<{ kind: "redirect"; status: 301 | 302; host: string; path: string }>;
 
 const NONE: SubdomainResolution = { kind: "none" };
 
@@ -117,13 +117,67 @@ function isPlainRequestPath(path: string): boolean {
 const stripPrefix = (path: string, prefix: string) =>
   path.slice(prefix.length) || "/";
 
+const splitSegments = (path: string): string[] => {
+  const normalized = normalizeMappedRoutePath(path);
+  return normalized === "/" ? [] : normalized.slice(1).split("/");
+};
+
+const isCatchAllSegment = (segment: string) =>
+  segment === "$" ||
+  (segment.startsWith("[...") && segment.endsWith("]")) ||
+  (segment.startsWith("[[...") && segment.endsWith("]]"));
+
+const isDynamicSegment = (segment: string) =>
+  (segment.startsWith("$") && segment.length > 1) ||
+  (segment.startsWith("[") && segment.endsWith("]") && !isCatchAllSegment(segment));
+
+/**
+ * Whether `requestPath` matches any route pattern in a build's route manifest
+ * (static paths, TanStack Start `$param` / `$` splats, and Astro `[param]` /
+ * `[...rest]` patterns). Pure and exact on static segments.
+ */
+export function matchesManifestRoute(
+  requestPath: string,
+  routePatterns: readonly string[],
+): boolean {
+  const reqSegs = splitSegments(requestPath);
+  for (const rawPattern of routePatterns) {
+    if (!rawPattern.startsWith("/")) continue;
+    const patSegs = splitSegments(rawPattern);
+    let matched = true;
+    let i = 0;
+    for (; i < patSegs.length; i++) {
+      const pat = patSegs[i]!;
+      if (isCatchAllSegment(pat)) {
+        // Splat/rest at the end matches zero or more remaining segments.
+        if (i === patSegs.length - 1) return true;
+        matched = false;
+        break;
+      }
+      if (i >= reqSegs.length) {
+        matched = false;
+        break;
+      }
+      const req = reqSegs[i]!;
+      if (pat !== req && !isDynamicSegment(pat)) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched && i === reqSegs.length) return true;
+  }
+  return false;
+}
+
 /**
  * What a request means under the storefront's page subdomains.
  *
  * - On a mapped subdomain: a path that already carries the mapped prefix is
  *   301'd to the same host without it (so the Theme's root-relative links
- *   and redirects converge); every other path is rewritten into the mapped
- *   subtree.
+ *   and redirects converge); a GET/HEAD path that does not match a route under
+ *   the mapped prefix but matches a main-site route in `options.routePaths`
+ *   is 302'd to `options.primaryHostname` (design rule 7); every other path
+ *   is rewritten into the mapped subtree.
  * - On any other host: the mapped route and its subtree are 301'd to the
  *   subdomain, which is canonical.
  * - `/__morph/*` and Core's other paths are never rewritten or redirected,
@@ -142,7 +196,11 @@ export function resolveSubdomainMapping(
   host: string,
   path: string,
   mappings: readonly SubdomainMapping[],
-  options: Readonly<{ method?: string }> = {},
+  options: Readonly<{
+    method?: string;
+    primaryHostname?: string;
+    routePaths?: readonly string[];
+  }> = {},
 ): SubdomainResolution {
   if (!isPlainRequestPath(path) || isReservedMappedRoutePath(path)) return NONE;
   const usable = mappings.filter(
@@ -168,10 +226,43 @@ export function resolveSubdomainMapping(
           }
         : { kind: "rewrite", path };
     }
-    return {
-      kind: "rewrite",
-      path: path === "/" ? own.routePath : `${own.routePath}${path}`,
-    };
+    const rewritten = path === "/" ? own.routePath : `${own.routePath}${path}`;
+    if (
+      redirects &&
+      path !== "/" &&
+      options.routePaths &&
+      options.routePaths.length > 0 &&
+      !matchesManifestRoute(rewritten, options.routePaths) &&
+      matchesManifestRoute(path, options.routePaths)
+    ) {
+      const other = usable
+        .filter(
+          (mapping) =>
+            normalizeHost(mapping.hostname) !== requestHost &&
+            isWithin(path, mapping.routePath),
+        )
+        .sort((a, b) => b.routePath.length - a.routePath.length)[0];
+      if (other) {
+        return {
+          kind: "redirect",
+          status: 301,
+          host: normalizeHost(other.hostname),
+          path: stripPrefix(path, other.routePath),
+        };
+      }
+      const primary = options.primaryHostname
+        ? normalizeHost(options.primaryHostname)
+        : "";
+      if (primary && primary !== requestHost) {
+        return {
+          kind: "redirect",
+          status: 302,
+          host: primary,
+          path,
+        };
+      }
+    }
+    return { kind: "rewrite", path: rewritten };
   }
 
   if (!redirects) return NONE;

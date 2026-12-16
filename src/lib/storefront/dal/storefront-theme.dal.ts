@@ -3781,8 +3781,9 @@ export const storefrontThemeDal = {
     // author restores the page or takes it off the domain first. Not judged
     // where the source's routes cannot be read (`findRemovedMappedRoutes`).
     const mappedRoutes = await data.listMappedDomainRoutes();
+    let mappedRouteStateAfterPublish: "ok" | "unverified" | null = null;
     if (mappedRoutes.length > 0) {
-      const { removed } = findRemovedMappedRoutes(
+      const { judged, removed } = findRemovedMappedRoutes(
         template.framework,
         readSealedSourceTextFiles(),
         mappedRoutes,
@@ -3792,6 +3793,7 @@ export const storefrontThemeDal = {
           `${PUBLISH_MAPPED_ROUTE_REMOVED}: ${mappedRouteRemovedMessage(removed)}`,
         );
       }
+      mappedRouteStateAfterPublish = judged ? "ok" : "unverified";
     }
 
     const [revision] = await db
@@ -4647,6 +4649,21 @@ export const storefrontThemeDal = {
         `,
         ).bind(releaseId, now, data.storefrontId),
       );
+      if (mappedRouteStateAfterPublish) {
+        statements.push(
+          env.DATABASE.prepare(
+            `
+            UPDATE storefront_domains
+            SET route_state = ?1
+            WHERE storefront_id = ?2
+              AND deleted_at IS NULL
+              AND route_path IS NOT NULL
+              AND status != 'failed'
+              AND (route_state IS NULL OR route_state != ?1)
+          `,
+          ).bind(mappedRouteStateAfterPublish, data.storefrontId),
+        );
+      }
     }
 
     try {

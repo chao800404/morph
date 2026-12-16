@@ -998,7 +998,11 @@ describe("a page on its own subdomain", () => {
     };
   }
 
-  type Mapping = { hostname: string; routePath: string };
+  type Mapping = {
+    hostname: string;
+    routePath: string;
+    routeState?: "ok" | "missing" | "unverified";
+  };
 
   function mapped(
     options: {
@@ -1010,6 +1014,8 @@ describe("a page on its own subdomain", () => {
       verifyStaff?: unknown;
       astroThemes?: boolean;
       catalogHandler?: unknown;
+      primaryHostname?: string | null;
+      routeManifestJson?: string | null;
     } = {},
   ) {
     const mappings = options.mappings ?? [{ hostname: SUB, routePath: "/member" }];
@@ -1033,6 +1039,7 @@ describe("a page on its own subdomain", () => {
             hostname,
             status: "active",
             routePath: mapping.routePath,
+            ...(mapping.routeState ? { routeState: mapping.routeState } : {}),
           }
         : null;
     });
@@ -1059,6 +1066,25 @@ describe("a page on its own subdomain", () => {
       catalogHandler: options.catalogHandler as never,
       resolverDeps: {
         ...base,
+        storefrontDalRef:
+          options.primaryHostname !== undefined
+            ? {
+                findActive: async () => ({
+                  id: "sf_1",
+                  status: "published",
+                  domain: options.primaryHostname,
+                }),
+              }
+            : base.storefrontDalRef,
+        buildDal:
+          options.routeManifestJson !== undefined
+            ? {
+                getBuildById: async (id: string) => ({
+                  ...(await base.buildDal!.getBuildById(id))!,
+                  routeManifestJson: options.routeManifestJson,
+                }),
+              }
+            : base.buildDal,
         releaseDal,
         domainDal:
           options.listing === false
@@ -1347,6 +1373,187 @@ describe("a page on its own subdomain", () => {
       expect(res.headers.has("location")).toBe(false);
     }
     expect(listServedRouteMappings).not.toHaveBeenCalled();
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("fails closed with 404 on a subdomain whose route_state is missing, while keeping Core paths reachable", async () => {
+    const { core, theme } = mapped({
+      mappings: [{ hostname: SUB, routePath: "/member", routeState: "missing" }],
+    });
+
+    for (const path of ["/", "/profile", "/member", "/assets/app.js"]) {
+      const res = await core.handleRequest(on(SUB, path));
+      expect(res.status, path).toBe(404);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.has("location")).toBe(false);
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+
+    // Platform paths on the subdomain remain Core-owned even when route_state is missing.
+    const platform = await core.handleRequest(on(SUB, "/__morph/api/v1/auth/viewer"));
+    expect([401, 403]).toContain(platform.status);
+    expect(platform.headers.has("location")).toBe(false);
+  });
+
+  it("keeps serving a subdomain whose route_state is unverified", async () => {
+    const { core, theme } = mapped({
+      mappings: [{ hostname: SUB, routePath: "/member", routeState: "unverified" }],
+    });
+
+    const res = await core.handleRequest(on(SUB, "/profile"));
+    expect(res.status).toBe(200);
+    expect(asked(theme).target).toBe(`${SUB}/member/profile`);
+  });
+
+  it("rule 7: 302s main-site paths on a subdomain to the primary host, keeping query string, while rewriting mapped routes and unknown paths", async () => {
+    const routeManifestJson = JSON.stringify({
+      schema: "morph.route-manifest.v1",
+      framework: "tanstack-start",
+      status: "ok",
+      pages: [
+        { path: "/", routeId: "/", dynamic: false },
+        { path: "/products", routeId: "/products", dynamic: false },
+        { path: "/products/$slug", routeId: "/products/$slug", dynamic: true },
+        { path: "/member", routeId: "/member", dynamic: false },
+        { path: "/member/profile", routeId: "/member/profile", dynamic: false },
+      ],
+    });
+    const { core, theme, listServedRouteMappings } = mapped({
+      primaryHostname: HOST,
+      routeManifestJson,
+    });
+
+    for (const [method, path, expectedLocation] of [
+      ["GET", "/products?sort=asc", `https://${HOST}/products?sort=asc`],
+      ["HEAD", "/products/red-tee?v=2", `https://${HOST}/products/red-tee?v=2`],
+    ] as const) {
+      const res = await core.handleRequest(on(SUB, path, { method }));
+      expect(res.status, `${method} ${path}`).toBe(302);
+      expect(res.headers.get("location")).toBe(expectedLocation);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+    expect(listServedRouteMappings).not.toHaveBeenCalled();
+
+    // Mapped route still rewrites to Theme.
+    const profile = await core.handleRequest(on(SUB, "/profile"));
+    expect(profile.status).toBe(200);
+    expect(asked(theme).target).toBe(`${SUB}/member/profile`);
+
+    // Unknown path falls back to Rule 5 (rewrite, Theme renders 404).
+    const unknown = await core.handleRequest(on(SUB, "/no-such-page"));
+    expect(unknown.status).toBe(200);
+    expect(asked(theme).target).toBe(`${SUB}/member/no-such-page`);
+
+    // POST is never redirected by Rule 7.
+    const post = await core.handleRequest(on(SUB, "/products", { method: "POST" }));
+    expect(post.status).toBe(200);
+    expect(asked(theme).target).toBe(`${SUB}/member/products`);
+  });
+
+  it("rule 7 never redirects platform paths or the release's own asset files on a subdomain", async () => {
+    const catalogHandler = vi.fn(async () => new Response("catalog"));
+    // Even with a root catch-all `/$` in the route manifest, platform paths and
+    // declared client assets must never be 302'd to the primary host.
+    const routeManifestJson = JSON.stringify({
+      schema: "morph.route-manifest.v1",
+      framework: "tanstack-start",
+      status: "ok",
+      pages: [
+        { path: "/", routeId: "/", dynamic: false },
+        { path: "/$", routeId: "/$", dynamic: true },
+        { path: "/member", routeId: "/member", dynamic: false },
+      ],
+    });
+    const { core, theme } = mapped({
+      catalogHandler,
+      primaryHostname: HOST,
+      routeManifestJson,
+    });
+    const media = "/_storefront-media/11111111-1111-4111-8111-111111111111";
+
+    const platform = await core.handleRequest(on(SUB, "/__morph/api/v1/auth/viewer"));
+    expect([401, 403]).toContain(platform.status);
+    expect(platform.headers.has("location")).toBe(false);
+
+    const morphContent = await core.handleRequest(on(SUB, "/_morph/content?path=/"));
+    expect(morphContent.status).not.toBe(302);
+    expect(morphContent.headers.has("location")).toBe(false);
+
+    const apiCatalog = await core.handleRequest(on(SUB, "/api/store/products?q=1"));
+    expect(apiCatalog.status).toBe(200);
+    expect(await apiCatalog.text()).toBe("catalog");
+    expect(apiCatalog.headers.has("location")).toBe(false);
+
+    const apiAuth = await core.handleRequest(on(SUB, "/api/auth/get-session"));
+    expect(apiAuth.status).not.toBe(302);
+    expect(apiAuth.headers.has("location")).toBe(false);
+
+    const publishedMedia = await core.handleRequest(on(SUB, media));
+    expect(publishedMedia.status).not.toBe(302);
+    expect(publishedMedia.headers.has("location")).toBe(false);
+
+    // Release's own declared asset files are served directly, never redirected.
+    for (const assetPath of ["/assets/app.js", "/member/logo.png", "/logo.png"]) {
+      const asset = await core.handleRequest(on(SUB, assetPath));
+      expect(asset.status, assetPath).toBe(200);
+      expect(asset.headers.has("location"), assetPath).toBe(false);
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("rule 7 does not redirect a subtree client asset even when a single-segment root route matches it but the rewritten path does not", async () => {
+    // `/$file` matches `/logo.png` and `/other.txt`, but does NOT match
+    // `/member/logo.png`. Without the `isDeclaredClientFile(rewrittenCandidate)`
+    // guard, `/logo.png` would 302 to the primary host instead of serving
+    // `runtime/client/member/logo.png`.
+    const routeManifestJson = JSON.stringify({
+      schema: "morph.route-manifest.v1",
+      framework: "tanstack-start",
+      status: "ok",
+      pages: [
+        { path: "/", routeId: "/", dynamic: false },
+        { path: "/$file", routeId: "/$file", dynamic: true },
+        { path: "/member", routeId: "/member", dynamic: false },
+      ],
+    });
+    const { core, theme } = mapped({
+      primaryHostname: HOST,
+      routeManifestJson,
+    });
+
+    const asset = await core.handleRequest(on(SUB, "/logo.png"));
+    expect(asset.status).toBe(200);
+    expect(asset.headers.has("location")).toBe(false);
+
+    // A non-asset path matching `/$file` still 302s to the primary host.
+    const nonAsset = await core.handleRequest(on(SUB, "/other.txt"));
+    expect(nonAsset.status).toBe(302);
+    expect(nonAsset.headers.get("location")).toBe(`https://${HOST}/other.txt`);
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("rule 7 does not weaken the staff protected-path guard on a mapped subdomain", async () => {
+    const routeManifestJson = JSON.stringify({
+      schema: "morph.route-manifest.v1",
+      framework: "tanstack-start",
+      status: "ok",
+      pages: [
+        { path: "/", routeId: "/", dynamic: false },
+        { path: "/staff", routeId: "/staff", dynamic: false },
+        { path: "/member", routeId: "/member", dynamic: false },
+        { path: "/member/staff", routeId: "/member/staff", dynamic: false },
+      ],
+    });
+    const { core, theme } = mapped({
+      primaryHostname: HOST,
+      routeManifestJson,
+      staffPaths: ["/member/staff"],
+    });
+
+    const unauth = await core.handleRequest(on(SUB, "/staff"));
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.has("location")).toBe(false);
     expect(theme.handle).not.toHaveBeenCalled();
   });
 });

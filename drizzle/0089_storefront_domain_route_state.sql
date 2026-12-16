@@ -1,0 +1,1 @@
+ALTER TABLE `storefront_domains` ADD `route_state` text;

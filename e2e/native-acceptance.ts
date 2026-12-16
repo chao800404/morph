@@ -646,6 +646,7 @@ export function storefrontHarness(options: {
       contentMarker: string,
       releaseId: string,
       origin: string,
+      extraOrigins: readonly string[] = [],
     ) {
       const dir = tempDir();
       const handoff = join(dir, "handoff.json");
@@ -674,9 +675,12 @@ export function storefrontHarness(options: {
           inspector: false,
           logLevel: "error",
           // Passed through to the runtime; not part of Wrangler's public types.
-          outboundService: buildPreviewOutboundService([
-            { origin, upstream: `http://127.0.0.1:${new URL(origin).port}` },
-          ]),
+          outboundService: buildPreviewOutboundService(
+            [origin, ...extraOrigins].map((entry) => ({
+              origin: entry,
+              upstream: `http://127.0.0.1:${new URL(entry).port}`,
+            })),
+          ),
         },
       } as Parameters<typeof unstable_startWorker>[0]);
       await worker.ready;

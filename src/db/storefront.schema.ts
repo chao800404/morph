@@ -23,6 +23,7 @@ export type StorefrontContentPublicationItemType =
   "template" | "page" | "navigation";
 export type StorefrontPageStatus = "draft" | "published" | "archived";
 export type StorefrontDomainStatus = "pending" | "active" | "failed";
+export type StorefrontDomainRouteState = "ok" | "missing" | "unverified";
 export type StorefrontCommentThreadStatus = "open" | "resolved" | "archived";
 /**
  * `layout` is the shell every route renders inside, not a route of its own.
@@ -132,6 +133,17 @@ export const storefrontDomains = sqliteTable(
      * `mappedRoutePathProblem` (subdomain-mapping.ts) before it is written.
      */
     routePath: text("route_path"),
+    /**
+     * Whether the live release serves `routePath`:
+     * - `"ok"` (or null): the mapped route is present in the live release (or
+     *   not yet checked on a legacy row).
+     * - `"missing"`: the live release no longer contains `routePath` (e.g.
+     *   after a rollback); Core fails closed with 404 on the subdomain and
+     *   the primary host stops 301-ing to it.
+     * - `"unverified"`: the live release's routes could not be read; keep
+     *   serving and surface the warning in Settings > Domains.
+     */
+    routeState: text("route_state").$type<StorefrontDomainRouteState>(),
     ...timestamps,
   },
   (table) => [

@@ -160,6 +160,23 @@ export type ReleaseReconcilerPorts = Readonly<{
     /** `deployerUploadsPlan` of the deployer that just succeeded. */
     deploymentPolicyApplied: boolean;
   }): Promise<unknown>;
+  /**
+   * Recomputes `storefront_domains.route_state` for any page subdomains
+   * against the newly activated release's source revision (so a rollback to a
+   * release lacking a mapped route marks it `"missing"` instead of serving
+   * the Theme's 404 forever).
+   */
+  syncMappedRouteStates?(args: {
+    storefrontId: string;
+    themeId: string;
+    sourceRevisionId?: string;
+  }): Promise<unknown>;
+  /**
+   * Fail-safe fallback called when `syncMappedRouteStates` throws: marks
+   * mapped domains `"unverified"` so a stale `"missing"` never 404s a route
+   * that exists in the newly activated release.
+   */
+  markMappedRoutesUnverified?(storefrontId: string): Promise<unknown>;
 }>;
 
 /**
@@ -275,6 +292,52 @@ export async function recordDeploymentOrWarn(
     attempts: DEPLOYMENT_RECORD_ATTEMPTS,
   });
   return DEPLOYMENT_RECORD_WARNING;
+}
+
+const MAPPED_ROUTE_STATE_SYNC_LOG_LABEL =
+  "[storefront] Mapped route state sync failed";
+const MAPPED_ROUTE_STATE_SYNC_WARNING =
+  "The release is live, but page-subdomain route states could not be verified and were marked unverified.";
+
+async function syncMappedRouteStatesOrWarn(
+  ports: Pick<
+    ReleaseReconcilerPorts,
+    "syncMappedRouteStates" | "markMappedRoutesUnverified"
+  >,
+  ids: {
+    storefrontId: string;
+    releaseId: string;
+    themeId: string;
+    sourceRevisionId?: string;
+  },
+): Promise<string | undefined> {
+  if (!ports.syncMappedRouteStates) return undefined;
+  try {
+    await ports.syncMappedRouteStates({
+      storefrontId: ids.storefrontId,
+      themeId: ids.themeId,
+      sourceRevisionId: ids.sourceRevisionId,
+    });
+    return undefined;
+  } catch {
+    console.error(MAPPED_ROUTE_STATE_SYNC_LOG_LABEL, {
+      code: "MAPPED_ROUTE_STATE_SYNC_FAILED",
+      storefrontId: ids.storefrontId,
+      releaseId: ids.releaseId,
+      themeId: ids.themeId,
+    });
+    try {
+      await ports.markMappedRoutesUnverified?.(ids.storefrontId);
+    } catch {
+      console.error(MAPPED_ROUTE_STATE_SYNC_LOG_LABEL, {
+        code: "MAPPED_ROUTE_STATE_UNVERIFIED_FALLBACK_FAILED",
+        storefrontId: ids.storefrontId,
+        releaseId: ids.releaseId,
+        themeId: ids.themeId,
+      });
+    }
+    return MAPPED_ROUTE_STATE_SYNC_WARNING;
+  }
 }
 
 export async function readGeneratedWorkerConfig(
@@ -652,11 +715,18 @@ async function activateReleaseWithDeploymentUnsynchronised(
         message: "The static release could not be activated.",
       };
     }
+    const routeStateWarning = await syncMappedRouteStatesOrWarn(args.ports, {
+      storefrontId: release.storefrontId,
+      releaseId: release.id,
+      themeId: release.themeId,
+      sourceRevisionId: release.sourceRevisionId,
+    });
     return {
       success: true,
       releaseId: release.id,
       scriptName: null,
       deploymentId: null,
+      ...(routeStateWarning ? { bookkeepingWarning: routeStateWarning } : {}),
     };
   }
 
@@ -772,11 +842,22 @@ async function activateReleaseWithDeploymentUnsynchronised(
     },
   );
 
+  const routeStateWarning = await syncMappedRouteStatesOrWarn(args.ports, {
+    storefrontId: release.storefrontId,
+    releaseId: release.id,
+    themeId: release.themeId,
+    sourceRevisionId: release.sourceRevisionId,
+  });
+  const combinedWarning =
+    bookkeepingWarning && routeStateWarning
+      ? `${bookkeepingWarning} ${routeStateWarning}`
+      : (bookkeepingWarning ?? routeStateWarning);
+
   return {
     success: true,
     releaseId: release.id,
     scriptName: planned.plan.scriptName,
     deploymentId: deployed.deploymentId,
-    ...(bookkeepingWarning ? { bookkeepingWarning } : {}),
+    ...(combinedWarning ? { bookkeepingWarning: combinedWarning } : {}),
   };
 }

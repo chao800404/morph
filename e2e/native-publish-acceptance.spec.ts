@@ -732,4 +732,158 @@ test.describe("a native Start build that prerenders, from Code to a refused publ
     expect((await shell(a.tag)).status).toBe(304);
     await writeNewsletter({ enabled: true });
   });
+
+  test("serves a mapped page subdomain, 302s main-site paths to primary, and fails closed after rollback", async ({
+    page,
+  }) => {
+    const port = new URL(test.info().project.use.baseURL!).port;
+    const primaryHost = "native-ssg.localhost";
+    const subHost = "about.native-ssg.localhost";
+    const origin = `http://${primaryHost}:${port}`;
+    const subOrigin = `http://${subHost}:${port}`;
+    const subDomainId = `dom_sub_${randomUUID()}`;
+
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    if (!domainId) {
+      const added = (await serverFn(page, DOMAINS, "createStorefrontDomain", {
+        storefrontId: scope!.storefrontId,
+        hostname: primaryHost,
+      })) as { success: boolean; message?: string; data?: { id: string } };
+      expect(added.success, added.message).toBe(true);
+      domainId = added.data!.id;
+    }
+
+    const publishRelease = async (marker: string) => {
+      await openEditor(page);
+      await expect(
+        previewFrame(page).locator("h1[data-storefront-field]").first(),
+      ).toBeVisible({ timeout: 120_000 });
+      await editHero(page, marker);
+      await publish(page);
+      return latestRelease(page, scope!);
+    };
+
+    try {
+      // 1. Baseline release WITHOUT `/about`, so a rollback to it removes the mapped route.
+      const cleared = await removeThemeFiles(page, scope!, OWN_PATHS);
+      expect(cleared.success, JSON.stringify(cleared)).toBe(true);
+      const baseCode = `sub-base-${randomUUID()}`;
+      const baseContent = `sub-base-content-${randomUUID()}`;
+      const savedBase = await writeThemeFiles(page, scope!, [
+        {
+          path: "vite.config.ts",
+          content: OWN_VITE_CONFIG.replace(
+            /tanstackStart\(\{[\s\S]*?\}\),/,
+            "tanstackStart(),",
+          ),
+        },
+        { path: "wrangler.jsonc", content: OWN_WRANGLER },
+        { path: `src/routes${ROUTE}.tsx`, content: nativeRoute(baseCode) },
+      ]);
+      expect(savedBase.success, JSON.stringify(savedBase)).toBe(true);
+      const releaseWithoutAbout = await publishRelease(baseContent);
+
+      // 2. Release WITH `/about` (mapped route) and `/native-check` (main-site route).
+      const mappedCode = `sub-mapped-${randomUUID()}`;
+      const mappedContent = `sub-mapped-content-${randomUUID()}`;
+      const savedMapped = await writeThemeFiles(page, scope!, [
+        { path: "vite.config.ts", content: OWN_VITE_CONFIG },
+        { path: "wrangler.jsonc", content: OWN_WRANGLER },
+        { path: `src/routes${ROUTE}.tsx`, content: nativeRoute(mappedCode) },
+        { path: `src/routes${SSG_ROUTE}.tsx`, content: SSG_PAGE },
+      ]);
+      expect(savedMapped.success, JSON.stringify(savedMapped)).toBe(true);
+      const releaseWithAbout = await publishRelease(mappedContent);
+
+      // 3. Attach the second hostname mapped to `/about` in this run's D1.
+      const now = new Date().toISOString();
+      await harness!.writeD1(
+        `INSERT INTO storefront_domains
+          (id, storefront_id, hostname, is_primary, status, route_path, route_state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 0, 'active', ?4, 'ok', ?5, ?5)`,
+        subDomainId,
+        scope!.storefrontId,
+        subHost,
+        SSG_ROUTE,
+        now,
+      );
+
+      await harness!.serveActiveRelease(
+        mappedContent,
+        releaseWithAbout,
+        origin,
+        [subOrigin],
+      );
+
+      // Subdomain root serves `/about`'s HTML directly.
+      const subRoot = await storefrontRequest(subOrigin, "/");
+      expect(subRoot.status).toBe(200);
+      expect(await subRoot.text()).toContain(mappedContent);
+
+      // Primary host 301s `/about` to the mapped subdomain.
+      const mainToSub = await storefrontRequest(origin, SSG_ROUTE);
+      expect(mainToSub.status).toBe(301);
+      expect(mainToSub.headers.get("location")).toBe(`${subOrigin}/`);
+
+      // Rule 7: native Start builds do not capture route_manifest_json yet, so
+      // without one the subdomain falls back to Rule 5 (Theme 404). Once the
+      // build carries a route manifest, main-site paths on the subdomain 302
+      // to the primary host while platform paths stay unredirected.
+      const { buildId } = await harness!.releaseBuild(releaseWithAbout);
+      await harness!.writeD1(
+        `UPDATE storefront_theme_builds SET route_manifest_json = ?1 WHERE id = ?2`,
+        JSON.stringify({
+          schema: "morph.route-manifest.v1",
+          framework: "tanstack-start",
+          status: "ok",
+          pages: [
+            { path: "/", routeId: "/", dynamic: false },
+            { path: ROUTE, routeId: ROUTE, dynamic: false },
+            { path: SSG_ROUTE, routeId: SSG_ROUTE, dynamic: false },
+          ],
+        }),
+        buildId,
+      );
+
+      const rule7 = await storefrontRequest(subOrigin, `${ROUTE}?from=sub`);
+      expect(rule7.status).toBe(302);
+      expect(rule7.headers.get("location")).toBe(`${origin}${ROUTE}?from=sub`);
+      expect(rule7.headers.get("cache-control")).toBe("no-store");
+
+      // Platform paths on the subdomain are never redirected.
+      const subContent = await storefrontRequest(subOrigin, HOME_CONTENT);
+      expect(subContent.status).toBe(200);
+      expect(subContent.headers.has("location")).toBe(false);
+
+      // 4. Rollback to the release that lacks `/about`: route_state flips to `missing`.
+      const rollback = await serverFn(page, RELEASES, "activateStorefrontRelease", {
+        storefrontId: scope!.storefrontId,
+        releaseId: releaseWithoutAbout,
+        expectedActiveReleaseId: releaseWithAbout,
+      });
+      expect(rollback).toMatchObject({ success: true });
+      await harness!.serveActiveRelease(
+        baseContent,
+        releaseWithoutAbout,
+        origin,
+        [subOrigin],
+      );
+
+      // Subdomain fails closed with Core 404 (no Theme 404, no redirect).
+      const missingSub = await storefrontRequest(subOrigin, "/");
+      expect(missingSub.status).toBe(404);
+      expect(missingSub.headers.get("cache-control")).toBe("no-store");
+      expect(missingSub.headers.has("location")).toBe(false);
+
+      // Primary host stops 301-ing `/about` to the broken subdomain.
+      const mainAfterRollback = await storefrontRequest(origin, SSG_ROUTE);
+      expect(mainAfterRollback.status).not.toBe(301);
+      expect(mainAfterRollback.headers.has("location")).toBe(false);
+    } finally {
+      await harness!.writeD1(
+        `DELETE FROM storefront_domains WHERE id = ?1`,
+        subDomainId,
+      );
+    }
+  });
 });

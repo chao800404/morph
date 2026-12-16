@@ -315,3 +315,110 @@ describe("published media, which Core serves on every storefront host", () => {
     expect(mappedRoutePathProblem("/_storefront-media")).toMatch(/reserved/);
   });
 });
+
+describe("design rule 7: main-site path on a page subdomain -> 302 to primary", () => {
+  const primaryHostname = "shop.example.com";
+  const routePaths = [
+    "/",
+    "/about",
+    "/products",
+    "/products/$slug",
+    "/blog/[slug]",
+    "/docs/$",
+    "/guides/[...rest]",
+    "/member",
+    "/member/profile",
+    "/member/orders/$id",
+  ];
+
+  it("302s static and dynamic main-site routes to the primary host on GET and HEAD", () => {
+    for (const method of ["GET", "HEAD"]) {
+      for (const path of [
+        "/about",
+        "/products",
+        "/products/red-tee",
+        "/blog/hello-world",
+        "/docs/getting-started/install",
+        "/guides/a/b",
+      ]) {
+        expect(
+          resolveSubdomainMapping("member.example.com", path, mappings, {
+            method,
+            primaryHostname,
+            routePaths,
+          }),
+          `${method} ${path}`,
+        ).toEqual({
+          kind: "redirect",
+          status: 302,
+          host: "shop.example.com",
+          path,
+        });
+      }
+    }
+  });
+
+  it("still rewrites paths that match a route under the mapped prefix", () => {
+    for (const [input, rewritten] of [
+      ["/", "/member"],
+      ["/profile", "/member/profile"],
+      ["/orders/ord_123", "/member/orders/ord_123"],
+    ] as const) {
+      expect(
+        resolveSubdomainMapping("member.example.com", input, mappings, {
+          primaryHostname,
+          routePaths,
+        }),
+      ).toEqual({ kind: "rewrite", path: rewritten });
+    }
+  });
+
+  it("falls back to rule 5 (rewrite) for unknown paths, non-GET/HEAD, or legacy builds without routePaths", () => {
+    expect(
+      resolveSubdomainMapping("member.example.com", "/not-a-page", mappings, {
+        primaryHostname,
+        routePaths,
+      }),
+    ).toEqual({ kind: "rewrite", path: "/member/not-a-page" });
+
+    expect(
+      resolveSubdomainMapping("member.example.com", "/products", mappings, {
+        method: "POST",
+        primaryHostname,
+        routePaths,
+      }),
+    ).toEqual({ kind: "rewrite", path: "/member/products" });
+
+    expect(
+      resolveSubdomainMapping("member.example.com", "/products", mappings, {
+        primaryHostname,
+      }),
+    ).toEqual({ kind: "rewrite", path: "/member/products" });
+
+    expect(
+      resolveSubdomainMapping("member.example.com", "/products", mappings, {
+        routePaths,
+      }),
+    ).toEqual({ kind: "rewrite", path: "/member/products" });
+  });
+
+  it("never redirects platform paths even with rule 7 active and a root catch-all route", () => {
+    const catchAllRoutes = ["/", "/$", "/[...all]", "/member"];
+    for (const path of [
+      "/__morph",
+      "/__morph/api/v1/auth/viewer",
+      "/_morph/content",
+      "/api/store/products",
+      "/api/auth/get-session",
+      "/_storefront-media/11111111-1111-4111-8111-111111111111",
+    ]) {
+      expect(
+        resolveSubdomainMapping("member.example.com", path, mappings, {
+          primaryHostname,
+          routePaths: catchAllRoutes,
+        }),
+        path,
+      ).toEqual(none);
+    }
+  });
+});
