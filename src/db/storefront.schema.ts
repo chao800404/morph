@@ -125,12 +125,25 @@ export const storefrontDomains = sqliteTable(
       .default("pending"),
     cloudflareDomainId: text("cloudflare_domain_id"),
     errorMessage: text("error_message"),
+    /**
+     * The Theme route this hostname serves as its root, with everything
+     * under it (`member.example.com/x` is `/member/x`); null for a hostname
+     * that serves the whole storefront. Validated by
+     * `mappedRoutePathProblem` (subdomain-mapping.ts) before it is written.
+     */
+    routePath: text("route_path"),
     ...timestamps,
   },
   (table) => [
     uniqueIndex("storefront_domains_active_hostname_unique")
       .on(table.hostname)
       .where(sql`${table.deletedAt} IS NULL`),
+    // One hostname per mapped route of a storefront.
+    uniqueIndex("storefront_domains_route_path_unique")
+      .on(table.storefrontId, table.routePath)
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${table.routePath} IS NOT NULL`,
+      ),
     uniqueIndex("storefront_domains_primary_unique")
       .on(table.storefrontId)
       .where(sql`${table.deletedAt} IS NULL AND ${table.isPrimary} = 1`),

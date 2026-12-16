@@ -1,0 +1,2 @@
+ALTER TABLE `storefront_domains` ADD `route_path` text;--> statement-breakpoint
+CREATE UNIQUE INDEX `storefront_domains_route_path_unique` ON `storefront_domains` (`storefront_id`,`route_path`) WHERE "storefront_domains"."deleted_at" IS NULL AND "storefront_domains"."route_path" IS NOT NULL;

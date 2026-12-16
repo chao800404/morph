@@ -211,6 +211,24 @@ describe("the Worker entry's host routing", () => {
     });
   });
 
+  it("hands a pv- Live Preview host's page path to the access check alone, whatever a storefront maps to a subdomain", async () => {
+    // Page subdomains are the published service's rule. A preview host never
+    // reaches it, so a mapped page stays at its real path in a preview.
+    const host = `pv-${"0".repeat(32)}.${PREVIEW_HOSTNAME}`;
+    const { body, answered } = await route(host, "/member/profile?tab=1");
+    expect(body).toBe("preview-access");
+    expect(answered).toEqual({
+      buildPreview: 0,
+      sandbox: 0,
+      storefront: 0,
+      core: 0,
+    });
+    const [forwarded] = spies.previewAccess.mock.calls[0] as [Request];
+    expect(new URL(forwarded.url).pathname + new URL(forwarded.url).search).toBe(
+      "/member/profile?tab=1",
+    );
+  });
+
   it("hands a storefront host to the published service, and to nothing else", async () => {
     const { body, answered } = await route(
       "shop.example.com",

@@ -512,6 +512,13 @@
       "when": 1797397442598,
       "tag": "0086_staff_access",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "6",
+      "when": 1797412691507,
+      "tag": "0087_storefront_domain_route_path",
+      "breakpoints": true
     }
   ]
 }

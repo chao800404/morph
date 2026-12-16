@@ -1,3 +1,5 @@
+import { storefrontDomainDal } from "@/lib/storefront/dal/storefront-domain.dal";
+import { PUBLISH_MAPPED_ROUTE_REMOVED } from "@/lib/storefront/service/mapped-route-publish-check";
 import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enabled";
 import { verifyStaticAstroRelease } from "@/lib/storefront/service/astro-static-release";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
@@ -745,6 +747,10 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                   manifestJson: build.manifestJson,
                 },
               }),
+            // The page subdomains a release must keep serving; read under
+            // the lease, by the domain settings' own query.
+            listMappedDomainRoutes: () =>
+              storefrontDomainDal.listRouteMappings(data.storefrontId),
             readSourceRevisionFiles: async (sourceRevisionId) =>
               (
                 await themeRevisionStore.materializeRevision(
@@ -1025,7 +1031,13 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
       // A route Document whose page the sealed source does not have, or one
       // moved after the build was made: said as it is, since the way out
       // (restore the page, open another, or build again) is in the message.
-      for (const code of ["PUBLISH_ROUTE_MISSING", "PUBLISH_ROUTE_MOVED"]) {
+      // The same for a page a subdomain serves that the release would take
+      // away: the message names the route and its hostname.
+      for (const code of [
+        "PUBLISH_ROUTE_MISSING",
+        "PUBLISH_ROUTE_MOVED",
+        PUBLISH_MAPPED_ROUTE_REMOVED,
+      ]) {
         if (message.includes(`${code}:`)) {
           return fail(
             message.slice(message.indexOf(`${code}:`) + code.length + 1).trim(),

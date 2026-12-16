@@ -1,5 +1,8 @@
 import type { DashboardSearch } from "@/lib/validations/dashboard-search";
-import { listStorefrontDomains } from "@/server/storefront/storefront-domains.serverFn";
+import {
+  listStorefrontDomainRouteOptions,
+  listStorefrontDomains,
+} from "@/server/storefront/storefront-domains.serverFn";
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 
 export interface StorefrontDomainListParams {
@@ -40,5 +43,11 @@ export const storefrontDomainQueries = {
       queryKey: [...storefrontDomainQueries.all(), "list", params],
       queryFn: () => listStorefrontDomains({ data: params }),
       placeholderData: keepPreviousData,
+    }),
+  /** The published pages a hostname can serve (page subdomains). */
+  routeOptions: () =>
+    queryOptions({
+      queryKey: [...storefrontDomainQueries.all(), "route-options"],
+      queryFn: () => listStorefrontDomainRouteOptions(),
     }),
 };

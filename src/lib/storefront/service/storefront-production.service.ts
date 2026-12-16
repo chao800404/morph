@@ -1,4 +1,10 @@
 import { protectedPath } from "../staff-paths";
+import { storefrontDomainDal } from "../dal/storefront-domain.dal";
+import {
+  isReservedMappedRoutePath,
+  resolveSubdomainMapping,
+  type SubdomainResolution,
+} from "../subdomain-mapping";
 import { isRootServiceWorkerRequest, isPlatformPath, retireRootServiceWorker } from "../storefront-path";
 import { auditStaffAccess, dispatchApi, grantCookie } from "./storefront-api";
 import { independentPublicHtml } from "../theme-framework/native-start-ssg";
@@ -115,6 +121,53 @@ function readClientAssetsDirectory(resolved: ResolvedStorefrontHost): string {
     return value.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
   }
   return DEFAULT_CLIENT_ASSETS_DIRECTORY;
+}
+
+/**
+ * Whether `pathname` names, exactly, a file the release ships to browsers
+ * (a script, a stylesheet, an image, `robots.txt`): the manifest hit
+ * `tryServeClientAsset` serves. HTML is left out, since a page is what a
+ * page subdomain moves. Reads the manifest only.
+ */
+function isDeclaredClientFile(
+  pathname: string,
+  resolved: ResolvedStorefrontHost,
+): boolean {
+  let requested: string;
+  try {
+    requested = sanitizeArtifactPath(pathname);
+  } catch {
+    return false;
+  }
+  if (requested === "" || /\.html?$/i.test(requested)) return false;
+  const candidate = `${readClientAssetsDirectory(resolved)}/${requested}`;
+  const files = Array.isArray(resolved.manifest?.files)
+    ? resolved.manifest.files
+    : [];
+  const file = files.find((entry) => entry.path === candidate);
+  if (!file) return false;
+  const mime = file.contentType?.split(";")[0]?.trim().toLowerCase();
+  return mime !== "text/html" && mime !== "application/xhtml+xml";
+}
+
+/**
+ * The 301 between a store's main host and a page subdomain. Scheme, port and
+ * query are the request's own; only the host and the path change. Not stored:
+ * a mapping is a setting, and changing it must take effect at once.
+ */
+function subdomainRedirect(
+  url: URL,
+  target: Readonly<{ host: string; path: string }>,
+): Response {
+  const port = url.port ? `:${url.port}` : "";
+  return new Response(null, {
+    status: 301,
+    headers: {
+      Location: `${url.protocol}//${target.host}${port}${target.path}${url.search}`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 
 function errorResponse(status: number, message: string): Response {
@@ -370,7 +423,9 @@ export type StorefrontProductionServiceOptions = Readonly<{
  * Production storefront request handler.
  *
  * Request path:
- *   hostname -> active release -> immutable build artifact
+ *   hostname -> active release -> Core's own `/__morph`
+ *     -> page subdomain (a 301, or the path rewritten into its subtree)
+ *     -> staff guard -> immutable build artifact
  *     -> client asset from R2, or the released Theme Worker.
  *
  * Static assets are served through the same artifact core the editor preview
@@ -392,8 +447,44 @@ export class StorefrontProductionService {
     return secret && secret.trim() !== "" ? secret : undefined;
   }
 
-  async handleRequest(request: Request): Promise<Response> {
-    const url = new URL(request.url);
+  /**
+   * What the storefront's page subdomains make of this request
+   * (`resolveSubdomainMapping`), for a host already resolved to an active
+   * domain of a published store.
+   *
+   * A page subdomain's own row names its route, so it costs no read. Any
+   * other host of the store reads the mappings in service once, and only for
+   * a GET or HEAD of a path that is neither Core's nor one of the release's
+   * own files: those are answered where they are, on every host.
+   */
+  private async subdomainResolution(
+    request: Request,
+    url: URL,
+    resolved: ResolvedStorefrontHost,
+  ): Promise<SubdomainResolution> {
+    const none: SubdomainResolution = { kind: "none" };
+    const reads = request.method === "GET" || request.method === "HEAD";
+    if (!resolved.routePath && !reads) return none;
+    if (isReservedMappedRoutePath(url.pathname)) return none;
+    if (reads && isDeclaredClientFile(url.pathname, resolved)) return none;
+    let mappings: readonly { hostname: string; routePath: string }[];
+    if (resolved.routePath) {
+      mappings = [
+        { hostname: resolved.hostname, routePath: resolved.routePath },
+      ];
+    } else {
+      const domains = this.options.resolverDeps?.domainDal ?? storefrontDomainDal;
+      mappings =
+        (await domains.listServedRouteMappings?.(resolved.storefrontId)) ?? [];
+    }
+    return resolveSubdomainMapping(resolved.hostname, url.pathname, mappings, {
+      method: request.method,
+    });
+  }
+
+  async handleRequest(incoming: Request): Promise<Response> {
+    let request = incoming;
+    let url = new URL(request.url);
     const resolution = await resolveStorefrontHost(
       request.headers.get("host") ?? url.hostname,
       this.options.resolverDeps,
@@ -421,6 +512,20 @@ export class StorefrontProductionService {
       return retireRootServiceWorker();
     }
 
+    // A page subdomain is decided here: below Core's own `/__morph`, above
+    // everything that reads the path. From here on `request` and `url` carry
+    // the path that is served, so the staff guard judges the rewritten path
+    // and a subdomain reaches no protected page the main host would refuse.
+    // `visible` stays the address the visitor asked for.
+    const visible = url;
+    const mapping = await this.subdomainResolution(request, url, resolved);
+    if (mapping.kind === "redirect") return subdomainRedirect(url, mapping);
+    if (mapping.kind === "rewrite" && mapping.path !== url.pathname) {
+      url = new URL(url.href);
+      url.pathname = mapping.path;
+      request = new Request(url, request);
+    }
+
     if (resolved.staffPaths?.length && protectedPath(url.pathname, resolved.staffPaths)) {
       const token = grantCookie(request);
       const valid = token && url.protocol === "https:" && !url.port &&
@@ -430,7 +535,7 @@ export class StorefrontProductionService {
         const headers = new Headers({ "cache-control": "private, no-store", vary: "Cookie, Authorization" });
         if (request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate") {
           const begin = new URL("/__morph/staff-auth/begin", url.origin);
-          begin.searchParams.set("return", url.pathname + url.search);
+          begin.searchParams.set("return", visible.pathname + visible.search);
           headers.set("location", begin.href);
           auditStaffAccess(request, resolved.storefrontId, "staff.page", 303, null);
           return new Response(null, { status: 303, headers });

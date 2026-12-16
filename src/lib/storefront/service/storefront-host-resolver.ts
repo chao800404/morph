@@ -33,6 +33,11 @@ export type ResolvedStorefrontHost = Readonly<{
   artifactPrefix: string;
   manifest: CanonicalThemeBuildManifest;
   staffPaths?: readonly string[];
+  /**
+   * The Theme page this hostname serves at its root, when it is a page
+   * subdomain (`storefront_domains.route_path`). Absent for any other host.
+   */
+  routePath?: string;
 }>;
 
 export type StorefrontHostResolution =
@@ -60,7 +65,16 @@ export type HostResolverDomainPort = Readonly<{
     storefrontId: string;
     hostname: string;
     status: string;
+    routePath?: string | null;
   } | null>;
+  /**
+   * The storefront's page subdomains in service (active rows with a route).
+   * The resolver itself never calls it: the published request path does, for
+   * a host that is not one of them. A port without it has no mappings.
+   */
+  listServedRouteMappings?(
+    storefrontId: string,
+  ): Promise<readonly { hostname: string; routePath: string }[]>;
 }>;
 
 export type HostResolverStorefrontPort = Readonly<{
@@ -244,6 +258,7 @@ export async function resolveStorefrontHost(
     success: true,
     value: {
       ...(staffPaths.length ? { staffPaths } : {}),
+      ...(domain.routePath ? { routePath: domain.routePath } : {}),
       hostname,
       domainId: domain.id,
       storefrontId: storefront.id,

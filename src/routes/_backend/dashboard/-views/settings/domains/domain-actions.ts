@@ -2,7 +2,9 @@ import type { AssetActionResult } from "@/lib/asset/action-result";
 import {
   createStorefrontDomain,
   deleteStorefrontDomains,
+  updateStorefrontDomainRoute,
 } from "@/server/storefront/storefront-domains.serverFn";
+import { routePathFromChoice } from "./config/domain-form-fields";
 
 const result = (value: {
   success: boolean;
@@ -23,7 +25,21 @@ const result = (value: {
 export const createDomainAction = async (_: unknown, data: FormData) =>
   result(
     await createStorefrontDomain({
-      data: { hostname: String(data.get("hostname") ?? "") },
+      data: {
+        hostname: String(data.get("hostname") ?? ""),
+        routePath: routePathFromChoice(data.get("routePath")) ?? undefined,
+      },
+    }),
+  );
+
+export const updateDomainRouteAction = async ({ data }: { data: FormData }) =>
+  result(
+    await updateStorefrontDomainRoute({
+      data: {
+        id: String(data.get("id") ?? ""),
+        routePath: routePathFromChoice(data.get("routePath")),
+        expectedUpdatedAt: String(data.get("expectedUpdatedAt") ?? ""),
+      },
     }),
   );
 

@@ -1,5 +1,10 @@
 import { sealStaffPaths } from "../staff-paths";
 import { assertNoPersistedPlatformRoutes, assertNoPlatformRoutes } from "../storefront-path";
+import {
+  findRemovedMappedRoutes,
+  mappedRouteRemovedMessage,
+  PUBLISH_MAPPED_ROUTE_REMOVED,
+} from "../service/mapped-route-publish-check";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
   requiresStaticAstroVerification,
@@ -3513,6 +3518,18 @@ export const storefrontThemeDal = {
       manifestJson?: unknown;
     }) => Promise<void>;
     /**
+     * The storefront's page subdomains (`storefront_domains` rows with a
+     * route: `storefrontDomainDal.listRouteMappings`). A publish whose sealed
+     * source no longer has one of those routes is refused with nothing
+     * written (`PUBLISH_MAPPED_ROUTE_REMOVED`), judged against the revision
+     * resolved here. Required for the same reason as `verifySourceRevision`.
+     * Activating an existing release (rollback) does not come through here
+     * and is never judged.
+     */
+    listMappedDomainRoutes: () => Promise<
+      readonly { hostname: string; routePath: string }[]
+    >;
+    /**
      * Whether this server's deployer uploads (`deployerUploadsPlan`), which
      * decides whether "already published" needs the current deployment
      * policy (`isPublishAlreadyLive`). Required so a caller cannot leave it
@@ -3705,6 +3722,11 @@ export const storefrontThemeDal = {
     // refused, never published as a live page nothing serves.
     let sealedSourceTextFiles:
       readonly { path: string; content: string }[] | null = null;
+    const readSealedSourceTextFiles = () =>
+      (sealedSourceTextFiles ??= sealedFiles.filter(
+        (file): file is { path: string; content: string } =>
+          typeof file.content === "string",
+      ));
     /**
      * Whether `routePath` is a page of the source revision this publish
      * seals, by the one page rule (`routePageInThemeSource`). `judged` is
@@ -3725,10 +3747,7 @@ export const storefrontThemeDal = {
       if (!capability.ok) {
         return { ok: false, judged: false, reason: capability.reason };
       }
-      sealedSourceTextFiles ??= sealedFiles.filter(
-        (file): file is { path: string; content: string } =>
-          typeof file.content === "string",
-      );
+      const sealedSourceTextFiles = readSealedSourceTextFiles();
       if (
         capability.via === "start" &&
         !sealedSourceTextFiles.some((file) =>
@@ -3752,6 +3771,25 @@ export const storefrontThemeDal = {
       if (!page.ok) {
         throw new Error(
           `PUBLISH_ROUTE_MISSING: ${routePath} is no longer a page of this Theme, so its content cannot be published (${page.reason}). Restore the page in Code mode, or open a page the Theme has.`,
+        );
+      }
+    }
+
+    // A page subdomain serves one route of the live release and everything
+    // under it. A source that no longer has that route would leave the
+    // hostname answering 404 for every URL, so it is not published; the
+    // author restores the page or takes it off the domain first. Not judged
+    // where the source's routes cannot be read (`findRemovedMappedRoutes`).
+    const mappedRoutes = await data.listMappedDomainRoutes();
+    if (mappedRoutes.length > 0) {
+      const { removed } = findRemovedMappedRoutes(
+        template.framework,
+        readSealedSourceTextFiles(),
+        mappedRoutes,
+      );
+      if (removed.length > 0) {
+        throw new Error(
+          `${PUBLISH_MAPPED_ROUTE_REMOVED}: ${mappedRouteRemovedMessage(removed)}`,
         );
       }
     }

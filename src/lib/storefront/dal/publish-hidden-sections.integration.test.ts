@@ -225,6 +225,7 @@ async function publish(seeded: Seeded, extra: {path:string;content:string}[] = [
     deploymentPolicyRequired: true,
     verifySourceRevision: async () => {},
     readSourceRevisionFiles: async () => [...sourceFiles,...extra],
+    listMappedDomainRoutes: async () => [],
   });
 }
 

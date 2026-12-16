@@ -930,3 +930,423 @@ it("does not serve the retirement script for a normal resource or non-GET", asyn
   );
   expect(await post.text()).not.toContain("registration.unregister");
 });
+
+/**
+ * A page subdomain (`storefront_domains.route_path`): `member.example.com/x`
+ * is the Theme's `/member/x`. The rule is `resolveSubdomainMapping`; these
+ * are its effects on the published request path, with the real resolver.
+ */
+describe("a page on its own subdomain", () => {
+  const SUB = "member.example.com";
+  const MEMBER_HTML = "<!doctype html><h1>Member home</h1>";
+  const LOGO = "png bytes";
+  const MEMBER_PAGE = {
+    path: "/member",
+    artifactPath: "runtime/client/member/index.html",
+    sha256: sha(MEMBER_HTML),
+  };
+  const HOME_PAGE = {
+    path: "/",
+    artifactPath: "runtime/client/index.html",
+    sha256: sha(HOME_HTML),
+  };
+  const memberFiles = [
+    {
+      path: "runtime/client/member/index.html",
+      sha256: sha(MEMBER_HTML),
+      sizeBytes: size(MEMBER_HTML),
+      contentType: "text/html",
+    },
+    {
+      path: "runtime/client/member/logo.png",
+      sha256: sha(LOGO),
+      sizeBytes: size(LOGO),
+      contentType: "image/png",
+    },
+  ];
+
+  function mappedManifest(staticPages: unknown = null) {
+    const base = manifest(staticPages);
+    return { ...base, files: [...base.files, ...memberFiles] };
+  }
+
+  /** An asset-only Astro release with a prerendered `/member`. */
+  function staticAstroManifest() {
+    const base = manifest();
+    return {
+      buildId: "bld_1",
+      themeId: "th_1",
+      storefrontId: "sf_1",
+      sourceRevisionId: "rev_1",
+      compilerId: "astro-native",
+      artifactEntry: "runtime/client/index.html",
+      runtime: {
+        kind: "static",
+        clientAssetsDirectory: "runtime/client",
+        staticPages: [HOME_PAGE, MEMBER_PAGE],
+      },
+      files: [
+        base.files[0]!,
+        ...memberFiles,
+        {
+          path: "runtime/client/assets/app.js",
+          sha256: sha("export {};"),
+          sizeBytes: size("export {};"),
+          contentType: "application/javascript",
+        },
+      ],
+    };
+  }
+
+  type Mapping = { hostname: string; routePath: string };
+
+  function mapped(
+    options: {
+      manifestJson?: unknown;
+      mappings?: Mapping[];
+      /** Whether the domain port can list mappings at all. */
+      listing?: boolean;
+      staffPaths?: string[];
+      verifyStaff?: unknown;
+      astroThemes?: boolean;
+      catalogHandler?: unknown;
+    } = {},
+  ) {
+    const mappings = options.mappings ?? [{ hostname: SUB, routePath: "/member" }];
+    const base = resolverDeps(options.manifestJson ?? mappedManifest());
+    const listServedRouteMappings = vi.fn(async () => mappings);
+    const findByHostname = vi.fn(async (hostname: string) => {
+      if (hostname === HOST) {
+        return {
+          id: "dom_1",
+          storefrontId: "sf_1",
+          hostname,
+          status: "active",
+          routePath: null,
+        };
+      }
+      const mapping = mappings.find((entry) => entry.hostname === hostname);
+      return mapping
+        ? {
+            id: "dom_2",
+            storefrontId: "sf_1",
+            hostname,
+            status: "active",
+            routePath: mapping.routePath,
+          }
+        : null;
+    });
+    const releaseDal = options.staffPaths
+      ? {
+          getActive: async () => ({
+            ...(await base.releaseDal!.getActive("sf_1"))!,
+            metadata: { staffPaths: options.staffPaths },
+          }),
+        }
+      : base.releaseDal;
+    const theme = runtime();
+    const bucket = r2({
+      [`${PREFIX}/runtime/client/index.html`]: HOME_HTML,
+      [`${PREFIX}/runtime/client/member/index.html`]: MEMBER_HTML,
+      [`${PREFIX}/runtime/client/member/logo.png`]: LOGO,
+      [`${PREFIX}/runtime/client/assets/app.js`]: "export {};",
+    });
+    const core = new StorefrontProductionService({
+      astroThemes: options.astroThemes,
+      runtime: theme,
+      r2Bucket: bucket,
+      verifyStaff: options.verifyStaff as never,
+      catalogHandler: options.catalogHandler as never,
+      resolverDeps: {
+        ...base,
+        releaseDal,
+        domainDal:
+          options.listing === false
+            ? { findByHostname }
+            : { findByHostname, listServedRouteMappings },
+      },
+    });
+    return { core, theme, bucket, listServedRouteMappings };
+  }
+
+  const on = (host: string, path: string, init?: RequestInit) =>
+    new Request(`https://${host}${path}`, init);
+
+  /** What the Theme was last asked for: host, path and query. */
+  function asked(theme: ReturnType<typeof runtime>) {
+    const { request } = theme.handle.mock.calls.at(-1)![0] as {
+      request: Request;
+    };
+    const url = new URL(request.url);
+    return { request, target: url.host + url.pathname + url.search };
+  }
+
+  it("serves the mapped page's subtree at the subdomain's root, query kept, from the resolved domain row alone", async () => {
+    const { core, theme, listServedRouteMappings } = mapped();
+
+    const nested = await core.handleRequest(on(SUB, "/profile?tab=1&q=a%20b"));
+    expect(nested.status).toBe(200);
+    expect(asked(theme).target).toBe(`${SUB}/member/profile?tab=1&q=a%20b`);
+
+    await core.handleRequest(on(SUB, "/"));
+    expect(asked(theme).target).toBe(`${SUB}/member`);
+
+    await core.handleRequest(
+      on(SUB, "/form?step=2", {
+        method: "POST",
+        body: "a=1",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+      }),
+    );
+    const post = asked(theme);
+    expect(post.target).toBe(`${SUB}/member/form?step=2`);
+    expect(post.request.method).toBe("POST");
+    expect(await post.request.text()).toBe("a=1");
+
+    expect(theme.handle).toHaveBeenCalledTimes(3);
+    // The subdomain's own row names its route: no second read per request.
+    expect(listServedRouteMappings).not.toHaveBeenCalled();
+  });
+
+  it("serves a registered static page of the mapped subtree from Core, never the Theme", async () => {
+    const { core, theme } = mapped({
+      manifestJson: mappedManifest([HOME_PAGE, MEMBER_PAGE]),
+    });
+    const res = await core.handleRequest(on(SUB, "/"));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(MEMBER_HTML);
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("301s a prefixed path on the subdomain back to the bare one, for GET and HEAD only", async () => {
+    const { core, theme } = mapped();
+    for (const [method, path, location] of [
+      ["GET", "/member/profile?x=1&y=%2F", `https://${SUB}/profile?x=1&y=%2F`],
+      ["HEAD", "/member/profile?x=1", `https://${SUB}/profile?x=1`],
+      ["GET", "/member", `https://${SUB}/`],
+      ["GET", "/member/?x=1", `https://${SUB}/?x=1`],
+    ] as const) {
+      const res = await core.handleRequest(on(SUB, path, { method }));
+      expect(res.status, `${method} ${path}`).toBe(301);
+      expect(res.headers.get("location")).toBe(location);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.text()).toBe("");
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+
+    // A write is served where the 301 would have led: it cannot be replayed.
+    await core.handleRequest(on(SUB, "/member/profile", { method: "POST" }));
+    expect(asked(theme).target).toBe(`${SUB}/member/profile`);
+  });
+
+  it("301s the mapped route and its subtree from another host of the store to the subdomain", async () => {
+    const { core, theme, listServedRouteMappings } = mapped();
+    for (const [method, path, location] of [
+      ["GET", "/member/profile?x=1", `https://${SUB}/profile?x=1`],
+      ["HEAD", "/member", `https://${SUB}/`],
+      ["GET", "/member/", `https://${SUB}/`],
+    ] as const) {
+      const res = await core.handleRequest(on(HOST, path, { method }));
+      expect(res.status, `${method} ${path}`).toBe(301);
+      expect(res.headers.get("location")).toBe(location);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+    expect(listServedRouteMappings).toHaveBeenCalledWith("sf_1");
+
+    // Not the mapped route, and not a redirectable method: served as before.
+    expect((await core.handleRequest(on(HOST, "/membership?x=1"))).status).toBe(200);
+    expect(asked(theme).target).toBe(`${HOST}/membership?x=1`);
+    expect(
+      (await core.handleRequest(on(HOST, "/member/profile", { method: "POST" })))
+        .status,
+    ).toBe(200);
+    expect(asked(theme).target).toBe(`${HOST}/member/profile`);
+  });
+
+  it("leaves Core's own paths alone on a subdomain: never rewritten, redirected or answered by the Theme", async () => {
+    const catalogHandler = vi.fn(async () => new Response("catalog"));
+    const { core, theme } = mapped({ catalogHandler });
+    const media = "/_storefront-media/11111111-1111-4111-8111-111111111111";
+
+    for (const host of [SUB, HOST]) {
+      const catalog = await core.handleRequest(on(host, "/api/store/products?q=1"));
+      expect(await catalog.text()).toBe("catalog");
+      expect(catalogHandler).toHaveBeenLastCalledWith(
+        expect.objectContaining({ url: `https://${host}/api/store/products?q=1` }),
+        expect.objectContaining({ hostname: host, storefrontId: "sf_1" }),
+      );
+
+      const content = await core.handleRequest(on(host, "/_morph/content?path=/"));
+      expect(await content.text()).toBe("Storefront content is not configured.");
+
+      const published = await core.handleRequest(on(host, media));
+      expect(await published.text()).toBe("Storefront media is not configured.");
+
+      const auth = await core.handleRequest(on(host, "/api/auth/get-session"));
+      expect(await auth.text()).toBe("Storefront authentication unavailable.");
+
+      const platform = await core.handleRequest(
+        on(host, "/__morph/api/v1/auth/viewer"),
+      );
+      // Core's own refusal of a bare request (no grant, no same-origin
+      // proof): the point is who answered.
+      expect([401, 403]).toContain(platform.status);
+      expect(platform.headers.has("location")).toBe(false);
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("judges a staff path by the rewritten path, so a subdomain cannot reach a protected page unverified", async () => {
+    const verifyStaff = vi.fn(async () => ({ credentialId: "cred_1" }));
+    const { core, theme, bucket } = mapped({
+      staffPaths: ["/member/staff"],
+      verifyStaff,
+    });
+
+    // `/staff` on the subdomain is the Theme's `/member/staff`.
+    for (const path of ["/staff", "/staff/reports?x=1", "/%73taff", "/staff.json"]) {
+      const res = await core.handleRequest(on(SUB, path));
+      expect(res.status, path).toBe(401);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+    }
+    const post = await core.handleRequest(on(SUB, "/staff", { method: "POST" }));
+    expect(post.status).toBe(401);
+    // The prefixed spelling is not redirected for a write; still guarded.
+    const prefixed = await core.handleRequest(
+      on(SUB, "/member/staff", { method: "POST" }),
+    );
+    expect(prefixed.status).toBe(401);
+    expect(theme.handle).not.toHaveBeenCalled();
+    expect(bucket.get).not.toHaveBeenCalled();
+    expect(verifyStaff).not.toHaveBeenCalled();
+
+    // The sign-in returns to the address the visitor asked for, on this host.
+    const navigation = await core.handleRequest(
+      on(SUB, "/staff/reports?x=1", { headers: { "sec-fetch-mode": "navigate" } }),
+    );
+    expect(navigation.status).toBe(303);
+    const begin = new URL(navigation.headers.get("location")!);
+    expect(begin.origin + begin.pathname).toBe(
+      `https://${SUB}/__morph/staff-auth/begin`,
+    );
+    expect(begin.searchParams.get("return")).toBe("/staff/reports?x=1");
+
+    // A verified grant for this host reaches the rewritten page, privately.
+    const allowed = await core.handleRequest(
+      on(SUB, "/staff/reports?x=1", {
+        headers: { cookie: "__Host-morph-staff=grant-token" },
+      }),
+    );
+    expect(allowed.status).toBe(200);
+    expect(verifyStaff).toHaveBeenCalledWith("grant-token", "sf_1", SUB);
+    expect(asked(theme).target).toBe(`${SUB}/member/staff/reports?x=1`);
+    expect(allowed.headers.get("cache-control")).toBe("private, no-store");
+
+    // The rest of the subtree is public, and needs no grant.
+    verifyStaff.mockClear();
+    expect((await core.handleRequest(on(SUB, "/profile"))).status).toBe(200);
+    expect(asked(theme).target).toBe(`${SUB}/member/profile`);
+    expect(verifyStaff).not.toHaveBeenCalled();
+  });
+
+  it("guards a wholly protected mapped subtree at the subdomain's root, files included", async () => {
+    const { core, theme, bucket } = mapped({ staffPaths: ["/member"] });
+    for (const path of ["/", "/profile", "/logo.png", "/member/logo.png"]) {
+      expect((await core.handleRequest(on(SUB, path))).status, path).toBe(401);
+    }
+    expect(theme.handle).not.toHaveBeenCalled();
+    expect(bucket.get).not.toHaveBeenCalled();
+    // A file outside the protected subtree is still the store's public file.
+    expect((await core.handleRequest(on(SUB, "/assets/app.js"))).status).toBe(200);
+  });
+
+  it("serves the release's files where they are: a root file unprefixed, a subtree file with or without the prefix", async () => {
+    const { core, theme, bucket, listServedRouteMappings } = mapped();
+
+    // `/assets/app.js` is the store's file on every host (an exact hit).
+    const root = await core.handleRequest(on(SUB, "/assets/app.js?v=1"));
+    expect(root.status).toBe(200);
+    expect(bucket.get).toHaveBeenLastCalledWith(
+      `${PREFIX}/runtime/client/assets/app.js`,
+    );
+
+    // A file of the mapped subtree: at the subdomain's root through the
+    // rewrite, and at its full path directly, with no redirect hop.
+    const bare = await core.handleRequest(on(SUB, "/logo.png"));
+    expect(bare.status).toBe(200);
+    expect(bucket.get).toHaveBeenLastCalledWith(
+      `${PREFIX}/runtime/client/member/logo.png`,
+    );
+    const prefixed = await core.handleRequest(on(SUB, "/member/logo.png"));
+    expect(prefixed.status).toBe(200);
+    expect(prefixed.headers.has("location")).toBe(false);
+
+    // The main host keeps serving the same file where the pages link it.
+    const main = await core.handleRequest(on(HOST, "/member/logo.png"));
+    expect(main.status).toBe(200);
+    expect(main.headers.has("location")).toBe(false);
+    expect(listServedRouteMappings).not.toHaveBeenCalled();
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("applies the same rule to an asset-only Astro release", async () => {
+    const { core, theme } = mapped({
+      astroThemes: true,
+      manifestJson: staticAstroManifest(),
+    });
+    const home = await core.handleRequest(on(SUB, "/"));
+    expect(home.status).toBe(200);
+    expect(await home.text()).toBe(MEMBER_HTML);
+    expect((await core.handleRequest(on(SUB, "/assets/app.js"))).status).toBe(200);
+    expect((await core.handleRequest(on(SUB, "/logo.png"))).status).toBe(200);
+    expect((await core.handleRequest(on(SUB, "/missing"))).status).toBe(404);
+
+    const back = await core.handleRequest(on(SUB, "/member/index.html"));
+    expect(back.status).toBe(301);
+    expect(back.headers.get("location")).toBe(`https://${SUB}/index.html`);
+    expect(await (await core.handleRequest(on(SUB, "/index.html"))).text()).toBe(
+      MEMBER_HTML,
+    );
+
+    const main = await core.handleRequest(on(HOST, "/member"));
+    expect(main.status).toBe(301);
+    expect(main.headers.get("location")).toBe(`https://${SUB}/`);
+    expect(await (await core.handleRequest(on(HOST, "/"))).text()).toBe(HOME_HTML);
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+
+  it("changes nothing for a store with no page subdomain", async () => {
+    for (const options of [{ mappings: [] }, { listing: false }]) {
+      const { core, theme } = mapped(options);
+      const res = await core.handleRequest(on(HOST, "/member/profile?x=1"));
+      expect(res.status).toBe(200);
+      expect(res.headers.has("location")).toBe(false);
+      expect(asked(theme).target).toBe(`${HOST}/member/profile?x=1`);
+    }
+  });
+
+  it("ignores a route path that could never be mapped, serving the host as an ordinary one", async () => {
+    const { core, theme } = mapped({
+      mappings: [{ hostname: SUB, routePath: "/api" }],
+    });
+    expect((await core.handleRequest(on(SUB, "/profile"))).status).toBe(200);
+    expect(asked(theme).target).toBe(`${SUB}/profile`);
+    expect((await core.handleRequest(on(HOST, "/api/x"))).status).toBe(200);
+    expect(asked(theme).target).toBe(`${HOST}/api/x`);
+  });
+
+  it("never reads mappings for a host that is not the store's, a preview host included", async () => {
+    const { core, theme, listServedRouteMappings } = mapped();
+    for (const host of [
+      `pv-${"0".repeat(32)}.preview.morph.example`,
+      "other.example.com",
+    ]) {
+      const res = await core.handleRequest(on(host, "/member/profile"));
+      expect(res.status).toBe(404);
+      expect(res.headers.has("location")).toBe(false);
+    }
+    expect(listServedRouteMappings).not.toHaveBeenCalled();
+    expect(theme.handle).not.toHaveBeenCalled();
+  });
+});
