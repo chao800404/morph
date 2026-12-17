@@ -1,9 +1,6 @@
 import { parse } from "@babel/parser";
 import { astroRouteRegistry } from "../compiler/astro-route-registry";
-import {
-  astroStaticCollectionRouteMap,
-  astroStaticPagePaths,
-} from "../compiler/astro-static-page-paths";
+import { astroStaticPagePaths } from "../compiler/astro-static-page-paths";
 import {
   parseAstroTemplate,
   type AstroParserBinding,
@@ -63,19 +60,13 @@ export async function validateStaticSources(
   files: readonly { path: string; content: string }[],
 ) {
   if (!staticAstroConfig(files)) return;
+  // Every dynamic page that passes is a collection route or a named-param
+  // template, and either may export `getStaticPaths`.
   astroStaticPagePaths(files);
-  const collectionRoutes = astroStaticCollectionRouteMap(files);
-  const dynamicCollectionFiles = new Set<string>();
-  if (collectionRoutes.size > 0) {
-    const registry = astroRouteRegistry(files);
-    for (const route of registry.routes) {
-      if (
-        route.dynamic &&
-        !route.isEndpoint &&
-        collectionRoutes.has(decodeURIComponent(route.path))
-      ) {
-        dynamicCollectionFiles.add(route.sourcePath);
-      }
+  const dynamicRouteFiles = new Set<string>();
+  for (const route of astroRouteRegistry(files).routes) {
+    if (route.dynamic && !route.isEndpoint) {
+      dynamicRouteFiles.add(route.sourcePath);
     }
   }
   for (const { path, content } of files) {
@@ -88,7 +79,7 @@ export async function validateStaticSources(
       attributes.some((attribute) => attribute[2] === "server:defer") ||
       (frontmatterInner &&
         !staticFrontmatter(content.slice(...frontmatterInner), {
-          allowGetStaticPaths: dynamicCollectionFiles.has(path),
+          allowGetStaticPaths: dynamicRouteFiles.has(path),
         }))
     ) {
       throw Error("ASTRO_STATIC_SOURCE_UNSUPPORTED: " + path);

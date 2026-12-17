@@ -114,16 +114,257 @@ describe("static Astro collection dynamic routes", () => {
     expect(paths.sort()).toEqual(["/plain", "/works"]);
   });
 
-  it("still refuses an undeclared dynamic route", () => {
-    const files = staticCollectionFiles([
-      {
-        path: "src/pages/blog/[slug].astro",
-        content: "---\nexport function getStaticPaths() { return []; }\n---\n<p />\n",
-      },
-    ]);
+  const DYNAMIC_PAGE =
+    "---\nexport function getStaticPaths() { return []; }\n---\n<p />\n";
+  const withPages = (...paths: string[]) =>
+    staticCollectionFiles(
+      paths.map((path) => ({ path, content: DYNAMIC_PAGE })),
+    );
+
+  it.each([
+    "src/pages/docs/[...slug].astro",
+    "src/pages/works2/[slug]-x.astro",
+    "src/pages/works2/pre-[slug].astro",
+    "src/pages/works2/[a][b].astro",
+    "src/pages/api/[id].ts",
+  ])("still refuses the rest, mixed or endpoint route %s", (path) => {
     expect(() =>
-      astroStaticPagePaths(files, { cases: [...SEALED_CASES] }),
+      astroStaticPagePaths(withPages(path), { cases: [...SEALED_CASES] }),
     ).toThrow(/ASTRO_STATIC_ROUTE_UNSUPPORTED/);
+  });
+
+  it("admits a named-param route that is not a collection route, with the pages one build emitted", () => {
+    const files = withPages(
+      "src/pages/posts/[id].astro",
+      "src/pages/blog/[year]/[slug].astro",
+    );
+    const sealed = { cases: [...SEALED_CASES] };
+    // Before the build nothing is known of such a route's pages.
+    expect(astroStaticPagePaths(files, sealed).sort()).toEqual(
+      ["/plain", "/works", "/works/a", "/works/案例二"].sort(),
+    );
+    expect(
+      astroStaticPagePaths(files, sealed, [
+        "/posts/hello",
+        "/blog/2026/清水模",
+      ]).sort(),
+    ).toEqual(
+      [
+        "/plain",
+        "/works",
+        "/works/a",
+        "/works/案例二",
+        "/posts/hello",
+        "/blog/2026/清水模",
+      ].sort(),
+    );
+  });
+
+  it.each([
+    // No template of the Theme has this shape.
+    "/rogue/page",
+    "/posts",
+    "/posts/a/b",
+    "/blog/2026",
+    // A literal segment is matched exactly, never folded.
+    "/Posts/hello",
+    // One plain NFC segment per param.
+    "/posts/",
+    "/posts/hello/",
+    "/posts/a.html",
+    "/posts/.hidden",
+    "/posts/a%2Fb",
+    "/posts/cafe\u0301",
+    "posts/hello",
+  ])("refuses the emitted page %s", (page) => {
+    const files = withPages(
+      "src/pages/posts/[id].astro",
+      "src/pages/blog/[year]/[slug].astro",
+    );
+    expect(() =>
+      astroStaticPagePaths(files, { cases: [...SEALED_CASES] }, [page]),
+    ).toThrow(/^ASTRO_STATIC_UNREGISTERED_HTML: /);
+  });
+
+  it("refuses an emitted page that collides with a static page or another emitted page, folded as slugs are", () => {
+    const files = withPages("src/pages/[page].astro", "src/pages/posts/[id].astro");
+    const sealed = { cases: [] };
+    for (const pages of [
+      ["/plain"],
+      ["/PLAIN"],
+      ["/works"],
+      ["/404"],
+      ["/index"],
+      ["/posts/STRASSE", "/posts/straße"],
+      ["/posts/a", "/posts/a"],
+    ]) {
+      expect(() => astroStaticPagePaths(files, sealed, pages)).toThrow(
+        /^ASTRO_STATIC_UNREGISTERED_HTML: /,
+      );
+    }
+    expect(
+      astroStaticPagePaths(files, sealed, ["/about", "/posts/straße"]).sort(),
+    ).toEqual(["/plain", "/works", "/about", "/posts/straße"].sort());
+  });
+
+  it("keeps a collection route's pages exactly its sealed entries, whatever another template would match", () => {
+    // `/[section]/[slug]` also matches `/works/draft-c`.
+    const files = withPages("src/pages/[section]/[slug].astro");
+    const sealed = { cases: [...SEALED_CASES] };
+    expect(() =>
+      astroStaticPagePaths(files, sealed, ["/works/draft-c"]),
+    ).toThrow(/^ASTRO_STATIC_UNREGISTERED_HTML: \/works\/draft-c$/);
+    expect(astroStaticPagePaths(files, sealed, ["/news/first"])).toContain(
+      "/news/first",
+    );
+  });
+
+  it("refuses two dynamic pages of one shape", () => {
+    expect(() =>
+      astroStaticPagePaths(
+        withPages("src/pages/posts/[id].astro", "src/pages/posts/[slug].astro"),
+      ),
+    ).toThrow(/ASTRO_STATIC_ROUTE_UNSUPPORTED/);
+    // A second file in the place of a collection route would widen it.
+    expect(() =>
+      astroStaticPagePaths(withPages("src/pages/works/[id].astro")),
+    ).toThrow(/ASTRO_STATIC_ROUTE_UNSUPPORTED/);
+  });
+
+  it("keeps a declared collection path for its proven route alone", () => {
+    // Declared at /works/[slug], but nothing loads it with morphLoader.
+    const unproven = (extra: string[]) =>
+      withPages(...extra).map((file) =>
+        file.path === "src/content.config.ts"
+          ? { ...file, content: "export const collections = {};\n" }
+          : file,
+      );
+    expect(() => astroStaticPagePaths(unproven([]))).toThrow(
+      /ASTRO_STATIC_ROUTE_UNSUPPORTED: src\/pages\/works\/\[slug\]\.astro/,
+    );
+    // Nor may another template emit a page under it.
+    const files = unproven(["src/pages/[section]/[slug].astro"]).filter(
+      (file) => file.path !== "src/pages/works/[slug].astro",
+    );
+    expect(() =>
+      astroStaticPagePaths(files, { cases: [] }, ["/works/a"]),
+    ).toThrow(/^ASTRO_STATIC_UNREGISTERED_HTML: \/works\/a$/);
+  });
+
+  it("holds a static release to 500 pages and says how many the build had", () => {
+    const files = withPages("src/pages/posts/[id].astro");
+    // `/plain` and `/works` are the Theme's two static pages.
+    const emitted = (count: number) =>
+      Array.from({ length: count }, (_, index) => `/posts/p-${index}`);
+    expect(astroStaticPagePaths(files, { cases: [] }, emitted(498))).toHaveLength(
+      500,
+    );
+    expect(() => astroStaticPagePaths(files, { cases: [] }, emitted(499))).toThrow(
+      /^ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站最多支援 500 個頁面，本次建置共 501 頁。/,
+    );
+    // Sealed collection entries count toward the same cap.
+    expect(() =>
+      astroStaticPagePaths(staticCollectionFiles(), {
+        cases: Array.from({ length: 499 }, (_, index) => ({
+          slug: `c-${index}`,
+          data: {},
+        })),
+      }),
+    ).toThrow(/^ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: .*501 頁/);
+  });
+
+  it("answers a layout read under a named-param template with that template's sealed layout, and nothing else", async () => {
+    const files = withPages(
+      "src/pages/posts/[id].astro",
+      "src/pages/誌/[year]/[slug].astro",
+    );
+    const base = sealedSnapshot([]);
+    const snapshot = {
+      ...base,
+      documents: [
+        ...base.documents,
+        {
+          item: {
+            id: "item-layout",
+            publicationId: base.publicationId,
+            itemType: "template" as const,
+            contentId: "layout-1",
+            revisionId: "rev-layout-1",
+            metadata: { templateType: "layout" as const },
+          },
+          document: {
+            version: 1,
+            sections: [
+              {
+                id: "header",
+                type: "Header",
+                enabled: true,
+                props: { brand: "TEMPLATE-LAYOUT-BRAND" },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const sealed = await createNativePrerenderContent(
+      snapshot as never,
+      astroRouteRegistry(files),
+      { files },
+    );
+    expect(Object.keys(sealed.scoped?.layoutTemplates ?? {}).sort()).toEqual([
+      "/%E8%AA%8C/[year]/[slug]",
+      "/posts/[id]",
+    ]);
+    const layoutRead = (path: string) =>
+      answerSealedScopedRead(
+        sealed,
+        { scope: "layout", layout: "default", path },
+        "NOT_SEALED",
+      );
+    for (const path of [
+      "/posts/hello",
+      "/posts/%E6%B8%85%E6%B0%B4%E6%A8%A1",
+      "/%E8%AA%8C/2026/first",
+    ]) {
+      const answer = layoutRead(path);
+      expect("content" in answer && JSON.stringify(answer.content)).toContain(
+        "TEMPLATE-LAYOUT-BRAND",
+      );
+    }
+    // The page-only and merged reads of such a path stay refused: it has no
+    // Page Document, and no static page's is answered in its place.
+    expect(
+      answerSealedScopedRead(
+        sealed,
+        { scope: "page", path: "/posts/hello" },
+        "NOT_SEALED",
+      ),
+    ).toEqual({ refused: "NOT_SEALED" });
+    expect(answerSealedContentRead(sealed, "/posts/hello")).toEqual({
+      refused: expect.stringMatching(/^NATIVE_PRERENDER_PATH_NOT_SEALED: /),
+    });
+    // No fallback for a path of no template's shape.
+    for (const path of [
+      "/unrelated/hello",
+      "/posts",
+      "/posts/",
+      "/posts/a/b",
+      "/Posts/hello",
+      "/posts/[id]/x",
+      "/%E8%AA%8C/2026",
+    ]) {
+      expect(layoutRead(path)).toEqual({ refused: "NOT_SEALED" });
+    }
+  });
+
+  it("seals no template layout for a Theme without such a route", async () => {
+    const files = staticCollectionFiles();
+    const sealed = await createNativePrerenderContent(
+      sealedSnapshot([]) as never,
+      astroRouteRegistry(files),
+      { files },
+    );
+    expect(sealed.scoped && "layoutTemplates" in sealed.scoped).toBe(false);
   });
 
   it("still refuses a declared collection path when content.config.ts does not load it with morphLoader", () => {

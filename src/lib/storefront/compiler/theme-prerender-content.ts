@@ -16,7 +16,10 @@ import {
   storefrontCollectionRead,
   type StorefrontCollectionsContent,
 } from "../collections/collection-read";
-import { astroCollectionExpandedPaths } from "./astro-static-page-paths";
+import {
+  astroCollectionExpandedPaths,
+  astroNonCollectionDynamicTemplates,
+} from "./astro-static-page-paths";
 import { normalizeRoutePath } from "../theme-template-routes";
 import type { ThemeRouteRegistry } from "./theme-route-registry";
 import { isStaticPageRoute, themePrerenderOptions } from "./theme-prerender";
@@ -36,6 +39,15 @@ export const THEME_PRERENDER_CONTENT_FILE =
 export type SealedScopedContent = Readonly<{
   page: Readonly<Record<string, StorefrontContentResult>>;
   layout: Readonly<Record<string, StorefrontContentResult>>;
+  /**
+   * The layout content of each named-param route template of an Astro Theme
+   * that is not a Morph collection route, by template (`"/posts/[id]"`). The
+   * pages such a template emits are known only once the build has run, so a
+   * layout read for a path of the template's shape (`"/posts/a"`) is answered
+   * with the template's. Layout only: such a path has no Page Document, and
+   * its page-only and merged reads stay refused.
+   */
+  layoutTemplates?: Readonly<Record<string, StorefrontContentResult>>;
 }>;
 
 /**
@@ -262,12 +274,36 @@ export function answerSealedScopedRead(
   if (byPath && Object.hasOwn(byPath, read.path)) {
     return { content: byPath[read.path]! };
   }
-  return {
-    refused:
-      sealed.unavailable && Object.hasOwn(sealed.unavailable, read.path)
-        ? sealed.unavailable[read.path]!
-        : notSealed,
-  };
+  if (sealed.unavailable && Object.hasOwn(sealed.unavailable, read.path)) {
+    return { refused: sealed.unavailable[read.path]! };
+  }
+  if (read.scope === "layout") {
+    // A path of a named-param template's shape reads that template's layout:
+    // the same literal segments, and one segment for each `[param]`.
+    const segments = read.path.split("/");
+    const template = (templates: Readonly<Record<string, unknown>>) =>
+      Object.keys(templates).find((key) => {
+        const parts = key.split("/");
+        return (
+          key.includes("[") &&
+          parts.length === segments.length &&
+          parts.every((part, index) =>
+            /^\[[A-Za-z_][A-Za-z0-9_]*\]$/.test(part)
+              ? segments[index] !== ""
+              : part === segments[index],
+          )
+        );
+      });
+    const sealedTemplate = template(scoped.layoutTemplates ?? {});
+    if (sealedTemplate !== undefined) {
+      return { content: scoped.layoutTemplates![sealedTemplate]! };
+    }
+    const unavailableTemplate = template(sealed.unavailable ?? {});
+    if (unavailableTemplate !== undefined) {
+      return { refused: sealed.unavailable![unavailableTemplate]! };
+    }
+  }
+  return { refused: notSealed };
 }
 
 /** What a native build's merged read refuses a path it did not seal with. */
@@ -466,10 +502,36 @@ export async function createNativePrerenderContent(
       }
     }
   }
+  // A named-param page that is not a collection route (`posts/[id].astro`)
+  // emits paths only the build knows. Its template's layout is sealed under
+  // the template itself, and `answerSealedScopedRead` answers a layout read
+  // of that shape with it. No Page Document is sealed for such a path.
+  const layoutTemplates: Record<string, StorefrontContentResult> = {};
+  for (const template of astroNonCollectionDynamicTemplates(
+    options?.files ?? [],
+  )) {
+    const key = template
+      .split("/")
+      .map((segment) =>
+        segment.startsWith("[")
+          ? segment
+          : new URL("/" + segment, "http://astro.invalid").pathname.slice(1),
+      )
+      .join("/");
+    try {
+      layoutTemplates[key] = await resolve(key, "layout");
+    } catch (error) {
+      unavailable[key] = error instanceof Error ? error.message : String(error);
+    }
+  }
   return {
     content,
     unavailable,
-    scoped: { page, layout },
+    scoped: {
+      page,
+      layout,
+      ...(Object.keys(layoutTemplates).length ? { layoutTemplates } : {}),
+    },
     ...(snapshot.collections ? { collections: snapshot.collections } : {}),
   };
 }
