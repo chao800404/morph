@@ -4,6 +4,7 @@ import { sandboxPackAware } from "@/lib/storefront/compiler/sandbox-file-sink.te
 import { collectNativeAstroArtifact } from "../theme-framework/astro-native-build";
 import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
 import {
+  SITE_SECRETS_DIR_COMMAND,
   SandboxWranglerThemeWorkerDeployer,
   wranglerDeployConfig,
 } from "../service/sandbox-wrangler-theme-worker-deployer";
@@ -19,6 +20,9 @@ import type {
   SiteBindingDeclaration,
 } from "./site-binding-types";
 import type { SiteSecretSource } from "./site-secret-source";
+import { CORE_SELF, CORE_SELF_RAW } from "./site-binding.test-support";
+import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
+import { serializeMorphSelfResources } from "./morph-self-resources";
 
 /**
  * Theme-owned bindings, admission (theme-owned-bindings-plan §3 a, c, d):
@@ -341,6 +345,7 @@ describe("the deployment plan of a build with site bindings", () => {
       manifest: manifest(SHOUZHUO_DECLARATION),
       workerConfig: WORKER_CONFIG,
       siteBindings: RESOLVED,
+      selfResources: CORE_SELF_RAW,
     });
     expect(result).toMatchObject({
       success: true,
@@ -372,6 +377,7 @@ describe("the deployment plan of a build with site bindings", () => {
         manifest: manifest({ ...SHOUZHUO_DECLARATION, bindings: [{ name: "Q", type: "queue" }] }),
         workerConfig: WORKER_CONFIG,
         siteBindings: RESOLVED,
+        selfResources: CORE_SELF_RAW,
       }),
     ).toMatchObject({ success: false, reason: "SITE_BINDING_INVALID" });
   });
@@ -391,6 +397,7 @@ describe("the deployment plan of a build with site bindings", () => {
         manifest: manifest(SHOUZHUO_DECLARATION),
         workerConfig: WORKER_CONFIG,
         siteBindings: RESOLVED,
+        selfResources: CORE_SELF_RAW,
       }),
     ).toMatchObject({ success: false, reason: "SITE_BINDING_INVALID" });
   });
@@ -410,6 +417,7 @@ describe("the deployment plan of a build with site bindings", () => {
         manifest: manifest(),
         workerConfig: WORKER_CONFIG,
         siteBindings: RESOLVED,
+        selfResources: CORE_SELF_RAW,
       }),
     ).toMatchObject({ success: false, reason: "SITE_BINDING_INVALID" });
   });
@@ -423,6 +431,7 @@ describe("the deployment plan of a build with site bindings", () => {
           manifest: manifest(SHOUZHUO_DECLARATION),
           workerConfig: { ...WORKER_CONFIG, [key]: [{ binding: "X", name: "X" }] },
           siteBindings: RESOLVED,
+          selfResources: CORE_SELF_RAW,
         }),
         key,
       ).toMatchObject({ success: false, reason: "FORBIDDEN_BINDING" });
@@ -450,6 +459,7 @@ function sitePlan(): ThemeWorkerDeploymentRequest["plan"] {
     manifest: manifest(SHOUZHUO_DECLARATION),
     workerConfig: WORKER_CONFIG,
     siteBindings: RESOLVED,
+    selfResources: CORE_SELF_RAW,
   });
   if (!planned.success) throw new Error(planned.message);
   return planned.plan;
@@ -460,6 +470,8 @@ function harness(options: {
   listed?: string;
   failDeploy?: string;
   noSource?: boolean;
+  /** The container has no /dev/shm: mktemp falls back to the temp directory. */
+  noShm?: boolean;
 }) {
   const writes = new Map<string, string>();
   const commands: string[] = [];
@@ -477,6 +489,11 @@ function harness(options: {
       }
       if (/ secret list /.test(command)) {
         return { success: true, exitCode: 0, stdout: options.listed ?? "[]", stderr: "" };
+      }
+      if (command === SITE_SECRETS_DIR_COMMAND) {
+        return options.noShm
+          ? { success: true, exitCode: 0, stdout: "/tmp/morph-site-secrets.Ab12Cd34Ef\n", stderr: "" }
+          : { success: true, exitCode: 0, stdout: "/dev/shm/morph-site-secrets.Zy98Xw76Vu\n", stderr: "" };
       }
       return { success: true, exitCode: 0, stdout: "Current Version ID: 0123abcd-0000", stderr: "" };
     }),
@@ -559,12 +576,13 @@ describe("deploying a plan with site secrets", () => {
     const secretFiles = [...writes.keys()].filter((path) => path.startsWith("/dev/shm/"));
     expect(secretFiles).toHaveLength(1);
     const secretFile = secretFiles[0]!;
-    expect(secretFile).toMatch(/^\/dev\/shm\/morph-site-secrets-[0-9a-f]{32}\.json$/);
+    expect(secretFile).toBe("/dev/shm/morph-site-secrets.Zy98Xw76Vu/secrets.json");
+    expect(commands).toContain(`chmod 600 '${secretFile}'`);
     // JSON, never dotenv: wrangler expands $VAR in a dotenv file.
     expect(JSON.parse(writes.get(secretFile)!)).toEqual(SECRET_VALUES);
     const deploy = commands.find((command) => / deploy /.test(command))!;
     expect(deploy).toContain(`--secrets-file ${secretFile}`);
-    expect(commands.indexOf(`rm -f ${secretFile}`)).toBeGreaterThan(commands.indexOf(deploy));
+    expect(commands.indexOf(`rm -rf '/dev/shm/morph-site-secrets.Zy98Xw76Vu'`)).toBeGreaterThan(commands.indexOf(deploy));
     // Artifact scan: nothing else written into the container holds a value.
     for (const [path, content] of writes) {
       if (path === secretFile) continue;
@@ -613,7 +631,7 @@ describe("deploying a plan with site secrets", () => {
       expect(surfaced).not.toContain(value);
     }
     // The file is removed even when the deploy fails.
-    expect(commands.some((command) => /^rm -f \/dev\/shm\/morph-site-secrets-/.test(command))).toBe(true);
+    expect(commands).toContain(`rm -rf '/dev/shm/morph-site-secrets.Zy98Xw76Vu'`);
   });
 
   it("deletes the Worker's secrets the build no longer declares, never a MORPH_ one", async () => {
@@ -640,5 +658,132 @@ describe("deploying a plan with site secrets", () => {
       reason: "DEPLOY_ERROR",
       message: expect.stringContaining("SITE_SECRET_CLEANUP_FAILED"),
     });
+  });
+});
+
+describe("the plan's deny lock on resolved bindings", () => {
+  const plan = (overrides: Partial<Parameters<typeof planThemeWorkerDeployment>[0]>) =>
+    planThemeWorkerDeployment({
+      target: "production",
+      storefrontId: "sf1",
+      manifest: manifest(SHOUZHUO_DECLARATION),
+      workerConfig: WORKER_CONFIG,
+      siteBindings: RESOLVED,
+      selfResources: CORE_SELF_RAW,
+      ...overrides,
+    });
+
+  it("refuses every plan that binds a resource when Core's self list is missing", () => {
+    expect(plan({ selfResources: undefined })).toMatchObject({
+      success: false,
+      reason: "SITE_BINDING_DENIED",
+    });
+    expect(plan({ selfResources: "not json" })).toMatchObject({
+      success: false,
+      reason: "SITE_BINDING_DENIED",
+    });
+  });
+
+  it("refuses a mapping edited to point at Core's own D1, KV, R2 or rate limit", () => {
+    // Core's list in the shapes a real mapping has, so only the deny lock
+    // can refuse them.
+    const self = {
+      ...CORE_SELF,
+      d1Ids: ["99999999-2222-4333-8444-555555555555"],
+      d1Names: ["morph-d1-global"],
+      kvIds: ["d59ec872d59ec872d59ec872d59ec872"],
+      r2Names: ["morph-r2-global"],
+      ratelimitNamespaceIds: ["900001"],
+    };
+    const selfResources = serializeMorphSelfResources(self);
+    const edited = (patch: (binding: (typeof RESOLVED)[number]) => (typeof RESOLVED)[number]) =>
+      RESOLVED.map(patch);
+    expect(plan({ selfResources })).toMatchObject({ success: true });
+    for (const siteBindings of [
+      edited((b) => (b.type === "d1" ? { ...b, databaseId: self.d1Ids[0]! } : b)),
+      edited((b) => (b.type === "d1" ? { ...b, databaseName: self.d1Names[0]! } : b)),
+      edited((b) => (b.type === "kv" ? { ...b, namespaceId: self.kvIds[0]! } : b)),
+      edited((b) => (b.type === "r2" ? { ...b, bucketName: self.r2Names[0]! } : b)),
+      edited((b) => (b.type === "ratelimit" ? { ...b, namespaceId: self.ratelimitNamespaceIds[0]! } : b)),
+    ]) {
+      expect(plan({ siteBindings, selfResources })).toMatchObject({
+        success: false,
+        reason: "SITE_BINDING_DENIED",
+      });
+    }
+  });
+
+  it("passes the site's own resources", () => {
+    expect(plan({})).toMatchObject({ success: true });
+  });
+});
+
+describe("a native build that declares nothing", () => {
+  it.each([NATIVE_ASTRO_COMPILER_ID])(
+    "still cleans the Worker's site secrets in production (%s)",
+    (compilerId) => {
+      const planned = planThemeWorkerDeployment({
+        target: "production",
+        storefrontId: "sf1",
+        manifest: { ...manifest(), compilerId } as CanonicalThemeBuildManifest,
+        workerConfig: WORKER_CONFIG,
+      });
+      expect(planned).toMatchObject({ success: true, plan: { site: { bindings: [], secretNames: [] } } });
+    },
+  );
+
+  it("removes every non-Morph secret a previous build left, binding and injecting nothing", async () => {
+    const { deployer, commands, reads, writes } = harness({
+      listed: enc([
+        { name: "ANTHROPIC_API_KEY", type: "secret_text" },
+        { name: "MORPH_SERVER_KEY", type: "secret_text" },
+      ]),
+    });
+    const planned = planThemeWorkerDeployment({
+      target: "production",
+      storefrontId: "sf1",
+      manifest: { ...manifest(), compilerId: NATIVE_ASTRO_COMPILER_ID } as CanonicalThemeBuildManifest,
+      workerConfig: WORKER_CONFIG,
+    });
+    if (!planned.success) throw new Error(planned.message);
+    expect(await deployer.deploy({ ...deployRequest(), plan: planned.plan })).toMatchObject({ success: true });
+    expect(reads).toEqual([]);
+    expect(commands).not.toContain(SITE_SECRETS_DIR_COMMAND);
+    expect(commands.find((command) => / deploy /.test(command))).not.toContain("--secrets-file");
+    expect(commands.filter((command) => / secret delete /.test(command))).toEqual([
+      expect.stringMatching(/ secret delete ANTHROPIC_API_KEY --name morph-theme-sf1 /),
+    ]);
+    const config = JSON.parse([...writes].find(([path]) => path.endsWith("/wrangler.json"))![1]);
+    expect(config).not.toHaveProperty("d1_databases");
+  });
+});
+
+describe("the secrets file without /dev/shm", () => {
+  it("falls back to a fresh private temp directory, removed after the deploy", async () => {
+    const { deployer, writes, commands } = harness({ noShm: true });
+    expect(await deployer.deploy(deployRequest())).toMatchObject({ success: true });
+    const file = "/tmp/morph-site-secrets.Ab12Cd34Ef/secrets.json";
+    expect(JSON.parse(writes.get(file)!)).toEqual(SECRET_VALUES);
+    expect(commands).toContain(`chmod 600 '${file}'`);
+    const deploy = commands.findIndex((command) => / deploy /.test(command));
+    expect(commands[deploy]).toContain(`--secrets-file ${file}`);
+    expect(commands.indexOf(`rm -rf '/tmp/morph-site-secrets.Ab12Cd34Ef'`)).toBeGreaterThan(deploy);
+  });
+
+  it("refuses, writing no value, when no private directory can be made", async () => {
+    const { deployer, writes, session } = harness({});
+    const exec = session.exec.getMockImplementation()!;
+    session.exec.mockImplementation(async (command: string) =>
+      command === SITE_SECRETS_DIR_COMMAND
+        ? { success: false, exitCode: 1, stdout: "", stderr: "mktemp: failed" }
+        : exec(command),
+    );
+    expect(await deployer.deploy(deployRequest())).toMatchObject({
+      success: false,
+      message: expect.stringContaining("SITE_SECRETS_FILE_UNAVAILABLE"),
+    });
+    for (const content of writes.values()) {
+      for (const value of Object.values(SECRET_VALUES)) expect(content).not.toContain(value);
+    }
   });
 });

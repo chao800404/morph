@@ -6,8 +6,10 @@ import {
   resolveSiteBindings,
   type ResolveSiteBindingsInput,
   type SiteBindingResolution,
+  type SiteBindingRefusal,
   type SiteBindingResolverDeps,
 } from "./site-binding-resolver";
+import type { ResolvedSiteBinding, SiteBindingDeclaration } from "./site-binding-types";
 import {
   createSiteResourceCloudflareApi,
   type SiteResourceCloudflareApi,
@@ -40,4 +42,42 @@ export function serverSiteBindingDeps(): SiteBindingResolverDeps {
 /** What publish calls: declaration → resolved bindings, provisioning what is missing. */
 export function resolveServerSiteBindings(input: ResolveSiteBindingsInput): Promise<SiteBindingResolution> {
   return resolveSiteBindings(input, serverSiteBindingDeps());
+}
+
+/**
+ * A resolver refusal, thrown to the release reconciler's port with its code
+ * (`SITE_BINDING_UNMAPPED`, `SITE_BINDING_DENIED`, ...), so a publish names
+ * the reason. The message names bindings and resources, never a secret.
+ */
+export class SiteBindingResolutionError extends Error {
+  readonly code: SiteBindingRefusal["code"];
+  constructor(refusal: SiteBindingRefusal) {
+    super(`${refusal.code}: ${refusal.message}`);
+    this.name = "SiteBindingResolutionError";
+    this.code = refusal.code;
+  }
+}
+
+/**
+ * The release reconciler's site-binding ports: the resolver (publish
+ * provisions, a rollback only binds what is mapped) and Core's self list for
+ * the plan's deny lock.
+ */
+export function serverReleaseSiteBindingPorts(): {
+  resolveSiteBindings(args: {
+    storefrontId: string;
+    environment: "publish";
+    declaration: SiteBindingDeclaration;
+    provision: boolean;
+  }): Promise<readonly ResolvedSiteBinding[]>;
+  morphSelfResources: unknown;
+} {
+  return {
+    resolveSiteBindings: async (args) => {
+      const resolution = await resolveServerSiteBindings(args);
+      if (!resolution.ok) throw new SiteBindingResolutionError(resolution);
+      return resolution.bindings;
+    },
+    morphSelfResources: (env as unknown as Record<string, unknown>)[MORPH_SELF_RESOURCES_VAR],
+  };
 }

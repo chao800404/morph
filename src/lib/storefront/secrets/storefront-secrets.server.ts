@@ -22,8 +22,10 @@ import {
  *
  * Server-only. No server function, route or DTO returns a value or its
  * ciphertext; `storefront-secret-exposure.test.ts` enumerates the importers
- * of this module and of the DAL to keep it that way. Theme Workers get
- * nothing from here yet (that is the deploy-time injection of PR-B).
+ * of this module and of the DAL to keep it that way. A Theme Worker gets
+ * only the `site` secrets its build declares, at deploy, through
+ * `readSiteSecretsForDeploy` (the deployer's memory-backed secrets file,
+ * never a build input, artifact or response).
  */
 
 export type SecretServiceDeps = {
@@ -140,4 +142,44 @@ export async function readSecretForPlatform(
     { storefrontId, environment, name },
     keyEnvOf(deps),
   );
+}
+
+const SITE_KIND: StorefrontSecretKind = "site";
+
+/**
+ * The plaintext of the `site` secrets a Theme build declares, for the Theme
+ * Worker deployer alone (`theme-worker-deployer.factory.ts`), which hands
+ * them to Wrangler in a memory-backed secrets file. Only names that hold a
+ * `site` value are returned: a `platform` or `morph-server-key` value is
+ * never given to a Theme, and a declared name missing here refuses the
+ * deployment (`SITE_SECRET_MISSING`).
+ *
+ * Throws `SecretsKeyError` / `SecretDecryptError` like
+ * `readSecretForPlatform`; the deployer refuses then, naming no value.
+ */
+export async function readSiteSecretsForDeploy(
+  storefrontId: string,
+  environment: StorefrontSecretEnvironment,
+  names: readonly string[],
+  deps: SecretServiceDeps = {},
+): Promise<Map<string, string>> {
+  const values = new Map<string, string>();
+  for (const name of new Set(names)) {
+    const sealed = await storefrontSecretDal.readSealed(
+      storefrontId,
+      environment,
+      name,
+      SITE_KIND,
+    );
+    if (!sealed) continue;
+    values.set(
+      name,
+      await decryptSecretValue(
+        sealed,
+        { storefrontId, environment, name },
+        keyEnvOf(deps),
+      ),
+    );
+  }
+  return values;
 }

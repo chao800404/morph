@@ -51,9 +51,17 @@ describe("secrets vault exposure", () => {
     ]);
   });
 
-  it("only the vault server functions use the service", () => {
+  it("only the vault server functions and the Theme Worker deployer use the service", () => {
     expect(importersOf(importing("storefront-secrets\\.server"))).toEqual([
+      "src/lib/storefront/service/theme-worker-deployer.factory.ts",
       "src/server/storefront/storefront-secrets.serverFn.ts",
+    ]);
+  });
+
+  it("only the Theme Worker deployer reads site secrets, for its secrets file", () => {
+    expect(importersOf(/\breadSiteSecretsForDeploy\b/)).toEqual([
+      "src/lib/storefront/secrets/storefront-secrets.server.ts",
+      "src/lib/storefront/service/theme-worker-deployer.factory.ts",
     ]);
   });
 

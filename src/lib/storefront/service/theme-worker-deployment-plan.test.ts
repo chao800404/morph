@@ -860,9 +860,17 @@ describe("the Wrangler key contract's admission boundary", () => {
         ? withPlatformFlags(fixture.mainAt76efa42.production.deployConfig)
         : fixture.mainAt76efa42[target].deployConfig,
     );
-  /** The plan as it was on 76efa42: without the production-only field. */
+  /**
+   * The plan as it was on 76efa42: without the production-only fields. A
+   * native production plan that declares no site binding carries an empty
+   * `site` (the deployer still removes secrets an earlier build declared);
+   * it binds and injects nothing, so the deploy config is unchanged.
+   */
   const historicalPlan = (plan: ThemeWorkerDeploymentPlan) => {
-    const { platformCompatibilityFlags: _platform, ...rest } = plan;
+    const { platformCompatibilityFlags: _platform, site, ...rest } = plan;
+    if (site !== undefined) {
+      expect(site).toEqual({ bindings: [], secretNames: [] });
+    }
     return rest;
   };
 
@@ -1239,8 +1247,14 @@ describe("the Wrangler key contract's admission boundary", () => {
         const {
           native: _native,
           platformCompatibilityFlags: _platform,
+          site,
           ...withoutNative
         } = result.plan;
+        // Production cleans the site secrets an earlier build declared;
+        // Build Preview never touches secrets.
+        expect(site).toEqual(
+          target === "production" ? { bindings: [], secretNames: [] } : undefined,
+        );
         expect(sha256(JSON.stringify(withoutNative))).toBe(
           fixture.mainAt76efa42[target].planSha256,
         );

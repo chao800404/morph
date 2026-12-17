@@ -5,6 +5,7 @@ import {
   checkNativeWranglerConfig,
 } from "../theme-framework/cloudflare-native-build";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
+import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import { nativeProductionAdmission } from "../theme-framework/native-start-proof";
 import { themeWorkerScriptNameForStorefront } from "./theme-runtime.types";
 import {
@@ -12,6 +13,7 @@ import {
   readManifestSiteBindings,
 } from "../site-bindings/site-binding-admission";
 import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
+import { checkResolvedSiteBindingsAllowed } from "../site-bindings/site-binding-resolver";
 
 /**
  * Bindings a Theme Worker may never request.
@@ -137,7 +139,9 @@ export type ThemeWorkerDeploymentPlanFailureReason =
   | "NATIVE_HTML_ASSET_UNAVAILABLE"
   | "CONFLICTING_COMPATIBILITY_FLAG"
   | "SITE_BINDING_UNMAPPED"
-  | "SITE_BINDING_INVALID";
+  | "SITE_BINDING_INVALID"
+  | "SITE_BINDING_DENIED"
+  | "SITE_EMAIL_DOMAIN_NOT_ONBOARDED";
 
 /**
  * Compatibility flags every production Theme Worker is deployed with.
@@ -280,6 +284,13 @@ export function planThemeWorkerDeployment(args: {
    * build that declares a binding is refused (`SITE_BINDING_UNMAPPED`).
    */
   siteBindings?: readonly ResolvedSiteBinding[];
+  /**
+   * Core's generated `MORPH_SELF_RESOURCES` var, raw. Every resolved binding
+   * is held against it once more here (the deny lock at the plan layer), so a
+   * mapping row edited to name Morph's own database is refused at deploy.
+   * Missing or unreadable, a plan that binds a resource is refused.
+   */
+  selfResources?: unknown;
 }): ThemeWorkerDeploymentPlanResult {
   let scriptName: string;
   try {
@@ -431,6 +442,8 @@ export function planThemeWorkerDeployment(args: {
         resolved.message,
       );
     }
+    const denied = checkResolvedSiteBindingsAllowed(resolved, args.selfResources);
+    if (denied) return fail("SITE_BINDING_DENIED", `SITE_BINDING_DENIED: ${denied.message}`);
     site = {
       bindings: resolved,
       secretNames: declared.secrets.map((secret) => secret.name),
@@ -440,6 +453,15 @@ export function planThemeWorkerDeployment(args: {
       "SITE_BINDING_INVALID",
       "SITE_BINDING_UNDECLARED: Morph was given resources for a build that declares none; nothing is bound.",
     );
+  } else if (
+    args.manifest?.compilerId === NATIVE_START_COMPILER_ID ||
+    args.manifest?.compilerId === NATIVE_ASTRO_COMPILER_ID
+  ) {
+    // A native build that declares nothing may follow one that declared
+    // secrets: `wrangler deploy` keeps every secret it is not given, so the
+    // deployer still lists the Worker's secrets and removes the site's
+    // (theme-owned-bindings plan §3 d). Binds nothing, injects nothing.
+    site = { bindings: [], secretNames: [] };
   }
 
   const assetsConfig = args.workerConfig.assets;

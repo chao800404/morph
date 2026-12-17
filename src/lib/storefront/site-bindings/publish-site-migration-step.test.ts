@@ -9,6 +9,7 @@ import {
 import { describeReleaseDeploymentFailure } from "../service/release-deployment-failure";
 import { createPublishSiteMigrationStep } from "./publish-site-migration-step";
 import type { SiteMigrationLedger, SiteMigrationRunner } from "./site-d1-migrations";
+import { CORE_SELF_RAW } from "./site-binding.test-support";
 
 const DB_ID = "11111111-2222-4333-8444-555555555555";
 
@@ -47,6 +48,7 @@ const r2 = {
 function world() {
   const state = { activeReleaseId: "rel_0", applied: [] as string[] };
   const order: string[] = [];
+  const resolveCalls: boolean[] = [];
   const deployer = {
     kind: "sandbox-wrangler" as const,
     deploy: vi.fn(async () => {
@@ -76,6 +78,16 @@ function world() {
       artifactPrefix: "themes/th_1/builds/bld_1",
       manifestJson: manifest,
     }),
+    // The resolver (publish provisions, a rollback only binds) and Core's
+    // self list for the plan's deny lock; the migrations then target the
+    // database the approved plan binds.
+    resolveSiteBindings: async (args) => {
+      resolveCalls.push(args.provision);
+      return [
+        { name: "AUTH_DB", type: "d1", databaseId: DB_ID, databaseName: "morph-site-sf-1-publish-auth-db" },
+      ];
+    },
+    morphSelfResources: CORE_SELF_RAW,
     activateRelease: async ({ releaseId, expectedActiveReleaseId }) => {
       if (state.activeReleaseId !== expectedActiveReleaseId) {
         throw new Error("RELEASE_ACTIVATION_CONFLICT");
@@ -112,9 +124,6 @@ function world() {
   };
   const step = (failOn?: string) =>
     createPublishSiteMigrationStep({
-      resolveBindings: async () => [
-        { name: "AUTH_DB", type: "d1", databaseId: DB_ID, databaseName: "morph-site-sf-1-publish-auth-db" },
-      ],
       readRevisionFiles: async (revision) => {
         expect(revision).toBe("rev_1");
         return [
@@ -136,7 +145,12 @@ function world() {
           releaseId: "rel_1",
           deployer,
           r2Bucket: r2,
-          ports: { getRelease: ports.getRelease, getBuild: ports.getBuild },
+          ports: {
+            getRelease: ports.getRelease,
+            getBuild: ports.getBuild,
+            resolveSiteBindings: ports.resolveSiteBindings,
+            morphSelfResources: ports.morphSelfResources,
+          },
           siteMigrations: step(failOn),
         }),
       restore: async () => {
@@ -144,7 +158,7 @@ function world() {
       },
     });
   };
-  return { state, order, deployer, ports, publish };
+  return { state, order, deployer, ports, publish, resolveCalls };
 }
 
 describe("site migrations in the publish path", () => {
@@ -188,7 +202,7 @@ describe("site migrations in the publish path", () => {
           releaseId: "rel_1",
           deployer: w.deployer,
           r2Bucket: r2,
-          ports: { getRelease: w.ports.getRelease, getBuild: w.ports.getBuild },
+          ports: w.ports,
           siteMigrations: async () => {
             throw new Error("container start failed");
           },
@@ -227,5 +241,44 @@ describe("site migrations in the publish path", () => {
     expect(result.success).toBe(true);
     expect(w.order).toEqual(["deploy"]);
     expect(w.state.applied).toEqual(appliedBefore);
+    // Publish provisioned; the rollback only bound what was mapped.
+    expect(w.resolveCalls).toEqual([true, false]);
+  });
+
+  it("a resolver refusal names its code and deploys nothing", async () => {
+    const w = world();
+    const refused = Object.assign(new Error("SITE_BINDING_DENIED: AUTH_DB is Morph's own"), {
+      code: "SITE_BINDING_DENIED",
+    });
+    w.ports = {
+      ...w.ports,
+      resolveSiteBindings: async () => {
+        throw refused;
+      },
+    };
+    const result = await deployReleaseArtifact({
+      releaseId: "rel_1",
+      deployer: w.deployer,
+      r2Bucket: r2,
+      ports: w.ports,
+    });
+    expect(result).toMatchObject({
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: "SITE_BINDING_DENIED",
+    });
+    expect(w.order).toEqual([]);
+  });
+
+  it("without Core's self list a release that binds a resource is refused", async () => {
+    const w = world();
+    const result = await deployReleaseArtifact({
+      releaseId: "rel_1",
+      deployer: w.deployer,
+      r2Bucket: r2,
+      ports: { ...w.ports, morphSelfResources: undefined },
+    });
+    expect(result).toMatchObject({ success: false, detail: "SITE_BINDING_DENIED" });
+    expect(w.order).toEqual([]);
   });
 });

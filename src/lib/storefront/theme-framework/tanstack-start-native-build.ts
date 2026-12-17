@@ -443,7 +443,7 @@ export async function collectNativeStartArtifact(
  * held the file to the contract; a file that no longer reads, or a
  * declaration that no longer passes, refuses the artifact.
  */
-function nativeStartSiteBindings(
+export function nativeStartSiteBindings(
   files: ReadonlyArray<Readonly<{ path: string; content: string }>>,
 ): SiteBindingDeclaration | null {
   const file = files.find(

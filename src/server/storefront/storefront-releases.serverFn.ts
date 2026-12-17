@@ -8,6 +8,7 @@ import { activateReleaseWithDeployment } from "@/lib/storefront/service/storefro
 import { syncStorefrontMappedRouteStates } from "@/lib/storefront/service/storefront-published-routes.server";
 import { releaseDeploymentFailureCode } from "@/lib/storefront/service/release-deployment-failure";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
+import { serverReleaseSiteBindingPorts } from "@/lib/storefront/site-bindings/site-binding.server";
 import {
   activateStorefrontReleaseInputSchema,
   storefrontReleaseHistoryInputSchema,
@@ -126,6 +127,9 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
               : null;
           },
           getBuild: (buildId) => storefrontThemeBuildDal.getBuildById(buildId),
+          // A rollback binds the site's resources that are already mapped
+          // (never provisions), held against Morph's own by the plan.
+          ...serverReleaseSiteBindingPorts(),
           activateRelease: (args) => storefrontReleaseDal.activateRelease(args),
           // What the Worker now runs, and under which deployment policy,
           // recorded after the deployment succeeded and still under the

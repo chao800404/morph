@@ -178,19 +178,32 @@ export function siteD1MigrationPlanFrom(
 }
 
 /**
- * The Vite plugin the Astro preview integration adds (Node side): serves
- * `virtual:morph/site-d1-migrations` from `cloudflare.config.ts` and
- * `migrations/*.sql`. `rootExpression` is the integration's own variable for
- * the workspace root. Never throws: a failure becomes the plan's note.
+ * The Vite plugin a Live Preview adds (Node side): serves
+ * `virtual:morph/site-d1-migrations`. `rootExpression` is the config's own
+ * variable for the workspace root. Never throws: a failure becomes the
+ * plan's note.
+ *
+ * - Astro (no `fixed`): the D1 binding from `cloudflare.config.ts`, the
+ *   files from `migrations/*.sql`.
+ * - Start (`fixed`): the binding and directory Morph already read from the
+ *   author's `wrangler.jsonc` (`previewD1MigrationsTarget`), since the
+ *   preview's own Wrangler config carries local stand-ins only.
  */
-export function siteD1MigrationsVitePluginSource(rootExpression: string): string {
+export function siteD1MigrationsVitePluginSource(
+  rootExpression: string,
+  fixed?: Readonly<{ binding: string; directory: string }>,
+): string {
   return `(() => {
   const VIRTUAL_ID = ${JSON.stringify(SITE_D1_MIGRATIONS_VIRTUAL_ID)};
   const RESOLVED_ID = "\\0" + VIRTUAL_ID;
   const splitD1Sql = ${splitD1Sql.toString()};
   const compareD1MigrationNames = ${compareD1MigrationNames.toString()};
   const siteD1MigrationPlanFrom = ${siteD1MigrationPlanFrom.toString()};
+  const FIXED = ${JSON.stringify(fixed ?? null)};
   async function sitePlan(addWatchFile) {
+    if (FIXED) {
+      return readPlan({ [FIXED.binding]: { type: "d1" } }, FIXED.directory, addWatchFile);
+    }
     const configPath = path.join(${rootExpression}, "cloudflare.config.ts");
     if (!fs.existsSync(configPath)) return { binding: null, migrations: [], note: null };
     let env;
@@ -203,7 +216,10 @@ export function siteD1MigrationsVitePluginSource(rootExpression: string): string
     } catch (error) {
       return { binding: null, migrations: [], note: "cloudflare.config.ts could not be read for the site's D1 migrations: " + ((error && error.message) || error) };
     }
-    const dir = path.join(${rootExpression}, "migrations");
+    return readPlan(env, "migrations", addWatchFile);
+  }
+  function readPlan(env, directory, addWatchFile) {
+    const dir = path.join(${rootExpression}, ...directory.split("/"));
     let files = null;
     try {
       if (fs.existsSync(dir)) {
@@ -216,7 +232,7 @@ export function siteD1MigrationsVitePluginSource(rootExpression: string): string
         }
       }
     } catch (error) {
-      return { binding: null, migrations: [], note: "migrations/ could not be read: " + ((error && error.message) || error) };
+      return { binding: null, migrations: [], note: directory + "/ could not be read: " + ((error && error.message) || error) };
     }
     return siteD1MigrationPlanFrom(env, files, splitD1Sql, compareD1MigrationNames);
   }

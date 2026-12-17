@@ -32,8 +32,17 @@ import { svgIsolationVitePluginSource } from "../theme-svg-isolation";
 import {
   NATIVE_WRANGLER_CONFIG_PATH,
   nativeAllowedPackages,
+  nativeStartSiteBindings,
   planNativeStartBuild,
 } from "./tanstack-start-native-build";
+import {
+  SITE_BINDING_WRANGLER_KEYS,
+  previewD1MigrationsTarget,
+  previewLocalBindingsWranglerConfig,
+} from "../site-bindings/site-binding-preview";
+import { siteD1MigrationsVitePluginSource } from "../site-bindings/site-binding-live-preview";
+import { normalizeSiteMigrationsDir } from "../site-bindings/site-d1-migration-files";
+import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import { configDeclaresViteProxy } from "./config-source";
 import {
   cloudflarePluginMarkCheckSource,
@@ -202,12 +211,25 @@ function serverEntryFromCopy(
 function previewWranglerSource(
   buildCopy: Readonly<Record<string, unknown>>,
   previewId: string,
+  siteBindings: SiteBindingDeclaration | null = null,
 ): string {
   const { assets, ...rest } = buildCopy as Record<string, unknown> & {
     assets?: Record<string, unknown>;
   };
   const binding =
     assets && typeof assets === "object" ? assets.binding : undefined;
+  // The site's own bindings (theme-owned-bindings plan §3 f): the build's
+  // copy carries none, so the preview gets a local stand-in for each
+  // declared one (empty, in memory: the loader forces persistState false,
+  // remoteBindings false). Never an id, bucket or namespace of the author's
+  // file, and no secret: a declared secret is undefined in a preview.
+  const local: Record<string, unknown[]> = {};
+  if (siteBindings) {
+    const stand_ins = previewLocalBindingsWranglerConfig(siteBindings);
+    for (const key of SITE_BINDING_WRANGLER_KEYS) {
+      if (stand_ins[key].length > 0) local[key] = stand_ins[key];
+    }
+  }
   return `${JSON.stringify(
     {
       ...rest,
@@ -217,6 +239,7 @@ function previewWranglerSource(
         .slice(0, 63),
       main: `../${THEME_PREVIEW_START_WORKER_PATH}`,
       ...(typeof binding === "string" ? { assets: { binding } } : {}),
+      ...local,
     },
     null,
     2,
@@ -343,6 +366,8 @@ export function nativePreviewConfigSource(options: {
   toolchainRoot: string;
   hostWorkspaceRoot: string;
   nonce: string;
+  /** The site's D1 target whose migrations the preview applies, if any. */
+  siteD1?: Readonly<{ binding: string; directory: string }> | null;
 }): string {
   const allowed = [...new Set(options.allowedPackages)].sort();
   return `// Written by Morph for this Live Preview (tanstack-start-native-preview.ts).
@@ -377,7 +402,14 @@ const previewContentPlugin = ${themePreviewContentPluginSource()};
 const previewHttpHmrPlugin = ${previewHttpHmrPluginSource()};
 const previewSsrRouteDeletePlugin = ${themePreviewSsrRouteDeletePluginSource(options.hostWorkspaceRoot)};
 const previewRouteEvidenceTokenPlugin = ${previewRouteEvidenceTokenPluginSource(options.hostWorkspaceRoot)};
-// The platform's copy of the Morph SDK, by its exact names.
+${
+  options.siteD1
+    ? `// The site's D1 migrations, for the preview Worker entry to apply to the
+// dev server's own local database (site-binding-live-preview.ts).
+const siteD1MigrationsPlugin = ${siteD1MigrationsVitePluginSource("workspaceRoot", options.siteD1)};
+`
+    : ""
+}// The platform's copy of the Morph SDK, by its exact names.
 const morphSdkAliases = ${themeMorphSdkAliasesSource("workspaceRoot")};
 
 export default async (env) => {
@@ -405,7 +437,7 @@ ${cloudflarePluginMarkCheckSource(options.themeConfigPath)}  const merged = merg
       previewContentPlugin,
       previewHttpHmrPlugin,
       previewSsrRouteDeletePlugin,
-      previewRouteEvidenceTokenPlugin,
+      previewRouteEvidenceTokenPlugin,${options.siteD1 ? "\n      siteD1MigrationsPlugin," : ""}
       ...(merged.plugins ?? []),
     ],
     // Every Web Worker bundle as the build has it: the resolved-path guard
@@ -476,8 +508,27 @@ export function planNativeStartPreviewWorkspace(
     path.startsWith("vite.config."),
   )!;
 
+  // The site's own bindings, read from the author's Wrangler config as the
+  // build reads them; the build's plan above already held it to the
+  // contract, so a failure here is the same refusal.
+  let siteBindings: SiteBindingDeclaration | null;
+  try {
+    siteBindings = nativeStartSiteBindings(textFiles);
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error));
+  }
+  const siteD1Target = siteBindings ? previewD1MigrationsTarget(siteBindings) : null;
+  const siteD1Directory = siteD1Target
+    ? normalizeSiteMigrationsDir(siteD1Target.sourceDir)
+    : null;
+  const siteD1 =
+    siteD1Target && siteD1Directory
+      ? { binding: siteD1Target.binding, directory: siteD1Directory }
+      : null;
+
   const base = planOwnConfigStartPreviewWorkspace(input, {
     serverEntry: serverEntryFromCopy(buildCopy.main, textFiles),
+    ...(siteD1 ? { siteD1Migrations: true } : {}),
   });
   if (!base.ok) return base;
   if (!base.routeRegistry) {
@@ -509,9 +560,13 @@ export function planNativeStartPreviewWorkspace(
       toolchainRoot,
       hostWorkspaceRoot,
       nonce,
+      siteD1,
     }),
   );
-  add(NATIVE_PREVIEW_WRANGLER_PATH, previewWranglerSource(buildCopy, input.buildId));
+  add(
+    NATIVE_PREVIEW_WRANGLER_PATH,
+    previewWranglerSource(buildCopy, input.buildId, siteBindings),
+  );
   add(NATIVE_PREVIEW_HOOKS_PATH, previewHooksSource());
   add(
     NATIVE_PREVIEW_LOADER_PATH,

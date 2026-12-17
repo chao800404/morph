@@ -15,8 +15,12 @@ import {
  */
 export function createPublishSiteMigrationStep(ports: {
   environment?: SiteEnvironment;
-  /** The release's mapped bindings for this environment (B-provision's resolver). */
-  resolveBindings(args: {
+  /**
+   * The release's mapped bindings for this environment. Absent (publish), the
+   * bindings of the approved deployment plan are used: resolved once, held
+   * against Morph's own resources, and the very ones the Worker is bound to.
+   */
+  resolveBindings?(args: {
     storefrontId: string;
     environment: SiteEnvironment;
   }): Promise<readonly ResolvedSiteBinding[]>;
@@ -48,8 +52,10 @@ export function createPublishSiteMigrationStep(ports: {
       releaseId: context.releaseId,
       themeBuildId: context.themeBuildId,
       declaration: declared.declaration,
-      resolveBindings: () =>
-        ports.resolveBindings({ storefrontId: context.storefrontId, environment }),
+      resolveBindings: async () =>
+        ports.resolveBindings
+          ? ports.resolveBindings({ storefrontId: context.storefrontId, environment })
+          : context.siteBindings,
       readSourceFiles: async () => {
         // Migrations come from the build's own immutable revision only.
         if (!context.sourceRevisionId) {

@@ -74,6 +74,7 @@ import {
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
 import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deployer.types";
 import { createPublishSiteMigrationStep } from "@/lib/storefront/site-bindings/publish-site-migration-step";
+import { serverReleaseSiteBindingPorts } from "@/lib/storefront/site-bindings/site-binding.server";
 import { createSiteMigrationRunnerFactory } from "@/lib/storefront/site-bindings/site-migration-runner.factory";
 import { storefrontSiteMigrationRunDal } from "@/lib/storefront/dal/storefront-site-migration-run.dal";
 import {
@@ -901,14 +902,16 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                     },
                     getBuild: (buildId) =>
                       storefrontThemeBuildDal.getBuildById(buildId),
+                    // The site's own resources: resolved (and provisioned
+                    // the first time) before planning, then held against
+                    // Morph's own resources by the plan.
+                    ...serverReleaseSiteBindingPorts(),
                   },
                   // The site's own D1 migrations, before the upload. Only
                   // publish runs them; a rollback never does.
                   siteMigrations: createPublishSiteMigrationStep({
-                    // Until site bindings are provisioned (B-provision) no
-                    // binding is mapped, so a build with D1 migrations is
-                    // refused as SITE_MIGRATION_BINDING_UNMAPPED.
-                    resolveBindings: async () => [],
+                    // The D1 target is the one the approved plan binds
+                    // (resolved above, before planning).
                     readRevisionFiles: async (sourceRevisionId) =>
                       (
                         await themeRevisionStore.materializeRevision(

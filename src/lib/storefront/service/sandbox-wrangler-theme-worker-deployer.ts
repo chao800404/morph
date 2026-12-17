@@ -41,12 +41,16 @@ const WORKING_DIR = `${DEPLOY_ROOT}/run`;
 const WRANGLER_BIN = SANDBOX_PLATFORM_WRANGLER_BIN;
 const DEFAULT_MAX_DURATION_MS = 180_000;
 /**
- * Where a deployment's site secrets file is written: memory-backed, outside
- * everything that is uploaded (`SERVER_DIR`, `CLIENT_DIR`) and outside
- * wrangler's working directory, removed after the deploy whatever its
+ * Where a deployment's site secrets file is written: a fresh 0700 directory,
+ * memory-backed under `/dev/shm` when the container has it (else the
+ * system's temporary directory), outside everything that is uploaded
+ * (`SERVER_DIR`, `CLIENT_DIR`) and outside wrangler's working directory;
+ * the file is 0600, removed with its directory after the deploy whatever its
  * outcome, and gone with the container in any case.
  */
-const SITE_SECRETS_DIR = "/dev/shm";
+export const SITE_SECRETS_DIR_COMMAND =
+  "mktemp -d /dev/shm/morph-site-secrets.XXXXXXXXXX 2>/dev/null || mktemp -d -t morph-site-secrets.XXXXXXXXXX";
+const SITE_SECRETS_DIR_PATTERN = /^\/[A-Za-z0-9._/-]*morph-site-secrets\.[A-Za-z0-9]+$/;
 /** Names Morph reserves for what it puts in a Theme Worker's env. */
 const MORPH_RESERVED_NAME = /^MORPH_/i;
 
@@ -587,6 +591,7 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         ),
       );
     let secretsFile: string | null = null;
+    let secretsDir: string | null = null;
 
     try {
       const sessionId = await deploymentSandboxSessionId(
@@ -693,13 +698,35 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       await sandbox.mkdir(WORKING_DIR, { recursive: true });
 
       if (secretValues) {
-        // A fresh name per deployment; the values exist in this file, in
-        // memory, only until the deploy returns.
-        secretsFile = `${SITE_SECRETS_DIR}/morph-site-secrets-${crypto.randomUUID().replace(/-/g, "")}.json`;
+        // A fresh directory per deployment; the values exist in this file
+        // only until the deploy returns.
+        const made = await sandbox.exec(SITE_SECRETS_DIR_COMMAND, {
+          cwd: WORKING_DIR,
+        });
+        const directory = (made.stdout ?? "").trim();
+        if (
+          !(made.success ?? made.exitCode === 0) ||
+          !SITE_SECRETS_DIR_PATTERN.test(directory) ||
+          directory.includes("..")
+        ) {
+          throw new Error(
+            "SITE_SECRETS_FILE_UNAVAILABLE: no private directory for the site's secrets could be made.",
+          );
+        }
+        secretsDir = directory;
+        secretsFile = `${directory}/secrets.json`;
         await sandbox.writeFile(
           secretsFile,
           JSON.stringify(Object.fromEntries(secretValues)),
         );
+        const restricted = await sandbox.exec(`chmod 600 '${secretsFile}'`, {
+          cwd: WORKING_DIR,
+        });
+        if (!(restricted.success ?? restricted.exitCode === 0)) {
+          throw new Error(
+            "SITE_SECRETS_FILE_UNAVAILABLE: the site's secrets file could not be made private.",
+          );
+        }
       }
 
       const maxDurationMs =
@@ -721,10 +748,11 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       const stdout = scrub(execResult.stdout ?? "");
       const stderr = scrub(execResult.stderr ?? "");
       const succeeded = execResult.success ?? execResult.exitCode === 0;
-      if (secretsFile) {
-        const removed = secretsFile;
+      if (secretsDir) {
+        const removed = secretsDir;
+        secretsDir = null;
         secretsFile = null;
-        await sandbox.exec(`rm -f ${removed}`, { cwd: WORKING_DIR });
+        await sandbox.exec(`rm -rf '${removed}'`, { cwd: WORKING_DIR });
       }
 
       if (!succeeded) {
@@ -792,9 +820,9 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       };
     } finally {
       // The secrets file goes first, whatever happened, then the container.
-      if (secretsFile && sandbox) {
+      if (secretsDir && sandbox) {
         try {
-          await sandbox.exec(`rm -f ${secretsFile}`, { cwd: WORKING_DIR });
+          await sandbox.exec(`rm -rf '${secretsDir}'`, { cwd: WORKING_DIR });
         } catch {}
       }
       // The container held a credential in its process environment; never leave

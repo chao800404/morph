@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { readSiteSecretsForDeploy } from "../secrets/storefront-secrets.server";
 import { SandboxWranglerThemeWorkerDeployer } from "./sandbox-wrangler-theme-worker-deployer";
 import { isProductionEnvironment } from "./storefront-domain-provider";
 import { releaseWorkerMatchEnabled } from "./theme-worker-build-match";
@@ -67,5 +68,11 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
     // Off unless MORPH_RELEASE_WORKER_MATCH=1; the same switch Core reads
     // (storefront-request-routing.ts), so both halves of the check agree.
     releaseWorkerMatch: releaseWorkerMatchEnabled(bindings),
+    // The site secrets a build declares, read from the vault at deploy for
+    // the publish environment only. A Build Preview never deploys through
+    // here and gets none.
+    siteSecrets: (storefrontId) => ({
+      read: (names) => readSiteSecretsForDeploy(storefrontId, "publish", names),
+    }),
   });
 }

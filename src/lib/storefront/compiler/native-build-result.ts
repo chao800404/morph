@@ -14,6 +14,7 @@ import {
   type NativePrerenderContent,
 } from "./theme-prerender-content";
 import type { ThemeRouteRegistry } from "./theme-route-registry";
+import { siteMigrationArtifactFiles } from "../site-bindings/site-migration-artifact";
 import type {
   ThemeBuildArtifactFile,
   ThemeBuildArtifactManifest,
@@ -23,6 +24,7 @@ import type {
 } from "./theme-build-runner.types";
 import {
   asThemeBuildOutputs,
+  heldThemeBuildOutputFile,
   outputLimitExceeded,
   type ThemeBuildOutputsInput,
 } from "./theme-build-outputs";
@@ -290,6 +292,25 @@ export async function nativeBuildResult(options: {
       read: file.read,
     }),
   );
+  // The site's D1 migrations, copied from its sources beside the Worker
+  // (`site-migrations/`) for Build Preview's local database. Publish reads
+  // the build's source revision instead, so a copy never decides a deploy.
+  const siteBindings =
+    "metadata" in collected ? collected.metadata?.siteBindings : undefined;
+  for (const migration of await siteMigrationArtifactFiles(
+    siteBindings,
+    input.files.map((file) => ({ path: file.path, content: file.content })),
+  )) {
+    if (collected.files.has(migration.path)) continue;
+    const held = heldThemeBuildOutputFile(migration.path, migration.content);
+    artifacts.push({
+      path: migration.path,
+      mimeType: options.mimeType(migration.path),
+      size: held.size,
+      sha256: held.sha256,
+      read: held.read,
+    });
+  }
   // A copy of a binary input the build was given does not spend the
   // output's allowance: those bytes were admitted with the Theme's files.
   const limitExceeded = outputLimitExceeded(

@@ -166,13 +166,24 @@ export type ReleaseReconcilerPorts = Readonly<{
    * (site-bindings provisioning; theme-owned bindings plan §3 a, b). Throws
    * when a binding cannot be mapped or is denied; nothing is deployed then.
    * Absent, a build that declares a binding is refused at the plan
-   * (`SITE_BINDING_UNMAPPED`), never deployed without it.
+   * (`SITE_BINDING_UNMAPPED`), never deployed without it. A thrown error may
+   * carry the refusal's `code` (`SiteBindingResolutionError`).
+   *
+   * `provision` is true for a publish only: a rollback binds what is already
+   * mapped and never creates a resource.
    */
   resolveSiteBindings?(args: {
     storefrontId: string;
     environment: "publish";
     declaration: SiteBindingDeclaration;
+    provision: boolean;
   }): Promise<readonly ResolvedSiteBinding[]>;
+  /**
+   * Core's generated `MORPH_SELF_RESOURCES` var, raw, for the deny lock the
+   * deployment plan applies to every resolved binding. Absent, a release
+   * that binds a resource is refused (`SITE_BINDING_DENIED`).
+   */
+  morphSelfResources?: unknown;
   /**
    * Records the build the Theme Worker now runs.
    *
@@ -415,7 +426,12 @@ async function resolveSiteBindingsForRelease(
   ports: Pick<ReleaseReconcilerPorts, "resolveSiteBindings">,
   storefrontId: string,
   manifest: unknown,
-): Promise<{ resolved: readonly ResolvedSiteBinding[] } | { failure: string } | null> {
+  provision: boolean,
+): Promise<
+  | { resolved: readonly ResolvedSiteBinding[] }
+  | { failure: string; code: SiteBindingResolutionFailureCode }
+  | null
+> {
   const declaration = readManifestSiteBindings(
     manifest as { siteBindings?: unknown } | null,
   );
@@ -428,16 +444,46 @@ async function resolveSiteBindingsForRelease(
         storefrontId,
         environment: "publish",
         declaration,
+        provision,
       }),
     };
   } catch (error) {
     return {
+      code: siteBindingResolutionFailureCode(error),
       failure:
         error instanceof Error
           ? error.message
           : "SITE_BINDING_UNMAPPED: The site's resources could not be resolved.",
     };
   }
+}
+
+type SiteBindingResolutionFailureCode = Extract<
+  ThemeWorkerDeploymentPlanFailureReason,
+  | "SITE_BINDING_UNMAPPED"
+  | "SITE_BINDING_INVALID"
+  | "SITE_BINDING_DENIED"
+  | "SITE_EMAIL_DOMAIN_NOT_ONBOARDED"
+>;
+
+const SITE_BINDING_RESOLUTION_FAILURE_CODES: ReadonlySet<string> = new Set<SiteBindingResolutionFailureCode>([
+  "SITE_BINDING_UNMAPPED",
+  "SITE_BINDING_INVALID",
+  "SITE_BINDING_DENIED",
+  "SITE_EMAIL_DOMAIN_NOT_ONBOARDED",
+]);
+
+/** The refusal code a resolver error carries; anything else is unmapped. */
+function siteBindingResolutionFailureCode(
+  error: unknown,
+): SiteBindingResolutionFailureCode {
+  const code =
+    typeof error === "object" && error !== null
+      ? (error as { code?: unknown }).code
+      : undefined;
+  return typeof code === "string" && SITE_BINDING_RESOLUTION_FAILURE_CODES.has(code)
+    ? (code as SiteBindingResolutionFailureCode)
+    : "SITE_BINDING_UNMAPPED";
 }
 
 /**
@@ -450,6 +496,12 @@ export type ReleaseSiteMigrationStep = (context: {
   themeBuildId: string;
   sourceRevisionId: string | null;
   manifestJson: unknown;
+  /**
+   * The bindings the approved plan binds: resolved once for this deploy and
+   * held against Morph's own resources, so the migrations target exactly the
+   * database the Worker will be bound to.
+   */
+  siteBindings: readonly ResolvedSiteBinding[];
 }) => Promise<SiteMigrationOutcome>;
 
 /**
@@ -470,7 +522,7 @@ export async function deployReleaseArtifact(args: {
   deployer: ThemeWorkerDeployer;
   ports: Pick<
     ReleaseReconcilerPorts,
-    "getRelease" | "getBuild" | "resolveSiteBindings"
+    "getRelease" | "getBuild" | "resolveSiteBindings" | "morphSelfResources"
   >;
   r2Bucket?: R2BucketLike;
   siteMigrations?: ReleaseSiteMigrationStep;
@@ -548,12 +600,14 @@ export async function deployReleaseArtifact(args: {
     args.ports,
     release.storefrontId,
     build.manifestJson,
+    // Publish: a declared binding with no resource yet is provisioned.
+    true,
   );
   if (siteBindings && "failure" in siteBindings) {
     return {
       success: false,
       reason: "PLAN_REJECTED",
-      detail: "SITE_BINDING_UNMAPPED",
+      detail: siteBindings.code,
       message: siteBindings.failure,
     };
   }
@@ -562,6 +616,7 @@ export async function deployReleaseArtifact(args: {
     storefrontId: release.storefrontId,
     manifest: build.manifestJson as CanonicalThemeBuildManifest,
     workerConfig,
+    selfResources: args.ports.morphSelfResources,
     ...(siteBindings ? { siteBindings: siteBindings.resolved } : {}),
   });
   if (!planned.success) {
@@ -586,6 +641,7 @@ export async function deployReleaseArtifact(args: {
         themeBuildId: build.id,
         sourceRevisionId: build.sourceRevisionId ?? release.sourceRevisionId ?? null,
         manifestJson: build.manifestJson,
+        siteBindings: planned.plan.site?.bindings ?? [],
       });
     } catch {
       return {
@@ -895,12 +951,14 @@ async function activateReleaseWithDeploymentUnsynchronised(
     args.ports,
     release.storefrontId,
     build.manifestJson,
+    // A rollback binds what is mapped; it never creates a resource.
+    false,
   );
   if (siteBindings && "failure" in siteBindings) {
     return {
       success: false,
       reason: "PLAN_REJECTED",
-      detail: "SITE_BINDING_UNMAPPED",
+      detail: siteBindings.code,
       message: siteBindings.failure,
     };
   }
@@ -909,6 +967,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
     storefrontId: release.storefrontId,
     manifest: build.manifestJson as CanonicalThemeBuildManifest,
     workerConfig,
+    selfResources: args.ports.morphSelfResources,
     ...(siteBindings ? { siteBindings: siteBindings.resolved } : {}),
   });
   if (!planned.success) {
