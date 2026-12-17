@@ -755,10 +755,14 @@ export const storefrontCollectionItemDal = {
   },
 
   /**
-   * The field values "in use" in a collection (design B3): the current
-   * draft of every item that is not archived, every item's current
-   * published revision, and the revisions the active release pins. History
-   * beyond those is not read.
+   * The field values "in use" in a collection (design B3): every item's
+   * current draft and current published revision, and the revisions the
+   * active release pins. History beyond those is not read.
+   *
+   * An item in the trash (`archived`) counts: a restore brings its draft
+   * back as it is, so a declaration its values do not fit must not be
+   * accepted while it can still be restored. A purged item
+   * (`deleted_at`) cannot come back and is not counted.
    */
   async listRevisionDataInUse(
     storefrontId: string,
@@ -785,7 +789,7 @@ export const storefrontCollectionItemDal = {
             storefrontCollectionItems.draftRevisionId,
           ),
         )
-        .where(and(owned, ne(storefrontCollectionItems.status, "archived"))),
+        .where(owned),
       db
         .select(selection)
         .from(storefrontCollectionItems)

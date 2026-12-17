@@ -408,6 +408,49 @@ describe("a declaration change against the accepted one (B3)", () => {
     );
     expect(await states()).toEqual({ cases: "breaking" });
   });
+
+  // A type change is refused whatever is in use; removal is the change that
+  // depends on what is counted.
+  it("refuses removing a field an item in the trash holds, and accepts it once the item is purged", async () => {
+    await declare(file(CASES()));
+    const { id } = await create("a", { title: "A", summary: "S" });
+    await create("b", { title: "B" });
+    await service.unpublishItem(storefrontId, {
+      id,
+      archive: true,
+      expectedDraftVersion: 1,
+      createdBy: "merchant",
+    });
+    const withoutSummary = file(
+      `cases: { label: "案例", fields: { title: { type: "text" }, cover: { type: "image" } } },`,
+    );
+    // Only the trashed item holds `summary`: a restore would bring it back.
+    await declare(withoutSummary);
+    const overview = await service.overview(storefrontId);
+    const state = overview.entries[0]!.state;
+    expect(state.kind === "breaking" ? state.problems.join(" ") : "").toContain(
+      "欄位「summary」已被移除或改名",
+    );
+
+    // A collection that cannot be written is not purged in, so back first.
+    await declare(file(CASES()));
+    await expect(
+      service.purgeItem(storefrontId, { id, expectedDraftVersion: 1 }),
+    ).resolves.toEqual({ id });
+    await declare(withoutSummary);
+    expect(await states()).toEqual({ cases: "ready" });
+  });
+});
+
+describe("what the next site publish would change, for a Theme", () => {
+  it("answers nothing for a Theme the storefront does not have", async () => {
+    await declare(file(CASES()));
+    expect(await service.publishState(storefrontId, themeId)).toMatchObject({
+      pending: false,
+    });
+    expect(await service.publishState(storefrontId, randomUUID())).toBeNull();
+    expect(await service.publishState(randomUUID(), themeId)).toBeNull();
+  });
 });
 
 describe("item writes", () => {

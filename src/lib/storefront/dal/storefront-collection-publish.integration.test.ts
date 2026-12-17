@@ -784,6 +784,35 @@ describe("a publication's collection items", () => {
       ).toHaveLength(1);
     });
 
+    it("counts an item in the trash as in use until it is purged: a restore would bring its values back", async () => {
+      const site = await seedSite();
+      await createItem(site, "kept", { data: { title: "Kept" } });
+      const trashed = await createItem(site, "trashed", {
+        data: { title: "T", cover: asset("asset-t") },
+      });
+      await accept(site, ACCEPTED, 1);
+      await unpublishItem(site, trashed, true);
+      const build = await sealBuild(site);
+      const withoutCover = () =>
+        sealedSnapshotOf(site, build.buildId, {
+          declaration: TITLE_ONLY,
+          sealSourceGeneration: 1,
+        });
+
+      // Only the trashed item's draft holds `cover`.
+      await expect(withoutCover()).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
+      await expect(withoutCover()).rejects.toThrow(
+        "欄位「cover」已被移除或改名",
+      );
+
+      await itemDal.purgeItem({
+        id: trashed,
+        basis: site.basis,
+        expectedDraftVersion: await draftVersion(site, trashed),
+      });
+      expect((await withoutCover())?.collections).toBeDefined();
+    });
+
     it("does not judge a revision older than the accepted declaration: its missing fields are projected out", async () => {
       const site = await seedSite();
       await createItem(site, "a", {

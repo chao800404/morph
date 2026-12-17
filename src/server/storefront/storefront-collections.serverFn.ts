@@ -468,13 +468,12 @@ export const readCollectionPublishState = createServerFn({ method: "POST" })
     try {
       const storefront = await storefrontPageDal.activeStorefront();
       if (!storefront) return noStorefront();
-      return ok(
-        "已讀取集合的發布狀態",
-        await storefrontCollectionService.publishState(
-          storefront.id,
-          input.data.themeId,
-        ),
+      const state = await storefrontCollectionService.publishState(
+        storefront.id,
+        input.data.themeId,
       );
+      if (!state) return fail("找不到這個 Theme。", { error: "NOT_FOUND" });
+      return ok("已讀取集合的發布狀態", state);
     } catch (error) {
       return failure(
         "Read collection publish state error",

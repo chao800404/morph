@@ -44,6 +44,7 @@ import {
   type CollectionWriteBasis,
 } from "../dal/storefront-collection-item.dal";
 import { storefrontContentPublicationDal } from "../dal/storefront-content-publication.dal";
+import { storefrontThemeBuildDal } from "../dal/storefront-theme-build.dal";
 import { storefrontThemeFileDal } from "../dal/storefront-theme-file.dal";
 import type {
   CollectionDesignEntryDTO,
@@ -553,8 +554,17 @@ export const storefrontCollectionService = {
    * get of the collections, and which items it would serve
    * (`readCollectionPublishState`). What lights the editor's Publish when
    * only items changed: the server's reading, not the editor's guess.
+   * Null for a Theme the storefront does not have.
    */
-  publishState(storefrontId: string, themeId: string) {
+  async publishState(storefrontId: string, themeId: string) {
+    if (
+      !(await storefrontThemeBuildDal.verifyThemeOwnership(
+        storefrontId,
+        themeId,
+      ))
+    ) {
+      return null;
+    }
     return storefrontContentPublicationDal.readCollectionPublishState({
       storefrontId,
       themeId,

@@ -27,11 +27,12 @@ import type { CollectionDeclaration } from "./collection-declaration";
 export const COLLECTION_SCHEMA_BREAKING = "COLLECTION_SCHEMA_BREAKING";
 
 /**
- * What "in use" is counted over (B3): the current draft of every item that
- * is not archived, every item's current published revision, and the
- * revisions the active release pins. Not all history: a revision is
- * immutable and kept only to be restored, and counting it would make every
- * field that ever held a value unremovable.
+ * What "in use" is counted over (B3): every item's current draft and
+ * current published revision, and the revisions the active release pins.
+ * An item in the trash counts until it is purged, because a restore brings
+ * its values back. Not all history: a revision is immutable and kept only
+ * to be restored, and counting it would make every field that ever held a
+ * value unremovable.
  */
 export type CollectionSchemaUsage = Readonly<{
   /** How many items hold a value for the field. */

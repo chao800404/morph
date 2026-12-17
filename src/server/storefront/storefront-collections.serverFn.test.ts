@@ -495,6 +495,13 @@ describe("what the next site publish would change of the collections", () => {
     expect(spies.publishState).toHaveBeenCalledWith("storefront-1", THEME);
   });
 
+  it("answers not found for a Theme the storefront does not have", async () => {
+    spies.publishState.mockResolvedValue(null);
+    await expect(
+      call(fns.readCollectionPublishState, { themeId: THEME }),
+    ).resolves.toMatchObject({ success: false, error: "NOT_FOUND" });
+  });
+
   it("refuses an input that names no Theme before reading anything", async () => {
     await expect(
       call(fns.readCollectionPublishState, { themeId: "nope" }),
