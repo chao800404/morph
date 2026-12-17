@@ -6,6 +6,7 @@ import {
   SANDBOX_WRITE_PART_BYTES,
   writeSandboxWorkspaceFile,
 } from "./sandbox-file-writer";
+import { THEME_DEPS_NOT_INSTALLED } from "./theme-dependency-install";
 
 /** The one session capability this needs, as both build and preview sessions have it. */
 export type SandboxToolchainSession = {
@@ -36,7 +37,8 @@ export type SandboxToolchainSession = {
  *   (theme-dependency-install.ts);
  * - lifecycle scripts run: packages' own install scripts during the install,
  *   and the Theme's root scripts afterwards in its workspace
- *   (`runThemeRootInstallScripts`);
+ *   (`runThemeRootInstallScripts`), each once per run, and again on every
+ *   build pass and every preview start, so they must be idempotent;
  * - no platform credential in the environment the install runs in: every
  *   command here gets `themeInstallEnvironment()`, a fixed list, and the
  *   container it runs in is a build container, which is never a deployment
@@ -48,7 +50,10 @@ export type SandboxToolchainSession = {
  *   global npm configuration are pointed at nothing;
  * - one installed set per `installKey`, installed outside the workspace and
  *   kept as an archive, so a Live Preview, which has no network, restores the
- *   set the build side produced and never installs.
+ *   set the build side produced and never installs;
+ * - a build runs only on a set whose archive is stored: where the store
+ *   fails, the build fails (`THEME_DEPS_ARCHIVE_FAILED`), so what is
+ *   published is what the next preview or build restores.
  */
 export const THEME_INSTALL_ENVIRONMENT_KEYS = [
   "CI",
@@ -257,6 +262,12 @@ export function packThemeDependencyArchiveCommand(
  * credential), an install from the lockfile, archived afterwards for every
  * later container. A Live Preview passes `install: false`: without an
  * archive it is refused, and nothing is fetched.
+ *
+ * Where it installs and is given a store, it answers ok only with the
+ * archive stored (lead decision, 2026-12-17): an install is recorded in the
+ * container after its manifest is written, and a set the container already
+ * holds is archived if the store has none. A build on packages no archive
+ * records could publish what no later container can restore.
  */
 export async function installThemeDependencies(
   session: SandboxDependencySession,
@@ -294,6 +305,40 @@ export async function installThemeDependencies(
 
   let source: "container" | "archive" | "installed" | null =
     (prepared.stdout ?? "").trim() === installKey ? "container" : null;
+
+  /** Stores the set this container holds, or answers the build's refusal. */
+  const storeArchive = async (
+    store: ThemeDependencyArchiveStore,
+  ): Promise<ThemeDependencyInstallResult | null> => {
+    try {
+      await archiveThemeDependencies(session, set, store, run);
+    } catch (error) {
+      return refuse(
+        "THEME_DEPS_ARCHIVE_FAILED",
+        `The Theme's packages (${short}) are installed in this build's container, but their archive could not be stored, so the build stops here: a build on packages no archive records could not be restored by a Live Preview or shown to match a later build. Nothing is wrong with the Theme; start the build again. Cause: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    options.addLog("info", `Theme dependency archive ${short} stored.`);
+    return null;
+  };
+
+  // A set this container holds from an earlier build whose archive never
+  // reached the store is stored now, before this build uses it.
+  if (source === "container" && options.install && options.store) {
+    let stored: ThemeDependencyArchiveManifest | null;
+    try {
+      stored = await options.store.readManifest(installKey);
+    } catch (error) {
+      return refuse(
+        "THEME_DEPS_ARCHIVE_FAILED",
+        `Could not ask whether the archive of the Theme's packages (${short}) is stored, so the build stops here; start it again. Cause: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!stored) {
+      const failed = await storeArchive(options.store);
+      if (failed) return failed;
+    }
+  }
 
   const manifest =
     source === null && options.store
@@ -384,8 +429,10 @@ export async function installThemeDependencies(
 
   if (source === null) {
     if (!options.install) {
+      // The editor reads this code and offers the build as one button
+      // (preview-packages-not-installed-notice.tsx).
       return refuse(
-        "THEME_DEPS_NOT_INSTALLED",
+        THEME_DEPS_NOT_INSTALLED,
         `This Theme's packages (${short}) have not been installed yet, and this container installs nothing from the network. Start a Build Preview: the build installs them once, and every preview after it uses that set.`,
       );
     }
@@ -446,8 +493,25 @@ export async function installThemeDependencies(
         `The lockfile installs no Cloudflare adapter; added the toolchain's, with ${(filled.stdout ?? "").trim() || "0"} packages it needs.`,
       );
     }
+    // npm's cache goes before the set is packed: the disk holds the set and
+    // its parts at the peak, not the downloads as well.
+    const cleaned = await run("rm -rf .npm-cache .home/.npm", 60_000);
+    if (!succeeded(cleaned)) {
+      return refuse(
+        "THEME_DEPS_INSTALL_FAILED",
+        `Could not clear npm's cache in ${root}: ${tail(cleaned.stderr || "", 5)}`,
+      );
+    }
+    options.addLog("info", `Theme packages installed (${short}).`);
+    if (options.store) {
+      const failed = await storeArchive(options.store);
+      if (failed) return failed;
+    }
+    // Recorded last: a set is this container's own only once its archive is
+    // stored, so a build that follows a failed store installs and stores
+    // again instead of reading the set as whole.
     const sealed = await run(
-      `rm -rf .npm-cache .home/.npm && printf %s "${installKey}" > ${INSTALLED_MARKER}`,
+      `printf %s "${installKey}" > ${INSTALLED_MARKER}`,
       60_000,
     );
     if (!succeeded(sealed)) {
@@ -456,21 +520,7 @@ export async function installThemeDependencies(
         `Could not record the install in ${root}: ${tail(sealed.stderr || "", 5)}`,
       );
     }
-    options.addLog("info", `Theme packages installed (${short}).`);
     source = "installed";
-    if (options.store) {
-      try {
-        await archiveThemeDependencies(session, set, options.store, run);
-        options.addLog("info", `Theme dependency archive ${short} stored.`);
-      } catch (error) {
-        // The build has what it needs; a preview will ask for the archive
-        // and be told to build first.
-        options.addLog(
-          "warn",
-          `The dependency archive ${short} could not be stored: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
   }
 
   if (options.link !== false) {
@@ -574,10 +624,62 @@ async function archiveThemeDependencies(
 }
 
 /**
+ * npm's root lifecycle events after an install, as `npm ci` runs them: two
+ * scripts with the pair npm runs around each, and `prepublish` between.
+ */
+const ROOT_SCRIPT_GROUPS = [
+  ["preinstall", "install", "postinstall"],
+  ["prepublish"],
+  ["preprepare", "prepare", "postprepare"],
+] as const;
+
+/**
+ * The commands that run a Theme's root lifecycle scripts, each script once,
+ * in the order `npm ci` runs them.
+ *
+ * `npm run <name>` runs `pre<name>` and `post<name>` around the script it is
+ * asked for. Asked for event by event, `npm run install` therefore ran
+ * `preinstall` and `postinstall` a second time, and `npm run prepare` its own
+ * pair (2026-12-17 review). So where the Theme declares `install` (or
+ * `prepare`), that one command runs all three and the pair is not asked for;
+ * where it does not, nothing runs the pair for it and each is asked for by
+ * name. The script runs as npm runs any script: its `node_modules/.bin` on
+ * the path, npm's own variables set.
+ *
+ * `events` are the declared scripts a command runs, for the log and for a
+ * failure's message. Anything that is not one of npm's events is dropped.
+ */
+export function themeRootScriptCommands(
+  rootScripts: readonly string[],
+): readonly Readonly<{ command: string; events: readonly string[] }>[] {
+  const declared = new Set(rootScripts);
+  const commands: { command: string; events: readonly string[] }[] = [];
+  for (const group of ROOT_SCRIPT_GROUPS) {
+    const events = group.filter((event) => declared.has(event));
+    const main = group.length === 3 ? group[1] : group[0];
+    if (declared.has(main)) {
+      commands.push({ command: `npm run ${main} 2>&1`, events });
+      continue;
+    }
+    for (const event of events) {
+      commands.push({ command: `npm run ${event} 2>&1`, events: [event] });
+    }
+  }
+  return commands;
+}
+
+/**
  * The Theme's own root lifecycle scripts (`postinstall` and the others
  * `npm ci` runs for the root package), in its workspace, after its packages
  * are linked: in a build before the build command, in a Live Preview before
  * its dev server. Same environment as the install: no platform credential.
+ *
+ * Each declared script runs once per call (`themeRootScriptCommands`). The
+ * calls repeat: a build lays its workspace out again for every pass and runs
+ * them in each, and every preview start runs them. Nothing here remembers
+ * that a script ran, by decision (2026-12-17): a root script must be
+ * idempotent, giving the same files however many times it runs
+ * (docs/astro-theme-plan.md 2.2.3).
  */
 export async function runThemeRootInstallScripts(
   session: SandboxDependencySession,
@@ -590,20 +692,22 @@ export async function runThemeRootInstallScripts(
   | Readonly<{ ok: true }>
   | Readonly<{ ok: false; code: string; message: string }>
 > {
-  for (const event of set.rootScripts) {
-    if (!/^[a-z]+$/.test(event)) continue;
-    const ran = await session.exec(`npm run ${event} 2>&1`, {
+  for (const { command, events } of themeRootScriptCommands(set.rootScripts)) {
+    const ran = await session.exec(command, {
       cwd: options.cwd,
       timeout: ROOT_SCRIPT_TIMEOUT_MS,
       timeoutMs: ROOT_SCRIPT_TIMEOUT_MS,
       env: themeInstallEnvironment(set.root),
     });
     if (!succeeded(ran)) {
-      const message = `THEME_DEPS_ROOT_SCRIPT_FAILED: The Theme's own "${event}" script (package.json) failed:\n${tail(`${ran.stdout ?? ""}\n${ran.stderr ?? ""}`, 20)}`;
+      const named = events.map((event) => `"${event}"`).join(", ");
+      const message = `THEME_DEPS_ROOT_SCRIPT_FAILED: The Theme's own ${named} ${events.length > 1 ? "scripts (package.json) ran as one command, which" : "script (package.json)"} failed:\n${tail(`${ran.stdout ?? ""}\n${ran.stderr ?? ""}`, 20)}`;
       options.addLog("error", message);
       return { ok: false, code: "THEME_DEPS_ROOT_SCRIPT_FAILED", message };
     }
-    options.addLog("info", `Ran the Theme's "${event}" script.`);
+    for (const event of events) {
+      options.addLog("info", `Ran the Theme's "${event}" script.`);
+    }
   }
   return { ok: true };
 }
