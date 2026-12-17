@@ -314,9 +314,6 @@ const allowedPackages = new Set(${JSON.stringify([...new Set(options.allowedPack
 // imports it; the Theme did not install it and may not.
 const platformPackages = new Set(${JSON.stringify([...new Set(options.platformPackages)].sort())});
 const platformEntry = path.join(workspaceRoot, ${JSON.stringify(THEME_PREVIEW_START_WORKER_PATH)}).replace(/\\\\/g, "/");
-const approved = (name, importer) =>
-  allowedPackages.has(name) ||
-  (platformPackages.has(name) && importer.split("?")[0] === platformEntry);
 // The workspace's node_modules is a link to the shared, pinned toolchain;
 // Vite's default cache under it would be shared by every preview, and written
 // into the toolchain itself.
@@ -327,6 +324,29 @@ const insideDepsCache = (file) => {
   const relative = path.relative(depsCacheDir, file);
   return relative !== "" && relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
 };
+// A supplied package's own code, which imports its own subpaths (the
+// adapter's image service, 2026-12-17 trial 3): its installed directory, or
+// its pre-bundle in the cache, named as Vite's optimizer names a dependency
+// (\`/\` as \`_\`, \`.\` as \`__\`). A shared \`chunk-*\` names no package and
+// is not one; a Theme file is never one.
+const platformChunkNames = [...platformPackages].map((name) =>
+  name.replace(/[/:]/g, "_").replace(/\\./g, "__"),
+);
+const insidePlatformPackage = (importer) => {
+  const file = importer.split("?")[0];
+  for (const name of platformPackages) {
+    if (file.includes("/node_modules/" + name + "/")) return true;
+  }
+  if (!insideDepsCache(file)) return false;
+  const base = path.basename(file);
+  return platformChunkNames.some(
+    (chunk) => base === chunk + ".js" || base.startsWith(chunk + "_"),
+  );
+};
+const approved = (name, importer) =>
+  allowedPackages.has(name) ||
+  (platformPackages.has(name) &&
+    (importer.split("?")[0] === platformEntry || insidePlatformPackage(importer)));
 
 const importGuard = ${previewImportGuardSource()};
 ${

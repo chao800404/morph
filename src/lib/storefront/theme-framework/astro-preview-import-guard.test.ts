@@ -203,6 +203,69 @@ describe("the import guard of a Theme whose adapter the install plan supplied", 
       ),
     ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY: .*"left-pad"/);
   });
+
+  // 2026-12-17 trial 3: the adapter Morph's entry imports (14.4.5,
+  // pre-bundled) imports its own subpath, and the dev server exited on
+  // UNAPPROVED_DEPENDENCY for "@astrojs/cloudflare/image-service-workerd".
+  const SUBPATH = "@astrojs/cloudflare/image-service-workerd";
+
+  it("lets the supplied adapter import its own subpaths, pre-bundled or installed", async () => {
+    const workspace = path.join(root, "a");
+    const installed = `${workspace}/node_modules/@astrojs/cloudflare/dist/entrypoints/image-service-workerd.js`;
+    const cached = `${workspace}/.vite/deps_ssr/@astrojs_cloudflare_image-service-workerd.js?v=1`;
+    for (const importer of [
+      `${workspace}/.vite/deps_ssr/@astrojs_cloudflare_entrypoints_server.js?v=1`,
+      `${workspace}/.vite/deps_ssr/@astrojs_cloudflare.js`,
+    ]) {
+      for (const resolved of [installed, cached]) {
+        await expect(
+          through(supplied, SUBPATH, importer, resolved),
+          `${importer} -> ${resolved}`,
+        ).resolves.toEqual({ id: resolved });
+      }
+    }
+    // From its installed directory the import is a package's own, left to
+    // Vite's resolver (null), never refused.
+    await expect(
+      through(
+        supplied,
+        SUBPATH,
+        `${workspace}/node_modules/@astrojs/cloudflare/dist/entrypoints/server.js`,
+        installed,
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it("still refuses that subpath to the Theme's own files, to other packages' chunks, and where nothing was supplied", async () => {
+    const installed = (workspace: string) =>
+      `${workspace}/node_modules/@astrojs/cloudflare/dist/entrypoints/image-service-workerd.js`;
+    const a = path.join(root, "a");
+    for (const importer of [
+      `${a}/src/pages/index.astro`,
+      `${a}/src/lib/image.ts`,
+      `${a}/astro.config.mjs`,
+      // A shared chunk names no package; a near name is another package.
+      `${a}/.vite/deps_ssr/chunk-abc.js?v=1`,
+      `${a}/.vite/deps_ssr/three.js?v=1`,
+      `${a}/.vite/deps_ssr/@astrojs_cloudflare-evil.js?v=1`,
+      // Only inside the cache: a Theme file named like a chunk is the Theme's.
+      `${a}/src/@astrojs_cloudflare_entrypoints_server.js`,
+    ]) {
+      await expect(
+        through(supplied, SUBPATH, importer, installed(a)),
+        importer,
+      ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY: .*"@astrojs\/cloudflare"/);
+    }
+    const b = path.join(root, "b");
+    await expect(
+      through(
+        unsupplied,
+        SUBPATH,
+        `${b}/.vite/deps_ssr/@astrojs_cloudflare_entrypoints_server.js?v=1`,
+        installed(b),
+      ),
+    ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY: .*"@astrojs\/cloudflare"/);
+  });
 });
 
 describe("the Astro Live Preview import guard", () => {
