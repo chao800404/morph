@@ -1079,6 +1079,13 @@ export const storefrontThemePreviewContentTickets = sqliteTable(
       .notNull()
       .references(() => storefrontThemes.id, { onDelete: "cascade" }),
     ticket: integer("ticket").notNull().default(0),
+    /**
+     * When the editor itself last took a ticket (a start or a content
+     * sync); null once the preview was stopped. An admin save's warm takes
+     * tickets too but never moves it, so only the editor's own use keeps
+     * the preview "recent" (preview-content-warm.ts).
+     */
+    editorSyncedAt: text("editor_synced_at"),
     ...timestamps,
   },
 );

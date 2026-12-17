@@ -15,7 +15,7 @@ function ports(
     previewAvailable: () => ({ available: true }),
     activeThemeId: vi.fn(async () => "theme-1"),
     previewId: vi.fn(async () => "preview-1"),
-    lastTicketAt: vi.fn(async () => ago(60_000)),
+    lastEditorSyncAt: vi.fn(async () => ago(60_000)),
     now: () => NOW,
     takeTicket: vi.fn(async () => 7),
     write: vi.fn(async () => ({ applied: true as const })),
@@ -58,12 +58,18 @@ describe("warming a running Live Preview after an admin save", () => {
     ],
     [
       "this author never started a preview of it",
-      { lastTicketAt: async () => null },
+      { lastEditorSyncAt: async () => null },
       "no-recent-preview",
     ],
     [
-      "the preview last read content too long ago to be running",
-      { lastTicketAt: async () => ago(WARM_PREVIEW_CONTENT_RECENT_MS + 1) },
+      "the editor last synced the preview too long ago for it to be awake",
+      { lastEditorSyncAt: async () => ago(WARM_PREVIEW_CONTENT_RECENT_MS + 1) },
+      "no-recent-preview",
+    ],
+    [
+      "the preview was stopped since the editor last synced it",
+      // `forgetEditorSync` on stop: the read is null again.
+      { lastEditorSyncAt: async () => null },
       "no-recent-preview",
     ],
   ];
@@ -79,6 +85,19 @@ describe("warming a running Live Preview after an admin save", () => {
       expect(used.write).not.toHaveBeenCalled();
     },
   );
+
+  it("stays inside the container preview's sleepAfter (10 minutes)", () => {
+    expect(WARM_PREVIEW_CONTENT_RECENT_MS).toBe(8 * 60_000);
+  });
+
+  it("writes into a preview the editor synced just inside the window", async () => {
+    const used = ports({
+      lastEditorSyncAt: async () => ago(WARM_PREVIEW_CONTENT_RECENT_MS),
+    });
+    await expect(warmPreviewContent(input, used)).resolves.toMatchObject({
+      status: "applied",
+    });
+  });
 
   it("says so when the Theme is gone by the time the ticket is taken", async () => {
     const used = ports({ takeTicket: async () => null });

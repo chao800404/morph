@@ -253,11 +253,14 @@ export async function readPreviewContent(input: {
  * snapshot is built from (storefront.schema.ts,
  * `storefrontThemePreviewContentTickets`).
  */
-export async function takePreviewContentTicket(input: {
-  storefrontId: string;
-  themeId: string;
-  previewId: string;
-}): Promise<number | null> {
+export async function takePreviewContentTicket(
+  input: {
+    storefrontId: string;
+    themeId: string;
+    previewId: string;
+  },
+  options: { by?: "editor" | "warm" } = {},
+): Promise<number | null> {
   if (
     !(await storefrontThemeBuildDal.verifyThemeOwnership(
       input.storefrontId,
@@ -266,7 +269,23 @@ export async function takePreviewContentTicket(input: {
   ) {
     return null;
   }
-  return storefrontPreviewContentTicketDal.next(input);
+  return storefrontPreviewContentTicketDal.next(input, options);
+}
+
+/**
+ * The preview was stopped: an admin save's warm leaves it alone until the
+ * editor takes a ticket again (preview-content-warm.ts). Never throws; a
+ * failure is logged, as the stop it belongs to answers the same either way.
+ */
+export async function forgetPreviewEditorSync(previewId: string): Promise<void> {
+  try {
+    await storefrontPreviewContentTicketDal.forgetEditorSync(previewId);
+  } catch (error) {
+    console.warn(
+      "[preview-observe] forget-editor-sync-failed",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 /**
@@ -424,10 +443,10 @@ export async function tryWarmPreviewContent(input: {
     activeThemeId: (storefrontId) =>
       storefrontPreviewContentTicketDal.activeThemeId(storefrontId),
     previewId: deriveThemePreviewSessionId,
-    lastTicketAt: (previewId) =>
-      storefrontPreviewContentTicketDal.lastTakenAt(previewId),
+    lastEditorSyncAt: (previewId) =>
+      storefrontPreviewContentTicketDal.lastEditorSyncAt(previewId),
     now: Date.now,
-    takeTicket: takePreviewContentTicket,
+    takeTicket: (scope) => takePreviewContentTicket(scope, { by: "warm" }),
     write: async (scope) => {
       if (!selection.enabled) return { applied: false, reason: selection.reason };
       const result = await writePreviewContentUnderTicket({

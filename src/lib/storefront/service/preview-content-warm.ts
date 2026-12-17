@@ -13,18 +13,27 @@
  * Best-effort in every step: it never throws, and nothing the save answers
  * depends on it.
  *
+ * It targets the preview of the storefront's active Theme only: the Theme
+ * the admin's collections belong to. A preview of another Theme is left to
+ * its editor.
+ *
  * It must not start anything. A write into a container preview that is
- * asleep would wake the container, so it is sent only to a preview that
- * took a content ticket recently (a start or a sync): a preview nobody has
- * used for longer is left to the editor, which syncs when it is opened or
- * focused again.
+ * asleep would wake the container, so it is sent only to a preview the
+ * editor itself took a content ticket for recently (a start or a sync;
+ * `lastEditorSyncAt`), and never to one stopped since. The ticket a warm
+ * takes does not count as such use: otherwise one warm after another would
+ * keep a preview nobody looks at "recent", and awake. A preview the editor
+ * has not used for longer is left to the editor, which syncs when it is
+ * opened or focused again.
  */
 
 /**
- * How recently the preview must have taken a content ticket for an admin
- * save to write into it.
+ * How recently the editor must have taken a content ticket for an admin
+ * save to write into the preview. Below the container preview's
+ * `sleepAfter` (10 minutes, cloudflare-sandbox-vite-preview-server.ts), so
+ * the preview the editor synced last is still awake.
  */
-export const WARM_PREVIEW_CONTENT_RECENT_MS = 30 * 60_000;
+export const WARM_PREVIEW_CONTENT_RECENT_MS = 8 * 60_000;
 
 export type WarmPreviewContentResult =
   | Readonly<{ status: "applied"; previewId: string; ticket: number }>
@@ -43,10 +52,16 @@ export type WarmPreviewContentPorts = Readonly<{
     themeId: string;
     userId: string;
   }) => Promise<string>;
-  /** When this preview last took a content ticket; null when it never did. */
-  lastTicketAt: (previewId: string) => Promise<string | null>;
+  /**
+   * When the editor last took a content ticket for this preview; null when
+   * it never did, or the preview was stopped since.
+   */
+  lastEditorSyncAt: (previewId: string) => Promise<string | null>;
   now: () => number;
-  /** The next content ticket, or null when the storefront has no such Theme. */
+  /**
+   * The next content ticket, taken as the warm's (it does not move
+   * `lastEditorSyncAt`), or null when the storefront has no such Theme.
+   */
   takeTicket: (input: {
     storefrontId: string;
     themeId: string;
@@ -79,9 +94,11 @@ export async function warmPreviewContent(
       themeId,
       userId: input.userId,
     });
-    const lastTicketAt = await ports.lastTicketAt(previewId);
+    const lastEditorSyncAt = await ports.lastEditorSyncAt(previewId);
     const age =
-      lastTicketAt === null ? null : ports.now() - Date.parse(lastTicketAt);
+      lastEditorSyncAt === null
+        ? null
+        : ports.now() - Date.parse(lastEditorSyncAt);
     if (
       age === null ||
       !Number.isFinite(age) ||

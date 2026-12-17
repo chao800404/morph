@@ -80,6 +80,7 @@ import {
 import {
   containerContentDeps,
   readPreviewContent,
+  forgetPreviewEditorSync,
   takePreviewContentTicket,
   writePreviewContentUnderTicket,
 } from "./storefront-theme-preview-sync.server";
@@ -813,6 +814,9 @@ export const stopThemePreviewServer = createServerFn({ method: "POST" })
       themeId,
       userId: context.user.id,
     });
+    // First, so an admin save's warm that lands while this stops leaves
+    // the preview alone instead of waking it (preview-content-warm.ts).
+    await forgetPreviewEditorSync(previewId);
     const selection = createServerThemePreviewServer(
       env as unknown as Record<string, unknown>,
     );
