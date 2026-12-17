@@ -31,10 +31,7 @@
  * name to its own copy written into the workspace (`.morph/sdk/`); the Theme
  * does not carry or own these files.
  */
-import {
-  createMorphReader,
-  MORPH_RENDER_CONTEXT_HEADER,
-} from "../src/client";
+import { createMorphReader, MORPH_RENDER_CONTEXT_HEADER } from "../src/client";
 import { MorphError } from "../src/index";
 import type {
   Morph,
@@ -175,8 +172,21 @@ export interface MorphCollectionsSource {
   schema?(name: string): unknown;
   /** Told of each `morphLoader(name)` the content config makes. */
   declared?(name: string): void;
+  /**
+   * Refuses (throws) unless the collection Astro resolved under `name` is a
+   * `morphLoader` one with no schema of its own. Asked by the loader before
+   * it reads.
+   */
+  inspect?(name: string): void | Promise<void>;
   /** Told when a collection was read and stored whole. */
-  loaded?(name: string): void;
+  loaded?(
+    name: string,
+    /** The store written to and the entries put in it, to compare later. */
+    stored?: {
+      store: MorphLoaderContext["store"];
+      entries: readonly { id: string; data: Record<string, unknown> }[];
+    },
+  ): void;
   /** Told when a collection could not be read or stored. */
   failed?(name: string, error: unknown): void;
 }
@@ -191,7 +201,11 @@ function collectionsSource(): MorphCollectionsSource | undefined {
 export interface MorphLoaderContext {
   store: {
     clear(): void;
-    set(entry: { id: string; data: Record<string, unknown>; digest?: string }): unknown;
+    set(entry: {
+      id: string;
+      data: Record<string, unknown>;
+      digest?: string;
+    }): unknown;
   };
   parseData(props: {
     id: string;
@@ -223,15 +237,18 @@ export interface MorphLoader {
  */
 export function morphLoader(name: string): MorphLoader {
   const source = collectionsSource();
-  source?.declared?.(name);
   const schema = source?.schema?.(name);
-  return {
+  // Frozen: the loader keeps its schema and its `load` as they are returned.
+  // What Astro resolved for the collection is the platform's to check
+  // (`inspect`), as is what the store holds afterwards (`loaded`).
+  const loader: MorphLoader = Object.freeze({
     name: "morph-loader",
     ...(schema ? { schema } : {}),
     async load(context: MorphLoaderContext): Promise<void> {
       const current = collectionsSource();
       try {
         if (!current) throw new MorphError("no_content_source", null);
+        await current.inspect?.(name);
         const entries = await createMorphReader(
           { baseUrl: current.origin },
           { mediaUrls: "relative" },
@@ -252,11 +269,13 @@ export function morphLoader(name: string): MorphLoader {
             digest: context.generateDigest(entry.data),
           });
         }
-        current.loaded?.(name);
+        current.loaded?.(name, { store: context.store, entries: parsed });
       } catch (error) {
         current?.failed?.(name, error);
         throw error;
       }
     },
-  };
+  });
+  source?.declared?.(name);
+  return loader;
 }

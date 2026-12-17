@@ -313,6 +313,7 @@ const workerGuardConfigPlugin = {
   return `// Written by Morph for this build (astro-native-prerender.ts).
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -509,7 +510,68 @@ export function morphAstroBuild(options = {}) {
   let origin = null;
   let entryHits = 0;
   // What the content config's morphLoader calls did (MorphCollectionsSource).
-  const collections = { declared: new Map(), loaded: new Set(), failed: new Map() };
+  const collections = { declared: new Map(), loaded: new Set(), failed: new Map(), stored: new Map() };
+  let schemas = {};
+
+  // The content config as Astro itself resolved it (its own observer, from
+  // the file Astro runs from): each collection as it is loaded, whatever the
+  // content config did to it after defining it. The planner's reading of
+  // the source cannot see an assignment made later.
+  async function resolvedCollections() {
+    let observed;
+    try {
+      const astroEntry = createRequire(path.join(root, "package.json")).resolve("astro/package.json");
+      const utils = await import(pathToFileURL(path.join(path.dirname(astroEntry), "dist", "content", "utils.js")).href);
+      observed = utils.globalContentConfigObserver.get();
+    } catch (error) {
+      throw new Error("COLLECTION_LOADER_UNPROVEN: Morph could not read the content config Astro resolved (" + String((error && error.message) || error) + "), so a collection loaded with morphLoader cannot be checked.");
+    }
+    if (!observed || observed.status !== "loaded" || !observed.config || !observed.config.collections) {
+      throw new Error("COLLECTION_LOADER_UNPROVEN: Astro has not resolved a content config (" + String(observed && observed.status) + "), so a collection loaded with morphLoader cannot be checked.");
+    }
+    return observed.config.collections;
+  }
+  // Every collection Morph loads must be, as resolved, what
+  // defineCollection({ loader: morphLoader("name") }) makes: a morph-loader
+  // carrying the schema Morph gave it, and no schema of the collection's own
+  // (Astro reads the collection's before the loader's). Astro wraps a
+  // loader's load when it parses the config, so which function loads is not
+  // readable here; what a load stored is compared instead (storedAsLoaded).
+  // \`only\` names the collection a running load is for.
+  async function inspectCollections(only) {
+    const resolved = await resolvedCollections();
+    if (only !== undefined && !Object.hasOwn(resolved, only)) {
+      throw new Error("COLLECTION_LOADER_UNPROVEN: morphLoader(" + JSON.stringify(only) + ") was run for a collection the content config does not export under that name.");
+    }
+    for (const key of Object.keys(resolved)) {
+      if (only !== undefined && key !== only) continue;
+      const collection = resolved[key];
+      const loader = collection && collection.loader;
+      const morph = Object.hasOwn(EXPECTED_LOADER_CALLS, key) || (loader && loader.name === "morph-loader");
+      if (!morph) continue;
+      if (!loader || typeof loader !== "object" || loader.name !== "morph-loader" || typeof loader.load !== "function" || loader.createSchema !== undefined) {
+        throw new Error("COLLECTION_LOADER_UNPROVEN: the collection " + JSON.stringify(key) + " is not loaded by morphLoader(" + JSON.stringify(key) + "); src/content.config changed it after defining it. Write each Morph collection as defineCollection({ loader: morphLoader('name') }) and leave it as defined.");
+      }
+      if (collection.schema !== undefined || loader.schema !== (Object.hasOwn(schemas, key) ? schemas[key] : undefined)) {
+        throw new Error("COLLECTION_SCHEMA_DUPLICATE: the collection " + JSON.stringify(key) + " has a schema of its own beside morphLoader, given after it was defined. Its fields are the ones src/morph/collections.ts declares; remove the schema.");
+      }
+    }
+  }
+  // What the collection's store holds once the sync is over is exactly what
+  // morphLoader's own load put there: a load wrapped around it, or anything
+  // else holding the store, added, changed or removed nothing.
+  function storedAsLoaded() {
+    for (const [name, { store, entries }] of collections.stored) {
+      const held = new Map(store.entries());
+      const same = held.size === entries.length && entries.every((entry) => {
+        const stored = held.get(entry.id);
+        return stored && stored.id === entry.id && JSON.stringify(stored.data) === JSON.stringify(entry.data);
+      });
+      if (!same) {
+        throw new Error("COLLECTION_LOADER_UNPROVEN: the collection " + JSON.stringify(name) + " does not hold the entries morphLoader stored; something else wrote to it. Write each Morph collection as defineCollection({ loader: morphLoader('name') }) and leave it as defined.");
+      }
+    }
+  }
 
   const prerenderPlugin = {
     name: "morph:astro-prerender-content",
@@ -546,7 +608,7 @@ export function morphAstroBuild(options = {}) {
           server = await startContentServer();
           server.unref();
           origin = "http://127.0.0.1:" + server.address().port;
-          const schemas = await collectionSchemas();
+          schemas = await collectionSchemas();
           // Fixed for the life of the build: Theme code, which runs in this
           // process, cannot put another source (or origin) in its place.
           Object.defineProperty(globalThis, COLLECTIONS_SOURCE, {
@@ -556,7 +618,11 @@ export function morphAstroBuild(options = {}) {
               declared: (name) => {
                 collections.declared.set(String(name), (collections.declared.get(String(name)) || 0) + 1);
               },
-              loaded: (name) => { collections.loaded.add(String(name)); },
+              inspect: (name) => inspectCollections(String(name)),
+              loaded: (name, stored) => {
+                collections.loaded.add(String(name));
+                if (stored) collections.stored.set(String(name), stored);
+              },
               failed: (name, error) => {
                 collections.failed.set(String(name), String((error && error.message) || error));
               },
@@ -645,6 +711,12 @@ export function morphAstroBuild(options = {}) {
           !Object.hasOwn(EXPECTED_LOADER_CALLS, name) || collections.declared.get(name) !== EXPECTED_LOADER_CALLS[name]);
         if (unproven.length > 0) {
           throw new Error("COLLECTION_LOADER_UNPROVEN: morphLoader was called for " + unproven.map((name) => JSON.stringify(name)).join(", ") + ", in a call src/content.config does not show as defineCollection({ loader: morphLoader('name') }). Call morphLoader only there, once for each collection it defines.");
+        }
+        // What Astro loaded is what it resolved, read once more now that the
+        // sync is over; a load that was never run did not check it.
+        if (collections.declared.size > 0 || EXPECTED_COLLECTIONS.length > 0) {
+          await inspectCollections();
+          storedAsLoaded();
         }
         const missing = EXPECTED_COLLECTIONS.filter((name) => !collections.loaded.has(name) || collections.failed.has(name));
         if (missing.length > 0) {

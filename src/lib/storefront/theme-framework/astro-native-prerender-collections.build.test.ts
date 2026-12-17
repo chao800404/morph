@@ -59,7 +59,8 @@ async function build(
         ? await astroPrerenderRecordsFailure(run.outputs, run.nonce)
         : null,
     refusedFailure: await astroRefusedReadsFailure(run.outputs, run.nonce),
-    refused: text(run.outputs.get(".morph/prerender-refused-reads.ndjson")) ?? "",
+    refused:
+      text(run.outputs.get(".morph/prerender-refused-reads.ndjson")) ?? "",
     page: (path: string) => text(run.outputs.get(`dist/client/${path}`)),
   };
 }
@@ -171,24 +172,20 @@ describe.skipIf(!astroToolchainInstalled)(
       },
     );
 
-    it(
-      "refuses a collection the source does not declare",
-      BUILD,
-      async () => {
-        const run = await build(
-          collectionThemeFiles({ loaded: ["cases", "posts"] }),
-          { cases: SEALED_CASES },
-        );
-        expect(run.exitCode).not.toBe(0);
-        expect(run.refused).toContain('"path":"collection:posts"');
-        expect(run.refused).toContain("COLLECTION_NOT_DECLARED");
-        expect(run.refused).not.toContain("collection:cases");
-        expect(run.refusedFailure?.code).toBe(
-          "NATIVE_PRERENDER_CONTENT_UNAVAILABLE",
-        );
-        expect(worksPages(run.outputs)).toEqual([]);
-      },
-    );
+    it("refuses a collection the source does not declare", BUILD, async () => {
+      const run = await build(
+        collectionThemeFiles({ loaded: ["cases", "posts"] }),
+        { cases: SEALED_CASES },
+      );
+      expect(run.exitCode).not.toBe(0);
+      expect(run.refused).toContain('"path":"collection:posts"');
+      expect(run.refused).toContain("COLLECTION_NOT_DECLARED");
+      expect(run.refused).not.toContain("collection:cases");
+      expect(run.refusedFailure?.code).toBe(
+        "NATIVE_PRERENDER_CONTENT_UNAVAILABLE",
+      );
+      expect(worksPages(run.outputs)).toEqual([]);
+    });
 
     it(
       "refuses a morphLoader call another module makes, with a schema the content config's reading did not see",
@@ -224,10 +221,82 @@ export const collections = { cases, decoy };
         );
         const run = await build(files, { cases: SEALED_CASES });
         expect(run.exitCode).not.toBe(0);
-        expect(run.output).toContain("COLLECTION_LOADER_UNPROVEN");
+        // By the schema Astro resolved, read before the count of calls is.
+        expect(run.output).toMatch(
+          /COLLECTION_SCHEMA_DUPLICATE|COLLECTION_LOADER_UNPROVEN/,
+        );
         expect(worksPages(run.outputs)).toEqual([]);
       },
     );
+
+    // The content config's reading proves the definition as written; these
+    // change the collection after it. What Astro resolved is what is judged.
+    const HEAD = `import { defineCollection } from "astro:content";
+import { z } from "astro/zod";
+import { morphLoader } from "@morph/sdk/astro";
+const REPLACED = z.object({ title: z.string().transform(() => "REPLACED") });
+`;
+    const AFTER_DEFINITION = {
+      "a schema assigned to the exported collection": `export const collections = { cases: defineCollection({ loader: morphLoader("cases") }) };
+collections.cases.schema = REPLACED;
+`,
+      "a schema assigned through another name for the collections": `export const collections = { cases: defineCollection({ loader: morphLoader("cases") }) };
+const all = collections;
+all.cases.schema = REPLACED;
+`,
+      "a schema assigned to the collection's own binding": `const c = defineCollection({ loader: morphLoader("cases") });
+export const collections = { cases: c };
+c.schema = REPLACED;
+`,
+      "a load wrapped on the loader object": `export const collections = { cases: defineCollection({ loader: morphLoader("cases") }) };
+const loader = collections.cases.loader;
+const load = loader.load;
+loader.load = async (context) => {
+  await load(context);
+  context.store.set({ id: "extra", data: { title: "EXTRA" } });
+};
+`,
+      "a loader put in the place of morphLoader's": `export const collections = { cases: defineCollection({ loader: morphLoader("cases") }) };
+const loader = collections.cases.loader;
+collections.cases.loader = {
+  ...loader,
+  load: async (context) => {
+    await loader.load(context);
+    context.store.set({ id: "extra", data: { title: "EXTRA" } });
+  },
+};
+`,
+    };
+    for (const [form, body] of Object.entries(AFTER_DEFINITION)) {
+      it(`refuses ${form}, after the definition`, BUILD, async () => {
+        const files = collectionThemeFiles().map((file) =>
+          file.path === "src/content.config.ts"
+            ? { ...file, content: HEAD + body }
+            : file,
+        );
+        // The planner's reading refuses some forms before any build runs.
+        const run = await build(files, { cases: SEALED_CASES }).catch(
+          (error: unknown) => ({
+            exitCode: 1,
+            output: String(error),
+            outputs: new Map<string, Uint8Array>(),
+          }),
+        );
+        const served = [...run.outputs]
+          .filter(([path]) => path.endsWith(".html"))
+          .map(([, bytes]) => text(bytes))
+          .join("\n");
+        expect(served).not.toContain("REPLACED");
+        expect(served).not.toContain("EXTRA");
+        expect(run.exitCode, run.output.slice(-2_000)).not.toBe(0);
+        expect(run.output).toMatch(
+          // The frozen loader refuses the assignment itself; the others are
+          // refused by what Astro resolved or stored.
+          /COLLECTION_SCHEMA_DUPLICATE|COLLECTION_LOADER_UNPROVEN|Cannot assign to read only property 'load'/,
+        );
+        expect(worksPages(run.outputs)).toEqual([]);
+      });
+    }
 
     it(
       "refuses sealed data of another type than the declared field's",
@@ -270,7 +339,11 @@ export const collections = { cases, decoy };
             extra: [
               { path: "src/pages/direct.astro", content: CATCHING_PAGE },
               { path: "src/pages/works/index.astro", content: "<p>none</p>" },
-              { path: "src/pages/works/[slug].astro", content: "---\nexport const prerender = false;\n---\n<p>none</p>" },
+              {
+                path: "src/pages/works/[slug].astro",
+                content:
+                  "---\nexport const prerender = false;\n---\n<p>none</p>",
+              },
             ],
           }),
           "no-archive",
