@@ -554,6 +554,13 @@
       "when": 1797509263053,
       "tag": "0092_preview_ticket_editor_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "6",
+      "when": 1797528754265,
+      "tag": "0093_storefront_secrets",
+      "breakpoints": true
     }
   ]
 }
