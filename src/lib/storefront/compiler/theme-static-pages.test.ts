@@ -375,7 +375,10 @@ describe("native Astro static registration", () => {
 
   it.each([
     "關於.astro",
-    "[page].astro",
+    "[...rest].astro",
+    "[page]-x.astro",
+    "pre-[page].astro",
+    "[page].ts",
     "404.astro",
     "500.astro",
     "account.mjs",
@@ -407,6 +410,83 @@ describe("native Astro static registration", () => {
         { path: "runtime/client/" + path, sha256: SHA_ACCOUNT },
       ]),
     ).toThrow(/ASTRO_STATIC/);
+  });
+
+  describe("with a named-param page that is not a collection route", () => {
+    const sources = [...routes, "posts/[id].astro"];
+    const post = (name: string) => ({
+      path: `runtime/client/posts/${name}/index.html`,
+      sha256: SHA_ACCOUNT,
+    });
+
+    it("registers the pages the stored files hold under its template, each with its hash", () => {
+      expect(register(sources, [...html, post("hello"), post("清水模")])).toEqual([
+        { path: "/", artifactPath: html[0]!.path, sha256: SHA_HOME },
+        {
+          path: "/posts/hello",
+          artifactPath: "runtime/client/posts/hello/index.html",
+          sha256: SHA_ACCOUNT,
+        },
+        {
+          path: "/posts/清水模",
+          artifactPath: "runtime/client/posts/清水模/index.html",
+          sha256: SHA_ACCOUNT,
+        },
+        { path: "/關於", artifactPath: html[1]!.path, sha256: SHA_ACCOUNT },
+      ]);
+      // A build that emitted no page for it registers the static pages alone.
+      expect(register(sources)).toHaveLength(2);
+    });
+
+    it.each([
+      "rogue/index.html",
+      "rogue/page/index.html",
+      "posts/index.html",
+      "posts/a/b/index.html",
+      "Posts/hello/index.html",
+      "posts/a.b/index.html",
+      "posts/hello.html",
+      "posts/hello/other.html",
+      "404/index.html",
+    ])("refuses HTML outside every page template: %s", (path) => {
+      expect(() =>
+        register(sources, [
+          ...html,
+          post("hello"),
+          { path: "runtime/client/" + path, sha256: SHA_ACCOUNT },
+        ]),
+      ).toThrow(/^ASTRO_STATIC_(?:UNREGISTERED_HTML|ARTIFACT_INVALID): /);
+    });
+
+    it("refuses two pages that fold to one, and a static page that is missing", () => {
+      expect(() =>
+        register(sources, [...html, post("STRASSE"), post("straße")]),
+      ).toThrow(/^ASTRO_STATIC_UNREGISTERED_HTML: /);
+      expect(() => register(sources, [html[0]!, post("hello")])).toThrow(
+        /^ASTRO_STATIC_HTML_MISSING: /,
+      );
+    });
+
+    it("refuses more than 500 pages of such templates", () => {
+      const posts = (count: number) =>
+        Array.from({ length: count }, (_, index) => post(`p-${index}`));
+      expect(register(sources, [...html, ...posts(500)])).toHaveLength(502);
+      expect(() => register(sources, [...html, ...posts(501)])).toThrow(
+        /^ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: .*本次建置產生 501 頁/,
+      );
+    });
+
+    it("refuses a Theme of such pages alone whose build emitted none", () => {
+      expect(() => register(["posts/[id].astro"], [])).toThrow(
+        /^ASTRO_STATIC_ROUTE_UNSUPPORTED: no pages$/,
+      );
+      expect(
+        register(
+          ["posts/[id].astro"],
+          [post("hello")],
+        ),
+      ).toHaveLength(1);
+    });
   });
 
   it("requires a nonempty exact set and a snapshot for this store and theme", () => {

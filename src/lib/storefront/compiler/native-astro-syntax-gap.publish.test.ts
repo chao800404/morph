@@ -109,8 +109,13 @@ function astroInput(
   files: Files,
   sealed: readonly string[] | null,
   binaries: readonly { path: string; bytes: Uint8Array }[] = [],
+  /** More sealed documents, such as the site layout's. */
+  documents: ReturnType<typeof sealedSnapshot>["documents"] = [],
 ) {
-  const snapshot = sealed ? sealedSnapshot(sealed) : undefined;
+  const base = sealed ? sealedSnapshot(sealed) : undefined;
+  const snapshot = base
+    ? { ...base, documents: [...base.documents, ...documents] }
+    : undefined;
   const binary = binarySnapshot(binaries);
   const input = materializeThemeBuildInput({
     build: {
@@ -417,7 +422,7 @@ const items = await getCollection("catalog");
     );
 
     it(
-      "3. Markdown entry with render(entry) + <Content />: refused in output: static (ASTRO_STATIC_ROUTE_UNSUPPORTED on [id].astro), accepted in output: server Worker publish",
+      "3. Markdown entry with render(entry) + <Content /> on [id].astro: registers as static release and serves identical HTML, and publishes as a Worker in output: server",
       BUILD,
       async () => {
         const extra = [
@@ -455,18 +460,28 @@ const { Content } = await render(entry);
           },
         ];
 
-        // Static mode refuses dynamic [id].astro not backed by a Morph collection.
-        const staticRun = await runBuild(
-          astroInput(
-            "gap-r3-md-static",
-            stripSsr(astroThemeFiles({ config: staticConfig(), pages: [], plain: true, extra })),
-            [],
-          ),
+        // Static mode: the page the build recorded for [id].astro is
+        // registered, verified in R2 and served.
+        const staticInput = astroInput(
+          "gap-r3-md-static",
+          stripSsr(astroThemeFiles({ config: staticConfig(), pages: [], plain: true, extra })),
+          [],
         );
-        expect(staticRun.success).toBe(false);
-        if (!staticRun.success) {
-          expect(staticRun.errorMessage).toContain("ASTRO_STATIC_ROUTE_UNSUPPORTED");
-        }
+        const staticRun = await runBuild(staticInput);
+        const { persisted, serve } = await persistAndVerifyStatic(
+          staticInput,
+          staticRun,
+        );
+        expect(
+          persisted.manifest.runtime?.staticPages?.map((page) => page.path),
+        ).toEqual(["/plain", "/posts/hello"]);
+        const post = await serve("/posts/hello/");
+        expect(post.previewStatus).toBe(200);
+        expect(post.publicStatus).toBe(200);
+        expect(post.previewBody).toBe(post.publicBody);
+        expect(post.publicBody).toContain("<h1>MARKDOWN-POST-TITLE</h1>");
+        expect(post.publicBody).toContain("<strong>MARKDOWN-BOLD-BODY</strong>");
+        expect((await serve("/posts/other/")).publicStatus).toBe(404);
 
         // Server mode persists to R2 and passes production Worker deployment planning.
         const workerInput = astroInput(
@@ -679,7 +694,7 @@ import Frame from "../layouts/Frame.astro";
     );
 
     it(
-      "8. Astro.props on dynamic getStaticPaths route (without morphLoader): refused in output: static (ASTRO_STATIC_ROUTE_UNSUPPORTED), accepted in output: server Worker publish",
+      "8. Astro.props on dynamic getStaticPaths route (without morphLoader, ASCII and Chinese slug): registers as static release and serves identical HTML, and publishes as a Worker in output: server",
       BUILD,
       async () => {
         const extra = [
@@ -700,16 +715,28 @@ const { title, area } = Astro.props;
           },
         ];
 
-        const staticRun = await runBuild(
-          astroInput(
-            "gap-r3-props-static",
-            stripSsr(astroThemeFiles({ config: staticConfig(), pages: [], plain: true, extra })),
-            [],
-          ),
+        const staticInput = astroInput(
+          "gap-r3-props-static",
+          stripSsr(astroThemeFiles({ config: staticConfig(), pages: [], plain: true, extra })),
+          [],
         );
-        expect(staticRun.success).toBe(false);
-        if (!staticRun.success) {
-          expect(staticRun.errorMessage).toContain("ASTRO_STATIC_ROUTE_UNSUPPORTED");
+        const staticRun = await runBuild(staticInput);
+        const { persisted, serve } = await persistAndVerifyStatic(
+          staticInput,
+          staticRun,
+        );
+        expect(
+          persisted.manifest.runtime?.staticPages?.map((page) => page.path),
+        ).toEqual(["/cases/oak-house", "/cases/清水模", "/plain"]);
+        for (const [path, title] of [
+          ["/cases/oak-house/", "PROPS-OAK-HOUSE"],
+          [`/cases/${encodeURIComponent("清水模")}/`, "PROPS-CONCRETE"],
+        ] as const) {
+          const page = await serve(path);
+          expect(page.previewStatus).toBe(200);
+          expect(page.publicStatus).toBe(200);
+          expect(page.previewBody).toBe(page.publicBody);
+          expect(page.publicBody).toContain(`<h1>${title}</h1>`);
         }
 
         const workerInput = astroInput(
@@ -733,6 +760,214 @@ const { title, area } = Astro.props;
         expect(
           storedChinese && new TextDecoder().decode(await storedChinese.read()),
         ).toContain("<h1>PROPS-CONCRETE</h1>");
+      },
+    );
+  },
+);
+
+/**
+ * Named-param pages that are not a Morph collection route in `output:
+ * "static"` (~/handoff/2026-12-17/static-dynamic-routes-design.md): what the
+ * build emitted is admitted only from this build's own record, and the pages
+ * read only what the build sealed.
+ */
+describe.skipIf(!astroToolchainInstalled)(
+  "static Astro named-param pages outside collections",
+  () => {
+    const LAYOUT_DOCUMENT = {
+      item: {
+        id: "item-layout-static",
+        publicationId: "pub",
+        itemType: "template",
+        contentId: "layout-default",
+        revisionId: "rev-layout-default",
+        metadata: { templateType: "layout" },
+      },
+      document: {
+        version: 1,
+        sections: [
+          {
+            id: "header",
+            type: "Header",
+            enabled: true,
+            props: { brand: "LAYOUT-SEALED-BANNER" },
+          },
+        ],
+      },
+    } as never;
+    const SITE_LAYOUT = {
+      path: "src/layouts/SiteLayout.astro",
+      content: `---
+import { morph } from "@morph/sdk/astro";
+const layout = await morph.layouts.get("default", { path: Astro.url.pathname });
+const brand = (layout.header as { brand?: string } | undefined)?.brand ?? "LAYOUT-DEFAULT";
+---
+<html><body><header>{brand}</header><slot /></body></html>
+`,
+    };
+    const staticFiles = (extra: Files) =>
+      stripSsr(
+        astroThemeFiles({ config: staticConfig(), pages: [], plain: true, extra }),
+      );
+    const postPage = (frontmatter: string, body: string) => ({
+      path: "src/pages/posts/[id].astro",
+      content: `---
+${frontmatter}
+export function getStaticPaths() {
+  return [
+    { params: { id: "first" }, props: { title: "POST-FIRST" } },
+    { params: { id: "清水模" }, props: { title: "POST-CONCRETE" } },
+  ];
+}
+const { title } = Astro.props;
+---
+${body}
+`,
+    });
+
+    it(
+      "renders the sealed layout of the page's route template through the shared Layout and Astro.url.pathname",
+      BUILD,
+      async () => {
+        const input = astroInput(
+          "static-dynamic-layout",
+          staticFiles([
+            SITE_LAYOUT,
+            postPage(
+              'import SiteLayout from "../../layouts/SiteLayout.astro";',
+              "<SiteLayout><h1>{title}</h1></SiteLayout>",
+            ),
+          ]),
+          [],
+          [],
+          [LAYOUT_DOCUMENT],
+        );
+        const result = await runBuild(input);
+        const { serve } = await persistAndVerifyStatic(input, result);
+        for (const [path, title] of [
+          ["/posts/first/", "POST-FIRST"],
+          [`/posts/${encodeURIComponent("清水模")}/`, "POST-CONCRETE"],
+        ] as const) {
+          const page = await serve(path);
+          expect(page.publicStatus).toBe(200);
+          expect(page.previewBody).toBe(page.publicBody);
+          expect(page.publicBody).toContain("<header>LAYOUT-SEALED-BANNER</header>");
+          expect(page.publicBody).not.toContain("LAYOUT-DEFAULT");
+          expect(page.publicBody).toContain(`<h1>${title}</h1>`);
+        }
+      },
+    );
+
+    it(
+      "renders the template's sealed layout on a prerendered page of an output: server Theme too",
+      BUILD,
+      async () => {
+        const result = await runBuild(
+          astroInput(
+            "server-dynamic-layout",
+            astroThemeFiles({
+              pages: [],
+              extra: [
+                SITE_LAYOUT,
+                postPage(
+                  'import SiteLayout from "../../layouts/SiteLayout.astro";\nexport const prerender = true;',
+                  "<SiteLayout><h1>{title}</h1></SiteLayout>",
+                ),
+              ],
+            }),
+            [],
+            [],
+            [LAYOUT_DOCUMENT],
+          ),
+        );
+        if (!result.success) throw new Error(result.errorMessage);
+        expect(result.contentDependency).toBe("dependent");
+        for (const [id, title] of [
+          ["first", "POST-FIRST"],
+          ["清水模", "POST-CONCRETE"],
+        ] as const) {
+          const html = artifactText(result, `runtime/client/posts/${id}/index.html`);
+          expect(html).toContain("<header>LAYOUT-SEALED-BANNER</header>");
+          expect(html).toContain(`<h1>${title}</h1>`);
+        }
+      },
+    );
+
+    it(
+      "refuses the build when such a page reads a Page Document for its own path",
+      BUILD,
+      async () => {
+        const result = await runBuild(
+          astroInput(
+            "static-dynamic-page-read",
+            staticFiles([
+              postPage(
+                'import { morph } from "@morph/sdk/astro";\nconst own = await morph.pages.get(Astro.url.pathname);',
+                "<html><body><h1>{title}</h1><p>{JSON.stringify(own)}</p></body></html>",
+              ),
+            ]),
+            [],
+            [],
+            [LAYOUT_DOCUMENT],
+          ),
+        );
+        expect(result.success).toBe(false);
+        if (result.success) return;
+        expect(result.errorMessage).toContain("NATIVE_PRERENDER_PATH_NOT_SEALED");
+        expect(result.errorMessage).toContain("/posts/first");
+      },
+    );
+
+    // A static Theme has no way to add HTML beside its pages: its config is
+    // a literal with no integrations or Vite plugins (astro-static-output.ts),
+    // and public/ takes no index.html. So no real build reaches the
+    // collector with such a file; what the collector does with one, and with
+    // a recorded page of no template, is cloudflare-build-output.test.ts's.
+    it.each([
+      // Under the page's own template.
+      "public/posts/planted/index.html",
+      // Outside every page template.
+      "public/rogue/index.html",
+    ])("has no public/ HTML to pass off as a page: %s", (path) => {
+      expect(() =>
+        astroInput(
+          "static-dynamic-public-html",
+          staticFiles([
+            postPage("", "<html><body><h1>{title}</h1></body></html>"),
+          ]),
+          [],
+          [{ path, bytes: new TextEncoder().encode("<h1>ROGUE-HTML</h1>") }],
+        ),
+      ).toThrow(/^PUBLIC_FILE_REFUSED: /);
+    });
+
+    it(
+      "refuses a build whose named-param page emits 501 pages and says so in Chinese",
+      BUILD,
+      async () => {
+        const result = await runBuild(
+          astroInput(
+            "static-dynamic-limit",
+            staticFiles([
+              {
+                path: "src/pages/posts/[id].astro",
+                content: `---
+export function getStaticPaths() {
+  return Array.from({ length: 501 }, (_, index) => ({ params: { id: "p-" + index } }));
+}
+---
+<html><body><h1>{Astro.params.id}</h1></body></html>
+`,
+              },
+            ]),
+            [],
+          ),
+        );
+        expect(result.success).toBe(false);
+        if (result.success) return;
+        expect(result.errorMessage).toContain(
+          "ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站的動態路由最多產生 500 個頁面，本次建置產生 501 頁。",
+        );
       },
     );
   },

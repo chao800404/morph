@@ -889,6 +889,49 @@ async function readRecords(
   return { records, invalid };
 }
 
+/**
+ * The pages an Astro build recorded it prerendered, as decoded paths
+ * (`"/posts/清水模"`), from the record bound to this build's nonce. A static
+ * build's named-param pages are taken from here alone: nothing a Theme, a
+ * plugin or an earlier build wrote names a page.
+ *
+ * Throws `NATIVE_PRERENDER_RECORD_INVALID` when the record is missing, torn,
+ * unfinished, of another nonce, or names a path that is not a URL path.
+ */
+export async function astroPrerenderedPagePaths(
+  input: ThemeBuildOutputsInput,
+  nonce: string | undefined,
+): Promise<string[]> {
+  const invalid = (detail: string) =>
+    new Error(`NATIVE_PRERENDER_RECORD_INVALID: ${detail}`);
+  const pages =
+    nonce === undefined
+      ? null
+      : await readRecords(
+          asThemeBuildOutputs(input),
+          NATIVE_PRERENDER_PAGES_PATH,
+          nonce,
+        );
+  if (!pages || !pages.records.some((entry) => entry.done === true)) {
+    throw invalid("the build did not record which pages it prerendered.");
+  }
+  if (pages.invalid > 0) {
+    throw invalid(
+      `${pages.invalid} prerender record(s) are torn or belong to another build.`,
+    );
+  }
+  return pages.records
+    .filter((entry) => entry.done !== true)
+    .map((entry) => {
+      try {
+        if (typeof entry.path !== "string") throw new Error("not a path");
+        return decodeURIComponent(entry.path);
+      } catch {
+        throw invalid("a prerendered page's path cannot be read.");
+      }
+    });
+}
+
 function refusedReadsFailure(
   refused: readonly PrerenderRecord[],
 ): AstroPrerenderFailure {

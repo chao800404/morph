@@ -465,7 +465,7 @@ const { entry } = Astro.props;
   );
 
   it(
-    "still refuses an output: static Theme whose dynamic route is not a proven Morph collection",
+    "still refuses an output: static Theme with a rest route",
     BUILD,
     async () => {
       const config = astroConfig().replace('output: "server"', 'output: "static"');
@@ -477,7 +477,7 @@ const { entry } = Astro.props;
             plain: true,
             extra: [
               {
-                path: "src/pages/blog/[slug].astro",
+                path: "src/pages/blog/[...slug].astro",
                 content:
                   "---\nexport function getStaticPaths() { return [{ params: { slug: 'x' } }]; }\n---\n<html><body>X</body></html>\n",
               },

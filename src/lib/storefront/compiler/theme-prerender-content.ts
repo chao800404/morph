@@ -16,7 +16,10 @@ import {
   storefrontCollectionRead,
   type StorefrontCollectionsContent,
 } from "../collections/collection-read";
-import { astroCollectionExpandedPaths } from "./astro-static-page-paths";
+import {
+  astroCollectionExpandedPaths,
+  astroNonCollectionDynamicTemplates,
+} from "./astro-static-page-paths";
 import { normalizeRoutePath } from "../theme-template-routes";
 import type { ThemeRouteRegistry } from "./theme-route-registry";
 import { isStaticPageRoute, themePrerenderOptions } from "./theme-prerender";
@@ -36,6 +39,15 @@ export const THEME_PRERENDER_CONTENT_FILE =
 export type SealedScopedContent = Readonly<{
   page: Readonly<Record<string, StorefrontContentResult>>;
   layout: Readonly<Record<string, StorefrontContentResult>>;
+  /**
+   * The layout content of each named-param route template of an Astro Theme
+   * that is not a Morph collection route, by template (`"/posts/[id]"`). The
+   * pages such a template emits are known only once the build has run, so a
+   * layout read for a path of the template's shape (`"/posts/a"`) is answered
+   * with the template's. Layout only: such a path has no Page Document, and
+   * its page-only and merged reads stay refused.
+   */
+  layoutTemplates?: Readonly<Record<string, StorefrontContentResult>>;
 }>;
 
 /**
@@ -203,6 +215,12 @@ export type NativePrerenderContent = Readonly<{
    */
   scoped?: SealedScopedContent;
   /**
+   * Why a named-param template's layout is not in `scoped.layoutTemplates`,
+   * by template (`"/posts/[id]"`). Apart from `unavailable`, whose keys are
+   * paths: a template is never looked up as a path, nor a path as a template.
+   */
+  unavailableTemplates?: Readonly<Record<string, string>>;
+  /**
    * Each collection the build's source declares, with its sealed entries
    * (`collection-read.ts`), answered through `answerCollectionRead`. Absent
    * from content sealed without collection data: every collection read is
@@ -245,6 +263,7 @@ export function answerSealedScopedRead(
   sealed: Readonly<{
     scoped?: SealedScopedContent;
     unavailable?: Readonly<Record<string, string>>;
+    unavailableTemplates?: Readonly<Record<string, string>>;
     refusedAll?: string;
   }>,
   read: StorefrontContentScopedRead,
@@ -262,12 +281,62 @@ export function answerSealedScopedRead(
   if (byPath && Object.hasOwn(byPath, read.path)) {
     return { content: byPath[read.path]! };
   }
-  return {
-    refused:
-      sealed.unavailable && Object.hasOwn(sealed.unavailable, read.path)
-        ? sealed.unavailable[read.path]!
-        : notSealed,
-  };
+  if (sealed.unavailable && Object.hasOwn(sealed.unavailable, read.path)) {
+    return { refused: sealed.unavailable[read.path]! };
+  }
+  if (read.scope === "layout") {
+    // A path that is a page of a named-param template reads that template's
+    // layout, by the rule that admits the page itself
+    // (`matchesAstroDynamicTemplate` in astro-static-page-paths.ts): the same
+    // literal segments, and one plain NFC segment for each `[param]`. The
+    // rule is written out here because this function is embedded by source;
+    // astro-static-output.test.ts holds the two to the same answers. Both
+    // sides are compared decoded: the path is as `Astro.url.pathname` has it.
+    const decode = (segment: string) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return null;
+      }
+    };
+    const param = /^\[[A-Za-z_][A-Za-z0-9_]*\]$/;
+    const plain = /^[\p{L}\p{M}\p{N}-][\p{L}\p{M}\p{N}_-]*$/u;
+    const segments = read.path.split("/").map(decode);
+    const params = (key: string) =>
+      key.split("/").filter((part) => param.test(part)).length;
+    // Of several templates a path is a page of, the one with the fewest
+    // params (the most literal segments), then the first by name: the same
+    // one whatever order they were sealed in.
+    const template = (templates: Readonly<Record<string, unknown>>) =>
+      Object.keys(templates)
+        .filter((key) => {
+          const parts = key.split("/");
+          return (
+            parts.length === segments.length &&
+            parts.every((part, index) => {
+              const segment = segments[index];
+              if (segment === null || segment === undefined) return false;
+              return param.test(part)
+                ? plain.test(segment) && segment.normalize("NFC") === segment
+                : decode(part) === segment;
+            })
+          );
+        })
+        .sort(
+          (left, right) =>
+            params(left) - params(right) ||
+            (left < right ? -1 : left > right ? 1 : 0),
+        )[0];
+    const sealedTemplate = template(scoped.layoutTemplates ?? {});
+    if (sealedTemplate !== undefined) {
+      return { content: scoped.layoutTemplates![sealedTemplate]! };
+    }
+    const unavailableTemplate = template(sealed.unavailableTemplates ?? {});
+    if (unavailableTemplate !== undefined) {
+      return { refused: sealed.unavailableTemplates![unavailableTemplate]! };
+    }
+  }
+  return { refused: notSealed };
 }
 
 /** What a native build's merged read refuses a path it did not seal with. */
@@ -466,10 +535,43 @@ export async function createNativePrerenderContent(
       }
     }
   }
+  // A named-param page that is not a collection route (`posts/[id].astro`)
+  // emits paths only the build knows, in an `output: "static"` Theme and as
+  // a prerendered page of an `output: "server"` one. Its template's layout is
+  // sealed under the template itself, and `answerSealedScopedRead` answers a
+  // layout read for a page of that template with it. No Page Document is
+  // sealed for such a path.
+  const layoutTemplates: Record<string, StorefrontContentResult> = {};
+  const unavailableTemplates: Record<string, string> = {};
+  for (const template of astroNonCollectionDynamicTemplates(
+    options?.files ?? [],
+  )) {
+    const key = template
+      .split("/")
+      .map((segment) =>
+        segment.startsWith("[")
+          ? segment
+          : new URL("/" + segment, "http://astro.invalid").pathname.slice(1),
+      )
+      .join("/");
+    try {
+      layoutTemplates[key] = await resolve(key, "layout");
+    } catch (error) {
+      unavailableTemplates[key] =
+        error instanceof Error ? error.message : String(error);
+    }
+  }
   return {
     content,
     unavailable,
-    scoped: { page, layout },
+    ...(Object.keys(unavailableTemplates).length
+      ? { unavailableTemplates }
+      : {}),
+    scoped: {
+      page,
+      layout,
+      ...(Object.keys(layoutTemplates).length ? { layoutTemplates } : {}),
+    },
     ...(snapshot.collections ? { collections: snapshot.collections } : {}),
   };
 }

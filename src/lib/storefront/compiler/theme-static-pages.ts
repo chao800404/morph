@@ -2,7 +2,10 @@ import { assertNoPlatformRoutes } from "../storefront-path";
 import { spaShellConflict, validSpaRoutes } from "./theme-static-page-reader";
 import { independentPublicHtml, nativeStartPages, nativeStartSpa } from "../theme-framework/native-start-ssg";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
-import { astroStaticPagePaths } from "./astro-static-page-paths";
+import {
+  astroNonCollectionDynamicTemplates,
+  astroStaticPagePaths,
+} from "./astro-static-page-paths";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import type { StorefrontThemeBuildInput } from "../dto/storefront-theme-build.dto";
 import { resolveSsgPageEligibility } from "../ssg-eligibility";
@@ -267,10 +270,34 @@ function registerAstroPages({
       "ASTRO_STATIC_INPUT_INVALID: Expected a sealed Astro site.",
     );
   }
-  const paths = astroStaticPagePaths(
+  const sealed = astroStaticPagePaths(
     buildInput.files,
     snapshot.collections ?? {},
   );
+  // A named-param template that is not a collection route has the pages its
+  // build emitted, which no input names. They are read from the files being
+  // stored, never from the runner's manifest: each `<path>/index.html` that
+  // is not a static or collection page is a candidate, and it is registered
+  // only as a page of such a template (`astroStaticPagePaths`). Any other
+  // HTML is still refused below.
+  const sealedArtifacts = new Set(sealed.map(prerenderedHtmlArtifactPath));
+  // This check is the boundary: a build's own record of its pages is not
+  // consulted here and would authorize nothing. A Theme with such a template
+  // is always judged with what was emitted, none included, so one with no
+  // page at all is refused.
+  const paths = astroNonCollectionDynamicTemplates(buildInput.files).length
+    ? astroStaticPagePaths(
+        buildInput.files,
+        snapshot.collections ?? {},
+        files.flatMap(({ path }) =>
+          path.startsWith(clientAssetsDirectory + "/") &&
+          path.endsWith("/index.html") &&
+          !sealedArtifacts.has(path)
+            ? [path.slice(clientAssetsDirectory.length, -"/index.html".length)]
+            : [],
+        ),
+      )
+    : sealed;
   const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
   const pageAliases = new Set(
     paths.map((path) => (clientAssetsDirectory + path).toLowerCase()),

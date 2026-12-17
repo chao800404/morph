@@ -373,6 +373,150 @@ describe("a static Astro 7.5 build's Cloudflare Build Output", () => {
   });
 });
 
+describe("a static Astro build with a named-param page that is not a collection route", () => {
+  const NONCE = "a".repeat(32);
+  const sources = [
+    ...astroThemeFiles({
+      config: astroConfig().replace('output: "server"', 'output: "static"'),
+      plain: true,
+    }).filter(
+      (file) =>
+        file.path !== "src/pages/ssr.astro" && file.path !== "wrangler.jsonc",
+    ),
+    {
+      path: "src/pages/posts/[id].astro",
+      content:
+        "---\nexport function getStaticPaths() { return []; }\n---\n<p />\n",
+    },
+  ];
+  const ASSETS = `${OUT}/workers/default/assets`;
+  const STATIC_PAGES = ["/", "/about", "/plain"];
+  const ndjson = (records: readonly Record<string, unknown>[]) =>
+    records.map((record) => JSON.stringify(record)).join("\n") + "\n";
+  /** What the build recorded it prerendered, and the HTML it wrote. */
+  const staticBuilt = (
+    recorded: readonly string[],
+    html: readonly string[],
+    record: (pages: readonly Record<string, unknown>[]) => string = ndjson,
+  ) => {
+    const outputs = built(
+      { manifest: undefined },
+      Object.fromEntries([
+        [`${ASSETS}/_astro/app.js`, "export {}"],
+        ...html.map((page) => [
+          `${ASSETS}${page === "/" ? "" : page}/index.html`,
+          "<h1>page</h1>",
+        ]),
+      ]),
+    );
+    outputs.delete(`${OUT}/workers/default/bundle/entry.mjs`);
+    outputs.delete(`${OUT}/workers/default/bundle/chunks/ssr_abc.mjs`);
+    outputs.set(
+      ".morph/prerender-pages.ndjson",
+      record([
+        ...recorded.map((path) => ({ nonce: NONCE, path })),
+        { nonce: NONCE, done: true },
+      ]),
+    );
+    return outputs;
+  };
+  const collect = (
+    outputs: Map<string, string>,
+    ...nonce: [string | undefined] | []
+  ) => collectNativeAstroArtifact(outputs, nonce.length ? nonce[0] : NONCE, sources);
+
+  it("is the static pages and exactly the pages the build recorded for the template", async () => {
+    const pages = [
+      ...STATIC_PAGES,
+      "/posts/hello",
+      // Astro requests a page encoded; the record holds it as requested.
+      "/posts/%E6%B8%85%E6%B0%B4%E6%A8%A1",
+    ];
+    const artifact = await collect(
+      staticBuilt(pages, [...STATIC_PAGES, "/posts/hello", "/posts/清水模"]),
+    );
+    expect([...artifact.files.keys()].sort()).toEqual([
+      "runtime/client/_astro/app.js",
+      "runtime/client/about/index.html",
+      "runtime/client/index.html",
+      "runtime/client/plain/index.html",
+      "runtime/client/posts/hello/index.html",
+      "runtime/client/posts/清水模/index.html",
+    ]);
+  });
+
+  it("refuses HTML the record does not name, whatever its path", async () => {
+    // Written beside the pages by a plugin or a script: under the template…
+    await expect(
+      collect(staticBuilt(STATIC_PAGES, [...STATIC_PAGES, "/posts/planted"])),
+    ).rejects.toThrow(/^ASTRO_STATIC_UNREGISTERED_HTML: posts\/planted\/index\.html$/);
+    // …or outside every page template.
+    await expect(
+      collect(
+        staticBuilt(
+          [...STATIC_PAGES, "/posts/hello"],
+          [...STATIC_PAGES, "/posts/hello", "/rogue"],
+        ),
+      ),
+    ).rejects.toThrow(/^ASTRO_STATIC_UNREGISTERED_HTML: rogue\/index\.html$/);
+  });
+
+  it("refuses a recorded page that is of no page template, and one with no HTML", async () => {
+    // A route an integration injected is recorded as Astro's own are.
+    await expect(
+      collect(
+        staticBuilt([...STATIC_PAGES, "/rogue/page"], [...STATIC_PAGES, "/rogue/page"]),
+      ),
+    ).rejects.toThrow(/^ASTRO_STATIC_UNREGISTERED_HTML: \/rogue\/page$/);
+    await expect(
+      collect(staticBuilt([...STATIC_PAGES, "/posts/hello"], STATIC_PAGES)),
+    ).rejects.toThrow(/^ASTRO_STATIC_HTML_MISSING/);
+    // A static page the build did not render, though a file has its name.
+    await expect(
+      collect(staticBuilt(["/", "/about", "/posts/hello"], [...STATIC_PAGES, "/posts/hello"])),
+    ).rejects.toThrow(/^ASTRO_STATIC_HTML_MISSING: \/plain$/);
+  });
+
+  it("takes the pages from this build's finished record alone", async () => {
+    const pages = [...STATIC_PAGES, "/posts/hello"];
+    // Another build's nonce.
+    await expect(
+      collect(staticBuilt(pages, pages), "b".repeat(32)),
+    ).rejects.toThrow(/^NATIVE_PRERENDER_RECORD_INVALID: /);
+    // No nonce to hold the record to.
+    await expect(collect(staticBuilt(pages, pages), undefined)).rejects.toThrow(
+      /^NATIVE_PRERENDER_RECORD_INVALID: /,
+    );
+    // No record.
+    const missing = staticBuilt(pages, pages);
+    missing.delete(".morph/prerender-pages.ndjson");
+    await expect(collect(missing)).rejects.toThrow(
+      /^NATIVE_PRERENDER_RECORD_INVALID: /,
+    );
+    // Unfinished: Astro never reached astro:build:done.
+    await expect(
+      collect(
+        staticBuilt(pages, pages, (records) => ndjson(records.slice(0, -1))),
+      ),
+    ).rejects.toThrow(/^NATIVE_PRERENDER_RECORD_INVALID: /);
+    // A line a Theme file or another build added.
+    await expect(
+      collect(
+        staticBuilt(
+          pages,
+          [...pages, "/posts/other"],
+          (records) =>
+            ndjson([{ nonce: "c".repeat(32), path: "/posts/other" }, ...records]),
+        ),
+      ),
+    ).rejects.toThrow(/^NATIVE_PRERENDER_RECORD_INVALID: /);
+    // A path that is not a URL path.
+    await expect(
+      collect(staticBuilt([...pages, "/posts/%E6"], pages)),
+    ).rejects.toThrow(/^NATIVE_PRERENDER_RECORD_INVALID: /);
+  });
+});
+
 describe("an Astro plan on the cloudflare.config.ts toolchain", () => {
   const CLOUDFLARE_CONFIG = {
     path: "cloudflare.config.ts",

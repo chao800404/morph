@@ -9,7 +9,10 @@ import {
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
 import { staticAstroConfig } from "./astro-static-output";
-import { astroStaticPagePaths } from "../compiler/astro-static-page-paths";
+import {
+  astroNonCollectionDynamicTemplates,
+  astroStaticPagePaths,
+} from "../compiler/astro-static-page-paths";
 import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { prerenderedHtmlArtifactPath } from "../compiler/theme-prerender";
 import { withThemeMorphSdkIdentity } from "../compiler/theme-morph-sdk";
@@ -45,6 +48,7 @@ import {
   ASTRO_WRAPPER_CONFIG_PATH,
   NATIVE_PRERENDER_PAGES_PATH,
   NATIVE_PRERENDER_STAMPS_PATH,
+  astroPrerenderedPagePaths,
   astroPrerenderWorkspaceFiles,
 } from "./astro-native-prerender";
 import {
@@ -428,7 +432,7 @@ function refuseAstroWorkerConfig(worker: WorkerConfig): void {
  */
 export async function collectNativeAstroArtifact(
   input: ThemeBuildOutputsInput,
-  _nonce?: string,
+  nonce?: string,
   sources: readonly SourceFile[] = [],
   collections?: StorefrontCollectionsContent,
 ): Promise<NativeThemeArtifact | NativeStaticArtifact> {
@@ -446,7 +450,13 @@ export async function collectNativeAstroArtifact(
         `NATIVE_ARTIFACT_AMBIGUOUS: the build wrote both ${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} and ${NATIVE_DEPLOY_CONFIG_PATH}; Morph cannot tell which Worker it is to deploy.`,
       );
     }
-    return collectAstroBuildOutputArtifact(outputs, isStatic, sources, collections);
+    return collectAstroBuildOutputArtifact(
+      outputs,
+      isStatic,
+      sources,
+      collections,
+      nonce,
+    );
   }
   if (deploy !== undefined) {
     const configPath = (JSON.parse(deploy) as { configPath?: unknown })
@@ -502,9 +512,12 @@ export async function collectNativeAstroArtifact(
         "ASTRO_STATIC_CONFIG_INVALID: Expected a client-only deployment.",
       );
     }
-    const pages = astroStaticPagePaths(sources, collections ?? {})
-      .sort()
-      .map(prerenderedHtmlArtifactPath);
+    const pages = await staticAstroPageArtifacts(
+      outputs,
+      nonce,
+      sources,
+      collections,
+    );
     const files = new Map<string, ThemeBuildOutputFile>();
     for (const value of outputs.values()) {
       const key = value.path;
@@ -570,6 +583,54 @@ function refuseAstroBuildOutputWorker(
   }
 }
 
+/**
+ * The HTML a static build must hold, and all it may: the artifact path of
+ * every static page, every sealed collection entry's page, and every page the
+ * build emitted for a named-param template that is not a collection route.
+ *
+ * The last are not known before the build, and the build container has
+ * network access, so they are not expected to be the same next time. They are
+ * taken from this build's nonce-bound record of what Astro prerendered, and
+ * then the record and the pages must agree exactly: every recorded page is a
+ * static page, a sealed collection page, or a page of such a template
+ * (`astroStaticPagePaths`), and every static and collection page was
+ * recorded. The caller then holds the HTML files to this list both ways.
+ *
+ * The record is a consistency check, not authorization. The build writes it,
+ * so code that runs in the build could write it too. What it catches is a
+ * record another build left behind and HTML that Astro did not render as a
+ * page (a file with no recorded page, a recorded page with no file). Which
+ * paths may be pages at all is decided by template matching, and the
+ * boundary for that is the store's own pass over the files it is given
+ * (`registerAstroPages`), which reads no record and no runner manifest.
+ *
+ * A Theme without such a template is held to its sources and sealed
+ * collections alone, as before.
+ */
+async function staticAstroPageArtifacts(
+  outputs: ReturnType<typeof asThemeBuildOutputs>,
+  nonce: string | undefined,
+  sources: readonly SourceFile[],
+  collections: StorefrontCollectionsContent | undefined,
+): Promise<string[]> {
+  const known = astroStaticPagePaths(sources, collections ?? {});
+  let pages = known;
+  if (astroNonCollectionDynamicTemplates(sources).length > 0) {
+    const recorded = new Set(await astroPrerenderedPagePaths(outputs, nonce));
+    const unrecorded = known.find((page) => !recorded.has(page));
+    if (unrecorded !== undefined) {
+      throw new Error("ASTRO_STATIC_HTML_MISSING: " + unrecorded);
+    }
+    const sealed = new Set(known);
+    pages = astroStaticPagePaths(
+      sources,
+      collections ?? {},
+      [...recorded].filter((page) => !sealed.has(page)),
+    );
+  }
+  return pages.sort().map(prerenderedHtmlArtifactPath);
+}
+
 const ASTRO_STATIC_HEADERS =
   "/_astro/*\n  Cache-Control: public, max-age=31536000, immutable\n";
 
@@ -584,6 +645,7 @@ async function collectAstroBuildOutputArtifact(
   isStatic: boolean,
   sources: readonly SourceFile[],
   collections?: StorefrontCollectionsContent,
+  nonce?: string,
 ): Promise<NativeThemeArtifact | NativeStaticArtifact> {
   if (!isStatic) {
     const artifact = await collectCloudflareBuildOutputArtifact(
@@ -607,9 +669,12 @@ async function collectAstroBuildOutputArtifact(
       "ASTRO_STATIC_CONFIG_INVALID: Expected a client-only deployment.",
     );
   }
-  const pages = astroStaticPagePaths(sources, collections ?? {})
-    .sort()
-    .map(prerenderedHtmlArtifactPath);
+  const pages = await staticAstroPageArtifacts(
+    outputs,
+    nonce,
+    sources,
+    collections,
+  );
   const files = new Map<string, ThemeBuildOutputFile>();
   for (const value of outputs.values()) {
     const key = value.path;
