@@ -42,6 +42,21 @@ export const COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED =
 export const COLLECTION_ITEM_ARCHIVED = "COLLECTION_ITEM_ARCHIVED";
 export const COLLECTION_ITEM_NOT_PUBLISHED = "COLLECTION_ITEM_NOT_PUBLISHED";
 
+/**
+ * Design write of one entry (PR 3): the page's saved source does not prove
+ * one entry of one collection at this address. Never answered by writing
+ * the page's own Document instead.
+ */
+export const COLLECTION_ENTRY_UNPROVEN = "COLLECTION_ENTRY_UNPROVEN";
+/** Design write: the page does not prove it shows a field that was sent. */
+export const COLLECTION_FIELD_UNPROVEN = "COLLECTION_FIELD_UNPROVEN";
+/** Design write: collections are declared by the storefront's active Theme. */
+export const COLLECTION_THEME_NOT_ACTIVE = "COLLECTION_THEME_NOT_ACTIVE";
+/** Design write: the Theme source is not at the generation the editor read. */
+export const COLLECTION_SOURCE_STALE = "COLLECTION_SOURCE_STALE";
+export const COLLECTION_SOURCE_STALE_MESSAGE =
+  "The Theme source changed since this page was read. Nothing was saved; the page is read again.";
+
 export class CollectionWriteError extends Error {
   constructor(
     readonly code:

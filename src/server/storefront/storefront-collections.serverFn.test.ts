@@ -2,11 +2,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COLLECTION_DECLARATION_CHANGED,
+  COLLECTION_FIELD_UNPROVEN,
   COLLECTION_ITEM_CONFLICT,
   COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_SCHEMA_GENERATION_MISMATCH,
   COLLECTION_SOURCE_GENERATION_MISMATCH,
+  COLLECTION_SOURCE_STALE,
   CollectionWriteError,
 } from "@/lib/storefront/collections/collection-write-errors";
 
@@ -31,6 +33,9 @@ const spies = vi.hoisted(() => ({
   saveItem: vi.fn(),
   unpublishItem: vi.fn(),
   deleteRemovedCollection: vi.fn(),
+  designEntry: vi.fn(),
+  updateItemFields: vi.fn(),
+  readRouteCollectionEntry: vi.fn(),
   role: { current: "admin" as string | null },
 }));
 
@@ -73,6 +78,11 @@ vi.mock("../middleware/auth.middleware", () => ({
 vi.mock("@/lib/storefront/dal/storefront-page.dal", () => ({
   storefrontPageDal: { activeStorefront: spies.activeStorefront },
 }));
+vi.mock("@/lib/storefront/dal/storefront-theme.dal", () => ({
+  storefrontThemeDal: {
+    readRouteCollectionEntry: spies.readRouteCollectionEntry,
+  },
+}));
 vi.mock(
   "@/lib/storefront/service/storefront-collection.service",
   async (importOriginal) => {
@@ -92,6 +102,12 @@ const { CollectionRefusal } =
   await import("@/lib/storefront/service/storefront-collection.service");
 
 const ITEM = "44444444-4444-4444-8444-444444444444";
+const THEME = "55555555-5555-4555-8555-555555555555";
+const DESIGN_ROUTE = {
+  themeId: THEME,
+  routePath: "/works/a",
+  expectedSourceGeneration: 3,
+} as const;
 type Result = {
   success: boolean;
   error?: string;
@@ -106,7 +122,16 @@ const reads = {
   listCollectionItems: { collection: "cases" },
   getCollectionItem: { id: ITEM },
 } as const;
+/** Design's own read of a page: the editor's, so administrator-only. */
+const designReads = {
+  readCollectionEntryForDesign: DESIGN_ROUTE,
+} as const;
 const writes = {
+  updateCollectionItemFields: {
+    ...DESIGN_ROUTE,
+    fields: { title: "A2" },
+    expectedDraftVersion: 1,
+  },
   createCollectionItem: { collection: "cases", slug: "a", data: {} },
   saveCollectionItem: {
     id: ITEM,
@@ -143,12 +168,26 @@ beforeEach(() => {
   spies.saveItem.mockResolvedValue({ id: ITEM, version: 2 });
   spies.unpublishItem.mockResolvedValue({ id: ITEM, kind: "unpublished" });
   spies.deleteRemovedCollection.mockResolvedValue({ key: "cases" });
+  spies.designEntry.mockResolvedValue({
+    status: "read",
+    sourceGeneration: 3,
+    routeFile: "src/pages/works/[slug].astro",
+    jsonFiles: [],
+    codeOnly: [],
+    entryNotice: null,
+    entry: null,
+  });
+  spies.updateItemFields.mockResolvedValue({ id: ITEM, version: 2 });
 });
 
 describe("authorization", () => {
   it("covers every exported server function", () => {
     expect(Object.keys(fns).sort()).toEqual(
-      [...Object.keys(reads), ...Object.keys(writes)].sort(),
+      [
+        ...Object.keys(reads),
+        ...Object.keys(designReads),
+        ...Object.keys(writes),
+      ].sort(),
     );
   });
 
@@ -168,7 +207,7 @@ describe("authorization", () => {
     },
   );
 
-  it.each(Object.entries(writes))(
+  it.each(Object.entries({ ...designReads, ...writes }))(
     "%s is administrator-only and touches nothing otherwise",
     async (name, input) => {
       const fn = (fns as Record<string, unknown>)[name];
@@ -300,5 +339,117 @@ describe("answers", () => {
     await expect(
       call(fns.saveCollectionItem, writes.saveCollectionItem),
     ).resolves.toMatchObject({ success: false, error: "UPDATE_FAILED" });
+  });
+});
+
+describe("the Design read and write of one entry", () => {
+  it("reads the page through the Theme DAL, for the session's storefront", async () => {
+    const answer = await call(fns.readCollectionEntryForDesign, DESIGN_ROUTE);
+    expect(answer).toMatchObject({ success: true });
+    expect(spies.designEntry).toHaveBeenCalledWith(
+      "storefront-1",
+      DESIGN_ROUTE,
+      { readRoute: expect.any(Function) },
+    );
+    const { readRoute } = spies.designEntry.mock.calls[0]![2] as {
+      readRoute: (input: unknown) => unknown;
+    };
+    readRoute({ storefrontId: "storefront-1", ...DESIGN_ROUTE });
+    expect(spies.readRouteCollectionEntry).toHaveBeenCalledWith({
+      storefrontId: "storefront-1",
+      ...DESIGN_ROUTE,
+    });
+  });
+
+  it.each([
+    [{ status: "not-found" }, "NOT_FOUND"],
+    [
+      { status: "unsupported", reason: "not an Astro page" },
+      "COLLECTION_ENTRY_UNAVAILABLE",
+    ],
+    [{ status: "stale", sourceGeneration: 4 }, COLLECTION_SOURCE_STALE],
+    [
+      { status: "unconfirmable", reason: "parser-busy", detail: "busy" },
+      "COLLECTION_ENTRY_UNCONFIRMED",
+    ],
+  ])(
+    "answers a reading that is not one as a failure: %j",
+    async (reading, error) => {
+      spies.designEntry.mockResolvedValue(reading);
+      await expect(
+        call(fns.readCollectionEntryForDesign, DESIGN_ROUTE),
+      ).resolves.toMatchObject({ success: false, error });
+    },
+  );
+
+  it("the write names the page, never a collection, an item or an actor", async () => {
+    const answer = await call(fns.updateCollectionItemFields, {
+      ...writes.updateCollectionItemFields,
+      collection: "other",
+      id: ITEM,
+      slug: "b",
+      createdBy: "someone-else",
+    });
+    expect(answer).toMatchObject({ success: true, data: { version: 2 } });
+    expect(spies.updateItemFields).toHaveBeenCalledWith(
+      "storefront-1",
+      {
+        ...DESIGN_ROUTE,
+        fields: { title: "A2" },
+        expectedDraftVersion: 1,
+        createdBy: "session-user",
+      },
+      { readRoute: expect.any(Function) },
+    );
+  });
+
+  it.each([
+    ["no field", { fields: {} }],
+    ["a draft version below 1", { expectedDraftVersion: 0 }],
+    ["a generation below 1", { expectedSourceGeneration: 0 }],
+    ["a Theme that is no id", { themeId: "theme" }],
+    ["a route that is no path", { routePath: "works/a" }],
+  ])("refuses %s before any read", async (_name, change) => {
+    const answer = await call(fns.updateCollectionItemFields, {
+      ...writes.updateCollectionItemFields,
+      ...change,
+    });
+    expect(answer.success).toBe(false);
+    expect(spies.activeStorefront).not.toHaveBeenCalled();
+    expect(spies.updateItemFields).not.toHaveBeenCalled();
+  });
+
+  it("answers its refusals with their codes, and a stale draft as a conflict", async () => {
+    spies.updateItemFields.mockRejectedValue(
+      new CollectionRefusal(COLLECTION_FIELD_UNPROVEN, "Not proven", {
+        summary: ["no"],
+      }),
+    );
+    await expect(
+      call(fns.updateCollectionItemFields, writes.updateCollectionItemFields),
+    ).resolves.toMatchObject({
+      success: false,
+      error: COLLECTION_FIELD_UNPROVEN,
+      errors: { summary: ["no"] },
+    });
+    spies.updateItemFields.mockRejectedValue(
+      new CollectionWriteError(COLLECTION_ITEM_DRAFT_VERSION_MISMATCH, "x"),
+    );
+    await expect(
+      call(fns.updateCollectionItemFields, writes.updateCollectionItemFields),
+    ).resolves.toMatchObject({
+      success: false,
+      error: COLLECTION_ITEM_CONFLICT,
+    });
+    // The Theme moved inside the batch: the page has to be read again.
+    spies.updateItemFields.mockRejectedValue(
+      new CollectionWriteError(COLLECTION_SOURCE_GENERATION_MISMATCH, "x"),
+    );
+    await expect(
+      call(fns.updateCollectionItemFields, writes.updateCollectionItemFields),
+    ).resolves.toMatchObject({
+      success: false,
+      error: COLLECTION_DECLARATION_CHANGED,
+    });
   });
 });

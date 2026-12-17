@@ -78,3 +78,32 @@ export const deleteCollectionInputSchema = z.object({
   /** The collection's name typed again, as the confirmation. */
   confirmation: z.string().max(64),
 });
+
+/**
+ * One page of a Theme as Design names it (collections v1 PR 3): the Theme,
+ * the concrete address the preview shows (`/works/a`) and the source
+ * generation the editor holds. Which collection and which item that is, is
+ * the page's source to say; no input names them.
+ */
+const designRouteInputSchema = z.object({
+  themeId: z.uuid(),
+  routePath: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .refine((path) => path.startsWith("/") && !path.startsWith("//"), {
+      message: "Not a page address.",
+    }),
+  expectedSourceGeneration: z.number().int().min(1),
+});
+
+export const readCollectionEntryForDesignInputSchema = designRouteInputSchema;
+
+export const updateCollectionItemFieldsInputSchema =
+  designRouteInputSchema.extend({
+    fields: itemDataSchema.refine((data) => Object.keys(data).length > 0, {
+      message: "Send at least one field.",
+    }),
+    expectedDraftVersion: expectedDraftVersionSchema,
+  });

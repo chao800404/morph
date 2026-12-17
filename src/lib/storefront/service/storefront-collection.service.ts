@@ -17,13 +17,24 @@ import {
   COLLECTION_SLUG_REFUSAL_MESSAGES,
   normalizeCollectionSlug,
 } from "../collections/collection-slug";
+import type {
+  CollectionRouteReading,
+  ReadCollectionRoute,
+} from "../collections/collection-route-reading";
 import {
+  COLLECTION_ENTRY_UNPROVEN,
+  COLLECTION_FIELD_UNPROVEN,
   COLLECTION_ITEM_ARCHIVED,
+  COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
   COLLECTION_ITEM_NOT_PUBLISHED,
   COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_NOT_FOUND,
   COLLECTION_READ_ONLY,
+  COLLECTION_SOURCE_STALE,
+  COLLECTION_SOURCE_STALE_MESSAGE,
+  COLLECTION_THEME_NOT_ACTIVE,
+  CollectionWriteError,
 } from "../collections/collection-write-errors";
 import {
   storefrontCollectionItemDal,
@@ -31,6 +42,7 @@ import {
 } from "../dal/storefront-collection-item.dal";
 import { storefrontThemeFileDal } from "../dal/storefront-theme-file.dal";
 import type {
+  CollectionDesignEntryDTO,
   CollectionItemData,
   StorefrontCollectionItemDTO,
   StorefrontCollectionItemSummaryDTO,
@@ -471,7 +483,301 @@ async function ownedItem(
   return item;
 }
 
+/** Where the Design read and write of one entry read a page from. */
+export type CollectionDesignPorts = Readonly<{
+  readRoute: ReadCollectionRoute;
+}>;
+
+export const COLLECTION_THEME_NOT_ACTIVE_MESSAGE =
+  "Collections are declared by the storefront's active Theme. Open that Theme to edit this entry.";
+
+type DesignRouteInput = Readonly<{
+  themeId: string;
+  routePath: string;
+  expectedSourceGeneration: number;
+}>;
+
+type ReadRoute = Extract<CollectionRouteReading, { status: "read" }>;
+
+/**
+ * The entry a page's saved source proves at an address, and the item the
+ * admin stores for it: the collection as the page's provenance names it,
+ * the slug as the route parameter at the address spells it, compared as
+ * every slug is (`slug_key`). `item` is null when no item has that slug.
+ */
+async function entryAt(
+  storefrontId: string,
+  reading: ReadRoute,
+  rows: ReadonlyMap<string, StorefrontCollectionRowDTO>,
+): Promise<{
+  collection: string;
+  slug: string;
+  item: StorefrontCollectionItemDTO | null;
+} | null> {
+  const proven = reading.analysis.entry;
+  if (!proven) return null;
+  const raw = reading.params[proven.param];
+  if (typeof raw !== "string") return null;
+  const normalized = normalizeCollectionSlug(raw);
+  const row = rows.get(proven.collection);
+  const holder =
+    normalized.ok && row
+      ? await storefrontCollectionItemDal.slugKeyTaken(
+          row.id,
+          normalized.slugKey,
+        )
+      : null;
+  const item = holder
+    ? await storefrontCollectionItemDal.findItem(holder.id, storefrontId)
+    : null;
+  return {
+    collection: proven.collection,
+    slug: normalized.ok ? normalized.slug : raw,
+    // Spelt exactly as the address spells it: the slug key folds case, and
+    // Astro serves no page of `a` at `/works/A`.
+    item:
+      item && item.collectionKey === proven.collection && item.slug === raw
+        ? item
+        : null,
+  };
+}
+
 export const storefrontCollectionService = {
+  /**
+   * What Design shows on a page of one collection entry (collections v1
+   * design §1 B1, §6): the entry the page's saved source proves at the
+   * address, the fields of it the page provably shows (in the
+   * declaration's order, with their draft values), and the JSON files the
+   * page reads. A hint only: `updateItemFields` reads the page again.
+   *
+   * The declaration is the storefront's active Theme's (B4 rule 1), so a
+   * page of any other Theme has no entry here.
+   */
+  async designEntry(
+    storefrontId: string,
+    input: DesignRouteInput,
+    ports: CollectionDesignPorts,
+  ): Promise<
+    | Exclude<CollectionRouteReading, { status: "read" }>
+    | CollectionDesignEntryDTO
+  > {
+    const reading = await ports.readRoute({ storefrontId, ...input });
+    if (reading.status !== "read") return reading;
+    const { analysis } = reading;
+    const base = {
+      status: "read" as const,
+      sourceGeneration: reading.sourceGeneration,
+      routeFile: reading.routeFile,
+      jsonFiles: [...analysis.jsonFiles],
+      codeOnly: [
+        ...new Set(
+          analysis.uses.flatMap((use) =>
+            use.value.kind === "unknown" && use.value.related
+              ? [use.value.reason]
+              : [],
+          ),
+        ),
+      ],
+    };
+    if (!analysis.entry) return { ...base, entry: null, entryNotice: null };
+    const resolved = await resolve(storefrontId);
+    if (resolved.overview.themeId !== input.themeId) {
+      return {
+        ...base,
+        entry: null,
+        entryNotice: COLLECTION_THEME_NOT_ACTIVE_MESSAGE,
+      };
+    }
+    if (resolved.snapshot?.sourceGeneration !== reading.sourceGeneration) {
+      return {
+        status: "stale",
+        sourceGeneration:
+          resolved.snapshot?.sourceGeneration ?? reading.sourceGeneration,
+      };
+    }
+    const admin = resolved.overview.entries.find(
+      (entry) => entry.key === analysis.entry!.collection,
+    );
+    const found = await entryAt(storefrontId, reading, resolved.rows);
+    if (!admin || !found) {
+      return {
+        ...base,
+        entry: null,
+        entryNotice: `This page reads the "${analysis.entry.collection}" collection, which the Theme does not declare (src/morph/collections.ts).`,
+      };
+    }
+    const proven = new Set(analysis.fields);
+    const fields = Object.entries(admin.declaration?.fields ?? {}).flatMap(
+      ([key, definition]) => (proven.has(key) ? [{ key, definition }] : []),
+    );
+    const writableNow =
+      admin.state.kind === "ready" && admin.declaration !== null;
+    return {
+      ...base,
+      entryNotice: null,
+      entry: {
+        collection: admin.key,
+        label: admin.label,
+        slug: found.slug,
+        writable: writableNow,
+        readOnlyReason:
+          admin.state.kind === "ready"
+            ? null
+            : COLLECTION_READ_ONLY_REASONS[admin.state.kind],
+        fields,
+        item: found.item
+          ? {
+              id: found.item.id,
+              version: found.item.version,
+              status: found.item.status,
+              siteState: found.item.siteState,
+              data: Object.fromEntries(
+                fields.flatMap(({ key }) =>
+                  key in found.item!.data
+                    ? [[key, found.item!.data[key]!]]
+                    : [],
+                ),
+              ),
+            }
+          : null,
+      },
+    };
+  },
+
+  /**
+   * The Design write of one entry's fields (design §1 B1, §5 step 7).
+   *
+   * Which collection and which item is the page's to say, never the
+   * client's: the server reads the page's saved source again and takes the
+   * collection from its provenance and the slug from the address. Refused,
+   * and never answered by a write to the page's own Document, unless
+   *
+   * - the Theme is the storefront's active one, at the source generation
+   *   the editor read (checked on the page read, on the declaration read,
+   *   and again inside the batch);
+   * - the page proves one entry at the address, and proves it shows every
+   *   field that was sent;
+   * - an item of that collection has the slug and is not deleted;
+   * - the collection can be written and every sent value passes its
+   *   declared field (`mergeCollectionItemData`).
+   *
+   * The write is the admin's own draft save: a new draft revision behind
+   * the three guards, the slug and the published mark as they were.
+   */
+  async updateItemFields(
+    storefrontId: string,
+    input: DesignRouteInput & {
+      fields: CollectionItemData;
+      expectedDraftVersion: number;
+      createdBy: string;
+    },
+    ports: CollectionDesignPorts,
+  ): Promise<{ id: string; version: number }> {
+    const reading = await ports.readRoute({
+      storefrontId,
+      themeId: input.themeId,
+      routePath: input.routePath,
+      expectedSourceGeneration: input.expectedSourceGeneration,
+    });
+    if (reading.status === "not-found") {
+      throw new CollectionRefusal("NOT_FOUND", "Storefront theme not found");
+    }
+    if (reading.status === "stale") {
+      throw new CollectionRefusal(
+        COLLECTION_SOURCE_STALE,
+        COLLECTION_SOURCE_STALE_MESSAGE,
+      );
+    }
+    if (reading.status !== "read" || !reading.analysis.entry) {
+      throw new CollectionRefusal(
+        COLLECTION_ENTRY_UNPROVEN,
+        reading.status === "unsupported"
+          ? reading.reason
+          : reading.status === "unconfirmable"
+            ? "This page's source could not be confirmed now. Nothing was saved; try again."
+            : "This page's source does not prove one collection entry. Nothing was saved.",
+      );
+    }
+    const proven = reading.analysis.entry;
+    const unproven = Object.keys(input.fields).filter(
+      (key) => !reading.analysis.fields.includes(key),
+    );
+    if (unproven.length > 0) {
+      throw new CollectionRefusal(
+        COLLECTION_FIELD_UNPROVEN,
+        "This page's source does not prove it shows every field that was sent. Nothing was saved.",
+        Object.fromEntries(
+          unproven.map((key) => [
+            key,
+            ["This page does not prove it shows this field."],
+          ]),
+        ),
+      );
+    }
+    const before = await resolve(storefrontId);
+    if (before.overview.themeId !== input.themeId) {
+      throw new CollectionRefusal(
+        COLLECTION_THEME_NOT_ACTIVE,
+        COLLECTION_THEME_NOT_ACTIVE_MESSAGE,
+      );
+    }
+    const found = await entryAt(storefrontId, reading, before.rows);
+    if (!found?.item) {
+      throw new CollectionRefusal(
+        "NOT_FOUND",
+        `No item of "${proven.collection}" has this page's slug.`,
+      );
+    }
+    const current = found.item;
+    if (current.status === "archived") {
+      throw new CollectionRefusal(
+        COLLECTION_ITEM_ARCHIVED,
+        "This item was deleted and cannot be edited.",
+      );
+    }
+    // Said before the sent values are judged: they were typed over another
+    // draft than this one. The batch checks the version again.
+    if (current.version !== input.expectedDraftVersion) {
+      throw new CollectionWriteError(
+        COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+        `item ${current.id} draft is at version ${current.version}, not ${input.expectedDraftVersion}`,
+      );
+    }
+    const { declaration, basis } = await writable(
+      storefrontId,
+      proven.collection,
+    );
+    // The declaration the write is judged by must be of the very source the
+    // page's provenance was read from; the batch re-checks this generation.
+    if (
+      basis.themeId !== input.themeId ||
+      basis.expectedSourceGeneration !== reading.sourceGeneration
+    ) {
+      throw new CollectionRefusal(
+        COLLECTION_SOURCE_STALE,
+        COLLECTION_SOURCE_STALE_MESSAGE,
+      );
+    }
+    const data = mergeCollectionItemData(
+      declaration,
+      current.data,
+      input.fields,
+    );
+    const slug = slugOf(current.slug);
+    const saved = await storefrontCollectionItemDal.saveItem({
+      id: current.id,
+      basis,
+      slug: current.slug,
+      slugKey: slug.slugKey,
+      data,
+      publish: false,
+      expectedDraftVersion: input.expectedDraftVersion,
+      createdBy: input.createdBy,
+    });
+    if (!saved) throw new CollectionRefusal("NOT_FOUND", "Item not found");
+    return { id: current.id, version: saved.version };
+  },
+
   /** Every collection the admin shows, and what each can do (B4). */
   async overview(storefrontId: string): Promise<CollectionsOverview> {
     return (await resolve(storefrontId)).overview;

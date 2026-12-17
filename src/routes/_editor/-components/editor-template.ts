@@ -281,9 +281,13 @@ export type EditorPageDocument =
 export function editorPageDocument(
   template: EditorTemplate | undefined,
   address: EditorPageAddress,
-  options: { pageMissing?: boolean } = {},
+  options: { pageMissing?: boolean; dynamicAddress?: boolean } = {},
 ): EditorPageDocument {
   if (options.pageMissing) return { kind: "none", reason: "page-missing" };
+  // A concrete address of a dynamic page (`/works/a` of `/works/[slug]`,
+  // collections v1 PR 3) reads as a static path, but no document is bound to
+  // it: what it shows is the entry's, and that is stored with the entry.
+  if (options.dynamicAddress) return { kind: "none", reason: "borrowed" };
   if (template && templateAppliesToAddress(template, address)) {
     return { kind: "document", template };
   }

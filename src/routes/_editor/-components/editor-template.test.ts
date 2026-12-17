@@ -411,6 +411,20 @@ describe("the document the page of an address may use", () => {
     }
   });
 
+  it("a concrete address of a dynamic page has no document, and none is created for it", () => {
+    // `/works/a` reads as a static path, but the page is `/works/[slug]`:
+    // a document bound to the address would be one per entry.
+    for (const template of [t(about), t(index), undefined]) {
+      expect(
+        editorPageDocument(
+          template,
+          { routePath: "/works/a" },
+          { dynamicAddress: true },
+        ),
+      ).toEqual({ kind: "none", reason: "borrowed" });
+    }
+  });
+
   it("the address carries the id of the page's own document and no other", () => {
     expect(canonicalEditorTemplateId(t(index), {})).toBe("index-template");
     expect(canonicalEditorTemplateId(t(product), {})).toBeUndefined();

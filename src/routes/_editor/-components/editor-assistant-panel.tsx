@@ -196,6 +196,12 @@ type EditorAssistantPanelProps = {
    * fields, shown in the Content tab instead of the Start Inspector.
    */
   astroContent?: EditorAstroContent | null;
+  /**
+   * What the page shows from a collection entry or a JSON file (collections
+   * v1 PR 3, `EditorCollectionEntryPanel`), shown in the Content tab. Page
+   * level: it does not depend on a selection.
+   */
+  collectionEntry?: React.ReactNode;
 };
 
 export type EditorAssistantPanelTab =
@@ -337,6 +343,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   selectionSourceCurrent = false,
   astroDesignNotice = null,
   astroContent = null,
+  collectionEntry = null,
 }: EditorAssistantPanelProps) {
   // Seeded from the value the server already resolved, so both renders agree.
   const [tab, setTab] = useState<EditorAssistantPanelTab>(() =>
@@ -789,6 +796,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
           {tab === "content" && astroContent ? (
             <EditorAstroContentFields content={astroContent} />
           ) : null}
+          {tab === "content" && collectionEntry ? collectionEntry : null}
           {tab === "content" &&
           !inspectorSection &&
           astroContent &&
@@ -886,7 +894,9 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
                 selectionSourceCurrent={selectionSourceCurrent}
               />
             </InspectorCodeDefaultContext.Provider>
-          ) : astroDesignNotice || astroContent ? null : (
+          ) : astroDesignNotice ||
+            astroContent ||
+            (tab === "content" && collectionEntry) ? null : (
             <div className="flex min-h-64 flex-col items-center justify-center px-6 py-10 text-center">
               <div className="flex size-10 items-center justify-center rounded-lg border bg-background shadow-xs">
                 <Layers3 className="size-4 text-muted-foreground" />

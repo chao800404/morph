@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ThemeRouteRecord } from "@/lib/storefront/compiler/theme-route-registry";
+import { astroRouteRegistry } from "@/lib/storefront/compiler/astro-route-registry";
 import {
+  previewFrameNavigationAddress,
   previewFrameNavigationRoute,
   previewStructureMatchesRoute,
 } from "./preview-structure-route";
@@ -78,5 +80,51 @@ describe("previewFrameNavigationRoute", () => {
         record("/twice", { sourcePath: "src/routes/twice/index.tsx" }),
       ]),
     ).toBeNull();
+  });
+});
+
+describe("previewFrameNavigationAddress", () => {
+  const astro = astroRouteRegistry(
+    [
+      "src/pages/index.astro",
+      "src/pages/about.astro",
+      "src/pages/works/index.astro",
+      "src/pages/works/[slug].astro",
+      "src/pages/docs/[...rest].astro",
+    ].map((path) => ({ path })),
+  ).routes;
+
+  it("names a static page by the registry's path on any framework", () => {
+    expect(previewFrameNavigationAddress("/about/", astro, "astro")).toBe(
+      "/about",
+    );
+    expect(previewFrameNavigationAddress("/works/", astro, "astro")).toBe(
+      "/works",
+    );
+    expect(previewFrameNavigationAddress("/about", astro, null)).toBe("/about");
+  });
+
+  it("names the concrete address of an Astro dynamic page, as the frame spelt it", () => {
+    expect(previewFrameNavigationAddress("/works/a", astro, "astro")).toBe(
+      "/works/a",
+    );
+    const encoded = `/works/${encodeURIComponent("案例二")}`;
+    expect(previewFrameNavigationAddress(`${encoded}/`, astro, "astro")).toBe(
+      encoded,
+    );
+  });
+
+  it("names nothing for an address no single page is proven for", () => {
+    // A rest parameter is not followed (collections v1 PR 3).
+    expect(previewFrameNavigationAddress("/docs/a/b", astro, "astro")).toBeNull();
+    expect(previewFrameNavigationAddress("/nowhere/a/b", astro, "astro")).toBeNull();
+  });
+
+  it("follows a dynamic address on Astro only", () => {
+    for (const framework of [null, undefined, "tanstack-start"]) {
+      expect(
+        previewFrameNavigationAddress("/works/a", astro, framework),
+      ).toBeNull();
+    }
   });
 });

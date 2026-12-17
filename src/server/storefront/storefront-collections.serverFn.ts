@@ -13,12 +13,16 @@ import {
   COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_NOT_FOUND,
+  COLLECTION_SOURCE_STALE,
+  COLLECTION_SOURCE_STALE_MESSAGE,
   collectionWriteErrorCode,
 } from "@/lib/storefront/collections/collection-write-errors";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
+import { storefrontThemeDal } from "@/lib/storefront/dal/storefront-theme.dal";
 import {
   CollectionRefusal,
   storefrontCollectionService,
+  type CollectionDesignPorts,
 } from "@/lib/storefront/service/storefront-collection.service";
 import {
   collectionItemActionInputSchema,
@@ -26,7 +30,9 @@ import {
   deleteCollectionInputSchema,
   getCollectionItemInputSchema,
   listCollectionItemsInputSchema,
+  readCollectionEntryForDesignInputSchema,
   saveCollectionItemInputSchema,
+  updateCollectionItemFieldsInputSchema,
 } from "@/lib/validations/storefront-collection";
 import { createServerFn } from "@tanstack/react-start";
 import {
@@ -303,6 +309,94 @@ export const deleteRemovedContentCollection = createServerFn({ method: "POST" })
         error,
         "DELETE_FAILED",
         "Failed to delete collection",
+      );
+    }
+  });
+
+/**
+ * Where the Design read and write read a page: the Theme DAL's reading of
+ * the saved source, behind its own ownership check.
+ */
+const designPorts: CollectionDesignPorts = {
+  readRoute: (input) => storefrontThemeDal.readRouteCollectionEntry(input),
+};
+
+/**
+ * What Design shows on an Astro page for its collection entry and its JSON
+ * sources (collections v1 PR 3). The editor's read, so behind the same
+ * administrator check as the editor's other reads of the Theme source. A
+ * hint only: `updateCollectionItemFields` reads the page again.
+ */
+export const readCollectionEntryForDesign = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(readCollectionEntryForDesignInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const read = await storefrontCollectionService.designEntry(
+        storefront.id,
+        input.data,
+        designPorts,
+      );
+      switch (read.status) {
+        case "read":
+          return ok("Page sources read", read);
+        case "not-found":
+          return fail("Storefront theme not found", { error: "NOT_FOUND" });
+        case "stale":
+          return fail(COLLECTION_SOURCE_STALE_MESSAGE, {
+            error: COLLECTION_SOURCE_STALE,
+          });
+        case "unconfirmable":
+          return fail(
+            "This page's source could not be confirmed now. Try again.",
+            { error: "COLLECTION_ENTRY_UNCONFIRMED" },
+          );
+        case "unsupported":
+          return fail(read.reason, { error: "COLLECTION_ENTRY_UNAVAILABLE" });
+      }
+    } catch (error) {
+      return failure(
+        "Read collection entry for Design error",
+        error,
+        "GET_FAILED",
+        "Failed to read this page's sources",
+      );
+    }
+  });
+
+/**
+ * The Design write of one collection entry's fields (collections v1 design
+ * §1 B1). The input names the page, never a collection or an item: the
+ * service reads the page's saved source again and takes both from it. A
+ * refusal is answered as one; nothing is written to the page's Document.
+ */
+export const updateCollectionItemFields = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(updateCollectionItemFieldsInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const saved = await storefrontCollectionService.updateItemFields(
+        storefront.id,
+        { ...input.data, createdBy: context.user.id },
+        designPorts,
+      );
+      return ok("Draft saved", saved);
+    } catch (error) {
+      return answer(
+        "Update collection item fields error",
+        error,
+        "UPDATE_FAILED",
+        "Failed to save this entry",
       );
     }
   });
