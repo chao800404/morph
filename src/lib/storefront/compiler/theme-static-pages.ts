@@ -2,7 +2,7 @@ import { assertNoPlatformRoutes } from "../storefront-path";
 import { spaShellConflict, validSpaRoutes } from "./theme-static-page-reader";
 import { independentPublicHtml, nativeStartPages, nativeStartSpa } from "../theme-framework/native-start-ssg";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
-import { astroStaticPagePaths } from "./astro-route-registry";
+import { astroStaticPagePaths } from "./astro-static-page-paths";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import type { StorefrontThemeBuildInput } from "../dto/storefront-theme-build.dto";
 import { resolveSsgPageEligibility } from "../ssg-eligibility";

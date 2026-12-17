@@ -1,9 +1,9 @@
 import { parse } from "@babel/parser";
+import { astroRouteRegistry } from "../compiler/astro-route-registry";
 import {
-  astroRouteRegistry,
   astroStaticCollectionRouteMap,
   astroStaticPagePaths,
-} from "../compiler/astro-route-registry";
+} from "../compiler/astro-static-page-paths";
 import {
   parseAstroTemplate,
   type AstroParserBinding,

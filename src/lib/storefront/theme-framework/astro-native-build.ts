@@ -9,7 +9,7 @@ import {
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
 import { staticAstroConfig } from "./astro-static-output";
-import { astroStaticPagePaths } from "../compiler/astro-route-registry";
+import { astroStaticPagePaths } from "../compiler/astro-static-page-paths";
 import { themeNpmrcUse } from "../compiler/theme-dependency-install";
 import { prerenderedHtmlArtifactPath } from "../compiler/theme-prerender";
 import { withThemeMorphSdkIdentity } from "../compiler/theme-morph-sdk";

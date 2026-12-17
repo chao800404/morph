@@ -16,7 +16,7 @@ import {
   storefrontCollectionRead,
   type StorefrontCollectionsContent,
 } from "../collections/collection-read";
-import { astroCollectionExpandedPaths } from "./astro-route-registry";
+import { astroCollectionExpandedPaths } from "./astro-static-page-paths";
 import { normalizeRoutePath } from "../theme-template-routes";
 import type { ThemeRouteRegistry } from "./theme-route-registry";
 import { isStaticPageRoute, themePrerenderOptions } from "./theme-prerender";

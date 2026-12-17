@@ -1,7 +1,7 @@
 import { startBuildNeedsSeal } from "../theme-framework/native-start-ssg";
 import type { NativeBuildWarning } from "../theme-framework/cloudflare-native-build";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
-import { astroStaticPagePaths } from "./astro-route-registry";
+import { astroStaticPagePaths } from "./astro-static-page-paths";
 import {
   resolveThemeFramework,
   type ThemeFrameworkOptions,

@@ -7,10 +7,8 @@ import {
   sealedSnapshot,
 } from "./astro-native-prerender.fixtures";
 import { staticAstroConfig } from "./astro-static-output";
-import {
-  astroRouteRegistry,
-  astroStaticPagePaths,
-} from "../compiler/astro-route-registry";
+import { astroRouteRegistry } from "../compiler/astro-route-registry";
+import { astroStaticPagePaths } from "../compiler/astro-static-page-paths";
 import {
   answerSealedContentRead,
   answerSealedScopedRead,
