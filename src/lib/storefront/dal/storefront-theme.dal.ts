@@ -44,7 +44,14 @@ import {
   routePageInThemeSource,
   themeRoutesFor,
 } from "@/lib/storefront/theme-framework/theme-routes";
-import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
+import {
+  astroParserBindingFrom,
+  parseAstroTemplate,
+} from "@/lib/storefront/source-language/astro-parser-client";
+import { projectAstroTemplate } from "@/lib/storefront/source-language/astro-source-language";
+import { astroDynamicPageAt } from "@/lib/storefront/compiler/astro-dynamic-page";
+import { analyzeAstroCollectionEntry } from "@/lib/storefront/ast/collection-entry-provenance";
+import type { CollectionRouteReading } from "@/lib/storefront/collections/collection-route-reading";
 import { astroSourceDigest } from "@/lib/storefront/source-language/astro-instance-identity";
 import {
   astroBindingRefusal,
@@ -2647,6 +2654,107 @@ export const storefrontThemeDal = {
           ),
         }),
       },
+    };
+  },
+
+  /**
+   * What one Astro page's saved source says of its collection and JSON
+   * sources (collections v1 PR 3): the page file at a concrete address, a
+   * dynamic page's parameters there, and the `collection-field` and
+   * `json-import` provenance of its template
+   * (`analyzeAstroCollectionEntry`). Read-only and no grant: the collection
+   * service decides from it, and reads it again for every write.
+   *
+   * As `readRouteBindings`: ownership is the editor context's own, and the
+   * source generation is read before the files and again after the parse; a
+   * reading is answered only when both agree with each other and with
+   * `expectedSourceGeneration`.
+   *
+   * The address is a static `.astro` page's path, or an address of exactly
+   * one dynamic `.astro` page (`astroDynamicPageAt`). Only the page's own
+   * file is parsed: the analysis follows nothing into another module.
+   */
+  async readRouteCollectionEntry(data: {
+    storefrontId: string;
+    themeId: string;
+    routePath: string;
+    expectedSourceGeneration: number;
+  }): Promise<CollectionRouteReading> {
+    const owned = await readOwnedTheme(data.storefrontId, data.themeId);
+    if (!owned) return { status: "not-found" };
+    if (owned.themeFramework !== "astro") {
+      return {
+        status: "unsupported",
+        reason: "Collection entries are read on Astro pages only.",
+      };
+    }
+    const before = owned.themeSourceGeneration;
+    if (before !== data.expectedSourceGeneration) {
+      return { status: "stale", sourceGeneration: before };
+    }
+    const files = await listThemeSourceFiles(data.storefrontId, data.themeId);
+    const routes = themeRoutesFor(owned.themeFramework, files);
+    const notPage = {
+      status: "unsupported" as const,
+      reason: `${data.routePath} is not an .astro page in the saved Theme source.`,
+    };
+    if (!routes.ok || !routes.registry.valid) return notPage;
+    const fixed = staticThemePageRoutesAt(
+      routes.registry.routes,
+      normalizeRoutePath(data.routePath),
+    );
+    const dynamic =
+      fixed.length === 0
+        ? astroDynamicPageAt(routes.registry.routes, data.routePath)
+        : null;
+    const record = fixed.length === 1 ? fixed[0]! : (dynamic?.route ?? null);
+    if (!record || record.isEndpoint || !record.sourcePath.endsWith(".astro")) {
+      return notPage;
+    }
+    const source = files.find((file) => file.path === record.sourcePath);
+    if (!source) return notPage;
+    const outcome = await parseAstroTemplate(
+      astroParserBindingFrom(env),
+      source.content,
+    );
+    const projection =
+      outcome.status === "confirmed"
+        ? projectAstroTemplate(source.content, outcome.result)
+        : null;
+    const after = await readThemeSourceGeneration(
+      data.storefrontId,
+      data.themeId,
+    );
+    if (after === null) return { status: "not-found" };
+    if (after !== before) return { status: "stale", sourceGeneration: after };
+    if (outcome.status !== "confirmed") {
+      console.warn(
+        `[collection-entry] parser refused ${record.sourcePath} (${outcome.reason}): ${outcome.detail}`,
+      );
+      return {
+        status: "unconfirmable",
+        reason: outcome.reason,
+        detail: "the .astro parser could not confirm this page",
+      };
+    }
+    if (!projection?.ok) {
+      return {
+        status: "unconfirmable",
+        reason: projection?.reason ?? "parser-invalid-response",
+        detail: "this page's template could not be read",
+      };
+    }
+    return {
+      status: "read",
+      sourceGeneration: before,
+      routeFile: record.sourcePath,
+      params: dynamic?.params ?? {},
+      analysis: analyzeAstroCollectionEntry({
+        files,
+        routeFile: record.sourcePath,
+        projection,
+        params: Object.keys(dynamic?.params ?? {}),
+      }),
     };
   },
 

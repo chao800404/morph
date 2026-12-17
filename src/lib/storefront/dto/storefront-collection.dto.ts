@@ -1,5 +1,6 @@
 import type { JsonValue } from "@/db/json";
 import type { StorefrontCollectionItemStatus } from "@/db/storefront.schema";
+import type { ThemeContentFieldDefinition } from "../theme-content-capabilities";
 
 export type CollectionItemData = Record<string, JsonValue>;
 
@@ -51,6 +52,43 @@ export type StorefrontCollectionItemDTO = StorefrontCollectionItemSummaryDTO & {
   collectionKey: string;
   /** Whether the draft differs from what is marked as published. */
   hasUnpublishedChanges: boolean;
+};
+
+/**
+ * What Design shows on an Astro page for its collection and JSON sources
+ * (collections v1 PR 3; `storefrontCollectionService.designEntry`).
+ */
+export type CollectionDesignEntryDTO = {
+  status: "read";
+  /** The Theme source generation everything here was read at. */
+  sourceGeneration: number;
+  routeFile: string;
+  /** JSON files of the Theme's `src/` the page shows values of. */
+  jsonFiles: string[];
+  /** Why a collection or JSON value on the page can only be edited in Code. */
+  codeOnly: string[];
+  /** Why the page's entry is not offered; null when there is nothing to say. */
+  entryNotice: string | null;
+  entry: {
+    collection: string;
+    label: string;
+    /** The slug at this address. */
+    slug: string;
+    writable: boolean;
+    readOnlyReason: string | null;
+    /** The declared fields the page provably shows, in declared order. */
+    fields: { key: string; definition: ThemeContentFieldDefinition }[];
+    /** Null when no item of the collection has this slug. */
+    item: {
+      id: string;
+      /** The draft revision's `version`: what a write names (OCC). */
+      version: number;
+      status: StorefrontCollectionItemStatus;
+      siteState: CollectionItemSiteState;
+      /** The draft values of `fields`. */
+      data: CollectionItemData;
+    } | null;
+  } | null;
 };
 
 export type StorefrontCollectionRowDTO = {
