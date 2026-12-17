@@ -43,6 +43,7 @@ import {
   storefrontCollectionItemDal,
   type CollectionWriteBasis,
 } from "../dal/storefront-collection-item.dal";
+import { storefrontContentPublicationDal } from "../dal/storefront-content-publication.dal";
 import { storefrontThemeFileDal } from "../dal/storefront-theme-file.dal";
 import type {
   CollectionDesignEntryDTO,
@@ -547,6 +548,19 @@ async function entryAt(
 }
 
 export const storefrontCollectionService = {
+  /**
+   * Whether the next site publish of the Theme would change what visitors
+   * get of the collections, and which items it would serve
+   * (`readCollectionPublishState`). What lights the editor's Publish when
+   * only items changed: the server's reading, not the editor's guess.
+   */
+  publishState(storefrontId: string, themeId: string) {
+    return storefrontContentPublicationDal.readCollectionPublishState({
+      storefrontId,
+      themeId,
+    });
+  },
+
   /**
    * What Design shows on a page of one collection entry (collections v1
    * design §1 B1, §6): the entry the page's saved source proves at the

@@ -31,6 +31,7 @@ import {
   getCollectionItemInputSchema,
   listCollectionItemsInputSchema,
   readCollectionEntryForDesignInputSchema,
+  readCollectionPublishStateInputSchema,
   restoreCollectionItemInputSchema,
   saveCollectionItemInputSchema,
   updateCollectionItemFieldsInputSchema,
@@ -417,6 +418,39 @@ export const readCollectionEntryForDesign = createServerFn({ method: "POST" })
         error,
         "GET_FAILED",
         "無法讀取這個頁面的資料來源",
+      );
+    }
+  });
+
+/**
+ * Whether the next site publish would change the collection items visitors
+ * get (an item published, edited, unpublished or deleted in the admin since
+ * the live release). The editor's read, behind the same administrator check
+ * as its other reads; it lights Publish, and the publish judges for itself.
+ */
+export const readCollectionPublishState = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(readCollectionPublishStateInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      return ok(
+        "已讀取集合的發布狀態",
+        await storefrontCollectionService.publishState(
+          storefront.id,
+          input.data.themeId,
+        ),
+      );
+    } catch (error) {
+      return failure(
+        "Read collection publish state error",
+        error,
+        "GET_FAILED",
+        "無法讀取集合的發布狀態",
       );
     }
   });

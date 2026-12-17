@@ -621,6 +621,7 @@ import {
   withCommittedPage,
 } from "./editor-committed-page";
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
+import { storefrontCollectionDesignQueries } from "../-queries/storefront-collection-design.queries";
 import { EditorCollectionEntryPanel } from "./editor-collection-entry-panel";
 import {
   EditorAssistantPanel,
@@ -2537,6 +2538,13 @@ export function VisualEditorShell({
         }),
         queryClient.invalidateQueries({
           queryKey: storefrontThemeFileQueries.tree(
+            context.storefront.id,
+            context.theme.id,
+          ).queryKey,
+        }),
+        // The publish shipped the collection items that were waiting.
+        queryClient.invalidateQueries({
+          queryKey: storefrontCollectionDesignQueries.publishState(
             context.storefront.id,
             context.theme.id,
           ).queryKey,
@@ -11818,12 +11826,27 @@ export function VisualEditorShell({
     page: pageOwnTemplate,
     layout: layoutTemplate,
   });
-  const hasUnpublishedChanges = contentDiff.changed || themeSourceDiff.changed;
+  // Collection items are published, unpublished and deleted in the admin and
+  // go live with the next site publish. Whether one is waiting is the
+  // server's reading (`readCollectionPublishState`), asked again whenever the
+  // author comes back to the editor; nothing here guesses it.
+  const collectionPublishState = useQuery(
+    storefrontCollectionDesignQueries.publishState(
+      context.storefront.id,
+      context.theme.id,
+    ),
+  ).data;
+  const collectionsPending =
+    collectionPublishState?.success === true &&
+    collectionPublishState.data?.pending === true;
+  const hasUnpublishedChanges =
+    contentDiff.changed || themeSourceDiff.changed || collectionsPending;
   // Publish being lit with nothing edited is unfalsifiable from the outside,
   // so the reason travels with the state instead of having to be guessed.
   const unpublishedReason = describeUnpublishedChanges(
     themeSourceDiff,
     contentDiff,
+    collectionsPending,
   );
 
   type SavedThemeFile = StorefrontThemeFileDTO & {
@@ -12516,7 +12539,26 @@ export function VisualEditorShell({
     templateId: string;
     draftRevisionId: string;
     layoutDraftRevisionId: string | null;
+    collectionsFingerprint: string | null;
   } | null>(null);
+  /**
+   * The collection items the next publish would serve, as the server names
+   * them now; null when it could not be read, which leaves the question to
+   * the publish's own content check.
+   */
+  const readCollectionsFingerprint = useCallback(async () => {
+    try {
+      const state = await queryClient.fetchQuery(
+        storefrontCollectionDesignQueries.publishState(
+          context.storefront.id,
+          context.theme.id,
+        ),
+      );
+      return state.success ? (state.data?.fingerprint ?? null) : null;
+    } catch {
+      return null;
+    }
+  }, [context.storefront.id, context.theme.id, queryClient]);
 
   const handleUnifiedSaveFileRef = useRef<
     | ((
@@ -13682,7 +13724,9 @@ export function VisualEditorShell({
       // A build carrying a content snapshot is the store as it was sealed;
       // it stands in for this publish only while that is the content now.
       const seal = buildContentSealRef.current;
+      const collectionsFingerprint = await readCollectionsFingerprint();
       const buildContentCurrent = isBuildContentCurrentForPublish({
+        collectionsFingerprint,
         files: effectiveThemeFiles,
         activeBuildPreview,
         seal,
@@ -13759,6 +13803,7 @@ export function VisualEditorShell({
             templateId: publishTemplate.id,
             draftRevisionId: publishDraftRevisionId,
             layoutDraftRevisionId,
+            collectionsFingerprint,
           };
         } finally {
           setIsPublishBuilding(false);
@@ -13835,6 +13880,7 @@ export function VisualEditorShell({
       prepareContentDraftForBuild,
       publishMutation,
       queryClient,
+      readCollectionsFingerprint,
       themeFilesQuery,
       updatePropsMutation,
       workspaceScope,
@@ -15285,6 +15331,9 @@ export function VisualEditorShell({
         layoutTemplate.draftRevisionId ??
         null)
       : null;
+    // Read before the build seals: a change after this reading makes the
+    // seal look older than it is, which costs a rebuild and never a reuse.
+    const collectionsFingerprint = await readCollectionsFingerprint();
     const attempt = await handleBuildPreview({
       templateId: prepared.templateId,
       expectedDraftRevisionId: prepared.draftRevisionId,
@@ -15299,9 +15348,11 @@ export function VisualEditorShell({
         templateId: prepared.templateId,
         draftRevisionId: prepared.draftRevisionId,
         layoutDraftRevisionId,
+        collectionsFingerprint,
       };
     }
   }, [
+    readCollectionsFingerprint,
     activeTemplate,
     context.theme.releaseGeneration,
     flushTemplatePendingProps,

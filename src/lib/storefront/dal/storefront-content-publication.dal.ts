@@ -1034,7 +1034,14 @@ export const storefrontContentPublicationDal = {
         ? collectionRevisions.get(revisionId)
         : undefined;
       return revisionId && revision?.itemId === row.id
-        ? [{ ...row, revisionId, slug: revision.slug, removed: revision.removed }]
+        ? [
+            {
+              ...row,
+              revisionId,
+              slug: revision.slug,
+              removed: revision.removed,
+            },
+          ]
         : [];
     });
     // The limits of design §10 decision 5 are judged on what a reader gets,
@@ -1240,6 +1247,149 @@ export const storefrontContentPublicationDal = {
         ),
       ),
     ];
+  },
+
+  /**
+   * What the next site publish of this Theme would change of the collection
+   * items a visitor gets, read without writing anything.
+   *
+   * The same rows and the same carry-forward a publish resolves
+   * (`resolveForTheme`), compared with what the active release serves:
+   * `pending` when an item would appear, change or go. A draft, a tombstone
+   * of an item the site never had, and an edit a rollback took off the site
+   * are none of those. Like the publish, it is not projected by a source's
+   * declaration.
+   *
+   * `fingerprint` names the items the next publish would serve and their
+   * revisions; a build sealed under another one holds other collection
+   * content. A hint for the editor only: the publish judges for itself.
+   */
+  async readCollectionPublishState(data: {
+    storefrontId: string;
+    themeId: string;
+  }): Promise<{ pending: boolean; fingerprint: string }> {
+    const db = await getDb();
+    const rows = await db
+      .select({
+        id: storefrontCollectionItems.id,
+        rowRevisionId: storefrontCollectionItems.publishedRevisionId,
+      })
+      .from(storefrontCollectionItems)
+      .innerJoin(
+        storefrontCollections,
+        eq(storefrontCollectionItems.collectionId, storefrontCollections.id),
+      )
+      .where(
+        and(
+          eq(storefrontCollectionItems.storefrontId, data.storefrontId),
+          eq(storefrontCollections.storefrontId, data.storefrontId),
+          isNull(storefrontCollectionItems.deletedAt),
+          isNull(storefrontCollections.deletedAt),
+        ),
+      );
+    const carried = await resolveCarriedRevisions({
+      storefrontId: data.storefrontId,
+      themeId: data.themeId,
+      items: rows.map((row) => ({
+        itemType: COLLECTION_ITEM,
+        contentId: row.id,
+        rowRevisionId: row.rowRevisionId,
+      })),
+    });
+
+    const [live] = await db
+      .select({ publicationId: storefrontReleases.contentPublicationId })
+      .from(storefronts)
+      .innerJoin(
+        storefrontReleases,
+        eq(storefrontReleases.id, storefronts.activeReleaseId),
+      )
+      .where(
+        and(
+          eq(storefronts.id, data.storefrontId),
+          eq(storefrontReleases.storefrontId, data.storefrontId),
+          eq(storefrontReleases.themeId, data.themeId),
+          isNull(storefronts.deletedAt),
+          isNull(storefrontReleases.deletedAt),
+        ),
+      )
+      .limit(1);
+    const liveItems = live?.publicationId
+      ? await db
+          .select({
+            contentId: storefrontContentPublicationItems.contentId,
+            revisionId: storefrontContentPublicationItems.revisionId,
+          })
+          .from(storefrontContentPublicationItems)
+          .where(
+            and(
+              eq(
+                storefrontContentPublicationItems.publicationId,
+                live.publicationId,
+              ),
+              eq(storefrontContentPublicationItems.itemType, COLLECTION_ITEM),
+              isNull(storefrontContentPublicationItems.deletedAt),
+            ),
+          )
+      : [];
+
+    const nextItems = rows.flatMap((row) => {
+      const revisionId = carried.get(`${COLLECTION_ITEM}:${row.id}`);
+      return revisionId ? [{ contentId: row.id, revisionId }] : [];
+    });
+    const revisionIds = [
+      ...new Set([...nextItems, ...liveItems].map((item) => item.revisionId)),
+    ];
+    const revisions = new Map<string, { itemId: string; removed: boolean }>();
+    // D1 caps bound parameters per statement.
+    for (let start = 0; start < revisionIds.length; start += 50) {
+      for (const revision of await db
+        .select({
+          id: storefrontCollectionItemRevisions.id,
+          itemId: storefrontCollectionItemRevisions.itemId,
+          removed: storefrontCollectionItemRevisions.removed,
+        })
+        .from(storefrontCollectionItemRevisions)
+        .where(
+          inArray(
+            storefrontCollectionItemRevisions.id,
+            revisionIds.slice(start, start + 50),
+          ),
+        ))
+        revisions.set(revision.id, revision);
+    }
+    // What a visitor gets of a set of pinned revisions: no tombstone, and no
+    // item whose revision is gone (`resolveForTheme` leaves those out too).
+    const served = (
+      items: ReadonlyArray<{ contentId: string; revisionId: string }>,
+    ) =>
+      new Map(
+        items.flatMap((item) => {
+          const revision = revisions.get(item.revisionId);
+          return revision?.itemId === item.contentId && !revision.removed
+            ? [[item.contentId, item.revisionId] as const]
+            : [];
+        }),
+      );
+    const next = served(nextItems);
+    const now = served(liveItems);
+    const pending =
+      next.size !== now.size ||
+      [...next].some(([itemId, revisionId]) => now.get(itemId) !== revisionId);
+
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(
+        [...next]
+          .map(([itemId, revisionId]) => `${itemId}:${revisionId}`)
+          .sort()
+          .join("\n"),
+      ),
+    );
+    const fingerprint = [...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    return { pending, fingerprint };
   },
 
   /** Compatibility helper for callers that explicitly want persistence. */

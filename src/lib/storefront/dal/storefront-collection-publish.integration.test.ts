@@ -1205,6 +1205,85 @@ describe("rollback and collection items", () => {
     expect(await slugs(site)).toEqual(["b"]);
   });
 
+  describe("what the next site publish would change of the collections", () => {
+    const state = (site: Site) =>
+      publicationDal.readCollectionPublishState({
+        storefrontId: site.storefrontId,
+        themeId: site.themeId,
+      });
+
+    it("is nothing once published, nothing for a draft, and something for every change a visitor would get", async () => {
+      const site = await seedSite();
+      const a = await createItem(site, "a");
+      const b = await createItem(site, "b");
+      // Never published: the published items are all waiting.
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      const settled = await state(site);
+      expect(settled.pending).toBe(false);
+
+      // A draft, of a live item or of a new one, changes nothing live.
+      await saveItem(site, a, { data: { title: "DRAFT" }, publish: false });
+      const draftOnly = await createItem(site, "draft", { publish: false });
+      expect(await state(site)).toEqual(settled);
+      // Nor does deleting an item the site never had.
+      await unpublishItem(site, draftOnly, true);
+      expect(await state(site)).toEqual(settled);
+
+      // A published edit.
+      await saveItem(site, a, { data: { title: "EDITED" } });
+      const edited = await state(site);
+      expect(edited.pending).toBe(true);
+      expect(edited.fingerprint).not.toBe(settled.fingerprint);
+      await buildAndPublish(site);
+      expect(await state(site)).toEqual({ ...edited, pending: false });
+
+      // A new published item.
+      const c = await createItem(site, "c");
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      expect((await state(site)).pending).toBe(false);
+
+      // Unpublished, then put in the trash, then purged.
+      await unpublishItem(site, b);
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      expect((await state(site)).pending).toBe(false);
+      await unpublishItem(site, c, true);
+      expect((await state(site)).pending).toBe(true);
+      await purgeItem(site, c);
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      expect((await state(site)).pending).toBe(false);
+      expect(await slugs(site)).toEqual(["a"]);
+    });
+
+    it("follows the live release after a rollback, as the publish itself does", async () => {
+      const site = await seedSite();
+      const a = await createItem(site, "a");
+      const releaseA = await buildAndPublish(site);
+      await saveItem(site, a, { data: { title: "SECOND" } });
+      await buildAndPublish(site);
+      await rollbackTo(site, releaseA.releaseId);
+      // The rolled-away edit stays off: a publish now would change nothing.
+      expect((await state(site)).pending).toBe(false);
+      await saveItem(site, a, { data: { title: "THIRD" } });
+      expect((await state(site)).pending).toBe(true);
+    });
+
+    it("counts the items of a deleted collection the site still serves", async () => {
+      const site = await seedSite();
+      await createItem(site, "a");
+      await buildAndPublish(site);
+      await run(
+        "UPDATE storefront_collections SET deleted_at = ?2 WHERE storefront_id = ?1",
+        site.storefrontId,
+        NOW,
+      );
+      expect((await state(site)).pending).toBe(true);
+    });
+  });
+
   it("does not count trashed or purged items toward the published limit", async () => {
     const site = await seedSite();
     const ids: string[] = [];

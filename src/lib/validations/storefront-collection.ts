@@ -110,6 +110,11 @@ const designRouteInputSchema = z.object({
 
 export const readCollectionEntryForDesignInputSchema = designRouteInputSchema;
 
+/** The Theme whose next site publish is asked about. */
+export const readCollectionPublishStateInputSchema = z.object({
+  themeId: z.uuid(),
+});
+
 export const updateCollectionItemFieldsInputSchema =
   designRouteInputSchema.extend({
     fields: itemDataSchema.refine((data) => Object.keys(data).length > 0, {

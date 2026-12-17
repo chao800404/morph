@@ -38,6 +38,7 @@ const spies = vi.hoisted(() => ({
   deleteRemovedCollection: vi.fn(),
   designEntry: vi.fn(),
   updateItemFields: vi.fn(),
+  publishState: vi.fn(),
   readRouteCollectionEntry: vi.fn(),
   role: { current: "admin" as string | null },
 }));
@@ -128,6 +129,7 @@ const reads = {
 /** Design's own read of a page: the editor's, so administrator-only. */
 const designReads = {
   readCollectionEntryForDesign: DESIGN_ROUTE,
+  readCollectionPublishState: { themeId: THEME },
 } as const;
 const writes = {
   updateCollectionItemFields: {
@@ -189,6 +191,7 @@ beforeEach(() => {
     entry: null,
   });
   spies.updateItemFields.mockResolvedValue({ id: ITEM, version: 2 });
+  spies.publishState.mockResolvedValue({ pending: true, fingerprint: "f1" });
 });
 
 describe("authorization", () => {
@@ -415,6 +418,25 @@ describe("answers", () => {
     await expect(
       call(fns.saveCollectionItem, writes.saveCollectionItem),
     ).resolves.toMatchObject({ success: false, error: "UPDATE_FAILED" });
+  });
+});
+
+describe("what the next site publish would change of the collections", () => {
+  it("is read for the session's storefront and the Theme named", async () => {
+    await expect(
+      call(fns.readCollectionPublishState, { themeId: THEME }),
+    ).resolves.toMatchObject({
+      success: true,
+      data: { pending: true, fingerprint: "f1" },
+    });
+    expect(spies.publishState).toHaveBeenCalledWith("storefront-1", THEME);
+  });
+
+  it("refuses an input that names no Theme before reading anything", async () => {
+    await expect(
+      call(fns.readCollectionPublishState, { themeId: "nope" }),
+    ).resolves.toMatchObject({ success: false });
+    expect(spies.publishState).not.toHaveBeenCalled();
   });
 });
 

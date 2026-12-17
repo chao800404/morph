@@ -1,5 +1,8 @@
 import { queryOptions } from "@tanstack/react-query";
-import { readCollectionEntryForDesign } from "@/server/storefront/storefront-collections.serverFn";
+import {
+  readCollectionEntryForDesign,
+  readCollectionPublishState,
+} from "@/server/storefront/storefront-collections.serverFn";
 
 export const storefrontCollectionDesignQueries = {
   all: () => ["storefront-collection-design"] as const,
@@ -31,5 +34,25 @@ export const storefrontCollectionDesignQueries = {
             expectedSourceGeneration: sourceGeneration,
           },
         }),
+    }),
+  /**
+   * Whether the next site publish would change the collection items
+   * visitors get, and which items it would serve. The server's reading:
+   * items are published, unpublished and deleted in the admin, where this
+   * editor sees none of it. Never fresh, so coming back to the editor
+   * (mount or window focus) asks again.
+   */
+  publishState: (storefrontId: string, themeId: string) =>
+    queryOptions({
+      queryKey: [
+        ...storefrontCollectionDesignQueries.all(),
+        "publish-state",
+        storefrontId,
+        themeId,
+      ],
+      queryFn: () => readCollectionPublishState({ data: { themeId } }),
+      staleTime: 0,
+      refetchOnWindowFocus: true,
+      refetchOnMount: "always",
     }),
 };
