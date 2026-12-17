@@ -1,5 +1,10 @@
 import { storefrontDomainDal } from "@/lib/storefront/dal/storefront-domain.dal";
 import { PUBLISH_MAPPED_ROUTE_REMOVED } from "@/lib/storefront/service/mapped-route-publish-check";
+import {
+  COLLECTION_PUBLISH_SLUG_DUPLICATE,
+  COLLECTION_PUBLISHED_LIMIT_EXCEEDED,
+  COLLECTION_SEALED_DATA_TOO_LARGE,
+} from "@/lib/storefront/collections/collection-projection";
 import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enabled";
 import { verifyStaticAstroRelease } from "@/lib/storefront/service/astro-static-release";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
@@ -1038,10 +1043,16 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
       // (restore the page, open another, or build again) is in the message.
       // The same for a page a subdomain serves that the release would take
       // away: the message names the route and its hostname.
+      // Nor is a refusal for the collection items this release would
+      // carry: two of them under one slug, or more than a publish may hold.
+      // The sentence names the collection and the way out.
       for (const code of [
         "PUBLISH_ROUTE_MISSING",
         "PUBLISH_ROUTE_MOVED",
         PUBLISH_MAPPED_ROUTE_REMOVED,
+        COLLECTION_PUBLISH_SLUG_DUPLICATE,
+        COLLECTION_PUBLISHED_LIMIT_EXCEEDED,
+        COLLECTION_SEALED_DATA_TOO_LARGE,
       ]) {
         if (message.includes(`${code}:`)) {
           return fail(

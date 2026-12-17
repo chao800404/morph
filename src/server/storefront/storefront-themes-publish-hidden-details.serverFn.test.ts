@@ -269,3 +269,25 @@ describe("a publish that would remove a page a subdomain serves", () => {
     expect(result).not.toHaveProperty("details");
   });
 });
+
+/**
+ * A publish refused for its collection items (a slug two of them would be
+ * served under, or more than a publish may carry) reaches the author with
+ * its code and the sentence that says what to do, not as a generic failure.
+ */
+describe("a publish refused for its collection items", () => {
+  it.each([
+    "COLLECTION_PUBLISH_SLUG_DUPLICATE",
+    "COLLECTION_PUBLISHED_LIMIT_EXCEEDED",
+    "COLLECTION_SEALED_DATA_TOO_LARGE",
+  ])("answers %s with the message as it was raised", async (code) => {
+    dal.publishTemplate.mockRejectedValue(
+      new Error(`${code}: 集合「cases」的說明。這次沒有發布任何內容。`),
+    );
+    await expect(call(input)).resolves.toMatchObject({
+      success: false,
+      error: code,
+      message: "集合「cases」的說明。這次沒有發布任何內容。",
+    });
+  });
+});
