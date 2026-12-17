@@ -192,14 +192,24 @@ export function memoryDependencyArchiveStore(): ThemeDependencyArchiveStore & {
     async readManifest(installKey) {
       return manifests.get(installKey) ?? null;
     },
-    async readPart(installKey, index) {
-      return parts.get(`${installKey}/${index}`) ?? null;
+    // As the R2 store keys them: a part of an attempt under the attempt,
+    // and a part stored before attempts existed directly under the key.
+    async readPart(installKey, index, attempt) {
+      return (
+        parts.get(
+          attempt ? `${installKey}/${attempt}/${index}` : `${installKey}/${index}`,
+        ) ?? null
+      );
     },
-    async writePart(installKey, index, bytes) {
-      parts.set(`${installKey}/${index}`, bytes);
+    async writePart(installKey, attempt, index, bytes) {
+      parts.set(`${installKey}/${attempt}/${index}`, bytes);
     },
+    // Only where none is stored; the answer is the manifest that stands.
     async writeManifest(installKey, manifest) {
+      const standing = manifests.get(installKey);
+      if (standing) return standing;
       manifests.set(installKey, manifest);
+      return manifest;
     },
   };
 }

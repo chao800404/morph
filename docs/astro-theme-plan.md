@@ -394,6 +394,7 @@ Morph 的產物格式、Build Preview、發布與回滾不分工具鏈。
 | `NATIVE_CLOUDFLARE_CONFIG` | 設定檔與工具鏈不相符：7.4 工具鏈的專案有 `cloudflare.config.ts`（轉接器會忽略它）；或 7.5 工具鏈的專案有 Wrangler 檔卻沒有 `cloudflare.config.ts`。建置在容器啟動前拒絕。Live Preview 只拒絕後者；前者照常啟動並附提示（`cloudflare.config.ts` 沒有人讀） |
 | `UNSUPPORTED_THEME_TOOLCHAIN` | lockfile 沒有安裝 `astro`，或平台固定的套件與所選工具鏈的版本不同（規則見 2.2.3；`@astrojs/compiler-rs` 只比對 minor） |
 | `THEME_DEPS_NOT_INSTALLED` | 有 lockfile 的 Theme 還沒建置過（或 lockfile 改了）就開 Live Preview：預覽容器沒有網路、不安裝套件。編輯器顯示一個按鈕，按下後建置一次（安裝並封存套件），成功後 Live Preview 自動重新啟動 |
+| `THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED` | `package.json` 宣告了只有 `npm run` 會跑、`npm ci` 不會跑的腳本（例如 `prepreinstall`、`postprepublish`）。改名或併入原本的腳本（2.2.3） |
 | `THEME_DEPS_ARCHIVE_FAILED` | 套件裝好了，但封存寫不進儲存空間：建置失敗，不用沒有封存記錄的套件繼續建置。Theme 沒有問題，重新建置即可 |
 | `NATIVE_ROUTE_CLAIM` | `domains`、`routes` |
 | `NATIVE_BINDINGS_UNMAPPED` | `env` 宣告了資源綁定，或一個以上的 assets 綁定 |
@@ -436,16 +437,40 @@ Theme 都會遇到；Docker smoke 每個指令各開一個 shell，所以沒有�
 - 最上層那一份（`node_modules/<name>`）必須與工具鏈完全相同。
 - 巢狀的 `vite`（某個套件自己帶的，例如 `node_modules/<plugin>/node_modules/vite`）允許不同版本，建置記錄會有
   一則警告，指出是哪個套件帶的。Theme 本身仍以最上層的 Vite 建置。
+- 例外：巢狀的 `vite` 若裝在另一個固定套件底下（`node_modules/astro/node_modules/vite`、
+  `node_modules/@astrojs/cloudflare/node_modules/vite`、`node_modules/@cloudflare/vite-plugin/node_modules/vite`）
+  且版本不同，拒絕。那個固定套件會載入自己底下這一份，等於框架用了不是工具鏈的 Vite。
 - 巢狀的其他固定套件（`astro`、`@astrojs/cloudflare` 等）版本不同時仍然拒絕：同一次建置有兩份 Astro runtime
   或兩份轉接器會讓渲染出錯。
+- 以別名安裝也算同一個套件（`"astro-legacy": "npm:astro@7.3.0"`）。比對的名稱有三個來源：lockfile 的位置
+  （`node_modules/<name>`）、該筆的 `name`、以及從 `resolved` 的 registry 網址讀出的套件名。任何一個是固定套件，
+  就套用上面的規則；任何一個是平台自己的套件（`@morph/sdk`），以 `THEME_DEPS_PLATFORM_PACKAGE` 拒絕。
 
 **封存寫不進去，建置就失敗。** 有儲存空間的建置只在封存的 manifest 寫入後才把安裝記為完成；容器裡已經有
 套件、但儲存空間沒有封存時（前一次建置封存失敗），這次建置先補存，補存失敗一樣以
 `THEME_DEPS_ARCHIVE_FAILED` 結束。這樣發布出去的建置用的套件，一定是之後的預覽與建置能還原的同一份。
 
+**同一份 lockfile 同時建置兩次，只留一份封存。** 兩次安裝打包出來的封存不會是相同的位元組（tar 記錄時間，
+套件的安裝腳本可以寫出任何內容），所以：
+
+- 每次封存有自己的 attempt 編號，分段寫在 `theme-deps/v1/<installKey>/<attempt>/part-NNNNN`，不會與另一次建置
+  寫到同一個物件。
+- `theme-deps/v1/<installKey>/manifest.json` 最後寫，而且只在還沒有 manifest 時寫入（R2 條件式寫入）。manifest
+  記錄自己的 attempt，所以它指向的一定是為它寫的那些分段。
+- 寫入時發現已經有別人的 manifest：不算失敗。這次建置把容器裡自己裝的那份換成已存的封存（逐段與整份都驗
+  雜湊），再繼續建置。兩次建置因此用同一份套件。
+- 容器記錄的不只是 `installKey`，還有它持有的那份封存的雜湊。之後的建置若發現容器持有的與已存的 manifest
+  不是同一份（或沒有記錄），以已存的封存取代，不只看 manifest 存不存在。
+- 沒有成為正式封存的那次 attempt 的分段留在 R2，沒有東西會讀它（目前不清理）。
+- 2026-12-17 之前的封存沒有 attempt，分段在 `theme-deps/v1/<installKey>/part-NNNNN`，仍然可以還原。
+
 **根目錄的 lifecycle 腳本必須可重複執行（idempotent）。** `preinstall`、`install`、`postinstall`、`prepublish`、
 `preprepare`、`prepare`、`postprepare` 依 `npm ci` 的順序在工作區執行，每次執行每個腳本只跑一次
 （`npm run install` 會連同 `preinstall`／`postinstall` 一起跑，所以有 `install` 時只下這一個指令；`prepare` 同理）。
+`npm run` 還會多跑 `npm ci` 不會跑的腳本：`npm run prepublish` 連同 `preprepublish`／`postprepublish`，沒有 `install`
+時的 `npm run preinstall` 連同 `prepreinstall`／`postpreinstall`，其餘類推。Theme 若宣告了這類名稱，計畫以
+`THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED` 拒絕並指出是哪一個腳本，不用 `npm run --ignore-scripts` 繞過：那個旗標會以
+`npm_config_ignore_scripts` 傳進腳本自己的環境，腳本裡再呼叫的 npm 就不跑任何腳本了。
 但「每次執行」會重複發生：建置每一輪都重新鋪設工作區並再跑一次，每次 Live Preview 啟動也會跑。Morph 不記錄
 腳本是否跑過，也不快取結果。腳本因此必須跑幾次結果都一樣：寫出固定內容的檔案可以；累加內容、依賴前一次
 輸出、或第二次執行會失敗的不行。
