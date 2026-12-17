@@ -577,6 +577,44 @@ describe("the Design write of one entry", () => {
     });
   });
 
+  it("a draft that moved is said as the conflict before the sent values are judged", async () => {
+    const a = await create("a", { title: "A" });
+    await write("/works/a", { title: "A2" }, a.version);
+    let caught: unknown;
+    try {
+      // Not a text: judged against the newer draft this would be a
+      // validation refusal, of values the author typed over an older one.
+      await write("/works/a", { title: 7 }, a.version);
+    } catch (error) {
+      caught = error;
+    }
+    expect(collectionWriteErrorCode(caught)).toBe(
+      COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+    );
+    expect((await dal.findItem(a.id, storefrontId))!.data).toMatchObject({
+      title: "A2",
+    });
+  });
+
+  it("the address must spell the slug exactly, as Astro's own match does", async () => {
+    const a = await create("a", { title: "A" });
+    // `/works/A` folds to the same slug key as `a`, but Astro serves no
+    // page of `a` there.
+    const refused = await refusal(write("/works/A", { title: "x" }, a.version));
+    expect(refused.code).toBe("NOT_FOUND");
+    await unchanged(a.id, a.version);
+    const read = await service.designEntry(
+      storefrontId,
+      {
+        themeId,
+        routePath: "/works/A",
+        expectedSourceGeneration: await generation(),
+      },
+      reader(),
+    );
+    expect(read.status === "read" ? read.entry?.item : "not read").toBeNull();
+  });
+
   it("refuses a Theme that is not the storefront's active one", async () => {
     const a = await create("a", { title: "A" });
     const other = randomUUID();

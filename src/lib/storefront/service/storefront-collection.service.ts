@@ -25,6 +25,7 @@ import {
   COLLECTION_ENTRY_UNPROVEN,
   COLLECTION_FIELD_UNPROVEN,
   COLLECTION_ITEM_ARCHIVED,
+  COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
   COLLECTION_ITEM_NOT_PUBLISHED,
   COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
   COLLECTION_ITEM_SLUG_TAKEN,
@@ -33,6 +34,7 @@ import {
   COLLECTION_SOURCE_STALE,
   COLLECTION_SOURCE_STALE_MESSAGE,
   COLLECTION_THEME_NOT_ACTIVE,
+  CollectionWriteError,
 } from "../collections/collection-write-errors";
 import {
   storefrontCollectionItemDal,
@@ -531,7 +533,12 @@ async function entryAt(
   return {
     collection: proven.collection,
     slug: normalized.ok ? normalized.slug : raw,
-    item: item && item.collectionKey === proven.collection ? item : null,
+    // Spelt exactly as the address spells it: the slug key folds case, and
+    // Astro serves no page of `a` at `/works/A`.
+    item:
+      item && item.collectionKey === proven.collection && item.slug === raw
+        ? item
+        : null,
   };
 }
 
@@ -726,6 +733,14 @@ export const storefrontCollectionService = {
       throw new CollectionRefusal(
         COLLECTION_ITEM_ARCHIVED,
         "This item was deleted and cannot be edited.",
+      );
+    }
+    // Said before the sent values are judged: they were typed over another
+    // draft than this one. The batch checks the version again.
+    if (current.version !== input.expectedDraftVersion) {
+      throw new CollectionWriteError(
+        COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+        `item ${current.id} draft is at version ${current.version}, not ${input.expectedDraftVersion}`,
       );
     }
     const { declaration, basis } = await writable(
