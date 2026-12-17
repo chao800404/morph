@@ -341,6 +341,135 @@ describe.skipIf(!astroToolchainInstalled)("a native Astro build in the build run
   );
 
   it(
+    "seals shared layout content for expanded collection paths so [slug].astro can call morph.layouts.get with Astro.url.pathname",
+    BUILD,
+    async () => {
+      const baseSnapshot = sealedSnapshot([]);
+      const layoutFiles = collectionThemeFiles({
+        extra: [
+          {
+            path: "src/layouts/SiteLayout.astro",
+            content: `---
+import { morph } from "@morph/sdk/astro";
+const layout = await morph.layouts.get("default", { path: Astro.url.pathname });
+const brand = (layout.header as { brand?: string } | undefined)?.brand ?? "LAYOUT-DEFAULT";
+---
+<html><body><header>{brand}</header><slot /></body></html>
+`,
+          },
+        ],
+      })
+        .filter(({ path }) => path !== "src/pages/ssr.astro")
+        .map((entry) => {
+          if (entry.path === "astro.config.mjs") {
+            return {
+              ...entry,
+              content: entry.content.replace(
+                'output: "server"',
+                'output: "static"',
+              ),
+            };
+          }
+          if (entry.path === "src/pages/works/[slug].astro") {
+            return {
+              ...entry,
+              content: `---
+import { getCollection } from "astro:content";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+export async function getStaticPaths() {
+  const items = await getCollection("cases");
+  return items.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+const { entry } = Astro.props;
+---
+<SiteLayout><h1>{entry.data.title}</h1></SiteLayout>
+`,
+            };
+          }
+          return entry;
+        });
+
+      const input = materializeThemeBuildInput({
+        build: {
+          id: "astro-static-collections-layout",
+          storefrontId: "store",
+          themeId: "theme",
+          sourceRevisionId: "rev",
+          status: "queued",
+          inputHash: null,
+          compilerId: null,
+          compilerVersion: null,
+          contentPublicationId: baseSnapshot.publicationId,
+          framework: "astro",
+          inputHashFormat: 2,
+          toolchainId: themeToolchainForFramework("astro").id,
+        } as StorefrontThemeBuildDTO,
+        revision: {
+          id: "rev",
+          storefrontId: "store",
+          themeId: "theme",
+          revisionNumber: 1,
+          snapshot: layoutFiles.map((f) => ({ path: f.path, content: f.content })),
+        } as unknown as StorefrontThemeRevisionDTO,
+        contentSnapshot: {
+          ...baseSnapshot,
+          storefrontId: "store",
+          themeId: "theme",
+          documents: [
+            ...baseSnapshot.documents,
+            {
+              item: {
+                id: "item-layout-static",
+                publicationId: baseSnapshot.publicationId,
+                itemType: "template",
+                contentId: "layout-default",
+                revisionId: "rev-layout-default",
+                metadata: { templateType: "layout" },
+              },
+              document: {
+                version: 1,
+                sections: [
+                  {
+                    id: "header",
+                    type: "Header",
+                    enabled: true,
+                    props: { brand: "LAYOUT-SEALED-BANNER" },
+                  },
+                ],
+              },
+            },
+          ],
+          collections: { cases: [...SEALED_CASES] },
+        },
+        astroThemes: true,
+      });
+
+      const result = await run({
+        ...input,
+        readBinaryFile: async () => new Uint8Array(),
+      });
+      if (!result.success) throw new Error(result.errorMessage);
+      expect(file(result, "runtime/client/works/a/index.html")).toContain(
+        "LAYOUT-SEALED-BANNER",
+      );
+      expect(file(result, "runtime/client/works/a/index.html")).toContain(
+        "CASE-TITLE-A",
+      );
+      expect(file(result, "runtime/client/works/案例二/index.html")).toContain(
+        "LAYOUT-SEALED-BANNER",
+      );
+      expect(file(result, "runtime/client/works/案例二/index.html")).toContain(
+        "CASE-TITLE-二",
+      );
+      expect(
+        result.artifacts.some(
+          (artifact) => artifact.path === "runtime/client/works/draft-c/index.html",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it(
     "still refuses an output: static Theme whose dynamic route is not a proven Morph collection",
     BUILD,
     async () => {

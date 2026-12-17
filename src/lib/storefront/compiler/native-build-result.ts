@@ -84,7 +84,9 @@ export async function runNativeBuildPasses(options: {
       };
     }
     const sealed = await options.pass(
-      await createNativePrerenderContent(snapshot, options.routeRegistry),
+      await createNativePrerenderContent(snapshot, options.routeRegistry, {
+        files: input.files,
+      }),
     );
     return sealed.success
       ? { ...sealed, contentDependency: "dependent" }
@@ -106,6 +108,7 @@ export async function runNativeBuildPasses(options: {
     await createNativePrerenderContent(
       options.input.contentSnapshot,
       options.routeRegistry,
+      { files: input.files },
     ),
   );
   return second.success

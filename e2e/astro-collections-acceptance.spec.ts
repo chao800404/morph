@@ -488,4 +488,102 @@ test.describe("Astro collections", () => {
     await activate(releaseB, releaseA);
     expect(await site()).toEqual(siteB);
   });
+
+  test("pure static output serves published collection entries from the static manifest and 404s drafts", async ({
+    page,
+    browser,
+  }) => {
+    const staticScope: ThemeScope = {
+      ...themeScopeFromEditorPath(EDITOR_PATH!),
+      themeId: randomUUID(),
+    };
+    const staticTheme = astroCaseTheme({
+      name: "astro-collections-static",
+      editorPath: EDITOR_PATH!,
+      stateDir: STATE_DIR!,
+      scope: staticScope,
+    });
+    const staticHome = "static-home-" + randomUUID();
+    const staticFiles = files.map((file) =>
+      file.path === "astro.config.mjs"
+        ? {
+            ...file,
+            content: file.content.replace('output: "server"', 'output: "static"'),
+          }
+        : file,
+    );
+    await staticTheme.setUp(browser, staticFiles, {
+      "/": { version: 1, sections: [d3Row("intro", { title: staticHome })] },
+    });
+    expect(
+      await staticTheme.harness.writeD1(
+        "UPDATE storefronts SET active_theme_id = ?1 WHERE id = ?2",
+        staticScope.themeId,
+        staticScope.storefrontId,
+      ),
+    ).toBe(1);
+    const staticSlug = "static-" + randomUUID().slice(0, 8);
+    const staticTitle = "static-case-" + randomUUID();
+    const staticDraftSlug = "static-draft-" + randomUUID().slice(0, 8);
+    const staticDraftTitle = "static-draft-title-" + randomUUID();
+    const write = async <T,>(fn: string, data: Record<string, unknown>) => {
+      const answer = (await serverFn(page, COLLECTIONS, fn, {
+        storefrontId: staticScope.storefrontId,
+        ...data,
+      })) as Answer<T>;
+      expect(answer.success, `${fn}: ${answer.message}`).toBe(true);
+      return answer.data!;
+    };
+    await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
+    await write<Written>("createCollectionItem", {
+      collectionKey: "cases",
+      slug: staticSlug,
+      fields: { title: staticTitle, year: 2026 },
+      publish: true,
+    });
+    await write<Written>("createCollectionItem", {
+      collectionKey: "cases",
+      slug: staticDraftSlug,
+      fields: { title: staticDraftTitle, year: 2026 },
+      publish: false,
+    });
+
+    await openEditorAt(page, staticTheme.editorPath("/"));
+    await expect(
+      (await liveFrame(page)).getByText(staticHome).first(),
+    ).toBeVisible({ timeout: 180_000 });
+
+    const published = await publishShowingRelease(page);
+    const previewEntry = await published.fetch(workPath(staticSlug));
+    expect(previewEntry.status).toBe(200);
+    expect(previewEntry.body).toContain(staticTitle);
+    const previewDraft = await published.fetch(workPath(staticDraftSlug));
+    expect(previewDraft.status).toBe(404);
+    await published.close();
+
+    const releaseId = await latestRelease(page, staticScope);
+    const [build] = queryLifecycleD1(
+      STATE_DIR!,
+      "SELECT manifest_json AS manifestJson FROM storefront_theme_builds WHERE theme_id = ?1 AND status = 'succeeded' ORDER BY created_at DESC LIMIT 1",
+      staticScope.themeId,
+    ) as Array<{ manifestJson: string | null }>;
+    const manifest = JSON.parse(build?.manifestJson ?? "{}") as {
+      runtime?: { kind?: string; staticPages?: Array<{ path: string }> };
+    };
+    expect(manifest.runtime?.kind).toBe("static");
+    expect(
+      manifest.runtime?.staticPages?.map((p) => p.path) ?? [],
+    ).toContain(`/works/${staticSlug}`);
+    expect(
+      manifest.runtime?.staticPages?.map((p) => p.path) ?? [],
+    ).not.toContain(`/works/${staticDraftSlug}`);
+
+    await staticTheme.harness.serveActiveRelease(staticHome, releaseId, origin);
+    const publicSite = storefrontFetcher(origin);
+    const publicEntry = await publicSite(workPath(staticSlug));
+    expect(publicEntry.status).toBe(200);
+    expect(publicEntry.body).toBe(previewEntry.body);
+    const publicDraft = await publicSite(workPath(staticDraftSlug));
+    expect(publicDraft.status).toBe(404);
+  });
 });

@@ -4,9 +4,18 @@ import {
   SEALED_CASES,
   astroConfig,
   collectionThemeFiles,
+  sealedSnapshot,
 } from "./astro-native-prerender.fixtures";
 import { staticAstroConfig } from "./astro-static-output";
-import { astroStaticPagePaths } from "../compiler/astro-route-registry";
+import {
+  astroRouteRegistry,
+  astroStaticPagePaths,
+} from "../compiler/astro-route-registry";
+import {
+  answerSealedContentRead,
+  answerSealedScopedRead,
+  createNativePrerenderContent,
+} from "../compiler/theme-prerender-content";
 
 describe("the sealed Astro build mode", () => {
   const config = astroConfig().replace('"server"', '"static"');
@@ -130,14 +139,113 @@ describe("static Astro collection dynamic routes", () => {
     ).toThrow(/ASTRO_STATIC_ROUTE_UNSUPPORTED/);
   });
 
-  it("refuses a collection slug that collides case-insensitively with a static page", () => {
+  it("refuses a collection slug that collides case-insensitively with a static page, with a Chinese merchant error", () => {
     const files = staticCollectionFiles([
       { path: "src/pages/works/featured.astro", content: "<html><body>F</body></html>" },
     ]);
-    expect(() =>
+    let errorMessage = "";
+    try {
       astroStaticPagePaths(files, {
         cases: [{ slug: "Featured", data: { title: "Collision" } }],
-      }),
-    ).toThrow(/ASTRO_STATIC_ROUTE_UNSUPPORTED/);
+      });
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error);
+    }
+    expect(errorMessage).toContain("ASTRO_COLLECTION_SLUG_COLLIDES_WITH_PAGE");
+    expect(errorMessage).toContain("cases");
+    expect(errorMessage).toContain("Featured");
+    expect(errorMessage).toContain("src/pages/works/featured.astro");
+  });
+
+  it("catches Unicode case-folding collisions (STRASSE vs straße) using collectionSlugKey", () => {
+    const files = staticCollectionFiles([
+      { path: "src/pages/works/STRASSE.astro", content: "<html><body>S</body></html>" },
+    ]);
+    let errorMessage = "";
+    try {
+      astroStaticPagePaths(files, {
+        cases: [{ slug: "straße", data: { title: "German street" } }],
+      });
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error);
+    }
+    expect(errorMessage).toContain("ASTRO_COLLECTION_SLUG_COLLIDES_WITH_PAGE");
+    expect(errorMessage).toContain("cases");
+    expect(errorMessage).toContain("straße");
+    expect(errorMessage).toContain("src/pages/works/STRASSE.astro");
+  });
+
+  it("seals layout-only content for expanded published collection paths without sealing Page Documents or drafts", async () => {
+    const files = staticCollectionFiles();
+    const base = sealedSnapshot([]);
+    const snapshot = {
+      ...base,
+      documents: [
+        ...base.documents,
+        {
+          item: {
+            id: "item-layout",
+            publicationId: base.publicationId,
+            itemType: "template" as const,
+            contentId: "layout-1",
+            revisionId: "rev-layout-1",
+            metadata: { templateType: "layout" as const },
+          },
+          document: {
+            version: 1,
+            sections: [
+              {
+                id: "header",
+                type: "Header",
+                props: { brand: "SHARED-LAYOUT-BRAND" },
+              },
+            ],
+          },
+        },
+      ],
+      collections: { cases: [...SEALED_CASES] },
+    };
+    const sealed = await createNativePrerenderContent(
+      snapshot as any,
+      astroRouteRegistry(files),
+      { files },
+    );
+    const layoutA = answerSealedScopedRead(
+      sealed,
+      { scope: "layout", layout: "default", path: "/works/a" },
+      "NOT_SEALED",
+    );
+    expect("content" in layoutA).toBe(true);
+    if ("content" in layoutA) {
+      expect(JSON.stringify(layoutA.content)).toContain("SHARED-LAYOUT-BRAND");
+    }
+    const layoutChinese = answerSealedScopedRead(
+      sealed,
+      {
+        scope: "layout",
+        layout: "default",
+        path: `/works/${encodeURIComponent("案例二")}`,
+      },
+      "NOT_SEALED",
+    );
+    expect("content" in layoutChinese).toBe(true);
+
+    // Page Document & merged reads for collection paths must remain refused.
+    const pageA = answerSealedScopedRead(
+      sealed,
+      { scope: "page", path: "/works/a" },
+      "NOT_SEALED",
+    );
+    expect("refused" in pageA).toBe(true);
+    const mergedA = answerSealedContentRead(sealed, "/works/a");
+    expect("refused" in mergedA).toBe(true);
+
+    // Draft entry path must NOT be sealed even for layout reads.
+    const draftLayout = answerSealedScopedRead(
+      sealed,
+      { scope: "layout", layout: "default", path: "/works/draft-c" },
+      "NOT_SEALED",
+    );
+    expect("refused" in draftLayout).toBe(true);
   });
 });
