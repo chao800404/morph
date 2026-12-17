@@ -594,9 +594,15 @@ function refuseAstroBuildOutputWorker(
  * then the record and the pages must agree exactly: every recorded page is a
  * static page, a sealed collection page, or a page of such a template
  * (`astroStaticPagePaths`), and every static and collection page was
- * recorded. The caller then holds the HTML files to this list both ways, so
- * a file no page of the record accounts for (a plugin's, a script's) is
- * refused, as is a recorded page with no file.
+ * recorded. The caller then holds the HTML files to this list both ways.
+ *
+ * The record is a consistency check, not authorization. The build writes it,
+ * so code that runs in the build could write it too. What it catches is a
+ * record another build left behind and HTML that Astro did not render as a
+ * page (a file with no recorded page, a recorded page with no file). Which
+ * paths may be pages at all is decided by template matching, and the
+ * boundary for that is the store's own pass over the files it is given
+ * (`registerAstroPages`), which reads no record and no runner manifest.
  *
  * A Theme without such a template is held to its sources and sealed
  * collections alone, as before.

@@ -6,10 +6,13 @@
  * the ones this one build recorded it prerendered.
  *
  * The build container has network access, so two builds of one input may
- * emit different pages. Nothing here assumes otherwise: a recorded page is
- * only checked against the Theme's own route templates, the other pages of
- * the same build, and the page cap. The caller holds the record to the
- * build's nonce and to the HTML the build wrote.
+ * emit different pages, and nothing here assumes otherwise. What decides
+ * whether a page is admitted is this module's template matching, applied to
+ * the files being stored (`registerAstroPages`): that is the boundary. The
+ * build's nonce-bound record of what Astro prerendered, which the collector
+ * holds the HTML to, authorizes nothing. The build itself writes it, so it
+ * is only a consistency check: it catches a record left by another build and
+ * HTML that Astro did not render as a page.
  *
  * Kept apart from `astro-route-registry.ts`, which the editor imports and
  * must stay client-safe (theme-routes.test.ts): the collection proof parses
@@ -28,7 +31,11 @@ const STATIC_SEGMENT = /^[\p{L}\p{M}\p{N}-][\p{L}\p{M}\p{N}_-]*$/u;
 const DYNAMIC_PARAM_SEGMENT = /^\[[A-Za-z_][A-Za-z0-9_]*\]$/;
 const RESERVED_STATIC_PATH = /^\/(?:404|500|index)$/;
 
-/** The most pages one static Astro release may hold. */
+/**
+ * The most pages the named-param templates of one static Astro release may
+ * emit. Static pages and sealed collection entries are not counted: a
+ * collection has its own limits.
+ */
 export const ASTRO_STATIC_MAX_PAGES = 500;
 
 const staticPathKey = (routePath: string): string =>
@@ -86,10 +93,17 @@ function declaredCollectionPaths(
  * Whether a concrete decoded path (`"/blog/2026/清水模"`) is a page of a
  * named-param template (`"/blog/[year]/[slug]"`): the same literal segments,
  * and one plain NFC segment for each param.
+ *
+ * `foldLiterals` compares the literal segments as slugs are compared
+ * (`collectionSlugKey`), for asking whether a path lies under a template
+ * however it is cased. `answerSealedScopedRead` (theme-prerender-content.ts)
+ * holds a copy of the exact rule, embedded by source; a test keeps the two
+ * the same.
  */
 export function matchesAstroDynamicTemplate(
   concretePath: string,
   templatePath: string,
+  options: Readonly<{ foldLiterals?: boolean }> = {},
 ): boolean {
   if (!concretePath.startsWith("/") || !templatePath.startsWith("/")) {
     return false;
@@ -102,7 +116,9 @@ export function matchesAstroDynamicTemplate(
       const segment = concrete[index]!;
       return DYNAMIC_PARAM_SEGMENT.test(part)
         ? STATIC_SEGMENT.test(segment) && segment.normalize("NFC") === segment
-        : segment === part;
+        : options.foldLiterals
+          ? collectionSlugKey(segment) === collectionSlugKey(part)
+          : segment === part;
     })
   );
 }
@@ -221,10 +237,11 @@ export function astroStaticCollectionRouteMap(
  *
  * `dynamicPages` are the concrete decoded paths (`"/posts/hello"`) one build
  * emitted beyond its static and collection pages. Each must be a page of a
- * non-collection named-param template of this Theme, and of no collection
- * template: a collection route's pages are exactly its sealed published
- * entries, whatever another template would also match. Without
- * `dynamicPages` the result holds the static and collection pages only.
+ * non-collection named-param template of this Theme, and lie under no
+ * declared collection path, however its segments are cased: a collection
+ * route's pages are exactly its sealed published entries, whatever another
+ * template would also match. Without `dynamicPages` the result holds the
+ * static and collection pages only.
  */
 export function astroStaticPagePaths(
   files: readonly Readonly<{ path: string; content?: string }>[],
@@ -312,7 +329,7 @@ export function astroStaticPagePaths(
   for (const page of dynamicPages ?? []) {
     if (
       collectionTemplates.some((template) =>
-        matchesAstroDynamicTemplate(page, template),
+        matchesAstroDynamicTemplate(page, template, { foldLiterals: true }),
       ) ||
       !nonCollectionTemplates.some((template) =>
         matchesAstroDynamicTemplate(page, template),
@@ -325,9 +342,10 @@ export function astroStaticPagePaths(
     seen.add(key);
     resolved.push(page);
   }
-  if (resolved.length > ASTRO_STATIC_MAX_PAGES) {
+  const emitted = dynamicPages?.length ?? 0;
+  if (emitted > ASTRO_STATIC_MAX_PAGES) {
     throw new Error(
-      `ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站最多支援 ${ASTRO_STATIC_MAX_PAGES} 個頁面，本次建置共 ${resolved.length} 頁。請減少預先產生的頁數，或改用 output: "server"。`,
+      `ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站的動態路由最多產生 ${ASTRO_STATIC_MAX_PAGES} 個頁面，本次建置產生 ${emitted} 頁。請減少 getStaticPaths 回傳的頁數，或改用 output: "server"。`,
     );
   }
   // A Theme of named-param pages alone has no page until a build emits one.

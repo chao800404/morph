@@ -859,6 +859,41 @@ ${body}
     );
 
     it(
+      "renders the template's sealed layout on a prerendered page of an output: server Theme too",
+      BUILD,
+      async () => {
+        const result = await runBuild(
+          astroInput(
+            "server-dynamic-layout",
+            astroThemeFiles({
+              pages: [],
+              extra: [
+                SITE_LAYOUT,
+                postPage(
+                  'import SiteLayout from "../../layouts/SiteLayout.astro";\nexport const prerender = true;',
+                  "<SiteLayout><h1>{title}</h1></SiteLayout>",
+                ),
+              ],
+            }),
+            [],
+            [],
+            [LAYOUT_DOCUMENT],
+          ),
+        );
+        if (!result.success) throw new Error(result.errorMessage);
+        expect(result.contentDependency).toBe("dependent");
+        for (const [id, title] of [
+          ["first", "POST-FIRST"],
+          ["清水模", "POST-CONCRETE"],
+        ] as const) {
+          const html = artifactText(result, `runtime/client/posts/${id}/index.html`);
+          expect(html).toContain("<header>LAYOUT-SEALED-BANNER</header>");
+          expect(html).toContain(`<h1>${title}</h1>`);
+        }
+      },
+    );
+
+    it(
       "refuses the build when such a page reads a Page Document for its own path",
       BUILD,
       async () => {
@@ -907,7 +942,7 @@ ${body}
     });
 
     it(
-      "refuses a build of 501 pages and says so in Chinese",
+      "refuses a build whose named-param page emits 501 pages and says so in Chinese",
       BUILD,
       async () => {
         const result = await runBuild(
@@ -918,7 +953,7 @@ ${body}
                 path: "src/pages/posts/[id].astro",
                 content: `---
 export function getStaticPaths() {
-  return Array.from({ length: 500 }, (_, index) => ({ params: { id: "p-" + index } }));
+  return Array.from({ length: 501 }, (_, index) => ({ params: { id: "p-" + index } }));
 }
 ---
 <html><body><h1>{Astro.params.id}</h1></body></html>
@@ -931,7 +966,7 @@ export function getStaticPaths() {
         expect(result.success).toBe(false);
         if (result.success) return;
         expect(result.errorMessage).toContain(
-          "ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站最多支援 500 個頁面，本次建置共 501 頁。",
+          "ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: 純靜態網站的動態路由最多產生 500 個頁面，本次建置產生 501 頁。",
         );
       },
     );

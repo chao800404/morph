@@ -467,13 +467,25 @@ describe("native Astro static registration", () => {
       );
     });
 
-    it("refuses a release of more than 500 pages", () => {
+    it("refuses more than 500 pages of such templates", () => {
       const posts = (count: number) =>
         Array.from({ length: count }, (_, index) => post(`p-${index}`));
-      expect(register(sources, [...html, ...posts(498)])).toHaveLength(500);
-      expect(() => register(sources, [...html, ...posts(499)])).toThrow(
-        /^ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: .*本次建置共 501 頁/,
+      expect(register(sources, [...html, ...posts(500)])).toHaveLength(502);
+      expect(() => register(sources, [...html, ...posts(501)])).toThrow(
+        /^ASTRO_STATIC_PAGE_LIMIT_EXCEEDED: .*本次建置產生 501 頁/,
       );
+    });
+
+    it("refuses a Theme of such pages alone whose build emitted none", () => {
+      expect(() => register(["posts/[id].astro"], [])).toThrow(
+        /^ASTRO_STATIC_ROUTE_UNSUPPORTED: no pages$/,
+      );
+      expect(
+        register(
+          ["posts/[id].astro"],
+          [post("hello")],
+        ),
+      ).toHaveLength(1);
     });
   });
 

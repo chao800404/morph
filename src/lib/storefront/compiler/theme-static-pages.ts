@@ -281,20 +281,21 @@ function registerAstroPages({
   // only as a page of such a template (`astroStaticPagePaths`). Any other
   // HTML is still refused below.
   const sealedArtifacts = new Set(sealed.map(prerenderedHtmlArtifactPath));
-  const emitted = astroNonCollectionDynamicTemplates(buildInput.files).length
-    ? files.flatMap(({ path }) =>
-        path.startsWith(clientAssetsDirectory + "/") &&
-        path.endsWith("/index.html") &&
-        !sealedArtifacts.has(path)
-          ? [path.slice(clientAssetsDirectory.length, -"/index.html".length)]
-          : [],
-      )
-    : [];
-  const paths = emitted.length
+  // This check is the boundary: a build's own record of its pages is not
+  // consulted here and would authorize nothing. A Theme with such a template
+  // is always judged with what was emitted, none included, so one with no
+  // page at all is refused.
+  const paths = astroNonCollectionDynamicTemplates(buildInput.files).length
     ? astroStaticPagePaths(
         buildInput.files,
         snapshot.collections ?? {},
-        emitted,
+        files.flatMap(({ path }) =>
+          path.startsWith(clientAssetsDirectory + "/") &&
+          path.endsWith("/index.html") &&
+          !sealedArtifacts.has(path)
+            ? [path.slice(clientAssetsDirectory.length, -"/index.html".length)]
+            : [],
+        ),
       )
     : sealed;
   const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
