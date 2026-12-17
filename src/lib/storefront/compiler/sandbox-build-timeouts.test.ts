@@ -8,8 +8,11 @@ import {
 } from "./sandbox-toolchain";
 import {
   QUEUE_CONSUMER_WALL_CLOCK_LIMIT_MS,
+  THEME_BUILD_ABANDONED,
+  THEME_BUILD_ABANDONED_AFTER_MS,
   THEME_BUILD_DEADLINE_EXCEEDED,
   THEME_BUILD_DEADLINE_MS,
+  themeBuildAbandonedMessage,
   ThemeBuildDeadlineError,
   themeBuildDeadline,
   themeBuildDeadlineMessage,
@@ -78,6 +81,21 @@ describe("the deadline of a whole build", () => {
     now = 100;
     expect(deadline.exceeded()).toBe(true);
     expect(() => deadline.bound(60_000)).toThrow(ThemeBuildDeadlineError);
+  });
+
+  // A build still "building" after this was cut with its consumer; the cron
+  // fails it (theme-build.service.ts `failAbandonedBuilds`). Past the
+  // platform's limit, so a consumer that is still running is never failed
+  // under it.
+  it("calls a build abandoned only after no consumer can still be running it", () => {
+    expect(THEME_BUILD_ABANDONED_AFTER_MS).toBe(20 * 60_000);
+    expect(THEME_BUILD_ABANDONED_AFTER_MS).toBeGreaterThan(
+      QUEUE_CONSUMER_WALL_CLOCK_LIMIT_MS,
+    );
+    expect(THEME_BUILD_ABANDONED_AFTER_MS).toBeGreaterThan(THEME_BUILD_DEADLINE_MS);
+    expect(THEME_BUILD_ABANDONED).toBe("THEME_BUILD_ABANDONED");
+    expect(themeBuildAbandonedMessage()).toMatch(/^THEME_BUILD_ABANDONED: /);
+    expect(themeBuildAbandonedMessage()).toContain("重新建置");
   });
 
   it("says so in Chinese, under its own code", () => {

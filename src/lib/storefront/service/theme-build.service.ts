@@ -5,6 +5,11 @@ import type {
 } from "@/lib/storefront/compiler/theme-build-artifact-store.types";
 import type { ThemeBuildTerminator } from "@/lib/storefront/compiler/theme-build-terminator.types";
 import { isTerminalThemeBuildStatus } from "@/lib/storefront/theme-build-status";
+import {
+  THEME_BUILD_ABANDONED,
+  THEME_BUILD_ABANDONED_AFTER_MS,
+  themeBuildAbandonedMessage,
+} from "@/lib/storefront/compiler/theme-build-deadline";
 import { materializeThemeBuildInput } from "@/lib/storefront/compiler/theme-build-materializer";
 import type {
   AstroHideBuildPlanner,
@@ -354,6 +359,62 @@ export class ThemeBuildService {
       runner: this.defaultRunner,
       artifactStore: this.defaultArtifactStore,
     });
+  }
+
+  /**
+   * Fails every build left "building" by a consumer that was cut: started
+   * longer ago than any consumer can run (`THEME_BUILD_ABANDONED_AFTER_MS`),
+   * and so marked by no one. Without this such a build stays "building" for
+   * good: the redelivered message finds a build that is not queued and
+   * leaves it (`executeBuildOrchestration`).
+   *
+   * The transition is the DAL's own `markBuildFailed`, as a runner's failure
+   * is: it refuses a terminal build and writes only where the row is still
+   * in the state it read, so a build that finishes at the same moment keeps
+   * its result and is skipped here. One build that cannot be failed does not
+   * stop the rest. The container, if one still runs, is asked to stop, best
+   * effort, after the row is decided, as in `cancelBuild`.
+   *
+   * Returns the builds this call failed.
+   */
+  async failAbandonedBuilds(
+    now: number = Date.now(),
+  ): Promise<StorefrontThemeBuildDTO[]> {
+    const stale = await this.dal.listBuildingStartedBefore(
+      new Date(now - THEME_BUILD_ABANDONED_AFTER_MS).toISOString(),
+    );
+    const message = themeBuildAbandonedMessage();
+    const failed: StorefrontThemeBuildDTO[] = [];
+    for (const build of stale) {
+      try {
+        failed.push(
+          await this.dal.markBuildFailed(
+            build.storefrontId,
+            build.themeId,
+            build.id,
+            {
+              errorMessage: message,
+              diagnosticsJson: {
+                stage: "build-abandoned",
+                errors: [
+                  { severity: "error", message, code: THEME_BUILD_ABANDONED },
+                ],
+              },
+            },
+          ),
+        );
+      } catch {
+        // It reached a terminal state first (its own result stands), or the
+        // write failed and the next sweep reads it again.
+        continue;
+      }
+      try {
+        await this.terminator?.terminate(build.id);
+      } catch {
+        // Best effort: the row is decided either way.
+      }
+    }
+    return failed;
   }
 
   /**

@@ -3,9 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 const executeQueuedBuild = vi.fn();
 const getThemeBuild = vi.fn();
 const markBuildResult = vi.fn();
+const failAbandonedBuilds = vi.fn();
 
 vi.mock("@/lib/storefront/service/theme-build-service.factory", () => ({
-  createServerThemeBuildService: () => ({ executeQueuedBuild, getThemeBuild }),
+  createServerThemeBuildService: () => ({
+    executeQueuedBuild,
+    getThemeBuild,
+    failAbandonedBuilds,
+  }),
 }));
 
 vi.mock("@/lib/storefront/dal/storefront-theme-dependency.dal", () => ({
@@ -15,7 +20,9 @@ vi.mock("@/lib/storefront/dal/storefront-theme-dependency.dal", () => ({
 const runReleasePreviewCapture = vi.fn();
 vi.mock("./release-preview-capture", () => ({ runReleasePreviewCapture }));
 
-const { processThemeBuildQueue } = await import("./theme-build-queue");
+const { processThemeBuildQueue, sweepAbandonedThemeBuilds } = await import(
+  "./theme-build-queue"
+);
 
 const BUILD_ID = "3f1a2b4c-5d6e-4f70-8192-a3b4c5d6e7f8";
 
@@ -129,5 +136,43 @@ describe("release preview messages", () => {
 
     expect(runReleasePreviewCapture).not.toHaveBeenCalled();
     expect(msg.ack).toHaveBeenCalled();
+  });
+});
+
+describe("the cron's sweep of abandoned builds", () => {
+  it("tells the dependency request of each build it failed, and goes on past one it cannot tell", async () => {
+    // The consumer tells the request of every failed build; a build failed
+    // by the sweep had no consumer left to do it.
+    markBuildResult.mockReset();
+    failAbandonedBuilds.mockResolvedValueOnce([
+      { id: "b1", status: "failed", errorMessage: "THEME_BUILD_ABANDONED: one" },
+      { id: "b2", status: "failed", errorMessage: "THEME_BUILD_ABANDONED: two" },
+    ]);
+    markBuildResult.mockRejectedValueOnce(new Error("D1 answered an error"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(sweepAbandonedThemeBuilds()).resolves.toBe(2);
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+    }
+    expect(markBuildResult).toHaveBeenCalledWith(
+      "b1",
+      "failed",
+      "THEME_BUILD_ABANDONED: one",
+    );
+    expect(markBuildResult).toHaveBeenCalledWith(
+      "b2",
+      "failed",
+      "THEME_BUILD_ABANDONED: two",
+    );
+  });
+
+  it("tells nothing when no build was abandoned", async () => {
+    markBuildResult.mockReset();
+    failAbandonedBuilds.mockResolvedValueOnce([]);
+    await expect(sweepAbandonedThemeBuilds()).resolves.toBe(0);
+    expect(markBuildResult).not.toHaveBeenCalled();
   });
 });

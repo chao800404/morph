@@ -33,7 +33,7 @@ import {
   isCancellableThemeBuildStatus,
   isTerminalThemeBuildStatus,
 } from "@/lib/storefront/theme-build-status";
-import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, lt } from "drizzle-orm";
 
 /** A row's accepted declaration, as far as the judge reads it; else null. */
 function acceptedCollectionDeclaration(
@@ -687,6 +687,32 @@ export const storefrontThemeBuildDal = {
       .limit(options?.limit ?? 50)
       .offset(options?.offset ?? 0);
 
+    return rows.map(mapBuildRowToDTO);
+  },
+
+  /**
+   * Builds of any storefront still "building" that started before
+   * `startedBefore` (ISO), oldest first. For the sweep that fails abandoned
+   * builds: it reads here and writes through `markBuildFailed`, whose write
+   * holds only while the row is still in the state it read.
+   */
+  async listBuildingStartedBefore(
+    startedBefore: string,
+    limit = 50,
+  ): Promise<StorefrontThemeBuildDTO[]> {
+    const db = await getDb();
+    const rows = await db
+      .select()
+      .from(storefrontThemeBuilds)
+      .where(
+        and(
+          eq(storefrontThemeBuilds.status, "building"),
+          lt(storefrontThemeBuilds.startedAt, startedBefore),
+          isNull(storefrontThemeBuilds.deletedAt),
+        ),
+      )
+      .orderBy(asc(storefrontThemeBuilds.startedAt))
+      .limit(limit);
     return rows.map(mapBuildRowToDTO);
   },
 

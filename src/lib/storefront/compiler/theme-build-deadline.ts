@@ -68,3 +68,21 @@ export function themeBuildDeadlineMessage(deadlineMs: number): string {
   const minutes = Math.round(deadlineMs / 60_000);
   return `${THEME_BUILD_DEADLINE_EXCEEDED}: 這次建置超過了 ${minutes} 分鐘的總時限，已經停止，沒有產生可發布的結果。請重新建置：套件已經安裝並封存時，下一次建置會直接還原，通常會快很多。如果每次都超時，請減少安裝的套件或縮短建置步驟。`;
 }
+
+/**
+ * How long after it started a build still "building" is taken for abandoned:
+ * its consumer was cut (or died) and nothing will mark it. Past the
+ * platform's limit on a consumer, so no consumer can still be running it,
+ * with room for the clocks of the row and of the sweep to differ. The
+ * Worker's cron fails such a build (`failAbandonedBuilds`,
+ * service/theme-build.service.ts).
+ */
+export const THEME_BUILD_ABANDONED_AFTER_MS = 20 * 60_000;
+
+export const THEME_BUILD_ABANDONED = "THEME_BUILD_ABANDONED";
+
+/** What the author reads on a build that was failed as abandoned. */
+export function themeBuildAbandonedMessage(): string {
+  const minutes = Math.round(THEME_BUILD_ABANDONED_AFTER_MS / 60_000);
+  return `${THEME_BUILD_ABANDONED}: 這次建置開始超過 ${minutes} 分鐘仍沒有結果，執行它的程序已經被平台中斷，所以標記為失敗。Theme 本身不一定有問題，請重新建置：套件已經安裝並封存時，下一次建置會直接還原，通常會快很多。`;
+}
