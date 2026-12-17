@@ -13,6 +13,7 @@ import {
   svgIsolationHeadersFile,
   svgIsolationVitePluginSource,
 } from "./theme-svg-isolation";
+import { THEME_PUBLIC_DOCUMENT_TYPES } from "./theme-public-files";
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
 const CSP = SVG_ISOLATION_HEADERS["Content-Security-Policy"]!;
@@ -46,7 +47,7 @@ describe("isolateSvgResponse", () => {
 });
 
 describe("svgIsolationHeadersFile", () => {
-  it("names every .svg, in either case, with each header", () => {
+  it("names every .svg, in either case, with each header, and each public document type", () => {
     expect(svgIsolationHeadersFile()).toBe(
       [
         "/*.svg",
@@ -54,6 +55,18 @@ describe("svgIsolationHeadersFile", () => {
         "  X-Content-Type-Options: nosniff",
         "/*.SVG",
         `  Content-Security-Policy: ${CSP}`,
+        "  X-Content-Type-Options: nosniff",
+        "/*.md",
+        "  Content-Type: text/plain; charset=utf-8",
+        "  X-Content-Type-Options: nosniff",
+        "/*.MD",
+        "  Content-Type: text/plain; charset=utf-8",
+        "  X-Content-Type-Options: nosniff",
+        "/*.pdf",
+        "  Content-Type: application/pdf",
+        "  X-Content-Type-Options: nosniff",
+        "/*.PDF",
+        "  Content-Type: application/pdf",
         "  X-Content-Type-Options: nosniff",
         "",
       ].join("\n"),
@@ -76,6 +89,7 @@ describe("the Live Preview middleware, as Node runs it", () => {
   async function serveThrough(
     middleware: Middleware,
     send: (response: ServerResponse) => void,
+    path = "/logo.svg",
   ) {
     const server = createServer((request, response) =>
       middleware(request, response, () => send(response)),
@@ -85,7 +99,7 @@ describe("the Live Preview middleware, as Node runs it", () => {
       server.listen(0, "127.0.0.1", resolve),
     );
     const { port } = server.address() as AddressInfo;
-    return fetch(`http://127.0.0.1:${port}/logo.svg`);
+    return fetch(`http://127.0.0.1:${port}${path}`);
   }
 
   const direct: Middleware = (request, response, next) =>
@@ -94,6 +108,7 @@ describe("the Live Preview middleware, as Node runs it", () => {
       request,
       response as never,
       next,
+      THEME_PUBLIC_DOCUMENT_TYPES,
     );
 
   /** The plugin exactly as the generated vite.config.ts carries it. */
@@ -145,6 +160,37 @@ describe("the Live Preview middleware, as Node runs it", () => {
         res.end("1");
       });
       expect(response.headers.get("content-security-policy")).toBeNull();
+    });
+
+    // Vite's static server answers a .md as text/markdown and sends no
+    // nosniff; Morph serves public/ Markdown as plain text everywhere.
+    it(`serves public/ Markdown as plain text with nosniff, through ${label}`, async () => {
+      const response = await serveThrough(
+        middleware(),
+        (res) => {
+          res.writeHead(200, { "Content-Type": "text/markdown" });
+          res.end("# Hi");
+        },
+        "/docs/README.MD?import",
+      );
+      expect(response.headers.get("content-type")).toBe(
+        "text/plain; charset=utf-8",
+      );
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(await response.text()).toBe("# Hi");
+    });
+
+    it(`serves a public/ PDF as application/pdf with nosniff, through ${label}`, async () => {
+      const response = await serveThrough(
+        middleware(),
+        (res) => {
+          res.setHeader("content-type", "application/octet-stream");
+          res.end("%PDF-1.7");
+        },
+        "/catalog.pdf",
+      );
+      expect(response.headers.get("content-type")).toBe("application/pdf");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     });
   }
 });

@@ -44,7 +44,10 @@ import {
   type NativePrerenderContent,
 } from "./theme-prerender-content";
 import { buildThemeRouteRegistry } from "./theme-route-registry";
-import { themePublicTextMimeType } from "../theme-public-files";
+import {
+  themePublicDocumentMimeType,
+  themePublicTextMimeType,
+} from "../theme-public-files";
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
   type SandboxViteThemeBuildRunnerOptions,
@@ -208,7 +211,8 @@ export type CloudflareSandboxViteRunnerOptions =
   };
 
 function getMimeType(filePath: string): string {
-  const publicTextType = themePublicTextMimeType(filePath);
+  const publicTextType =
+    themePublicTextMimeType(filePath) ?? themePublicDocumentMimeType(filePath);
   if (publicTextType) return publicTextType;
   const ext = filePath.includes(".")
     ? filePath.slice(filePath.lastIndexOf(".")).toLowerCase()

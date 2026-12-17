@@ -109,6 +109,40 @@ describe("checkThemePublicPath", () => {
     );
   });
 
+  // Owner decision 2026-12-17: documents a site links to. Markdown is served
+  // as plain text, never rendered; a PDF as itself. Both under the quota.
+  it("admits Markdown as plain text and PDF as itself", () => {
+    for (const [path, mimeType] of [
+      ["public/README.md", "text/plain; charset=utf-8"],
+      ["public/docs/guide.MD", "text/plain; charset=utf-8"],
+      ["public/docs/catalog.pdf", "application/pdf"],
+      ["public/Catalog.PDF", "application/pdf"],
+    ]) {
+      expect(checkThemePublicPath(path!), path).toMatchObject({
+        ok: true,
+        mimeType,
+      });
+    }
+    expect(THEME_PUBLIC_ACCEPT.split(",")).toEqual(
+      expect.arrayContaining([".md", ".pdf"]),
+    );
+    // Not under src/: there a Markdown file is the Theme's source text.
+    expect(checkThemeBinaryPath("src/catalog.pdf")).toMatchObject({ ok: false });
+    expect(
+      checkThemePublicFiles([
+        { path: "public/a.pdf", size: THEME_PUBLIC_LIMITS.maxTotalBytes / 2 },
+        { path: "public/b.md", size: THEME_PUBLIC_LIMITS.maxTotalBytes / 2 + 1 },
+      ]),
+    ).toMatchObject({
+      ok: false,
+      problems: expect.arrayContaining([
+        expect.objectContaining({ reason: "total-too-large" }),
+      ]),
+    });
+    expect(describeThemePublicProblem("unsupported-format")).toMatch(/PDF/);
+    expect(describeThemePublicProblem("unsupported-format")).toMatch(/\bMD\b/);
+  });
+
   it("refuses files the host treats as instructions, not content", () => {
     for (const path of [
       "public/_headers",

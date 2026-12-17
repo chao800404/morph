@@ -14,7 +14,8 @@ import { themePublicSvgGate } from "./theme-public-svg-gate";
  * from the Media Library, project import, publish) checks it against this
  * one module, so the rules cannot drift between them.
  *
- * Holds images, fonts and validated data text (TXT/XML/JSON/webmanifest), all
+ * Holds images, fonts, documents (PDF, and Markdown served as plain text),
+ * validated data text (TXT/XML/JSON/webmanifest) and the other assets below, all
  * stored as immutable bytes. SVG is refused while `themePublicSvgGate` is
  * closed: served from the store's own origin it can run script on navigation.
  * Behind the gate it is wired all the way: its bytes are checked by
@@ -50,11 +51,32 @@ const TEXT_FORMATS: Readonly<Record<string, string>> = {
   xml: "application/xml; charset=utf-8",
   json: "application/json; charset=utf-8",
   webmanifest: "application/manifest+json; charset=utf-8",
+  // Markdown is served as the text it is, never rendered (owner decision
+  // 2026-12-17): a browser shows it, and nothing in it runs.
+  md: "text/plain; charset=utf-8",
 };
 
 /** Format classification only; path admission still goes through the contract. */
 export function themePublicTextMimeType(path: string): string | null {
   return TEXT_FORMATS[extensionOf(path)] ?? null;
+}
+
+/**
+ * Documents a site links to, by extension, with the type every path that
+ * serves `public/` sends for them, always with `nosniff`: the artifact
+ * server, the build's manifest, the Theme Worker's static assets (through the
+ * platform's `_headers`) and the Live Preview's dev server
+ * (`theme-svg-isolation.ts`). A dev server and a static host would otherwise
+ * pick their own (`text/markdown`).
+ */
+export const THEME_PUBLIC_DOCUMENT_TYPES: Readonly<Record<string, string>> = {
+  md: "text/plain; charset=utf-8",
+  pdf: "application/pdf",
+};
+
+/** The served type of a public document (`THEME_PUBLIC_DOCUMENT_TYPES`), or null. */
+export function themePublicDocumentMimeType(path: string): string | null {
+  return THEME_PUBLIC_DOCUMENT_TYPES[extensionOf(path)] ?? null;
 }
 
 type ThemePublicFormat = Readonly<{
@@ -69,6 +91,8 @@ const startsWith = (bytes: Uint8Array, signature: readonly number[], at = 0) =>
 const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0));
 
 const SCRIPT_MIME_TYPE = "text/javascript; charset=utf-8";
+/** What every PDF begins with. */
+export const PDF_SIGNATURE = "%PDF-";
 /** The first byte that is not JSON whitespace or a UTF-8 BOM. */
 function firstTextByte(bytes: Uint8Array): number | undefined {
   let index = startsWith(bytes, [0xef, 0xbb, 0xbf]) ? 3 : 0;
@@ -202,6 +226,13 @@ const FORMATS: Readonly<Record<string, ThemePublicFormat>> = {
         startsWith(bytes, ascii("M4B "), 8)),
   },
   aac: { mimeType: "audio/aac", matches: isAdtsFrame },
+  // A document a site links to (owner decision 2026-12-17). Its header
+  // starts the file; anything else under the name, an HTML page above all,
+  // is refused.
+  pdf: {
+    mimeType: "application/pdf",
+    matches: (bytes) => startsWith(bytes, ascii(PDF_SIGNATURE)),
+  },
 };
 
 /**
@@ -540,9 +571,7 @@ export function describeThemePublicProblem(
     case "svg-not-allowed":
       return "SVG files are not supported yet; use PNG or WebP.";
     case "unsupported-format":
-      return themePublicSvgGate() === "open"
-        ? "Only PNG, JPEG, WebP, GIF, AVIF, ICO, SVG, WOFF, WOFF2, TXT, XML, JSON and WEBMANIFEST are supported."
-        : "Only PNG, JPEG, WebP, GIF, AVIF, ICO, WOFF, WOFF2, TXT, XML, JSON and WEBMANIFEST are supported.";
+      return `Only images (PNG, JPEG, WebP, GIF, AVIF, ICO${themePublicSvgGate() === "open" ? ", SVG" : ""}), fonts (WOFF, WOFF2), documents (PDF, MD), data text (TXT, XML, JSON, WEBMANIFEST), audio (MP3, WAV, OGG, M4A, AAC), 3D and WebAssembly assets (GLB, GLTF, BIN, KTX2, HDR, BASIS, WASM) and scripts in a folder (JS, MJS) are supported.`;
     case "file-too-large":
       return `Files are limited to ${THEME_PUBLIC_LIMITS.maxFileBytes / 1024 / 1024} MB.`;
     case "svg-too-large":
