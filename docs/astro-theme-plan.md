@@ -392,8 +392,9 @@ Morph 的產物格式、Build Preview、發布與回滾不分工具鏈。
 | 代碼 | 什麼時候 |
 | --- | --- |
 | `NATIVE_CLOUDFLARE_CONFIG` | 設定檔與工具鏈不相符：7.4 工具鏈的專案有 `cloudflare.config.ts`（轉接器會忽略它）；或 7.5 工具鏈的專案有 Wrangler 檔卻沒有 `cloudflare.config.ts`。建置在容器啟動前拒絕。Live Preview 只拒絕後者；前者照常啟動並附提示（`cloudflare.config.ts` 沒有人讀） |
-| `UNSUPPORTED_THEME_TOOLCHAIN` | lockfile 沒有安裝 `astro`，或平台固定的套件（`astro`、`@astrojs/cloudflare`、`@astrojs/compiler-rs`、`@cloudflare/vite-plugin`、`vite`、`wrangler`）與所選工具鏈的版本不同（`@astrojs/compiler-rs` 只比對 minor） |
-| `THEME_DEPS_NOT_INSTALLED` | 有 lockfile 的 Theme 還沒建置過就開 Live Preview：預覽容器沒有網路、不安裝套件，要先做一次 Build Preview |
+| `UNSUPPORTED_THEME_TOOLCHAIN` | lockfile 沒有安裝 `astro`，或平台固定的套件與所選工具鏈的版本不同（規則見 2.2.3；`@astrojs/compiler-rs` 只比對 minor） |
+| `THEME_DEPS_NOT_INSTALLED` | 有 lockfile 的 Theme 還沒建置過（或 lockfile 改了）就開 Live Preview：預覽容器沒有網路、不安裝套件。編輯器顯示一個按鈕，按下後建置一次（安裝並封存套件），成功後 Live Preview 自動重新啟動 |
+| `THEME_DEPS_ARCHIVE_FAILED` | 套件裝好了，但封存寫不進儲存空間：建置失敗，不用沒有封存記錄的套件繼續建置。Theme 沒有問題，重新建置即可 |
 | `NATIVE_ROUTE_CLAIM` | `domains`、`routes` |
 | `NATIVE_BINDINGS_UNMAPPED` | `env` 宣告了資源綁定，或一個以上的 assets 綁定 |
 | `NATIVE_SECRET_UNMAPPED`／`NATIVE_VARS_UNMAPPED` | `env` 宣告了 secret／變數 |
@@ -420,6 +421,34 @@ SSR 與預先渲染頁面、以及 Live Preview。Docker smoke（`sandbox-theme-
 那次失敗就讓 shell 結束（`SessionTerminatedError: shell exited`）。凡是自帶 lockfile 又預先渲染讀內容頁面的
 Theme 都會遇到；Docker smoke 每個指令各開一個 shell，所以沒有發現。現在這類指令（`set -e`、`exit`、`cd`）
 一律包在 subshell 裡（`sandbox-toolchain.ts` 的 `inOwnShell`）。
+
+### 2.2.3 Theme 自己的套件：固定版本、封存、根目錄腳本（2026-12-17）
+
+模型不變（2026-12-15 決定）：建置容器有網路，在裡面執行 `npm ci`（含套件自己的安裝腳本）；結果封存到 R2
+（`theme-deps/v1/<installKey>`）；Live Preview 只還原封存，不安裝。以下是 2026-12-17 補上的規則。
+
+**平台固定的套件由工具鏈自己宣告。** 版本來自工具鏈的 `package.json`（`directDependencies`），不是一份另外寫的清單：
+
+- 框架套件：`astro`、`@astrojs/cloudflare`、`@astrojs/compiler-rs`、`@cloudflare/vite-plugin`、`vite`。每套 Astro
+  工具鏈都必須宣告；有一套沒宣告時，計畫以 `UNSUPPORTED_THEME_TOOLCHAIN` 拒絕，不會默默略過那個套件。
+- Cloudflare 命令列工具：工具鏈宣告哪一個就固定哪一個。7.4 是 `wrangler`，7.5 是 `cf`。7.5 沒有 `wrangler`，
+  所以沒有版本可以比對，建置也不用它；專案自己裝的 `wrangler`（例如跑 `wrangler types`）不受限制。
+- 最上層那一份（`node_modules/<name>`）必須與工具鏈完全相同。
+- 巢狀的 `vite`（某個套件自己帶的，例如 `node_modules/<plugin>/node_modules/vite`）允許不同版本，建置記錄會有
+  一則警告，指出是哪個套件帶的。Theme 本身仍以最上層的 Vite 建置。
+- 巢狀的其他固定套件（`astro`、`@astrojs/cloudflare` 等）版本不同時仍然拒絕：同一次建置有兩份 Astro runtime
+  或兩份轉接器會讓渲染出錯。
+
+**封存寫不進去，建置就失敗。** 有儲存空間的建置只在封存的 manifest 寫入後才把安裝記為完成；容器裡已經有
+套件、但儲存空間沒有封存時（前一次建置封存失敗），這次建置先補存，補存失敗一樣以
+`THEME_DEPS_ARCHIVE_FAILED` 結束。這樣發布出去的建置用的套件，一定是之後的預覽與建置能還原的同一份。
+
+**根目錄的 lifecycle 腳本必須可重複執行（idempotent）。** `preinstall`、`install`、`postinstall`、`prepublish`、
+`preprepare`、`prepare`、`postprepare` 依 `npm ci` 的順序在工作區執行，每次執行每個腳本只跑一次
+（`npm run install` 會連同 `preinstall`／`postinstall` 一起跑，所以有 `install` 時只下這一個指令；`prepare` 同理）。
+但「每次執行」會重複發生：建置每一輪都重新鋪設工作區並再跑一次，每次 Live Preview 啟動也會跑。Morph 不記錄
+腳本是否跑過，也不快取結果。腳本因此必須跑幾次結果都一樣：寫出固定內容的檔案可以；累加內容、依賴前一次
+輸出、或第二次執行會失敗的不行。
 
 ### 2.3 工作區規劃：保留哪些 Theme 設定檔
 

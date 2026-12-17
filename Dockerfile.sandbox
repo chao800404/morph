@@ -3,11 +3,16 @@
 FROM docker.io/cloudflare/sandbox:0.12.14@sha256:b8175e89ae5efd83987ffd5056f57c28c390fd5706d42ef70fb669e275248e7b
 ENV MORPH_SANDBOX_BASE_IMAGE=docker.io/cloudflare/sandbox:0.12.14@sha256:b8175e89ae5efd83987ffd5056f57c28c390fd5706d42ef70fb669e275248e7b
 
-# Package installation stays in the image build: Theme source must never be
-# allowed to run npm install during a request. Each toolchain installs from its
-# own lockfile with `npm ci --ignore-scripts`: no package's install script
-# runs, here or anywhere Morph installs a toolchain
-# (src/lib/storefront/compiler/sandbox-install-isolation.test.ts). The native
+# Morph's own toolchains are installed here, in the image build. Each installs
+# from its own lockfile with `npm ci --ignore-scripts`: no package's install
+# script runs, here or anywhere Morph installs a toolchain
+# (src/lib/storefront/compiler/sandbox-install-isolation.test.ts). A Theme's
+# own packages are not in the image: a Theme that brings a package-lock.json
+# has it installed in its build container, lifecycle scripts included, under
+# /opt/morph-deps/<installKey> (`installThemeDependencies`,
+# src/lib/storefront/compiler/sandbox-toolchain.ts; owner decision
+# 2026-12-15), and a Live Preview container restores that set from its
+# archive and installs nothing. The native
 # packages these toolchains use (esbuild, workerd, rolldown, Tailwind's oxide,
 # lightningcss, sharp) ship their binaries as optional dependencies per
 # platform, which `npm ci` places without a script; the smoke line after each

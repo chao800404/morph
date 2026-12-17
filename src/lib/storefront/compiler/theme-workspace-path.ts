@@ -157,13 +157,19 @@ export function isDirtyWorkspaceMarker(marker: string | null): boolean {
  * (`.pnpmfile.cjs`, `.pnpmfile.mjs`), which is code pnpm runs during an
  * install; at any depth and in any case.
  *
- * Morph installs every package a workspace resolves, from its own lockfile
- * and without install scripts, before any Theme file exists; a workspace runs
- * no package manager. These files could only matter to an install made on
- * the Theme's behalf, and there they would choose the registry, the
- * credentials and whether scripts run. So none ever reaches a workspace: the
- * rule is in place before the first such install is
- * (`installThemeDependencies`, compiler/sandbox-toolchain.ts).
+ * A Theme that brings a `package-lock.json` has it installed on its behalf
+ * (`installThemeDependencies`, compiler/sandbox-toolchain.ts): `npm ci` in a
+ * build container, lifecycle scripts included, and afterwards the Theme's
+ * root scripts in its workspace. In that install these files would choose
+ * the registry, the credentials and whether scripts run, so none ever
+ * reaches a workspace or the install's directory, and npm's user and global
+ * configuration point at nothing (`themeInstallEnvironment`).
+ *
+ * The one thing read from any of them: Core reads the Theme's root `.npmrc`
+ * before a container starts, refuses a key that names a registry, a
+ * credential, a certificate or a proxy, and passes on only the flags of
+ * three install-behaviour keys (`readThemeNpmrc`,
+ * compiler/theme-dependency-install.ts). The file itself stays source.
  */
 export function isPackageManagerConfigPath(path: string): boolean {
   const normalized = path.replace(/\\/g, "/");
