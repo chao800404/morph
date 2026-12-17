@@ -291,6 +291,18 @@ function isCaptureCandidate(pattern: string, zone: string, name: string): boolea
  * only when its CNAME chain counts as proxied (`followCnameChain`): Routes run
  * only on proxied traffic.
  */
+/**
+ * A Workers Route with no Worker for the whole host (`host/*`) negates every
+ * less specific pattern (Cloudflare: the most specific route pattern wins),
+ * so the wildcard Route never runs for that host: e.g. a proxied www whose
+ * only job is a Redirect Rule. Only an exact host, all paths, no Worker
+ * counts; a wildcard DNS name is never excluded this way.
+ */
+function excludedByNoWorkerRoute(hostname: string, snapshot: InventorySnapshot): boolean {
+  if (hostname.startsWith("*.")) return false;
+  return snapshot.zoneRoutes.some((route) => route.script === null && route.pattern === `${hostname}/*`);
+}
+
 export function capturedProxiedRecords(
   pattern: string,
   snapshot: InventorySnapshot,
@@ -305,7 +317,8 @@ export function capturedProxiedRecords(
       record.name !== wildcard &&
       record.name.endsWith(`.${base}`) &&
       routeMatchesHostname(pattern, record.name.replace(/^\*\./, "x.")) &&
-      !snapshot.customDomains.some((domain) => domain.hostname === record.name && isOurs(domain)),
+      !snapshot.customDomains.some((domain) => domain.hostname === record.name && isOurs(domain)) &&
+      !excludedByNoWorkerRoute(record.name, snapshot),
   );
   const ancestors = ancestorProxiedWildcards(pattern, snapshot);
   return [...direct, ...ancestors];
