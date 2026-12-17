@@ -10,17 +10,22 @@ import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto"
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
 import {
   DYNAMIC_READING_PAGE,
+  SEALED_CASES,
   VALUE_DEFAULT,
   VALUE_SEALED,
   astroConfig,
   astroThemeFiles,
+  collectionThemeFiles,
   sealedSnapshot,
 } from "../theme-framework/astro-native-prerender.fixtures";
+import type { StorefrontCollectionsContent } from "../collections/collection-read";
 import {
   CloudflareR2ThemeBuildArtifactStore,
   type R2BucketLike,
 } from "./cloudflare-r2-theme-build-artifact-store";
 import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
+import { verifyStaticAstroRelease } from "../service/astro-static-release";
+import { serveStaticAstro } from "../service/astro-static-response";
 import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
 import {
   astro75ToolchainInstalled,
@@ -72,8 +77,11 @@ function astroInput(
   sealed: readonly string[] | null,
   binaries: readonly { path: string; bytes: Uint8Array }[] = [],
   toolchainId: string = themeToolchainForFramework("astro").id,
+  collections?: StorefrontCollectionsContent,
 ) {
-  const snapshot = sealed ? sealedSnapshot(sealed) : undefined;
+  const snapshot = sealed
+    ? { ...sealedSnapshot(sealed), ...(collections ? { collections } : {}) }
+    : undefined;
   const binary = binarySnapshot(binaries);
   const input = materializeThemeBuildInput({
     build: {
@@ -157,6 +165,332 @@ describe.skipIf(!astroToolchainInstalled)("a native Astro build in the build run
       expect(artifact.path).not.toMatch(/wrangler|_headers|\.prerender/);
     }
   });
+
+  it(
+    "emits a sealed static site with collection dynamic pages, serves published and Chinese slugs in Build Preview and public, and 404s drafts",
+    BUILD,
+    async () => {
+      const staticFiles = collectionThemeFiles()
+        .filter(({ path }) => path !== "src/pages/ssr.astro")
+        .map((entry) =>
+          entry.path === "astro.config.mjs"
+            ? {
+                ...entry,
+                content: entry.content.replace(
+                  'output: "server"',
+                  'output: "static"',
+                ),
+              }
+            : entry,
+        );
+      const input = astroInput(
+        "astro-static-collections",
+        staticFiles,
+        [],
+        [],
+        themeToolchainForFramework("astro").id,
+        { cases: [...SEALED_CASES] },
+      );
+      const result = await run(input);
+      if (!result.success) throw new Error(result.errorMessage);
+      expect(result.contentDependency).toBe("dependent");
+      expect(result.manifestJson.metadata).toMatchObject({
+        framework: "astro",
+        runtime: "static",
+        clientAssetsDirectory: "runtime/client",
+      });
+      expect(result.manifestJson.metadata).not.toHaveProperty("workerEntry");
+      expect(file(result, "runtime/client/works/index.html")).toContain("CASE-TITLE-A");
+      expect(file(result, "runtime/client/works/index.html")).toContain("CASE-TITLE-二");
+      expect(file(result, "runtime/client/works/a/index.html")).toContain("CASE-TITLE-A");
+      expect(file(result, "runtime/client/works/案例二/index.html")).toContain("CASE-TITLE-二");
+
+      // Persist through R2 store, verify static release integrity, and serve
+      // through serveStaticAstro for both Build Preview and public production.
+      const objects = new Map<string, Uint8Array>();
+      const r2Bucket: R2BucketLike = {
+        get: async (key) => {
+          const bytes = objects.get(key);
+          if (!bytes) return null;
+          return {
+            body: null,
+            size: bytes.byteLength,
+            httpEtag: `etag-${bytes.byteLength}`,
+            arrayBuffer: async () =>
+              bytes.buffer.slice(
+                bytes.byteOffset,
+                bytes.byteOffset + bytes.byteLength,
+              ) as ArrayBuffer,
+            text: async () => new TextDecoder().decode(bytes),
+          };
+        },
+        head: async (key) => {
+          const bytes = objects.get(key);
+          if (!bytes) return null;
+          return { size: bytes.byteLength, httpEtag: `etag-${bytes.byteLength}` };
+        },
+        put: async (key, value, options) => {
+          if (options?.onlyIf?.etagDoesNotMatch === "*" && objects.has(key)) {
+            return null;
+          }
+          const bytes =
+            typeof value === "string"
+              ? new TextEncoder().encode(value)
+              : ArrayBuffer.isView(value)
+                ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+                : new Uint8Array(value as ArrayBuffer);
+          objects.set(key, new Uint8Array(bytes));
+          return { key, size: bytes.byteLength, httpEtag: `etag-${bytes.byteLength}` };
+        },
+        delete: async (keys) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) {
+            objects.delete(key);
+          }
+        },
+      };
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const persisted = await store.persistBuildArtifacts({
+        build: {
+          id: input.buildId,
+          storefrontId: input.storefrontId,
+          themeId: input.themeId,
+          sourceRevisionId: input.sourceRevisionId,
+          status: "building",
+          inputHash: input.inputHash,
+          compilerId: input.compilerId,
+          compilerVersion: input.compilerVersion,
+          framework: "astro",
+          contentPublicationId: input.contentSnapshot!.publicationId,
+          artifactPrefix: null,
+          startedAt: "2026-12-17T00:00:00.000Z",
+          createdAt: "2026-12-17T00:00:00.000Z",
+        } as StorefrontThemeBuildDTO,
+        buildInput: input,
+        artifacts: result.artifacts.map((artifact) =>
+          themeBuildArtifactFromBytes({
+            path: artifact.path,
+            content: artifact.content,
+            mimeType: artifact.mimeType,
+          }),
+        ),
+        runnerManifest: result.manifestJson,
+      });
+
+      await verifyStaticAstroRelease({
+        enabled: true,
+        bucket: r2Bucket,
+        build: {
+          id: input.buildId,
+          storefrontId: input.storefrontId,
+          themeId: input.themeId,
+          sourceRevisionId: input.sourceRevisionId,
+          compilerId: input.compilerId,
+          status: "succeeded",
+          contentDependency: result.contentDependency,
+          contentPublicationId: input.contentSnapshot!.publicationId,
+          artifactPrefix: persisted.artifactPrefix,
+          manifestJson: persisted.manifest,
+        },
+        release: {
+          storefrontId: input.storefrontId,
+          themeId: input.themeId,
+          sourceRevisionId: input.sourceRevisionId,
+          themeBuildId: input.buildId,
+          contentPublicationId: input.contentSnapshot!.publicationId,
+        },
+      });
+
+      const resolved = {
+        manifest: persisted.manifest,
+        artifactPrefix: persisted.artifactPrefix,
+        releaseId: "rel-1",
+        bucket: r2Bucket,
+        enabled: true,
+      };
+      const previewA = await serveStaticAstro(
+        new Request("https://preview.example/works/a/"),
+        { ...resolved, preview: true },
+      );
+      const publicA = await serveStaticAstro(
+        new Request("https://shop.example/works/a/"),
+        resolved,
+      );
+      expect(previewA.status).toBe(200);
+      expect(publicA.status).toBe(200);
+      const previewAHtml = await previewA.text();
+      const publicAHtml = await publicA.text();
+      expect(previewAHtml).toBe(publicAHtml);
+      expect(publicAHtml).toContain("CASE-TITLE-A");
+
+      const chineseUrl = `https://shop.example/works/${encodeURIComponent("案例二")}/`;
+      const publicChinese = await serveStaticAstro(new Request(chineseUrl), resolved);
+      expect(publicChinese.status).toBe(200);
+      expect(await publicChinese.text()).toContain("CASE-TITLE-二");
+
+      const draftResp = await serveStaticAstro(
+        new Request("https://shop.example/works/draft-c/"),
+        resolved,
+      );
+      expect(draftResp.status).toBe(404);
+    },
+  );
+
+  it(
+    "seals shared layout content for expanded collection paths so [slug].astro can call morph.layouts.get with Astro.url.pathname",
+    BUILD,
+    async () => {
+      const baseSnapshot = sealedSnapshot([]);
+      const layoutFiles = collectionThemeFiles({
+        extra: [
+          {
+            path: "src/layouts/SiteLayout.astro",
+            content: `---
+import { morph } from "@morph/sdk/astro";
+const layout = await morph.layouts.get("default", { path: Astro.url.pathname });
+const brand = (layout.header as { brand?: string } | undefined)?.brand ?? "LAYOUT-DEFAULT";
+---
+<html><body><header>{brand}</header><slot /></body></html>
+`,
+          },
+        ],
+      })
+        .filter(({ path }) => path !== "src/pages/ssr.astro")
+        .map((entry) => {
+          if (entry.path === "astro.config.mjs") {
+            return {
+              ...entry,
+              content: entry.content.replace(
+                'output: "server"',
+                'output: "static"',
+              ),
+            };
+          }
+          if (entry.path === "src/pages/works/[slug].astro") {
+            return {
+              ...entry,
+              content: `---
+import { getCollection } from "astro:content";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+export async function getStaticPaths() {
+  const items = await getCollection("cases");
+  return items.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+const { entry } = Astro.props;
+---
+<SiteLayout><h1>{entry.data.title}</h1></SiteLayout>
+`,
+            };
+          }
+          return entry;
+        });
+
+      const input = materializeThemeBuildInput({
+        build: {
+          id: "astro-static-collections-layout",
+          storefrontId: "store",
+          themeId: "theme",
+          sourceRevisionId: "rev",
+          status: "queued",
+          inputHash: null,
+          compilerId: null,
+          compilerVersion: null,
+          contentPublicationId: baseSnapshot.publicationId,
+          framework: "astro",
+          inputHashFormat: 2,
+          toolchainId: themeToolchainForFramework("astro").id,
+        } as StorefrontThemeBuildDTO,
+        revision: {
+          id: "rev",
+          storefrontId: "store",
+          themeId: "theme",
+          revisionNumber: 1,
+          snapshot: layoutFiles.map((f) => ({ path: f.path, content: f.content })),
+        } as unknown as StorefrontThemeRevisionDTO,
+        contentSnapshot: {
+          ...baseSnapshot,
+          storefrontId: "store",
+          themeId: "theme",
+          documents: [
+            ...baseSnapshot.documents,
+            {
+              item: {
+                id: "item-layout-static",
+                publicationId: baseSnapshot.publicationId,
+                itemType: "template",
+                contentId: "layout-default",
+                revisionId: "rev-layout-default",
+                metadata: { templateType: "layout" },
+              },
+              document: {
+                version: 1,
+                sections: [
+                  {
+                    id: "header",
+                    type: "Header",
+                    enabled: true,
+                    props: { brand: "LAYOUT-SEALED-BANNER" },
+                  },
+                ],
+              },
+            },
+          ],
+          collections: { cases: [...SEALED_CASES] },
+        },
+        astroThemes: true,
+      });
+
+      const result = await run({
+        ...input,
+        readBinaryFile: async () => new Uint8Array(),
+      });
+      if (!result.success) throw new Error(result.errorMessage);
+      expect(file(result, "runtime/client/works/a/index.html")).toContain(
+        "LAYOUT-SEALED-BANNER",
+      );
+      expect(file(result, "runtime/client/works/a/index.html")).toContain(
+        "CASE-TITLE-A",
+      );
+      expect(file(result, "runtime/client/works/案例二/index.html")).toContain(
+        "LAYOUT-SEALED-BANNER",
+      );
+      expect(file(result, "runtime/client/works/案例二/index.html")).toContain(
+        "CASE-TITLE-二",
+      );
+      expect(
+        result.artifacts.some(
+          (artifact) => artifact.path === "runtime/client/works/draft-c/index.html",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it(
+    "still refuses an output: static Theme whose dynamic route is not a proven Morph collection",
+    BUILD,
+    async () => {
+      const config = astroConfig().replace('output: "server"', 'output: "static"');
+      const result = await run(
+        astroInput(
+          "astro-static-unproven-dynamic",
+          astroThemeFiles({
+            config,
+            plain: true,
+            extra: [
+              {
+                path: "src/pages/blog/[slug].astro",
+                content:
+                  "---\nexport function getStaticPaths() { return [{ params: { slug: 'x' } }]; }\n---\n<html><body>X</body></html>\n",
+              },
+            ],
+          }).filter(({ path }) => path !== "src/pages/ssr.astro"),
+          ["/about"],
+        ),
+      );
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.errorMessage).toContain("ASTRO_STATIC_ROUTE_UNSUPPORTED");
+    },
+  );
 
   it(
     "prerenders the sealed content and proves the artifact depends on it",

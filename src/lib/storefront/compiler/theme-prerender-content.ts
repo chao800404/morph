@@ -16,6 +16,8 @@ import {
   storefrontCollectionRead,
   type StorefrontCollectionsContent,
 } from "../collections/collection-read";
+import { astroCollectionExpandedPaths } from "./astro-static-page-paths";
+import { normalizeRoutePath } from "../theme-template-routes";
 import type { ThemeRouteRegistry } from "./theme-route-registry";
 import { isStaticPageRoute, themePrerenderOptions } from "./theme-prerender";
 import { THEME_PRERENDER_CONTENT_DATA_RELATIVE_PATH } from "./theme-workspace-path";
@@ -401,6 +403,9 @@ export async function createThemePrerenderContent(
 export async function createNativePrerenderContent(
   snapshot: ThemeBuildContentSnapshot | undefined,
   registry: ThemeRouteRegistry | null,
+  options?: Readonly<{
+    files?: readonly Readonly<{ path: string; content?: string }>[];
+  }>,
 ): Promise<NativePrerenderContent> {
   if (!snapshot) return NATIVE_PRERENDER_WITHOUT_SNAPSHOT;
   if (!registry) {
@@ -438,6 +443,27 @@ export async function createNativePrerenderContent(
     } catch (error) {
       unavailable[route.path] =
         error instanceof Error ? error.message : String(error);
+    }
+  }
+  // Seal shared layout-only content for every expanded published collection
+  // entry path so a `[slug].astro` page wrapping itself in the site Layout
+  // (`layouts.get("default", { path: Astro.url.pathname })`) can render the
+  // sealed Header/Footer without sealing any Page Document for those paths.
+  if (snapshot.collections && options?.files?.length) {
+    for (const expanded of astroCollectionExpandedPaths(
+      options.files,
+      snapshot.collections,
+    )) {
+      const key = normalizeRoutePath(
+        new URL(expanded, "http://astro.invalid").pathname,
+      );
+      if (Object.hasOwn(layout, key)) continue;
+      try {
+        layout[key] = await resolve(key, "layout");
+      } catch (error) {
+        unavailable[key] =
+          error instanceof Error ? error.message : String(error);
+      }
     }
   }
   return {

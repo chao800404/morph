@@ -2,7 +2,7 @@ import { assertNoPlatformRoutes } from "../storefront-path";
 import { spaShellConflict, validSpaRoutes } from "./theme-static-page-reader";
 import { independentPublicHtml, nativeStartPages, nativeStartSpa } from "../theme-framework/native-start-ssg";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
-import { astroStaticPagePaths } from "./astro-route-registry";
+import { astroStaticPagePaths } from "./astro-static-page-paths";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import type { StorefrontThemeBuildInput } from "../dto/storefront-theme-build.dto";
 import { resolveSsgPageEligibility } from "../ssg-eligibility";
@@ -267,7 +267,10 @@ function registerAstroPages({
       "ASTRO_STATIC_INPUT_INVALID: Expected a sealed Astro site.",
     );
   }
-  const paths = astroStaticPagePaths(buildInput.files);
+  const paths = astroStaticPagePaths(
+    buildInput.files,
+    snapshot.collections ?? {},
+  );
   const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
   const pageAliases = new Set(
     paths.map((path) => (clientAssetsDirectory + path).toLowerCase()),

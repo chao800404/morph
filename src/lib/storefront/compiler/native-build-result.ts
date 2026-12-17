@@ -1,7 +1,7 @@
 import { startBuildNeedsSeal } from "../theme-framework/native-start-ssg";
 import type { NativeBuildWarning } from "../theme-framework/cloudflare-native-build";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
-import { astroStaticPagePaths } from "./astro-route-registry";
+import { astroStaticPagePaths } from "./astro-static-page-paths";
 import {
   resolveThemeFramework,
   type ThemeFrameworkOptions,
@@ -76,7 +76,7 @@ export async function runNativeBuildPasses(options: {
       };
     }
     try {
-      if (staticAstro) astroStaticPagePaths(input.files);
+      if (staticAstro) astroStaticPagePaths(input.files, snapshot.collections ?? {});
     } catch (error) {
       return {
         success: false,
@@ -84,7 +84,9 @@ export async function runNativeBuildPasses(options: {
       };
     }
     const sealed = await options.pass(
-      await createNativePrerenderContent(snapshot, options.routeRegistry),
+      await createNativePrerenderContent(snapshot, options.routeRegistry, {
+        files: input.files,
+      }),
     );
     return sealed.success
       ? { ...sealed, contentDependency: "dependent" }
@@ -106,6 +108,7 @@ export async function runNativeBuildPasses(options: {
     await createNativePrerenderContent(
       options.input.contentSnapshot,
       options.routeRegistry,
+      { files: input.files },
     ),
   );
   return second.success
@@ -265,6 +268,7 @@ export async function nativeBuildResult(options: {
       outputs,
       nonce,
       input.files.map((file) => ({ path: file.path, content: file.content })),
+      input.contentSnapshot?.collections,
     );
   } catch (error) {
     return fail(
