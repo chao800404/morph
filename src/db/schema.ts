@@ -28,6 +28,7 @@ export * from "./region.schema";
 export * from "./sales-channel.schema";
 export * from "./storefront.schema";
 export * from "./storefront-secret.schema";
+export * from "./storefront-site-binding.schema";
 export * from "./stock-location.schema";
 
 // Catalogue

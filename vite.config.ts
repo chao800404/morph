@@ -16,6 +16,11 @@ import {
   isDevServerConfig,
 } from "./src/server/dev-vite-module-routing";
 import { e2eWorkerConfig } from "./src/server/e2e-container-isolation";
+import {
+  deriveMorphSelfResources,
+  MORPH_SELF_RESOURCES_VAR,
+  serializeMorphSelfResources,
+} from "./src/lib/storefront/site-bindings/morph-self-resources";
 import { browserOnlyServerGuard } from "./src/lib/build/browser-only-server-guard";
 import {
   describeAuthEndpoint,
@@ -317,8 +322,18 @@ const config = defineConfig({
         const e2eConfig = e2eWorkerConfig(process.env.MORPH_E2E_WORKER_NAME, {
           astroParser: process.env.MORPH_E2E_ASTRO_PARSER === "1",
         });
+        const e2ePart = e2eConfig ? e2eConfig(workerConfig) : {};
         return {
-          ...(e2eConfig ? e2eConfig(workerConfig) : {}),
+          ...e2ePart,
+          // Morph's own resources, derived from the very config this Worker
+          // is built with, so a site binding can be refused for pointing at
+          // one of them (site-bindings/morph-self-resources.ts).
+          vars: {
+            ...workerConfig.vars,
+            [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(
+              deriveMorphSelfResources({ ...workerConfig, ...e2ePart }),
+            ),
+          },
           ...(isDevServerConfig(process.env.NODE_ENV)
             ? {
                 assets: {
