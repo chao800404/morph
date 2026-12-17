@@ -35,6 +35,14 @@ export const THEME_DEPENDENCY_PREVIEW_STAGE = "preview-dependencies";
 /** The code of a preview refused because no build has installed the set. */
 export const THEME_DEPS_NOT_INSTALLED = "THEME_DEPS_NOT_INSTALLED";
 
+/**
+ * The code of a stored dependency archive that failed its check. A Live
+ * Preview is refused with it; a build installs the set again and replaces
+ * the archive (sandbox-toolchain.ts), so the editor offers the same one
+ * button as for `THEME_DEPS_NOT_INSTALLED`.
+ */
+export const THEME_DEPS_INTEGRITY_MISMATCH = "THEME_DEPS_INTEGRITY_MISMATCH";
+
 /** Moves whenever the way an install is made changes what it produces. */
 export const THEME_DEPENDENCY_INSTALL_POLICY_VERSION = 1;
 

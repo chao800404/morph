@@ -10,14 +10,38 @@ import { Button } from "@/components/ui/button";
  */
 export const PREVIEW_PACKAGES_NOT_INSTALLED_CODE = "THEME_DEPS_NOT_INSTALLED";
 
-/** Whether a preview start's answer is that refusal. */
+/**
+ * The code a Live Preview start answers with when the stored archive of the
+ * Theme's packages failed its check (`THEME_DEPS_INTEGRITY_MISMATCH`,
+ * compiler/theme-dependency-install.ts). A Live Preview cannot repair it; a
+ * build installs the packages again and replaces the archive, so the remedy
+ * is the same one button.
+ */
+export const PREVIEW_PACKAGES_ARCHIVE_DAMAGED_CODE =
+  "THEME_DEPS_INTEGRITY_MISMATCH";
+
+/** Why the notice is shown: no build installed the set, or its archive is bad. */
+export type PackagesNoticeReason = "not-installed" | "archive-damaged";
+
+/** Which of the two refusals a preview start's answer is, if either. */
+export function themePackagesNoticeReason(
+  answer: Readonly<{ success: boolean; error?: string }> | null | undefined,
+): PackagesNoticeReason | null {
+  if (answer?.success !== false) return null;
+  if (answer.error === PREVIEW_PACKAGES_NOT_INSTALLED_CODE) {
+    return "not-installed";
+  }
+  if (answer.error === PREVIEW_PACKAGES_ARCHIVE_DAMAGED_CODE) {
+    return "archive-damaged";
+  }
+  return null;
+}
+
+/** Whether a preview start's answer is one of the refusals a build repairs. */
 export function isThemePackagesNotInstalled(
   answer: Readonly<{ success: boolean; error?: string }> | null | undefined,
 ): boolean {
-  return (
-    answer?.success === false &&
-    answer.error === PREVIEW_PACKAGES_NOT_INSTALLED_CODE
-  );
+  return themePackagesNoticeReason(answer) !== null;
 }
 
 /**
@@ -43,10 +67,13 @@ export type PackagesBuildOutcome = "succeeded" | "failed" | "not-run";
  * button can be pressed again.
  */
 export function PreviewPackagesNotInstalledNotice({
+  reason = "not-installed",
   building,
   onBuild,
   onRestart,
 }: {
+  /** Which refusal the preview start answered with. */
+  reason?: PackagesNoticeReason;
   /** A build is running, started here or anywhere else in the editor. */
   building: boolean;
   /** Starts the build that installs the packages, and says how it ended. */
@@ -80,19 +107,37 @@ export function PreviewPackagesNotInstalledNotice({
       role="alert"
       data-slot="preview-packages-not-installed"
       data-state={busy ? "building" : own}
+      data-reason={reason}
       className="absolute left-1/2 top-16 z-50 flex w-[min(30rem,calc(100%-2rem))] -translate-x-1/2 items-start gap-3 rounded-lg border border-amber-500/40 bg-background/95 p-3 text-sm shadow-lg backdrop-blur-sm"
     >
       <PackagePlus className="mt-0.5 size-4 shrink-0 text-amber-500" />
       <div className="min-w-0 space-y-2">
-        <p className="font-medium text-foreground">
-          This Theme&apos;s packages are not installed yet.
-        </p>
-        <p className="text-xs text-muted-foreground">
-          Live Preview runs on the packages a build installs from{" "}
-          <span className="font-mono">package-lock.json</span>, and no build
-          has installed this lockfile yet. Build once: the packages are
-          installed and kept, and Live Preview then starts by itself.
-        </p>
+        {reason === "archive-damaged" ? (
+          <>
+            <p className="font-medium text-foreground">
+              This Theme&apos;s stored packages failed their check.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Live Preview runs on the packages a build installs from{" "}
+              <span className="font-mono">package-lock.json</span>, and the
+              stored copy of them is damaged, so nothing was installed from
+              it. Build once: the packages are installed again and the stored
+              copy replaced, and Live Preview then starts by itself.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="font-medium text-foreground">
+              This Theme&apos;s packages are not installed yet.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Live Preview runs on the packages a build installs from{" "}
+              <span className="font-mono">package-lock.json</span>, and no
+              build has installed this lockfile yet. Build once: the packages
+              are installed and kept, and Live Preview then starts by itself.
+            </p>
+          </>
+        )}
         {own === "not-run" && !busy ? (
           <p className="text-xs text-foreground">
             The build did not run to its end, so the packages are not

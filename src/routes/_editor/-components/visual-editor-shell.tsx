@@ -434,6 +434,7 @@ import { PreviewCompileErrorAlert } from "./preview-compile-error-alert";
 import {
   PreviewPackagesNotInstalledNotice,
   isThemePackagesNotInstalled,
+  themePackagesNoticeReason,
   type PackagesBuildOutcome,
 } from "./preview-packages-not-installed-notice";
 import {
@@ -26596,8 +26597,13 @@ export function VisualEditorShell({
             {previewLifecycle.phase === "failed" &&
             isThemePackagesNotInstalled(previewServer.data) ? (
               // The Theme's lockfile names packages no build has installed
-              // yet: one button builds, then the preview starts by itself.
+              // yet, or their stored archive failed its check: one button
+              // builds (installing again), then the preview starts by itself.
               <PreviewPackagesNotInstalledNotice
+                reason={
+                  themePackagesNoticeReason(previewServer.data) ??
+                  "not-installed"
+                }
                 building={isBuildPending}
                 onBuild={buildToInstallThemePackages}
                 onRestart={retryLivePreview}

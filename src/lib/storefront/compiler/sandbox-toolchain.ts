@@ -14,6 +14,7 @@ import {
   type ThemeBuildDeadline,
 } from "./theme-build-deadline";
 import {
+  THEME_DEPS_INTEGRITY_MISMATCH,
   THEME_DEPS_NOT_INSTALLED,
   themeRootScriptRuns,
 } from "./theme-dependency-install";
@@ -466,7 +467,7 @@ async function installWithinDeadline(
         !THEME_DEPENDENCY_ARCHIVE_ATTEMPT.test(manifest.attempt))
     ) {
       return refuse(
-        "THEME_DEPS_INTEGRITY_MISMATCH",
+        THEME_DEPS_INTEGRITY_MISMATCH,
         `The stored dependency archive ${short} has a manifest Morph cannot use.`,
       );
     }
@@ -502,7 +503,7 @@ async function installWithinDeadline(
         (await sha256Hex(bytes)) !== expected.sha256
       ) {
         return refuse(
-          "THEME_DEPS_INTEGRITY_MISMATCH",
+          THEME_DEPS_INTEGRITY_MISMATCH,
           `Part ${index + 1} of ${manifest.parts.length} of the stored dependency archive ${short} is missing or is not the part its manifest records. Nothing was installed from it.`,
         );
       }
@@ -538,7 +539,7 @@ async function installWithinDeadline(
     if (!succeeded(unpacked)) {
       return (unpacked.stderr ?? "").includes("MORPH_ARCHIVE_DIGEST_MISMATCH")
         ? refuse(
-            "THEME_DEPS_INTEGRITY_MISMATCH",
+            THEME_DEPS_INTEGRITY_MISMATCH,
             `The dependency archive ${short}, as written into the container, is not the archive its manifest records. Nothing was installed from it.`,
           )
         : refuse(
@@ -555,7 +556,7 @@ async function installWithinDeadline(
 
   /** A refusal that says the stored archive is bad, not that reading it failed. */
   const failedItsCheck = (refusal: ThemeDependencyInstallResult | null) =>
-    refusal !== null && !refusal.ok && refusal.code === "THEME_DEPS_INTEGRITY_MISMATCH";
+    refusal !== null && !refusal.ok && refusal.code === THEME_DEPS_INTEGRITY_MISMATCH;
   /** `restore`, of a manifest as the store holds it. */
   const restoreStored = (
     store: ThemeDependencyArchiveStore,
@@ -565,7 +566,7 @@ async function installWithinDeadline(
       ? restore(store, stored.manifest)
       : Promise.resolve(
           refuse(
-            "THEME_DEPS_INTEGRITY_MISMATCH",
+            THEME_DEPS_INTEGRITY_MISMATCH,
             `The manifest stored for the dependency archive ${short} cannot be read as one. Nothing was installed from it.`,
           ),
         );

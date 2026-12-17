@@ -1,10 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { THEME_DEPS_NOT_INSTALLED } from "@/lib/storefront/compiler/theme-dependency-install";
 import {
+  THEME_DEPS_INTEGRITY_MISMATCH,
+  THEME_DEPS_NOT_INSTALLED,
+} from "@/lib/storefront/compiler/theme-dependency-install";
+import {
+  PREVIEW_PACKAGES_ARCHIVE_DAMAGED_CODE,
   PREVIEW_PACKAGES_NOT_INSTALLED_CODE,
   PreviewPackagesNotInstalledNotice,
   isThemePackagesNotInstalled,
+  themePackagesNoticeReason,
   type PackagesBuildOutcome,
 } from "./preview-packages-not-installed-notice";
 
@@ -44,6 +49,37 @@ describe("which answer of a preview start this is", () => {
     expect(isThemePackagesNotInstalled(undefined)).toBe(false);
     expect(isThemePackagesNotInstalled(null)).toBe(false);
   });
+
+  // A build installs the set again and replaces an archive that failed its
+  // check, so that refusal gets the same one button.
+  it("is also the refusal of a stored archive that failed its check", () => {
+    expect(PREVIEW_PACKAGES_ARCHIVE_DAMAGED_CODE).toBe(
+      THEME_DEPS_INTEGRITY_MISMATCH,
+    );
+    const damaged = { success: false, error: "THEME_DEPS_INTEGRITY_MISMATCH" };
+    expect(isThemePackagesNotInstalled(damaged)).toBe(true);
+    expect(themePackagesNoticeReason(damaged)).toBe("archive-damaged");
+    expect(
+      themePackagesNoticeReason({
+        success: false,
+        error: "THEME_DEPS_NOT_INSTALLED",
+      }),
+    ).toBe("not-installed");
+    // Other refusals of the packages are not repaired by a build.
+    for (const error of [
+      "THEME_DEPS_ARCHIVE_FAILED",
+      "THEME_DEPS_RESTORE_FAILED",
+      "preview-dependencies",
+    ]) {
+      expect(themePackagesNoticeReason({ success: false, error })).toBeNull();
+    }
+    expect(
+      themePackagesNoticeReason({
+        success: true,
+        error: "THEME_DEPS_INTEGRITY_MISMATCH",
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("the notice", () => {
@@ -63,6 +99,27 @@ describe("the notice", () => {
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(button().textContent).toContain("Install packages and start preview");
     expect((button() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says the stored packages are damaged, with the same one action that rebuilds and restarts", async () => {
+    const onBuild = vi.fn(async (): Promise<PackagesBuildOutcome> => "succeeded");
+    const onRestart = vi.fn();
+    render(
+      <PreviewPackagesNotInstalledNotice
+        reason="archive-damaged"
+        building={false}
+        onBuild={onBuild}
+        onRestart={onRestart}
+      />,
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert.getAttribute("data-reason")).toBe("archive-damaged");
+    expect(alert.textContent).toContain("stored packages failed their check");
+    expect(alert.textContent).not.toContain("not installed yet");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(button());
+    expect(onBuild).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onRestart).toHaveBeenCalledTimes(1));
   });
 
   it("builds on the press, and starts the preview again by itself once the build succeeded", async () => {
