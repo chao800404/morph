@@ -1351,14 +1351,51 @@ void bindings;
       }
     });
 
+    // Owner decision 2026-12-17 (Theme-owned bindings): a site's own KV,
+    // secrets and the other four resource types are admitted and recorded
+    // by name only; a domain it sets is ignored with a notice, because Morph
+    // serves the site on the domains connected in Settings.
     it(
-      "is refused for a binding, a secret or a domain cloudflare.config.ts declares",
+      "records a site binding and secret cloudflare.config.ts declares, and ignores its domain with a notice",
+      BUILD,
+      async () => {
+        const result = await run(
+          input75(
+            "astro75-site-bindings",
+            project(
+              { pages: [], plain: true },
+              'env: { CACHE: bindings.kv(), TOKEN: bindings.secret() },\n    domains: ["shop.example.com"],',
+            ),
+            null,
+          ),
+        );
+        if (!result.success) throw new Error(result.errorMessage);
+        expect(result.manifestJson.metadata).toMatchObject({
+          siteBindings: {
+            bindings: [{ name: "CACHE", type: "kv" }],
+            secrets: [{ name: "TOKEN" }],
+            ignoredRoutingKeys: expect.arrayContaining(["domains"]),
+          },
+        });
+        const warnings = (result.diagnosticsJson as {
+          warnings?: { code?: string; message: string }[];
+        }).warnings ?? [];
+        expect(warnings).toContainEqual(
+          expect.objectContaining({
+            code: "SITE_ROUTING_IGNORED",
+            message: expect.stringContaining("shop.example.com"),
+          }),
+        );
+      },
+    );
+
+    it(
+      "is refused for a binding type Morph does not support or a mail binding with no allowed sender",
       BUILD,
       async () => {
         for (const [worker, code] of [
-          ["env: { CACHE: bindings.kv() },", "NATIVE_BINDINGS_UNMAPPED"],
-          ["env: { TOKEN: bindings.secret() },", "NATIVE_SECRET_UNMAPPED"],
-          ['domains: ["shop.example.com"],', "NATIVE_ROUTE_CLAIM"],
+          ["env: { JOBS: bindings.queue() },", "NATIVE_BINDINGS_UNMAPPED"],
+          ["env: { EMAIL: bindings.sendEmail() },", "SITE_EMAIL_SENDER_UNRESTRICTED"],
         ] as const) {
           const result = await run(
             input75(`astro75-${code}`, project({ pages: [], plain: true }, worker), null),
