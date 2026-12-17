@@ -1,0 +1,112 @@
+// @vitest-environment node
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  STOREFRONT_SECRET_DTO_KEYS,
+  toStorefrontSecretDTO,
+} from "../dto/storefront-secret.dto";
+
+/**
+ * Where a stored secret can travel, enumerated over the source tree.
+ *
+ * The vault is write-only from the dashboard and readable only by Morph's own
+ * server code. That holds only while the few modules that touch ciphertext
+ * stay the only ones that can, so this test lists every non-test module that
+ * imports them, or names the table or its value columns, and compares the
+ * list with the reviewed set. A new importer — a route, the Store API
+ * (`/__morph/api/v1`, `storefront-api.ts`), a DTO, a build input — fails here
+ * until someone reviews it and adds it below.
+ */
+
+const ROOT = join(process.cwd(), "src");
+
+const sourceFiles = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return sourceFiles(path);
+    if (!/\.(ts|tsx)$/.test(entry.name)) return [];
+    if (/\.test\.(ts|tsx)$/.test(entry.name)) return [];
+    if (entry.name.endsWith(".generated.ts")) return [];
+    return [path];
+  });
+
+const FILES = sourceFiles(ROOT).map((path) => ({
+  path: relative(process.cwd(), path).replaceAll("\\", "/"),
+  text: readFileSync(path, "utf8"),
+}));
+
+const importersOf = (pattern: RegExp) =>
+  FILES.filter((file) => pattern.test(file.text))
+    .map((file) => file.path)
+    .sort();
+
+const importing = (module: string) =>
+  new RegExp(`from\\s+["'][^"']*${module}["']`);
+
+describe("secrets vault exposure", () => {
+  it("only the vault service reads the DAL", () => {
+    expect(importersOf(importing("storefront-secret\\.dal"))).toEqual([
+      "src/lib/storefront/secrets/storefront-secrets.server.ts",
+    ]);
+  });
+
+  it("only the vault server functions use the service", () => {
+    expect(importersOf(importing("storefront-secrets\\.server"))).toEqual([
+      "src/server/storefront/storefront-secrets.serverFn.ts",
+    ]);
+  });
+
+  it("readSecretForPlatform has no consumer yet besides its definition", () => {
+    expect(importersOf(/\breadSecretForPlatform\b/)).toEqual([
+      "src/lib/storefront/secrets/storefront-secrets.server.ts",
+    ]);
+  });
+
+  it("only the vault modules use the crypto module", () => {
+    expect(importersOf(importing("secret-crypto"))).toEqual([
+      "src/lib/storefront/dal/storefront-secret.dal.ts",
+      "src/lib/storefront/secrets/storefront-secrets.server.ts",
+      "src/server/storefront/storefront-secrets.serverFn.ts",
+    ]);
+  });
+
+  it("only the schema and the DAL name the tables", () => {
+    expect(
+      importersOf(/\bstorefrontSecrets\b|\bstorefront_secrets\b|\bstorefrontSecretAuditEvents\b/),
+    ).toEqual([
+      "src/db/storefront-secret.schema.ts",
+      "src/lib/storefront/dal/storefront-secret.dal.ts",
+    ]);
+  });
+
+  it("the dashboard reaches the vault through the server functions only", () => {
+    const routes = FILES.filter((file) => file.path.startsWith("src/routes/"));
+    const touching = routes.filter((file) =>
+      /secret-crypto|storefront-secret\.dal|storefront-secrets\.server|storefront-secret\.schema/.test(
+        file.text,
+      ),
+    );
+    expect(touching.map((file) => file.path)).toEqual([]);
+  });
+
+  it("the DTO carries no value, ciphertext, IV or key version", () => {
+    expect([...STOREFRONT_SECRET_DTO_KEYS].sort()).toEqual(
+      ["environment", "kind", "last4", "name", "updatedAt", "updatedBy", "valueVersion"],
+    );
+    const dto = toStorefrontSecretDTO({
+      name: "A_KEY",
+      environment: "publish",
+      kind: "site",
+      last4: "1234",
+      valueVersion: 1,
+      updatedAt: "2026-12-17T00:00:00.000Z",
+      updatedBy: "u1",
+      updatedByName: null,
+      // Extra columns a careless caller might pass through must not survive.
+      ...({ ciphertext: "CIPHER", iv: "IV", keyVersion: 1, value: "PLAIN" } as object),
+    });
+    expect(Object.keys(dto).sort()).toEqual([...STOREFRONT_SECRET_DTO_KEYS].sort());
+    expect(JSON.stringify(dto)).not.toMatch(/CIPHER|"IV"|PLAIN/);
+  });
+});
