@@ -26,11 +26,6 @@ import {
 import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
 import { verifyStaticAstroRelease } from "../service/astro-static-release";
 import { serveStaticAstro } from "../service/astro-static-response";
-import {
-  CloudflareR2ThemeBuildArtifactStore,
-  type R2BucketLike,
-} from "./cloudflare-r2-theme-build-artifact-store";
-import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
 import { planThemeWorkerDeployment } from "../service/theme-worker-deployment-plan";
 import {
   astro75ToolchainInstalled,
