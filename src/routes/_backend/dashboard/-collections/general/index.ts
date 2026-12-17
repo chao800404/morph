@@ -51,6 +51,8 @@ const ShippingProfilesIndexPendingView = createCollectionIndexPendingView(4);
 const ShippingProfileCreatePendingView = createRouteSurfacePendingView(2);
 const ShippingProfileEditPendingView = createRouteSurfacePendingView(2);
 const SecretApiKeysIndexPendingView = createCollectionIndexPendingView(4);
+const SecretsIndexPendingView = createCollectionIndexPendingView(5);
+const SecretCreatePendingView = createRouteSurfacePendingView(3);
 const ShippingOptionTypesIndexPendingView = createCollectionIndexPendingView(4);
 const ShippingOptionTypeCreatePendingView = createRouteSurfacePendingView(3);
 const ShippingOptionTypeEditPendingView = createRouteSurfacePendingView(3);
@@ -289,6 +291,26 @@ export const General: CollectionGroup = {
         label: "Connect domain",
         view: lazyView(() => import("@views/settings/domains/domain-create")),
         pendingView: DomainCreatePendingView,
+      },
+    },
+    {
+      title: "私密金鑰",
+      slug: "secrets",
+      icon: "LockKeyhole",
+      label: "私密金鑰",
+      index: {
+        view: lazyView(() => import("@views/settings/secrets")),
+        pendingView: SecretsIndexPendingView,
+        prefetch: async ({ queryClient }: CollectionLoadContext) => {
+          const { storefrontSecretQueries } =
+            await import("@queries/storefront-secret.queries");
+          void queryClient.prefetchQuery(storefrontSecretQueries.list());
+        },
+      },
+      create: {
+        label: "新增私密金鑰",
+        view: lazyView(() => import("@views/settings/secrets/secret-create")),
+        pendingView: SecretCreatePendingView,
       },
     },
     {

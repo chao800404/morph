@@ -82,8 +82,10 @@ describe("secrets vault exposure", () => {
 
   it("the dashboard reaches the vault through the server functions only", () => {
     const routes = FILES.filter((file) => file.path.startsWith("src/routes/"));
+    // Module specifiers end at the quote, so `storefront-secrets.serverFn`
+    // (the allowed way in) is not mistaken for the service module.
     const touching = routes.filter((file) =>
-      /secret-crypto|storefront-secret\.dal|storefront-secrets\.server|storefront-secret\.schema/.test(
+      /(secret-crypto|storefront-secret\.dal|storefront-secrets\.server|storefront-secret\.schema)["']/.test(
         file.text,
       ),
     );
