@@ -45,30 +45,46 @@ function recordingShell(
   return { shell, writes, execs };
 }
 
+/** Answers `d1 execute ... d1_migrations` with these names, anything else with `apply`. */
+function appliedJson(names: string[]) {
+  return JSON.stringify([{ success: true, results: names.map((name) => ({ name })) }]);
+}
+function databaseShell(
+  apply: { stdout?: string; stderr?: string; exitCode: number },
+  recordedAfter: string[],
+) {
+  return recordingShell((command) =>
+    command.includes(" d1 execute ")
+      ? { stdout: appliedJson(recordedAfter), exitCode: 0 }
+      : apply,
+  );
+}
+
 describe("SandboxWranglerSiteMigrationRunner (commands)", () => {
-  it("applies only the pending files to the mapped database, with the credential only in that exec", async () => {
-    const recorded = recordingShell(() => ({ stdout: "✅", exitCode: 0 }));
+  it("applies only the pending files to the mapped database, with the credential only in its execs", async () => {
+    const recorded = databaseShell({ stdout: "ok", exitCode: 0 }, ["0001_auth.sql", "0002_inquiry.sql"]);
     const runner = new SandboxWranglerSiteMigrationRunner({
       shell: recorded.shell,
       credentials: { apiToken: TOKEN, accountId: ACCOUNT },
       rootDir: "/w",
+      runId: "r",
       wranglerBin: "/platform/wrangler",
     });
     const result = await runner.applyRemote(TARGET, [await file("0002_inquiry.sql", "CREATE TABLE b (id);")]);
     expect(result).toEqual({ ok: true });
-    expect(recorded.execs).toHaveLength(1);
+    expect(recorded.execs.map((call) => call.command)).toEqual([
+      "/platform/wrangler d1 migrations apply SITE_D1 --remote --force --config /w/r/remote-1/wrangler.json --env-file /dev/null",
+      '/platform/wrangler d1 execute SITE_D1 --remote --json --command "SELECT name FROM d1_migrations ORDER BY id" --config /w/r/remote-1/wrangler.json --env-file /dev/null',
+    ]);
     const [call] = recorded.execs;
-    expect(call!.command).toBe(
-      "/platform/wrangler d1 migrations apply SITE_D1 --remote --force --config /w/remote-1/wrangler.json --env-file /dev/null",
-    );
     expect(call!.env.CLOUDFLARE_API_TOKEN).toBe(TOKEN);
     expect(call!.env.CLOUDFLARE_API_BASE_URL).toBe("https://api.cloudflare.com/client/v4");
     expect(call!.env.MINIFLARE_WORKERD_PATH).toBe("/usr/bin/false");
     expect([...recorded.writes.keys()].sort()).toEqual([
-      "/w/remote-1/migrations/0002_inquiry.sql",
-      "/w/remote-1/wrangler.json",
+      "/w/r/remote-1/migrations/0002_inquiry.sql",
+      "/w/r/remote-1/wrangler.json",
     ]);
-    const config = JSON.parse(recorded.writes.get("/w/remote-1/wrangler.json")!);
+    const config = JSON.parse(recorded.writes.get("/w/r/remote-1/wrangler.json")!);
     expect(config).toEqual(siteMigrationWranglerConfig(TARGET));
     expect(config.d1_databases).toHaveLength(1);
     expect(config.d1_databases[0].database_id).toBe(TARGET.databaseId);
@@ -79,29 +95,36 @@ describe("SandboxWranglerSiteMigrationRunner (commands)", () => {
   });
 
   it("runs the dry run locally with no credential", async () => {
-    const recorded = recordingShell(() => ({ exitCode: 0 }));
+    const recorded = databaseShell({ exitCode: 0 }, ["0001_a.sql"]);
     const runner = new SandboxWranglerSiteMigrationRunner({
       shell: recorded.shell,
       credentials: { apiToken: TOKEN, accountId: ACCOUNT },
       rootDir: "/w",
+      runId: "r",
       wranglerBin: "wrangler",
     });
-    await runner.dryRun({ files: [await file("0001_a.sql", "CREATE TABLE a (id);")] });
-    const [call] = recorded.execs;
-    expect(call!.command).toContain("--local");
-    expect(call!.command).not.toContain("--remote");
-    expect(Object.values(call!.env)).not.toContain(TOKEN);
-    expect(Object.values(call!.env)).not.toContain(ACCOUNT);
-    const config = JSON.parse(recorded.writes.get("/w/dry-1/wrangler.json")!);
+    const result = await runner.dryRun({ files: [await file("0001_a.sql", "CREATE TABLE a (id);")] });
+    expect(result).toEqual({ ok: true });
+    expect(recorded.execs).toHaveLength(2);
+    for (const call of recorded.execs) {
+      expect(call.command).toContain("--local --persist-to /w/r/dry-1/state");
+      expect(call.command).not.toContain("--remote");
+      expect(Object.values(call.env)).not.toContain(TOKEN);
+      expect(Object.values(call.env)).not.toContain(ACCOUNT);
+    }
+    const config = JSON.parse(recorded.writes.get("/w/r/dry-1/wrangler.json")!);
     expect(config.d1_databases[0].database_id).not.toBe(TARGET.databaseId);
   });
 
   it("names the failing file and scrubs the credential from the error", async () => {
-    const recorded = recordingShell(() => ({
-      stdout: "Migrations to be applied:\n│ 0002_inquiry.sql │",
-      stderr: `✘ [ERROR] Migration 0002_inquiry.sql failed with the following errors:\n\n✘ [ERROR] table inquiry already exists: SQLITE_ERROR token=${TOKEN}`,
-      exitCode: 1,
-    }));
+    const recorded = databaseShell(
+      {
+        stdout: "Migrations to be applied:\n│ 0002_inquiry.sql │",
+        stderr: `✘ [ERROR] Migration 0002_inquiry.sql failed with the following errors:\n\n✘ [ERROR] table inquiry already exists: SQLITE_ERROR token=${TOKEN}`,
+        exitCode: 1,
+      },
+      ["0001_auth.sql"],
+    );
     const runner = new SandboxWranglerSiteMigrationRunner({
       shell: recorded.shell,
       credentials: { apiToken: TOKEN, accountId: ACCOUNT },
@@ -111,6 +134,33 @@ describe("SandboxWranglerSiteMigrationRunner (commands)", () => {
     const error = (result as { error: string }).error;
     expect(error).toContain("table inquiry already exists");
     expect(error).not.toContain(TOKEN);
+  });
+
+  it("is a failure when Wrangler exits 0 but a file is not recorded as applied", async () => {
+    const recorded = databaseShell({ stdout: "✅", exitCode: 0 }, ["0001_auth.sql"]);
+    const runner = new SandboxWranglerSiteMigrationRunner({
+      shell: recorded.shell,
+      credentials: { apiToken: TOKEN, accountId: ACCOUNT },
+    });
+    const result = await runner.applyRemote(TARGET, [
+      await file("0001_auth.sql", "CREATE TABLE a (id);"),
+      await file("0002_inquiry.sql", "CREATE TABLE b (id);"),
+    ]);
+    expect(result).toMatchObject({ ok: false, file: "0002_inquiry.sql" });
+  });
+
+  it("is a failure when d1_migrations cannot be read after the apply", async () => {
+    const recorded = recordingShell((command) =>
+      command.includes(" d1 execute ")
+        ? { stderr: "Authentication error", exitCode: 1 }
+        : { exitCode: 0 },
+    );
+    const runner = new SandboxWranglerSiteMigrationRunner({
+      shell: recorded.shell,
+      credentials: { apiToken: TOKEN, accountId: ACCOUNT },
+    });
+    const result = await runner.applyRemote(TARGET, [await file("0001_auth.sql", "SELECT 1;")]);
+    expect(result).toMatchObject({ ok: false });
   });
 
   it("refuses a target that is not a D1 id before running anything", async () => {
@@ -151,6 +201,15 @@ describe("output parsers", () => {
       parseBookmark('{\n  "bookmark": "00000085-0000024c-00004c6d-8e61117b",\n  "timestamp": "2026-12-17T00:00:00Z"\n}'),
     ).toEqual({ ok: true, bookmark: "00000085-0000024c-00004c6d-8e61117b" });
     expect(parseBookmark("✘ [ERROR] no")).toMatchObject({ ok: false });
+  });
+
+  it("reads the D1 error of a local failure, which names no file", () => {
+    expect(
+      parseMigrationFailure(
+        "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mtable inquiry already exists at offset 13: SQLITE_ERROR\u001b[0m\n\n🪵  Logs were written to x",
+        ["0002_inquiry.sql"],
+      ),
+    ).toEqual({ file: null, error: "table inquiry already exists at offset 13: SQLITE_ERROR" });
   });
 
   it("does not take a file name the run was not given", () => {

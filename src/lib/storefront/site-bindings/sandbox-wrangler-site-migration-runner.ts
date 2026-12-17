@@ -43,6 +43,12 @@ export type SandboxWranglerSiteMigrationRunnerOptions = Readonly<{
   maxDurationMs?: number;
   /** Ends the container, when the runner owns one. */
   close?: () => Promise<void>;
+  /**
+   * Names this runner's own directory under `rootDir`; random by default.
+   * Every database the runner creates (the dry run's above all) starts in a
+   * directory no earlier run used, so "empty" is never an assumption.
+   */
+  runId?: string;
 }>;
 
 /** The one binding name the runner's own Wrangler configs use. */
@@ -137,25 +143,65 @@ export function parseBookmark(
 }
 
 /**
- * The failing file and error of a failed `d1 migrations apply`. Wrangler logs
- * `Migration <name> failed with the following errors:` and then the D1 error.
+ * The failing file and error a failed `d1 migrations apply` printed, as far
+ * as the output says. Remote failures log `Migration <name> failed with the
+ * following errors:`; local ones print only `✘ [ERROR] <D1 error>`. Which
+ * file failed is settled by reading `d1_migrations` afterwards
+ * (`appliedAfter`), never by this text alone.
  */
 export function parseMigrationFailure(
   output: string,
   fileNames: readonly string[],
 ): Omit<SiteMigrationCommandFailure, "ok"> {
-  const match = output.match(
-    /Migration (\S+) failed with the following errors:\s*([\s\S]*)/,
-  );
+  const plain = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const named = plain.match(/Migration (\S+) failed with the following errors:/);
   const file =
-    match && fileNames.includes(match[1]!) ? (match[1] as string) : null;
-  const tail = (match ? match[2]! : output)
-    .replace(/\u001b\[[0-9;]*m/g, "")
+    named && fileNames.includes(named[1]!) ? (named[1] as string) : null;
+  const errorLines = plain
+    .split("\n")
+    .map((line) => line.match(/\[ERROR\]\s*(.*)$/)?.[1]?.trim() ?? "")
+    .filter(
+      (line) => line !== "" && !/failed with the following errors:/.test(line),
+    );
+  const error = (errorLines.at(-1) ?? "")
     .replace(/[╭╮╰╯│─┌┐└┘├┤┬┴┼]/g, "")
     .replace(/\s+/g, " ")
-    .replace(/^\s*(✘\s*)?(\[ERROR\]\s*)?/, "")
     .trim();
-  return { file, error: (tail || "wrangler exited non-zero").slice(0, 500) };
+  return { file, error: (error || "wrangler exited non-zero").slice(0, 500) };
+}
+
+/**
+ * Settles an apply by what the database recorded, not by Wrangler's exit
+ * code: every given file must be in `d1_migrations` afterwards. The first
+ * file missing is the one that failed.
+ */
+function settleApply(
+  files: readonly SiteMigrationFile[],
+  commandOk: boolean,
+  output: string,
+  applied: { ok: true; names: readonly string[] } | { ok: false; error: string },
+): { ok: true } | SiteMigrationCommandFailure {
+  const parsed = parseMigrationFailure(
+    output,
+    files.map((file) => file.name),
+  );
+  if (!applied.ok) {
+    return {
+      ok: false,
+      file: parsed.file,
+      error: `${commandOk ? "" : `${parsed.error}; `}could not read d1_migrations afterwards: ${applied.error}`.slice(0, 500),
+    };
+  }
+  const recorded = new Set(applied.names);
+  const missing = files.find((file) => !recorded.has(file.name));
+  if (!missing && commandOk) return { ok: true };
+  return {
+    ok: false,
+    file: missing?.name ?? parsed.file,
+    error: missing && commandOk
+      ? `Wrangler reported success but ${missing.name} is not recorded as applied.`
+      : parsed.error,
+  };
 }
 
 /**
@@ -175,8 +221,14 @@ export function parseMigrationFailure(
  */
 export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
   private sequence = 0;
+  private readonly runId: string;
 
-  constructor(private readonly options: SandboxWranglerSiteMigrationRunnerOptions) {}
+  constructor(private readonly options: SandboxWranglerSiteMigrationRunnerOptions) {
+    this.runId = options.runId ?? crypto.randomUUID();
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(this.runId)) {
+      throw new Error("A site migration run id must be letters, digits and dashes.");
+    }
+  }
 
   private get root() {
     return this.options.rootDir ?? DEFAULT_ROOT;
@@ -200,7 +252,7 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
     files: readonly SiteMigrationFile[],
   ): Promise<string> {
     this.sequence += 1;
-    const dir = `${this.root}/${kind}-${this.sequence}`;
+    const dir = `${this.root}/${this.runId}/${kind}-${this.sequence}`;
     await this.options.shell.mkdir(`${dir}/migrations`, { recursive: true });
     await this.options.shell.writeFile(
       `${dir}/wrangler.json`,
@@ -279,18 +331,37 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
       { databaseId: DRY_RUN_DATABASE_ID, databaseName: "morph-site-dry-run" },
       input.files,
     );
+    const local = `--local --persist-to ${dir}/state`;
     const result = await this.run(
       dir,
-      `d1 migrations apply ${RUNNER_BINDING} --local --force --persist-to ${dir}/state`,
+      `d1 migrations apply ${RUNNER_BINDING} ${local} --force`,
       this.localEnv(),
     );
-    if (result.ok) return { ok: true };
+    return settleApply(
+      input.files,
+      result.ok,
+      `${result.stdout}\n${result.stderr}`,
+      await this.queryApplied(dir, local, this.localEnv()),
+    );
+  }
+
+  /** `d1_migrations` of the database `dir`'s config names, local or remote. */
+  private async queryApplied(
+    dir: string,
+    where: string,
+    env: Record<string, string>,
+  ): Promise<{ ok: true; names: readonly string[] } | { ok: false; error: string }> {
+    const result = await this.run(
+      dir,
+      `d1 execute ${RUNNER_BINDING} ${where} --json --command "${APPLIED_QUERY}"`,
+      env,
+    );
+    // Wrangler prints its JSON on stdout even when the query fails.
+    const parsed = parseAppliedMigrationNames(result.stdout);
+    if (parsed.ok || result.stdout.trim().startsWith("{")) return parsed;
     return {
       ok: false,
-      ...parseMigrationFailure(
-        `${result.stdout}\n${result.stderr}`,
-        input.files.map((file) => file.name),
-      ),
+      error: (result.stderr || parsed.error).replace(/\s+/g, " ").slice(0, 500),
     };
   }
 
@@ -300,18 +371,7 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
     const invalid = this.assertTarget(target);
     if (invalid) return { ok: false, error: invalid };
     const dir = await this.workspace("read", target, []);
-    const result = await this.run(
-      dir,
-      `d1 execute ${RUNNER_BINDING} --remote --json --command "${APPLIED_QUERY}"`,
-      this.remoteEnv(),
-    );
-    // Wrangler prints its JSON on stdout even when the query fails.
-    const parsed = parseAppliedMigrationNames(result.stdout);
-    if (parsed.ok || result.stdout.trim().startsWith("{")) return parsed;
-    return {
-      ok: false,
-      error: (result.stderr || parsed.error).replace(/\s+/g, " ").slice(0, 500),
-    };
+    return this.queryApplied(dir, "--remote", this.remoteEnv());
   }
 
   async bookmark(
@@ -349,14 +409,14 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
       `d1 migrations apply ${RUNNER_BINDING} --remote --force`,
       this.remoteEnv(),
     );
-    if (result.ok) return { ok: true };
-    return {
-      ok: false,
-      ...parseMigrationFailure(
-        `${result.stdout}\n${result.stderr}`,
-        files.map((file) => file.name),
-      ),
-    };
+    // Settled by what the database recorded: an apply Wrangler reports as
+    // successful is still a failure if a file is not in d1_migrations.
+    return settleApply(
+      files,
+      result.ok,
+      `${result.stdout}\n${result.stderr}`,
+      await this.queryApplied(dir, "--remote", this.remoteEnv()),
+    );
   }
 
   async close(): Promise<void> {
