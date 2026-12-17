@@ -599,6 +599,42 @@ describe("the runtime startThemePreviewServer starts the preview with", () => {
     }
   });
 
+  // A refusal about the Theme's own packages is the author's to read, and
+  // its code is what the editor shows a next step for (a Theme whose lockfile
+  // no build has installed yet: one button that builds, then the preview
+  // starts by itself).
+  it.each([
+    [
+      "THEME_DEPS_NOT_INSTALLED",
+      "THEME_DEPS_NOT_INSTALLED: This Theme's packages (0123456789ab) have not been installed yet, and this container installs nothing from the network. Start a Build Preview: the build installs them once, and every preview after it uses that set.",
+    ],
+    [
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      "UNSUPPORTED_THEME_TOOLCHAIN: package-lock.json installs astro 7.3.5, and Morph builds and proves astro Themes with astro 7.4.4.",
+    ],
+  ])("answers a %s refusal of the Theme's packages in its own words, with its code", async (code, errorMessage) => {
+    dal.findEditorContext.mockResolvedValue(editorContext(null));
+    dal.start.mockResolvedValue({
+      ok: false,
+      stage: "preview-dependencies",
+      errorMessage,
+      logs: [],
+      attemptId: "attempt",
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await call(startThemePreviewServer, {
+        storefrontId: STOREFRONT,
+        themeId: THEME,
+      });
+      expect(result).toMatchObject({ success: false, error: code });
+      expect(result.message).toContain(errorMessage);
+      expect(result.message).toMatch(/ \(reference [0-9a-f]{8}\)$/);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it("reads the record only behind the session and the storefront check", async () => {
     state.session = null;
     expect(
