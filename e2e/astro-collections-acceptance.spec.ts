@@ -536,15 +536,15 @@ test.describe("Astro collections", () => {
     };
     await page.goto(EDITOR_PATH!, { waitUntil: "domcontentloaded" });
     await write<Written>("createCollectionItem", {
-      collectionKey: "cases",
+      collection: "cases",
       slug: staticSlug,
-      fields: { title: staticTitle, year: 2026 },
+      data: { title: staticTitle, year: 2026 },
       publish: true,
     });
     await write<Written>("createCollectionItem", {
-      collectionKey: "cases",
+      collection: "cases",
       slug: staticDraftSlug,
-      fields: { title: staticDraftTitle, year: 2026 },
+      data: { title: staticDraftTitle, year: 2026 },
       publish: false,
     });
 
