@@ -4,6 +4,7 @@ import { fixturePreviewFile } from "./build-preview-artifact.fixture";
 import { BuildPreviewInstanceUnavailableError } from "./build-preview-server.types";
 import {
   BUILD_PREVIEW_CONTAINER_COMMAND,
+  buildPreviewD1MigrationsCommand,
   BUILD_PREVIEW_CONTAINER_PORT,
   CloudflareSandboxBuildPreviewServer,
   buildPreviewSandboxName,
@@ -28,6 +29,8 @@ const artifact: BuildPreviewArtifact = {
   modules: [fixturePreviewFile("index.js", "export default {}")],
   assets: [fixturePreviewFile("/assets/app.css", "body{}")],
   headersFile: "/*\n  X-Test: 1\n",
+  siteBindings: { bindings: [], secrets: [], ignoredRoutingKeys: [] },
+  siteD1Migrations: null,
 };
 
 const ROOT = "/workspace/build-preview";
@@ -662,5 +665,62 @@ describe("two requests restoring one Build Preview at once", () => {
       "BUILD_PREVIEW_CONTAINER_EXITED",
     );
     expect(session.killProcess).toHaveBeenCalledWith("p1");
+  });
+});
+
+describe("the container Build Preview of a site with a D1 database", () => {
+  const withD1: BuildPreviewArtifact = {
+    ...artifact,
+    siteBindings: {
+      bindings: [{ name: "AUTH_DB", type: "d1", migrationsDir: null }],
+      secrets: [{ name: "BETTER_AUTH_SECRET" }],
+      ignoredRoutingKeys: [],
+    },
+    siteD1Migrations: {
+      binding: "AUTH_DB",
+      files: [fixturePreviewFile("site-migrations/0001_auth.sql", "CREATE TABLE a (id INTEGER);")],
+    },
+  };
+  const startWithD1 = (target: CloudflareSandboxBuildPreviewServer) =>
+    target.start({
+      instanceId: "Cap-1",
+      artifact: withD1,
+      contentOrigin: "https://bp-x.preview.example.test",
+    });
+
+  it("lays the migrations out beside the Worker config and applies them locally before wrangler dev", async () => {
+    const { session, commands } = fakeSession();
+    const { server: target } = server(session as never);
+    await startWithD1(target);
+    // Packed with the Worker's modules and checked by its digest on unpack.
+    const unpack = commands.find((command) => command.includes("/server/site-migrations/0001_auth.sql'"));
+    expect(unpack).toMatch(/> '\/workspace\/build-preview\.[0-9a-f-]+\/server\/site-migrations\/0001_auth\.sql' && \[ "\$\(sha256sum/);
+    const migrate = commands.findIndex((command) => command.includes("'d1' 'migrations' 'apply'"));
+    expect(migrate).toBeGreaterThan(-1);
+    expect(commands[migrate]).toBe(buildPreviewD1MigrationsCommand("AUTH_DB"));
+    expect(commands[migrate]).toContain("env -i ");
+    expect(commands[migrate]).toContain("'--local'");
+    expect(commands[migrate]).not.toContain("--remote");
+    expect(commands.findIndex((command) => command.includes(" dev --config "))).toBe(commands.length - 1);
+    expect(commands.length - 1).toBeGreaterThan(migrate);
+  });
+
+  it("fails the start, naming the binding, when a migration fails", async () => {
+    const { session } = fakeSession();
+    session.exec.mockImplementation(async (command: string) =>
+      command === buildPreviewD1MigrationsCommand("AUTH_DB")
+        ? { success: false, stderr: "0001_auth.sql: near \"TABL\": syntax error" }
+        : { success: true },
+    );
+    const { server: target } = server(session as never);
+    await expect(startWithD1(target)).rejects.toThrow(/SITE_D1_MIGRATION_FAILED: AUTH_DB: 0001_auth\.sql/);
+    expect(session.startProcess).not.toHaveBeenCalled();
+  });
+
+  it("runs no migration command for a site without D1", async () => {
+    const { session, commands } = fakeSession();
+    const { server: target } = server(session as never);
+    await start(target);
+    expect(commands.some((command) => command.includes("migrations"))).toBe(false);
   });
 });

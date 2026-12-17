@@ -6,6 +6,14 @@ import {
 } from "../../compiler/stored-artifact-object";
 import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
 import { svgIsolationHeadersFile } from "../../theme-svg-isolation";
+import {
+  SITE_D1_MIGRATIONS_ARTIFACT_DIR,
+  buildPreviewWorkerConfig,
+  isPreviewLocalSettingsPath,
+  parseSiteBindingDeclaration,
+  previewD1MigrationsTarget,
+} from "../../site-bindings/site-binding-preview";
+import type { SiteBindingDeclaration } from "../../site-bindings/site-binding-types";
 import { wranglerDeployConfig } from "../sandbox-wrangler-theme-worker-deployer";
 import {
   GENERATED_WORKER_CONFIG_PATH,
@@ -40,6 +48,13 @@ import {
  * 5000 of them. So the storage's records are read as a listing of the
  * build's prefix, about a request per 1000 files, not one per file
  * (`storedArtifactVerifier`).
+ *
+ * The one difference is the site's own bindings (site-binding-preview.ts): a
+ * publish binds what Morph resolved for the site; a Build Preview gets a local
+ * stand-in for each declared binding instead, never a Cloudflare resource, no
+ * account id and no secret. The site's D1 migrations, kept in the artifact
+ * under `site-migrations/`, are read and checked like every other file and
+ * applied to the empty local database before the Worker starts.
  *
  * Nothing here runs the Worker; see `local-build-preview-worker.ts` for the
  * local executor. Framework-neutral: any framework whose artifact describes a
@@ -88,6 +103,17 @@ export type BuildPreviewArtifact = Readonly<{
   assets: readonly BuildPreviewArtifactFile[];
   /** The platform `_headers` a deployment writes beside the assets. */
   headersFile: string;
+  /** The site's declared bindings, each emulated locally by the preview. */
+  siteBindings: SiteBindingDeclaration;
+  /**
+   * The D1 binding the site's migrations are applied to before the Worker
+   * starts, and its files, by path relative to the Worker's directory
+   * (`site-migrations/0001_x.sql`); null when there is nothing to apply.
+   */
+  siteD1Migrations: Readonly<{
+    binding: string;
+    files: readonly BuildPreviewArtifactFile[];
+  }> | null;
 }>;
 
 export type BuildPreviewArtifactRefusal =
@@ -167,6 +193,24 @@ export async function readBuildPreviewArtifact(args: {
     workerConfig,
   });
   if (!planned.success) return refuse("PLAN_REJECTED", planned.message);
+
+  // The site's bindings, as its build declared them; a malformed declaration
+  // in a succeeded build is not guessed at.
+  const declared = parseSiteBindingDeclaration(
+    (manifest as { siteBindings?: unknown }).siteBindings,
+  );
+  if (!declared.ok) return refuse("PLAN_REJECTED", declared.message);
+  // `wrangler dev` reads a local variables file beside the Worker config and
+  // hands it to the Worker; a preview carries no variable and no secret.
+  const localSettings = planned.plan.modules.find((module) =>
+    isPreviewLocalSettingsPath(module.modulePath),
+  );
+  if (localSettings) {
+    return refuse(
+      "PLAN_REJECTED",
+      `PREVIEW_LOCAL_SETTINGS_FILE: "${localSettings.modulePath}" would be read as local variables; a Build Preview runs with none.`,
+    );
+  }
 
   const recorded = new Map(
     (manifest.files ?? []).map((file) => [file.path, file]),
@@ -251,6 +295,28 @@ export async function readBuildPreviewArtifact(args: {
     if (isRefusal(file)) return file;
     assets.push(file);
   }
+  // The D1 target's migration files, flat under `site-migrations/`, checked
+  // as every other file is. None stored: the database starts empty.
+  const target = previewD1MigrationsTarget(declared.declaration);
+  const migrationFiles: BuildPreviewArtifactFile[] = [];
+  if (target) {
+    for (const recordedFile of manifest.files ?? []) {
+      const artifactPath = recordedFile.path;
+      const name = artifactPath.slice(SITE_D1_MIGRATIONS_ARTIFACT_DIR.length + 1);
+      if (
+        !artifactPath.startsWith(`${SITE_D1_MIGRATIONS_ARTIFACT_DIR}/`) ||
+        !/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.sql$/.test(name)
+      ) {
+        continue;
+      }
+      const file = await describe(
+        artifactPath,
+        `${SITE_D1_MIGRATIONS_ARTIFACT_DIR}/${name}`,
+      );
+      if (isRefusal(file)) return file;
+      migrationFiles.push(file);
+    }
+  }
 
   return {
     ok: true,
@@ -260,10 +326,22 @@ export async function readBuildPreviewArtifact(args: {
       themeId: build.themeId,
       artifactPrefix: build.artifactPrefix,
       plan: planned.plan,
-      workerConfig: wranglerDeployConfig(planned.plan),
+      workerConfig: buildPreviewWorkerConfig(
+        wranglerDeployConfig(planned.plan),
+        declared.declaration,
+        {
+          migrationsDir:
+            migrationFiles.length > 0 ? SITE_D1_MIGRATIONS_ARTIFACT_DIR : null,
+        },
+      ),
       modules,
       assets,
       headersFile: svgIsolationHeadersFile(),
+      siteBindings: declared.declaration,
+      siteD1Migrations:
+        target && migrationFiles.length > 0
+          ? { binding: target.binding, files: migrationFiles }
+          : null,
     },
   };
 }

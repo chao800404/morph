@@ -9,6 +9,10 @@ import {
   shellSingleQuote,
 } from "@/lib/storefront/compiler/sandbox-file-writer";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "@/lib/storefront/theme-framework/theme-toolchains";
+import {
+  BUILD_PREVIEW_D1_MIGRATIONS_ENV,
+  buildPreviewD1MigrationsArgs,
+} from "@/lib/storefront/site-bindings/site-binding-preview";
 
 /**
  * The container `BuildPreviewServer` transport.
@@ -122,6 +126,22 @@ function serves(
 export const BUILD_PREVIEW_CONTAINER_COMMAND = `${SANDBOX_PLATFORM_WRANGLER_BIN} dev --config ${ROOT}/server/wrangler.json --ip 0.0.0.0 --port ${BUILD_PREVIEW_CONTAINER_PORT} --show-interactive-dev-session=false`;
 
 /**
+ * The site's D1 migrations, applied by the platform's Wrangler to the local
+ * state `wrangler dev` then opens with the same config
+ * (`server/.wrangler/state`), with an environment of its own: `env -i`, so
+ * nothing of the container's but `PATH` (theme-owned-bindings-plan.md 3 f).
+ */
+export function buildPreviewD1MigrationsCommand(binding: string): string {
+  const env = Object.entries(BUILD_PREVIEW_D1_MIGRATIONS_ENV)
+    .map(([name, value]) => `${name}=${shellSingleQuote(value)}`)
+    .join(" ");
+  const args = buildPreviewD1MigrationsArgs(`${ROOT}/server/wrangler.json`, binding)
+    .map(shellSingleQuote)
+    .join(" ");
+  return `cd ${ROOT}/server && env -i PATH="$PATH" HOME=/tmp ${env} ${SANDBOX_PLATFORM_WRANGLER_BIN} ${args}`;
+}
+
+/**
  * The one command that makes a staged tree the served one, or lets it go.
  *
  * Requests for one Build Preview can restore it at once, from one isolate or
@@ -214,6 +234,11 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       path: `client/${safePath(file.path)}`,
       file,
     }));
+    // The site's D1 migration files, beside the Worker config that names
+    // their directory; written with the modules.
+    const migrations = (input.artifact.siteD1Migrations?.files ?? []).map(
+      (file) => ({ path: `server/${safePath(file.path)}`, file }),
+    );
     const platformFiles = [
       {
         path: "server/wrangler.json",
@@ -236,7 +261,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
         .catch(() => {});
     const directories = [
       ...new Set(
-        [...modules, ...assets, ...platformFiles].map(
+        [...modules, ...migrations, ...assets, ...platformFiles].map(
           (entry) => `${stage}/${dirname(entry.path)}`,
         ),
       ),
@@ -271,6 +296,7 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       );
     try {
       for (const entry of modules) await writeStored(entry);
+      for (const entry of migrations) await writeStored(entry);
       await writer.flush();
       await writeText(platformFiles[0]!);
       for (const entry of assets) await writeStored(entry);
@@ -293,6 +319,20 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     // Another request may have laid out `ROOT` first and started the
     // process since; a second process would only lose the port.
     if (await this.running(session)) return;
+
+    // The site's D1 migrations, to the empty local database, before the
+    // Worker that reads it starts. A failing file fails the start, named,
+    // unless another request's process is serving already.
+    const d1 = input.artifact.siteD1Migrations;
+    if (d1) {
+      const migrated = await session.exec(buildPreviewD1MigrationsCommand(d1.binding));
+      if (!migrated.success) {
+        if (await this.running(session)) return;
+        throw new Error(
+          `SITE_D1_MIGRATION_FAILED: ${d1.binding}: ${(migrated.stderr ?? "").slice(-1_500)}`,
+        );
+      }
+    }
 
     let output = "";
     let settle!: (outcome: "ready" | Error) => void;

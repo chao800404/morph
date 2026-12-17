@@ -82,6 +82,7 @@ import {
   astroRouteManifestHookSource,
   astroRouteManifestWorkspaceFiles,
 } from "./route-manifest-container";
+import { siteD1MigrationsVitePluginSource } from "../site-bindings/site-binding-live-preview";
 
 /**
  * The workspace an Astro Live Preview runs in (docs/astro-theme-plan.md 2.4,
@@ -120,6 +121,13 @@ import {
  * config is written. A project that still has a Wrangler file and no
  * `cloudflare.config.ts` is refused with the adapter's own remedy, as its
  * build is (astro-native-build.ts).
+ *
+ * A site's own bindings (D1, KV, R2, `send_email`, rate limit) are the
+ * adapter's: its Cloudflare plugin gives each a local Miniflare stand-in from
+ * `cloudflare.config.ts`, kept local and in memory by the preview's adapter
+ * call, and no secret has a value. On adapter 15 Morph adds the one thing the
+ * plugin does not do, the site's D1 migrations at start
+ * (site-binding-live-preview.ts).
  */
 
 /** The wrapper config `astro dev` is started with. */
@@ -291,6 +299,8 @@ function integrationSource(options: {
   locateNonce: string | null;
   /** Whether the preview Worker entry is supplied by resolution (adapter 15). */
   resolvesWorkerEntry: boolean;
+  /** Whether the site's D1 migrations are served to the Worker (adapter 15). */
+  siteD1Migrations: boolean;
 }): string {
   return `// Written by Morph for this Live Preview (astro-preview-workspace.ts).
 ${
@@ -353,6 +363,13 @@ ${
   options.resolvesWorkerEntry
     ? `const previewWorkerEntry = path.join(workspaceRoot, ${JSON.stringify(THEME_PREVIEW_START_WORKER_PATH)}).replace(/\\\\/g, "/");
 const previewWorkerEntryPlugin = ${previewWorkerEntryPluginSource()};
+`
+    : ""
+}${
+  options.siteD1Migrations
+    ? `// The site's D1 migrations, for the preview Worker entry to apply to the
+// dev server's own local database (site-binding-live-preview.ts).
+const siteD1MigrationsPlugin = ${siteD1MigrationsVitePluginSource("workspaceRoot")};
 `
     : ""
 }const previewServerSourcePlugin = ${themePreviewServerSourcePluginSource()};
@@ -491,7 +508,7 @@ export function morphAstroPreview() {
               previewServerSourcePlugin,
               previewSvgIsolationPlugin,
               previewContentPlugin,
-              previewHttpHmrPlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}
+              previewHttpHmrPlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
             server: {
@@ -704,6 +721,7 @@ export function planAstroPreviewWorkspace(
         fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
         locateNonce,
         resolvesWorkerEntry: setup === "cloudflare-config",
+        siteD1Migrations: setup === "cloudflare-config",
       }),
     },
     // The adapter before 15 is given the preview Worker entry through a
@@ -728,7 +746,12 @@ export function planAstroPreviewWorkspace(
       content: themePreviewStartWorkerSource(
         input.buildId,
         ASTRO_PRERENDER_ENTRY,
-        { pinRequestSnapshot: true },
+        {
+          pinRequestSnapshot: true,
+          // The site's D1 migrations, applied at the first request
+          // (adapter 15; the integration serves them).
+          siteD1Migrations: setup === "cloudflare-config",
+        },
       ),
     },
     {

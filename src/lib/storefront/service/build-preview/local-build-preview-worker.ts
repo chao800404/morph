@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -10,6 +12,10 @@ import type {
   BuildPreviewArtifactFile,
 } from "./build-preview-artifact";
 import { isHopHeader } from "./build-preview-wire";
+import {
+  BUILD_PREVIEW_D1_MIGRATIONS_ENV,
+  buildPreviewD1MigrationsArgs,
+} from "../../site-bindings/site-binding-preview";
 
 /**
  * Runs one build's Worker for Build Preview, on this machine.
@@ -28,7 +34,11 @@ import { isHopHeader } from "./build-preview-wire";
  * - no network, except `allowedOrigins` (the Core origin that answers its
  *   frozen content); everything else is answered with 403
  *   `PREVIEW_EGRESS_DENIED` by the runtime's outbound service;
- * - a lifetime: it stops itself after `idleMs` without `touch()`.
+ * - a lifetime: it stops itself after `idleMs` without `touch()`;
+ * - for each binding the site declares, a local stand-in only (no Cloudflare
+ *   resource, no account, no secret), with the site's D1 migrations applied
+ *   to the empty local database by Wrangler's own
+ *   `d1 migrations apply --local` before the Worker starts.
  */
 
 export const BUILD_PREVIEW_EGRESS_DENIED = "PREVIEW_EGRESS_DENIED";
@@ -231,6 +241,51 @@ async function writeStoredFiles(
   }
 }
 
+/**
+ * Wrangler's local migration command, in the Worker's directory, against the
+ * state the Worker then opens (`<config dir>/.wrangler/state`). Run with
+ * nothing of this process's environment but `PATH` and `HOME`. Its output is
+ * returned for the log; a failing file fails the start, naming the file.
+ */
+async function applyLocalD1Migrations(
+  serverDir: string,
+  binding: string,
+): Promise<string> {
+  const wranglerBin = join(
+    dirname(createRequire(import.meta.url).resolve("wrangler/package.json")),
+    "bin/wrangler.js",
+  );
+  const args = buildPreviewD1MigrationsArgs(join(serverDir, "wrangler.json"), binding);
+  return new Promise<string>((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [wranglerBin, ...args],
+      {
+        cwd: serverDir,
+        timeout: 60_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: {
+          ...BUILD_PREVIEW_D1_MIGRATIONS_ENV,
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? serverDir,
+        },
+      },
+      (error, stdout, stderr) => {
+        const output = `${stdout}${stderr}`.trim();
+        if (error) {
+          reject(
+            new Error(
+              `SITE_D1_MIGRATION_FAILED: ${binding}: ${output.slice(-1_500) || error.message}`,
+            ),
+          );
+        } else {
+          resolve(output);
+        }
+      },
+    );
+  });
+}
+
 export async function startLocalBuildPreviewWorker(
   artifact: BuildPreviewArtifact,
   options: {
@@ -257,6 +312,10 @@ export async function startLocalBuildPreviewWorker(
     await writeFiles(clientDir, [
       { path: "_headers", bytes: artifact.headersFile },
     ]);
+    if (artifact.siteD1Migrations) {
+      await writeStoredFiles(serverDir, artifact.siteD1Migrations.files);
+      await applyLocalD1Migrations(serverDir, artifact.siteD1Migrations.binding);
+    }
 
     worker = await unstable_startWorker({
       config: join(serverDir, "wrangler.json"),
