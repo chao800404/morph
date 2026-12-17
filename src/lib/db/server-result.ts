@@ -1,5 +1,6 @@
 import type { ZodType, z } from "zod";
 import type { PublishHiddenSectionsDetails } from "@/lib/storefront/publish-hidden-sections-details";
+import type { SiteMigrationFailureDetails } from "@/lib/storefront/site-bindings/site-d1-migrations";
 
 /**
  * The shape every server function returns.
@@ -21,7 +22,9 @@ export type FieldErrors = Record<string, string[]>;
  * Optional and additive: a client that does not read it sees the failure
  * exactly as before.
  */
-export type ServerFailureDetails = PublishHiddenSectionsDetails;
+export type ServerFailureDetails =
+  | PublishHiddenSectionsDetails
+  | SiteMigrationFailureDetails;
 
 /**
  * The failure half is **not** generic.

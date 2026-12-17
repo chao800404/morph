@@ -22,6 +22,11 @@ import type {
   ResolvedSiteBinding,
   SiteBindingDeclaration,
 } from "../site-bindings/site-binding-types";
+import type {
+  SiteMigrationFailureCode,
+  SiteMigrationOutcome,
+  SiteMigrationRefusal,
+} from "../site-bindings/site-d1-migrations";
 
 /**
  * Path of the Worker config the build toolchain generates inside the artifact.
@@ -71,15 +76,19 @@ export type ReleaseActivationFailureReason =
   | "WORKER_CONFIG_UNREADABLE"
   | "PLAN_REJECTED"
   | "DEPLOY_FAILED"
+  | "SITE_MIGRATION_REFUSED"
   | "ACTIVATION_CONFLICT";
 
 /**
- * Which rule refused, under PLAN_REJECTED, or what the deployer reported,
- * under DEPLOY_FAILED. Kept so a publish can name the reason instead of a
+ * Which rule refused, under PLAN_REJECTED, what the deployer reported,
+ * under DEPLOY_FAILED, or which site migration check refused, under
+ * SITE_MIGRATION_REFUSED. Kept so a publish can name the reason instead of a
  * generic failure.
  */
 export type ReleaseDeploymentFailureDetail =
-  ThemeWorkerDeploymentPlanFailureReason | ThemeWorkerDeploymentFailureReason;
+  | ThemeWorkerDeploymentPlanFailureReason
+  | ThemeWorkerDeploymentFailureReason
+  | SiteMigrationFailureCode;
 
 export type ReleaseActivationResult =
   | {
@@ -393,6 +402,8 @@ export type ReleaseDeploymentOutcome =
       reason: Exclude<ReleaseActivationFailureReason, "ACTIVATION_CONFLICT">;
       detail?: ReleaseDeploymentFailureDetail;
       message: string;
+      /** With SITE_MIGRATION_REFUSED: the file, error, bookmark or confirmation asked for. */
+      siteMigration?: SiteMigrationRefusal;
     };
 
 /**
@@ -430,11 +441,29 @@ async function resolveSiteBindingsForRelease(
 }
 
 /**
+ * The site's own D1 migrations for one release (`runSiteD1Migrations`), run
+ * after the deployment plan is approved and before the Worker upload.
+ */
+export type ReleaseSiteMigrationStep = (context: {
+  storefrontId: string;
+  releaseId: string;
+  themeBuildId: string;
+  sourceRevisionId: string | null;
+  manifestJson: unknown;
+}) => Promise<SiteMigrationOutcome>;
+
+/**
  * Deploys one release's immutable artifact as the storefront's Theme Worker.
  *
  * It only transports bytes: activation state is never read or written here, so
  * the same routine serves both the publish path (where D1 was already updated
  * atomically) and the rollback path (where activation is claimed first).
+ *
+ * `siteMigrations` is publish's alone: it applies the site's own D1
+ * migrations before the upload, and a refusal returns before the deployer is
+ * called, so the caller's restore leaves `active_release_id` and the live
+ * Worker as they were. A rollback never passes it — it rolls back Worker
+ * code only, never a site's schema.
  */
 export async function deployReleaseArtifact(args: {
   releaseId: string;
@@ -444,6 +473,7 @@ export async function deployReleaseArtifact(args: {
     "getRelease" | "getBuild" | "resolveSiteBindings"
   >;
   r2Bucket?: R2BucketLike;
+  siteMigrations?: ReleaseSiteMigrationStep;
 }): Promise<ReleaseDeploymentOutcome> {
   const release = await args.ports.getRelease(args.releaseId);
   if (!release) {
@@ -541,6 +571,40 @@ export async function deployReleaseArtifact(args: {
       detail: planned.reason,
       message: planned.message,
     };
+  }
+
+  // The site's schema first, then its code: the Worker that needs the new
+  // tables is uploaded only once they exist. The previous Worker keeps
+  // running during the apply, which is why site migrations must stay
+  // backward compatible (plan §3e).
+  if (args.siteMigrations) {
+    let migrated: SiteMigrationOutcome;
+    try {
+      migrated = await args.siteMigrations({
+        storefrontId: release.storefrontId,
+        releaseId: release.id,
+        themeBuildId: build.id,
+        sourceRevisionId: build.sourceRevisionId ?? release.sourceRevisionId ?? null,
+        manifestJson: build.manifestJson,
+      });
+    } catch {
+      return {
+        success: false,
+        reason: "SITE_MIGRATION_REFUSED",
+        detail: "SITE_MIGRATION_UNAVAILABLE",
+        message:
+          "The site's D1 migrations failed unexpectedly, so the Worker was not deployed and the previous release stays live.",
+      };
+    }
+    if (!migrated.ok) {
+      return {
+        success: false,
+        reason: "SITE_MIGRATION_REFUSED",
+        detail: migrated.code,
+        message: migrated.message,
+        siteMigration: migrated,
+      };
+    }
   }
 
   const deployed = await args.deployer.deploy({

@@ -99,6 +99,16 @@ export const publishStorefrontThemeTemplateInputSchema =
     expectedSharedLayoutRevisionId: z.string().uuid().nullable().optional(),
     /** What changed, for recognising this release in the history later. */
     note: z.string().trim().max(MAX_RELEASE_NOTE_LENGTH).optional(),
+    /**
+     * The owner's confirmation of the site migrations that drop or rename
+     * data: the token a refused publish (SITE_MIGRATION_CONFIRM_REQUIRED)
+     * returned for exactly those files. Confirms nothing else, and nothing
+     * after the files change.
+     */
+    confirmDestructiveSiteMigrations: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   });
 
 export const prepareInitialStorefrontThemeTemplateDraftInputSchema =
