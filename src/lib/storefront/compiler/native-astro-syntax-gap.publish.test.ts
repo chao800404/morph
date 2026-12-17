@@ -883,31 +883,28 @@ ${body}
       },
     );
 
+    // A static Theme has no way to add HTML beside its pages: its config is
+    // a literal with no integrations or Vite plugins (astro-static-output.ts),
+    // and public/ takes no index.html. So no real build reaches the
+    // collector with such a file; what the collector does with one, and with
+    // a recorded page of no template, is cloudflare-build-output.test.ts's.
     it.each([
-      // Under the page's own template, but no page of this build's record.
+      // Under the page's own template.
       "public/posts/planted/index.html",
       // Outside every page template.
       "public/rogue/index.html",
-    ])(
-      "refuses HTML the build wrote that Astro did not prerender as a page: %s",
-      async (path) => {
-        const result = await runBuild(
-          astroInput(
-            "static-dynamic-rogue-" + (path.includes("rogue") ? "outside" : "under"),
-            staticFiles([
-              postPage("", "<html><body><h1>{title}</h1></body></html>"),
-            ]),
-            [],
-            // Astro copies public/ into the output beside the pages.
-            [{ path, bytes: new TextEncoder().encode("<h1>ROGUE-HTML</h1>") }],
-          ),
-        );
-        expect(result.success).toBe(false);
-        if (result.success) return;
-        expect(result.errorMessage).toContain("ASTRO_STATIC_UNREGISTERED_HTML");
-      },
-      BUILD.timeout,
-    );
+    ])("has no public/ HTML to pass off as a page: %s", (path) => {
+      expect(() =>
+        astroInput(
+          "static-dynamic-public-html",
+          staticFiles([
+            postPage("", "<html><body><h1>{title}</h1></body></html>"),
+          ]),
+          [],
+          [{ path, bytes: new TextEncoder().encode("<h1>ROGUE-HTML</h1>") }],
+        ),
+      ).toThrow(/^PUBLIC_FILE_REFUSED: /);
+    });
 
     it(
       "refuses a build of 501 pages and says so in Chinese",
