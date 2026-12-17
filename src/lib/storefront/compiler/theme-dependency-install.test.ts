@@ -18,6 +18,7 @@ import {
   THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
   planThemeDependencyInstall,
   themeNpmrcUse,
+  themeRootScriptRuns,
 } from "./theme-dependency-install";
 import {
   ASTRO_75_PROJECT_LOCKFILE,
@@ -324,6 +325,119 @@ describe("the platform's pinned packages", () => {
       }
     },
   );
+
+  // A Vite nested under a pinned package is the Vite that package loads:
+  // the framework would then run on a Vite it was not proven with.
+  it.each(["astro", "@astrojs/cloudflare", "@cloudflare/vite-plugin"])(
+    "refuses a Vite nested under %s, which would load it",
+    (holder) => {
+      const key = `node_modules/${holder}/node_modules/vite`;
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[key] = {
+              version: "7.3.5",
+              resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+              integrity: "sha512-AAAA",
+            };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      });
+      if (!refused.ok) {
+        expect(refused.message).toContain(key);
+        expect(refused.message).toContain(`"${holder}"`);
+      }
+    },
+  );
+
+  // An alias installs a package under another name
+  // (`"astro-legacy": "npm:astro@7.3.5"`): the lockfile's key is the alias,
+  // and the package is named by the entry's `name` and by where it resolves.
+  describe("a pinned package installed under an alias", () => {
+    const aliased = (entry: Record<string, unknown>, key = "node_modules/astro-legacy") =>
+      plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[key] = { integrity: "sha512-AAAA", ...entry };
+          }),
+        }),
+      );
+
+    it("is held to the pin by the entry's name", () => {
+      const refused = aliased({
+        name: "astro",
+        version: "7.3.5",
+        resolved: "https://registry.npmjs.org/astro/-/astro-7.3.5.tgz",
+      });
+      expect(refused).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+      if (!refused.ok) {
+        expect(refused.message).toContain("astro 7.3.5");
+        expect(refused.message).toContain("node_modules/astro-legacy");
+      }
+    });
+
+    it("is held to the pin by where it resolves, with no name recorded", () => {
+      expect(
+        aliased({
+          version: "7.3.5",
+          resolved: "https://registry.npmjs.org/astro/-/astro-7.3.5.tgz",
+        }),
+      ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+      expect(
+        aliased(
+          {
+            version: "14.0.0",
+            resolved:
+              "https://registry.npmjs.org/@astrojs/cloudflare/-/cloudflare-14.0.0.tgz",
+          },
+          "node_modules/old-adapter",
+        ),
+      ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+    });
+
+    it("of Vite at another version is a copy of its own: installed, with a warning naming the alias", () => {
+      const planned = aliased(
+        {
+          name: "vite",
+          version: "7.3.5",
+          resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+        },
+        "node_modules/vite7",
+      );
+      expect(planned, planned.ok ? "" : planned.message).toMatchObject({ ok: true });
+      if (planned.ok && planned.install) {
+        expect(planned.install.warnings).toHaveLength(1);
+        expect(planned.install.warnings[0]).toContain("node_modules/vite7");
+        expect(planned.install.warnings[0]).toContain("vite 7.3.5");
+      }
+    });
+
+    it("of a package of Morph's own is refused like the package itself", () => {
+      expect(
+        aliased(
+          {
+            name: "@morph/sdk",
+            version: "1.0.0",
+            resolved: "https://registry.npmjs.org/@morph/sdk/-/sdk-1.0.0.tgz",
+          },
+          "node_modules/sdk-alias",
+        ),
+      ).toMatchObject({ ok: false, code: "THEME_DEPS_PLATFORM_PACKAGE" });
+      expect(
+        aliased(
+          {
+            version: "1.0.0",
+            resolved: "https://registry.npmjs.org/@morph/sdk/-/sdk-1.0.0.tgz",
+          },
+          "node_modules/sdk-alias",
+        ),
+      ).toMatchObject({ ok: false, code: "THEME_DEPS_PLATFORM_PACKAGE" });
+    });
+  });
 
   // The pins are the toolchain's own: a framework package it does not
   // declare is a registry that cannot be built on, never a pin skipped.
@@ -682,6 +796,62 @@ describe("the build's input hash", () => {
       "compilerVersion",
       "entry",
       "files",
+    ]);
+  });
+});
+
+/**
+ * `npm ci` runs each root lifecycle script by itself. Morph runs them with
+ * `npm run`, which also runs `pre<name>` and `post<name>` around the name it
+ * is given. For the names Morph asks for one by one, a Theme that declares
+ * such a script would have it run where `npm ci` runs nothing.
+ */
+describe("a root script only `npm run` would run", () => {
+  const withScripts = (scripts: Record<string, string>) =>
+    plan(
+      themeDependencyFixtureFiles({
+        manifest: editedManifest((manifest) => {
+          manifest.scripts = scripts;
+        }),
+      }),
+    );
+
+  it.each([
+    [{ preinstall: "node a.mjs", prepreinstall: "node b.mjs" }, "prepreinstall", "preinstall"],
+    [{ postinstall: "node a.mjs", postpostinstall: "node b.mjs" }, "postpostinstall", "postinstall"],
+    [{ prepublish: "node a.mjs", postprepublish: "node b.mjs" }, "postprepublish", "prepublish"],
+    [{ postprepare: "node a.mjs", prepostprepare: "node b.mjs" }, "prepostprepare", "postprepare"],
+  ])("refuses %j, naming the script and the one that would run it", (scripts, extra, by) => {
+    const refused = withScripts(scripts);
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED",
+    });
+    if (!refused.ok) {
+      expect(refused.message).toContain(`"${extra}"`);
+      expect(refused.message).toContain(`"${by}"`);
+    }
+  });
+
+  it("accepts the same name where nothing Morph runs would run it", () => {
+    // With `install` declared, one `npm run install` runs the three; nothing
+    // is asked for as `preinstall`, so `prepreinstall` never runs.
+    const planned = withScripts({
+      preinstall: "node a.mjs",
+      install: "node c.mjs",
+      prepreinstall: "node b.mjs",
+    });
+    expect(planned, planned.ok ? "" : planned.message).toMatchObject({ ok: true });
+    // Declared with nothing to run it at all.
+    expect(withScripts({ prepreinstall: "node b.mjs", build: "astro build" })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it("says which scripts one command runs", () => {
+    expect(themeRootScriptRuns(["preinstall", "install", "postinstall", "postprepare"])).toEqual([
+      { script: "install", events: ["preinstall", "install", "postinstall"] },
+      { script: "postprepare", events: ["postprepare"] },
     ]);
   });
 });

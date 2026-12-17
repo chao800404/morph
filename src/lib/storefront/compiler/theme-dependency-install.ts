@@ -109,7 +109,9 @@ const PLATFORM_PINNED: Readonly<
  * top-level copy, the one the Theme builds on, stays the toolchain's
  * exactly, and each nested copy is named in a build-log warning. A nested
  * copy of anything else pinned stays refused: two Astro runtimes or two
- * adapters in one build break rendering.
+ * adapters in one build break rendering. So does a Vite nested under a
+ * pinned package itself (`node_modules/astro/node_modules/vite`): that copy
+ * is the one the framework or the adapter would load.
  */
 const NESTED_COPY_ALLOWED: ReadonlySet<string> = new Set(["vite"]);
 
@@ -146,6 +148,7 @@ export type ThemeDependencyRefusalCode =
   | "THEME_DEPS_LIMIT_EXCEEDED"
   | "THEME_DEPS_PLATFORM_PACKAGE"
   | "THEME_DEPS_NPMRC_REFUSED"
+  | "THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED"
   | "UNSUPPORTED_THEME_TOOLCHAIN";
 
 export type ThemeDependencyInstall = Readonly<{
@@ -205,6 +208,46 @@ export const THEME_ROOT_INSTALL_SCRIPTS = [
   "prepare",
   "postprepare",
 ] as const;
+
+/**
+ * Those events as `npm ci` groups them: two scripts with the pair npm runs
+ * around each, and `prepublish` between.
+ */
+const ROOT_SCRIPT_GROUPS = [
+  ["preinstall", "install", "postinstall"],
+  ["prepublish"],
+  ["preprepare", "prepare", "postprepare"],
+] as const;
+
+/**
+ * Which script names Morph hands to `npm run` for a Theme's root lifecycle
+ * scripts, and which declared scripts each one runs, so that every script
+ * runs once, in the order `npm ci` runs them.
+ *
+ * `npm run <name>` runs `pre<name>` and `post<name>` around the script it is
+ * asked for. Asked for event by event, `npm run install` therefore ran
+ * `preinstall` and `postinstall` a second time, and `npm run prepare` its own
+ * pair (2026-12-17 review). So where the Theme declares `install` (or
+ * `prepare`), that one name runs all three and the pair is not asked for;
+ * where it does not, nothing runs the pair for it and each is asked for by
+ * name. Anything that is not one of npm's events is dropped.
+ */
+export function themeRootScriptRuns(
+  rootScripts: readonly string[],
+): readonly Readonly<{ script: string; events: readonly string[] }>[] {
+  const declared = new Set(rootScripts);
+  const runs: { script: string; events: readonly string[] }[] = [];
+  for (const group of ROOT_SCRIPT_GROUPS) {
+    const events = group.filter((event) => declared.has(event));
+    const main = group.length === 3 ? group[1] : group[0];
+    if (declared.has(main)) {
+      runs.push({ script: main, events });
+      continue;
+    }
+    for (const event of events) runs.push({ script: event, events: [event] });
+  }
+  return runs;
+}
 
 const DEPENDENCY_FIELDS = [
   "dependencies",
@@ -368,6 +411,45 @@ function lockedPackageHolder(key: string): string | null {
   return at < 0 ? null : lockedPackageName(key.slice(0, at));
 }
 
+/**
+ * The package a registry tarball address is of:
+ * `https://registry.npmjs.org/@s/b/-/b-1.0.0.tgz` is `@s/b`.
+ */
+function registryPackageName(resolved: unknown): string | null {
+  if (typeof resolved !== "string" || !resolved.startsWith(REGISTRY_ORIGIN)) {
+    return null;
+  }
+  const path = resolved.slice(REGISTRY_ORIGIN.length);
+  const at = path.indexOf("/-/");
+  if (at <= 0) return null;
+  try {
+    return decodeURIComponent(path.slice(0, at));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The package an entry installs, which is not always the name it is
+ * installed under: an alias (`"astro-legacy": "npm:astro@7.3.5"`) has the
+ * alias in its key, the package in its `name`, and the package's tarball in
+ * `resolved`. Every name the entry goes by, the key's first.
+ */
+function lockedPackageIdentities(
+  key: string,
+  entry: Record<string, unknown>,
+): readonly string[] {
+  return [
+    ...new Set(
+      [
+        lockedPackageName(key),
+        typeof entry.name === "string" ? entry.name : null,
+        registryPackageName(entry.resolved),
+      ].filter((name): name is string => Boolean(name)),
+    ),
+  ];
+}
+
 /** `node_modules/a/node_modules/@s/b` names `@s/b`. */
 function lockedPackageName(key: string): string | null {
   const at = key.lastIndexOf("node_modules/");
@@ -524,10 +606,11 @@ export function planThemeDependencyInstall(
         `package-lock.json links "${name}" to a local directory, which a container cannot install. Depend on a published version or a pinned GitHub commit.`,
       );
     }
-    if (isPlatformOwnedName(name)) {
+    const owned = lockedPackageIdentities(key, entry).find(isPlatformOwnedName);
+    if (owned) {
       return refuse(
         "THEME_DEPS_PLATFORM_PACKAGE",
-        `package-lock.json installs "${name}". Morph supplies its own SDK to every build and proves the Theme reads that copy; remove "${name}" from package.json and the lockfile.`,
+        `package-lock.json installs "${owned}"${owned === name ? "" : ` (as "${name}")`}. Morph supplies its own SDK to every build and proves the Theme reads that copy; remove "${owned}" from package.json and the lockfile.`,
       );
     }
     const resolved = typeof entry.resolved === "string" ? entry.resolved : null;
@@ -604,12 +687,22 @@ export function planThemeDependencyInstall(
     }),
   );
   const warnings: string[] = [];
+  const pinnedNames: ReadonlySet<string> = new Set([
+    ...pinned.framework,
+    ...pinned.tools,
+  ]);
   for (const [key, value] of Object.entries(packages)) {
-    const name = lockedPackageName(key);
+    if (key === "") continue;
+    const entry = record(value) ?? {};
+    // By every name the entry goes by: an alias installs a pinned package
+    // under a key that does not name it.
+    const name = lockedPackageIdentities(key, entry).find((identity) =>
+      pins.has(identity),
+    );
     const certified = name ? pins.get(name) : undefined;
     if (!name || certified === undefined) continue;
-    const entry = record(value) ?? {};
     const locked = typeof entry.version === "string" ? entry.version : "";
+    // The copy the Theme builds on. An alias is never it, wherever it sits.
     const topLevel = key === `node_modules/${name}`;
     const expected = `${REGISTRY_ORIGIN}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${certified}.tgz`;
     if (CERTIFIED_BY_MINOR.has(name)) {
@@ -630,8 +723,14 @@ export function planThemeDependencyInstall(
       );
     }
     if (locked !== certified || entry.resolved !== expected) {
+      const holder = lockedPackageHolder(key);
+      if (holder && pinnedNames.has(holder) && NESTED_COPY_ALLOWED.has(name)) {
+        return refuse(
+          "UNSUPPORTED_THEME_TOOLCHAIN",
+          `package-lock.json installs ${name} ${locked || "from another source"} inside "${holder}" (at ${key}), so "${holder}" would run on it instead of the ${name} ${certified} Morph builds and proves ${toolchain.framework} Themes with. Run ${npmAdd(`${name}@${certified}`)}, write the lockfile again with ${RELOCK}, and save package.json and package-lock.json together.`,
+        );
+      }
       if (!topLevel && NESTED_COPY_ALLOWED.has(name)) {
-        const holder = lockedPackageHolder(key);
         warnings.push(
           `${holder ? `"${holder}"` : "A package"} installs its own ${name} ${locked || "from another source"} (at ${key}). The Theme itself is built with ${name} ${certified}, the version Morph builds and proves ${toolchain.framework} Themes with; what ${holder ? `"${holder}"` : "that package"} does with its own copy is not covered by that.`,
         );
@@ -648,6 +747,24 @@ export function planThemeDependencyInstall(
   const rootScripts = THEME_ROOT_INSTALL_SCRIPTS.filter(
     (event) => (scripts[event] ?? "").trim() !== "",
   );
+  // `npm run <name>` also runs `pre<name>` and `post<name>`. For a name
+  // Morph asks for by itself (`preinstall` where there is no `install`,
+  // `prepublish`), that is a script `npm ci` would never run. Refused where
+  // it would run, rather than run with npm's `--ignore-scripts`: that flag
+  // reaches the script's own environment, so an `npm run build` inside it
+  // would lose its `prebuild`, which `npm ci` does not do either.
+  for (const run of themeRootScriptRuns(rootScripts)) {
+    const extra = [`pre${run.script}`, `post${run.script}`].find(
+      (name) =>
+        !run.events.includes(name) && (scripts[name] ?? "").trim() !== "",
+    );
+    if (extra) {
+      return refuse(
+        "THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED",
+        `package.json declares the script "${extra}". npm's own install never runs it, but Morph runs the Theme's "${run.script}" script with \`npm run ${run.script}\`, which would. Rename or remove "${extra}"; if it must run, call it from "${run.script}".`,
+      );
+    }
+  }
   // What the install itself reads: the Theme's manifest without its scripts,
   // so the installed set depends on the two dependency records alone and the
   // Theme's own scripts run later, in the workspace they were written for.
