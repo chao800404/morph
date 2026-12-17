@@ -256,8 +256,15 @@ describe("the platform's pinned packages", () => {
     },
   );
 
-  it("refuses a second, nested copy at another version", () => {
-    const refused = plan(
+  it("says nothing of a lockfile with one copy of each", () => {
+    expect(install().warnings).toEqual([]);
+  });
+
+  // A plugin that brings a Vite of its own is ordinary (lead decision,
+  // 2026-12-17): the Theme still builds on the top-level copy, which stays
+  // the toolchain's exactly.
+  it("installs a package's own nested Vite at another version, and names the package in a warning", () => {
+    const planned = install(
       themeDependencyFixtureFiles({
         lockfile: editedLockfile((lock) => {
           lock.packages["node_modules/ms/node_modules/vite"] = {
@@ -268,13 +275,69 @@ describe("the platform's pinned packages", () => {
         }),
       }),
     );
+    expect(planned.warnings).toHaveLength(1);
+    const [warning] = planned.warnings;
+    expect(warning).toContain('"ms"');
+    expect(warning).toContain("vite 7.3.5");
+    expect(warning).toContain("node_modules/ms/node_modules/vite");
+    expect(warning).toContain(`vite ${ASTRO.directDependencies.vite}`);
+    expect(planned.packageNames).toContain("vite");
+  });
+
+  it("names a scoped package that holds the nested Vite", () => {
+    const planned = install(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/@astrojs/react/node_modules/vite"] = {
+            version: "7.3.5",
+            resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+            integrity: "sha512-AAAA",
+          };
+        }),
+      }),
+    );
+    expect(planned.warnings).toHaveLength(1);
+    expect(planned.warnings[0]).toContain('"@astrojs/react"');
+  });
+
+  // Two Astro runtimes, or two adapters, break rendering: still refused.
+  it.each(["astro", "@astrojs/cloudflare", "@cloudflare/vite-plugin", "wrangler"])(
+    "refuses a second, nested copy of %s at another version",
+    (name) => {
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[`node_modules/ms/node_modules/${name}`] = {
+              version: "1.2.3",
+              resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-1.2.3.tgz`,
+              integrity: "sha512-AAAA",
+            };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      });
+      if (!refused.ok) {
+        expect(refused.message).toContain(`node_modules/ms/node_modules/${name}`);
+      }
+    },
+  );
+
+  // The pins are the toolchain's own: a framework package it does not
+  // declare is a registry that cannot be built on, never a pin skipped.
+  it("refuses, rather than leaving a framework package unpinned, on a toolchain that declares no version of it", () => {
+    const { vite: _vite, ...withoutVite } = ASTRO.directDependencies;
+    const refused = plan(themeDependencyFixtureFiles(), {
+      ...ASTRO,
+      directDependencies: withoutVite,
+    });
     expect(refused).toMatchObject({
       ok: false,
       code: "UNSUPPORTED_THEME_TOOLCHAIN",
     });
-    if (!refused.ok) {
-      expect(refused.message).toContain("node_modules/ms/node_modules/vite");
-    }
+    if (!refused.ok) expect(refused.message).toContain('"vite"');
   });
 
   it("refuses the toolchain's version resolved from somewhere else", () => {
@@ -688,5 +751,80 @@ describe("the Astro 7.5 project fixture", () => {
       ok: false,
       code: "UNSUPPORTED_THEME_TOOLCHAIN",
     });
+  });
+
+  const edited = (
+    edit: (lock: {
+      packages: Record<string, Record<string, unknown>>;
+    }) => void,
+    manifest?: (manifest: Record<string, any>) => void,
+  ) =>
+    files.map((file) => {
+      if (file.path === "package-lock.json") {
+        const lock = JSON.parse(file.content);
+        edit(lock);
+        return { ...file, content: `${JSON.stringify(lock, null, 2)}\n` };
+      }
+      if (file.path === "package.json" && manifest) {
+        const parsed = JSON.parse(file.content);
+        manifest(parsed);
+        return { ...file, content: `${JSON.stringify(parsed, null, 2)}\n` };
+      }
+      return file;
+    });
+
+  // This toolchain's Cloudflare tool is `cf`, which it declares; the pin is
+  // read from the toolchain, not from a list written for Astro 7.4.
+  it("holds cf, the tool this toolchain declares, to the toolchain's version", () => {
+    expect(toolchain.directDependencies.cf).toBeDefined();
+    const refused = plan(
+      edited((lock) => {
+        const entry = lock.packages["node_modules/cf"]!;
+        entry.version = "99.0.0";
+        entry.resolved = "https://registry.npmjs.org/cf/-/cf-99.0.0.tgz";
+      }),
+      toolchain,
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_THEME_TOOLCHAIN",
+    });
+    if (refused.ok) return;
+    expect(refused.message).toContain("cf 99.0.0");
+    expect(refused.message).toContain(`cf ${toolchain.directDependencies.cf}`);
+  });
+
+  // It holds no Wrangler at all, so there is no version to hold one to: a
+  // project's own Wrangler (for `wrangler types`, say) is the project's.
+  it("installs a project's own wrangler, which this toolchain does not hold", () => {
+    expect(toolchain.directDependencies.wrangler).toBeUndefined();
+    const planned = plan(
+      edited(
+        (lock) => {
+          const root = lock.packages[""]!;
+          root.devDependencies = {
+            ...(root.devDependencies as Record<string, string> | undefined),
+            wrangler: "4.173.1",
+          };
+          lock.packages["node_modules/wrangler"] = {
+            version: "4.173.1",
+            resolved: "https://registry.npmjs.org/wrangler/-/wrangler-4.173.1.tgz",
+            integrity: "sha512-AAAA",
+            dev: true,
+          };
+        },
+        (manifest) => {
+          manifest.devDependencies = {
+            ...manifest.devDependencies,
+            wrangler: "4.173.1",
+          };
+        },
+      ),
+      toolchain,
+    );
+    expect(planned, planned.ok ? "" : planned.message).toMatchObject({ ok: true });
+    if (planned.ok && planned.install) {
+      expect(planned.install.packageNames).toContain("wrangler");
+    }
   });
 });

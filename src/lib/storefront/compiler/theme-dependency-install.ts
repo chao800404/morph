@@ -24,6 +24,17 @@ import { sha256 } from "./theme-compiler-hasher";
  * A TanStack Start Theme keeps the toolchain link, as before.
  */
 
+/**
+ * The stage a Live Preview start answers with when it stops at the Theme's
+ * packages: a plan Core refuses, a set no build has installed yet
+ * (`THEME_DEPS_NOT_INSTALLED`), an archive that does not restore, or a root
+ * script that fails. Its message is about the author's own source.
+ */
+export const THEME_DEPENDENCY_PREVIEW_STAGE = "preview-dependencies";
+
+/** The code of a preview refused because no build has installed the set. */
+export const THEME_DEPS_NOT_INSTALLED = "THEME_DEPS_NOT_INSTALLED";
+
 /** Moves whenever the way an install is made changes what it produces. */
 export const THEME_DEPENDENCY_INSTALL_POLICY_VERSION = 1;
 
@@ -59,21 +70,48 @@ const GITHUB_PINNED =
 const MAX_LOCKED_PACKAGES = 3000;
 
 /**
- * The packages the platform builds and proves an Astro Theme with: the
- * framework, its compiler, the Cloudflare adapter and plugin, Vite and
- * Wrangler. A Theme's lockfile must hold each one it holds at exactly the
- * certified toolchain's version (ROADMAP 1.6: certified as a set).
+ * The packages the platform builds and proves an Astro Theme with, which a
+ * Theme's lockfile must hold at the certified toolchain's version (ROADMAP
+ * 1.6: certified as a set). The version of each is the toolchain's own
+ * declaration (`directDependencies`), so which are pinned is decided per
+ * toolchain:
+ *
+ * - `framework`: the framework, its compiler, the Cloudflare adapter and
+ *   plugin, and Vite. Every toolchain of the framework declares each; one
+ *   that does not cannot be built on, and is refused rather than leaving the
+ *   package unpinned.
+ * - `tools`: the Cloudflare command line a toolchain is certified with:
+ *   Wrangler on Astro 7.4, `cf` on Astro 7.5. Pinned where the toolchain
+ *   declares it. One it does not hold (Wrangler on 7.5) has no certified
+ *   version and takes no part in the build, so it is the Theme's own.
  */
-const PLATFORM_PINNED: Readonly<Record<string, readonly string[]>> = {
-  astro: [
-    "astro",
-    "@astrojs/cloudflare",
-    "@astrojs/compiler-rs",
-    "@cloudflare/vite-plugin",
-    "vite",
-    "wrangler",
-  ],
+const PLATFORM_PINNED: Readonly<
+  Record<
+    string,
+    Readonly<{ framework: readonly string[]; tools: readonly string[] }>
+  >
+> = {
+  astro: {
+    framework: [
+      "astro",
+      "@astrojs/cloudflare",
+      "@astrojs/compiler-rs",
+      "@cloudflare/vite-plugin",
+      "vite",
+    ],
+    tools: ["wrangler", "cf"],
+  },
 };
+
+/**
+ * Pinned packages another package may bring a copy of at its own version
+ * (lead decision, 2026-12-17): Vite, which a plugin commonly nests. The
+ * top-level copy, the one the Theme builds on, stays the toolchain's
+ * exactly, and each nested copy is named in a build-log warning. A nested
+ * copy of anything else pinned stays refused: two Astro runtimes or two
+ * adapters in one build break rendering.
+ */
+const NESTED_COPY_ALLOWED: ReadonlySet<string> = new Set(["vite"]);
 
 /**
  * Pinned packages certified by minor version, not exactly: Astro's compiler,
@@ -132,6 +170,12 @@ export type ThemeDependencyInstall = Readonly<{
   npmFlags: readonly string[];
   /** `.npmrc` keys that were read and not used, for a notice. Names only. */
   ignoredNpmrcKeys: readonly string[];
+  /**
+   * What the install allows and a build log should say: a package's own
+   * nested copy of Vite at another version than the toolchain's. Read from
+   * the lockfile, so not part of the key beyond the lockfile itself.
+   */
+  warnings: readonly string[];
   /**
    * The toolchain directory whose packages fill in what the lockfile does
    * not install, when the lockfile holds no Cloudflare adapter; else null.
@@ -313,6 +357,15 @@ function stringMap(value: unknown): Record<string, string> {
       .filter((entry): entry is [string, string] => typeof entry[1] === "string")
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
   );
+}
+
+/**
+ * The package a nested entry is installed inside:
+ * `node_modules/@s/a/node_modules/b` is held by `@s/a`.
+ */
+function lockedPackageHolder(key: string): string | null {
+  const at = key.lastIndexOf("/node_modules/");
+  return at < 0 ? null : lockedPackageName(key.slice(0, at));
 }
 
 /** `node_modules/a/node_modules/@s/b` names `@s/b`. */
@@ -533,13 +586,31 @@ export function planThemeDependencyInstall(
       `package-lock.json installs no "${required}". Morph builds this Theme with ${required} ${toolchain.directDependencies[required] ?? ""}: run ${npmAdd(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
     );
   }
+  // The toolchain's own declared pins. A framework package it declares no
+  // version of is never skipped.
+  const undeclared = pinned.framework.filter(
+    (name) => !toolchain.directDependencies[name],
+  );
+  if (undeclared.length > 0) {
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `Morph's ${toolchain.framework} toolchain ${toolchain.id.slice(0, 12)} declares no version of ${undeclared.map((name) => `"${name}"`).join(", ")}, so a lockfile cannot be held to it. This is a fault in Morph's toolchain registry, not in the Theme.`,
+    );
+  }
+  const pins = new Map(
+    [...pinned.framework, ...pinned.tools].flatMap((name) => {
+      const version = toolchain.directDependencies[name];
+      return version ? [[name, version] as const] : [];
+    }),
+  );
+  const warnings: string[] = [];
   for (const [key, value] of Object.entries(packages)) {
     const name = lockedPackageName(key);
-    if (!name || !pinned.includes(name)) continue;
-    const certified = toolchain.directDependencies[name];
+    const certified = name ? pins.get(name) : undefined;
+    if (!name || certified === undefined) continue;
     const entry = record(value) ?? {};
     const locked = typeof entry.version === "string" ? entry.version : "";
-    if (!certified) continue;
+    const topLevel = key === `node_modules/${name}`;
     const expected = `${REGISTRY_ORIGIN}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${certified}.tgz`;
     if (CERTIFIED_BY_MINOR.has(name)) {
       // Certified as a range (ROADMAP 1.6): any patch of the toolchain's
@@ -559,9 +630,16 @@ export function planThemeDependencyInstall(
       );
     }
     if (locked !== certified || entry.resolved !== expected) {
+      if (!topLevel && NESTED_COPY_ALLOWED.has(name)) {
+        const holder = lockedPackageHolder(key);
+        warnings.push(
+          `${holder ? `"${holder}"` : "A package"} installs its own ${name} ${locked || "from another source"} (at ${key}). The Theme itself is built with ${name} ${certified}, the version Morph builds and proves ${toolchain.framework} Themes with; what ${holder ? `"${holder}"` : "that package"} does with its own copy is not covered by that.`,
+        );
+        continue;
+      }
       return refuse(
         "UNSUPPORTED_THEME_TOOLCHAIN",
-        `package-lock.json installs ${name} ${locked || "from another source"}${key === `node_modules/${name}` ? "" : ` (at ${key})`}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${certified}. Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
+        `package-lock.json installs ${name} ${locked || "from another source"}${topLevel ? "" : ` (at ${key})`}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${certified}. Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
       );
     }
   }
@@ -602,6 +680,7 @@ export function planThemeDependencyInstall(
       rootScripts,
       npmFlags: npmrc.flags,
       ignoredNpmrcKeys: npmrc.ignored,
+      warnings,
       supplyFrom,
     },
   };

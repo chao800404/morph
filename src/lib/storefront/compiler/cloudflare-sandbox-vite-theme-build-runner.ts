@@ -773,6 +773,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             `The Theme's .npmrc sets ${dependencyInstall.ignoredNpmrcKeys.join(", ")}, which Morph does not use for its install.`,
           );
         }
+        // What the plan allowed and the author should know of: a package's
+        // own nested Vite at another version than the toolchain's.
+        for (const warning of dependencyInstall.warnings) addLog("warn", warning);
         // In this build's own container: it has a network and holds no
         // platform credential (a deployment runs in another container).
         const installed = await installThemeDependencies(
