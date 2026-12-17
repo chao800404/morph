@@ -1211,6 +1211,9 @@ export function createD1ThemeRevisionStore(
           ? file.content
           : null;
       }
+      // The whole manifest, as materialising the revision checks it: one
+      // that names a path twice does not say which blob the file is.
+      validateManifest(revision.sourceManifest);
       const named = revision.sourceManifest.files.find(
         (candidate) => candidate.path === path,
       );

@@ -21,6 +21,7 @@ import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declarat
 import { COLLECTION_PUBLISHED_ITEM_LIMIT } from "../collections/collection-projection";
 import { normalizeCollectionSlug } from "../collections/collection-slug";
 import { DEPLOYED_THEME_BUILD_METADATA_KEY } from "../service/theme-worker-deployment-state";
+import { ThemeBuildService } from "../service/theme-build.service";
 import { STARTER_THEME_CONTENT_MODULE_SOURCE } from "../starter-theme-v3-files";
 import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import {
@@ -85,7 +86,10 @@ const themeFiles = (declaration: string | null) => [
 export const Route = createRootRoute({ component: Root });
 function Root() { return <Outlet />; }`,
   },
-  { path: "src/morph/content.ts", content: STARTER_THEME_CONTENT_MODULE_SOURCE },
+  {
+    path: "src/morph/content.ts",
+    content: STARTER_THEME_CONTENT_MODULE_SOURCE,
+  },
   {
     path: "src/components/Hero.tsx",
     content: `export const contentFields = {
@@ -425,7 +429,10 @@ describe("a publication's collection items", () => {
     await createItem(site, "draft-only", { publish: false });
     await unpublishItem(site, b);
     // An edit after publishing stays a draft.
-    await saveItem(site, a, { data: { title: "UNPUBLISHED-EDIT" }, publish: false });
+    await saveItem(site, a, {
+      data: { title: "UNPUBLISHED-EDIT" },
+      publish: false,
+    });
 
     const { publication } = await sealBuild(site);
     const items = publication.items.filter(
@@ -446,7 +453,10 @@ describe("a publication's collection items", () => {
     );
 
     // The item DTO read back from the database carries the same metadata.
-    const stored = await publicationDal.getById(site.storefrontId, publication.id);
+    const stored = await publicationDal.getById(
+      site.storefrontId,
+      publication.id,
+    );
     expect(
       stored!.items.find((item) => item.contentId === b)?.metadata,
     ).toEqual({ collection: "cases", slug: "案例二", removed: true });
@@ -461,9 +471,9 @@ describe("a publication's collection items", () => {
       publication,
     });
     expect(
-      entries.map(({ slug, removed, data }) => ({ slug, removed, data })).sort(
-        (x, y) => x.slug.localeCompare(y.slug),
-      ),
+      entries
+        .map(({ slug, removed, data }) => ({ slug, removed, data }))
+        .sort((x, y) => x.slug.localeCompare(y.slug)),
     ).toEqual(
       [
         { slug: "a", removed: false, data: { title: "T-a" } },
@@ -507,7 +517,8 @@ describe("a publication's collection items", () => {
     await createItem(site, "a", { data: { title: "COLLECTION-ONLY-VALUE" } });
     const { publicationId } = await buildAndPublish(site);
 
-    const published = await publicationDal.listPublishedDocuments(publicationId);
+    const published =
+      await publicationDal.listPublishedDocuments(publicationId);
     expect(published).toHaveLength(1);
     expect(JSON.stringify(published)).not.toContain("COLLECTION-ONLY-VALUE");
 
@@ -641,7 +652,9 @@ describe("a publication's collection items", () => {
     });
     await buildAndPublish(site);
     // The next release replaces the image; the first can still be restored.
-    await saveItem(site, a, { data: { title: "A", cover: asset("asset-new") } });
+    await saveItem(site, a, {
+      data: { title: "A", cover: asset("asset-new") },
+    });
     await buildAndPublish(site);
 
     const referenced = await publicationDal.findPublishedAssetReferences([
@@ -796,6 +809,64 @@ describe("a publication's collection items", () => {
       }
     });
 
+    it("exempts an older revision in the build service itself, which reads the generation off the revision it materialised", async () => {
+      const site = await seedSite();
+      await createItem(site, "a", {
+        data: { title: "A", cover: asset("asset-a") },
+      });
+      // The workspace's declaration was accepted at generation 5; the
+      // revision's own source declares the title only.
+      await accept(site, ACCEPTED, 5);
+      const revisionAt = (generation: number) =>
+        run(
+          "UPDATE storefront_theme_revisions SET source_generation = ?2, snapshot = ?3 WHERE id = ?1",
+          site.sourceRevisionId,
+          generation,
+          JSON.stringify([
+            {
+              path: COLLECTIONS_DECLARATION_PATH,
+              content: TITLE_ONLY,
+              mimeType: "text/typescript",
+              isEntry: false,
+            },
+          ]),
+        );
+      // Stops at the step after the seal: reaching it is the seal passing.
+      const service = new ThemeBuildService(
+        storefrontThemeBuildDal,
+        undefined,
+        (() => {
+          throw new Error("REACHED_MATERIALIZER");
+        }) as never,
+        undefined,
+        createD1ThemeRevisionStore({}),
+      );
+      const built = async (generation: number) => {
+        // Sealed against the workspace as the seed left it; the revision's
+        // own generation is what the service then reads.
+        await revisionAt(1);
+        const build = await sealBuild(site);
+        await revisionAt(generation);
+        await run(
+          "UPDATE storefront_theme_builds SET status = 'queued' WHERE id = ?1",
+          build.buildId,
+        );
+        return (
+          await service.executeBuildOrchestration({
+            storefrontId: site.storefrontId,
+            themeId: site.themeId,
+            buildId: build.buildId,
+            runner: {} as never,
+          })
+        ).errorMessage;
+      };
+
+      // Cut at generation 3, before the declaration was accepted: built.
+      expect(await built(3)).toBe("REACHED_MATERIALIZER");
+      // Cut at the accepted generation: judged.
+      expect(await built(5)).toContain("COLLECTION_SCHEMA_BREAKING");
+    });
+
     it("is the seal's alone: a read that is not a seal projects without judging", async () => {
       const site = await seedSite();
       await createItem(site, "a", {
@@ -804,8 +875,11 @@ describe("a publication's collection items", () => {
       await accept(site, ACCEPTED, 1);
       const build = await sealBuild(site);
       expect(
-        (await sealedSnapshotOf(site, build.buildId, { declaration: TITLE_ONLY }))
-          ?.collections,
+        (
+          await sealedSnapshotOf(site, build.buildId, {
+            declaration: TITLE_ONLY,
+          })
+        )?.collections,
       ).toEqual({ cases: [{ slug: "a", data: { title: "A" } }] });
     });
   });
@@ -911,7 +985,9 @@ describe("W8: a build sealed before a collection changed is not published", () =
     const stale = await sealBuild(site);
     await saveItem(site, a, { data: { title: "DRAFT-ONLY" }, publish: false });
     await publish(site, stale.buildId);
-    expect(await liveCases(site)).toEqual([{ slug: "a", data: { title: "T-a" } }]);
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "T-a" } },
+    ]);
   });
 
   it("compares both sides projected by the build's own source declaration", async () => {
@@ -922,7 +998,9 @@ describe("W8: a build sealed before a collection changed is not published", () =
     // The admin, reading a newer workspace declaration, fills the new field.
     await saveItem(site, a, { data: { title: "T-a", summary: "S1" } });
     await publish(site, old.buildId, DECLARATION);
-    expect(await liveCases(site)).toEqual([{ slug: "a", data: { title: "T-a" } }]);
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "T-a" } },
+    ]);
 
     // Only the new field changes: the same old build still matches.
     await saveItem(site, a, { data: { title: "T-a", summary: "S2" } });
@@ -1001,7 +1079,9 @@ describe("rollback and collection items", () => {
     await saveItem(site, a, { data: { title: "SECOND" } });
     await buildAndPublish(site);
     await rollbackTo(site, releaseA.releaseId);
-    expect(await liveCases(site)).toEqual([{ slug: "a", data: { title: "T-a" } }]);
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "T-a" } },
+    ]);
 
     // An edit after the rollback is a revision no release served: it wins.
     await saveItem(site, a, { data: { title: "THIRD" } });
@@ -1023,6 +1103,45 @@ describe("rollback and collection items", () => {
     expect(await slugs(site)).toEqual([]);
     await rollbackTo(site, releaseA.releaseId);
     expect(await slugs(site)).toEqual(["a"]);
+  });
+
+  it("refuses to read one file of a revision whose manifest is corrupt, as materialising it does", async () => {
+    const site = await seedSite();
+    const bytes = new TextEncoder().encode(DECLARATION);
+    const entry = {
+      path: COLLECTIONS_DECLARATION_PATH,
+      digest: "a".repeat(64),
+      sizeBytes: bytes.byteLength,
+      mimeType: "text/typescript",
+      isEntry: false,
+    };
+    await run(
+      "UPDATE storefront_theme_revisions SET snapshot = '[]', source_manifest = ?2 WHERE id = ?1",
+      site.sourceRevisionId,
+      // The same path twice: which blob is the file is not decidable.
+      JSON.stringify({
+        version: 1,
+        algorithm: "sha256",
+        files: [entry, entry],
+      }),
+    );
+    const revisions = createD1ThemeRevisionStore({
+      blobStore: {
+        putImmutable: async () => {},
+        getImmutable: async () => bytes,
+      } as ThemeSourceBlobStore,
+    });
+    const scope = [
+      site.storefrontId,
+      site.themeId,
+      site.sourceRevisionId,
+    ] as const;
+    await expect(revisions.materializeRevision(...scope)).rejects.toThrow(
+      "CORRUPT_THEME_SOURCE_MANIFEST",
+    );
+    await expect(
+      revisions.readRevisionTextFile(...scope, COLLECTIONS_DECLARATION_PATH),
+    ).rejects.toThrow("CORRUPT_THEME_SOURCE_MANIFEST");
   });
 
   it("answers a release's collection reads from that release alone, by its own source's declaration", async () => {

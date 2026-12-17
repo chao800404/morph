@@ -171,6 +171,9 @@ function mapRevisionRowToDTO(
     storefrontId: row.storefrontId,
     themeId: row.themeId,
     revisionNumber: row.revisionNumber,
+    // The workspace generation the revision was cut at: what the seal's
+    // schema check compares with a collection's accepted generation.
+    sourceGeneration: row.sourceGeneration,
     message: row.message,
     source: row.source as "manual" | "ai" | "publish" | "rollback",
     sourceManifest: (row.sourceManifest ?? null) as StorefrontThemeRevisionDTO["sourceManifest"],
