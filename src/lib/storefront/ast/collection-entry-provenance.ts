@@ -1091,6 +1091,14 @@ export function analyzeAstroCollectionEntry(args: {
           else taint(collection, path);
           return;
         }
+        if (state.kind === "list") {
+          // Its length is a read. Any other member of the list (an index
+          // above all: `all[0].data.title = "X"`, `all[0] = other`,
+          // `const first = all[0]`) reaches an entry by a path that is not
+          // followed, so nothing of the collection is claimed.
+          if (!(key === "length" && !parent.computed)) taint(collection, []);
+          return;
+        }
         state = member(state, key);
         if (state.kind === "entry" || state.kind === "item") {
           collection = state.collection;

@@ -372,6 +372,41 @@ ${template}
   });
 });
 
+describe("a list changed through an index before it is mapped", () => {
+  // Review of 164496c: `all[0].data.title = "X"` before `all.map(...)` left
+  // the page's entry classified as collection fields.
+  it.each([
+    ["a field of an indexed entry assigned", 'cases[0].data.title = "X";'],
+    ["an indexed entry replaced", "cases[0] = null;"],
+    [
+      "a field assigned through a computed index",
+      'const i = 0;\n  cases[i].data.title = "X";',
+    ],
+    ["an indexed entry aliased", "const first = cases[0];"],
+  ] as const)(
+    "%s: nothing of the collection is claimed",
+    async (_name, line) => {
+      const analysis = await analyze(
+        STATIC_PATHS.replace(
+          "return cases.map(",
+          `${line}\n  return cases.map(`,
+        ),
+      );
+      expect(analysis.fields).toEqual([]);
+    },
+  );
+
+  it("reading the list's length changes nothing", async () => {
+    const analysis = await analyze(
+      STATIC_PATHS.replace(
+        "return cases.map(",
+        "const count = cases.length;\n  return cases.map(",
+      ),
+    );
+    expect(analysis.fields).toEqual(["title", "year"]);
+  });
+});
+
 describe("a list of many entries is not one entry", () => {
   it("the fixture's list page claims nothing and says why", async () => {
     const analysis = await analyze(
