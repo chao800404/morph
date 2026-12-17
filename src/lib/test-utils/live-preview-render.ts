@@ -239,6 +239,11 @@ const morphForPreview: typeof previewReader = {
     get: (name, options) =>
       asServerRead(() => previewReader.layouts.get(name, options)),
   },
+  collections: {
+    list: (name) => asServerRead(() => previewReader.collections.list(name)),
+    get: (name, slug) =>
+      asServerRead(() => previewReader.collections.get(name, slug)),
+  },
   products: {
     list: (params) => asServerRead(() => previewReader.products.list(params)),
     get: (handle) => asServerRead(() => previewReader.products.get(handle)),

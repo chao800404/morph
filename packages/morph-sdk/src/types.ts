@@ -66,6 +66,16 @@ export type MorphPageReadOptions = Readonly<{
   scope?: "page";
 }>;
 
+/**
+ * One entry of a collection the Theme declares in `src/morph/collections.ts`:
+ * its slug, and its declared fields' values under their field names. Media
+ * values are in the entry's media URL mode, as a page's are.
+ */
+export type MorphCollectionEntry = Readonly<{
+  slug: string;
+  readonly data: Readonly<Record<string, any>>;
+}>;
+
 /** The store a catalog answer was scoped to, as the Store API reports it. */
 export type MorphStoreContext = Readonly<{
   storeId: string;
@@ -205,6 +215,23 @@ export type Morph = Readonly<{
     ): Promise<MorphLayout>;
     /** Whether the author hid this section in the layout. */
     isHidden(layout: MorphLayout, slotId: string): boolean;
+  }>;
+  collections: Readonly<{
+    /**
+     * Every published entry of a declared collection, from the same source,
+     * release and render context as `pages.get`. The order is fixed: by when
+     * each entry was created, then by slug; sort by a field of your own for
+     * another. A declared collection with no entry answers `[]`. A collection
+     * the Theme does not declare is an error (`content_not_found`), never an
+     * empty list. Server side only. A name that is not a collection name
+     * throws `invalid_request` before anything is sent.
+     */
+    list(name: string): Promise<readonly MorphCollectionEntry[]>;
+    /**
+     * One entry by its slug; `null` only when the declared collection holds
+     * no such published entry. Fails as `list` does.
+     */
+    get(name: string, slug: string): Promise<MorphCollectionEntry | null>;
   }>;
   products: Readonly<{
     list(params?: MorphProductListParams): Promise<MorphProductList>;

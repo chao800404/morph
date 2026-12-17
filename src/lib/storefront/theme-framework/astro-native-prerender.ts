@@ -16,6 +16,16 @@ import {
   storefrontContentScopedBody,
   storefrontContentScopedRead,
 } from "../service/storefront-content-read";
+import {
+  answerCollectionRead,
+  collectionReadRecordPath,
+  storefrontCollectionRead,
+} from "../collections/collection-read";
+import {
+  COLLECTIONS_SCHEMA_FILE,
+  astroCollectionSchemasSource,
+  collectionsSchemaFileContent,
+} from "../collections/astro-collection-loaders";
 import { normalizeRoutePath } from "../theme-template-routes";
 import {
   asThemeBuildOutputs,
@@ -38,7 +48,9 @@ import {
  * request carries no `x-morph-content-origin`. Morph therefore:
  *
  * - starts a loopback-only **sealed content server** in the build's own Node
- *   process, from `astro:build:start` to `astro:build:done`. It answers
+ *   process, from `astro:config:setup` to `astro:build:done`: before Astro's
+ *   content sync, which runs the content loaders (`morphLoader`,
+ *   @morph/sdk/astro) and comes before `astro:build:start`. It answers
  *   `GET /_morph/content` from the sealed `NativePrerenderContent` only,
  *   through the same `answerSealedContentRead` Start's middleware uses, and
  *   keys each read with Core's own `normalizeRoutePath`, so a page reads what
@@ -50,6 +62,16 @@ import {
  *   build from the records (`astroPrerenderRecordsFailure`), not from
  *   `astro build`'s exit code or the HTML: a Theme that catches a failed read
  *   renders its defaults and the build still exits 0.
+ *
+ * A collection read (`morph.collections`, and `morphLoader` through it) is
+ * answered by the same server from the same sealed file, and a refused one is
+ * recorded the same way. A content loader runs in the build's Node process
+ * outside any render, so the integration hands it the server's origin and
+ * the declared collections' schemas (`MORPH_COLLECTIONS_SOURCE`), and fails
+ * the build before prerendering when a collection the content config loads
+ * with `morphLoader` was not read and stored whole: Astro itself logs a
+ * loader's (or the whole content config's) failure and builds on, with an
+ * empty collection.
  *
  * A read that fails also fails its page at once (fail-fast), through the
  * adapter's own `x-astro-prerender-error` path. The two defences are each
@@ -112,6 +134,18 @@ export function astroPrerenderWorkspaceFiles(options: {
    * the prerender-content tests, which build a fixed Theme.
    */
   allowedPackages?: readonly string[];
+  /**
+   * The Theme's Morph collections: the ones its content config loads with
+   * `morphLoader` (`astroCollectionLoaders`), and the text of the source's
+   * `src/morph/collections.ts` (null when it has none), from which the
+   * loaders' schemas are made. Absent, the build expects no collection.
+   */
+  collections?: Readonly<{
+    loaders: readonly string[];
+    /** The morphLoader calls proven in the content config, by name. */
+    loaderCalls?: Readonly<Record<string, number>>;
+    declarationSource: string | null;
+  }>;
   testFaults?: AstroPrerenderTestFaults;
 }): readonly Readonly<{ path: string; content: string }>[] {
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(options.nonce)) {
@@ -127,8 +161,18 @@ export function astroPrerenderWorkspaceFiles(options: {
       content: astroBuildIntegrationSource({
         nonce: options.nonce,
         allowedPackages: options.allowedPackages,
+        expectedCollections: options.collections?.loaders ?? [],
+        expectedLoaderCalls: options.collections?.loaderCalls,
         testFaults: options.testFaults ?? {},
       }),
+    },
+    // The declared collections' field types, for the loaders' schemas: from
+    // the build's source, never a file of the Theme's.
+    {
+      path: COLLECTIONS_SCHEMA_FILE,
+      content: collectionsSchemaFileContent(
+        options.collections?.declarationSource ?? null,
+      ),
     },
     {
       path: THEME_PRERENDER_CONTENT_FILE,
@@ -213,6 +257,10 @@ export default {
 export function astroBuildIntegrationSource(options: {
   nonce: string;
   allowedPackages?: readonly string[];
+  /** The collections the content config loads with `morphLoader`. */
+  expectedCollections?: readonly string[];
+  /** How many morphLoader calls the content config was proven to make, by name. */
+  expectedLoaderCalls?: Readonly<Record<string, number>>;
   testFaults: AstroPrerenderTestFaults;
 }): string {
   const faults = options.testFaults;
@@ -265,8 +313,10 @@ const workerGuardConfigPlugin = {
   return `// Written by Morph for this build (astro-native-prerender.ts).
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const NONCE = ${JSON.stringify(options.nonce)};
 const FAIL_FAST = ${JSON.stringify(faults.failFast !== false)};
@@ -281,6 +331,17 @@ const STAMP_PATH = ${JSON.stringify(STAMP_PATH)};
 const VITE_CACHE_PREFIX = ${JSON.stringify(ASTRO_BUILD_VITE_CACHE_PREFIX)};
 const MAX_STAMP_BYTES = ${MAX_STAMP_BYTES};
 const WITHOUT_SNAPSHOT = ${JSON.stringify(NATIVE_PRERENDER_WITHOUT_SNAPSHOT)};
+const EXPECTED_COLLECTIONS = ${JSON.stringify([...new Set(options.expectedCollections ?? [])].sort())};
+// One call each unless the planner counted more (astro-collection-loaders.ts).
+const EXPECTED_LOADER_CALLS = ${JSON.stringify(
+    Object.fromEntries(
+      [...new Set(options.expectedCollections ?? [])]
+        .sort()
+        .map((name) => [name, options.expectedLoaderCalls?.[name] ?? 1]),
+    ),
+  )};
+// Where @morph/sdk/astro's morphLoader finds its source (MORPH_COLLECTIONS_SOURCE).
+const COLLECTIONS_SOURCE = Symbol.for("morph.sdk.collectionsSource");
 const VIRTUAL_ENTRY = "\\0morph-astro-prerender-entry";
 
 // Core's own key for a content path, and the one answer every content
@@ -292,6 +353,10 @@ const answerSealedContentRead = (${answerSealedContentRead.toString()});
 const storefrontContentScopedRead = (${storefrontContentScopedRead.toString()});
 const storefrontContentScopedBody = (${storefrontContentScopedBody.toString()});
 const answerSealedScopedRead = (${answerSealedScopedRead.toString()});
+// The collection reads (collection-read.ts), answered the same way.
+const storefrontCollectionRead = (${storefrontCollectionRead.toString()});
+const answerCollectionRead = (${answerCollectionRead.toString()});
+const collectionReadRecordPath = (${collectionReadRecordPath.toString()});
 
 // A page path as a URL path: Astro names prerendered pages decoded ("/關於")
 // and requests them encoded, as Astro.url.pathname is.
@@ -345,6 +410,22 @@ function startContentServer() {
     if (req.method === "GET" && url.pathname === "/_morph/content") {
       if (CONTENT_SERVER_FAULT === "http-500") {
         res.writeHead(500, { "content-type": "text/plain" }).end("content server fault");
+        return;
+      }
+      // A collection read, before the page reads: it carries no path, and
+      // is never answered with the content of "/".
+      const collectionRead = storefrontCollectionRead(url.searchParams);
+      if (collectionRead !== null) {
+        const answer = collectionRead === "invalid"
+          ? { refused: "PRERENDER_CONTENT_READ_INVALID: this content read cannot be answered" }
+          : answerCollectionRead(sealed, collectionRead);
+        if ("refused" in answer) {
+          record(REFUSED_READS, { path: collectionReadRecordPath(collectionRead), reason: answer.refused });
+          res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ refused: answer.refused }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify(answer.body));
         return;
       }
       const scopedRead = storefrontContentScopedRead(url.searchParams);
@@ -417,6 +498,10 @@ function startContentServer() {
   });
 }
 
+// Each declared collection's schema for its loader, from the field types Morph
+// wrote for this build (astro-collection-loaders.ts).
+${astroCollectionSchemasSource("root")}
+
 export function morphAstroBuild(options = {}) {
   // The project names no adapter (the wrapper config says so): every page is
   // prerendered, as \`astro build\` prerenders it outside Morph.
@@ -424,6 +509,69 @@ export function morphAstroBuild(options = {}) {
   let server = null;
   let origin = null;
   let entryHits = 0;
+  // What the content config's morphLoader calls did (MorphCollectionsSource).
+  const collections = { declared: new Map(), loaded: new Set(), failed: new Map(), stored: new Map() };
+  let schemas = {};
+
+  // The content config as Astro itself resolved it (its own observer, from
+  // the file Astro runs from): each collection as it is loaded, whatever the
+  // content config did to it after defining it. The planner's reading of
+  // the source cannot see an assignment made later.
+  async function resolvedCollections() {
+    let observed;
+    try {
+      const astroEntry = createRequire(path.join(root, "package.json")).resolve("astro/package.json");
+      const utils = await import(pathToFileURL(path.join(path.dirname(astroEntry), "dist", "content", "utils.js")).href);
+      observed = utils.globalContentConfigObserver.get();
+    } catch (error) {
+      throw new Error("COLLECTION_LOADER_UNPROVEN: Morph could not read the content config Astro resolved (" + String((error && error.message) || error) + "), so a collection loaded with morphLoader cannot be checked.");
+    }
+    if (!observed || observed.status !== "loaded" || !observed.config || !observed.config.collections) {
+      throw new Error("COLLECTION_LOADER_UNPROVEN: Astro has not resolved a content config (" + String(observed && observed.status) + "), so a collection loaded with morphLoader cannot be checked.");
+    }
+    return observed.config.collections;
+  }
+  // Every collection Morph loads must be, as resolved, what
+  // defineCollection({ loader: morphLoader("name") }) makes: a morph-loader
+  // carrying the schema Morph gave it, and no schema of the collection's own
+  // (Astro reads the collection's before the loader's). Astro wraps a
+  // loader's load when it parses the config, so which function loads is not
+  // readable here; what a load stored is compared instead (storedAsLoaded).
+  // \`only\` names the collection a running load is for.
+  async function inspectCollections(only) {
+    const resolved = await resolvedCollections();
+    if (only !== undefined && !Object.hasOwn(resolved, only)) {
+      throw new Error("COLLECTION_LOADER_UNPROVEN: morphLoader(" + JSON.stringify(only) + ") was run for a collection the content config does not export under that name.");
+    }
+    for (const key of Object.keys(resolved)) {
+      if (only !== undefined && key !== only) continue;
+      const collection = resolved[key];
+      const loader = collection && collection.loader;
+      const morph = Object.hasOwn(EXPECTED_LOADER_CALLS, key) || (loader && loader.name === "morph-loader");
+      if (!morph) continue;
+      if (!loader || typeof loader !== "object" || loader.name !== "morph-loader" || typeof loader.load !== "function" || loader.createSchema !== undefined) {
+        throw new Error("COLLECTION_LOADER_UNPROVEN: the collection " + JSON.stringify(key) + " is not loaded by morphLoader(" + JSON.stringify(key) + "); src/content.config changed it after defining it. Write each Morph collection as defineCollection({ loader: morphLoader('name') }) and leave it as defined.");
+      }
+      if (collection.schema !== undefined || loader.schema !== (Object.hasOwn(schemas, key) ? schemas[key] : undefined)) {
+        throw new Error("COLLECTION_SCHEMA_DUPLICATE: the collection " + JSON.stringify(key) + " has a schema of its own beside morphLoader, given after it was defined. Its fields are the ones src/morph/collections.ts declares; remove the schema.");
+      }
+    }
+  }
+  // What the collection's store holds once the sync is over is exactly what
+  // morphLoader's own load put there: a load wrapped around it, or anything
+  // else holding the store, added, changed or removed nothing.
+  function storedAsLoaded() {
+    for (const [name, { store, entries }] of collections.stored) {
+      const held = new Map(store.entries());
+      const same = held.size === entries.length && entries.every((entry) => {
+        const stored = held.get(entry.id);
+        return stored && stored.id === entry.id && JSON.stringify(stored.data) === JSON.stringify(entry.data);
+      });
+      if (!same) {
+        throw new Error("COLLECTION_LOADER_UNPROVEN: the collection " + JSON.stringify(name) + " does not hold the entries morphLoader stored; something else wrote to it. Write each Morph collection as defineCollection({ loader: morphLoader('name') }) and leave it as defined.");
+      }
+    }
+  }
 
   const prerenderPlugin = {
     name: "morph:astro-prerender-content",
@@ -453,12 +601,49 @@ export function morphAstroBuild(options = {}) {
   return {
     name: "morph:astro-build",
     hooks: {
-      "astro:config:setup": ({ updateConfig, addMiddleware }) => {
+      "astro:config:setup": async ({ updateConfig, addMiddleware, command }) => {
+        if (command === "build" && !server) {
+          // Before Astro's content sync, which runs the content loaders and
+          // comes before astro:build:start. Never holds the process open.
+          server = await startContentServer();
+          server.unref();
+          origin = "http://127.0.0.1:" + server.address().port;
+          schemas = await collectionSchemas();
+          // Fixed for the life of the build: Theme code, which runs in this
+          // process, cannot put another source (or origin) in its place.
+          Object.defineProperty(globalThis, COLLECTIONS_SOURCE, {
+            value: Object.freeze({
+              origin,
+              schema: (name) => (Object.hasOwn(schemas, name) ? schemas[name] : undefined),
+              declared: (name) => {
+                collections.declared.set(String(name), (collections.declared.get(String(name)) || 0) + 1);
+              },
+              inspect: (name) => inspectCollections(String(name)),
+              loaded: (name, stored) => {
+                collections.loaded.add(String(name));
+                if (stored) collections.stored.set(String(name), stored);
+              },
+              failed: (name, error) => {
+                collections.failed.set(String(name), String((error && error.message) || error));
+              },
+            }),
+            writable: false,
+            configurable: false,
+            enumerable: false,
+          });
+        }
         // Each render, prerendered ones included, runs as its own request's,
         // so @morph/sdk/astro reads the source the build names; before the
         // author's own middleware.
         addMiddleware({ order: "pre", entrypoint: path.join(root, MORPH_SDK_MIDDLEWARE) });
         updateConfig({
+          // Astro's own cache, where a build keeps the entries its loaders
+          // loaded (data-store.json): this build's, in its own workspace,
+          // never the toolchain's node_modules/.astro, which every build on
+          // the machine shares. Not the temporary Vite cache either: Astro
+          // records this path in the server bundle, and a random one would
+          // make two builds of the same input differ.
+          cacheDir: pathToFileURL(path.join(root, ".morph-astro-cache") + path.sep),
           vite: {
             resolve: { alias: morphSdkAliases },
             cacheDir: buildViteCacheDir(),
@@ -505,11 +690,39 @@ export function morphAstroBuild(options = {}) {
         } catch {
           throw new Error("ASTRO_ADAPTER_INCOMPATIBLE: " + JSON.stringify(ADAPTER_ENTRY) + " does not resolve; the project does not build with an @astrojs/cloudflare Morph can give prerendered pages their content.");
         }
-        server = await startContentServer();
-        origin = "http://127.0.0.1:" + server.address().port;
+        if (!server) {
+          server = await startContentServer();
+          server.unref();
+          origin = "http://127.0.0.1:" + server.address().port;
+        }
         if (CONTENT_SERVER_FAULT === "absent") {
           await new Promise((resolve) => server.close(resolve));
           server = null;
+        }
+        // The content sync is over. A collection the content config loads
+        // with morphLoader must have been read and stored whole: Astro logs a
+        // failed loader, or a content config it could not load, and builds on
+        // with an empty collection. A refused read is already in the record,
+        // which names the cause (failedBuildCause).
+        // Every call made is one the planner read in src/content.config: a
+        // name it did not see, or one more call of a name it did, is another
+        // module's morphLoader, whose collection may carry a schema of its own.
+        const unproven = [...collections.declared.keys()].filter((name) =>
+          !Object.hasOwn(EXPECTED_LOADER_CALLS, name) || collections.declared.get(name) !== EXPECTED_LOADER_CALLS[name]);
+        if (unproven.length > 0) {
+          throw new Error("COLLECTION_LOADER_UNPROVEN: morphLoader was called for " + unproven.map((name) => JSON.stringify(name)).join(", ") + ", in a call src/content.config does not show as defineCollection({ loader: morphLoader('name') }). Call morphLoader only there, once for each collection it defines.");
+        }
+        // What Astro loaded is what it resolved, read once more now that the
+        // sync is over; a load that was never run did not check it.
+        if (collections.declared.size > 0 || EXPECTED_COLLECTIONS.length > 0) {
+          await inspectCollections();
+          storedAsLoaded();
+        }
+        const missing = EXPECTED_COLLECTIONS.filter((name) => !collections.loaded.has(name) || collections.failed.has(name));
+        if (missing.length > 0) {
+          throw new Error("COLLECTION_NOT_LOADED: " + missing.map((name) =>
+            JSON.stringify(name) + " (" + (collections.failed.get(name) || "its loader did not run") + ")").join(", ") +
+            ". Every collection loaded with morphLoader must be read whole before pages are built.");
         }
       },
       "astro:build:done": async ({ pages }) => {
@@ -554,7 +767,12 @@ function prerenderWrapper() {
       scope.blocked.push(url.origin);
       throw new Error("morph prerender: a request to " + url.origin + " is not allowed while prerendering");
     }
-    const read = { path: url.searchParams.get("path"), outcome: "pending", status: null };
+    const collection = url.searchParams.get("collection");
+    const read = {
+      path: collection === null ? url.searchParams.get("path") : "collection:" + collection,
+      outcome: "pending",
+      status: null,
+    };
     scope.reads.push(read);
     let response;
     try {

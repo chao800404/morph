@@ -182,3 +182,81 @@ export function sealedSnapshot(
     ],
   } as never;
 }
+
+/**
+ * The collections Theme (collections v1 design §5): one declared collection,
+ * `cases`, loaded with `morphLoader`, a list page and a page per entry.
+ */
+export const COLLECTIONS_DECLARATION = `export const collections = {
+  cases: {
+    label: "案例",
+    path: "/works/[slug]",
+    fields: {
+      title: { type: "text", label: "標題" },
+      year: { type: "number", label: "年份" },
+    },
+  },
+};
+`;
+
+export const contentConfig = (
+  collections: readonly string[] = ["cases"],
+) => `import { defineCollection } from "astro:content";
+import { morphLoader } from "@morph/sdk/astro";
+
+export const collections = {
+${collections
+  .map(
+    (name) =>
+      `  ${name}: defineCollection({ loader: morphLoader(${JSON.stringify(name)}) }),`,
+  )
+  .join("\n")}
+};
+`;
+
+const WORKS_INDEX = `---
+import { getCollection } from "astro:content";
+export const prerender = true;
+const cases = await getCollection("cases");
+---
+<html><body><ul data-works>{cases.map((item) => <li data-slug={item.id}>{item.data.title}</li>)}</ul></body></html>
+`;
+
+const WORKS_PAGE = `---
+import { getCollection } from "astro:content";
+export const prerender = true;
+export async function getStaticPaths() {
+  const cases = await getCollection("cases");
+  return cases.map((item) => ({ params: { slug: item.id }, props: { item } }));
+}
+const { item } = Astro.props;
+---
+<html><body><h1 data-case>{item.data.title}</h1><p data-year>{item.data.year}</p></body></html>
+`;
+
+/** The collections Theme's files; no page of it reads page content. */
+export function collectionThemeFiles(
+  options: {
+    /** The collections the content config loads; `cases` by default. */
+    loaded?: readonly string[];
+    extra?: readonly Readonly<{ path: string; content: string }>[];
+  } = {},
+): readonly Readonly<{ path: string; content: string }>[] {
+  return astroThemeFiles({
+    pages: [],
+    plain: true,
+    extra: [
+      { path: "src/morph/collections.ts", content: COLLECTIONS_DECLARATION },
+      { path: "src/content.config.ts", content: contentConfig(options.loaded) },
+      { path: "src/pages/works/index.astro", content: WORKS_INDEX },
+      { path: "src/pages/works/[slug].astro", content: WORKS_PAGE },
+      ...(options.extra ?? []),
+    ],
+  });
+}
+
+/** The sealed entries of `cases`: `a` and `案例二`, in their list order. */
+export const SEALED_CASES = [
+  { slug: "a", data: { title: "CASE-TITLE-A", year: 2024 } },
+  { slug: "案例二", data: { title: "CASE-TITLE-二", year: 2025 } },
+] as const;

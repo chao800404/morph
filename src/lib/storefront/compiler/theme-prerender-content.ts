@@ -10,6 +10,12 @@ import {
   storefrontContentScopedRead,
   type StorefrontContentScopedRead,
 } from "../service/storefront-content-read";
+import {
+  answerCollectionRead,
+  collectionReadRecordPath,
+  storefrontCollectionRead,
+  type StorefrontCollectionsContent,
+} from "../collections/collection-read";
 import type { ThemeRouteRegistry } from "./theme-route-registry";
 import { isStaticPageRoute, themePrerenderOptions } from "./theme-prerender";
 import { THEME_PRERENDER_CONTENT_DATA_RELATIVE_PATH } from "./theme-workspace-path";
@@ -194,6 +200,13 @@ export type NativePrerenderContent = Readonly<{
    * `refusedAll` is set: every scoped read is then refused.
    */
   scoped?: SealedScopedContent;
+  /**
+   * Each collection the build's source declares, with its sealed entries
+   * (`collection-read.ts`), answered through `answerCollectionRead`. Absent
+   * from content sealed without collection data: every collection read is
+   * then refused, never answered empty.
+   */
+  collections?: StorefrontCollectionsContent;
 }>;
 
 /**
@@ -427,7 +440,12 @@ export async function createNativePrerenderContent(
         error instanceof Error ? error.message : String(error);
     }
   }
-  return { content, unavailable, scoped: { page, layout } };
+  return {
+    content,
+    unavailable,
+    scoped: { page, layout },
+    ...(snapshot.collections ? { collections: snapshot.collections } : {}),
+  };
 }
 
 /** Node preview middleware only: neither the snapshot nor this plugin belongs
@@ -442,6 +460,11 @@ export async function createNativePrerenderContent(
  * is appended with `PLATFORM_PRERENDER_PATH_NOT_SEALED`. A record already in
  * the workspace when the server starts is removed first: the workspace holds
  * Theme files, and the runner reads this record only as this prerender's.
+ *
+ * A collection read (`collection-read.ts`) is answered from the same file
+ * through `answerCollectionRead`, and refused and recorded as a page read is,
+ * under `collection:<name>`. A platform build seals no collection data, so
+ * every collection read of one is refused.
  *
  * Either way the read itself is still a 404: the record names it, never
  * answers it. Without `refusedReadsPath`, a read it cannot answer is a plain
@@ -509,6 +532,29 @@ export function themePrerenderContentPluginSource(
             res.end(JSON.stringify(storefrontContentScopedBody(scopedRead, answer.content)));
             return;
           }`;
+  // A collection read, before the page reads: it carries no `path`, and must
+  // never be answered with the content of "/".
+  const collectionRead = `const collectionRead = storefrontCollectionRead(url.searchParams);
+          if (collectionRead !== null) {
+            const answer = collectionRead === "invalid"
+              ? { refused: "PRERENDER_CONTENT_READ_INVALID: this content read cannot be answered" }
+              : answerCollectionRead(sealed, collectionRead);
+            if (req.method !== "GET" || "refused" in answer) {
+              ${
+                options.refusedReadsPath
+                  ? `if (req.method === "GET") {
+                fs.mkdirSync(path.dirname(refusedReads), { recursive: true });
+                fs.appendFileSync(refusedReads, JSON.stringify({ path: collectionReadRecordPath(collectionRead), reason: answer.refused || "not a GET" }) + "\\n");
+              }`
+                  : ""
+              }
+              res.statusCode = 404; res.end(); return;
+            }
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(JSON.stringify(answer.body));
+            return;
+          }`;
   const refuse = options.refusedReadsPath
     ? `if (req.method === "GET") {
               const reason = ${reason};
@@ -526,6 +572,9 @@ export function themePrerenderContentPluginSource(
       const storefrontContentScopedRead = (${storefrontContentScopedRead.toString()});
       const storefrontContentScopedBody = (${storefrontContentScopedBody.toString()});
       const answerSealedScopedRead = (${answerSealedScopedRead.toString()});
+      const storefrontCollectionRead = (${storefrontCollectionRead.toString()});
+      const answerCollectionRead = (${answerCollectionRead.toString()});
+      const collectionReadRecordPath = (${collectionReadRecordPath.toString()});
       server.middlewares.use((req, res, next) => {
         const address = server.httpServer?.address();
         if (!address || typeof address === "string") return next(new Error("SSG_CONTENT_SERVER_UNAVAILABLE"));
@@ -542,6 +591,7 @@ export function themePrerenderContentPluginSource(
         const origin = "http://" + host + ":" + address.port;
         const url = new URL(req.url || "/", origin);
         if (url.pathname === "/_morph/content") {
+          ${collectionRead}
           ${scopedRead}
           const pathname = url.searchParams.get("path") || "/";
           if (req.method !== "GET" || !Object.hasOwn(content, pathname)) {

@@ -48,6 +48,7 @@ import {
 import { MorphError } from "../src/index";
 import type {
   Morph,
+  MorphCollectionEntry,
   MorphLayout,
   MorphLayoutName,
   MorphLayoutReadOptions,
@@ -151,6 +152,17 @@ export const morph: Morph = {
     },
     isHidden(layout: MorphLayout, slotId: string): boolean {
       return layout._hidden.includes(slotId);
+    },
+  },
+  collections: {
+    async list(name: string): Promise<readonly MorphCollectionEntry[]> {
+      return morphForRequest().collections.list(name);
+    },
+    async get(
+      name: string,
+      slug: string,
+    ): Promise<MorphCollectionEntry | null> {
+      return morphForRequest().collections.get(name, slug);
     },
   },
   products: {

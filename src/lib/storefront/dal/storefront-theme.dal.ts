@@ -63,6 +63,15 @@ import type { StorefrontPageDocument } from "@/db/storefront.schema";
 import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
 import { storefrontThemeBuildDal } from "./storefront-theme-build.dal";
 import { serializeThemeBuildContentDocuments } from "../compiler/theme-compiler-hasher";
+import {
+  COLLECTIONS_DECLARATION_PATH,
+  parseCollectionsDeclaration,
+} from "../collections/collection-declaration";
+import {
+  assertCollectionPublishLimits,
+  projectCollectionEntries,
+  serializeThemeBuildCollections,
+} from "../collections/collection-projection";
 import { storefrontPageDocumentSchema } from "@/lib/validations/storefront-page";
 import { updateStorefrontThemeRenderPolicyInputSchema } from "@/lib/validations/storefront-theme";
 import type { z } from "zod";
@@ -4136,9 +4145,26 @@ export const storefrontThemeDal = {
           themeId: data.themeId,
           publication: contentPublication,
         });
+      // Documents only: a collection item has no render policy, and
+      // `readDocumentsForDraft` leaves it out.
       for (const { document: publicationDocument } of publicationDocuments) {
         assertRenderingModeReady(publicationDocument);
       }
+      // The collection entries this release would publish, projected by the
+      // declaration of the source revision being published: the same
+      // function and the same revision the build's own seal was projected
+      // with (design B2), so the comparison below is like for like. Over the
+      // limits, the publish fails here, before anything is written.
+      const collectionsDeclarationSource =
+        sealedFiles.find((file) => file.path === COLLECTIONS_DECLARATION_PATH)
+          ?.content ?? null;
+      const publicationCollections = projectCollectionEntries(
+        await storefrontContentPublicationDal.readCollectionEntriesForDraft({
+          publication: contentPublication,
+        }),
+        parseCollectionsDeclaration(collectionsDeclarationSource),
+      );
+      assertCollectionPublishLimits(publicationCollections);
       // A build sealed with content must be published with that content,
       // unless the build proved its artifact holds none of it: then the
       // release's own content is what runtime reads, and any content may go
@@ -4153,11 +4179,17 @@ export const storefrontThemeDal = {
             storefrontId: data.storefrontId,
             themeId: data.themeId,
             contentPublicationId: build.contentPublicationId,
+            collectionsDeclarationSource,
           });
+        // Collection entries count as the documents do: an item added,
+        // deleted, unpublished, renamed or edited since the build was sealed
+        // is other content than the build holds.
         if (
           !boundContent ||
           serializeThemeBuildContentDocuments(boundContent.documents) !==
-            serializeThemeBuildContentDocuments(publicationDocuments)
+            serializeThemeBuildContentDocuments(publicationDocuments) ||
+          serializeThemeBuildCollections(boundContent.collections) !==
+            serializeThemeBuildCollections(publicationCollections)
         ) {
           throw new Error(
             "PUBLISH_BUILD_CONTENT_MISMATCH: Build is bound to a different content snapshot. Rebuild for the selected content before publishing.",

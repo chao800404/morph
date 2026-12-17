@@ -1,6 +1,7 @@
 import type { ThemeCompilerInput } from "./theme-compiler.types";
 import type { ThemeBuildContentSnapshot } from "../dto/storefront-theme-build.dto";
 import { UNRECORDED_THEME_FRAMEWORK } from "../theme-framework/theme-framework.types";
+import { serializeThemeBuildCollections } from "../collections/collection-projection";
 
 /** Publication/item row IDs are incidental; retained content references are not. */
 export function serializeThemeBuildContentDocuments(
@@ -91,6 +92,17 @@ export function serializeCompilerInput(
             documents: serializeThemeBuildContentDocuments(
               input.contentSnapshot.documents,
             ),
+            // Only when the build's source declares a collection: a build of
+            // a source with none hashes exactly as it did before collections
+            // existed, as with `binaryFiles` below.
+            ...(input.contentSnapshot.collections &&
+            Object.keys(input.contentSnapshot.collections).length > 0
+              ? {
+                  collections: serializeThemeBuildCollections(
+                    input.contentSnapshot.collections,
+                  ),
+                }
+              : {}),
           },
         }
       : {}),

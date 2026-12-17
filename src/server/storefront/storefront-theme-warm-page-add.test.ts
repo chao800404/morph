@@ -26,6 +26,11 @@ const previewServerSelection = vi.hoisted(() => ({
 }));
 const startMock = vi.hoisted(() => vi.fn());
 
+// Draft collections are read beside the Documents; these tests mock the
+// DAL that read goes through, and are not about collections.
+vi.mock("@/lib/storefront/service/storefront-collection-preview", () => ({
+  readDraftCollections: vi.fn(async () => null),
+}));
 vi.mock("cloudflare:workers", () => ({
   env: { MORPH_THEME_PREVIEW_RUNTIME: "start" },
   waitUntil: vi.fn(),

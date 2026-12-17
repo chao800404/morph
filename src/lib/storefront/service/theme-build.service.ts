@@ -35,6 +35,24 @@ import {
   themeToolchainsForFramework,
 } from "@/lib/storefront/theme-framework/theme-toolchains";
 import { selectThemeToolchain } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
+import { COLLECTIONS_DECLARATION_PATH } from "@/lib/storefront/collections/collection-declaration";
+import type { ThemeRevisionFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
+
+/**
+ * The text of a source revision's collection declaration, or null when the
+ * revision has no such file: what a build's collection entries are projected
+ * by (design B2). Read from the immutable revision, never the workspace.
+ */
+function collectionsDeclarationSourceOf(revision: {
+  snapshot: readonly ThemeRevisionFile[];
+}): string | null {
+  const file = revision.snapshot.find(
+    (candidate) => candidate.path === COLLECTIONS_DECLARATION_PATH,
+  );
+  return file && file.encoding !== "binary" && typeof file.content === "string"
+    ? file.content
+    : null;
+}
 
 /**
  * The framework a new build records, from the site's record: none (or no
@@ -247,11 +265,22 @@ export class ThemeBuildService {
         );
 
         if (revision) {
+          // `revision` is not materialized: of one stored as blobs its
+          // snapshot is empty. The declaration is read through the store, so
+          // this hash is the one the build itself records and a Theme that
+          // declares collections reuses its builds too.
           const contentSnapshot = options.contentPublicationId
             ? await this.dal.readBuildContentSnapshot({
                 storefrontId: options.storefrontId,
                 themeId: options.themeId,
                 contentPublicationId: options.contentPublicationId,
+                collectionsDeclarationSource:
+                  await this.revisionStore.readRevisionTextFile(
+                    options.storefrontId,
+                    options.themeId,
+                    options.sourceRevisionId,
+                    COLLECTIONS_DECLARATION_PATH,
+                  ),
               })
             : undefined;
           const computed = this.materializer({
@@ -476,6 +505,11 @@ export class ThemeBuildService {
             storefrontId: build.storefrontId,
             themeId: build.themeId,
             contentPublicationId: build.contentPublicationId,
+            collectionsDeclarationSource:
+              collectionsDeclarationSourceOf(revision),
+            // The seal: a declaration that breaks the stored items fails
+            // the build here (COLLECTION_SCHEMA_BREAKING).
+            sealSourceGeneration: revision.sourceGeneration ?? null,
           })
         : undefined;
       buildInput = this.materializer({

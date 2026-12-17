@@ -58,6 +58,7 @@ export const CONTAINER_STAGE3_CHECKS = [
 
 export const ASTRO_CONTAINER_CHECKS = [
   "Editor E2E container astro-basis-ack",
+  "Editor E2E container astro-collections",
   "Editor E2E container astro-design-release",
   "Editor E2E container astro-hide",
   "Editor E2E container astro-inspector-write",

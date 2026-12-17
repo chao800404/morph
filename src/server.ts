@@ -223,18 +223,75 @@ async function handleStorefrontRequest(request: Request): Promise<Response> {
           args,
         ) as never,
     },
+    // A release's published collection entries, for morph.collections.
+    collectionPorts: {
+      getReleaseCollections: async (input) => {
+        const [{ storefrontThemeBuildDal }, { themeRevisionStore }, declaration] =
+          await Promise.all([
+            import("@/lib/storefront/dal/storefront-theme-build.dal"),
+            import("@/lib/storefront/storage/theme-storage.server"),
+            import("@/lib/storefront/collections/collection-declaration"),
+          ]);
+        return storefrontThemeBuildDal.readReleaseCollections({
+          ...input,
+          // Through the revision store: a revision stored as blobs holds no
+          // file in its D1 row.
+          readDeclarationSource: (source) =>
+            themeRevisionStore.readRevisionTextFile(
+              input.storefrontId,
+              source.themeId,
+              source.sourceRevisionId,
+              declaration.COLLECTIONS_DECLARATION_PATH,
+            ),
+        });
+      },
+    },
     // Library media referenced by the live release, served to anonymous
     // visitors. The CMS `/assets` route needs a session, which a storefront
     // visitor does not have.
     mediaPorts: {
-      listPublishedAssetKeys: (publicationId) =>
-        storefrontContentPublicationDal.listPublishedAssetKeys(publicationId),
+      listPublishedAssetKeys: async (publicationId, source) =>
+        storefrontContentPublicationDal.listPublishedAssetKeys(
+          publicationId,
+          source
+            ? { declarationSource: await releaseDeclarationSource(source) }
+            : undefined,
+        ),
     },
     // Keeps one page render's content reads on its own release (G3). The
     // signature is domain-separated from every other use of this secret.
     renderContextSecret: renderContextSecret(env),
   });
   return service.handleRequest(request);
+}
+
+// A source revision is immutable, so its declaration is kept: visitor media
+// is authorised by it on every media request of the release.
+const RELEASE_DECLARATIONS_KEPT = 4;
+const releaseDeclarations = new Map<string, string | null>();
+async function releaseDeclarationSource(source: {
+  storefrontId: string;
+  themeId: string;
+  sourceRevisionId: string;
+}): Promise<string | null> {
+  const key = `${source.storefrontId}:${source.themeId}:${source.sourceRevisionId}`;
+  if (releaseDeclarations.has(key)) return releaseDeclarations.get(key)!;
+  const [{ themeRevisionStore }, { COLLECTIONS_DECLARATION_PATH }] =
+    await Promise.all([
+      import("@/lib/storefront/storage/theme-storage.server"),
+      import("@/lib/storefront/collections/collection-declaration"),
+    ]);
+  const text = await themeRevisionStore.readRevisionTextFile(
+    source.storefrontId,
+    source.themeId,
+    source.sourceRevisionId,
+    COLLECTIONS_DECLARATION_PATH,
+  );
+  releaseDeclarations.set(key, text);
+  while (releaseDeclarations.size > RELEASE_DECLARATIONS_KEPT) {
+    releaseDeclarations.delete(releaseDeclarations.keys().next().value!);
+  }
+  return text;
 }
 
 // Loaded on first use and then kept; see keep-import.ts for why a bare

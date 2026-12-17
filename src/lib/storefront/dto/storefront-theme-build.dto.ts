@@ -4,6 +4,7 @@ import type {
   StorefrontPageDocument,
 } from "@/db/storefront.schema";
 import type { StorefrontContentPublicationItemDTO } from "./storefront-content-publication.dto";
+import type { StorefrontCollectionsContent } from "@/lib/storefront/collections/collection-read";
 import type { ThemeCompilerFile } from "@/lib/storefront/compiler/theme-compiler.types";
 import type { ThemeDependencyMap } from "@/lib/storefront/compiler/theme-dependency-policy";
 import type { ThemeFrameworkId } from "@/lib/storefront/theme-framework/theme-framework.types";
@@ -124,4 +125,12 @@ export type ThemeBuildContentSnapshot = {
     item: StorefrontContentPublicationItemDTO;
     document: StorefrontPageDocument;
   }>;
+  /**
+   * The publication's collection entries, projected by the declaration of
+   * the build's own source revision (`projectCollectionEntries`): a key for
+   * every collection that revision declares. Never in `documents`. Absent
+   * from a snapshot read without a source revision, whose collection reads
+   * are all refused.
+   */
+  collections?: StorefrontCollectionsContent;
 };

@@ -8,7 +8,10 @@ import {
   buildPreviewTokenFromHost,
   verifyBuildPreviewCapability,
 } from "./build-preview-capability";
-import { serveBuildPreviewContent } from "./build-preview-content";
+import {
+  serveBuildPreviewContent,
+  type BuildPreviewCollectionPorts,
+} from "./build-preview-content";
 
 /**
  * The outbound policy of a Build Preview container.
@@ -31,6 +34,7 @@ export type BuildPreviewEgressDeps = Readonly<{
   env: Record<string, unknown>;
   capabilityDal: StorefrontBuildPreviewCapabilityDAL;
   contentPorts: ContentRuntimePorts;
+  collectionPorts?: BuildPreviewCollectionPorts;
   /** The container id a capability's instance runs in. */
   containerIdFor(capabilityId: string): string;
   now?: Date;
@@ -138,5 +142,6 @@ export async function answerBuildPreviewEgress(
     request,
     capability: verified.capability,
     ports: deps.contentPorts,
+    collectionPorts: deps.collectionPorts,
   });
 }

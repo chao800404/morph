@@ -21,13 +21,14 @@ export type MorphErrorCode =
   | "invalid_response"
   | "response_too_large"
   | "reserved_slot"
-  // Product reads; and, checked before sending, a page read's options or a
-  // layout name (pages.get, layouts.get).
+  // Product reads; and, checked before sending, a page read's options, a
+  // layout name (pages.get, layouts.get), or a collection's name or an entry's
+  // slug (collections.list, collections.get).
   | "invalid_request"
   | "invalid_store_context";
 
 /** What was being read, or `null` for a configuration error. */
-export type MorphErrorResource = "page" | "product" | null;
+export type MorphErrorResource = "page" | "product" | "collection" | null;
 
 /**
  * The words for each code. Written here and never taken from a response, so

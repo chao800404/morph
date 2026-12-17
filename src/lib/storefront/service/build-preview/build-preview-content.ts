@@ -7,7 +7,27 @@ import {
   storefrontContentScopedBody,
   storefrontContentScopedRead,
 } from "../storefront-content-read";
+import {
+  STOREFRONT_COLLECTION_INVALID_READ,
+  answerCollectionRead,
+  storefrontCollectionRead,
+  type StorefrontCollectionsContent,
+} from "../../collections/collection-read";
 import type { VerifiedBuildPreviewCapability } from "./build-preview-capability";
+
+/** Where a Build Preview's collection reads are answered from. */
+export type BuildPreviewCollectionPorts = Readonly<{
+  /**
+   * The entries of the publication the preview shows, projected by the
+   * build's own source revision; null when there are none to read.
+   */
+  getBuildCollections(input: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    publicationId: string | null;
+  }): Promise<StorefrontCollectionsContent | null>;
+}>;
 
 /**
  * `/_morph/content` for a Build Preview.
@@ -20,11 +40,17 @@ import type { VerifiedBuildPreviewCapability } from "./build-preview-capability"
  * reads included (`storefront-content-read.ts`); only the publication it
  * reads and the caching differ — a preview's answer is private to the user
  * holding the capability, and is never stored.
+ *
+ * A collection read (`collection-read.ts`) is answered from the same
+ * publication, projected by the build's own source revision, as the build
+ * itself read it and as Core answers a release's. It is never answered as a
+ * page read: one this preview cannot answer is refused.
  */
 export async function serveBuildPreviewContent(input: {
   request: Request;
   capability: VerifiedBuildPreviewCapability;
   ports: ContentRuntimePorts;
+  collectionPorts?: BuildPreviewCollectionPorts;
 }): Promise<Response> {
   const { request, capability, ports } = input;
   const headers = {
@@ -39,6 +65,30 @@ export async function serveBuildPreviewContent(input: {
     });
   }
   const params = new URL(request.url).searchParams;
+  const collectionRead = storefrontCollectionRead(params);
+  if (collectionRead === "invalid") {
+    return new Response(
+      JSON.stringify({ error: STOREFRONT_COLLECTION_INVALID_READ }),
+      { status: 400, headers },
+    );
+  }
+  if (collectionRead) {
+    const collections =
+      (await input.collectionPorts?.getBuildCollections({
+        storefrontId: capability.storefrontId,
+        themeId: capability.themeId,
+        buildId: capability.buildId,
+        publicationId: capability.contentPublicationId,
+      })) ?? undefined;
+    const answer = answerCollectionRead({ collections }, collectionRead);
+    const refused = "refused" in answer;
+    return new Response(
+      request.method === "HEAD"
+        ? null
+        : JSON.stringify(refused ? { refused: answer.refused } : answer.body),
+      { status: refused ? 404 : 200, headers },
+    );
+  }
   const scoped = storefrontContentScopedRead(params);
   if (scoped === "invalid") {
     return new Response(

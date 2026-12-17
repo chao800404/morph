@@ -39,6 +39,12 @@ import {
   storefrontContentScopedRead,
 } from "./storefront-content-read";
 import {
+  STOREFRONT_COLLECTION_INVALID_READ,
+  answerCollectionRead,
+  storefrontCollectionRead,
+  type StorefrontCollectionsContent,
+} from "../collections/collection-read";
+import {
   signStorefrontRenderContext,
   STOREFRONT_RENDER_CONTEXT_HEADER,
   verifyStorefrontRenderContext,
@@ -435,6 +441,20 @@ export type StorefrontProductionServiceOptions = Readonly<{
   r2Bucket?: R2BucketLike;
   resolverDeps?: StorefrontHostResolverDeps;
   contentPorts?: ContentRuntimePorts;
+  /**
+   * A release's published collections, for the collection reads of
+   * `/_morph/content` (`collection-read.ts`): each collection the release's
+   * source declares with its sealed entries, or null when the release does
+   * not hold the publication the read was resolved to. Without it every
+   * collection read is refused.
+   */
+  collectionPorts?: Readonly<{
+    getReleaseCollections(input: {
+      storefrontId: string;
+      releaseId: string;
+      publicationId: string | null;
+    }): Promise<StorefrontCollectionsContent | null>;
+  }>;
   /** Required to serve published CMS media on the merchant hostname. */
   mediaPorts?: PublishedMediaPorts;
   catalogHandler?: (
@@ -838,7 +858,15 @@ export class StorefrontProductionService {
 
     // A scoped read (page-only or the shared layout) or the legacy merged
     // read, which keeps its own handling and answer unchanged.
-    const scoped = storefrontContentScopedRead(url.searchParams);
+    // A collection read carries no path and is never answered with a page's
+    // content; it is answered below, once the release is known.
+    const collectionRead = storefrontCollectionRead(url.searchParams);
+    if (collectionRead === "invalid") {
+      return errorResponse(400, STOREFRONT_COLLECTION_INVALID_READ);
+    }
+    const scoped = collectionRead
+      ? null
+      : storefrontContentScopedRead(url.searchParams);
     if (scoped === "invalid") {
       return errorResponse(400, STOREFRONT_CONTENT_INVALID_READ);
     }
@@ -880,13 +908,65 @@ export class StorefrontProductionService {
       };
     }
 
+    const releaseId = pinned ? pinned.releaseId : resolved.releaseId;
+    const publicationId = pinned
+      ? pinned.publicationId
+      : resolved.contentPublicationId;
+
+    if (collectionRead) {
+      // From the same release, and so the same publication, as the page
+      // reads of this render: pinned by the render context, else the active
+      // one. Refused, never answered empty, when the release's source does
+      // not declare the collection.
+      const collections = this.options.collectionPorts
+        ? await this.options.collectionPorts.getReleaseCollections({
+            storefrontId: resolved.storefrontId,
+            releaseId,
+            publicationId,
+          })
+        : null;
+      const answer = answerCollectionRead(
+        collections ? { collections } : {},
+        collectionRead,
+      );
+      const common = {
+        "Content-Type": "application/json; charset=utf-8",
+        ...STOREFRONT_CONTENT_EDGE_CACHE_BYPASS,
+        Vary: STOREFRONT_RENDER_CONTEXT_HEADER,
+        "X-Content-Type-Options": "nosniff",
+      };
+      if ("refused" in answer) {
+        return new Response(JSON.stringify({ refused: answer.refused }), {
+          status: 404,
+          headers: { ...common, "Cache-Control": "no-store" },
+        });
+      }
+      return new Response(
+        request.method === "HEAD" ? null : JSON.stringify(answer.body),
+        {
+          status: 200,
+          headers: {
+            ...common,
+            // As a page read: immutable within a release, private when pinned.
+            "Cache-Control": pinned
+              ? "private, no-store"
+              : "public, max-age=60, must-revalidate",
+            ETag: `"${releaseId}:collection:${collectionRead.collection}${
+              collectionRead.entry === undefined
+                ? ""
+                : `:${encodeURIComponent(collectionRead.entry)}`
+            }"`,
+          },
+        },
+      );
+    }
+
     const content = await resolveStorefrontContent({
-      publicationId: pinned ? pinned.publicationId : resolved.contentPublicationId,
+      publicationId,
       pathname: requestedPath,
       ports: this.options.contentPorts,
       ...(scoped ? { scope: scoped.scope } : {}),
     });
-    const releaseId = pinned ? pinned.releaseId : resolved.releaseId;
 
     return new Response(
       JSON.stringify(
@@ -958,6 +1038,13 @@ export class StorefrontProductionService {
       storageKey: new URL(request.url).searchParams.get("version"),
       publicationId: resolved.contentPublicationId,
       ports: this.options.mediaPorts,
+      // The release's own source: collection media is authorised by its
+      // declaration, as the release's collection reads are answered.
+      source: {
+        storefrontId: resolved.storefrontId,
+        themeId: resolved.themeId,
+        sourceRevisionId: resolved.sourceRevisionId,
+      },
     });
     // Both cases answer the same way: whether an asset exists is not something
     // an unpublished id should be able to distinguish.

@@ -58,6 +58,7 @@ function makeRevisionStore(
     createRevision: vi.fn(),
     getRevision: vi.fn(async () => revision),
     materializeRevision: vi.fn(async () => revision),
+    readRevisionTextFile: vi.fn(async () => "export const collections = {};"),
     listRevisions: vi.fn(async () => [revision]),
     rollbackToRevision: vi.fn(),
     getLatestPublishedRevision: vi.fn(async () => null),
@@ -127,6 +128,60 @@ describe("ThemeBuildService storage boundary", () => {
     );
     expect(dal.getRevision).not.toHaveBeenCalled();
     expect(dal.createBuild).not.toHaveBeenCalled();
+  });
+
+  it("reads the collections declaration for reuse identity through ThemeRevisionStore, never from the unmaterialized revision's snapshot", async () => {
+    // As a revision stored as blobs is read by `getRevision`: no file.
+    const revision = { ...makeRevision(), snapshot: [] };
+    const revisionStore = makeRevisionStore(revision);
+    const dal = {
+      readThemeFramework: vi.fn(async () => null),
+      readBuildContentSnapshot: vi.fn(async () => ({
+        publicationId: "publication-1",
+        storefrontId: "store-1",
+        themeId: "theme-1",
+        documents: [],
+        collections: {},
+      })),
+      findSucceededBuildByIdentity: vi.fn(async () =>
+        makeBuild({ id: "build-existing", status: "succeeded" }),
+      ),
+      createBuild: vi.fn(),
+    } as any;
+    const materializer = vi.fn(() => ({
+      inputHash: "hash-1",
+      compilerId: "compiler",
+      compilerVersion: "1",
+    }));
+    const service = new ThemeBuildService(
+      dal,
+      undefined,
+      materializer as any,
+      undefined,
+      revisionStore,
+    );
+
+    const result = await service.requestPreviewBuild({
+      storefrontId: "store-1",
+      themeId: "theme-1",
+      sourceRevisionId: "rev-1",
+      contentPublicationId: "publication-1",
+      reuseExisting: true,
+      compilerIdentity: { compilerId: "compiler", compilerVersion: "1" },
+    });
+
+    expect(result.id).toBe("build-existing");
+    expect(revisionStore.readRevisionTextFile).toHaveBeenCalledWith(
+      "store-1",
+      "theme-1",
+      "rev-1",
+      "src/morph/collections.ts",
+    );
+    expect(dal.readBuildContentSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        collectionsDeclarationSource: "export const collections = {};",
+      }),
+    );
   });
 
   it("materializes a queued build through ThemeRevisionStore and never calls the legacy combined DAL source reader", async () => {

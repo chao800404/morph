@@ -1,3 +1,5 @@
+import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
+import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
 import type { NativeStaticArtifact } from "./theme-framework.types";
 import {
   asThemeBuildOutputs,
@@ -272,6 +274,13 @@ export function planNativeAstroBuild(
   const reserved = refuseNativeReservedPaths(authoredFiles);
   if (reserved) return reserved;
 
+  // The collections the content config loads with morphLoader, in the one
+  // form Morph can prove (astro-collection-loaders.ts).
+  const collectionLoaders = astroCollectionLoaders(authoredFiles);
+  if (!collectionLoaders.ok) {
+    return refuseNativeBuild(collectionLoaders.code, collectionLoaders.message);
+  }
+
   // The adapter reads a wrangler.toml as readily as a .jsonc, and Morph reads
   // no TOML: its bindings would reach the build unchecked.
   if (byPath.has("wrangler.toml")) {
@@ -314,6 +323,11 @@ export function planNativeAstroBuild(
       nonce: options.nonce ?? freshNonce(),
       allowedPackages:
         options.allowedPackages ?? nativeAstroAllowedPackages([], toolchain),
+      collections: {
+        loaders: collectionLoaders.collections,
+        loaderCalls: collectionLoaders.loaderCalls,
+        declarationSource: byPath.get(COLLECTIONS_DECLARATION_PATH) ?? null,
+      },
     }),
   );
   workspaceFiles.push({

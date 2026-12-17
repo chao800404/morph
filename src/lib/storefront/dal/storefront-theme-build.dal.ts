@@ -1,5 +1,21 @@
+import {
+  parseCollectionsDeclaration,
+  type CollectionDeclaration,
+} from "../collections/collection-declaration";
+import {
+  COLLECTION_SCHEMA_BREAKING,
+  collectionSchemaUsageOf,
+  judgeCollectionSchemaChange,
+} from "../collections/collection-schema-compat";
+import { storefrontCollectionItemDal } from "./storefront-collection-item.dal";
+import type { StorefrontCollectionsContent } from "../collections/collection-read";
+import {
+  assertCollectionPublishLimits,
+  projectCollectionEntries,
+} from "../collections/collection-projection";
 import { getDb } from "@/db";
 import {
+  storefrontReleases,
   storefrontThemeBuilds,
   storefrontThemeRevisions,
   storefrontThemes,
@@ -18,6 +34,102 @@ import {
   isTerminalThemeBuildStatus,
 } from "@/lib/storefront/theme-build-status";
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+
+/** A row's accepted declaration, as far as the judge reads it; else null. */
+function acceptedCollectionDeclaration(
+  value: unknown,
+): CollectionDeclaration | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const fields = (value as { fields?: unknown }).fields;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
+    return null;
+  }
+  for (const field of Object.values(fields)) {
+    if (
+      !field ||
+      typeof field !== "object" ||
+      typeof (field as { type?: unknown }).type !== "string"
+    ) {
+      return null;
+    }
+  }
+  return value as CollectionDeclaration;
+}
+
+/**
+ * The seal's schema check (collections v1 design, B3 "建置封存"): the
+ * declaration of the source revision being built, against the declaration
+ * last accepted for each collection, by the one compatibility function the
+ * admin's writes use. Reads only; never writes `storefront_collections`.
+ *
+ * - A revision older than the accepted declaration (`sourceGeneration` below
+ *   `accepted_source_generation`) is not judged: it lacks fields added since,
+ *   and the projection leaves those out.
+ * - Otherwise a breaking change (a field's type changed, a field or option
+ *   still in use removed) fails the seal. Projected instead, values of the
+ *   old type would reach the Theme as the new one, and a removed field's
+ *   values would vanish without a word.
+ * - A collection the revision does not declare, or declares wrongly, is not
+ *   judged: it is projected out, and a read of it is refused.
+ */
+async function assertCollectionSchemasSealable(input: {
+  storefrontId: string;
+  declared: readonly CollectionDeclaration[];
+  sourceGeneration: number | null;
+}): Promise<void> {
+  if (input.declared.length === 0) return;
+  const rows = new Map(
+    (await storefrontCollectionItemDal.listCollections(input.storefrontId)).map(
+      (row) => [row.key, row],
+    ),
+  );
+  const refusals: string[] = [];
+  for (const declared of input.declared) {
+    const row = rows.get(declared.key);
+    if (!row) continue;
+    if (
+      input.sourceGeneration !== null &&
+      input.sourceGeneration < row.acceptedSourceGeneration
+    ) {
+      continue;
+    }
+    const accepted = acceptedCollectionDeclaration(row.acceptedSchema);
+    if (!accepted) {
+      refusals.push(
+        `the stored declaration of "${declared.key}" could not be read.`,
+      );
+      continue;
+    }
+    // "In use" is read only when the verdict depends on it.
+    let asked = false;
+    const first = judgeCollectionSchemaChange(accepted, declared, {
+      itemsWithField: () => ((asked = true), 0),
+      itemsWithValue: () => ((asked = true), 0),
+    });
+    const verdict = asked
+      ? judgeCollectionSchemaChange(
+          accepted,
+          declared,
+          collectionSchemaUsageOf(
+            await storefrontCollectionItemDal.listRevisionDataInUse(
+              input.storefrontId,
+              row.id,
+            ),
+          ),
+        )
+      : first;
+    if (!verdict.compatible) {
+      refusals.push(
+        `collection "${declared.key}": ${verdict.problems.map((problem) => problem.message).join(" ")}`,
+      );
+    }
+  }
+  if (refusals.length > 0) {
+    throw new Error(
+      `${COLLECTION_SCHEMA_BREAKING}: This source's src/morph/collections.ts is not compatible with the stored items; ${refusals.join(" ")} Change the declaration back, or change the items in the admin first. Nothing was built.`,
+    );
+  }
+}
 
 function mapBuildRowToDTO(
   row: typeof storefrontThemeBuilds.$inferSelect,
@@ -59,6 +171,9 @@ function mapRevisionRowToDTO(
     storefrontId: row.storefrontId,
     themeId: row.themeId,
     revisionNumber: row.revisionNumber,
+    // The workspace generation the revision was cut at: what the seal's
+    // schema check compares with a collection's accepted generation.
+    sourceGeneration: row.sourceGeneration,
     message: row.message,
     source: row.source as "manual" | "ai" | "publish" | "rollback",
     sourceManifest: (row.sourceManifest ?? null) as StorefrontThemeRevisionDTO["sourceManifest"],
@@ -68,11 +183,167 @@ function mapRevisionRowToDTO(
   };
 }
 
+/**
+ * A release's projected collections, by storefront and release. A release's
+ * publication and source revision never change, so neither does this; kept
+ * for the few releases a Worker instance answers for (the active one, and
+ * one a render is still pinned to across a publish).
+ */
+const RELEASE_COLLECTIONS_KEPT = 4;
+const releaseCollections = new Map<
+  string,
+  Readonly<{ publicationId: string; collections: StorefrontCollectionsContent }>
+>();
+
 export const storefrontThemeBuildDal = {
+  /**
+   * What a release answers a collection read with (`collection-read.ts`):
+   * the collection entries its publication sealed, projected by the
+   * declaration of the release's own source revision, through the same
+   * function its build was sealed and its publish was compared with (design
+   * B2). Never an item's draft, and never another release's content.
+   *
+   * `publicationId` is the publication the read was resolved to (the active
+   * release's, or a render context's pin); null when the release is not this
+   * storefront's or does not hold that publication.
+   */
+  async readReleaseCollections(data: {
+    storefrontId: string;
+    releaseId: string;
+    publicationId: string | null;
+    /**
+     * The text of `src/morph/collections.ts` in the release's source
+     * revision, through the revision store
+     * (`ThemeRevisionStore.readRevisionTextFile`); null when the revision has
+     * no such file. Never `getRevision().snapshot`, which is empty for a
+     * revision stored as blobs.
+     */
+    readDeclarationSource(source: {
+      themeId: string;
+      sourceRevisionId: string;
+    }): Promise<string | null>;
+  }): Promise<StorefrontCollectionsContent | null> {
+    if (!data.publicationId) return null;
+    const key = `${data.storefrontId}:${data.releaseId}`;
+    const kept = releaseCollections.get(key);
+    if (kept) {
+      return kept.publicationId === data.publicationId
+        ? kept.collections
+        : null;
+    }
+    const db = await getDb();
+    const [release] = await db
+      .select({
+        themeId: storefrontReleases.themeId,
+        sourceRevisionId: storefrontReleases.sourceRevisionId,
+        contentPublicationId: storefrontReleases.contentPublicationId,
+      })
+      .from(storefrontReleases)
+      .where(
+        and(
+          eq(storefrontReleases.id, data.releaseId),
+          eq(storefrontReleases.storefrontId, data.storefrontId),
+          isNull(storefrontReleases.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (!release || release.contentPublicationId !== data.publicationId) {
+      return null;
+    }
+    const [declarationSource, publication] = await Promise.all([
+      data.readDeclarationSource({
+        themeId: release.themeId,
+        sourceRevisionId: release.sourceRevisionId,
+      }),
+      storefrontContentPublicationDal.getById(
+        data.storefrontId,
+        data.publicationId,
+      ),
+    ]);
+    if (!publication) return null;
+    const collections = projectCollectionEntries(
+      await storefrontContentPublicationDal.readCollectionEntriesForDraft({
+        publication,
+      }),
+      parseCollectionsDeclaration(declarationSource),
+    );
+    releaseCollections.set(key, {
+      publicationId: data.publicationId,
+      collections,
+    });
+    while (releaseCollections.size > RELEASE_COLLECTIONS_KEPT) {
+      releaseCollections.delete(releaseCollections.keys().next().value!);
+    }
+    return collections;
+  },
+
+  /**
+   * The collection entries a Build Preview reads: `publicationId`'s (the
+   * content the preview shows), projected by the declaration of the build's
+   * own source revision, as the build's seal was (design B2). Null when the
+   * build is not this storefront's and Theme's, or the publication is not
+   * this storefront's; every collection read is then refused.
+   */
+  async readBuildCollections(data: {
+    storefrontId: string;
+    themeId: string;
+    buildId: string;
+    publicationId: string | null;
+    /** As `readReleaseCollections` takes it. */
+    readDeclarationSource(source: {
+      themeId: string;
+      sourceRevisionId: string;
+    }): Promise<string | null>;
+  }): Promise<StorefrontCollectionsContent | null> {
+    if (!data.publicationId) return null;
+    const build = await this.getBuildById(data.buildId);
+    if (
+      !build ||
+      build.storefrontId !== data.storefrontId ||
+      build.themeId !== data.themeId
+    ) {
+      return null;
+    }
+    const [declarationSource, publication] = await Promise.all([
+      data.readDeclarationSource({
+        themeId: build.themeId,
+        sourceRevisionId: build.sourceRevisionId,
+      }),
+      storefrontContentPublicationDal.getById(
+        data.storefrontId,
+        data.publicationId,
+      ),
+    ]);
+    if (!publication) return null;
+    return projectCollectionEntries(
+      await storefrontContentPublicationDal.readCollectionEntriesForDraft({
+        publication,
+      }),
+      parseCollectionsDeclaration(declarationSource),
+    );
+  },
+
+  /**
+   * `collectionsDeclarationSource` is the text of the build's source
+   * revision's `src/morph/collections.ts` (null when that revision has no
+   * such file): the publication's collection entries are projected by it and
+   * by nothing else (design B2). Left out, the snapshot carries no
+   * collection data and every collection read of it is refused; only a
+   * caller that validates the publication without building from it may.
+   */
   async readBuildContentSnapshot(data: {
     storefrontId: string;
     themeId: string;
     contentPublicationId?: string | null;
+    collectionsDeclarationSource?: string | null;
+    /**
+     * Given by the seal of a build (and by nothing else): the
+     * `source_generation` of the build's source revision, null when the
+     * revision records none. The revision's declaration is then judged
+     * against each collection's accepted one (design B3, "建置封存"), and a
+     * breaking change fails the seal with `COLLECTION_SCHEMA_BREAKING`.
+     */
+    sealSourceGeneration?: number | null;
   }): Promise<ThemeBuildContentSnapshot | undefined> {
     if (!data.contentPublicationId) return undefined;
     await storefrontContentPublicationDal.assertValidForRelease({
@@ -89,11 +360,39 @@ export const storefrontThemeBuildDal = {
         themeId: data.themeId,
         publication,
       });
+    if (data.collectionsDeclarationSource === undefined) {
+      return {
+        publicationId: publication.id,
+        storefrontId: publication.storefrontId,
+        themeId: data.themeId,
+        documents,
+      };
+    }
+    const declaration = parseCollectionsDeclaration(
+      data.collectionsDeclarationSource,
+    );
+    if (data.sealSourceGeneration !== undefined) {
+      await assertCollectionSchemasSealable({
+        storefrontId: data.storefrontId,
+        declared: declaration.collections.flatMap((collection) =>
+          collection.status === "valid" ? [collection.declaration] : [],
+        ),
+        sourceGeneration: data.sealSourceGeneration,
+      });
+    }
+    const collections = projectCollectionEntries(
+      await storefrontContentPublicationDal.readCollectionEntriesForDraft({
+        publication,
+      }),
+      declaration,
+    );
+    assertCollectionPublishLimits(collections);
     return {
       publicationId: publication.id,
       storefrontId: publication.storefrontId,
       themeId: data.themeId,
       documents,
+      collections,
     };
   },
 

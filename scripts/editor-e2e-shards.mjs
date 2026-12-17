@@ -133,6 +133,10 @@ export const EDITOR_SHARDS = [
     // has an exact title target under scripts/container-acceptance-targets.
     "astro-hide-acceptance.spec.ts",
     "astro-static-output.spec.ts",
+    // Collections v1 (design section 5, steps 4, 6, 8 and 9): the same file
+    // gates. Its exact test is listed in
+    // scripts/container-acceptance-targets/astro-collections.mjs.
+    "astro-collections-acceptance.spec.ts",
     "astro-list-parity.spec.ts",
     "astro-render-modes.spec.ts",
     "astro-preview-container.spec.ts",

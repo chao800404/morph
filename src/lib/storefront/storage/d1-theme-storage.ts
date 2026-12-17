@@ -1189,6 +1189,60 @@ export function createD1ThemeRevisionStore(
       }
       return materializeR2SourceRevision(revision, blobStore);
     },
+    async readRevisionTextFile(storefrontId, themeId, revisionId, path) {
+      const revision = await storefrontThemeBuildDal.getRevision(
+        storefrontId,
+        themeId,
+        revisionId,
+      );
+      if (!revision) {
+        throw new Error(
+          `SOURCE_REVISION_NOT_FOUND: Immutable source revision "${revisionId}" was not found for storefront "${storefrontId}" and theme "${themeId}".`,
+        );
+      }
+      if (!revision.sourceManifest) {
+        // The legacy snapshot holds the files themselves.
+        const file = revision.snapshot.find(
+          (candidate) => candidate.path === path,
+        );
+        return file &&
+          file.encoding !== "binary" &&
+          typeof file.content === "string"
+          ? file.content
+          : null;
+      }
+      // The whole manifest, as materialising the revision checks it: one
+      // that names a path twice does not say which blob the file is.
+      validateManifest(revision.sourceManifest);
+      const named = revision.sourceManifest.files.find(
+        (candidate) => candidate.path === path,
+      );
+      if (!named || named.encoding === "binary") return null;
+      if (!blobStore) {
+        throw new Error(
+          "R2_BUCKET_UNAVAILABLE: This source revision references immutable R2 blobs, but the source blob storage binding is not configured.",
+        );
+      }
+      // Checked as `materializeR2SourceRevision` checks every file.
+      const bytes = await blobStore.getImmutable(named.digest);
+      if (!bytes) {
+        throw new Error(
+          `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${named.digest}" for "${named.path}" is missing.`,
+        );
+      }
+      if (bytes.byteLength !== named.sizeBytes) {
+        throw new Error(
+          `SOURCE_BLOB_SIZE_MISMATCH: Immutable source blob "${named.digest}" for "${named.path}" has size ${bytes.byteLength}, expected ${named.sizeBytes}.`,
+        );
+      }
+      try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw new Error(
+          `SOURCE_BLOB_NOT_TEXT: Immutable Theme source blob "${named.digest}" for "${named.path}" is not valid UTF-8 text.`,
+        );
+      }
+    },
     listRevisions: (...args) => storefrontThemeFileDal.listRevisions(...args),
     async materializeRevisionByNumber(storefrontId, themeId, revisionNumber) {
       const target = await storefrontThemeFileDal.findRevisionByNumber(

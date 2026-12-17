@@ -30,7 +30,10 @@ import {
   type BuildPreviewCapabilityRefusal,
   type VerifiedBuildPreviewCapability,
 } from "./build-preview-capability";
-import { serveBuildPreviewContent } from "./build-preview-content";
+import {
+  serveBuildPreviewContent,
+  type BuildPreviewCollectionPorts,
+} from "./build-preview-content";
 import type { BuildPreviewServerSelection } from "./build-preview-server.factory";
 import {
   BuildPreviewInstanceUnavailableError,
@@ -61,6 +64,7 @@ export type BuildPreviewRequestDeps = Readonly<{
   readBuild(buildId: string): Promise<BuildPreviewBuildRecord | null>;
   r2Bucket: R2BucketLike | undefined;
   contentPorts: ContentRuntimePorts;
+  collectionPorts?: BuildPreviewCollectionPorts;
   server(): BuildPreviewServerSelection;
   now?: Date;
 }>;
@@ -351,6 +355,7 @@ export async function handleBuildPreviewRequest(
       request,
       capability,
       ports: deps.contentPorts,
+      collectionPorts: deps.collectionPorts,
     });
   }
 

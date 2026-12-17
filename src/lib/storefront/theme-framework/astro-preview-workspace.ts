@@ -39,6 +39,13 @@ import {
 } from "../compiler/theme-sandbox-workspace";
 import { ASTRO_PRERENDER_ENTRY } from "./astro-native-prerender";
 import {
+  COLLECTIONS_SCHEMA_FILE,
+  astroCollectionLoaders,
+  astroCollectionSchemasSource,
+  collectionsSchemaFileContent,
+} from "../collections/astro-collection-loaders";
+import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
+import {
   nativeLocalSettingsFileKind,
   nativeProjectFileWarnings,
 } from "./cloudflare-native-build";
@@ -324,6 +331,102 @@ const previewContentPlugin = ${themePreviewContentPluginSource()};
 const previewHttpHmrPlugin = ${previewHttpHmrPluginSource()};
 // The platform's copy of the Morph SDK (.morph/sdk/), by its exact names.
 const morphSdkAliases = ${themeMorphSdkAliasesSource("workspaceRoot")};
+
+// Collections (collections v1 design, "Live Preview"): the content config's
+// morphLoader reads the draft entries from this preview's own content
+// endpoint. A loader runs in this process with no request and no dev server
+// address, so the same endpoint (previewContentPlugin, the draft snapshot
+// file) is also served on a loopback port for it, and handed over as
+// @morph/sdk/astro's MORPH_COLLECTIONS_SOURCE.
+const COLLECTIONS_SOURCE = Symbol.for("morph.sdk.collectionsSource");
+const collectionsDataPath = path.join(workspaceRoot, ${JSON.stringify(THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH)});
+// Each declared collection's schema for its loader, from the field types Morph
+// wrote for this preview (astro-collection-loaders.ts).
+${astroCollectionSchemasSource("workspaceRoot", { keepUndeclared: true })}
+
+async function startCollectionsSource() {
+  // One for the life of the process: a dev server restart runs the setup
+  // again, and the source it finds is still this preview's.
+  if (globalThis[COLLECTIONS_SOURCE]) return;
+  const http = await import("node:http");
+  let handler = null;
+  previewContentPlugin.configureServer({
+    config: { root: workspaceRoot },
+    middlewares: { use: (next) => { handler = next; } },
+  });
+  const server = http.createServer((req, res) => {
+    handler(req, res, () => {
+      res.statusCode = 404;
+      res.end("Not found");
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  // Never holds the process open.
+  server.unref();
+  let schemas = await collectionSchemas();
+  let declared = 0;
+  let settled = 0;
+  // Fixed for the life of the process: Theme code, which runs in it, cannot
+  // put another source (or origin) in its place.
+  Object.defineProperty(globalThis, COLLECTIONS_SOURCE, {
+    value: Object.freeze({
+      origin: "http://127.0.0.1:" + server.address().port,
+      schema: (name) => (Object.hasOwn(schemas, name) ? schemas[name] : undefined),
+      declared: () => { declared += 1; },
+      loaded: () => { settled += 1; },
+      failed: () => { settled += 1; },
+      // For this integration: the schema file follows the workspace
+      // declaration, and a refresh is told from one that did nothing.
+      refreshSchemas: async () => { schemas = await collectionSchemas(); },
+      counts: () => ({ declared, settled }),
+    }),
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
+}
+
+// Runs the Morph loaders again when the draft snapshot file changes: a
+// content sync wrote other entries. Polled, as the dev server's own watch is:
+// a container's writes are not filesystem events.
+//
+// Astro's refreshContent does nothing, and says nothing, while the content
+// config is being loaded again, which the same content sync causes (it
+// writes a module under src/ too). So a refresh is repeated until a Morph
+// loader has run, for a few seconds at most; a later sync starts it again.
+function watchCollections(refreshContent, server) {
+  if (typeof refreshContent !== "function") return;
+  let running = false;
+  let again = false;
+  const refresh = async () => {
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      do {
+        again = false;
+        const source = globalThis[COLLECTIONS_SOURCE];
+        if (!source || source.counts().declared === 0) continue;
+        await source.refreshSchemas();
+        const before = source.counts().settled;
+        for (let attempt = 0; attempt < 40 && source.counts().settled === before; attempt += 1) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+          await refreshContent({ loaders: ["morph-loader"] });
+        }
+      } while (again);
+    } catch (error) {
+      server.config.logger.error("Morph collections could not be read again: " + ((error && error.message) || error));
+    } finally {
+      running = false;
+    }
+  };
+  fs.watchFile(collectionsDataPath, { interval: 250, persistent: false }, (current, previous) => {
+    if (current.mtimeMs !== previous.mtimeMs || current.size !== previous.size) void refresh();
+  });
+}
+
 ${
   options.locateNonce
     ? `// The locate plugin maps its edits with magic-string as the astro package
@@ -344,7 +447,9 @@ export function morphAstroPreview() {
   return {
     name: "morph:astro-preview",
     hooks: {
-      "astro:config:setup": ({ updateConfig, addMiddleware }) => {
+      "astro:config:setup": async ({ updateConfig, addMiddleware, command }) => {
+        // Before Astro's content sync, which runs the content loaders.
+        if (command === "dev") await startCollectionsSource();
         // Each render runs as its own request's, so @morph/sdk/astro reads
         // the draft source this preview names; before the author's own.
         addMiddleware({ order: "pre", entrypoint: path.join(workspaceRoot, ${JSON.stringify(THEME_MORPH_SDK_ASTRO_MIDDLEWARE)}) });
@@ -375,6 +480,9 @@ export function morphAstroPreview() {
             },
           },
         });
+      },
+      "astro:server:setup": ({ refreshContent, server }) => {
+        watchCollections(refreshContent, server);
       },
       // Runs again on every change under src/ while astro dev serves.
       ${astroRouteManifestHookSource("workspaceRoot")},
@@ -513,6 +621,22 @@ export function planAstroPreviewWorkspace(
     });
   }
 
+  // The content config's use of morphLoader, in the one form Morph can prove,
+  // as a build requires it (astro-collection-loaders.ts): a preview that ran
+  // another form would show data a build then refuses.
+  const collectionLoaders = astroCollectionLoaders(
+    input.files.filter(
+      (file): file is Extract<typeof file, { content: string }> =>
+        !isBinaryWorkspaceFile(file),
+    ),
+  );
+  if (!collectionLoaders.ok) {
+    return refuse("preview-workspace", collectionLoaders.message);
+  }
+  const collectionsDeclaration = input.files.find(
+    (file) => file.path === COLLECTIONS_DECLARATION_PATH,
+  );
+
   const workspaceRoot = "/workspace";
   const hostWorkspaceRoot = input.hostWorkspaceRoot ?? workspaceRoot;
   // Source locations and boundary candidates (L1.5a): hints for the editor,
@@ -599,6 +723,16 @@ export function planAstroPreviewWorkspace(
     {
       path: THEME_PREVIEW_CONTENT_DATA_RELATIVE_PATH,
       content: themePreviewContentDataSource(input.previewContent),
+    },
+    // The declared collections' field types, for the loaders' schemas: from
+    // the workspace draft of the declaration, never a file of the Theme's.
+    {
+      path: COLLECTIONS_SCHEMA_FILE,
+      content: collectionsSchemaFileContent(
+        collectionsDeclaration && !isBinaryWorkspaceFile(collectionsDeclaration)
+          ? collectionsDeclaration.content
+          : null,
+      ),
     },
     // D3 Hide: the guards the locate plugin applies, as Core planned them
     // with the parser; with no plan from the caller, every page unguarded
