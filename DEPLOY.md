@@ -462,6 +462,17 @@ DNS-only in-zone apex, the apex itself, mail) are fine, whereas a DNS-only CNAME
 that resolves to an in-zone proxied record, or whose in-zone target has no
 record, is refused fail-closed.
 
+**Excluding a proxied host with a no-Worker Route.** A host that must stay
+proxied for something other than this Worker (a `www` whose only job is a
+Redirect Rule) is excluded with a Workers Route for exactly `<host>/*` and
+**no Worker**: the most specific pattern wins, and a Route with no Worker
+negates the less specific wildcard
+([Routes](https://developers.cloudflare.com/workers/configuration/routing/routes/)).
+The capture check accepts only that exact form: a Route for part of the host's
+paths, one that runs another Worker, or one for a wildcard DNS name does not
+exclude it. Removing the exclusion Route makes the host drift again on the next
+read.
+
 **DNS-only CNAME chains: the conservative rule.** Cloudflare proxies a request
 if any hostname on a CNAME chain is proxied, across zones of the same account
 ([proxy status](https://developers.cloudflare.com/dns/proxy-status/#mix-proxied-and-unproxied)),

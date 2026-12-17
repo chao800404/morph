@@ -161,6 +161,29 @@ describe("the inventory: wildcard capture and the wildcard DNS record", () => {
     if (verdict.status === "drift") expect(verdict.drift[0]!.detail).toMatch(/blog\.example\.com/);
   });
 
+  it("passes a proxied host that a no-Worker Route for the whole host excludes from the wildcard", async () => {
+    // Cloudflare: a Route with no Worker negates any less specific pattern.
+    // A www redirect host stays proxied (the redirect needs it) and is
+    // excluded from the wildcard this way.
+    const state = clientZone({ extraDns: [{ id: "dns-www2", type: "AAAA", name: `www2.${APEX}`, content: "100::", proxied: true }] });
+    state.routes[ZONE]!.push({ id: "route-www2-none", pattern: `www2.${APEX}/*` });
+    const { verdict } = await verdictFor(state);
+    expect(kinds(verdict)).toEqual([]);
+    expect(verdict.status).toBe("ok");
+  });
+
+  it.each([
+    ["covers only a path of the host", (host: string) => ({ id: "route-part", pattern: `${host}/blog/*` })],
+    ["runs another Worker", (host: string) => ({ id: "route-other", pattern: `${host}/*`, script: "other-worker" })],
+    ["names a different host", (_host: string) => ({ id: "route-elsewhere", pattern: `www3.${APEX}/*` })],
+  ])("still reports a proxied host when the no-Worker Route %s", async (_label, route) => {
+    const host = `www2.${APEX}`;
+    const state = clientZone({ extraDns: [{ id: "dns-www2", type: "AAAA", name: host, content: "100::", proxied: true }] });
+    state.routes[ZONE]!.push(route(host));
+    const { verdict } = await verdictFor(state);
+    expect(kinds(verdict)).toEqual(["wildcard-captures-proxied-record"]);
+  });
+
   it("reports a proxied record whose Custom Domain belongs to another Worker, and a deeper proxied wildcard", async () => {
     const state = clientZone({
       extraDns: [
