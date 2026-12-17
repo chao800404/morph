@@ -29,8 +29,9 @@ import {
 } from "../src/lib/test-utils/astro-d3-cases";
 
 /**
- * Collections v1, design §5 steps 4, 6, 8 and 9 on a real Astro Theme in the
- * Sandbox container: the Live Preview reads drafts, a publish serves only
+ * Collections v1, design §5 steps 4, 6, 7, 8 and 9 on a real Astro Theme in
+ * the Sandbox container: the Live Preview reads drafts, Design on an entry's
+ * own page edits that entry and nothing else (PR 3), a publish serves only
  * what is marked as published, a second publish after items were added and
  * removed builds again, and a rollback serves the first release's URLs and
  * HTML again.
@@ -56,6 +57,9 @@ const HOME = "home-" + randomUUID();
 const TITLE_A = "case-a-" + randomUUID();
 const TITLE_A_EDITED = "case-a-edited-" + randomUUID();
 const TITLE_A_PREVIEWED = "case-a-previewed-" + randomUUID();
+const TITLE_A_DESIGN = "case-a-design-" + randomUUID();
+const TAGLINE = "tagline-" + randomUUID();
+const SITE_JSON = "src/data/site.json";
 const TITLE_TWO = "case-two-" + randomUUID();
 const TITLE_DRAFT = "case-draft-" + randomUUID();
 const TITLE_ADDED = "case-added-" + randomUUID();
@@ -80,14 +84,21 @@ const files = [
     content: `---
 import { morph } from "@morph/sdk/astro";
 import Hero from "../components/Hero.astro";
+import site from "../data/site.json";
 const content = await morph.pages.get("/");
 ---
 <html lang="en"><head><title>Collections</title></head>
-<body><main><div data-d3-case="intro"><Hero {...content.intro} /></div><a href="/works/">Works</a></main></body></html>`,
+<body><main><div data-d3-case="intro"><Hero {...content.intro} /></div><p data-tagline>{site.tagline}</p><a href="/works/">Works</a></main></body></html>`,
   },
+  // Design §6: a value read from a JSON file of the Theme is said to be
+  // one, and is edited in Code.
+  { path: SITE_JSON, content: JSON.stringify({ tagline: TAGLINE }) },
 ];
 
 type Written = { id: string; version: number };
+type ItemRead = {
+  item: { id: string; version: number; slug: string; data: unknown };
+};
 type Answer<T> = { success: boolean; message?: string; data?: T };
 
 const workPath = (slug: string) => `/works/${encodeURIComponent(slug)}/`;
@@ -327,6 +338,101 @@ test.describe("Astro collections", () => {
       })
       .toContain(TITLE_A_PREVIEWED);
 
+    // Design §6 (PR 3): on the home page the Content tab says the tagline
+    // comes from the Theme's JSON file, with a way to Code and no input.
+    const contentTab = () =>
+      page
+        .locator("[data-editor-inspector-panel]")
+        .getByRole("button", { name: "Content", exact: true })
+        .click();
+    await expect((await liveFrame(page)).locator("[data-tagline]")).toHaveText(
+      TAGLINE,
+      { timeout: 180_000 },
+    );
+    await contentTab();
+    const jsonHint = page.locator(`[data-collection-json-hint="${SITE_JSON}"]`);
+    await expect(jsonHint).toContainText(`這段內容來自 JSON 檔 ${SITE_JSON}`, {
+      timeout: 120_000,
+    });
+    await expect(
+      jsonHint.getByRole("button", { name: "在 Code 開啟" }),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-collection-entry-panel="/"]').getByRole("textbox"),
+    ).toHaveCount(0);
+
+    // Step 7 (PR 3, design §1 B1): Design on the entry's own page edits the
+    // entry. The address `/works/a` is the page `/works/[slug]`, which has
+    // no Document: the save is the item's new draft revision, and neither
+    // the home page's Document nor the other entry moves.
+    const templateRows = () =>
+      (
+        queryLifecycleD1(
+          STATE_DIR!,
+          "SELECT COUNT(*) AS n FROM storefront_theme_templates WHERE theme_id = ?1",
+          scope!.themeId,
+        ) as Array<{ n: number }>
+      )[0]!.n;
+    const homeBefore = theme!.draft("/");
+    const homeRowBefore = theme!.templateRow("/");
+    const templatesBefore = templateRows();
+    const twoBefore = await write<ItemRead>("getCollectionItem", {
+      id: two.id,
+    });
+    /** The case title the frame shows now, across the reloads of a sync. */
+    const shownCase = async () => {
+      try {
+        return await (
+          await liveFrame(page)
+        )
+          .locator("h1[data-case]")
+          .textContent({ timeout: 5_000 });
+      } catch {
+        return null;
+      }
+    };
+    await openEditorAt(
+      page,
+      `${theme!.editorPath("/")}&routePath=${encodeURIComponent("/works/a")}`,
+    );
+    await expect
+      .poll(shownCase, { timeout: 180_000, intervals: [2_000] })
+      .toBe(TITLE_A_PREVIEWED);
+    await expect(page.locator("[data-editor-page-not-found]")).toHaveCount(0);
+    await contentTab();
+    const entryPanel = page.locator('[data-collection-entry-panel="/works/a"]');
+    await expect(
+      entryPanel.locator('[data-collection-entry-label="cases"]'),
+    ).toHaveText("案例：a（集合資料，會影響所有顯示這筆資料的頁面）", {
+      timeout: 120_000,
+    });
+    const titleField = entryPanel.getByRole("textbox", {
+      name: "標題",
+      exact: true,
+    });
+    await expect(titleField).toHaveValue(TITLE_A_PREVIEWED);
+    await titleField.fill(TITLE_A_DESIGN);
+    await entryPanel.locator("[data-collection-entry-save]").click();
+    // The Live Preview, still on the entry's page, shows the saved draft.
+    await expect
+      .poll(shownCase, { timeout: 180_000, intervals: [2_000] })
+      .toBe(TITLE_A_DESIGN);
+    const aDesigned = await write<ItemRead>("getCollectionItem", { id: a.id });
+    expect(aDesigned.item.version).toBe(a.version + 1);
+    expect(aDesigned.item.slug).toBe("a");
+    expect(aDesigned.item.data).toEqual({ title: TITLE_A_DESIGN, year: 2024 });
+    a = { id: a.id, version: aDesigned.item.version };
+    expect(
+      (await write<ItemRead>("getCollectionItem", { id: two.id })).item,
+    ).toEqual(twoBefore.item);
+    expect((await previewed(encodeURI(`/works/${CHINESE}`))).body).toContain(
+      TITLE_TWO,
+    );
+    expect(theme!.draft("/")).toEqual(homeBefore);
+    expect(theme!.templateRow("/")).toEqual(homeRowBefore);
+    expect(templateRows()).toBe(templatesBefore);
+    await openEditorAt(page, theme!.editorPath("/"));
+
     // Step 6: release A serves the published items only.
     const first = await publishRelease();
     const sealed = await first.fetch(workPath("a"));
@@ -340,6 +446,7 @@ test.describe("Astro collections", () => {
     expect(siteA.pages.a).toEqual({ status: 200, body: sealed.body });
     expect(siteA.pages.a!.body).not.toContain(TITLE_A_EDITED);
     expect(siteA.pages.a!.body).not.toContain(TITLE_A_PREVIEWED);
+    expect(siteA.pages.a!.body).not.toContain(TITLE_A_DESIGN);
     expect(siteA.pages[CHINESE]!.status).toBe(200);
     expect(siteA.pages[CHINESE]!.body).toContain(TITLE_TWO);
     expect(siteA.pages["draft-c"]).toEqual({ status: 404, body: null });
