@@ -1,3 +1,4 @@
+import { astroDynamicPageAt } from "@/lib/storefront/compiler/astro-dynamic-page";
 import {
   staticThemePageRoutesAt,
   type ThemeRouteRecord,
@@ -49,4 +50,29 @@ export function previewFrameNavigationRoute(
 ): ThemeRouteRecord | null {
   const matches = staticThemePageRoutesAt(routes, reportedRoutePath);
   return matches.length === 1 ? matches[0]! : null;
+}
+
+/**
+ * The address the editor may follow a frame's own navigation to; null when
+ * there is none.
+ *
+ * A static page, as {@link previewFrameNavigationRoute} names it, by the
+ * registry's path. On an Astro Theme also a concrete address of one dynamic
+ * page (`/works/a` of `src/pages/works/[slug].astro`, `astroDynamicPageAt`):
+ * there the report is the frame's `location.pathname`, so it does carry the
+ * address the author opened. Kept as the frame spelt it, less a trailing
+ * slash, so `previewStructureMatchesRoute` reads the next report as this
+ * page's. Never on another framework, whose reports name route patterns.
+ */
+export function previewFrameNavigationAddress(
+  reportedRoutePath: string,
+  routes: readonly ThemeRouteRecord[],
+  framework: string | null | undefined,
+): string | null {
+  const page = previewFrameNavigationRoute(reportedRoutePath, routes);
+  if (page) return page.path;
+  if (framework !== "astro") return null;
+  return astroDynamicPageAt(routes, reportedRoutePath)
+    ? normalizeRoutePattern(reportedRoutePath)
+    : null;
 }

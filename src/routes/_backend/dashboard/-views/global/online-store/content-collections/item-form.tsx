@@ -14,6 +14,10 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  changedCollectionFields,
+  sameCollectionFieldValue,
+} from "@/lib/storefront/collections/collection-item-changes";
+import {
   COLLECTION_DECLARATION_CHANGED,
   COLLECTION_ITEM_CONFLICT,
   COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
@@ -54,38 +58,22 @@ type Answer = {
   errors?: Record<string, string[]>;
 };
 
-/** A field cleared in the form: nothing, or text with nothing in it. */
-const isBlank = (value: unknown) =>
-  value === undefined || value === null || value === "";
-
-const sameValue = (a: unknown, b: unknown) =>
-  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const sameValue = sameCollectionFieldValue;
 
 /**
- * The values a save sends: only the fields the author changed, a cleared
- * one as `null`. What is not sent is kept as stored, and is not judged
- * again by a declaration whose limits moved since. A repeated field is
- * never sent: this form cannot edit one.
+ * The values a save sends: only the fields the author changed
+ * (`changedCollectionFields`, the rule Design's entry panel shares).
  */
 export function changedCollectionItemData(
   entry: Pick<CollectionAdminEntry, "declaration">,
   loaded: CollectionItemData,
   values: Record<string, unknown>,
 ): CollectionItemData {
-  const data: CollectionItemData = {};
-  for (const [key, definition] of Object.entries(
+  return changedCollectionFields(
     entry.declaration?.fields ?? {},
-  )) {
-    if (definition.type === "array") continue;
-    const next = values[key];
-    const stored = loaded[key];
-    if (isBlank(next)) {
-      if (!isBlank(stored)) data[key] = null;
-    } else if (!sameValue(next, stored)) {
-      data[key] = next as CollectionItemData[string];
-    }
-  }
-  return data;
+    loaded,
+    values,
+  );
 }
 
 type FormState = { slug: string; values: Record<string, unknown> };

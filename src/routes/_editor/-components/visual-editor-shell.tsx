@@ -204,6 +204,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ScrubbableNumberInput } from "@/components/ui/scrubbable-number-input";
 import { Separator } from "@/components/ui/separator";
+import { astroDynamicPageAt } from "@/lib/storefront/compiler/astro-dynamic-page";
 import {
   isThemeEndpointRoute,
   type ThemeRouteRecord,
@@ -614,6 +615,7 @@ import {
   withCommittedPage,
 } from "./editor-committed-page";
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
+import { EditorCollectionEntryPanel } from "./editor-collection-entry-panel";
 import {
   EditorAssistantPanel,
   readStoredEditorAssistantPanelTab,
@@ -683,7 +685,7 @@ import {
 import { useCanonicalTemplateIdInAddress } from "./editor-route-search";
 import { contentTargetForRoutePath } from "@/lib/storefront/theme-template-routes";
 import {
-  previewFrameNavigationRoute,
+  previewFrameNavigationAddress,
   previewStructureMatchesRoute,
 } from "@/lib/storefront/editor/preview-structure-route";
 import { readRouterFramework } from "@/lib/storefront/compiler/theme-router-build-bootstrap";
@@ -2053,6 +2055,73 @@ export function VisualEditorShell({
     previousAssistantPanelTabRef.current = assistantPanelTab;
   }, [assistantPanelTab, isCommentMode, isSelectionMode]);
 
+  // Read before the page's document is decided: which page an address
+  // names (`dynamicAddressPage`) is the route registry's to say.
+  const themeFilesQuery = useQuery({
+    ...storefrontThemeFileQueries.tree(context.storefront.id, context.theme.id),
+  });
+  const themeFiles = themeFilesQuery.data?.files ?? EMPTY_THEME_FILES;
+  const workspaceFiles = useThemeWorkspaceStore((state) => state.files);
+  const effectiveThemeFiles = useMemo<StorefrontThemeFileDTO[]>(() => {
+    const serverPaths = new Set(themeFiles.map((file) => file.path));
+    return [
+      ...themeFiles.map((file) => ({
+        ...file,
+        content: workspaceFiles[file.path]?.localContent ?? file.content,
+      })),
+      ...Object.values(workspaceFiles)
+        .filter(
+          (file) =>
+            !serverPaths.has(file.path) && !isThemePublicPath(file.path),
+        )
+        .map((file) => ({
+          id: `local:${file.path}`,
+          storefrontId: context.storefront.id,
+          themeId: context.theme.id,
+          path: file.path,
+          content: file.localContent,
+          mimeType: file.path.endsWith(".css") ? "text/css" : "text/plain",
+          isEntry: false,
+          version: 1,
+          createdAt: "",
+          updatedAt: "",
+        })),
+    ];
+  }, [context.storefront.id, context.theme.id, themeFiles, workspaceFiles]);
+  /**
+   * The Theme's routes, read the way its recorded framework reads them
+   * (`themeRoutesFor`; NULL is TanStack Start), never from the file shape: a
+   * workspace can hold both Start's and Astro's. Read-only on any framework
+   * (D2); what may be written stays with Core. A framework the editor does
+   * not know has no routes here.
+   */
+  const themeRouteRegistry = useMemo<ThemeRouteRegistry>(() => {
+    const read = themeRoutesFor(context.theme.framework, effectiveThemeFiles);
+    return read.ok
+      ? read.registry
+      : { valid: false, routes: [], diagnostics: [] };
+  }, [context.theme.framework, effectiveThemeFiles]);
+  /**
+   * The dynamic page a concrete address is of, on an Astro Theme
+   * (collections v1 PR 3): `/works/a` of `src/pages/works/[slug].astro`.
+   * The editor is on such an address only by following the frame there or by
+   * a link; the page shows a collection entry, and no document is bound to
+   * the address (`addressOwnsDocument`, `pageDocument`). Null for a static
+   * page, on another framework, and while the Theme's files are not read.
+   */
+  const dynamicAddressPage = useMemo(
+    () =>
+      context.theme.framework === "astro" && search.routePath
+        ? astroDynamicPageAt(themeRouteRegistry.routes, search.routePath)
+        : null,
+    [context.theme.framework, search.routePath, themeRouteRegistry.routes],
+  );
+  /** Whether the address is a static route's, which keeps its own document. */
+  const addressOwnsDocument = Boolean(
+    search.routePath &&
+    !dynamicAddressPage &&
+    routeOwnsDocument(search.routePath),
+  );
   const activeTemplate = resolveEditorTemplate(context, search);
   /**
    * The document this page's own sections are stored in.
@@ -2065,8 +2134,8 @@ export function VisualEditorShell({
    */
   const pageTemplateId = templateAppliesToAddress(activeTemplate, search)
     ? (activeTemplate?.id ?? null)
-    : search.routePath && routeOwnsDocument(search.routePath)
-      ? routeTemplatePlaceholderId(contentTargetRoutePath(search.routePath))
+    : addressOwnsDocument
+      ? routeTemplatePlaceholderId(contentTargetRoutePath(search.routePath!))
       : null;
   const queryClient = useQueryClient();
   const [pendingRoutePath, setPendingRoutePath] = useState<string | null>(null);
@@ -3235,10 +3304,9 @@ export function VisualEditorShell({
    * composition stay. Only that pair; any other document, route or Theme
    * keys as its own id, and its inputs are rebuilt as before.
    */
-  const routeDocumentPlaceholder =
-    search.routePath && routeOwnsDocument(search.routePath)
-      ? routeTemplatePlaceholderId(contentTargetRoutePath(search.routePath))
-      : null;
+  const routeDocumentPlaceholder = addressOwnsDocument
+    ? routeTemplatePlaceholderId(contentTargetRoutePath(search.routePath!))
+    : null;
   const inspectorDocumentKey =
     routeDocumentPlaceholder &&
     pageTemplateId &&
@@ -7676,15 +7744,11 @@ export function VisualEditorShell({
     [],
   );
 
-  const themeFilesQuery = useQuery({
-    ...storefrontThemeFileQueries.tree(context.storefront.id, context.theme.id),
-  });
   const refetchThemeFiles = themeFilesQuery.refetch;
   const retryLivePreview = useCallback(() => {
     void refetchThemeFiles();
     dispatchPreviewLifecycle({ type: "manual-recovery" });
   }, [refetchThemeFiles]);
-  const themeFiles = themeFilesQuery.data?.files ?? EMPTY_THEME_FILES;
   const themeTree = themeFilesQuery.data?.tree ?? EMPTY_THEME_TREE;
   type ThemeFilesTreeQueryData = NonNullable<typeof themeFilesQuery.data>;
   const starterInitAttemptRef = useRef<string | null>(null);
@@ -7755,7 +7819,6 @@ export function VisualEditorShell({
     });
   }, [previewKey, themeFilesQuery.isError]);
 
-  const workspaceFiles = useThemeWorkspaceStore((state) => state.files);
   const activeWorkspaceKey = useThemeWorkspaceStore(
     (state) => state.activeWorkspaceKey,
   );
@@ -7921,45 +7984,6 @@ export function VisualEditorShell({
     });
   }, [context.storefront.id, context.theme.id, themeFilesQuery.data?.files]);
 
-  const effectiveThemeFiles = useMemo<StorefrontThemeFileDTO[]>(() => {
-    const serverPaths = new Set(themeFiles.map((file) => file.path));
-    return [
-      ...themeFiles.map((file) => ({
-        ...file,
-        content: workspaceFiles[file.path]?.localContent ?? file.content,
-      })),
-      ...Object.values(workspaceFiles)
-        .filter(
-          (file) =>
-            !serverPaths.has(file.path) && !isThemePublicPath(file.path),
-        )
-        .map((file) => ({
-          id: `local:${file.path}`,
-          storefrontId: context.storefront.id,
-          themeId: context.theme.id,
-          path: file.path,
-          content: file.localContent,
-          mimeType: file.path.endsWith(".css") ? "text/css" : "text/plain",
-          isEntry: false,
-          version: 1,
-          createdAt: "",
-          updatedAt: "",
-        })),
-    ];
-  }, [context.storefront.id, context.theme.id, themeFiles, workspaceFiles]);
-  /**
-   * The Theme's routes, read the way its recorded framework reads them
-   * (`themeRoutesFor`; NULL is TanStack Start), never from the file shape: a
-   * workspace can hold both Start's and Astro's. Read-only on any framework
-   * (D2); what may be written stays with Core. A framework the editor does
-   * not know has no routes here.
-   */
-  const themeRouteRegistry = useMemo<ThemeRouteRegistry>(() => {
-    const read = themeRoutesFor(context.theme.framework, effectiveThemeFiles);
-    return read.ok
-      ? read.registry
-      : { valid: false, routes: [], diagnostics: [] };
-  }, [context.theme.framework, effectiveThemeFiles]);
   /**
    * How the preview moves between pages, from the recorded framework
    * (theme-preview-navigation.ts). `document` (Astro): a page switch loads
@@ -7988,7 +8012,7 @@ export function VisualEditorShell({
       // A page switch (a Code rename among them) is still settling.
       pendingRoutePath !== null ||
       !search.routePath ||
-      !routeOwnsDocument(search.routePath)
+      !addressOwnsDocument
     ) {
       return null;
     }
@@ -8001,6 +8025,7 @@ export function VisualEditorShell({
     // gone (a publish still refuses it, against the revision it seals).
     return page.ok || page.unknown ? null : { routePath: search.routePath };
   }, [
+    addressOwnsDocument,
     context.theme.framework,
     effectiveThemeFiles,
     pendingRoutePath,
@@ -8025,10 +8050,14 @@ export function VisualEditorShell({
           template: search.template,
           templateId: search.templateId,
         },
-        { pageMissing: missingRoutePage !== null },
+        {
+          pageMissing: missingRoutePage !== null,
+          dynamicAddress: dynamicAddressPage !== null,
+        },
       ),
     [
       activeTemplate,
+      dynamicAddressPage,
       missingRoutePage,
       search.routePath,
       search.template,
@@ -8044,7 +8073,9 @@ export function VisualEditorShell({
       ? null
       : pageDocument.reason === "page-missing"
         ? `${missingRoutePage?.routePath ?? "This page"} is not a page of this Theme. Go back to Home, or restore the page in Code mode.`
-        : "this page has no content of its own yet. Edit a section on it first.";
+        : dynamicAddressPage
+          ? "this page shows a collection entry. Publish the entry in Collections, then publish the site."
+          : "this page has no content of its own yet. Edit a section on it first.";
   // Checked when the confirmation opens, so broken images are named before
   // the release goes live rather than after. Of the page's own document
   // only: a borrowed one's images are not this page's, and a route whose
@@ -8064,6 +8095,8 @@ export function VisualEditorShell({
   /** For the preview message handler, which is not rebuilt for it. */
   const themeRouteRegistryRef = useRef(themeRouteRegistry);
   themeRouteRegistryRef.current = themeRouteRegistry;
+  const themeFrameworkRef = useRef(context.theme.framework);
+  themeFrameworkRef.current = context.theme.framework;
   /**
    * Why Design may not rewrite the route file the registry names for a page
    * (a Theme with its own Start config, whose route map nothing proves yet;
@@ -8081,6 +8114,10 @@ export function VisualEditorShell({
   /** The files an Astro canvas location is checked against; see below. */
   const effectiveThemeFilesRef = useRef(effectiveThemeFiles);
   effectiveThemeFilesRef.current = effectiveThemeFiles;
+  /** A collection entry's draft was saved in Design: the preview reads it. */
+  const requestPreviewContentSync = useCallback(() => {
+    previewContentSyncRef.current?.requestSync();
+  }, []);
   const handleJumpToCodeRef = useRef(handleJumpToCode);
   handleJumpToCodeRef.current = handleJumpToCode;
   /**
@@ -8192,6 +8229,9 @@ export function VisualEditorShell({
           candidate.kind === "route" && candidate.path === search.routePath,
       );
       if (route) return route;
+      // A concrete address of a dynamic page is that page, never the page
+      // of the borrowed template the editor loaded with.
+      if (dynamicAddressPage) return dynamicAddressPage.route;
     }
     const prefix =
       activeTemplate.type === "index"
@@ -8213,16 +8253,26 @@ export function VisualEditorShell({
           (prefix === "/" ? route.path === "/" : route.path.startsWith(prefix)),
       ) ?? null
     );
-  }, [activeTemplate, search.routePath, themeRouteRegistry.routes]);
+  }, [
+    activeTemplate,
+    dynamicAddressPage,
+    search.routePath,
+    themeRouteRegistry.routes,
+  ]);
   const pendingThemeRoute = useMemo(
     () =>
       pendingRoutePath
         ? (themeRouteRegistry.routes.find(
             (route) =>
               route.kind === "route" && route.path === pendingRoutePath,
-          ) ?? null)
+          ) ??
+          // The frame's own navigation to an entry's page (`/works/a`).
+          (context.theme.framework === "astro"
+            ? (astroDynamicPageAt(themeRouteRegistry.routes, pendingRoutePath)
+                ?.route ?? null)
+            : null))
         : null,
-    [pendingRoutePath, themeRouteRegistry.routes],
+    [context.theme.framework, pendingRoutePath, themeRouteRegistry.routes],
   );
 
   // A Code Mode route rename updates the source tree asynchronously. Wait for
@@ -8300,6 +8350,9 @@ export function VisualEditorShell({
   });
   const astroBindingRoutePath =
     context.theme.framework === "astro" &&
+    // A dynamic page has no binding view (`readAstroRoute` reads static
+    // pages); what Design offers on it is its collection entry.
+    !dynamicAddressPage &&
     activeThemeRoute?.kind === "route" &&
     !isThemeEndpointRoute(activeThemeRoute)
       ? activeThemeRoute.path
@@ -8316,6 +8369,37 @@ export function VisualEditorShell({
       Number.isSafeInteger(astroBindingSourceGeneration) &&
       astroBindingSourceGeneration >= 1,
   });
+  /**
+   * The address Design reads collection and JSON sources for (collections
+   * v1 PR 3, `EditorCollectionEntryPanel`), or null. A concrete address of
+   * a dynamic Astro page (its entry), or a static Astro page whose source
+   * names a `.json` file (the JSON hint). A hint of where to ask only: Core
+   * reads the page's saved source and decides what is shown and written.
+   */
+  const collectionEntryRoutePath = useMemo(() => {
+    if (
+      context.theme.framework !== "astro" ||
+      activeThemeRoute?.kind !== "route" ||
+      isThemeEndpointRoute(activeThemeRoute) ||
+      !activeThemeRoute.sourcePath.endsWith(".astro")
+    ) {
+      return null;
+    }
+    if (dynamicAddressPage) return search.routePath ?? null;
+    if (!editorRoutePathsMatch(activeThemeRoute.path, search.routePath)) {
+      return null;
+    }
+    const source = effectiveThemeFiles.find(
+      (file) => file.path === activeThemeRoute.sourcePath,
+    )?.content;
+    return source && /\.json["']/.test(source) ? activeThemeRoute.path : null;
+  }, [
+    activeThemeRoute,
+    context.theme.framework,
+    dynamicAddressPage,
+    effectiveThemeFiles,
+    search.routePath,
+  ]);
   /**
    * For the preview message handler, which is not rebuilt for it. Only a
    * read that succeeded is a view: a re-read that failed keeps the last
@@ -17014,25 +17098,26 @@ export function VisualEditorShell({
               follow !== null &&
               pendingRoutePathRef.current === follow &&
               !editorRoutePathsMatch(searchRoutePath, follow);
-            const route =
+            const followPath =
               editorSettled || followUnderWay
-                ? previewFrameNavigationRoute(
+                ? previewFrameNavigationAddress(
                     reportedRoutePath,
                     themeRouteRegistryRef.current.routes,
+                    themeFrameworkRef.current,
                   )
                 : null;
             if (
-              route &&
-              !(followUnderWay && editorRoutePathsMatch(route.path, follow))
+              followPath !== null &&
+              !(followUnderWay && editorRoutePathsMatch(followPath, follow))
             ) {
-              frameFollowRef.current = route.path;
+              frameFollowRef.current = followPath;
               frameFollowOriginRef.current = {
                 previewKey,
                 readyRound: previewReadyRoundRef.current,
-                routePath: route.path,
+                routePath: followPath,
                 epoch: message.frameNavigationEpoch ?? null,
               };
-              setPendingRoutePath(route.path);
+              setPendingRoutePath(followPath);
             }
           }
           return;
@@ -17770,8 +17855,11 @@ export function VisualEditorShell({
         previewKey,
         // The pages the frame follow takes the editor to.
         (framePath) =>
-          previewFrameNavigationRoute(framePath, themeRouteRegistry.routes) !==
-          null,
+          previewFrameNavigationAddress(
+            framePath,
+            themeRouteRegistry.routes,
+            context.theme.framework,
+          ) !== null,
       )
     : null;
 
@@ -26589,6 +26677,22 @@ export function VisualEditorShell({
           inspectorDocumentKey={inspectorDocumentKey}
           astroDesignNotice={astroDesignNotice}
           astroContent={astroInspectorContent}
+          collectionEntry={
+            collectionEntryRoutePath !== null &&
+            // Core parses one Astro source at a time: a static page's
+            // binding view is read first.
+            (dynamicAddressPage !== null || !astroBindingsQuery.isPending) ? (
+              <EditorCollectionEntryPanel
+                key={collectionEntryRoutePath}
+                storefrontId={context.storefront.id}
+                themeId={context.theme.id}
+                routePath={collectionEntryRoutePath}
+                sourceGeneration={astroBindingSourceGeneration}
+                onOpenInCode={handleJumpToCode}
+                onSaved={requestPreviewContentSync}
+              />
+            ) : null
+          }
           style={RIGHT_PANEL_STYLE}
           sharedLayoutPaths={sharedLayoutPaths}
           sectionTemplatePaths={sectionTemplatePaths}

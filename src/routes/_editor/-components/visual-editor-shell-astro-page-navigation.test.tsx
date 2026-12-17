@@ -55,6 +55,7 @@ const getThemeEditor = vi.hoisted(() => vi.fn());
 const saveThemeFile = vi.hoisted(() => vi.fn());
 const getThemeFile = vi.hoisted(() => vi.fn());
 const getSession = vi.hoisted(() => vi.fn());
+const readCollectionEntry = vi.hoisted(() => vi.fn());
 
 vi.mock(
   "@/server/storefront/storefront-themes.serverFn",
@@ -91,6 +92,13 @@ vi.mock(
   }),
 );
 vi.mock("@/server/auth/getSession", () => ({ getSession }));
+vi.mock(
+  "@/server/storefront/storefront-collections.serverFn",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    readCollectionEntryForDesign: readCollectionEntry,
+  }),
+);
 vi.mock("@/lib/storefront/editor/preview-protocol", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   postEditorToPreviewMessage: vi.fn(),
@@ -399,6 +407,34 @@ beforeEach(() => {
   getThemeEditor.mockReset();
   getSession.mockReset();
   getSession.mockResolvedValue({ user: { id: OWNER.id } });
+  readCollectionEntry.mockReset();
+  readCollectionEntry.mockResolvedValue({
+    success: true,
+    message: "Page sources read",
+    data: {
+      status: "read",
+      sourceGeneration: 3,
+      routeFile: "src/pages/blog/[slug].astro",
+      jsonFiles: [],
+      codeOnly: [],
+      entryNotice: null,
+      entry: {
+        collection: "posts",
+        label: "文章",
+        slug: "hello",
+        writable: true,
+        readOnlyReason: null,
+        fields: [{ key: "title", definition: { type: "text", label: "標題" } }],
+        item: {
+          id: "item-1",
+          version: 2,
+          status: "active",
+          siteState: "draft",
+          data: { title: "Hello" },
+        },
+      },
+    },
+  });
   getThemeFile.mockReset();
   getThemeFile.mockResolvedValue({
     success: true,
@@ -744,19 +780,77 @@ describe("following a link the author clicks inside an Astro preview", () => {
     expect((editor as HTMLTextAreaElement).value).toBe(ABOUT_SOURCE);
   });
 
+  it("follows the frame to an entry's page of a dynamic route: that page, with no Document and its collection entry in the Content tab", async () => {
+    await routed("/");
+    const before = routeRequests().length;
+
+    // `/blog/hello` is the page `src/pages/blog/[slug].astro` at one address.
+    await linkFollowedTo("/blog/hello");
+
+    expect(searchChanges.some((next) => next.routePath === "/blog/hello")).toBe(
+      true,
+    );
+    const asked = routesAskedAfter(before);
+    expect(asked.at(-1)).toBe("/blog/hello");
+    expect(asked.slice(asked.indexOf("/blog/hello"))).not.toContain("/");
+    frameAnswers("/blog/hello");
+    report("/blog/hello");
+    await tick();
+    expect(navigationNotice()).toBeNull();
+    // The address reads as a static path, but it is not a missing page and
+    // no Document is made for it.
+    expect(document.querySelector("[data-editor-page-not-found]")).toBeNull();
+
+    const tab = screen.queryByRole("button", { name: /^Content$/ });
+    if (tab) act(() => tab.click());
+    const label = await screen.findByText(
+      "文章：hello（集合資料，會影響所有顯示這筆資料的頁面）",
+    );
+    expect(label).toBeTruthy();
+    expect(readCollectionEntry).toHaveBeenCalledWith({
+      data: {
+        themeId: "theme-1",
+        routePath: "/blog/hello",
+        expectedSourceGeneration: 3,
+      },
+    });
+    expect(
+      (screen.getByRole("textbox", { name: "標題" }) as HTMLInputElement).value,
+    ).toBe("Hello");
+    commitText();
+    await tick(400);
+    expect(updateSectionProps).not.toHaveBeenCalled();
+  });
+
+  it("a Start Theme never follows to an address of a dynamic route", async () => {
+    await routed("/", startContext);
+    fromPreview({
+      type: "morph:storefront-preview-structure",
+      nodes: [],
+      routePath: "/blog/hello",
+    });
+    await tick();
+    expect(searchChanges.some((next) => next.routePath !== undefined)).toBe(
+      false,
+    );
+    expect(readCollectionEntry).not.toHaveBeenCalled();
+  });
+
   it("does not follow to a page it does not list, and takes nothing from it", async () => {
     await routed("/");
     const before = routeRequests().length;
 
-    // A page of a dynamic route: an address no list entry names.
-    await linkFollowedTo("/blog/hello");
+    // An address no page of the Theme is at (a rest parameter or two
+    // patterns claiming one address are not followed either:
+    // `previewFrameNavigationAddress`).
+    await linkFollowedTo("/nowhere/hello");
 
     expect(searchChanges.some((next) => next.routePath !== undefined)).toBe(
       false,
     );
     expect(routesAskedAfter(before)).toEqual(["/"]);
     expect(navigationNotice()?.textContent).toContain(
-      "/blog/hello, which is not a page the editor can open",
+      "/nowhere/hello, which is not a page the editor can open",
     );
 
     locatedClick(1);
