@@ -379,7 +379,7 @@ describe("a declaration change against the accepted one (B3)", () => {
     });
     const state = overview.entries[0]!.state;
     expect(state.kind === "breaking" ? state.problems.join(" ") : "").toContain(
-      'Field "summary"',
+      "欄位「summary」已被移除或改名",
     );
     expect((await refusal(create("b"))).code).toBe(COLLECTION_READ_ONLY);
     // Changing the declaration back restores it.

@@ -129,7 +129,7 @@ export function judgeCollectionSchemaChange(
           fieldKey,
           kind: "field-removed-in-use",
           affected,
-          message: `Field "${fieldKey}" was removed or renamed, and ${affected} item(s) still hold a value for it.`,
+          message: `欄位「${fieldKey}」已被移除或改名，但仍有 ${affected} 個項目有它的值。`,
         });
       }
       continue;
@@ -139,7 +139,7 @@ export function judgeCollectionSchemaChange(
         fieldKey,
         kind: "type-changed",
         affected: usage.itemsWithField(fieldKey),
-        message: `Field "${fieldKey}" changed type from ${before.type} to ${after.type}.`,
+        message: `欄位「${fieldKey}」的型別從 ${before.type} 改成了 ${after.type}。`,
       });
       continue;
     }
@@ -150,7 +150,7 @@ export function judgeCollectionSchemaChange(
           fieldKey,
           kind: "option-removed-in-use",
           affected,
-          message: `Option "${value}" of field "${fieldKey}" was removed, and ${affected} item(s) still use it.`,
+          message: `欄位「${fieldKey}」的選項「${value}」已被移除，但仍有 ${affected} 個項目使用它。`,
         });
       }
     }
@@ -166,7 +166,7 @@ export function judgeCollectionSchemaChange(
           fieldKey,
           kind: "list-rows-changed",
           affected: usage.itemsWithField(fieldKey),
-          message: `The rows of list "${fieldKey}" changed at "${changed[0]}". Only adding a row field is accepted.`,
+          message: `清單「${fieldKey}」的列在「${changed[0]}」有變更。只接受新增列欄位。`,
         });
       }
     }

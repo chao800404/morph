@@ -197,7 +197,7 @@ describe("ContentFieldControl", () => {
     control(definition, "home");
     expect(screen.getByRole("combobox").textContent).toContain("住宅");
     control(definition, "gone");
-    expect(screen.getAllByRole("combobox")[1]?.textContent).toContain("Choose");
+    expect(screen.getAllByRole("combobox")[1]?.textContent).toContain("請選擇");
   });
 
   it("edits a link as a typed address, with no route picker", () => {
@@ -225,7 +225,7 @@ describe("ContentFieldControl", () => {
       { name: "a" },
       { name: "b" },
     ]);
-    expect(screen.getByText(/2 rows/)).toBeTruthy();
+    expect(screen.getByText(/共 2 列/)).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });

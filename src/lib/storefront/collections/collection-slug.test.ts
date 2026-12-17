@@ -121,6 +121,6 @@ describe("collectionSlugSchema", () => {
   it("refuses with the reason as the message", () => {
     const result = collectionSlugSchema.safeParse("a b");
     expect(result.success).toBe(false);
-    expect(result.error?.issues[0]?.message).toContain("letters, numbers");
+    expect(result.error?.issues[0]?.message).toContain("文字、數字與連字號");
   });
 });

@@ -1,5 +1,8 @@
 import { sealStaffPaths } from "../staff-paths";
-import { assertNoPersistedPlatformRoutes, assertNoPlatformRoutes } from "../storefront-path";
+import {
+  assertNoPersistedPlatformRoutes,
+  assertNoPlatformRoutes,
+} from "../storefront-path";
 import {
   findRemovedMappedRoutes,
   mappedRouteRemovedMessage,
@@ -740,8 +743,7 @@ function b1ClaimsForSection(
       claimsByStoredField.set(claim.field, claim);
     } else if (
       previous === null ||
-      JSON.stringify(previous.conditional) !==
-        JSON.stringify(claim.conditional)
+      JSON.stringify(previous.conditional) !== JSON.stringify(claim.conditional)
     ) {
       claimsByStoredField.set(claim.field, null);
     }
@@ -1237,8 +1239,9 @@ export async function assertShownSectionMatchesSource(args: {
   const storedRef = args.storedComponentRef;
   const files = await listThemeSourceFiles(args.storefrontId, args.themeId);
   const manifest = readComponentSourcePaths(
-    files.find((file) => normalizeThemeSourcePath(file.path) === "morph.theme.json")
-      ?.content ?? null,
+    files.find(
+      (file) => normalizeThemeSourcePath(file.path) === "morph.theme.json",
+    )?.content ?? null,
   );
   const sourcePathOf = (ref: string) =>
     normalizeThemeSourcePath(
@@ -1250,7 +1253,9 @@ export async function assertShownSectionMatchesSource(args: {
       renderedRef === storedRef ||
       (storedPath !== null &&
         storedPath ===
-          (renderedPath ? normalizeThemeSourcePath(renderedPath) : sourcePathOf(renderedRef)))
+          (renderedPath
+            ? normalizeThemeSourcePath(renderedPath)
+            : sourcePathOf(renderedRef)))
     ) {
       return;
     }
@@ -1283,7 +1288,9 @@ export async function assertShownSectionMatchesSource(args: {
     const page = astroPageAt(files, pagePath);
     if (!page.ok) {
       if (page.code === "route-missing") return;
-      throw new Error(sectionSourceRefusalMessage(false, page.code, page.reason));
+      throw new Error(
+        sectionSourceRefusalMessage(false, page.code, page.reason),
+      );
     }
     const reading = await readAstroRoute({
       binding: astroParserBindingFrom(env),
@@ -1647,7 +1654,9 @@ export async function writeTemplateDocument(args: TemplateDocumentWriteArgs) {
       if (args.selectionSourceBaseline) {
         const current = await env.DATABASE.prepare(
           "SELECT source_generation AS generation FROM storefront_themes WHERE id = ?1 AND storefront_id = ?2 AND deleted_at IS NULL",
-        ).bind(args.themeId, args.storefrontId).first<{ generation: number }>();
+        )
+          .bind(args.themeId, args.storefrontId)
+          .first<{ generation: number }>();
         if (current && current.generation !== args.sourceGeneration) {
           throw new Error(SELECTION_SOURCE_CONFLICT);
         }
@@ -2685,7 +2694,7 @@ export const storefrontThemeDal = {
     if (owned.themeFramework !== "astro") {
       return {
         status: "unsupported",
-        reason: "Collection entries are read on Astro pages only.",
+        reason: "只有 Astro 頁面可以讀取集合資料。",
       };
     }
     const before = owned.themeSourceGeneration;
@@ -2696,7 +2705,7 @@ export const storefrontThemeDal = {
     const routes = themeRoutesFor(owned.themeFramework, files);
     const notPage = {
       status: "unsupported" as const,
-      reason: `${data.routePath} is not an .astro page in the saved Theme source.`,
+      reason: `${data.routePath} 不是已儲存的 Theme 原始碼裡的 .astro 頁面。`,
     };
     if (!routes.ok || !routes.registry.valid) return notPage;
     const fixed = staticThemePageRoutesAt(
@@ -2884,13 +2893,16 @@ export const storefrontThemeDal = {
     if (isSourceAnalysisRouteStructure(template.routeStructure)) return null;
     const structure = template.routeStructure;
     const routeOwnsOrder =
-      structure && (structure.hasContentImport || structure.sections.length > 0);
+      structure &&
+      (structure.hasContentImport || structure.sections.length > 0);
     if (structure?.diagnostics.length) return null;
     if (routeOwnsOrder) {
       const boundIds = new Set(
         structure.sections.map((section) => section.slotId),
       );
-      if (template.document.sections.some((section) => !boundIds.has(section.id))) {
+      if (
+        template.document.sections.some((section) => !boundIds.has(section.id))
+      ) {
         return null;
       }
     }
@@ -3223,10 +3235,15 @@ export const storefrontThemeDal = {
     // source edit after this read cannot race through the preliminary check.
     const selectedSource = await env.DATABASE.prepare(
       "SELECT source_generation AS generation FROM storefront_themes WHERE id = ?1 AND storefront_id = ?2 AND deleted_at IS NULL",
-    ).bind(data.themeId, data.storefrontId).first<{ generation: number }>();
+    )
+      .bind(data.themeId, data.storefrontId)
+      .first<{ generation: number }>();
     if (!selectedSource) return null;
-    if (!Number.isSafeInteger(data.expectedSourceGeneration) ||
-      data.expectedSourceGeneration < 1 || selectedSource.generation !== data.expectedSourceGeneration) {
+    if (
+      !Number.isSafeInteger(data.expectedSourceGeneration) ||
+      data.expectedSourceGeneration < 1 ||
+      selectedSource.generation !== data.expectedSourceGeneration
+    ) {
       throw new Error(SELECTION_SOURCE_CONFLICT);
     }
 
@@ -3251,7 +3268,10 @@ export const storefrontThemeDal = {
     // anything is read or written. Showing a section is not judged here.
     if (
       data.props.enabled === false &&
-      !(capability.ok && (capability.via === "start" || capability.via === "astro"))
+      !(
+        capability.ok &&
+        (capability.via === "start" || capability.via === "astro")
+      )
     ) {
       throw sectionHideRefusal(
         "framework-not-supported",
@@ -3500,8 +3520,8 @@ export const storefrontThemeDal = {
           themeCapabilities,
         ),
         requestedFields: [
-        ...Object.keys(restProps),
-        ...(data.resetProps ?? []),
+          ...Object.keys(restProps),
+          ...(data.resetProps ?? []),
         ],
         claimsByStoredField: b1Claims,
         storedProps:
@@ -3527,7 +3547,9 @@ export const storefrontThemeDal = {
       ]) {
         const type = declared?.[key]?.type;
         if (type && ASTRO_DEFERRED_TYPES.has(type)) {
-          throw new Error(`${INVALID_CONTENT_FIELD_ERROR}:${key}:deferred-type`);
+          throw new Error(
+            `${INVALID_CONTENT_FIELD_ERROR}:${key}:deferred-type`,
+          );
         }
       }
     }
@@ -4191,8 +4213,9 @@ export const storefrontThemeDal = {
     // other carried revision) goes live only with the next Theme publish,
     // and answering "already published" here would leave it out for as long
     // as this page, the layout and the build stay as they are.
-    let carriedPublication: Awaited<ReturnType<typeof resolvePublication>> | null =
-      null;
+    let carriedPublication: Awaited<
+      ReturnType<typeof resolvePublication>
+    > | null = null;
     let carriesNewContent = false;
     if (alreadyLive && activeRelease?.contentPublicationId) {
       carriedPublication = await resolvePublication();
@@ -4320,9 +4343,7 @@ export const storefrontThemeDal = {
         })
       ) {
         const refused = nativeProductionAdmission(
-          build.manifestJson as Parameters<
-            typeof nativeProductionAdmission
-          >[0],
+          build.manifestJson as Parameters<typeof nativeProductionAdmission>[0],
         );
         if (refused) throw new Error(refused.message);
       }
@@ -4847,7 +4868,9 @@ export const storefrontThemeDal = {
           data.themeId,
           sourceRevisionId,
           themeBuildId,
-          staticSite || nativePages ? sealedId : (contentPublication?.id ?? null),
+          staticSite || nativePages
+            ? sealedId
+            : (contentPublication?.id ?? null),
           // Stored as the release's metadata so the history can show what a
           // person wrote instead of only an id fragment and a timestamp.
           staticSite

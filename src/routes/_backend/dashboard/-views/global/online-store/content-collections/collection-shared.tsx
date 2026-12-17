@@ -103,9 +103,9 @@ export function CollectionStateNotice({
           ? [
               `${state.error.message}${
                 state.error.line
-                  ? ` (line ${state.error.line}${
-                      state.error.column ? `, column ${state.error.column}` : ""
-                    })`
+                  ? `（第 ${state.error.line} 行${
+                      state.error.column ? `，第 ${state.error.column} 欄` : ""
+                    }）`
                   : ""
               }`,
             ]

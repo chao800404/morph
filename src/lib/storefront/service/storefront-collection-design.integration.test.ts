@@ -365,7 +365,7 @@ describe("what Design reads for a page of one entry", () => {
     );
     expect(read).toMatchObject({ status: "read", entry: null });
     if (read.status !== "read") throw new Error("not read");
-    expect(read.entryNotice).toMatch(/active Theme/);
+    expect(read.entryNotice).toMatch(/啟用中的 Theme/);
   });
 });
 

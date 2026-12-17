@@ -28,7 +28,7 @@ export default function CollectionItemCreate() {
     enabled: params !== null,
   });
   if (!params)
-    return <RouteSurfaceMessage>Choose a collection first</RouteSurfaceMessage>;
+    return <RouteSurfaceMessage>請先選擇一個集合</RouteSurfaceMessage>;
   if (query.isPending) return <RouteSurfacePending />;
   const listed = query.data?.success ? query.data.data : null;
   if (!listed)

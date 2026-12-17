@@ -120,13 +120,13 @@ async function assertCollectionSchemasSealable(input: {
       : first;
     if (!verdict.compatible) {
       refusals.push(
-        `collection "${declared.key}": ${verdict.problems.map((problem) => problem.message).join(" ")}`,
+        `集合「${declared.key}」：${verdict.problems.map((problem) => problem.message).join("")}`,
       );
     }
   }
   if (refusals.length > 0) {
     throw new Error(
-      `${COLLECTION_SCHEMA_BREAKING}: This source's src/morph/collections.ts is not compatible with the stored items; ${refusals.join(" ")} Change the declaration back, or change the items in the admin first. Nothing was built.`,
+      `${COLLECTION_SCHEMA_BREAKING}: 這份原始碼的 src/morph/collections.ts 與已儲存的項目不相容。${refusals.join("")}請把宣告改回來，或先在後台修改項目。這次沒有建置。`,
     );
   }
 }
@@ -176,7 +176,8 @@ function mapRevisionRowToDTO(
     sourceGeneration: row.sourceGeneration,
     message: row.message,
     source: row.source as "manual" | "ai" | "publish" | "rollback",
-    sourceManifest: (row.sourceManifest ?? null) as StorefrontThemeRevisionDTO["sourceManifest"],
+    sourceManifest: (row.sourceManifest ??
+      null) as StorefrontThemeRevisionDTO["sourceManifest"],
     snapshot: (row.snapshot ?? []) as StorefrontThemeRevisionDTO["snapshot"],
     createdBy: row.createdBy,
     createdAt: row.createdAt,

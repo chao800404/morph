@@ -244,7 +244,7 @@ export function ContentFieldControl({
               aria-label={label}
               data-content-field={name}
             >
-              <SelectValue placeholder="Choose" />
+              <SelectValue placeholder="請選擇" />
             </InspectorSelectTrigger>
             <InspectorSelectContent>
               {definition.options.map((option) => (
@@ -295,8 +295,7 @@ export function ContentFieldControl({
       return (
         <InspectorField label={label}>
           <p className={inspectorFieldHintClassName} data-content-field={name}>
-            {rows === 1 ? "1 row" : `${rows} rows`}. A repeated field cannot be
-            edited in this form yet.
+            {`共 ${rows} 列。重複欄位目前無法在這個表單編輯。`}
           </p>
         </InspectorField>
       );

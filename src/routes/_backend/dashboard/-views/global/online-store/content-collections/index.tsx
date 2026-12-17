@@ -107,7 +107,7 @@ function CollectionChooser({ unknown }: { unknown?: string }) {
           <AlertDescription>
             {overview.fileError.message}
             {overview.fileError.line
-              ? ` (line ${overview.fileError.line})`
+              ? `（第 ${overview.fileError.line} 行）`
               : ""}
           </AlertDescription>
         </Alert>

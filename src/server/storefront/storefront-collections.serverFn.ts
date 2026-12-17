@@ -48,6 +48,9 @@ import {
  * Pages are. Input is parsed with `parseInput`, never in a throwing
  * validator; the actor is the session's user. Which declaration is read,
  * and what a collection can do under it, is the service's rule (B4).
+ *
+ * Every message a person reads is Traditional Chinese; the `error` codes
+ * are English and are what callers branch on.
  */
 
 /** A refusal or a refused batch, as the failure the admin renders. */
@@ -65,10 +68,10 @@ function answer(scope: string, error: unknown, code: string, fallback: string) {
     });
   }
   if (conflict === COLLECTION_ITEM_SLUG_TAKEN) {
-    return fail("Another item of this collection already uses this slug.", {
+    return fail("這個集合已有其他項目使用這個網址代稱。", {
       error: COLLECTION_ITEM_SLUG_TAKEN,
       errors: {
-        slug: ["Choose a slug no other item of this collection uses."],
+        slug: ["請輸入這個集合裡沒有其他項目使用的網址代稱。"],
       },
     });
   }
@@ -80,8 +83,7 @@ function answer(scope: string, error: unknown, code: string, fallback: string) {
   return failure(scope, error, code, fallback);
 }
 
-const noStorefront = () =>
-  fail("Create an online storefront first", { error: "NOT_FOUND" });
+const noStorefront = () => fail("請先建立線上商店。", { error: "NOT_FOUND" });
 
 /** The collections the sidebar and the chooser list, with their state. */
 export const listContentCollections = createServerFn({ method: "POST" })
@@ -90,7 +92,7 @@ export const listContentCollections = createServerFn({ method: "POST" })
     try {
       const storefront = await storefrontPageDal.activeStorefront();
       if (!storefront) {
-        return ok("Collections fetched", {
+        return ok("已取得集合", {
           storefrontId: null,
           themeId: null,
           file: "absent" as const,
@@ -101,7 +103,7 @@ export const listContentCollections = createServerFn({ method: "POST" })
       const overview = await storefrontCollectionService.overview(
         storefront.id,
       );
-      return ok("Collections fetched", {
+      return ok("已取得集合", {
         storefrontId: storefront.id,
         themeId: overview.themeId,
         file: overview.file,
@@ -117,7 +119,7 @@ export const listContentCollections = createServerFn({ method: "POST" })
         "List content collections error",
         error,
         "LIST_FAILED",
-        "Failed to fetch collections",
+        "無法取得集合",
       );
     }
   });
@@ -138,9 +140,9 @@ export const listCollectionItems = createServerFn({ method: "POST" })
         data,
       );
       if (!listed.entry) {
-        return fail("Collection not found", { error: COLLECTION_NOT_FOUND });
+        return fail("找不到這個集合。", { error: COLLECTION_NOT_FOUND });
       }
-      return ok("Items fetched", {
+      return ok("已取得項目", {
         storefrontId: storefront.id,
         themeId: listed.overview.themeId,
         collection: listed.entry,
@@ -152,7 +154,7 @@ export const listCollectionItems = createServerFn({ method: "POST" })
         "List collection items error",
         error,
         "LIST_FAILED",
-        "Failed to fetch items",
+        "無法取得項目",
       );
     }
   });
@@ -170,19 +172,19 @@ export const getCollectionItem = createServerFn({ method: "POST" })
         input.data.id,
       );
       return found
-        ? ok("Item fetched", {
+        ? ok("已取得項目", {
             storefrontId: storefront.id,
             themeId: found.overview.themeId,
             collection: found.entry,
             item: found.item,
           })
-        : fail("Item not found", { error: "NOT_FOUND" });
+        : fail("找不到這個項目。", { error: "NOT_FOUND" });
     } catch (error) {
       return failure(
         "Get collection item error",
         error,
         "GET_FAILED",
-        "Failed to fetch item",
+        "無法取得項目",
       );
     }
   });
@@ -201,16 +203,13 @@ export const createCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         { ...input.data, createdBy: context.user.id },
       );
-      return ok(
-        input.data.publish ? "Item marked as published" : "Draft saved",
-        created,
-      );
+      return ok(input.data.publish ? "已標記為發布" : "草稿已儲存", created);
     } catch (error) {
       return answer(
         "Create collection item error",
         error,
         "CREATE_FAILED",
-        "Failed to create item",
+        "無法新增項目",
       );
     }
   });
@@ -227,16 +226,13 @@ export const saveCollectionItem = createServerFn({ method: "POST" })
         ...input.data,
         createdBy: context.user.id,
       });
-      return ok(
-        input.data.publish ? "Item marked as published" : "Draft saved",
-        saved,
-      );
+      return ok(input.data.publish ? "已標記為發布" : "草稿已儲存", saved);
     } catch (error) {
       return answer(
         "Save collection item error",
         error,
         "UPDATE_FAILED",
-        "Failed to save item",
+        "無法儲存項目",
       );
     }
   });
@@ -255,13 +251,13 @@ export const unpublishCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         { ...input.data, archive: false, createdBy: context.user.id },
       );
-      return ok("Item marked as unpublished", result);
+      return ok("已標記為下架", result);
     } catch (error) {
       return answer(
         "Unpublish collection item error",
         error,
         "UPDATE_FAILED",
-        "Failed to unpublish item",
+        "無法下架項目",
       );
     }
   });
@@ -280,13 +276,13 @@ export const deleteCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         { ...input.data, archive: true, createdBy: context.user.id },
       );
-      return ok("Item deleted", result);
+      return ok("項目已移到垃圾桶", result);
     } catch (error) {
       return answer(
         "Delete collection item error",
         error,
         "DELETE_FAILED",
-        "Failed to delete item",
+        "無法刪除項目",
       );
     }
   });
@@ -359,13 +355,13 @@ export const deleteRemovedContentCollection = createServerFn({ method: "POST" })
         storefront.id,
         input.data,
       );
-      return ok("Collection deleted", result);
+      return ok("集合已刪除", result);
     } catch (error) {
       return answer(
         "Delete content collection error",
         error,
         "DELETE_FAILED",
-        "Failed to delete collection",
+        "無法刪除集合",
       );
     }
   });
@@ -401,18 +397,17 @@ export const readCollectionEntryForDesign = createServerFn({ method: "POST" })
       );
       switch (read.status) {
         case "read":
-          return ok("Page sources read", read);
+          return ok("已讀取頁面的資料來源", read);
         case "not-found":
-          return fail("Storefront theme not found", { error: "NOT_FOUND" });
+          return fail("找不到這個 Theme。", { error: "NOT_FOUND" });
         case "stale":
           return fail(COLLECTION_SOURCE_STALE_MESSAGE, {
             error: COLLECTION_SOURCE_STALE,
           });
         case "unconfirmable":
-          return fail(
-            "This page's source could not be confirmed now. Try again.",
-            { error: "COLLECTION_ENTRY_UNCONFIRMED" },
-          );
+          return fail("目前無法確認這個頁面的原始碼，請再試一次。", {
+            error: "COLLECTION_ENTRY_UNCONFIRMED",
+          });
         case "unsupported":
           return fail(read.reason, { error: "COLLECTION_ENTRY_UNAVAILABLE" });
       }
@@ -421,7 +416,7 @@ export const readCollectionEntryForDesign = createServerFn({ method: "POST" })
         "Read collection entry for Design error",
         error,
         "GET_FAILED",
-        "Failed to read this page's sources",
+        "無法讀取這個頁面的資料來源",
       );
     }
   });
@@ -447,13 +442,13 @@ export const updateCollectionItemFields = createServerFn({ method: "POST" })
         { ...input.data, createdBy: context.user.id },
         designPorts,
       );
-      return ok("Draft saved", saved);
+      return ok("草稿已儲存", saved);
     } catch (error) {
       return answer(
         "Update collection item fields error",
         error,
         "UPDATE_FAILED",
-        "Failed to save this entry",
+        "無法儲存這筆資料",
       );
     }
   });

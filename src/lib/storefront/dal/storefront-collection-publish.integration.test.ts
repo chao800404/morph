@@ -748,7 +748,9 @@ describe("a publication's collection items", () => {
         sealSourceGeneration: 1,
       });
       await expect(typeChanged).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
-      await expect(typeChanged).rejects.toThrow('Field "title" changed type');
+      await expect(typeChanged).rejects.toThrow(
+        "欄位「title」的型別從 text 改成了",
+      );
 
       // `cover` holds a value in an item's current revisions.
       const removedInUse = sealedSnapshotOf(site, build.buildId, {
@@ -756,7 +758,7 @@ describe("a publication's collection items", () => {
         sealSourceGeneration: 1,
       });
       await expect(removedInUse).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
-      await expect(removedInUse).rejects.toThrow('Field "cover" was removed');
+      await expect(removedInUse).rejects.toThrow("欄位「cover」已被移除或改名");
     });
 
     it("seals a source that removes a field nothing in use holds, or adds one", async () => {

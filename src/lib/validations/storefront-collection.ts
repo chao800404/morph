@@ -6,14 +6,14 @@ import { utf8ByteLength } from "@/lib/storefront/collections/collection-slug";
 /** A collection's key as the Theme declares it (`cases`). */
 export const collectionKeySchema = z
   .string()
-  .refine(isCollectionKey, { message: "Unknown collection" });
+  .refine(isCollectionKey, { message: "找不到這個集合。" });
 
 /**
  * The slug as typed. Its rule (NFC, characters, byte length) is applied by
  * the service, which answers the reason as a field error; here it is only
  * bounded so an oversized input is refused before any work.
  */
-const slugInputSchema = z.string().min(1, "Enter a slug.").max(1_024);
+const slugInputSchema = z.string().min(1, "請輸入網址代稱。").max(1_024);
 
 export const MAX_COLLECTION_ITEM_DATA_BYTES = 512 * 1024;
 
@@ -31,7 +31,7 @@ const itemDataSchema = z
   .refine(
     (data) =>
       utf8ByteLength(JSON.stringify(data)) <= MAX_COLLECTION_ITEM_DATA_BYTES,
-    { message: "The item is too large to save." },
+    { message: "這個項目的內容太大，無法儲存。" },
   );
 
 /** Every item write names the draft revision `version` its caller read. */
@@ -103,7 +103,7 @@ const designRouteInputSchema = z.object({
     .min(1)
     .max(512)
     .refine((path) => path.startsWith("/") && !path.startsWith("//"), {
-      message: "Not a page address.",
+      message: "這不是頁面網址。",
     }),
   expectedSourceGeneration: z.number().int().min(1),
 });
@@ -113,7 +113,7 @@ export const readCollectionEntryForDesignInputSchema = designRouteInputSchema;
 export const updateCollectionItemFieldsInputSchema =
   designRouteInputSchema.extend({
     fields: itemDataSchema.refine((data) => Object.keys(data).length > 0, {
-      message: "Send at least one field.",
+      message: "至少要送出一個欄位。",
     }),
     expectedDraftVersion: expectedDraftVersionSchema,
   });

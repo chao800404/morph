@@ -104,7 +104,7 @@ describe("parseCollectionsDeclaration", () => {
     expect(news).toMatchObject({ status: "invalid" });
     expect(
       news?.status === "invalid" ? news.diagnostics.join(" ") : "",
-    ).toContain('Invalid field "body"');
+    ).toContain("欄位「body」的定義無效");
   });
 
   it.each([
