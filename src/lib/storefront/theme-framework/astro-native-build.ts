@@ -1,5 +1,6 @@
 import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
+import type { StorefrontCollectionsContent } from "../collections/collection-read";
 import type { NativeStaticArtifact } from "./theme-framework.types";
 import {
   asThemeBuildOutputs,
@@ -429,6 +430,7 @@ export async function collectNativeAstroArtifact(
   input: ThemeBuildOutputsInput,
   _nonce?: string,
   sources: readonly SourceFile[] = [],
+  collections?: StorefrontCollectionsContent,
 ): Promise<NativeThemeArtifact | NativeStaticArtifact> {
   const outputs = asThemeBuildOutputs(input);
   const isStatic = staticAstroConfig(sources);
@@ -444,7 +446,7 @@ export async function collectNativeAstroArtifact(
         `NATIVE_ARTIFACT_AMBIGUOUS: the build wrote both ${CLOUDFLARE_BUILD_OUTPUT_CONFIG_PATH} and ${NATIVE_DEPLOY_CONFIG_PATH}; Morph cannot tell which Worker it is to deploy.`,
       );
     }
-    return collectAstroBuildOutputArtifact(outputs, isStatic, sources);
+    return collectAstroBuildOutputArtifact(outputs, isStatic, sources, collections);
   }
   if (deploy !== undefined) {
     const configPath = (JSON.parse(deploy) as { configPath?: unknown })
@@ -500,7 +502,7 @@ export async function collectNativeAstroArtifact(
         "ASTRO_STATIC_CONFIG_INVALID: Expected a client-only deployment.",
       );
     }
-    const pages = astroStaticPagePaths(sources)
+    const pages = astroStaticPagePaths(sources, collections ?? {})
       .sort()
       .map(prerenderedHtmlArtifactPath);
     const files = new Map<string, ThemeBuildOutputFile>();
@@ -581,6 +583,7 @@ async function collectAstroBuildOutputArtifact(
   outputs: ReturnType<typeof asThemeBuildOutputs>,
   isStatic: boolean,
   sources: readonly SourceFile[],
+  collections?: StorefrontCollectionsContent,
 ): Promise<NativeThemeArtifact | NativeStaticArtifact> {
   if (!isStatic) {
     const artifact = await collectCloudflareBuildOutputArtifact(
@@ -604,7 +607,7 @@ async function collectAstroBuildOutputArtifact(
       "ASTRO_STATIC_CONFIG_INVALID: Expected a client-only deployment.",
     );
   }
-  const pages = astroStaticPagePaths(sources)
+  const pages = astroStaticPagePaths(sources, collections ?? {})
     .sort()
     .map(prerenderedHtmlArtifactPath);
   const files = new Map<string, ThemeBuildOutputFile>();

@@ -1,4 +1,5 @@
 import type { ThemeBuildContentSnapshot } from "../dto/storefront-theme-build.dto";
+import type { StorefrontCollectionsContent } from "../collections/collection-read";
 import type { NativePrerenderContent } from "../compiler/theme-prerender-content";
 import type { ThemeRouteRegistry } from "../compiler/theme-route-registry";
 import type { ThemeBuildOutputsInput } from "../compiler/theme-build-outputs";
@@ -203,6 +204,8 @@ export type ThemeFrameworkAdapter = Readonly<{
         nonce?: string,
         /** The build's input files, for a framework that checks its sources. */
         files?: ReadonlyArray<Readonly<{ path: string; content: string }>>,
+        /** The build's sealed collection entries, for static dynamic routes. */
+        collections?: StorefrontCollectionsContent,
       ): Promise<NativeThemeArtifact | NativeStaticArtifact>;
       artifactEntry: string;
       verifyArtifact(input: {

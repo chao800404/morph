@@ -3,6 +3,12 @@ import type {
   ThemeRouteRegistry,
 } from "./theme-route-registry";
 import { normalizeRoutePath } from "../theme-template-routes";
+import type { StorefrontCollectionsContent } from "../collections/collection-read";
+import {
+  COLLECTIONS_DECLARATION_PATH,
+  parseCollectionsDeclaration,
+} from "../collections/collection-declaration";
+import { astroCollectionLoaders } from "../collections/astro-collection-loaders";
 
 const PAGE_EXTENSIONS = /\.(astro|md|mdx|html|js|ts)$/;
 /** What Astro builds as an endpoint, which answers with a Response. */
@@ -55,28 +61,83 @@ export function astroRouteRegistry(
   return { valid: true, routes, diagnostics: [] };
 }
 
+const STATIC_SEGMENT = /^[\p{L}\p{M}\p{N}-][\p{L}\p{M}\p{N}_-]*$/u;
+const RESERVED_STATIC_PATH = /^\/(?:404|500|index)$/;
+
+/**
+ * Maps each proven Morph collection dynamic route path (e.g. `"/works/[slug]"`)
+ * to its unique declared collection key (e.g. `"cases"`).
+ *
+ * A dynamic route is only admitted in pure static mode when:
+ * 1. `src/morph/collections.ts` declares a valid collection with a literal
+ *    `path` containing a single `[slug]` segment;
+ * 2. no two declared collections claim the same `path`;
+ * 3. `src/content.config.ts` passes `readAstroCollectionLoaders` and loads
+ *    that collection via `morphLoader(key)`.
+ */
+export function astroStaticCollectionRouteMap(
+  files: readonly Readonly<{ path: string; content?: string }>[],
+): ReadonlyMap<string, string> {
+  const withContent = files.filter(
+    (file): file is Readonly<{ path: string; content: string }> =>
+      typeof file.content === "string",
+  );
+  if (!withContent.length) return new Map();
+  const declFile = withContent.find(
+    (file) => file.path === COLLECTIONS_DECLARATION_PATH,
+  );
+  if (!declFile) return new Map();
+  const declared = parseCollectionsDeclaration(declFile.content);
+  if (declared.file !== "valid") return new Map();
+  const loaders = astroCollectionLoaders(withContent);
+  if (!loaders.ok || loaders.collections.length === 0) return new Map();
+  const loaded = new Set(loaders.collections);
+  const byPath = new Map<string, string>();
+  const duplicates = new Set<string>();
+  for (const entry of declared.collections) {
+    if (entry.status !== "valid" || !loaded.has(entry.key)) continue;
+    const declaredPath = entry.declaration.path;
+    if (!declaredPath) continue;
+    if (byPath.has(declaredPath)) {
+      duplicates.add(declaredPath);
+    } else {
+      byPath.set(declaredPath, entry.key);
+    }
+  }
+  for (const dup of duplicates) byPath.delete(dup);
+  return byPath;
+}
+
 /** All files under pages must be accounted for. Never infer a static site
  * from the absence of a Worker or from the runner's list of routes. */
 export function astroStaticPagePaths(
-  files: readonly Readonly<{ path: string }>[],
+  files: readonly Readonly<{ path: string; content?: string }>[],
+  collections?: StorefrontCollectionsContent,
 ): string[] {
   const pages = files.filter(({ path }) => path.startsWith("src/pages/"));
   const fail = (path: string): never => {
     throw new Error("ASTRO_STATIC_ROUTE_UNSUPPORTED: " + path);
   };
   if (!pages.length) fail("no pages");
+  const hasDynamic = pages.some(({ path }) => path.includes("["));
+  const collectionRoutes = hasDynamic
+    ? astroStaticCollectionRouteMap(files)
+    : new Map<string, string>();
   for (const { path } of pages) {
     const segments = path
       .slice("src/pages/".length)
       .replace(/\.astro$/, "")
       .split("/");
+    let slugParams = 0;
     if (
       !path.endsWith(".astro") ||
-      segments.some(
-        (part) =>
-          !/^[\p{L}\p{M}\p{N}-][\p{L}\p{M}\p{N}_-]*$/u.test(part) ||
-          part.normalize("NFC") !== part,
-      )
+      segments.some((part) => {
+        if (part === "[slug]") {
+          slugParams++;
+          return slugParams > 1;
+        }
+        return !STATIC_SEGMENT.test(part) || part.normalize("NFC") !== part;
+      })
     )
       fail(path);
   }
@@ -84,17 +145,41 @@ export function astroStaticPagePaths(
   if (!registry.valid || registry.routes.length !== pages.length)
     fail("incomplete registry");
   const seen = new Set<string>();
-  return registry.routes.map((route) => {
-    const path = decodeURIComponent(route.path);
-    const key = path.toLowerCase();
-    if (
-      route.dynamic ||
-      route.isEndpoint ||
-      seen.has(key) ||
-      /^\/(?:404|500|index)$/.test(key)
-    )
-      fail(path);
-    seen.add(key);
-    return path;
-  });
+  const seenTemplates = new Set<string>();
+  const resolved: string[] = [];
+  for (const route of registry.routes) {
+    const decoded = decodeURIComponent(route.path);
+    if (route.isEndpoint) fail(decoded);
+    if (!route.dynamic) {
+      const key = decoded.toLowerCase();
+      if (seen.has(key) || RESERVED_STATIC_PATH.test(key)) fail(decoded);
+      seen.add(key);
+      resolved.push(decoded);
+      continue;
+    }
+    const collectionKey = collectionRoutes.get(decoded);
+    if (!collectionKey) return fail(route.sourcePath);
+    const templateKey = decoded.toLowerCase();
+    if (seenTemplates.has(templateKey)) fail(route.sourcePath);
+    seenTemplates.add(templateKey);
+    if (collections !== undefined) {
+      for (const entry of collections[collectionKey] ?? []) {
+        const slug = entry.slug;
+        if (
+          !slug ||
+          slug.normalize("NFC") !== slug ||
+          !STATIC_SEGMENT.test(slug)
+        ) {
+          fail(route.sourcePath);
+        }
+        const expanded = decoded.replace("[slug]", slug);
+        const key = expanded.toLowerCase();
+        if (seen.has(key) || RESERVED_STATIC_PATH.test(key)) fail(expanded);
+        seen.add(key);
+        resolved.push(expanded);
+      }
+    }
+  }
+  if (collections !== undefined && !resolved.length) fail("no pages");
+  return resolved;
 }

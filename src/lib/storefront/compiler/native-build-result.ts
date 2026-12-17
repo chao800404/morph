@@ -76,7 +76,7 @@ export async function runNativeBuildPasses(options: {
       };
     }
     try {
-      if (staticAstro) astroStaticPagePaths(input.files);
+      if (staticAstro) astroStaticPagePaths(input.files, snapshot.collections ?? {});
     } catch (error) {
       return {
         success: false,
@@ -265,6 +265,7 @@ export async function nativeBuildResult(options: {
       outputs,
       nonce,
       input.files.map((file) => ({ path: file.path, content: file.content })),
+      input.contentSnapshot?.collections,
     );
   } catch (error) {
     return fail(

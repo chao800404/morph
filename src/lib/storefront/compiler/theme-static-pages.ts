@@ -267,7 +267,10 @@ function registerAstroPages({
       "ASTRO_STATIC_INPUT_INVALID: Expected a sealed Astro site.",
     );
   }
-  const paths = astroStaticPagePaths(buildInput.files);
+  const paths = astroStaticPagePaths(
+    buildInput.files,
+    snapshot.collections ?? {},
+  );
   const expected = new Set(paths.map(prerenderedHtmlArtifactPath));
   const pageAliases = new Set(
     paths.map((path) => (clientAssetsDirectory + path).toLowerCase()),
