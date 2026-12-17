@@ -15,6 +15,36 @@ const CLEAN = text(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><path d="M0 0h4v4z"/></svg>',
 );
 
+describe("documents in public/ (owner decision 2026-12-17)", () => {
+  it("admits a README.md as the text it is", () => {
+    const bytes = text("# 守拙\n\n<script>alert(1)</script> stays text.\n");
+    expect(checkThemePublicBytes("public/README.md", bytes)).toEqual({ ok: true });
+    expect(
+      checkThemePublicBytes("public/README.md", new Uint8Array([0xff])),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("admits a real PDF", () => {
+    const pdf = text("%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n");
+    expect(checkThemePublicBytes("public/docs/catalog.pdf", pdf)).toEqual({
+      ok: true,
+    });
+  });
+
+  it("refuses a .pdf whose bytes are not a PDF, saying so", () => {
+    for (const fake of [
+      "<!doctype html><script>alert(document.cookie)</script>",
+      " %PDF-1.7",
+      "%PDF",
+      "",
+    ]) {
+      const verdict = checkThemePublicBytes("public/fake.pdf", text(fake));
+      expect(verdict, fake).toMatchObject({ ok: false });
+      expect((verdict as { message: string }).message).toContain("%PDF-");
+    }
+  });
+});
+
 describe("checkThemePublicBytes", () => {
   it.each([
     ["robots.txt", "User-agent: *\nDisallow:\n"],

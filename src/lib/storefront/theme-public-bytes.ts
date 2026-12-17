@@ -4,9 +4,11 @@ import { SaxesParser } from "saxes";
 import {
   isThemePublicSvgPath,
   isThemeSourceAssetPath,
+  PDF_SIGNATURE,
   THEME_PUBLIC_LIMITS,
   THEME_SOURCE_IMAGE_LIMITS,
   themePublicBytesMatch,
+  themePublicDocumentMimeType,
   themePublicTextMimeType,
 } from "./theme-public-files";
 import {
@@ -133,6 +135,12 @@ export function checkThemePublicBytes(
       : { ok: false, message: describeSvgRefusal(verdict) };
   }
   if (!themePublicBytesMatch(path, bytes)) {
+    if (themePublicDocumentMimeType(path) === "application/pdf") {
+      return {
+        ok: false,
+        message: `A .pdf file must be a PDF: its bytes start with "${PDF_SIGNATURE}". This one does not, so it was not stored.`,
+      };
+    }
     return {
       ok: false,
       message: "The file's content is not the format its name says.",

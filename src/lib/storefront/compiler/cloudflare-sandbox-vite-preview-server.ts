@@ -35,8 +35,9 @@ import {
   type ThemeDependencyArchiveStore,
 } from "./sandbox-toolchain";
 import {
-  THEME_DEPENDENCY_ROOT,
   planThemeDependencyInstall,
+  THEME_DEPENDENCY_PREVIEW_STAGE,
+  THEME_DEPENDENCY_ROOT,
 } from "./theme-dependency-install";
 import {
   materializeThemeSandboxWorkspace,
@@ -2447,7 +2448,7 @@ export class CloudflareSandboxVitePreviewServer {
     if (!dependencyPlan.ok) {
       return {
         ok: false,
-        stage: "preview-dependencies",
+        stage: THEME_DEPENDENCY_PREVIEW_STAGE,
         errorMessage: dependencyPlan.message,
         logs,
       };
@@ -2741,7 +2742,12 @@ export class CloudflareSandboxVitePreviewServer {
         previewRuntime: input.previewRuntime,
         toolchainRoot: packagesRoot,
         ...(dependencyInstall
-          ? { allowedPackages: dependencyInstall.packageNames }
+          ? {
+              // One source with the install: the lockfile's packages for
+              // the Theme, and what the plan added for Morph's own entry.
+              allowedPackages: dependencyInstall.packageNames,
+              platformPackages: dependencyInstall.suppliedPackages,
+            }
           : {}),
         nativeStartBuild: input.nativeStartBuild === true,
       });
@@ -2922,6 +2928,7 @@ export class CloudflareSandboxVitePreviewServer {
         // Present already in a container that served this Theme before;
         // otherwise restored from the build's archive, checked against its
         // digests. Never installed here: this container has no network.
+        for (const warning of dependencyInstall.warnings) addLog(warning);
         await beforeContainerStep();
         const restored = await installThemeDependencies(
           session as unknown as SandboxDependencySession,
@@ -2936,7 +2943,7 @@ export class CloudflareSandboxVitePreviewServer {
         if (!restored.ok) {
           return {
             ok: false,
-            stage: "preview-dependencies",
+            stage: THEME_DEPENDENCY_PREVIEW_STAGE,
             errorMessage: restored.message,
             logs,
           };
@@ -3927,7 +3934,7 @@ export class CloudflareSandboxVitePreviewServer {
         if (!scripted.ok) {
           return {
             ok: false,
-            stage: "preview-dependencies",
+            stage: THEME_DEPENDENCY_PREVIEW_STAGE,
             errorMessage: scripted.message,
             logs,
           };

@@ -6,6 +6,18 @@ import {
   SANDBOX_WRITE_PART_BYTES,
   writeSandboxWorkspaceFile,
 } from "./sandbox-file-writer";
+import {
+  THEME_BUILD_DEADLINE_EXCEEDED,
+  THEME_BUILD_DEADLINE_MS,
+  ThemeBuildDeadlineError,
+  themeBuildDeadlineMessage,
+  type ThemeBuildDeadline,
+} from "./theme-build-deadline";
+import {
+  THEME_DEPS_INTEGRITY_MISMATCH,
+  THEME_DEPS_NOT_INSTALLED,
+  themeRootScriptRuns,
+} from "./theme-dependency-install";
 
 /** The one session capability this needs, as both build and preview sessions have it. */
 export type SandboxToolchainSession = {
@@ -36,7 +48,8 @@ export type SandboxToolchainSession = {
  *   (theme-dependency-install.ts);
  * - lifecycle scripts run: packages' own install scripts during the install,
  *   and the Theme's root scripts afterwards in its workspace
- *   (`runThemeRootInstallScripts`);
+ *   (`runThemeRootInstallScripts`), each once per run, and again on every
+ *   build pass and every preview start, so they must be idempotent;
  * - no platform credential in the environment the install runs in: every
  *   command here gets `themeInstallEnvironment()`, a fixed list, and the
  *   container it runs in is a build container, which is never a deployment
@@ -48,7 +61,10 @@ export type SandboxToolchainSession = {
  *   global npm configuration are pointed at nothing;
  * - one installed set per `installKey`, installed outside the workspace and
  *   kept as an archive, so a Live Preview, which has no network, restores the
- *   set the build side produced and never installs.
+ *   set the build side produced and never installs;
+ * - a build runs only on a set whose archive is stored: where the store
+ *   fails, the build fails (`THEME_DEPS_ARCHIVE_FAILED`), so what is
+ *   published is what the next preview or build restores.
  */
 export const THEME_INSTALL_ENVIRONMENT_KEYS = [
   "CI",
@@ -86,9 +102,24 @@ export function themeInstallEnvironment(
 export const THEME_DEPENDENCY_ARCHIVE_PART_BYTES = SANDBOX_WRITE_PART_BYTES;
 /** At most 1200 MiB of archive; each part is one read and one write. */
 const MAX_ARCHIVE_PARTS = 400;
-const INSTALL_TIMEOUT_MS = 600_000;
-const ARCHIVE_TIMEOUT_MS = 300_000;
-const ROOT_SCRIPT_TIMEOUT_MS = 120_000;
+/**
+ * How long `npm ci` may run before it is taken for hung. A real site's
+ * install took about 5 minutes in a local container (2026-12-17 trial: git
+ * dependencies with their own nested installs); a cloud container is
+ * slower. One number, pinned in sandbox-build-timeouts.test.ts.
+ */
+export const THEME_DEPENDENCY_INSTALL_TIMEOUT_MS = 1_200_000;
+const INSTALL_TIMEOUT_MS = THEME_DEPENDENCY_INSTALL_TIMEOUT_MS;
+/** Packing, unpacking or checking an archive in the container. */
+export const THEME_DEPENDENCY_ARCHIVE_TIMEOUT_MS = 300_000;
+const ARCHIVE_TIMEOUT_MS = THEME_DEPENDENCY_ARCHIVE_TIMEOUT_MS;
+/**
+ * One `npm run` of a Theme's own root script (several events where npm
+ * groups them). A real site's `postinstall` took about 12 s
+ * (2026-12-17 trial); a `prepare` that compiles takes longer.
+ */
+export const THEME_ROOT_SCRIPT_TIMEOUT_MS = 300_000;
+const ROOT_SCRIPT_TIMEOUT_MS = THEME_ROOT_SCRIPT_TIMEOUT_MS;
 const INSTALLED_MARKER = ".morph-installed";
 
 export type ThemeDependencyArchiveManifest = Readonly<{
@@ -98,21 +129,74 @@ export type ThemeDependencyArchiveManifest = Readonly<{
   sha256: string;
   sizeBytes: number;
   parts: readonly Readonly<{ sha256: string; sizeBytes: number }>[];
+  /**
+   * The store attempt whose parts these are (`archiveThemeDependencies`):
+   * each attempt writes its parts under its own id, so the manifest names
+   * the parts it was written for and no other writer's. Absent in an
+   * archive stored before 2026-12-17, whose parts lie directly under the
+   * key.
+   */
+  attempt?: string;
 }>;
 
 /**
- * Where installed sets are kept between containers, by `installKey`. A
- * manifest is written last, so a set with one is whole.
+ * Where installed sets are kept between containers, by `installKey`.
+ *
+ * Two builds of one lockfile can store at the same time, and their archives
+ * are not the same bytes (tar records times; a package's script writes what
+ * it likes). So nothing two writers write shares a key but the manifest,
+ * and the manifest is written once:
+ *
+ * - `writePart` puts a part under the attempt's own id;
+ * - `writeManifest` writes only where no manifest is stored, and answers
+ *   the manifest that stands: the one given, or the earlier writer's. It is
+ *   written last, so a set with one is whole.
+ *
+ * A manifest that fails its check (unreadable, a part missing or not the
+ * part it records) is not left to fail every build of its lockfile: a build
+ * installs again and replaces that manifest, named by its etag, so a
+ * manifest another build has replaced in the meantime is never written over.
  */
 export type ThemeDependencyArchiveStore = {
-  readManifest(installKey: string): Promise<ThemeDependencyArchiveManifest | null>;
-  readPart(installKey: string, index: number): Promise<Uint8Array | null>;
-  writePart(installKey: string, index: number, bytes: Uint8Array): Promise<void>;
+  /**
+   * The manifest stored for the key, with the store's version of it; null
+   * where none is stored. A stored manifest that cannot be read as one is
+   * answered with `manifest: null`: it is there, and can be replaced.
+   */
+  readManifest(installKey: string): Promise<ThemeDependencyStoredManifest | null>;
+  /** `attempt` as the manifest names it; none for an archive stored before attempts. */
+  readPart(
+    installKey: string,
+    index: number,
+    attempt?: string,
+  ): Promise<Uint8Array | null>;
+  writePart(
+    installKey: string,
+    attempt: string,
+    index: number,
+    bytes: Uint8Array,
+  ): Promise<void>;
+  /**
+   * Writes the manifest where none is stored, or, given `replace`, where
+   * the stored one is still the version with that etag: a manifest that
+   * failed its check, replaced by whoever checked it. Answers what stands
+   * afterwards, the manifest given or another writer's.
+   */
   writeManifest(
     installKey: string,
     manifest: ThemeDependencyArchiveManifest,
-  ): Promise<void>;
+    replace?: Readonly<{ etag: string }>,
+  ): Promise<ThemeDependencyStoredManifest>;
 };
+
+/** A manifest as the store holds it; `manifest` null when it cannot be read as one. */
+export type ThemeDependencyStoredManifest = Readonly<{
+  etag: string;
+  manifest: ThemeDependencyArchiveManifest | null;
+}>;
+
+/** An attempt id as `archiveThemeDependencies` makes it: a UUID. */
+export const THEME_DEPENDENCY_ARCHIVE_ATTEMPT = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export type SandboxDependencySession = SandboxToolchainSession & {
   exec(
@@ -162,6 +246,13 @@ export type ThemeDependencyInstallOptions = Readonly<{
   addLog: (level: "info" | "warn" | "error", message: string) => void;
   /** False when the caller links the workspace itself (a Live Preview). */
   link?: boolean;
+  /**
+   * The deadline of the build this install is part of
+   * (theme-build-deadline.ts): each command gets the lesser of its own
+   * timeout and what is left, and running out is refused under
+   * `THEME_BUILD_DEADLINE_EXCEEDED`.
+   */
+  deadline?: ThemeBuildDeadline;
 }>;
 
 const succeeded = (result: { success?: boolean; exitCode?: number }) =>
@@ -257,8 +348,46 @@ export function packThemeDependencyArchiveCommand(
  * credential), an install from the lockfile, archived afterwards for every
  * later container. A Live Preview passes `install: false`: without an
  * archive it is refused, and nothing is fetched.
+ *
+ * Where it installs and is given a store, it answers ok only with the
+ * archive stored, and on the set that archive unpacks to (lead decision,
+ * 2026-12-17). A build on packages no archive records could publish what no
+ * later container can restore. So:
+ *
+ * - an install is recorded in the container after its manifest is written,
+ *   together with the digest of the archive the set is;
+ * - where another build's manifest was stored first, that archive stands:
+ *   this container's set is replaced by it, digests checked, rather than
+ *   the build failing or running on bytes the store does not hold;
+ * - a set the container already holds is used as it is only when it was
+ *   recorded against the archive now stored. With none stored it is
+ *   archived; held against another archive, or none, it is replaced by the
+ *   stored one;
+ * - a stored archive that fails its check is replaced: the build installs
+ *   again and writes its manifest over the one it checked (by etag). If
+ *   another build replaced it first, that one is checked, once. A Live
+ *   Preview replaces nothing and is refused.
+ *
+ * The store failing (a read or a write) is `THEME_DEPS_ARCHIVE_FAILED`, and
+ * a command that runs out of the build's deadline is
+ * `THEME_BUILD_DEADLINE_EXCEEDED`: both are answers, never exceptions.
  */
 export async function installThemeDependencies(
+  session: SandboxDependencySession,
+  set: DependencySet,
+  options: ThemeDependencyInstallOptions,
+): Promise<ThemeDependencyInstallResult> {
+  try {
+    return await installWithinDeadline(session, set, options);
+  } catch (error) {
+    if (!(error instanceof ThemeBuildDeadlineError)) throw error;
+    const message = themeBuildDeadlineMessage(THEME_BUILD_DEADLINE_MS);
+    options.addLog("error", message);
+    return { ok: false, code: THEME_BUILD_DEADLINE_EXCEEDED, message };
+  }
+}
+
+async function installWithinDeadline(
   session: SandboxDependencySession,
   set: DependencySet,
   options: ThemeDependencyInstallOptions,
@@ -272,8 +401,22 @@ export async function installThemeDependencies(
     };
   }
   const env = themeInstallEnvironment(root);
-  const run = (command: string, timeoutMs: number, cwd = root) =>
-    session.exec(command, { cwd, timeout: timeoutMs, timeoutMs, env });
+  const deadline = options.deadline;
+  // Every command: its own timeout or what is left of the build, and one
+  // that failed as the build's time ran out is the deadline's failure.
+  const run = async (command: string, timeoutMs: number, cwd = root) => {
+    const bounded = deadline ? deadline.bound(timeoutMs) : timeoutMs;
+    try {
+      const result = await session.exec(command, { cwd, timeout: bounded, timeoutMs: bounded, env });
+      if (!succeeded(result) && deadline?.exceeded()) {
+        throw new ThemeBuildDeadlineError();
+      }
+      return result;
+    } catch (error) {
+      if (deadline?.exceeded()) throw new ThemeBuildDeadlineError();
+      throw error;
+    }
+  };
   const refuse = (code: string, detail: string): ThemeDependencyInstallResult => {
     const message = `${code}: ${detail}`;
     options.addLog("error", message);
@@ -281,9 +424,10 @@ export async function installThemeDependencies(
   };
   const short = installKey.slice(0, 12);
 
-  const prepared = await session.exec(
+  const prepared = await run(
     `mkdir -p ${root}/.home && cat ${root}/${INSTALLED_MARKER} 2>/dev/null || true`,
-    { cwd: "/", timeout: 30_000, timeoutMs: 30_000, env },
+    30_000,
+    "/",
   );
   if (!succeeded(prepared)) {
     return refuse(
@@ -292,27 +436,43 @@ export async function installThemeDependencies(
     );
   }
 
-  let source: "container" | "archive" | "installed" | null =
-    (prepared.stdout ?? "").trim() === installKey ? "container" : null;
+  // The marker: the key, then the digest of the archive this set is (none
+  // for a set recorded before archives were, or where there is no store).
+  const marker = (prepared.stdout ?? "").trim().split("\n");
+  const held = marker[0] === installKey;
+  const heldArchive =
+    held && /^[0-9a-f]{64}$/.test(marker[1] ?? "") ? marker[1]! : null;
+  let source: "container" | "archive" | "installed" | null = held
+    ? "container"
+    : null;
+  const recordCommand = (archiveSha256: string | null) =>
+    `printf '%s\n%s' "${installKey}" "${archiveSha256 ?? ""}" > ${INSTALLED_MARKER}`;
 
-  const manifest =
-    source === null && options.store
-      ? await options.store.readManifest(installKey)
-      : null;
-  if (source === null && manifest) {
+  /**
+   * Replaces whatever this container holds with the stored archive: every
+   * part checked against the manifest, the whole against its digest in the
+   * container, then unpacked and recorded. Null when done.
+   */
+  const restore = async (
+    store: ThemeDependencyArchiveStore,
+    manifest: ThemeDependencyArchiveManifest,
+  ): Promise<ThemeDependencyInstallResult | null> => {
     if (
       manifest.format !== 1 ||
       manifest.installKey !== installKey ||
+      !/^[0-9a-f]{64}$/.test(manifest.sha256) ||
       manifest.parts.length === 0 ||
-      manifest.parts.length > MAX_ARCHIVE_PARTS
+      manifest.parts.length > MAX_ARCHIVE_PARTS ||
+      (manifest.attempt !== undefined &&
+        !THEME_DEPENDENCY_ARCHIVE_ATTEMPT.test(manifest.attempt))
     ) {
       return refuse(
-        "THEME_DEPS_INTEGRITY_MISMATCH",
+        THEME_DEPS_INTEGRITY_MISMATCH,
         `The stored dependency archive ${short} has a manifest Morph cannot use.`,
       );
     }
     const cleared = await run(
-      `rm -rf ${root}/node_modules ${root}/.parts && mkdir -p ${root}/.parts`,
+      `rm -rf ${root}/node_modules ${root}/.parts ${root}/${INSTALLED_MARKER} && mkdir -p ${root}/.parts`,
       60_000,
       "/",
     );
@@ -324,14 +484,26 @@ export async function installThemeDependencies(
     }
     for (let index = 0; index < manifest.parts.length; index += 1) {
       const expected = manifest.parts[index]!;
-      const bytes = await options.store!.readPart(installKey, index);
+      // Between parts too: the store's reads are not commands with a timeout.
+      deadline?.bound(1);
+      let bytes: Uint8Array | null;
+      try {
+        bytes = await store.readPart(installKey, index, manifest.attempt);
+      } catch (error) {
+        // The store did not answer: nothing is known of the archive, so
+        // nothing is replaced.
+        return refuse(
+          "THEME_DEPS_ARCHIVE_FAILED",
+          `Could not read part ${index + 1} of ${manifest.parts.length} of the dependency archive ${short} from the store. Nothing is wrong with the Theme; try again. Cause: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       if (
         !bytes ||
         bytes.byteLength !== expected.sizeBytes ||
         (await sha256Hex(bytes)) !== expected.sha256
       ) {
         return refuse(
-          "THEME_DEPS_INTEGRITY_MISMATCH",
+          THEME_DEPS_INTEGRITY_MISMATCH,
           `Part ${index + 1} of ${manifest.parts.length} of the stored dependency archive ${short} is missing or is not the part its manifest records. Nothing was installed from it.`,
         );
       }
@@ -360,14 +532,14 @@ export async function installThemeDependencies(
     }
     const unpacked = await run(
       inOwnShell(
-        `set -e; export LC_ALL=C; cat .parts/part-* > .archive.tgz; rm -rf .parts; test "$(sha256sum .archive.tgz | cut -d' ' -f1)" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; printf %s "${installKey}" > ${INSTALLED_MARKER}`,
+        `set -e; export LC_ALL=C; cat .parts/part-* > .archive.tgz; rm -rf .parts; test "$(sha256sum .archive.tgz | cut -d' ' -f1)" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; ${recordCommand(manifest.sha256)}`,
       ),
       ARCHIVE_TIMEOUT_MS,
     );
     if (!succeeded(unpacked)) {
       return (unpacked.stderr ?? "").includes("MORPH_ARCHIVE_DIGEST_MISMATCH")
         ? refuse(
-            "THEME_DEPS_INTEGRITY_MISMATCH",
+            THEME_DEPS_INTEGRITY_MISMATCH,
             `The dependency archive ${short}, as written into the container, is not the archive its manifest records. Nothing was installed from it.`,
           )
         : refuse(
@@ -379,13 +551,184 @@ export async function installThemeDependencies(
       "info",
       `Theme dependencies ${short} restored from their archive (${manifest.parts.length} parts, ${manifest.sizeBytes} bytes).`,
     );
-    source = "archive";
+    return null;
+  };
+
+  /** A refusal that says the stored archive is bad, not that reading it failed. */
+  const failedItsCheck = (refusal: ThemeDependencyInstallResult | null) =>
+    refusal !== null && !refusal.ok && refusal.code === THEME_DEPS_INTEGRITY_MISMATCH;
+  /** `restore`, of a manifest as the store holds it. */
+  const restoreStored = (
+    store: ThemeDependencyArchiveStore,
+    stored: ThemeDependencyStoredManifest,
+  ) =>
+    stored.manifest
+      ? restore(store, stored.manifest)
+      : Promise.resolve(
+          refuse(
+            THEME_DEPS_INTEGRITY_MISMATCH,
+            `The manifest stored for the dependency archive ${short} cannot be read as one. Nothing was installed from it.`,
+          ),
+        );
+  /**
+   * The etag of a stored manifest that failed its check and that this build
+   * replaces, after installing again.
+   */
+  let replaceEtag: string | null = null;
+
+  /**
+   * Stores the set this container holds and records it against the archive
+   * that stands. That is its own, unless another build of the same lockfile
+   * stored one first: then this container's set is replaced by that archive
+   * (`replaced`), so the build runs on what every later container restores.
+   *
+   * An archive that stands and fails its check is replaced by this build's
+   * own, once, by the etag of the manifest that was checked. Where this
+   * write was itself such a replacement and lost, what stands now is
+   * checked once and the build fails if that is bad too: no loop.
+   */
+  const storeArchive = async (
+    store: ThemeDependencyArchiveStore,
+  ): Promise<
+    | Readonly<{ refusal: ThemeDependencyInstallResult }>
+    | Readonly<{ refusal: null; replaced: boolean }>
+  > => {
+    const notStored = (error: unknown) => ({
+      refusal: refuse(
+        "THEME_DEPS_ARCHIVE_FAILED",
+        `The Theme's packages (${short}) are installed in this build's container, but their archive could not be stored, so the build stops here: a build on packages no archive records could not be restored by a Live Preview or shown to match a later build. Nothing is wrong with the Theme; start the build again. Cause: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    });
+    let stored: Awaited<ReturnType<typeof archiveThemeDependencies>>;
+    try {
+      stored = await archiveThemeDependencies(
+        session,
+        set,
+        store,
+        run,
+        replaceEtag,
+        deadline,
+      );
+    } catch (error) {
+      if (error instanceof ThemeBuildDeadlineError) throw error;
+      return notStored(error);
+    }
+    const { own } = stored;
+    let standing = stored.standing;
+    // Whether `node_modules` is still the set `own` was packed from: a
+    // restore that was tried clears it.
+    let ownSetHeld = true;
+    let mayReplace = replaceEtag === null;
+    for (;;) {
+      if (standing.manifest?.attempt === own.attempt) {
+        if (!ownSetHeld) {
+          const refusal = await restore(store, own);
+          return refusal ? { refusal } : { refusal: null, replaced: true };
+        }
+        options.addLog("info", `Theme dependency archive ${short} stored.`);
+        // Recorded last: a set is this container's own only once its archive
+        // is stored, so a build that follows a failed store installs and
+        // stores again instead of reading the set as whole.
+        const sealed = await run(recordCommand(own.sha256), 60_000);
+        if (!succeeded(sealed)) {
+          return {
+            refusal: refuse(
+              "THEME_DEPS_INSTALL_FAILED",
+              `Could not record the install in ${root}: ${tail(sealed.stderr || "", 5)}`,
+            ),
+          };
+        }
+        return { refusal: null, replaced: false };
+      }
+      options.addLog(
+        "info",
+        `Another build stored the dependency archive ${short} first; this build uses that archive.`,
+      );
+      const refusal = await restoreStored(store, standing);
+      if (!refusal) return { refusal: null, replaced: true };
+      if (!failedItsCheck(refusal) || !mayReplace) return { refusal };
+      options.addLog(
+        "warn",
+        `That archive failed its check; replacing it with this build's own.`,
+      );
+      ownSetHeld = false;
+      mayReplace = false;
+      try {
+        standing = await store.writeManifest(installKey, own, {
+          etag: standing.etag,
+        });
+      } catch (error) {
+        return notStored(error);
+      }
+    }
+  };
+
+  /**
+   * A stored archive failed its check. A Live Preview is refused. A build
+   * installs again and replaces the manifest it checked.
+   */
+  const replaceByInstalling = (
+    stored: ThemeDependencyStoredManifest,
+    refusal: ThemeDependencyInstallResult,
+  ): ThemeDependencyInstallResult | null => {
+    if (!options.install) return refusal;
+    options.addLog(
+      "warn",
+      `The stored dependency archive ${short} failed its check, so this build installs the Theme's packages again and replaces it.`,
+    );
+    replaceEtag = stored.etag;
+    source = null;
+    return null;
+  };
+
+  // The stored archive is asked for where it decides anything: a container
+  // that holds nothing, and a build, which uses a set the container already
+  // holds only as the set the stored archive unpacks to. A manifest being
+  // there is not enough: it may be another build's, of other bytes.
+  if (options.store && (source === null || options.install)) {
+    const store = options.store;
+    let stored: ThemeDependencyStoredManifest | null;
+    try {
+      stored = await store.readManifest(installKey);
+    } catch (error) {
+      return refuse(
+        "THEME_DEPS_ARCHIVE_FAILED",
+        `Could not ask the store for the archive of the Theme's packages (${short}). Nothing is wrong with the Theme; try again. Cause: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (source === "container" && !stored) {
+      // Held from an earlier build whose archive never reached the store.
+      const archived = await storeArchive(store);
+      if (archived.refusal) return archived.refusal;
+      if (archived.replaced) source = "archive";
+    } else if (
+      stored &&
+      (source === null || !stored.manifest || stored.manifest.sha256 !== heldArchive)
+    ) {
+      if (source === "container") {
+        options.addLog(
+          "info",
+          `This container's copy of the Theme's packages (${short}) is not the stored archive's; replacing it with the archive.`,
+        );
+      }
+      const refusal = await restoreStored(store, stored);
+      if (!refusal) {
+        source = "archive";
+      } else if (!failedItsCheck(refusal)) {
+        return refusal;
+      } else {
+        const refused = replaceByInstalling(stored, refusal);
+        if (refused) return refused;
+      }
+    }
   }
 
   if (source === null) {
     if (!options.install) {
+      // The editor reads this code and offers the build as one button
+      // (preview-packages-not-installed-notice.tsx).
       return refuse(
-        "THEME_DEPS_NOT_INSTALLED",
+        THEME_DEPS_NOT_INSTALLED,
         `This Theme's packages (${short}) have not been installed yet, and this container installs nothing from the network. Start a Build Preview: the build installs them once, and every preview after it uses that set.`,
       );
     }
@@ -446,30 +789,30 @@ export async function installThemeDependencies(
         `The lockfile installs no Cloudflare adapter; added the toolchain's, with ${(filled.stdout ?? "").trim() || "0"} packages it needs.`,
       );
     }
-    const sealed = await run(
-      `rm -rf .npm-cache .home/.npm && printf %s "${installKey}" > ${INSTALLED_MARKER}`,
-      60_000,
-    );
-    if (!succeeded(sealed)) {
+    // npm's cache goes before the set is packed: the disk holds the set and
+    // its parts at the peak, not the downloads as well.
+    const cleaned = await run("rm -rf .npm-cache .home/.npm", 60_000);
+    if (!succeeded(cleaned)) {
       return refuse(
         "THEME_DEPS_INSTALL_FAILED",
-        `Could not record the install in ${root}: ${tail(sealed.stderr || "", 5)}`,
+        `Could not clear npm's cache in ${root}: ${tail(cleaned.stderr || "", 5)}`,
       );
     }
     options.addLog("info", `Theme packages installed (${short}).`);
-    source = "installed";
     if (options.store) {
-      try {
-        await archiveThemeDependencies(session, set, options.store, run);
-        options.addLog("info", `Theme dependency archive ${short} stored.`);
-      } catch (error) {
-        // The build has what it needs; a preview will ask for the archive
-        // and be told to build first.
-        options.addLog(
-          "warn",
-          `The dependency archive ${short} could not be stored: ${error instanceof Error ? error.message : String(error)}`,
+      const archived = await storeArchive(options.store);
+      if (archived.refusal) return archived.refusal;
+      source = archived.replaced ? "archive" : "installed";
+    } else {
+      // No store (a caller that keeps no archive): recorded against none.
+      const sealed = await run(recordCommand(null), 60_000);
+      if (!succeeded(sealed)) {
+        return refuse(
+          "THEME_DEPS_INSTALL_FAILED",
+          `Could not record the install in ${root}: ${tail(sealed.stderr || "", 5)}`,
         );
       }
+      source = "installed";
     }
   }
 
@@ -521,7 +864,17 @@ async function archiveThemeDependencies(
     command: string,
     timeoutMs: number,
   ) => Promise<{ success?: boolean; exitCode?: number; stdout?: string; stderr?: string }>,
-): Promise<void> {
+  /** The etag of a stored manifest that failed its check, to write over. */
+  replaceEtag: string | null = null,
+  deadline?: ThemeBuildDeadline,
+): Promise<
+  Readonly<{
+    /** The manifest of the archive this call packed and wrote the parts of. */
+    own: ThemeDependencyArchiveManifest;
+    /** What the store holds afterwards: `own`, or another writer's. */
+    standing: ThemeDependencyStoredManifest;
+  }>
+> {
   const { root, installKey } = set;
   const packed = await run(
     packThemeDependencyArchiveCommand(),
@@ -550,8 +903,13 @@ async function archiveThemeDependencies(
         : "the container's archive listing could not be read",
     );
   }
+  // This attempt's own prefix: another build storing the same key at the
+  // same time writes none of these objects.
+  const attempt = crypto.randomUUID();
   try {
     for (let index = 0; index < parts.length; index += 1) {
+      // Between parts too: the store's writes are not commands with a timeout.
+      deadline?.bound(1);
       const bytes = await readBytes(session, `${root}/.parts/${partName(index)}`);
       if (
         bytes.byteLength !== parts[index]!.sizeBytes ||
@@ -559,18 +917,49 @@ async function archiveThemeDependencies(
       ) {
         throw new Error(`part ${index + 1} was not read as the container wrote it`);
       }
-      await store.writePart(installKey, index, bytes);
+      await store.writePart(installKey, attempt, index, bytes);
     }
-    await store.writeManifest(installKey, {
+    const own: ThemeDependencyArchiveManifest = {
       format: 1,
       installKey,
+      attempt,
       sha256,
       sizeBytes,
       parts,
-    });
+    };
+    // Written only where none is stored (or over the one that failed its
+    // check); the answer is the one that stands.
+    const standing = await store.writeManifest(
+      installKey,
+      own,
+      replaceEtag ? { etag: replaceEtag } : undefined,
+    );
+    if (!standing) {
+      throw new Error("the store answered no manifest for this install key");
+    }
+    return { own, standing };
   } finally {
     await run("rm -rf .parts", 60_000);
   }
+}
+
+/**
+ * The commands that run a Theme's root lifecycle scripts, each script once,
+ * in the order `npm ci` runs them (`themeRootScriptRuns`,
+ * theme-dependency-install.ts, which also refuses a Theme whose scripts
+ * `npm run` would run and `npm ci` would not). The script runs as npm runs
+ * any script: its `node_modules/.bin` on the path, npm's own variables set.
+ *
+ * `events` are the declared scripts a command runs, for the log and for a
+ * failure's message.
+ */
+export function themeRootScriptCommands(
+  rootScripts: readonly string[],
+): readonly Readonly<{ command: string; events: readonly string[] }>[] {
+  return themeRootScriptRuns(rootScripts).map(({ script, events }) => ({
+    command: `npm run ${script} 2>&1`,
+    events,
+  }));
 }
 
 /**
@@ -578,6 +967,13 @@ async function archiveThemeDependencies(
  * `npm ci` runs for the root package), in its workspace, after its packages
  * are linked: in a build before the build command, in a Live Preview before
  * its dev server. Same environment as the install: no platform credential.
+ *
+ * Each declared script runs once per call (`themeRootScriptCommands`). The
+ * calls repeat: a build lays its workspace out again for every pass and runs
+ * them in each, and every preview start runs them. Nothing here remembers
+ * that a script ran, by decision (2026-12-17): a root script must be
+ * idempotent, giving the same files however many times it runs
+ * (docs/astro-theme-plan.md 2.2.3).
  */
 export async function runThemeRootInstallScripts(
   session: SandboxDependencySession,
@@ -585,25 +981,36 @@ export async function runThemeRootInstallScripts(
   options: Readonly<{
     cwd: string;
     addLog: (level: "info" | "warn" | "error", message: string) => void;
+    /** The deadline of the build these scripts run in; none in a preview. */
+    deadline?: ThemeBuildDeadline;
   }>,
 ): Promise<
   | Readonly<{ ok: true }>
   | Readonly<{ ok: false; code: string; message: string }>
 > {
-  for (const event of set.rootScripts) {
-    if (!/^[a-z]+$/.test(event)) continue;
-    const ran = await session.exec(`npm run ${event} 2>&1`, {
+  for (const { command, events } of themeRootScriptCommands(set.rootScripts)) {
+    // Throws when the build's time is spent; the build's runner reports it.
+    const timeoutMs = options.deadline
+      ? options.deadline.bound(ROOT_SCRIPT_TIMEOUT_MS)
+      : ROOT_SCRIPT_TIMEOUT_MS;
+    const ran = await session.exec(command, {
       cwd: options.cwd,
-      timeout: ROOT_SCRIPT_TIMEOUT_MS,
-      timeoutMs: ROOT_SCRIPT_TIMEOUT_MS,
+      timeout: timeoutMs,
+      timeoutMs,
       env: themeInstallEnvironment(set.root),
     });
+    if (!succeeded(ran) && options.deadline?.exceeded()) {
+      throw new ThemeBuildDeadlineError();
+    }
     if (!succeeded(ran)) {
-      const message = `THEME_DEPS_ROOT_SCRIPT_FAILED: The Theme's own "${event}" script (package.json) failed:\n${tail(`${ran.stdout ?? ""}\n${ran.stderr ?? ""}`, 20)}`;
+      const named = events.map((event) => `"${event}"`).join(", ");
+      const message = `THEME_DEPS_ROOT_SCRIPT_FAILED: The Theme's own ${named} ${events.length > 1 ? "scripts (package.json) ran as one command, which" : "script (package.json)"} failed:\n${tail(`${ran.stdout ?? ""}\n${ran.stderr ?? ""}`, 20)}`;
       options.addLog("error", message);
       return { ok: false, code: "THEME_DEPS_ROOT_SCRIPT_FAILED", message };
     }
-    options.addLog("info", `Ran the Theme's "${event}" script.`);
+    for (const event of events) {
+      options.addLog("info", `Ran the Theme's "${event}" script.`);
+    }
   }
   return { ok: true };
 }

@@ -23,12 +23,17 @@ import {
   installThemeDependencies,
   packThemeDependencyArchiveCommand,
   runThemeRootInstallScripts,
+  themeInstallEnvironment,
+  themeRootScriptCommands,
   type SandboxDependencySession,
+  type ThemeDependencyArchiveStore,
 } from "./sandbox-toolchain";
 import { answerToolchainCommand } from "./sandbox-toolchain.test-support";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
+import { themeBuildDeadline } from "./theme-build-deadline";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
+  editedLockfile,
   memoryDependencyArchiveStore,
   themeDependencyFixtureFiles,
 } from "./theme-dependency-install.test-support";
@@ -51,16 +56,29 @@ const PART_A = new Uint8Array(Buffer.from("archive-part-a"));
 const PART_B = new Uint8Array(Buffer.from("archive-part-b"));
 const WHOLE = new Uint8Array(Buffer.concat([PART_A, PART_B]));
 
-type Call = { command: string; cwd?: string; env?: Record<string, string> };
+type Call = {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+};
 
 function standIn(
   answer: (command: string) => { exitCode: number; stdout?: string; stderr?: string } | null = () => null,
+  /** What this container's own pack produces: its two parts. */
+  [OWN_A, OWN_B]: readonly [Uint8Array, Uint8Array] = [PART_A, PART_B],
 ) {
+  const OWN_WHOLE = new Uint8Array(Buffer.concat([OWN_A, OWN_B]));
   const calls: Call[] = [];
   const written = new Map<string, Uint8Array>();
   const session: SandboxDependencySession = {
     async exec(command, options) {
-      calls.push({ command, cwd: options?.cwd, env: (options as { env?: Record<string, string> } | undefined)?.env });
+      calls.push({
+        command,
+        cwd: options?.cwd,
+        env: (options as { env?: Record<string, string> } | undefined)?.env,
+        timeoutMs: (options as { timeoutMs?: number } | undefined)?.timeoutMs,
+      });
       const custom = answer(command);
       if (custom) {
         return { success: custom.exitCode === 0, stdout: "", stderr: "", ...custom };
@@ -69,7 +87,7 @@ function standIn(
         return {
           success: true,
           exitCode: 0,
-          stdout: `${sha(WHOLE)}\n${WHOLE.byteLength}\n${sha(PART_A)} ${PART_A.byteLength}\n${sha(PART_B)} ${PART_B.byteLength}\n`,
+          stdout: `${sha(OWN_WHOLE)}\n${OWN_WHOLE.byteLength}\n${sha(OWN_A)} ${OWN_A.byteLength}\n${sha(OWN_B)} ${OWN_B.byteLength}\n`,
           stderr: "",
         };
       }
@@ -84,8 +102,8 @@ function standIn(
       );
     },
     async readFile(path) {
-      if (path === `${ROOT}/.parts/part-00000`) return PART_A;
-      if (path === `${ROOT}/.parts/part-00001`) return { content: PART_B };
+      if (path === `${ROOT}/.parts/part-00000`) return OWN_A;
+      if (path === `${ROOT}/.parts/part-00001`) return { content: OWN_B };
       throw new Error(`unexpected read of ${path}`);
     },
   };
@@ -101,6 +119,9 @@ function logs() {
     },
   };
 }
+
+/** The command that records a set, and the archive it is, in the container. */
+const MARKED = /> \.morph-installed/;
 
 const ran = (calls: Call[], pattern: RegExp) =>
   calls.filter((call) => pattern.test(call.command));
@@ -121,6 +142,294 @@ function storedArchive() {
   });
   return store;
 }
+
+/**
+ * A stored archive that fails its check: a manifest that cannot be read, a
+ * part that is missing or is not the part the manifest records (one build's
+ * manifest over another's parts, as could be stored before 2026-12-17), or
+ * a whole that is not the manifest's. A Live Preview cannot use it. A build
+ * can install, so it does, and replaces the manifest it checked: otherwise
+ * every build and preview of that lockfile fails for good.
+ */
+describe("a stored archive that fails its check", () => {
+  const OTHER_ATTEMPT = "99999999-9999-4999-8999-999999999999";
+  const OTHER_A = new Uint8Array(Buffer.from("other-part-a"));
+  const OTHER_B = new Uint8Array(Buffer.from("other-part-b"));
+  const OTHER_WHOLE = new Uint8Array(Buffer.concat([OTHER_A, OTHER_B]));
+  const otherManifest = () => ({
+    format: 1 as const,
+    installKey: INSTALL.installKey,
+    attempt: OTHER_ATTEMPT,
+    sha256: sha(OTHER_WHOLE),
+    sizeBytes: OTHER_WHOLE.byteLength,
+    parts: [
+      { sha256: sha(OTHER_A), sizeBytes: OTHER_A.byteLength },
+      { sha256: sha(OTHER_B), sizeBytes: OTHER_B.byteLength },
+    ],
+  });
+
+  const broken: Record<string, () => ReturnType<typeof storedArchive>> = {
+    "a manifest that cannot be read": () => {
+      const store = memoryDependencyArchiveStore();
+      store.unreadable.add(INSTALL.installKey);
+      return store;
+    },
+    "a missing part": () => {
+      const store = storedArchive();
+      store.parts.delete(`${INSTALL.installKey}/1`);
+      return store;
+    },
+    "another archive's part": () => {
+      const store = storedArchive();
+      store.parts.set(`${INSTALL.installKey}/0`, OTHER_A);
+      return store;
+    },
+  };
+
+  it.each(Object.keys(broken))(
+    "is replaced by a build, which installs again: %s",
+    async (name) => {
+      const store = broken[name]!();
+      const { session, calls } = standIn();
+      const log = logs();
+      expect(
+        await installThemeDependencies(session, INSTALL, {
+          install: true,
+          store,
+          addLog: log.addLog,
+        }),
+      ).toEqual({ ok: true, source: "installed" });
+      expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+      // The manifest that stands is this build's, of the parts it wrote.
+      const standing = store.manifests.get(INSTALL.installKey)!;
+      expect(standing.attempt).toMatch(/^[0-9a-f-]{36}$/);
+      expect(standing.sha256).toBe(sha(WHOLE));
+      expect(store.unreadable.has(INSTALL.installKey)).toBe(false);
+      expect(store.parts.get(`${INSTALL.installKey}/${standing.attempt}/0`)).toEqual(PART_A);
+      expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(WHOLE));
+      expect(log.lines.some((line) => /replac/i.test(line.message))).toBe(true);
+      // And the next container restores it.
+      const later = standIn();
+      expect(
+        await installThemeDependencies(later.session, INSTALL, {
+          install: false,
+          store,
+          addLog: logs().addLog,
+        }),
+      ).toEqual({ ok: true, source: "archive" });
+    },
+  );
+
+  it("is replaced when the whole is not the manifest's, as the container finds", async () => {
+    const store = storedArchive();
+    let unpacks = 0;
+    const { session, calls } = standIn((command) => {
+      if (!command.includes("tar -xzf")) return null;
+      unpacks += 1;
+      return { exitCode: 41, stderr: "MORPH_ARCHIVE_DIGEST_MISMATCH" };
+    });
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      }),
+    ).toEqual({ ok: true, source: "installed" });
+    expect(unpacks).toBe(1);
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    expect(store.manifests.get(INSTALL.installKey)!.attempt).toBeDefined();
+  });
+
+  it.each(Object.keys(broken))(
+    "is refused by a Live Preview, which installs nothing and replaces nothing: %s",
+    async (name) => {
+      const store = broken[name]!();
+      const before = store.manifests.get(INSTALL.installKey);
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, INSTALL, {
+        install: false,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        code: "THEME_DEPS_INTEGRITY_MISMATCH",
+      });
+      expect(ran(calls, /\bnpm ci\b|split -b/)).toEqual([]);
+      expect(store.manifests.get(INSTALL.installKey)).toBe(before);
+    },
+  );
+
+  // Two builds find the same bad archive. One replaces it first; the other's
+  // replacement loses, and it checks what stands now, once.
+  it("uses the archive another build replaced it with, when its own replacement loses", async () => {
+    const store = broken["a missing part"]!();
+    const writeManifest = store.writeManifest.bind(store);
+    store.writeManifest = async (installKey, manifest, replace) => {
+      // The other build's replacement lands just before this one's.
+      store.parts.set(`${installKey}/${OTHER_ATTEMPT}/0`, OTHER_A);
+      store.parts.set(`${installKey}/${OTHER_ATTEMPT}/1`, OTHER_B);
+      store.manifests.set(installKey, otherManifest());
+      return writeManifest(installKey, manifest, replace);
+    };
+    const { session, calls } = standIn();
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      }),
+    ).toEqual({ ok: true, source: "archive" });
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    expect(store.manifests.get(INSTALL.installKey)).toEqual(otherManifest());
+    expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(OTHER_WHOLE));
+  });
+
+  it("fails cleanly when what stands after its replacement lost is bad too", async () => {
+    const store = broken["a missing part"]!();
+    const writeManifest = store.writeManifest.bind(store);
+    let writes = 0;
+    store.writeManifest = async (installKey, manifest, replace) => {
+      writes += 1;
+      // Another manifest, and no part of it.
+      store.manifests.set(installKey, otherManifest());
+      return writeManifest(installKey, manifest, replace);
+    };
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_INTEGRITY_MISMATCH",
+    });
+    // One install, one write, no loop.
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    expect(writes).toBe(1);
+    expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  // The first writer of a key can meet the same thing: its manifest loses to
+  // one that fails its check. It replaces that one, once, with its own.
+  it("replaces a bad archive another build stored first with this build's own", async () => {
+    const store = memoryDependencyArchiveStore();
+    const writeManifest = store.writeManifest.bind(store);
+    let writes = 0;
+    store.writeManifest = async (installKey, manifest, replace) => {
+      writes += 1;
+      if (writes === 1) store.manifests.set(installKey, otherManifest());
+      return writeManifest(installKey, manifest, replace);
+    };
+    const { session, calls } = standIn();
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      }),
+    ).toEqual({ ok: true, source: "archive" });
+    expect(writes).toBe(2);
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    const standing = store.manifests.get(INSTALL.installKey)!;
+    expect(standing.sha256).toBe(sha(WHOLE));
+    // Its own set went when the bad archive was tried, so it is unpacked
+    // again from the parts it stored.
+    expect(ran(calls, /tar -xzf/).at(-1)!.command).toContain(sha(WHOLE));
+  });
+});
+
+/** The store failing is the store's failure, reported, never an exception. */
+describe("a dependency archive store that cannot be read", () => {
+  it.each([true, false])(
+    "is an archive failure when the manifest cannot be asked for (install: %s)",
+    async (install) => {
+      const store = memoryDependencyArchiveStore();
+      store.readManifest = async () => {
+        throw new Error("R2 answered 503");
+      };
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, INSTALL, {
+        install,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_ARCHIVE_FAILED" });
+      if (!result.ok) expect(result.message).toContain("R2 answered 503");
+      expect(ran(calls, /\bnpm ci\b/)).toEqual([]);
+    },
+  );
+
+  it.each([true, false])(
+    "is an archive failure when a part cannot be read, and replaces nothing (install: %s)",
+    async (install) => {
+      const store = storedArchive();
+      const before = store.manifests.get(INSTALL.installKey);
+      store.readPart = async () => {
+        throw new Error("R2 answered 503");
+      };
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, INSTALL, {
+        install,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_ARCHIVE_FAILED" });
+      expect(ran(calls, /\bnpm ci\b/)).toEqual([]);
+      expect(store.manifests.get(INSTALL.installKey)).toBe(before);
+    },
+  );
+});
+
+describe("an install inside a build's deadline", () => {
+  it("gives npm ci what is left of the build, where that is less than its own time", async () => {
+    const { session, calls } = standIn();
+    const start = Date.now();
+    await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store: memoryDependencyArchiveStore(),
+      addLog: logs().addLog,
+      deadline: themeBuildDeadline(start + 100_000),
+    });
+    const install = ran(calls, /\bnpm ci\b/)[0]!;
+    expect(install.timeoutMs).toBeGreaterThan(90_000);
+    expect(install.timeoutMs).toBeLessThanOrEqual(100_000);
+  });
+
+  it("is refused under the deadline's own code once the deadline has passed, running nothing more", async () => {
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store: memoryDependencyArchiveStore(),
+      addLog: logs().addLog,
+      deadline: themeBuildDeadline(Date.now() - 1),
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_BUILD_DEADLINE_EXCEEDED",
+    });
+    expect(ran(calls, /\bnpm ci\b/)).toEqual([]);
+  });
+
+  it("reports a step that ran out of the build's time as the deadline, not as its own failure", async () => {
+    let now = 0;
+    const deadline = themeBuildDeadline(100_000, () => now);
+    const { session } = standIn((command) => {
+      if (!/\bnpm ci\b/.test(command)) return null;
+      now = 100_000;
+      return { exitCode: 124, stderr: "timed out" };
+    });
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store: memoryDependencyArchiveStore(),
+        addLog: logs().addLog,
+        deadline,
+      }),
+    ).toMatchObject({ ok: false, code: "THEME_BUILD_DEADLINE_EXCEEDED" });
+  });
+});
 
 describe("installing a Theme's packages in a build container", () => {
   it("installs the frozen lockfile, archives the set, and links the workspace", async () => {
@@ -150,14 +459,18 @@ describe("installing a Theme's packages in a build container", () => {
     expect(installs[0]!.command).not.toContain("--ignore-scripts");
     expect(installs[0]!.command).not.toContain("--legacy-peer-deps");
 
-    // The archive: both parts, then the manifest that records them.
+    // The archive: both parts under this attempt's own prefix, then the
+    // manifest that records them and names the attempt.
+    const attempt = store.manifests.get(INSTALL.installKey)?.attempt;
+    expect(attempt).toMatch(/^[0-9a-f-]{36}$/);
     expect([...store.parts.keys()]).toEqual([
-      `${INSTALL.installKey}/0`,
-      `${INSTALL.installKey}/1`,
+      `${INSTALL.installKey}/${attempt}/0`,
+      `${INSTALL.installKey}/${attempt}/1`,
     ]);
     expect(store.manifests.get(INSTALL.installKey)).toEqual({
       format: 1,
       installKey: INSTALL.installKey,
+      attempt,
       sha256: sha(WHOLE),
       sizeBytes: WHOLE.byteLength,
       parts: [
@@ -305,6 +618,227 @@ describe("installing a Theme's packages in a build container", () => {
     expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_INSTALL_FAILED" });
     if (!result.ok) expect(result.message).toContain("E404");
     expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  // A build that used packages no archive records would publish what the
+  // next preview or build cannot be shown to have: it fails instead (lead
+  // decision, 2026-12-17).
+  describe("when the archive cannot be stored", () => {
+    const failingStore = (fail: "writePart" | "writeManifest") => {
+      const store = memoryDependencyArchiveStore();
+      store[fail] = async () => {
+        throw new Error("R2 answered 503");
+      };
+      return store;
+    };
+
+    it.each(["writePart", "writeManifest"] as const)(
+      "fails the build when %s fails, naming the cause, and links nothing",
+      async (fail) => {
+        const { session, calls } = standIn();
+        const log = logs();
+        const result = await installThemeDependencies(session, INSTALL, {
+          install: true,
+          store: failingStore(fail),
+          addLog: log.addLog,
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          code: "THEME_DEPS_ARCHIVE_FAILED",
+        });
+        if (!result.ok) expect(result.message).toContain("R2 answered 503");
+        expect(log.lines.at(-1)).toMatchObject({ level: "error" });
+        expect(ran(calls, /ln -s/)).toEqual([]);
+        // Not recorded as installed: a later build in this container must
+        // not read the set as whole and skip the archive.
+        expect(ran(calls, MARKED)).toEqual([]);
+      },
+    );
+
+    it("fails the build when the container cannot pack the set", async () => {
+      const { session, calls } = standIn((command) =>
+        command.includes("split -b")
+          ? { exitCode: 1, stderr: "tar could not pack node_modules" }
+          : null,
+      );
+      const result = await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store: memoryDependencyArchiveStore(),
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        code: "THEME_DEPS_ARCHIVE_FAILED",
+      });
+      expect(ran(calls, MARKED)).toEqual([]);
+      expect(ran(calls, /ln -s/)).toEqual([]);
+    });
+
+    it("records the install only once the archive's manifest is stored", async () => {
+      const { session, calls } = standIn();
+      const store = memoryDependencyArchiveStore();
+      let markedBeforeManifest: boolean | null = null;
+      const writeManifest = store.writeManifest.bind(store);
+      store.writeManifest = async (installKey, manifest) => {
+        markedBeforeManifest = ran(calls, MARKED).length > 0;
+        return writeManifest(installKey, manifest);
+      };
+      expect(
+        await installThemeDependencies(session, INSTALL, {
+          install: true,
+          store,
+          addLog: logs().addLog,
+        }),
+      ).toEqual({ ok: true, source: "installed" });
+      expect(markedBeforeManifest).toBe(false);
+      expect(ran(calls, MARKED)).toHaveLength(1);
+    });
+
+    // A container that holds the set (an earlier build's, whose archive did
+    // not reach the store) with no archive stored: stored now, or the build
+    // fails; never a build on packages no archive records.
+    it("archives a set the container already holds when the store has none, and fails if it cannot", async () => {
+      const held = (command: string) =>
+        command.includes(".morph-installed") && command.includes("cat ")
+          ? { exitCode: 0, stdout: INSTALL.installKey }
+          : null;
+      const storing = standIn(held);
+      const store = memoryDependencyArchiveStore();
+      expect(
+        await installThemeDependencies(storing.session, INSTALL, {
+          install: true,
+          store,
+          addLog: logs().addLog,
+        }),
+      ).toEqual({ ok: true, source: "container" });
+      expect(ran(storing.calls, /\bnpm ci\b/)).toEqual([]);
+      expect(store.manifests.has(INSTALL.installKey)).toBe(true);
+
+      const failing = standIn(held);
+      expect(
+        await installThemeDependencies(failing.session, INSTALL, {
+          install: true,
+          store: failingStore("writeManifest"),
+          addLog: logs().addLog,
+        }),
+      ).toMatchObject({ ok: false, code: "THEME_DEPS_ARCHIVE_FAILED" });
+      expect(ran(failing.calls, /ln -s/)).toEqual([]);
+
+      // With the archive the held set was recorded against stored, the set
+      // is used as it is: nothing packed, nothing restored.
+      const matching = standIn((command) =>
+        command.includes(".morph-installed") && command.includes("cat ")
+          ? { exitCode: 0, stdout: `${INSTALL.installKey}\n${sha(WHOLE)}` }
+          : null,
+      );
+      expect(
+        await installThemeDependencies(matching.session, INSTALL, {
+          install: true,
+          store: storedArchive(),
+          addLog: logs().addLog,
+        }),
+      ).toEqual({ ok: true, source: "container" });
+      expect(ran(matching.calls, /split -b|tar -xzf/)).toEqual([]);
+    });
+
+    // A manifest merely being there is not enough: the set a container
+    // holds must be the one the stored archive unpacks to. Held against
+    // another archive, or against none it recorded, it is replaced by the
+    // stored one, so the build runs on what a preview will restore.
+    it.each([
+      ["recorded against another archive", `\n${"0".repeat(64)}`],
+      ["recorded against no archive", ""],
+    ])("replaces a held set %s with the stored archive", async (_name, recorded) => {
+      const { session, calls, written } = standIn((command) =>
+        command.includes(".morph-installed") && command.includes("cat ")
+          ? { exitCode: 0, stdout: `${INSTALL.installKey}${recorded}` }
+          : null,
+      );
+      expect(
+        await installThemeDependencies(session, INSTALL, {
+          install: true,
+          store: storedArchive(),
+          addLog: logs().addLog,
+        }),
+      ).toEqual({ ok: true, source: "archive" });
+      expect(ran(calls, /split -b|\bnpm ci\b/)).toEqual([]);
+      const unpack = ran(calls, /tar -xzf/);
+      expect(unpack).toHaveLength(1);
+      expect(unpack[0]!.command).toContain(sha(WHOLE));
+      expect(written.get(`${ROOT}/.parts/part-00000`)).toEqual(PART_A);
+    });
+
+    // Two builds of one lockfile at once. Their archives are not the same
+    // bytes (tar records times; a postinstall writes what it likes), and
+    // parts at fixed keys under one manifest could end up as one build's
+    // manifest over the other's parts, refused by every later restore.
+    it("two builds storing the same set at once leave one whole archive, and both run on it", async () => {
+      const OTHER_A = new Uint8Array(Buffer.from("other-build-part-a"));
+      const OTHER_B = new Uint8Array(Buffer.from("other-build-part-b"));
+      const OTHER_WHOLE = new Uint8Array(Buffer.concat([OTHER_A, OTHER_B]));
+      const store = memoryDependencyArchiveStore();
+      // The first build is held after its first part until the second build
+      // has stored everything; then it writes its second part and manifest.
+      let release!: () => void;
+      const secondDone = new Promise<void>((resolve) => (release = resolve));
+      let firstWrites = 0;
+      const first = standIn();
+      const firstStore: typeof store = {
+        ...store,
+        manifests: store.manifests,
+        parts: store.parts,
+        async writePart(installKey, attempt, index, bytes) {
+          firstWrites += 1;
+          if (firstWrites === 2) await secondDone;
+          return store.writePart(installKey, attempt, index, bytes);
+        },
+      };
+      const firstRun = installThemeDependencies(first.session, INSTALL, {
+        install: true,
+        store: firstStore,
+        addLog: logs().addLog,
+      });
+      const second = standIn(undefined, [OTHER_A, OTHER_B]);
+      const secondResult = await installThemeDependencies(second.session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      });
+      release();
+      const firstResult = await firstRun;
+
+      // The manifest that stands is the second build's, with its own parts.
+      const standing = store.manifests.get(INSTALL.installKey)!;
+      expect(standing.sha256).toBe(sha(OTHER_WHOLE));
+      expect(await store.readPart(INSTALL.installKey, 0, standing.attempt)).toEqual(OTHER_A);
+      expect(await store.readPart(INSTALL.installKey, 1, standing.attempt)).toEqual(OTHER_B);
+
+      // Both builds answer ok. The one whose manifest lost runs on the
+      // archive that stands: restored into its container, digest checked.
+      expect(secondResult).toEqual({ ok: true, source: "installed" });
+      expect(firstResult).toEqual({ ok: true, source: "archive" });
+      const unpack = ran(first.calls, /tar -xzf/);
+      expect(unpack).toHaveLength(1);
+      expect(unpack[0]!.command).toContain(sha(OTHER_WHOLE));
+      expect(first.written.get(`${ROOT}/.parts/part-00000`)).toEqual(OTHER_A);
+      expect(first.written.get(`${ROOT}/.parts/part-00001`)).toEqual(OTHER_B);
+      // Each container records the archive its set is.
+      for (const calls of [first.calls, second.calls]) {
+        expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(OTHER_WHOLE));
+      }
+
+      // A later container restores it.
+      const later = standIn();
+      expect(
+        await installThemeDependencies(later.session, INSTALL, {
+          install: false,
+          store,
+          addLog: logs().addLog,
+          link: false,
+        }),
+      ).toEqual({ ok: true, source: "archive" });
+      expect(later.written.get(`${ROOT}/.parts/part-00001`)).toEqual(OTHER_B);
+    });
   });
 
   it("refuses a dependency directory it did not name", async () => {
@@ -648,6 +1182,135 @@ describe("the Theme's own root scripts", () => {
     });
     if (!result.ok) expect(result.message).toContain("boom");
   });
+
+  // `npm run install` runs preinstall and postinstall around it, and
+  // `npm run prepare` its own pair: asked for event by event, those four ran
+  // twice (2026-12-17 review). Each is asked for once.
+  it("asks npm once for a script and the pre and post scripts npm runs around it", () => {
+    const commands = (events: readonly string[]) =>
+      themeRootScriptCommands(events).map((step) => [step.command, step.events]);
+    expect(
+      commands([
+        "preinstall",
+        "install",
+        "postinstall",
+        "prepublish",
+        "preprepare",
+        "prepare",
+        "postprepare",
+      ]),
+    ).toEqual([
+      ["npm run install 2>&1", ["preinstall", "install", "postinstall"]],
+      ["npm run prepublish 2>&1", ["prepublish"]],
+      ["npm run prepare 2>&1", ["preprepare", "prepare", "postprepare"]],
+    ]);
+    // Without the script in the middle, nothing runs the pair for it.
+    expect(commands(["preinstall", "postinstall", "postprepare"])).toEqual([
+      ["npm run preinstall 2>&1", ["preinstall"]],
+      ["npm run postinstall 2>&1", ["postinstall"]],
+      ["npm run postprepare 2>&1", ["postprepare"]],
+    ]);
+    expect(commands(["install", "preprepare", "prepare"])).toEqual([
+      ["npm run install 2>&1", ["install"]],
+      ["npm run prepare 2>&1", ["preprepare", "prepare"]],
+    ]);
+    // Only npm's own events, whatever a caller hands in.
+    expect(commands(["postinstall; rm -rf /", "build", "postinstall"])).toEqual([
+      ["npm run postinstall 2>&1", ["postinstall"]],
+    ]);
+  });
+
+  it("names every script a failed command ran, and logs each one that ran", async () => {
+    const failing = standIn((command) =>
+      command.startsWith("npm run install") ? { exitCode: 1, stdout: "boom" } : null,
+    );
+    const failed = await runThemeRootInstallScripts(
+      failing.session,
+      { root: ROOT, rootScripts: ["preinstall", "install", "postinstall"] },
+      { cwd: "/workspace", addLog: logs().addLog },
+    );
+    expect(failing.calls.map((call) => call.command)).toEqual(["npm run install 2>&1"]);
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) {
+      expect(failed.message).toContain('"preinstall", "install", "postinstall"');
+    }
+
+    const passing = standIn();
+    const log = logs();
+    expect(
+      await runThemeRootInstallScripts(
+        passing.session,
+        { root: ROOT, rootScripts: ["preinstall", "install", "postinstall"] },
+        { cwd: "/workspace", addLog: log.addLog },
+      ),
+    ).toEqual({ ok: true });
+    expect(log.lines.map((line) => line.message)).toEqual([
+      'Ran the Theme\'s "preinstall" script.',
+      'Ran the Theme\'s "install" script.',
+      'Ran the Theme\'s "postinstall" script.',
+    ]);
+  });
+
+  // By npm itself: what the commands above make it run, in a real package.
+  describe.skipIf(process.platform === "win32")("run by npm", () => {
+    const EVENTS = [
+      "preinstall",
+      "install",
+      "postinstall",
+      "prepublish",
+      "preprepare",
+      "prepare",
+      "postprepare",
+    ] as const;
+    const runIn = (declared: readonly string[]) => {
+      const dir = mkdtempSync(join(tmpdir(), "morph-deps-scripts-"));
+      try {
+        writeFileSync(
+          join(dir, "package.json"),
+          JSON.stringify({
+            name: "morph-root-scripts",
+            version: "1.0.0",
+            private: true,
+            scripts: Object.fromEntries(
+              declared.map((event) => [event, `echo ${event} >> ran.log`]),
+            ),
+          }),
+        );
+        // As the plan hands them over: npm's events the Theme declares, in
+        // npm's order.
+        const rootScripts = EVENTS.filter((event) => declared.includes(event));
+        for (const step of themeRootScriptCommands(rootScripts)) {
+          const result = spawnSync("sh", ["-c", step.command], {
+            cwd: dir,
+            encoding: "utf8",
+            env: {
+              ...themeInstallEnvironment(join(dir, ".deps")),
+              PATH: process.env.PATH ?? "",
+            },
+          });
+          expect(result.status, `${step.command}\n${result.stdout}`).toBe(0);
+        }
+        return readFileSync(join(dir, "ran.log"), "utf8").trim().split("\n");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    it("each declared script runs exactly once, in the order npm ci runs them", () => {
+      expect(runIn(EVENTS)).toEqual([...EVENTS]);
+    }, 60_000);
+
+    it.each([
+      [["preinstall", "postinstall"]],
+      [["postinstall"]],
+      [["install", "prepare"]],
+      [["preprepare", "postprepare", "prepublish"]],
+    ])("%j: each once, in npm's order", (declared) => {
+      expect(runIn(declared)).toEqual(
+        EVENTS.filter((event) => declared.includes(event)),
+      );
+    }, 60_000);
+  });
 });
 
 describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
@@ -680,13 +1343,27 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     });
   }
 
-  async function run() {
+  async function run(
+    options: {
+      files?: { path: string; content: string }[];
+      dependencyArchiveStore?: ThemeDependencyArchiveStore;
+      deadlineMs?: number;
+    } = {},
+  ) {
     const calls: Call[] = [];
     const ids: string[] = [];
     let destroyed = 0;
     const session = {
-      async exec(command: string, options?: { cwd?: string; env?: Record<string, string> }) {
-        calls.push({ command, cwd: options?.cwd, env: options?.env });
+      async exec(
+        command: string,
+        options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+      ) {
+        calls.push({
+          command,
+          cwd: options?.cwd,
+          env: options?.env,
+          timeoutMs: options?.timeoutMs,
+        });
         const toolchain = answerToolchainCommand(command);
         if (toolchain) return toolchain;
         // The build itself: stop there, the commands before it are the test.
@@ -713,10 +1390,82 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
           return session;
         },
       },
+      ...(options.dependencyArchiveStore
+        ? { dependencyArchiveStore: options.dependencyArchiveStore }
+        : {}),
+      ...(options.deadlineMs !== undefined
+        ? { deadlineMs: options.deadlineMs }
+        : {}),
     });
-    const result = await runner.run(input());
+    const result = await runner.run(input(options.files));
     return { result, calls, ids, destroyed };
   }
+
+  it("ends a build that has run out of its whole time under the deadline's code, and destroys its container", async () => {
+    const { result, calls, destroyed } = await run({ deadlineMs: 0 });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.errorMessage).toMatch(/^THEME_BUILD_DEADLINE_EXCEEDED: /);
+      expect(result.diagnosticsJson).toMatchObject({
+        stage: "build-deadline",
+        // Then what the step that ran out said.
+        errors: [{ code: "THEME_BUILD_DEADLINE_EXCEEDED" }, {}],
+      });
+    }
+    expect(calls.some((call) => /\bnpm ci\b/.test(call.command))).toBe(false);
+    expect(destroyed).toBe(1);
+  });
+
+  it("gives the install and the build command no more than what is left of the build", async () => {
+    const { calls } = await run({ deadlineMs: 200_000 });
+    for (const pattern of [/\bnpm ci\b/, /\/node_modules\/\.bin\/astro /]) {
+      const call = calls.find((candidate) => pattern.test(candidate.command))!;
+      expect(call.timeoutMs, call.command).toBeGreaterThan(0);
+      expect(call.timeoutMs, call.command).toBeLessThanOrEqual(200_000);
+    }
+  });
+
+  it("fails, and builds nothing, when the installed set's archive cannot be stored", async () => {
+    const store = memoryDependencyArchiveStore();
+    store.writePart = async () => {
+      throw new Error("R2 answered 503");
+    };
+    store.writeManifest = async () => {
+      throw new Error("R2 answered 503");
+    };
+    const { result, calls } = await run({ dependencyArchiveStore: store });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.errorMessage).toMatch(/^THEME_DEPS_ARCHIVE_FAILED: /);
+      expect(result.diagnosticsJson).toMatchObject({
+        stage: "theme-dependencies",
+        errors: [{ code: "THEME_DEPS_ARCHIVE_FAILED" }],
+      });
+    }
+    const order = calls.map((call) => call.command);
+    expect(order.some((command) => /\bnpm ci\b/.test(command))).toBe(true);
+    expect(order.some((command) => command.includes("/node_modules/.bin/astro "))).toBe(false);
+    expect(order.some((command) => command.startsWith("npm run "))).toBe(false);
+  });
+
+  it("says in the build log which package brings a Vite of its own", async () => {
+    const { result } = await run({
+      files: themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/ms/node_modules/vite"] = {
+            version: "7.3.5",
+            resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+            integrity: "sha512-AAAA",
+          };
+        }),
+      }),
+    });
+    const warned = (result.logs ?? []).filter(
+      (line) => line.level === "warn" && line.message.includes("vite 7.3.5"),
+    );
+    expect(warned).toHaveLength(1);
+    expect(warned[0]!.message).toContain('"ms"');
+  });
 
   it("installs in the build's own container, then runs the Theme's scripts and its own Astro", async () => {
     const { result, calls, ids, destroyed } = await run();

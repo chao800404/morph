@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   PREVIEW_ARTIFACT_POLICY,
   PRODUCTION_ARTIFACT_POLICY,
+  resolveMimeFallback,
   sanitizeArtifactPath,
   serveThemeArtifact,
 } from "./theme-artifact-server";
@@ -265,5 +266,45 @@ describe("document isolation follows what a file is served as, not how its path 
     const response = await open("preview/PAGE.HTML", PRODUCTION_ARTIFACT_POLICY);
     expect(response.headers.get("Content-Security-Policy")).toBeNull();
     expect(response.headers.get("Cache-Control")).toBe("private, no-cache");
+  });
+});
+
+// Owner decision 2026-12-17: public/ documents. Markdown is served as plain
+// text, never rendered; a PDF as itself; nosniff on both, as on every file.
+describe("public/ documents", () => {
+  it("names their types where the build or the store recorded none", () => {
+    expect(resolveMimeFallback("public/README.md")).toBe("text/plain; charset=utf-8");
+    expect(resolveMimeFallback("docs/Guide.MD")).toBe("text/plain; charset=utf-8");
+    expect(resolveMimeFallback("catalog.pdf")).toBe("application/pdf");
+    expect(resolveMimeFallback("CATALOG.PDF")).toBe("application/pdf");
+  });
+
+  it("serves them with that type and nosniff", async () => {
+    const docs = {
+      artifactEntry: "preview/index.html",
+      files: [
+        file("preview/index.html", "text/html"),
+        file("preview/README.md", ""),
+        file("preview/catalog.pdf", ""),
+      ],
+    } as unknown as CanonicalThemeBuildManifest;
+    for (const [path, type] of [
+      ["preview/README.md", "text/plain; charset=utf-8"],
+      ["preview/catalog.pdf", "application/pdf"],
+    ] as const) {
+      const result = await serveThemeArtifact({
+        request: new Request(`https://shop.example.test/${path}`),
+        artifactPrefix: "builds/b1",
+        manifest: docs,
+        artifactPath: path,
+        r2Bucket: r2(),
+        policy: PRODUCTION_ARTIFACT_POLICY,
+      });
+      if (!result.success) throw new Error(result.failure.message);
+      expect(result.response.headers.get("Content-Type"), path).toBe(type);
+      expect(result.response.headers.get("X-Content-Type-Options"), path).toBe(
+        "nosniff",
+      );
+    }
   });
 });

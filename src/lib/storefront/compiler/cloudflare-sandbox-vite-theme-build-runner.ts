@@ -25,6 +25,7 @@ import {
 import type { ThemeBuildRouteManifest } from "./theme-build-runner.types";
 import {
   outputLimitExceeded,
+  workspaceBudgetExceeded,
   parseSandboxListing,
   releaseOnce,
   sandboxListingCommand,
@@ -43,7 +44,10 @@ import {
   type NativePrerenderContent,
 } from "./theme-prerender-content";
 import { buildThemeRouteRegistry } from "./theme-route-registry";
-import { themePublicTextMimeType } from "../theme-public-files";
+import {
+  themePublicDocumentMimeType,
+  themePublicTextMimeType,
+} from "../theme-public-files";
 import {
   DEFAULT_APPROVED_DEPENDENCIES,
   type SandboxViteThemeBuildRunnerOptions,
@@ -77,6 +81,13 @@ import {
   runThemeRootInstallScripts,
   type ThemeDependencyArchiveStore,
 } from "./sandbox-toolchain";
+import {
+  THEME_BUILD_DEADLINE_EXCEEDED,
+  THEME_BUILD_DEADLINE_MS,
+  themeBuildDeadline,
+  themeBuildDeadlineMessage,
+  type ThemeBuildDeadline,
+} from "./theme-build-deadline";
 import {
   planThemeDependencyInstall,
   type ThemeDependencyInstall,
@@ -117,6 +128,13 @@ const NATIVE_WORKSPACE_ROOT = "/workspace";
  * so it is given far longer than a bare `find` needed.
  */
 const OUTPUT_LISTING_TIMEOUT_MS = 120_000;
+/**
+ * How long one build command in the container may run before it is taken for
+ * hung, where the runner is given no `maxDurationMs` (production gives none:
+ * theme-build-service.factory.ts). Every lane's build command and the steps
+ * bounded with it. One number, pinned in sandbox-build-timeouts.test.ts.
+ */
+export const SANDBOX_BUILD_TIMEOUT_MS = 600_000;
 
 export type CloudflareSandboxExecResult = {
   exitCode?: number;
@@ -193,7 +211,8 @@ export type CloudflareSandboxViteRunnerOptions =
   };
 
 function getMimeType(filePath: string): string {
-  const publicTextType = themePublicTextMimeType(filePath);
+  const publicTextType =
+    themePublicTextMimeType(filePath) ?? themePublicDocumentMimeType(filePath);
   if (publicTextType) return publicTextType;
   const ext = filePath.includes(".")
     ? filePath.slice(filePath.lastIndexOf(".")).toLowerCase()
@@ -330,6 +349,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   readonly compilerVersion = withThemeManagedStartBuildIdentity(TAILWIND_VERSION);
 
   private readonly maxDurationMs: number;
+  private readonly deadlineMs: number;
   private readonly maxSourceFiles: number;
   private readonly maxSourceSizeBytes: number;
   private readonly maxOutputFiles: number;
@@ -358,7 +378,12 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // observed distribution buys nothing for hang detection and keeps that
     // failure class alive, so this sits well clear of it. Build *cost* is
     // measured by `durationMs` on the build timing line; this only reaps hangs.
-    this.maxDurationMs = options.maxDurationMs ?? 120_000;
+    //
+    // 2026-12-17: a real Astro site's `astro build` took about 75 s in a local
+    // container with no resource limit, too near the 120 s this was, so it is
+    // `SANDBOX_BUILD_TIMEOUT_MS` now.
+    this.maxDurationMs = options.maxDurationMs ?? SANDBOX_BUILD_TIMEOUT_MS;
+    this.deadlineMs = options.deadlineMs ?? THEME_BUILD_DEADLINE_MS;
     this.maxSourceFiles = options.maxSourceFiles ?? 5000;
     this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
     this.maxOutputFiles =
@@ -387,8 +412,46 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     this.frameworks = { astroThemes: options.astroThemes === true };
   }
 
+  /** This build's deadline: one for the whole run, from when it started. */
+  private deadlineOf(startTime: number): ThemeBuildDeadline {
+    return themeBuildDeadline(startTime + this.deadlineMs);
+  }
+
+  /**
+   * One build, inside its deadline. A build that failed with its time spent
+   * failed because of it (each step was given no more than what was left),
+   * and says so under `THEME_BUILD_DEADLINE_EXCEEDED`: the build ends itself
+   * and is marked failed, rather than being cut by the platform with its row
+   * left as it was (theme-build-deadline.ts).
+   */
   async run(input: ThemeBuildRunnerInput): Promise<ThemeBuildRunnerResult> {
     const startTime = Date.now();
+    const result = await this.runWithin(input, startTime);
+    if (result.success || !this.deadlineOf(startTime).exceeded()) return result;
+    const message = themeBuildDeadlineMessage(this.deadlineMs);
+    return {
+      ...result,
+      errorMessage: message,
+      diagnosticsJson: {
+        stage: "build-deadline",
+        errors: [
+          {
+            severity: "error",
+            message,
+            code: THEME_BUILD_DEADLINE_EXCEEDED,
+          },
+          // What the step that ran out of time said, for whoever reads the
+          // diagnostics.
+          { severity: "error", message: result.errorMessage },
+        ],
+      },
+    };
+  }
+
+  private async runWithin(
+    input: ThemeBuildRunnerInput,
+    startTime: number,
+  ): Promise<ThemeBuildRunnerResult> {
     const logs: ThemeBuildRunnerLog[] = [];
 
     const addLog = (level: "info" | "warn" | "error", message: string) => {
@@ -773,12 +836,20 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             `The Theme's .npmrc sets ${dependencyInstall.ignoredNpmrcKeys.join(", ")}, which Morph does not use for its install.`,
           );
         }
+        // What the plan allowed and the author should know of: a package's
+        // own nested Vite at another version than the toolchain's.
+        for (const warning of dependencyInstall.warnings) addLog("warn", warning);
         // In this build's own container: it has a network and holds no
         // platform credential (a deployment runs in another container).
         const installed = await installThemeDependencies(
           sandboxSession,
           dependencyInstall,
-          { install: true, store: this.dependencyArchiveStore, addLog },
+          {
+            install: true,
+            store: this.dependencyArchiveStore,
+            addLog,
+            deadline: this.deadlineOf(startTime),
+          },
         );
         if (!installed.ok) {
           return {
@@ -898,7 +969,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         )
           ? await beginStartRouteManifestCapture(sandboxSession, {
               root: workspaceRoot,
-              timeoutMs: this.maxDurationMs,
+              timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
               build: "managed",
               addLog,
             })
@@ -907,8 +978,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         const startExecResult = await sandbox.exec(
           `${toolchain.root}/node_modules/.bin/vite build --config ${workspaceRoot}/vite.config.ts`,
           {
-            timeout: this.maxDurationMs,
-            timeoutMs: this.maxDurationMs,
+            timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
+            timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
             // The working directory is stated, not inherited: the hook is
             // named by absolute path, and the generator resolves its own
             // temp directory against it.
@@ -995,8 +1066,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const execResult = await sandbox.exec(
         `${toolchain.root}/node_modules/.bin/vite build --config ${workspaceRoot}/vite.config.ts`,
         {
-          timeout: this.maxDurationMs,
-          timeoutMs: this.maxDurationMs,
+          timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
+          timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
           // Zero Morph server secrets passed into container
           env: {
             NODE_ENV: "production",
@@ -1097,11 +1168,16 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
 
       // PREFLIGHT GUARD: file count, each file's size and their sum, from
       // the listing alone, before any body is read.
-      const limitExceeded = outputLimitExceeded(listed, {
-        maxOutputFiles: this.maxOutputFiles,
-        maxOutputSizeBytes: this.maxOutputSizeBytes,
-        maxOutputFileBytes: this.maxOutputFileBytes,
-      });
+      const limitExceeded = outputLimitExceeded(
+        listed,
+        {
+          maxOutputFiles: this.maxOutputFiles,
+          maxOutputSizeBytes: this.maxOutputSizeBytes,
+          maxOutputFileBytes: this.maxOutputFileBytes,
+        },
+        // A copy of a binary input (public/) is not the output's to pay for.
+        binaryFiles,
+      );
       if (limitExceeded) {
         addLog("error", limitExceeded);
         return {
@@ -1358,7 +1434,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const scripts = await runThemeRootInstallScripts(
         sandbox,
         context.dependencyInstall,
-        { cwd: root, addLog },
+        { cwd: root, addLog, deadline: this.deadlineOf(startTime) },
       );
       if (!scripts.ok) return fail("theme-dependencies", scripts.message);
     }
@@ -1394,7 +1470,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       captureRoutes === "tanstack-start"
         ? await beginStartRouteManifestCapture(sandbox, {
             root,
-            timeoutMs: this.maxDurationMs,
+            timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
             build: "native",
             addLog,
           })
@@ -1406,8 +1482,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     );
     const built = await sandbox.exec(commandLine, {
       cwd: root,
-      timeout: this.maxDurationMs,
-      timeoutMs: this.maxDurationMs,
+      timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
+      timeoutMs: this.deadlineOf(startTime).bound(this.maxDurationMs),
       // Zero Morph server secrets: only what the build itself needs.
       env: {
         NODE_ENV: "production",
@@ -1488,6 +1564,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       try {
         listed = await listStaticFiles({
           ...budget,
+          admittedInputs: binaryFiles,
           exclude: ROUTE_MANIFEST_RECORD_PATH,
           scan: async () => {
             const result = await sandbox.exec(
@@ -1537,11 +1614,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       entries = entries.filter(
         (entry) => entry.path !== ROUTE_MANIFEST_RECORD_PATH,
       );
-      const listedBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
-      if (entries.length > budget.maxFiles || listedBytes > budget.maxBytes) {
+      // The budget holds the binary inputs once; the copy of each that the
+      // build made into its output is not counted a second time.
+      const over = workspaceBudgetExceeded(entries, budget, binaryFiles);
+      if (over) {
         return fail(
           "output-limits",
-          `LIMIT_EXCEEDED: The native build left ${entries.length} files (${listedBytes} bytes) in the workspace.`,
+          `LIMIT_EXCEEDED: The native build left ${over.files} files (${over.bytes} bytes) in the workspace.`,
         );
       }
       listed = entries.map((entry) => ({

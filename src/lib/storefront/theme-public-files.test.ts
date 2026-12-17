@@ -109,6 +109,40 @@ describe("checkThemePublicPath", () => {
     );
   });
 
+  // Owner decision 2026-12-17: documents a site links to. Markdown is served
+  // as plain text, never rendered; a PDF as itself. Both under the quota.
+  it("admits Markdown as plain text and PDF as itself", () => {
+    for (const [path, mimeType] of [
+      ["public/README.md", "text/plain; charset=utf-8"],
+      ["public/docs/guide.MD", "text/plain; charset=utf-8"],
+      ["public/docs/catalog.pdf", "application/pdf"],
+      ["public/Catalog.PDF", "application/pdf"],
+    ]) {
+      expect(checkThemePublicPath(path!), path).toMatchObject({
+        ok: true,
+        mimeType,
+      });
+    }
+    expect(THEME_PUBLIC_ACCEPT.split(",")).toEqual(
+      expect.arrayContaining([".md", ".pdf"]),
+    );
+    // Not under src/: there a Markdown file is the Theme's source text.
+    expect(checkThemeBinaryPath("src/catalog.pdf")).toMatchObject({ ok: false });
+    expect(
+      checkThemePublicFiles([
+        { path: "public/a.pdf", size: THEME_PUBLIC_LIMITS.maxTotalBytes / 2 },
+        { path: "public/b.md", size: THEME_PUBLIC_LIMITS.maxTotalBytes / 2 + 1 },
+      ]),
+    ).toMatchObject({
+      ok: false,
+      problems: expect.arrayContaining([
+        expect.objectContaining({ reason: "total-too-large" }),
+      ]),
+    });
+    expect(describeThemePublicProblem("unsupported-format")).toMatch(/PDF/);
+    expect(describeThemePublicProblem("unsupported-format")).toMatch(/\bMD\b/);
+  });
+
   it("refuses files the host treats as instructions, not content", () => {
     for (const path of [
       "public/_headers",
@@ -381,10 +415,13 @@ describe("checkThemePublicFiles", () => {
     });
   });
 
-  it("follows the build output caps: 5000 files, 300 MB, 25 MiB a file", () => {
+  // The total is the owner's decision of 2026-12-17: 1 GiB of binary files
+  // (a site of 3D models held 320 MB). The file count and one file's size
+  // still follow the build output's.
+  it("holds 5000 files, 1 GiB in all, 25 MiB a file", () => {
     expect(THEME_PUBLIC_LIMITS).toMatchObject({
       maxFiles: 5000,
-      maxTotalBytes: 300 * MB,
+      maxTotalBytes: 1024 * MB,
       maxFileBytes: 25 * MB,
     });
   });
@@ -411,8 +448,9 @@ describe("checkThemePublicFiles", () => {
         path: `public/h${i}.png`,
         size: 25 * MB,
       }));
-    expect(checkThemePublicFiles(heavy(12)).ok).toBe(true);
-    expect(checkThemePublicFiles(heavy(13))).toMatchObject({
+    // 1 GiB in all: 40 files of 25 MiB fit, 41 do not.
+    expect(checkThemePublicFiles(heavy(40)).ok).toBe(true);
+    expect(checkThemePublicFiles(heavy(41))).toMatchObject({
       ok: false,
       problems: [{ path: "public/", reason: "total-too-large" }],
     });

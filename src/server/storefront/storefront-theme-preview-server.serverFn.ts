@@ -6,6 +6,7 @@ import {
   previewConfigIdentity,
   previewConfigStaleMessage,
 } from "@/lib/storefront/compiler/preview-config-identity";
+import { THEME_DEPENDENCY_PREVIEW_STAGE } from "@/lib/storefront/compiler/theme-dependency-install";
 import { parsePreviewServing } from "@/lib/storefront/editor/preview-serving";
 import { POSSIBLE_SAVE_SOURCES } from "@/lib/storefront/editor/source-saved-elsewhere";
 import {
@@ -431,6 +432,18 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
       // message names the files, the setting and the remedy, and is about
       // the author's own source, so it is the author's to read.
       if (started.stage === NATIVE_PREVIEW_STAGE) {
+        return fail(`${started.errorMessage} (reference ${traceId})`, {
+          error:
+            /^([A-Z][A-Z0-9_]+):/.exec(started.errorMessage)?.[1] ??
+            started.stage,
+        });
+      }
+      // A start that stopped at the Theme's own packages: its lockfile is
+      // refused, no build has installed it yet, or a root script failed.
+      // About the author's own source, so the author reads it; the code is
+      // what the editor offers a next step for (`THEME_DEPS_NOT_INSTALLED`:
+      // one button that builds, then the preview starts by itself).
+      if (started.stage === THEME_DEPENDENCY_PREVIEW_STAGE) {
         return fail(`${started.errorMessage} (reference ${traceId})`, {
           error:
             /^([A-Z][A-Z0-9_]+):/.exec(started.errorMessage)?.[1] ??

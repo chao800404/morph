@@ -3,7 +3,10 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { CanonicalThemeBuildManifest } from "../../compiler/theme-build-artifact-store.types";
 import { sandboxFileSink } from "../../compiler/sandbox-file-sink.test-support";
-import { THEME_BUILD_OUTPUT_LIMITS } from "../../compiler/sandbox-vite-theme-build-runner.types";
+import {
+  THEME_BUILD_ARTIFACT_MAX_BYTES,
+  THEME_BUILD_OUTPUT_LIMITS,
+} from "../../compiler/sandbox-vite-theme-build-runner.types";
 import {
   StorageMeter,
   meteredBucket,
@@ -579,7 +582,10 @@ describe("a Build Preview start on its way to the local helper process", () => {
     [
       "more bytes than a build may hold",
       { sizeBytes: THEME_BUILD_OUTPUT_LIMITS.maxFileBytes },
-      13,
+      // One file more than the output and a copy of every binary input.
+      Math.floor(
+        THEME_BUILD_ARTIFACT_MAX_BYTES / THEME_BUILD_OUTPUT_LIMITS.maxFileBytes,
+      ) + 1,
     ],
   ])("refuses a start that declares %s, before reading a file", async (_label, shape, count) => {
     const source = largestBuild();

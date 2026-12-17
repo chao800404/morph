@@ -290,7 +290,13 @@ export async function nativeBuildResult(options: {
       read: file.read,
     }),
   );
-  const limitExceeded = outputLimitExceeded(artifacts, limits);
+  // A copy of a binary input the build was given does not spend the
+  // output's allowance: those bytes were admitted with the Theme's files.
+  const limitExceeded = outputLimitExceeded(
+    artifacts,
+    limits,
+    input.binaryFiles ?? [],
+  );
   if (limitExceeded) return fail("output-limits", limitExceeded);
 
   const staticEntry =

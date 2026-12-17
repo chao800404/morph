@@ -54,7 +54,10 @@ import {
 } from "./theme-path-aliases";
 import { refuseThemeWorkspacePath } from "./theme-workspace-path";
 import { isIgnoredNativeProjectFile } from "../theme-framework/cloudflare-native-build";
-import { themePublicTextMimeType } from "../theme-public-files";
+import {
+  themePublicDocumentMimeType,
+  themePublicTextMimeType,
+} from "../theme-public-files";
 import { resolveThemeStartServerEntry } from "./theme-start-toolchain";
 import { createThemeWorkerBundleGuard } from "./theme-worker-graph-guard";
 import { randomBytes } from "node:crypto";
@@ -142,7 +145,8 @@ async function runPlatformPrerenderBuild(
 }
 
 function getMimeType(filePath: string): string {
-  const publicTextType = themePublicTextMimeType(filePath);
+  const publicTextType =
+    themePublicTextMimeType(filePath) ?? themePublicDocumentMimeType(filePath);
   if (publicTextType) return publicTextType;
   const ext = path.extname(filePath).toLowerCase();
   switch (ext) {
@@ -1165,11 +1169,16 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
-      const limitExceeded = outputLimitExceeded(listed, {
-        maxOutputFiles: this.maxOutputFiles,
-        maxOutputSizeBytes: this.maxOutputSizeBytes,
-        maxOutputFileBytes: this.maxOutputFileBytes,
-      });
+      const limitExceeded = outputLimitExceeded(
+        listed,
+        {
+          maxOutputFiles: this.maxOutputFiles,
+          maxOutputSizeBytes: this.maxOutputSizeBytes,
+          maxOutputFileBytes: this.maxOutputFileBytes,
+        },
+        // A copy of a binary input (public/) is not the output's to pay for.
+        input.binaryFiles ?? [],
+      );
       if (limitExceeded) {
         addLog("error", limitExceeded);
         return {

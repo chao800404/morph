@@ -2,7 +2,10 @@ import {
   isSvgContentType,
   SVG_ISOLATION_HEADERS,
 } from "../theme-svg-isolation";
-import { themePublicTextMimeType } from "../theme-public-files";
+import {
+  themePublicDocumentMimeType,
+  themePublicTextMimeType,
+} from "../theme-public-files";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import {
   checkStoredArtifactObject,
@@ -44,7 +47,8 @@ const MIME_FALLBACKS: Record<string, string> = {
 };
 
 export function resolveMimeFallback(filename: string): string {
-  const publicTextType = themePublicTextMimeType(filename);
+  const publicTextType =
+    themePublicTextMimeType(filename) ?? themePublicDocumentMimeType(filename);
   if (publicTextType) return publicTextType;
   const dotIdx = filename.lastIndexOf(".");
   if (dotIdx === -1) return "application/octet-stream";

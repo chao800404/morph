@@ -43,7 +43,7 @@ const REPOSITORY_ROOT = resolve(import.meta.dirname, "../../../..");
 /** The one file and function a Theme dependency install may live in. */
 const THEME_INSTALL_HOME = {
   file: "src/lib/storefront/compiler/sandbox-toolchain.ts",
-  function: "installThemeDependencies",
+  function: "installWithinDeadline",
 } as const;
 
 /**
@@ -199,7 +199,7 @@ function functionSpan(
   return null;
 }
 
-describe("nothing installs a package while Morph runs", () => {
+describe("a package is installed while Morph runs in one place only", () => {
   it("recognizes an install however the command is passed", () => {
     for (const code of [
       'await session.exec("npm ci --prefix /workspace");',
@@ -223,7 +223,7 @@ describe("nothing installs a package while Morph runs", () => {
     }
   });
 
-  it("no code under src/lib or src/server passes an install verb to a package manager, outside the one named home", () => {
+  it("no code under src/lib or src/server passes an install verb to a package manager, outside the Theme install's one named home", () => {
     const sites = installSites();
     const home = functionSpan(
       read(THEME_INSTALL_HOME.file),
@@ -448,6 +448,13 @@ const PACKAGE_MANAGER_CONFIGS = [
   ".pnpmfile.mjs",
 ] as const;
 
+/**
+ * `.npmrc` is the one such file a Theme may keep: it stays source, and never
+ * reaches a workspace. It is not without effect: Core reads the root one
+ * for three install-behaviour keys and refuses a key that names a registry
+ * or a credential (`readThemeNpmrc`; theme-dependency-install.test.ts). The
+ * others are refused as paths.
+ */
 describe("a package manager's configuration never reaches a workspace", () => {
   it("names each such file, at any depth and in any case", () => {
     for (const name of PACKAGE_MANAGER_CONFIGS) {
@@ -460,7 +467,7 @@ describe("a package manager's configuration never reaches a workspace", () => {
     }
   });
 
-  it("refuses package-manager configuration except the ignored .npmrc", () => {
+  it("refuses package-manager configuration as a path, except .npmrc, which is kept as source", () => {
     for (const name of PACKAGE_MANAGER_CONFIGS) {
       for (const path of [name, `packages/app/${name}`]) {
         if (name === ".npmrc") {
@@ -487,7 +494,7 @@ describe("a package manager's configuration never reaches a workspace", () => {
     }
   });
 
-  it("refuses a native build of a project that holds one, except the ignored .npmrc", () => {
+  it("refuses a native build of a project that holds one, except .npmrc, which no workspace gets", () => {
     for (const name of PACKAGE_MANAGER_CONFIGS) {
       const plan = planNativeStartBuild([
         ...NATIVE_PROJECT,
@@ -517,7 +524,7 @@ describe("a package manager's configuration never reaches a workspace", () => {
     }
   });
 
-  it("omits the ignored files from a managed workspace and reports them in preview", () => {
+  it("omits .npmrc and example variables from a managed workspace and reports them in preview", () => {
     for (const mode of ["build", "preview-server"] as const) {
       const plan = planThemeSandboxWorkspace({
         files: [

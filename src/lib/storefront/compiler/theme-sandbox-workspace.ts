@@ -340,6 +340,12 @@ export type PlanThemeWorkspaceInput = Omit<
      */
     allowedPackages?: readonly string[];
     /**
+     * Packages the install plan added that the lockfile does not install
+     * (`suppliedPackages`): importable by Morph's own preview Worker entry
+     * and by nothing of the Theme's. Read by the Astro preview plan only.
+     */
+    platformPackages?: readonly string[];
+    /**
      * Whether a TanStack Start Theme that carries its own build
      * configuration (`vite.config.*`, `wrangler.json(c)`) is previewed with
      * it (`MORPH_NATIVE_START_BUILD`, `nativeStartBuildEnabled`; decided by

@@ -17,6 +17,8 @@
  * write accepts outside public/ and a project import will bring in.
  */
 
+import { THEME_PUBLIC_DOCUMENT_TYPES } from "./theme-public-files";
+
 export const SVG_ISOLATION_HEADERS: Readonly<Record<string, string>> = {
   "Content-Security-Policy":
     "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
@@ -43,16 +45,34 @@ export function isolateSvgResponse(response: Response): Response {
 
 /**
  * A `_headers` file for a static-assets directory giving every `.svg` the
- * isolation headers. Written by the platform at deploy; a Theme's own
- * `_headers` is never deployed. Cloudflare matches paths case-sensitively
- * and `*` across directories, so both spellings of the extension are named.
+ * isolation headers, and each public document (`THEME_PUBLIC_DOCUMENT_TYPES`:
+ * Markdown as plain text, PDF) its type and `nosniff`. Written by the
+ * platform at deploy; a Theme's own `_headers` is never deployed. Cloudflare
+ * matches paths case-sensitively and `*` across directories, so both
+ * spellings of each extension are named.
  */
 export function svgIsolationHeadersFile(): string {
   const rules = Object.entries(SVG_ISOLATION_HEADERS)
     .map(([name, value]) => `  ${name}: ${value}`)
     .join("\n");
-  return ["/*.svg", rules, "/*.SVG", rules, ""].join("\n");
+  const documents = Object.entries(THEME_PUBLIC_DOCUMENT_TYPES).flatMap(
+    ([extension, type]) => {
+      const typed = [
+        `  Content-Type: ${type}`,
+        "  X-Content-Type-Options: nosniff",
+      ].join("\n");
+      return [
+        `/*.${extension.toLowerCase()}`,
+        typed,
+        `/*.${extension.toUpperCase()}`,
+        typed,
+      ];
+    },
+  );
+  return ["/*.svg", rules, "/*.SVG", rules, ...documents, ""].join("\n");
 }
+
+type NodeRequestLike = { url?: string };
 
 type NodeResponseLike = {
   writeHead: (statusCode: number, ...rest: unknown[]) => unknown;
@@ -62,7 +82,9 @@ type NodeResponseLike = {
 
 /**
  * Connect middleware giving SVG responses the isolation headers, for the
- * Live Preview's Vite dev server.
+ * Live Preview's Vite dev server; and a request for a public document
+ * (`documents`, by extension: `THEME_PUBLIC_DOCUMENT_TYPES`) its type and
+ * `nosniff`, over the type Vite's static server picked (`text/markdown`).
  *
  * Self-contained, since the generated `vite.config.ts` embeds it through
  * `toString()`: it reads nothing but its arguments. It decides at
@@ -72,10 +94,18 @@ type NodeResponseLike = {
  */
 export function isolateSvgNodeResponses(
   isolation: Readonly<Record<string, string>>,
-  _request: unknown,
+  request: NodeRequestLike,
   response: NodeResponseLike,
   next: () => void,
+  documents: Readonly<Record<string, string>> = {},
 ): void {
+  const pathname = String(request?.url ?? "").split(/[?#]/)[0] ?? "";
+  const name = pathname.slice(pathname.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const extension = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  const documentType = Object.prototype.hasOwnProperty.call(documents, extension)
+    ? documents[extension]
+    : undefined;
   const writeHead = response.writeHead;
   response.writeHead = function (
     this: NodeResponseLike,
@@ -91,7 +121,18 @@ export function isolateSvgNodeResponses(
       if (key.toLowerCase() === "content-type") type = String(given![key]);
     }
     if (!type) type = String(this.getHeader("content-type") ?? "");
-    if (/^\s*image\/svg\+xml\b/i.test(type)) {
+    if (documentType) {
+      const own: Record<string, string> = {
+        "Content-Type": documentType,
+        "X-Content-Type-Options": "nosniff",
+      };
+      for (const [name, value] of Object.entries(own)) {
+        for (const key of Object.keys(given ?? {})) {
+          if (key.toLowerCase() === name.toLowerCase()) delete given![key];
+        }
+        this.setHeader(name, value);
+      }
+    } else if (/^\s*image\/svg\+xml\b/i.test(type)) {
       for (const [name, value] of Object.entries(isolation)) {
         // A header passed to writeHead would win over one set here.
         for (const key of Object.keys(given ?? {})) {
@@ -111,8 +152,9 @@ export function svgIsolationVitePluginSource(): string {
   name: "morph-preview-svg-isolation",
   configureServer(server) {
     const isolation = ${JSON.stringify(SVG_ISOLATION_HEADERS)};
+    const documents = ${JSON.stringify(THEME_PUBLIC_DOCUMENT_TYPES)};
     const isolate = ${isolateSvgNodeResponses.toString()};
-    server.middlewares.use((req, res, next) => isolate(isolation, req, res, next));
+    server.middlewares.use((req, res, next) => isolate(isolation, req, res, next, documents));
   },
 }`;
 }

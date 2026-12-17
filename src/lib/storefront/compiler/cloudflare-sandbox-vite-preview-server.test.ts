@@ -66,6 +66,7 @@ import { themeToolchainForFramework } from "../theme-framework/theme-toolchains"
 import { enterPreviewStart } from "./preview-server-observation";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
+  editedLockfile,
   memoryDependencyArchiveStore,
   themeDependencyFixtureFiles,
 } from "./theme-dependency-install.test-support";
@@ -662,6 +663,101 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       );
       expect(workspaceWrites(harness)).toEqual([]);
       expect(harness.commands.some((command) => command.includes("astro dev"))).toBe(false);
+    });
+
+    // A saved lockfile is another installed set. The start after the build
+    // that installed it must not keep the dev server of the old set: the
+    // server is replaced, on the new set, linked in the old one's place
+    // (2026-12-17 hardening, item 4).
+    // The second case changes the set without changing any file a workspace
+    // holds: `.npmrc` is source only, and its flag is part of the key.
+    it.each([
+      {
+        change: "the lockfile",
+        changedFiles: themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages["node_modules/ms/node_modules/vite"] = {
+              version: "7.3.5",
+              resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+              integrity: "sha512-AAAA",
+            };
+          }),
+        }),
+      },
+      {
+        change: "an install flag in .npmrc",
+        changedFiles: [
+          ...files,
+          { path: ".npmrc", content: "legacy-peer-deps=true\n" },
+        ],
+      },
+    ])("replaces a dev server already running when $change, and so the installed set, has changed", async ({ changedFiles }) => {
+      const replanned = planThemeDependencyInstall(changedFiles, astro);
+      if (!replanned.ok || !replanned.install) throw new Error("changed fixture does not install");
+      const changed = replanned.install;
+      expect(changed.installKey).not.toBe(install.installKey);
+
+      const harness = createSession("ready");
+      // The container holds both sets, each recorded under its own key.
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as unknown as {
+        exec: (command: string) => ReturnType<typeof ownExec>;
+      }).exec = async (command) => {
+        const held = [install, changed].find((set) => command.includes(set.root));
+        if (held || /^npm run [a-z]+ 2>&1$/.test(command)) {
+          return {
+            success: true,
+            exitCode: 0,
+            stdout:
+              held && command.includes("cat ") && command.includes(".morph-installed")
+                ? held.installKey
+                : "",
+            stderr: "",
+          };
+        }
+        return ownExec(command);
+      };
+      const options = { dependencyArchiveStore: memoryDependencyArchiveStore() };
+
+      const first = await startWith(harness, input, options);
+      expect(first.ok, !first.ok ? first.errorMessage : "").toBe(true);
+      expect(harness.commands).toHaveLength(1);
+      expect(harness.commands[0]).toContain(`${install.root}/node_modules/.bin/astro dev`);
+
+      // That server is still running when the next start arrives.
+      (harness.session as { listProcesses?: unknown }).listProcesses = async () =>
+        harness.killed.includes("proc-1")
+          ? []
+          : [{ id: "proc-1", command: harness.commands[0], status: "running" }];
+
+      const second = await startWith(harness, { ...input, files: changedFiles }, options);
+      expect(second.ok, !second.ok ? second.errorMessage : "").toBe(true);
+      expect(harness.killed).toEqual(["proc-1"]);
+      expect(harness.commands).toHaveLength(2);
+      expect(harness.commands[1]).toContain(`${changed.root}/node_modules/.bin/astro dev`);
+      expect(harness.links.get("/workspace/node_modules")).toBe(
+        `${changed.root}/node_modules`,
+      );
+      if (second.ok) expect(second.timings.reusedProcess).toBe(false);
+    });
+
+    // The control: the same source again keeps the server it has.
+    it("keeps the running dev server when the installed set is the same", async () => {
+      const harness = createSession("ready");
+      withDependencies(harness, true);
+      const options = { dependencyArchiveStore: memoryDependencyArchiveStore() };
+      expect((await startWith(harness, input, options)).ok).toBe(true);
+      (harness.session as { listProcesses?: unknown }).listProcesses = async () => [
+        { id: "proc-1", command: harness.commands[0], status: "running" },
+      ];
+      (harness.session as { getProcess?: unknown }).getProcess = async (id: string) => ({
+        id,
+        waitForPort: async () => {},
+      });
+      const second = await startWith(harness, input, options);
+      expect(second.ok, !second.ok ? second.errorMessage : "").toBe(true);
+      expect(harness.killed).toEqual([]);
+      expect(harness.commands).toHaveLength(1);
     });
 
     it("is refused before any container when the lockfile does not agree with package.json", async () => {

@@ -204,20 +204,96 @@ export function parseSandboxListing(
   return listed;
 }
 
+/** A binary file a build was given: admitted, by size, when it was uploaded. */
+export type AdmittedBuildInput = Readonly<{
+  path: string;
+  /** SHA-256 of its bytes. */
+  digest: string;
+  sizeBytes: number;
+}>;
+
+/**
+ * The files among `files` that are a build's copies of its binary inputs,
+ * as a count and their bytes.
+ *
+ * A build copies its inputs into its output: Astro and Vite copy `public/`
+ * as it is. Those bytes were admitted when the Theme uploaded them
+ * (theme-public-files.ts), so counting the copy against the output's
+ * allowance counts them twice (2026-12-17: a site with 303 MB of models
+ * could not be built).
+ *
+ * A copy is a file with an input's sha256 and size, taken by the listing in
+ * the container after the build. One for each input, and the input itself
+ * (the same bytes at its own path) is not one. So a Theme gains nothing by
+ * writing files of its own: other bytes are not a copy, and a second copy
+ * of the same bytes is counted like any output.
+ */
+export function admittedInputCopies(
+  files: readonly Readonly<{ path: string; size: number; sha256?: string }>[],
+  inputs: readonly AdmittedBuildInput[],
+): Readonly<{ files: number; bytes: number }> {
+  if (inputs.length === 0) return { files: 0, bytes: 0 };
+  const keyOf = (sha256: string, size: number) => `${sha256}:${size}`;
+  const remaining = new Map<string, number>();
+  const own = new Map<string, string>();
+  for (const input of inputs) {
+    const key = keyOf(input.digest, input.sizeBytes);
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+    own.set(input.path, key);
+  }
+  let count = 0;
+  let bytes = 0;
+  for (const file of files) {
+    if (!file.sha256) continue;
+    const key = keyOf(file.sha256, file.size);
+    if (own.get(file.path) === key) continue;
+    const left = remaining.get(key) ?? 0;
+    if (left === 0) continue;
+    remaining.set(key, left - 1);
+    count += 1;
+    bytes += file.size;
+  }
+  return { files: count, bytes };
+}
+
+/**
+ * Whether what a build left in its workspace is over the workspace's budget
+ * (sources, binary inputs and output together), with the counts when it is.
+ * One copy of each binary input is not counted (`admittedInputCopies`).
+ */
+export function workspaceBudgetExceeded(
+  files: readonly Readonly<{ path: string; size: number; sha256?: string }>[],
+  budget: Readonly<{ maxFiles: number; maxBytes: number }>,
+  inputs: readonly AdmittedBuildInput[],
+): Readonly<{ files: number; bytes: number }> | null {
+  const bytes = files.reduce((sum, file) => sum + file.size, 0);
+  const copies = admittedInputCopies(files, inputs);
+  return files.length - copies.files > budget.maxFiles ||
+    bytes - copies.bytes > budget.maxBytes
+    ? { files: files.length, bytes }
+    : null;
+}
+
 /**
  * Which output limit a build's files exceed, as the build's error, or null
  * for none: decided from the listing's sizes alone, before any file is read.
+ *
+ * One copy of each of `admittedInputs` among the files is counted neither
+ * as a file nor by its bytes (`admittedInputCopies`); the limit for one file
+ * holds for every file.
  */
 export function outputLimitExceeded(
-  files: readonly Readonly<{ path: string; size: number }>[],
+  files: readonly Readonly<{ path: string; size: number; sha256?: string }>[],
   limits: Readonly<{
     maxOutputFiles: number;
     maxOutputSizeBytes: number;
     maxOutputFileBytes?: number;
   }>,
+  admittedInputs: readonly AdmittedBuildInput[] = [],
 ): string | null {
-  if (files.length > limits.maxOutputFiles) {
-    return `LIMIT_EXCEEDED: Theme dist output file count (${files.length}) exceeds limit of ${limits.maxOutputFiles}`;
+  const copies = admittedInputCopies(files, admittedInputs);
+  if (files.length - copies.files > limits.maxOutputFiles) {
+    return `LIMIT_EXCEEDED: Theme dist output file count (${files.length - copies.files}) exceeds limit of ${limits.maxOutputFiles}`;
   }
   const maxFileBytes = limits.maxOutputFileBytes;
   if (maxFileBytes !== undefined) {
@@ -226,7 +302,8 @@ export function outputLimitExceeded(
       return `LIMIT_EXCEEDED: Theme dist output file ${oversized.path} (${oversized.size} bytes) exceeds limit of ${maxFileBytes} bytes for one file`;
     }
   }
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  const totalBytes =
+    files.reduce((sum, file) => sum + file.size, 0) - copies.bytes;
   if (totalBytes > limits.maxOutputSizeBytes) {
     return `LIMIT_EXCEEDED: Theme dist output (${totalBytes} bytes) exceeds limit of ${limits.maxOutputSizeBytes} bytes`;
   }

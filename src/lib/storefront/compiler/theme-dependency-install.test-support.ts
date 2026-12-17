@@ -179,27 +179,55 @@ export function editedManifest(
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
-/** An archive store in memory, with what was written to it in view. */
+/**
+ * An archive store in memory, with what was written to it in view.
+ * `unreadable` holds the keys whose stored manifest cannot be read as one.
+ * A manifest's etag is its text, so one changed directly in `manifests`
+ * (another writer's, in a test) has another etag, as in R2.
+ */
 export function memoryDependencyArchiveStore(): ThemeDependencyArchiveStore & {
   manifests: Map<string, ThemeDependencyArchiveManifest>;
   parts: Map<string, Uint8Array>;
+  unreadable: Set<string>;
 } {
   const manifests = new Map<string, ThemeDependencyArchiveManifest>();
   const parts = new Map<string, Uint8Array>();
+  const unreadable = new Set<string>();
+  const stored = (installKey: string) => {
+    if (unreadable.has(installKey)) return { etag: "unreadable", manifest: null };
+    const manifest = manifests.get(installKey);
+    return manifest ? { etag: JSON.stringify(manifest), manifest } : null;
+  };
   return {
     manifests,
     parts,
+    unreadable,
     async readManifest(installKey) {
-      return manifests.get(installKey) ?? null;
+      return stored(installKey);
     },
-    async readPart(installKey, index) {
-      return parts.get(`${installKey}/${index}`) ?? null;
+    // As the R2 store keys them: a part of an attempt under the attempt,
+    // and a part stored before attempts existed directly under the key.
+    async readPart(installKey, index, attempt) {
+      return (
+        parts.get(
+          attempt ? `${installKey}/${attempt}/${index}` : `${installKey}/${index}`,
+        ) ?? null
+      );
     },
-    async writePart(installKey, index, bytes) {
-      parts.set(`${installKey}/${index}`, bytes);
+    async writePart(installKey, attempt, index, bytes) {
+      parts.set(`${installKey}/${attempt}/${index}`, bytes);
     },
-    async writeManifest(installKey, manifest) {
+    // Only where none is stored, or over the version named by `replace`;
+    // the answer is what stands.
+    async writeManifest(installKey, manifest, replace) {
+      const standing = stored(installKey);
+      if (replace ? standing?.etag !== replace.etag : standing !== null) {
+        if (!standing) throw new Error("no manifest stands in its place");
+        return standing;
+      }
+      unreadable.delete(installKey);
       manifests.set(installKey, manifest);
+      return { etag: JSON.stringify(manifest), manifest };
     },
   };
 }

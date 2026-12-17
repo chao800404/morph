@@ -47,6 +47,33 @@ it("reports a workspace over budget as a limit, with counts, reading nothing", a
   expect(reads).toBe(0);
 });
 
+it("does not count one copy of each admitted binary input against the budget", async () => {
+  const MODEL = "b".repeat(64);
+  const scan = async () =>
+    JSON.stringify([
+      ["public/model.glb", 60, "1", "1", MODEL],
+      ["dist/model.glb", 60, "2", "1", MODEL],
+      ["dist/index.html", 40, "3", "1", HASH],
+    ]);
+  const read = async () => new Uint8Array();
+  // Sources and output 40, the input itself 60.
+  const budget = { maxBytes: 100, maxFiles: 5 };
+  await expect(listStaticFiles({ scan, read, ...budget })).rejects.toBeInstanceOf(
+    StaticWorkspaceLimitError,
+  );
+  const files = await listStaticFiles({
+    scan,
+    read,
+    ...budget,
+    admittedInputs: [{ path: "public/model.glb", digest: MODEL, sizeBytes: 60 }],
+  });
+  expect(files.map((file) => file.path)).toEqual([
+    "public/model.glb",
+    "dist/model.glb",
+    "dist/index.html",
+  ]);
+});
+
 it("refuses a scan row without a sha256", async () => {
   await expect(
     listStaticFiles({

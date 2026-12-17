@@ -432,6 +432,12 @@ import {
 } from "@/lib/storefront/editor/preview-instance-content";
 import { PreviewCompileErrorAlert } from "./preview-compile-error-alert";
 import {
+  PreviewPackagesNotInstalledNotice,
+  isThemePackagesNotInstalled,
+  themePackagesNoticeReason,
+  type PackagesBuildOutcome,
+} from "./preview-packages-not-installed-notice";
+import {
   PreviewClientOnlyNotice,
   previewClientOnlyNoticeContent,
 } from "./preview-client-only-notice";
@@ -1623,6 +1629,12 @@ type BuildAttempt = {
   ok: boolean;
   build?: StorefrontThemeBuildDTO;
   sourceGeneration?: number;
+  /**
+   * The build ran to its end, succeeded or failed. Unset for one that never
+   * started, was abandoned, or is still running. A usable build (`ok`) is a
+   * narrower thing: a build that succeeded and can be shown.
+   */
+  settled?: "succeeded" | "failed";
 };
 
 type PublicationBuildDraft = NonNullable<
@@ -15121,7 +15133,7 @@ export function VisualEditorShell({
           if (!isolatedUrl && context.theme.framework === "astro") {
             setActivePreviewToken(null);
             toast.error("Astro requires an isolated preview host.");
-            return { ok: false };
+            return { ok: false, settled: "succeeded" };
           }
           if (!token && !isolatedUrl) {
             const tokenResult = await getPreviewBuildToken({
@@ -15147,7 +15159,7 @@ export function VisualEditorShell({
             });
             setActiveBuildPreview(build);
             setActivePreviewToken(null);
-            return { ok: false };
+            return { ok: false, settled: "succeeded" };
           }
 
           setActiveBuildPreview(build);
@@ -15159,7 +15171,12 @@ export function VisualEditorShell({
               `Build ${build.id.slice(0, 8)} succeeded! Showing immutable preview.`,
             );
           }
-          return { ok: true, build, sourceGeneration: currentGeneration };
+          return {
+            ok: true,
+            build,
+            sourceGeneration: currentGeneration,
+            settled: "succeeded",
+          };
         } else if (waitResult.outcome === "timeout") {
           // Running out of polls is not a build failure. Saying "failed" here
           // both misreports the build and hides that its result is still coming.
@@ -15169,6 +15186,7 @@ export function VisualEditorShell({
         } else {
           toast.error(build.errorMessage || `Build status: ${build.status}`);
           setBuildDiagnostics(build.diagnosticsJson);
+          return { ok: false, settled: "failed" };
         }
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
@@ -15182,8 +15200,8 @@ export function VisualEditorShell({
         buildIdRef.current = null;
         setIsBuildPending(false);
       }
-      // Reached when the build failed or was still running when the wait ended.
-      // Neither produced an artifact, so neither is a usable build.
+      // Reached when the build was still running when the wait ended. It
+      // produced no artifact yet, so it is not a usable build.
       return { ok: false };
     },
     [
@@ -15197,6 +15215,19 @@ export function VisualEditorShell({
   );
 
   handleBuildPreviewRef.current = handleBuildPreview;
+
+  /**
+   * The build a Theme with a new or changed lockfile needs before its Live
+   * Preview can start (`PreviewPackagesNotInstalledNotice`): of the source
+   * alone, and not shown, since the author asked for the preview, not for a
+   * Build Preview. The build's container installs the lockfile's packages
+   * and archives them; the preview restores that archive.
+   */
+  const buildToInstallThemePackages =
+    useCallback(async (): Promise<PackagesBuildOutcome> => {
+      const attempt = await handleBuildPreview(undefined, { show: false });
+      return attempt.settled ?? "not-run";
+    }, [handleBuildPreview]);
 
   /**
    * Build, from the toolbar or the command palette: the page's content is
@@ -26563,7 +26594,21 @@ export function VisualEditorShell({
               />
             ) : null}
 
-            {previewLifecycle.phase === "failed" && previewLifecycle.message ? (
+            {previewLifecycle.phase === "failed" &&
+            isThemePackagesNotInstalled(previewServer.data) ? (
+              // The Theme's lockfile names packages no build has installed
+              // yet, or their stored archive failed its check: one button
+              // builds (installing again), then the preview starts by itself.
+              <PreviewPackagesNotInstalledNotice
+                reason={
+                  themePackagesNoticeReason(previewServer.data) ??
+                  "not-installed"
+                }
+                building={isBuildPending}
+                onBuild={buildToInstallThemePackages}
+                onRestart={retryLivePreview}
+              />
+            ) : previewLifecycle.phase === "failed" && previewLifecycle.message ? (
               <div
                 role="alert"
                 className="absolute left-1/2 top-16 z-50 flex max-w-md -translate-x-1/2 items-start gap-3 rounded-lg border border-amber-500/40 bg-background/95 p-3 text-sm shadow-lg backdrop-blur-sm"

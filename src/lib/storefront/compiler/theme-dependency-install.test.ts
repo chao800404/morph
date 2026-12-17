@@ -18,6 +18,7 @@ import {
   THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
   planThemeDependencyInstall,
   themeNpmrcUse,
+  themeRootScriptRuns,
 } from "./theme-dependency-install";
 import {
   ASTRO_75_PROJECT_LOCKFILE,
@@ -256,8 +257,15 @@ describe("the platform's pinned packages", () => {
     },
   );
 
-  it("refuses a second, nested copy at another version", () => {
-    const refused = plan(
+  it("says nothing of a lockfile with one copy of each", () => {
+    expect(install().warnings).toEqual([]);
+  });
+
+  // A plugin that brings a Vite of its own is ordinary (lead decision,
+  // 2026-12-17): the Theme still builds on the top-level copy, which stays
+  // the toolchain's exactly.
+  it("installs a package's own nested Vite at another version, and names the package in a warning", () => {
+    const planned = install(
       themeDependencyFixtureFiles({
         lockfile: editedLockfile((lock) => {
           lock.packages["node_modules/ms/node_modules/vite"] = {
@@ -268,13 +276,237 @@ describe("the platform's pinned packages", () => {
         }),
       }),
     );
+    expect(planned.warnings).toHaveLength(1);
+    const [warning] = planned.warnings;
+    expect(warning).toContain('"ms"');
+    expect(warning).toContain("vite 7.3.5");
+    expect(warning).toContain("node_modules/ms/node_modules/vite");
+    expect(warning).toContain(`vite ${ASTRO.directDependencies.vite}`);
+    expect(planned.packageNames).toContain("vite");
+  });
+
+  it("names a scoped package that holds the nested Vite", () => {
+    const planned = install(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/@astrojs/react/node_modules/vite"] = {
+            version: "7.3.5",
+            resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+            integrity: "sha512-AAAA",
+          };
+        }),
+      }),
+    );
+    expect(planned.warnings).toHaveLength(1);
+    expect(planned.warnings[0]).toContain('"@astrojs/react"');
+  });
+
+  // Two Astro runtimes, or two adapters, break rendering: still refused.
+  it.each(["astro", "@astrojs/cloudflare", "@cloudflare/vite-plugin", "wrangler"])(
+    "refuses a second, nested copy of %s at another version",
+    (name) => {
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[`node_modules/ms/node_modules/${name}`] = {
+              version: "1.2.3",
+              resolved: `https://registry.npmjs.org/${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-1.2.3.tgz`,
+              integrity: "sha512-AAAA",
+            };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      });
+      if (!refused.ok) {
+        expect(refused.message).toContain(`node_modules/ms/node_modules/${name}`);
+      }
+    },
+  );
+
+  // A second copy of a pinned package is refused whatever its version: two
+  // Astro runtimes or two adapters break rendering at the same version too.
+  it.each(["astro", "@astrojs/cloudflare", "@cloudflare/vite-plugin", "wrangler"])(
+    "refuses a second, nested copy of %s at the certified version",
+    (name) => {
+      const key = `node_modules/ms/node_modules/${name}`;
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[key] = { ...lock.packages[`node_modules/${name}`] };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      });
+      if (!refused.ok) {
+        expect(refused.message).toContain(key);
+        expect(refused.message).toContain("second copy");
+      }
+    },
+  );
+
+  it("installs a nested Vite at the certified version without a word", () => {
+    const planned = install(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/ms/node_modules/vite"] = {
+            ...lock.packages["node_modules/vite"],
+          };
+        }),
+      }),
+    );
+    expect(planned.warnings).toEqual([]);
+  });
+
+  // A Vite nested under a pinned package is the Vite that package loads:
+  // the framework would then run on a Vite it was not proven with.
+  it.each(["astro", "@astrojs/cloudflare", "@cloudflare/vite-plugin"])(
+    "refuses a Vite nested under %s, which would load it",
+    (holder) => {
+      const key = `node_modules/${holder}/node_modules/vite`;
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[key] = {
+              version: "7.3.5",
+              resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+              integrity: "sha512-AAAA",
+            };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      });
+      if (!refused.ok) {
+        expect(refused.message).toContain(key);
+        expect(refused.message).toContain(`"${holder}"`);
+      }
+    },
+  );
+
+  // An alias installs a package under another name
+  // (`"astro-legacy": "npm:astro@7.3.5"`): the lockfile's key is the alias,
+  // and the package is named by the entry's `name` and by where it resolves.
+  describe("a pinned package installed under an alias", () => {
+    const aliased = (entry: Record<string, unknown>, key = "node_modules/astro-legacy") =>
+      plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[key] = { integrity: "sha512-AAAA", ...entry };
+          }),
+        }),
+      );
+
+    it("is held to the pin by the entry's name", () => {
+      const refused = aliased({
+        name: "astro",
+        version: "7.3.5",
+        resolved: "https://registry.npmjs.org/astro/-/astro-7.3.5.tgz",
+      });
+      expect(refused).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+      if (!refused.ok) {
+        expect(refused.message).toContain("second copy of astro (7.3.5");
+        expect(refused.message).toContain("node_modules/astro-legacy");
+      }
+    });
+
+    it("is refused at the certified version too: an alias is a second copy", () => {
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages["node_modules/astro-again"] = {
+              ...lock.packages["node_modules/astro"],
+              name: "astro",
+            };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+      if (!refused.ok) {
+        expect(refused.message).toContain("node_modules/astro-again");
+        expect(refused.message).toContain("second copy");
+      }
+    });
+
+    it("is held to the pin by where it resolves, with no name recorded", () => {
+      expect(
+        aliased({
+          version: "7.3.5",
+          resolved: "https://registry.npmjs.org/astro/-/astro-7.3.5.tgz",
+        }),
+      ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+      expect(
+        aliased(
+          {
+            version: "14.0.0",
+            resolved:
+              "https://registry.npmjs.org/@astrojs/cloudflare/-/cloudflare-14.0.0.tgz",
+          },
+          "node_modules/old-adapter",
+        ),
+      ).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+    });
+
+    it("of Vite at another version is a copy of its own: installed, with a warning naming the alias", () => {
+      const planned = aliased(
+        {
+          name: "vite",
+          version: "7.3.5",
+          resolved: "https://registry.npmjs.org/vite/-/vite-7.3.5.tgz",
+        },
+        "node_modules/vite7",
+      );
+      expect(planned, planned.ok ? "" : planned.message).toMatchObject({ ok: true });
+      if (planned.ok && planned.install) {
+        expect(planned.install.warnings).toHaveLength(1);
+        expect(planned.install.warnings[0]).toContain("node_modules/vite7");
+        expect(planned.install.warnings[0]).toContain("vite 7.3.5");
+      }
+    });
+
+    it("of a package of Morph's own is refused like the package itself", () => {
+      expect(
+        aliased(
+          {
+            name: "@morph/sdk",
+            version: "1.0.0",
+            resolved: "https://registry.npmjs.org/@morph/sdk/-/sdk-1.0.0.tgz",
+          },
+          "node_modules/sdk-alias",
+        ),
+      ).toMatchObject({ ok: false, code: "THEME_DEPS_PLATFORM_PACKAGE" });
+      expect(
+        aliased(
+          {
+            version: "1.0.0",
+            resolved: "https://registry.npmjs.org/@morph/sdk/-/sdk-1.0.0.tgz",
+          },
+          "node_modules/sdk-alias",
+        ),
+      ).toMatchObject({ ok: false, code: "THEME_DEPS_PLATFORM_PACKAGE" });
+    });
+  });
+
+  // The pins are the toolchain's own: a framework package it does not
+  // declare is a registry that cannot be built on, never a pin skipped.
+  it("refuses, rather than leaving a framework package unpinned, on a toolchain that declares no version of it", () => {
+    const { vite: _vite, ...withoutVite } = ASTRO.directDependencies;
+    const refused = plan(themeDependencyFixtureFiles(), {
+      ...ASTRO,
+      directDependencies: withoutVite,
+    });
     expect(refused).toMatchObject({
       ok: false,
       code: "UNSUPPORTED_THEME_TOOLCHAIN",
     });
-    if (!refused.ok) {
-      expect(refused.message).toContain("node_modules/ms/node_modules/vite");
-    }
+    if (!refused.ok) expect(refused.message).toContain('"vite"');
   });
 
   it("refuses the toolchain's version resolved from somewhere else", () => {
@@ -542,6 +774,10 @@ describe("the identity of what is installed", () => {
     );
     expect(adapterless.supplyFrom).toBe(ASTRO.root);
     expect(adapterless.packageNames).not.toContain("@astrojs/cloudflare");
+    // What the plan adds is named by the plan, so whoever approves imports
+    // reads it from here: the adapter, and nothing a Theme did not install.
+    expect(adapterless.suppliedPackages).toEqual(["@astrojs/cloudflare"]);
+    expect(install().suppliedPackages).toEqual([]);
     // Not the key of the same two files on a platform that added nothing.
     expect(adapterless.installKey).toMatch(/^[0-9a-f]{64}$/);
     expect(adapterless.installKey).not.toBe(install().installKey);
@@ -623,6 +859,62 @@ describe("the build's input hash", () => {
   });
 });
 
+/**
+ * `npm ci` runs each root lifecycle script by itself. Morph runs them with
+ * `npm run`, which also runs `pre<name>` and `post<name>` around the name it
+ * is given. For the names Morph asks for one by one, a Theme that declares
+ * such a script would have it run where `npm ci` runs nothing.
+ */
+describe("a root script only `npm run` would run", () => {
+  const withScripts = (scripts: Record<string, string>) =>
+    plan(
+      themeDependencyFixtureFiles({
+        manifest: editedManifest((manifest) => {
+          manifest.scripts = scripts;
+        }),
+      }),
+    );
+
+  it.each([
+    [{ preinstall: "node a.mjs", prepreinstall: "node b.mjs" }, "prepreinstall", "preinstall"],
+    [{ postinstall: "node a.mjs", postpostinstall: "node b.mjs" }, "postpostinstall", "postinstall"],
+    [{ prepublish: "node a.mjs", postprepublish: "node b.mjs" }, "postprepublish", "prepublish"],
+    [{ postprepare: "node a.mjs", prepostprepare: "node b.mjs" }, "prepostprepare", "postprepare"],
+  ])("refuses %j, naming the script and the one that would run it", (scripts, extra, by) => {
+    const refused = withScripts(scripts);
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED",
+    });
+    if (!refused.ok) {
+      expect(refused.message).toContain(`"${extra}"`);
+      expect(refused.message).toContain(`"${by}"`);
+    }
+  });
+
+  it("accepts the same name where nothing Morph runs would run it", () => {
+    // With `install` declared, one `npm run install` runs the three; nothing
+    // is asked for as `preinstall`, so `prepreinstall` never runs.
+    const planned = withScripts({
+      preinstall: "node a.mjs",
+      install: "node c.mjs",
+      prepreinstall: "node b.mjs",
+    });
+    expect(planned, planned.ok ? "" : planned.message).toMatchObject({ ok: true });
+    // Declared with nothing to run it at all.
+    expect(withScripts({ prepreinstall: "node b.mjs", build: "astro build" })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it("says which scripts one command runs", () => {
+    expect(themeRootScriptRuns(["preinstall", "install", "postinstall", "postprepare"])).toEqual([
+      { script: "install", events: ["preinstall", "install", "postinstall"] },
+      { script: "postprepare", events: ["postprepare"] },
+    ]);
+  });
+});
+
 describe("what a notice may say of a Theme's .npmrc", () => {
   const lock = { path: "package-lock.json", content: "{}" };
   const npmrc = (content: string) => ({ path: ".npmrc", content });
@@ -688,5 +980,80 @@ describe("the Astro 7.5 project fixture", () => {
       ok: false,
       code: "UNSUPPORTED_THEME_TOOLCHAIN",
     });
+  });
+
+  const edited = (
+    edit: (lock: {
+      packages: Record<string, Record<string, unknown>>;
+    }) => void,
+    manifest?: (manifest: Record<string, any>) => void,
+  ) =>
+    files.map((file) => {
+      if (file.path === "package-lock.json") {
+        const lock = JSON.parse(file.content);
+        edit(lock);
+        return { ...file, content: `${JSON.stringify(lock, null, 2)}\n` };
+      }
+      if (file.path === "package.json" && manifest) {
+        const parsed = JSON.parse(file.content);
+        manifest(parsed);
+        return { ...file, content: `${JSON.stringify(parsed, null, 2)}\n` };
+      }
+      return file;
+    });
+
+  // This toolchain's Cloudflare tool is `cf`, which it declares; the pin is
+  // read from the toolchain, not from a list written for Astro 7.4.
+  it("holds cf, the tool this toolchain declares, to the toolchain's version", () => {
+    expect(toolchain.directDependencies.cf).toBeDefined();
+    const refused = plan(
+      edited((lock) => {
+        const entry = lock.packages["node_modules/cf"]!;
+        entry.version = "99.0.0";
+        entry.resolved = "https://registry.npmjs.org/cf/-/cf-99.0.0.tgz";
+      }),
+      toolchain,
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_THEME_TOOLCHAIN",
+    });
+    if (refused.ok) return;
+    expect(refused.message).toContain("cf 99.0.0");
+    expect(refused.message).toContain(`cf ${toolchain.directDependencies.cf}`);
+  });
+
+  // It holds no Wrangler at all, so there is no version to hold one to: a
+  // project's own Wrangler (for `wrangler types`, say) is the project's.
+  it("installs a project's own wrangler, which this toolchain does not hold", () => {
+    expect(toolchain.directDependencies.wrangler).toBeUndefined();
+    const planned = plan(
+      edited(
+        (lock) => {
+          const root = lock.packages[""]!;
+          root.devDependencies = {
+            ...(root.devDependencies as Record<string, string> | undefined),
+            wrangler: "4.173.1",
+          };
+          lock.packages["node_modules/wrangler"] = {
+            version: "4.173.1",
+            resolved: "https://registry.npmjs.org/wrangler/-/wrangler-4.173.1.tgz",
+            integrity: "sha512-AAAA",
+            dev: true,
+          };
+        },
+        (manifest) => {
+          manifest.devDependencies = {
+            ...manifest.devDependencies,
+            wrangler: "4.173.1",
+          };
+        },
+      ),
+      toolchain,
+    );
+    expect(planned, planned.ok ? "" : planned.message).toMatchObject({ ok: true });
+    if (planned.ok && planned.install) {
+      expect(planned.install.packageNames).toContain("wrangler");
+    }
   });
 });

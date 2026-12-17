@@ -12,6 +12,13 @@ export type SandboxViteThemeBuildRunnerOptions = {
    * measured build times instead of near them.
    */
   maxDurationMs?: number;
+  /**
+   * The whole time of one build, from the runner's start to its result
+   * (default: `THEME_BUILD_DEADLINE_MS`, theme-build-deadline.ts, which sits
+   * under the platform's limit on the Queue consumer a build runs in). Every
+   * step gets the lesser of its own timeout and what is left.
+   */
+  deadlineMs?: number;
   /** Maximum number of virtual source files allowed (default: 200) */
   maxSourceFiles?: number;
   /** Maximum total size of input source files in bytes (default: 5MB) */
@@ -50,6 +57,23 @@ export const THEME_BUILD_OUTPUT_LIMITS = Object.freeze({
   maxTotalBytes: 300 * 1024 * 1024,
   maxFileBytes: 25 * 1024 * 1024,
 });
+
+/**
+ * The most binary input a Theme holds (`THEME_PUBLIC_LIMITS.maxTotalBytes`,
+ * theme-public-files.ts; held equal by theme-build-outputs.test.ts). Kept
+ * here as a number so what reads a build's artifact in a container need not
+ * load the upload rules.
+ */
+const THEME_BINARY_INPUT_MAX_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * The most a build's artifact can be: its output, and one copy of each
+ * binary input the build copied into it (`admittedInputCopies`,
+ * theme-build-outputs.ts). The runner holds a build to its own inputs
+ * exactly; this is the bound for a reader that does not know them.
+ */
+export const THEME_BUILD_ARTIFACT_MAX_BYTES =
+  THEME_BUILD_OUTPUT_LIMITS.maxTotalBytes + THEME_BINARY_INPUT_MAX_BYTES;
 
 /**
  * Default allowlist for local builds and isolated runner callers. It is

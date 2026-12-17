@@ -622,8 +622,23 @@ export default {
     return withCmsFrameProtection(response);
   },
   async scheduled(): Promise<void> {
-    const { sweepStaffStorage } = await import("@/lib/asset/staff-storage");
-    await sweepStaffStorage();
+    // Each sweep on its own: one that throws does not keep the other from
+    // running, and the first error is still the invocation's.
+    const sweeps: Array<() => Promise<unknown>> = [
+      async () => {
+        const { sweepStaffStorage } = await import("@/lib/asset/staff-storage");
+        await sweepStaffStorage();
+      },
+      // Builds left "building" by a Queue consumer the platform cut.
+      async () => {
+        const { sweepAbandonedThemeBuilds } =
+          await import("@/server/theme-build-queue");
+        await sweepAbandonedThemeBuilds();
+      },
+    ];
+    const results = await Promise.allSettled(sweeps.map((sweep) => sweep()));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw (failed as PromiseRejectedResult).reason;
   },
   async queue(batch: WorkerQueueBatch): Promise<void> {
     if (batch.queue === "morph-inventory-exports") {
