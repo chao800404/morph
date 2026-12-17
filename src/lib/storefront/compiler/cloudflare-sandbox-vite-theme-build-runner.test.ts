@@ -253,13 +253,13 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     //
     // The timeout is pinned deliberately: it is the container build's kill
     // threshold, so changing the default has to be an edit someone makes here on
-    // purpose rather than a number that drifts. `120_000` is a hang detector, not
+    // purpose rather than a number that drifts. `600_000` is a hang detector, not
     // a performance bound — see the default in the runner for the measurement
     // behind it.
     expect(mock.session.exec).toHaveBeenCalledWith(
       `${START_TOOLCHAIN.root}/node_modules/.bin/vite build --config /workspace/vite.config.ts`,
       expect.objectContaining({
-        timeout: 120_000,
+        timeout: 600_000,
         env: {
           NODE_ENV: "production",
           MORPH_THEME_BUILD_TARGET: "preview",
@@ -1392,7 +1392,7 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
       .mocked(started.session.exec)
       .mock.calls.find(([command]) => command.includes("vite build"))![1]!
       .timeout!;
-    expect(buildTimeout).toBe(120_000);
+    expect(buildTimeout).toBe(600_000);
     // After the wait, and again once the container answered.
     expect(stillRunning).toHaveBeenCalledTimes(2);
     // Nothing of the Theme reached the container that did not start; the one
@@ -1634,11 +1634,11 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
         if (command === "true") {
           return { exitCode: 0, success: true, stdout: "", stderr: "" };
         }
-        // Says 120000 because that is the threshold now. The string is
+        // Says 600000 because that is the threshold now. The string is
         // fabricated and asserts nothing, which is exactly why it was still
         // claiming 30000 after the default moved — a number nothing checks is a
         // number that drifts, and a reader has no reason to disbelieve it.
-        throw new Error("TIMEOUT: Container execution exceeded 120000ms limit");
+        throw new Error("TIMEOUT: Container execution exceeded 600000ms limit");
       }),
     });
 

@@ -117,6 +117,13 @@ const NATIVE_WORKSPACE_ROOT = "/workspace";
  * so it is given far longer than a bare `find` needed.
  */
 const OUTPUT_LISTING_TIMEOUT_MS = 120_000;
+/**
+ * How long one build command in the container may run before it is taken for
+ * hung, where the runner is given no `maxDurationMs` (production gives none:
+ * theme-build-service.factory.ts). Every lane's build command and the steps
+ * bounded with it. One number, pinned in sandbox-build-timeouts.test.ts.
+ */
+export const SANDBOX_BUILD_TIMEOUT_MS = 600_000;
 
 export type CloudflareSandboxExecResult = {
   exitCode?: number;
@@ -358,7 +365,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     // observed distribution buys nothing for hang detection and keeps that
     // failure class alive, so this sits well clear of it. Build *cost* is
     // measured by `durationMs` on the build timing line; this only reaps hangs.
-    this.maxDurationMs = options.maxDurationMs ?? 120_000;
+    //
+    // 2026-12-17: a real Astro site's `astro build` took about 75 s in a local
+    // container with no resource limit, too near the 120 s this was, so it is
+    // `SANDBOX_BUILD_TIMEOUT_MS` now.
+    this.maxDurationMs = options.maxDurationMs ?? SANDBOX_BUILD_TIMEOUT_MS;
     this.maxSourceFiles = options.maxSourceFiles ?? 5000;
     this.maxSourceSizeBytes = options.maxSourceSizeBytes ?? 5 * 1024 * 1024; // 5 MB
     this.maxOutputFiles =

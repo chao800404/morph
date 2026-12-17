@@ -94,8 +94,17 @@ export function themeInstallEnvironment(
 export const THEME_DEPENDENCY_ARCHIVE_PART_BYTES = SANDBOX_WRITE_PART_BYTES;
 /** At most 1200 MiB of archive; each part is one read and one write. */
 const MAX_ARCHIVE_PARTS = 400;
-const INSTALL_TIMEOUT_MS = 600_000;
-const ARCHIVE_TIMEOUT_MS = 300_000;
+/**
+ * How long `npm ci` may run before it is taken for hung. A real site's
+ * install took about 5 minutes in a local container (2026-12-17 trial: git
+ * dependencies with their own nested installs); a cloud container is
+ * slower. One number, pinned in sandbox-build-timeouts.test.ts.
+ */
+export const THEME_DEPENDENCY_INSTALL_TIMEOUT_MS = 1_200_000;
+const INSTALL_TIMEOUT_MS = THEME_DEPENDENCY_INSTALL_TIMEOUT_MS;
+/** Packing, unpacking or checking an archive in the container. */
+export const THEME_DEPENDENCY_ARCHIVE_TIMEOUT_MS = 300_000;
+const ARCHIVE_TIMEOUT_MS = THEME_DEPENDENCY_ARCHIVE_TIMEOUT_MS;
 const ROOT_SCRIPT_TIMEOUT_MS = 120_000;
 const INSTALLED_MARKER = ".morph-installed";
 
