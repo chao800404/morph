@@ -52,6 +52,23 @@ export const THEME_BUILD_OUTPUT_LIMITS = Object.freeze({
 });
 
 /**
+ * The most binary input a Theme holds (`THEME_PUBLIC_LIMITS.maxTotalBytes`,
+ * theme-public-files.ts; held equal by theme-build-outputs.test.ts). Kept
+ * here as a number so what reads a build's artifact in a container need not
+ * load the upload rules.
+ */
+const THEME_BINARY_INPUT_MAX_BYTES = 300 * 1024 * 1024;
+
+/**
+ * The most a build's artifact can be: its output, and one copy of each
+ * binary input the build copied into it (`admittedInputCopies`,
+ * theme-build-outputs.ts). The runner holds a build to its own inputs
+ * exactly; this is the bound for a reader that does not know them.
+ */
+export const THEME_BUILD_ARTIFACT_MAX_BYTES =
+  THEME_BUILD_OUTPUT_LIMITS.maxTotalBytes + THEME_BINARY_INPUT_MAX_BYTES;
+
+/**
  * Default allowlist for local builds and isolated runner callers. It is
  * generated from cms.config.ts so tests and development use the same policy
  * as the server-side Theme build factory.

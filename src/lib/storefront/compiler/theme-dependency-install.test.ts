@@ -719,6 +719,10 @@ describe("the identity of what is installed", () => {
     );
     expect(adapterless.supplyFrom).toBe(ASTRO.root);
     expect(adapterless.packageNames).not.toContain("@astrojs/cloudflare");
+    // What the plan adds is named by the plan, so whoever approves imports
+    // reads it from here: the adapter, and nothing a Theme did not install.
+    expect(adapterless.suppliedPackages).toEqual(["@astrojs/cloudflare"]);
+    expect(install().suppliedPackages).toEqual([]);
     // Not the key of the same two files on a platform that added nothing.
     expect(adapterless.installKey).toMatch(/^[0-9a-f]{64}$/);
     expect(adapterless.installKey).not.toBe(install().installKey);

@@ -2742,7 +2742,12 @@ export class CloudflareSandboxVitePreviewServer {
         previewRuntime: input.previewRuntime,
         toolchainRoot: packagesRoot,
         ...(dependencyInstall
-          ? { allowedPackages: dependencyInstall.packageNames }
+          ? {
+              // One source with the install: the lockfile's packages for
+              // the Theme, and what the plan added for Morph's own entry.
+              allowedPackages: dependencyInstall.packageNames,
+              platformPackages: dependencyInstall.suppliedPackages,
+            }
           : {}),
         nativeStartBuild: input.nativeStartBuild === true,
       });

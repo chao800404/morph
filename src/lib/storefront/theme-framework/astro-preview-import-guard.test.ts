@@ -83,6 +83,128 @@ const resolveThroughGuard = (
     {},
   );
 
+/**
+ * A Theme whose lockfile installs no Cloudflare adapter: the install plan
+ * adds the toolchain's (`suppliedPackages`), and the approved packages are
+ * the lockfile's names alone (2026-12-17 trial: the dev server never started,
+ * because Morph's own preview Worker entry imports the adapter).
+ */
+describe("the import guard of a Theme whose adapter the install plan supplied", () => {
+  const ENTRY = "@astrojs/cloudflare/entrypoints/server";
+  let root = "";
+  let supplied: { resolveId: ResolveId };
+  let unsupplied: { resolveId: ResolveId };
+
+  const guardOf = async (
+    directory: string,
+    platformPackages: readonly string[] | undefined,
+  ) => {
+    const plan = planAstroPreviewWorkspace({
+      files: astroThemeFiles(),
+      entry: "",
+      buildId: "preview-1",
+      approvedDependencies: new Set(),
+      mode: "preview-server",
+      // The lockfile's names: no adapter among them.
+      allowedPackages: ["astro", "three"],
+      ...(platformPackages ? { platformPackages } : {}),
+    });
+    if (!plan.ok) throw new Error(plan.errorMessage);
+    const integration = plan.workspaceFiles.find(
+      (file) => file.path === `/workspace/${ASTRO_PREVIEW_INTEGRATION_PATH}`,
+    ) as { content: string };
+    const file = path.join(directory, ASTRO_PREVIEW_INTEGRATION_PATH);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, integration.content);
+    const { morphAstroPreview } = (await import(pathToFileURL(file).href)) as {
+      morphAstroPreview: () => {
+        hooks: Record<string, (input: { updateConfig: (config: never) => void }) => void>;
+      };
+    };
+    let plugins: Array<{ name: string }> = [];
+    morphAstroPreview().hooks["astro:config:setup"]!({
+      updateConfig: (config: { vite: { plugins: Array<{ name: string }> } }) => {
+        plugins = config.vite.plugins;
+      },
+      addMiddleware: () => {},
+    } as never);
+    return plugins.find(
+      (plugin) => plugin.name === "morph:astro-preview-import-guard",
+    ) as unknown as { resolveId: ResolveId };
+  };
+
+  beforeAll(async () => {
+    root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "morph-astro-guard-supplied-")),
+    );
+    supplied = await guardOf(path.join(root, "a"), ["@astrojs/cloudflare"]);
+    unsupplied = await guardOf(path.join(root, "b"), undefined);
+  });
+  afterAll(async () => {
+    if (root) await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const through = (
+    which: { resolveId: ResolveId },
+    source: string,
+    importer: string,
+    resolvedId: string,
+  ) =>
+    which.resolveId.call(
+      { resolve: async () => ({ id: resolvedId }) },
+      source,
+      importer,
+      {},
+    );
+
+  it("lets Morph's preview Worker entry import the supplied adapter, pre-bundled or from node_modules", async () => {
+    const workspace = path.join(root, "a");
+    const entry = `${workspace}/__morph_preview_worker.ts`;
+    const cached = `${workspace}/.vite/deps_ssr/@astrojs_cloudflare_entrypoints_server.js?v=1`;
+    const installed = `${workspace}/node_modules/@astrojs/cloudflare/dist/entrypoints/server.js`;
+    await expect(through(supplied, ENTRY, entry, cached)).resolves.toEqual({
+      id: cached,
+    });
+    await expect(through(supplied, ENTRY, `${entry}?v=2`, installed)).resolves.toEqual({
+      id: installed,
+    });
+  });
+
+  it("refuses that import where the plan supplied nothing: the failure the trial met", async () => {
+    const workspace = path.join(root, "b");
+    await expect(
+      through(
+        unsupplied,
+        ENTRY,
+        `${workspace}/__morph_preview_worker.ts`,
+        `${workspace}/.vite/deps_ssr/@astrojs_cloudflare_entrypoints_server.js?v=1`,
+      ),
+    ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY: .*"@astrojs\/cloudflare"/);
+  });
+
+  it("does not approve the supplied adapter for the Theme's own files, nor anything else for the entry", async () => {
+    const workspace = path.join(root, "a");
+    const installed = `${workspace}/node_modules/@astrojs/cloudflare/dist/index.js`;
+    for (const importer of [
+      `${workspace}/src/pages/index.astro`,
+      `${workspace}/src/__morph_preview_worker.ts`,
+      `${workspace}/astro.config.mjs`,
+    ]) {
+      await expect(
+        through(supplied, "@astrojs/cloudflare", importer, installed),
+      ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY: /);
+    }
+    await expect(
+      through(
+        supplied,
+        "left-pad",
+        `${workspace}/__morph_preview_worker.ts`,
+        `${workspace}/node_modules/left-pad/index.js`,
+      ),
+    ).rejects.toThrow(/^UNAPPROVED_DEPENDENCY: .*"left-pad"/);
+  });
+});
+
 describe("the Astro Live Preview import guard", () => {
   // Vite names a discovered dependency's file in the cache before its
   // optimizer has written the directory: the start of a preview resolves

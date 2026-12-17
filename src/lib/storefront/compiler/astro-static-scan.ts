@@ -1,4 +1,8 @@
-import type { ThemeBuildOutputFile } from "./theme-build-outputs";
+import {
+  workspaceBudgetExceeded,
+  type AdmittedBuildInput,
+  type ThemeBuildOutputFile,
+} from "./theme-build-outputs";
 
 // Run the same scan in the isolated Node process on both build transports.
 // Each file's sha256 is taken there, where the build wrote it, a bounded
@@ -118,13 +122,13 @@ export async function listStaticFiles(opts: {
   maxBytes: number;
   maxFiles: number;
   exclude?: string;
+  /** The build's binary inputs: one copy of each is not counted. */
+  admittedInputs?: readonly AdmittedBuildInput[];
 }): Promise<ThemeBuildOutputFile[]> {
   const files = staticFiles(await opts.scan()).filter(
     (file) => file.path !== opts.exclude,
   );
-  const bytes = files.reduce((sum, file) => sum + file.size, 0);
-  if (files.length > opts.maxFiles || bytes > opts.maxBytes) {
-    throw new StaticWorkspaceLimitError(files.length, bytes);
-  }
+  const over = workspaceBudgetExceeded(files, opts, opts.admittedInputs ?? []);
+  if (over) throw new StaticWorkspaceLimitError(over.files, over.bytes);
   return files.map((file) => ({ ...file, read: () => opts.read(file.path) }));
 }

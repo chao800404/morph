@@ -1,4 +1,7 @@
-import { THEME_BUILD_OUTPUT_LIMITS } from "../../compiler/sandbox-vite-theme-build-runner.types";
+import {
+  THEME_BUILD_ARTIFACT_MAX_BYTES,
+  THEME_BUILD_OUTPUT_LIMITS,
+} from "../../compiler/sandbox-vite-theme-build-runner.types";
 import type {
   BuildPreviewArtifact,
   BuildPreviewArtifactFile,
@@ -334,9 +337,11 @@ export async function decodeBuildPreviewStart(
     );
   }
   const total = described.reduce((sum, file) => sum + file.sizeBytes, 0);
-  if (total > THEME_BUILD_OUTPUT_LIMITS.maxTotalBytes) {
+  // An artifact holds its output and one copy of the binary inputs the
+  // build copied into it; the runner held it to its own inputs exactly.
+  if (total > THEME_BUILD_ARTIFACT_MAX_BYTES) {
     throw limit(
-      `${total} bytes; a build holds at most ${THEME_BUILD_OUTPUT_LIMITS.maxTotalBytes}.`,
+      `${total} bytes; a build holds at most ${THEME_BUILD_ARTIFACT_MAX_BYTES}.`,
     );
   }
 

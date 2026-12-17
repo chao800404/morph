@@ -1165,11 +1165,16 @@ export class LocalViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
 
-      const limitExceeded = outputLimitExceeded(listed, {
-        maxOutputFiles: this.maxOutputFiles,
-        maxOutputSizeBytes: this.maxOutputSizeBytes,
-        maxOutputFileBytes: this.maxOutputFileBytes,
-      });
+      const limitExceeded = outputLimitExceeded(
+        listed,
+        {
+          maxOutputFiles: this.maxOutputFiles,
+          maxOutputSizeBytes: this.maxOutputSizeBytes,
+          maxOutputFileBytes: this.maxOutputFileBytes,
+        },
+        // A copy of a binary input (public/) is not the output's to pay for.
+        input.binaryFiles ?? [],
+      );
       if (limitExceeded) {
         addLog("error", limitExceeded);
         return {

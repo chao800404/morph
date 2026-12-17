@@ -1,9 +1,16 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { calculateArtifactSha256 } from "./theme-build-artifact-file";
+import { THEME_PUBLIC_LIMITS } from "../theme-public-files";
 import {
+  THEME_BUILD_ARTIFACT_MAX_BYTES,
+  THEME_BUILD_OUTPUT_LIMITS,
+} from "./sandbox-vite-theme-build-runner.types";
+import {
+  admittedInputCopies,
   heldThemeBuildOutputs,
   outputLimitExceeded,
+  workspaceBudgetExceeded,
   parseSandboxListing,
   releaseOnce,
   sandboxListingCommand,
@@ -185,6 +192,151 @@ describe("the output limits, from the listing alone", () => {
         maxOutputSizeBytes: 100,
       }),
     ).toBeNull();
+  });
+});
+
+/**
+ * A build copies its binary inputs into its output: Astro and Vite copy
+ * `public/` as it is. Those bytes were admitted when they were uploaded
+ * (theme-public-files.ts), so one copy of each does not spend the output's
+ * allowance (2026-12-17 trial: 303 MB of public/ models, counted twice).
+ */
+describe("a build's copies of its admitted binary inputs", () => {
+  const A = "a".repeat(64);
+  const B = "b".repeat(64);
+  const C = "c".repeat(64);
+  const input = (path: string, digest: string, sizeBytes: number) => ({
+    path,
+    digest,
+    sizeBytes,
+  });
+  const file = (path: string, sha256: string, size: number) => ({
+    path,
+    sha256,
+    size,
+  });
+  const inputs = [input("public/a.glb", A, 60), input("public/b.glb", B, 30)];
+
+  it("are the files with an input's bytes, one for each input, the input itself apart", () => {
+    expect(
+      admittedInputCopies(
+        [
+          file("public/a.glb", A, 60),
+          file("public/b.glb", B, 30),
+          file("dist/client/a.glb", A, 60),
+          file("dist/client/b.glb", B, 30),
+          file("dist/client/app.js", C, 10),
+        ],
+        inputs,
+      ),
+    ).toEqual({ files: 2, bytes: 90 });
+  });
+
+  it("never count a second copy, other bytes of the same size, or the same hash at another size", () => {
+    expect(
+      admittedInputCopies(
+        [
+          file("dist/client/a.glb", A, 60),
+          file("dist/client/again.glb", A, 60),
+          file("dist/client/same-size.glb", C, 30),
+          file("dist/client/same-hash.glb", B, 31),
+        ],
+        inputs,
+      ),
+    ).toEqual({ files: 1, bytes: 60 });
+  });
+
+  it("count one copy for each input where two inputs are the same bytes", () => {
+    expect(
+      admittedInputCopies(
+        [
+          file("dist/x.glb", A, 60),
+          file("dist/y.glb", A, 60),
+          file("dist/z.glb", A, 60),
+        ],
+        [input("public/a.glb", A, 60), input("src/a.glb", A, 60)],
+      ),
+    ).toEqual({ files: 2, bytes: 120 });
+  });
+
+  it("do not spend the output's bytes or its file count", () => {
+    const limits = { maxOutputFiles: 2, maxOutputSizeBytes: 100 };
+    const artifact = [
+      file("runtime/client/a.glb", A, 60),
+      file("runtime/client/b.glb", B, 30),
+      file("runtime/client/app.js", C, 100),
+      file("runtime/server/index.js", C, 0),
+    ];
+    expect(outputLimitExceeded(artifact, limits)).toMatch(/^LIMIT_EXCEEDED: /);
+    expect(outputLimitExceeded(artifact, limits, inputs)).toBeNull();
+  });
+
+  it("leave a Theme no room to write more: one byte over, or one file over, is still refused", () => {
+    const limits = { maxOutputFiles: 2, maxOutputSizeBytes: 100 };
+    expect(
+      outputLimitExceeded(
+        [
+          file("runtime/client/a.glb", A, 60),
+          file("runtime/client/app.js", C, 101),
+        ],
+        limits,
+        inputs,
+      ),
+    ).toBe("LIMIT_EXCEEDED: Theme dist output (101 bytes) exceeds limit of 100 bytes");
+    expect(
+      outputLimitExceeded(
+        [
+          file("runtime/client/a.glb", A, 60),
+          file("runtime/client/a-again.glb", A, 60),
+          file("runtime/client/app.js", C, 41),
+        ],
+        limits,
+        inputs,
+      ),
+    ).toBe("LIMIT_EXCEEDED: Theme dist output (101 bytes) exceeds limit of 100 bytes");
+    expect(
+      outputLimitExceeded(
+        [
+          file("runtime/client/a.glb", A, 60),
+          file("1", C, 0),
+          file("2", C, 0),
+          file("3", C, 0),
+        ],
+        limits,
+        inputs,
+      ),
+    ).toBe("LIMIT_EXCEEDED: Theme dist output file count (3) exceeds limit of 2");
+  });
+
+  it("are allowed for in the workspace's budget, which already holds the inputs themselves", () => {
+    // Sources 5, inputs 90, output 100.
+    const budget = { maxFiles: 10, maxBytes: 5 + 90 + 100 };
+    const workspace = [
+      file("src/pages/index.astro", C, 5),
+      file("public/a.glb", A, 60),
+      file("public/b.glb", B, 30),
+      file("dist/client/a.glb", A, 60),
+      file("dist/client/b.glb", B, 30),
+      file("dist/client/app.js", C, 100),
+    ];
+    expect(workspaceBudgetExceeded(workspace, budget, [])).toEqual({
+      files: 6,
+      bytes: 285,
+    });
+    expect(workspaceBudgetExceeded(workspace, budget, inputs)).toBeNull();
+    expect(
+      workspaceBudgetExceeded(
+        [...workspace, file("dist/client/extra.bin", C, 1)],
+        budget,
+        inputs,
+      ),
+    ).toEqual({ files: 7, bytes: 286 });
+  });
+
+  it("bound what a build's artifact can be: its output and one copy of its inputs", () => {
+    expect(THEME_BUILD_ARTIFACT_MAX_BYTES).toBe(
+      THEME_BUILD_OUTPUT_LIMITS.maxTotalBytes + THEME_PUBLIC_LIMITS.maxTotalBytes,
+    );
   });
 });
 

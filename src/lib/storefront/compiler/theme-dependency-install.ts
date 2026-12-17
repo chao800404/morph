@@ -164,6 +164,14 @@ export type ThemeDependencyInstall = Readonly<{
   lockfile: string;
   /** Every package name the lockfile installs, sorted. */
   packageNames: readonly string[];
+  /**
+   * The packages the install adds that the lockfile does not install: the
+   * toolchain's own copy of what a build cannot run without (`supplyFrom`).
+   * Morph's own entry imports them; the Theme, which did not install them,
+   * may not. Whoever approves imports reads both lists from here, so what
+   * is approved is what is installed.
+   */
+  suppliedPackages: readonly string[];
   /** Root lifecycle scripts the Theme declares, in npm's order. */
   rootScripts: readonly string[];
   /**
@@ -794,6 +802,7 @@ export function planThemeDependencyInstall(
       installManifest,
       lockfile: lockText,
       packageNames: [...names].sort(),
+      suppliedPackages: supplyFrom && supplied ? [supplied] : [],
       rootScripts,
       npmFlags: npmrc.flags,
       ignoredNpmrcKeys: npmrc.ignored,

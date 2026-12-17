@@ -25,6 +25,7 @@ import {
 import type { ThemeBuildRouteManifest } from "./theme-build-runner.types";
 import {
   outputLimitExceeded,
+  workspaceBudgetExceeded,
   parseSandboxListing,
   releaseOnce,
   sandboxListingCommand,
@@ -1111,11 +1112,16 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
 
       // PREFLIGHT GUARD: file count, each file's size and their sum, from
       // the listing alone, before any body is read.
-      const limitExceeded = outputLimitExceeded(listed, {
-        maxOutputFiles: this.maxOutputFiles,
-        maxOutputSizeBytes: this.maxOutputSizeBytes,
-        maxOutputFileBytes: this.maxOutputFileBytes,
-      });
+      const limitExceeded = outputLimitExceeded(
+        listed,
+        {
+          maxOutputFiles: this.maxOutputFiles,
+          maxOutputSizeBytes: this.maxOutputSizeBytes,
+          maxOutputFileBytes: this.maxOutputFileBytes,
+        },
+        // A copy of a binary input (public/) is not the output's to pay for.
+        binaryFiles,
+      );
       if (limitExceeded) {
         addLog("error", limitExceeded);
         return {
@@ -1502,6 +1508,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       try {
         listed = await listStaticFiles({
           ...budget,
+          admittedInputs: binaryFiles,
           exclude: ROUTE_MANIFEST_RECORD_PATH,
           scan: async () => {
             const result = await sandbox.exec(
@@ -1551,11 +1558,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       entries = entries.filter(
         (entry) => entry.path !== ROUTE_MANIFEST_RECORD_PATH,
       );
-      const listedBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
-      if (entries.length > budget.maxFiles || listedBytes > budget.maxBytes) {
+      // The budget holds the binary inputs once; the copy of each that the
+      // build made into its output is not counted a second time.
+      const over = workspaceBudgetExceeded(entries, budget, binaryFiles);
+      if (over) {
         return fail(
           "output-limits",
-          `LIMIT_EXCEEDED: The native build left ${entries.length} files (${listedBytes} bytes) in the workspace.`,
+          `LIMIT_EXCEEDED: The native build left ${over.files} files (${over.bytes} bytes) in the workspace.`,
         );
       }
       listed = entries.map((entry) => ({

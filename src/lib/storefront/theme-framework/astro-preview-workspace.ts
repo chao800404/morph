@@ -241,7 +241,7 @@ function previewImportGuardSource(): string {
         }
         const segments = bare.split("/");
         const name = segments[0].startsWith("@") ? segments[0] + "/" + segments[1] : segments[0];
-        if (!allowedPackages.has(name)) {
+        if (!approved(name, from)) {
           throw new Error('UNAPPROVED_DEPENDENCY: Theme imports "' + source + '" from package "' + name + '", which is not an approved dependency.');
         }
         return resolved;
@@ -250,7 +250,7 @@ function previewImportGuardSource(): string {
       if (packages >= 0) {
         const parts = id.slice(packages + "/node_modules/".length).split("/");
         const name = parts[0].startsWith("@") ? parts[0] + "/" + parts[1] : parts[0];
-        if (!allowedPackages.has(name)) {
+        if (!approved(name, from)) {
           throw new Error('UNAPPROVED_DEPENDENCY: Theme imports "' + source + '" from package "' + name + '", which is not an approved dependency.');
         }
         return resolved;
@@ -285,6 +285,8 @@ function previewWorkerEntryPluginSource(): string {
 
 function integrationSource(options: {
   allowedPackages: readonly string[];
+  /** Importable by Morph's preview Worker entry alone. */
+  platformPackages: readonly string[];
   fsAllow: readonly string[];
   locateNonce: string | null;
   /** Whether the preview Worker entry is supplied by resolution (adapter 15). */
@@ -307,6 +309,14 @@ import { fileURLToPath } from "node:url";
 
 const workspaceRoot = fs.realpathSync(fileURLToPath(new URL("..", import.meta.url)));
 const allowedPackages = new Set(${JSON.stringify([...new Set(options.allowedPackages)].sort())});
+// What the install plan added to the Theme's packages (the toolchain's
+// adapter, where the lockfile installs none). Morph's own Worker entry
+// imports it; the Theme did not install it and may not.
+const platformPackages = new Set(${JSON.stringify([...new Set(options.platformPackages)].sort())});
+const platformEntry = path.join(workspaceRoot, ${JSON.stringify(THEME_PREVIEW_START_WORKER_PATH)}).replace(/\\\\/g, "/");
+const approved = (name, importer) =>
+  allowedPackages.has(name) ||
+  (platformPackages.has(name) && importer.split("?")[0] === platformEntry);
 // The workspace's node_modules is a link to the shared, pinned toolchain;
 // Vite's default cache under it would be shared by every preview, and written
 // into the toolchain itself.
@@ -670,6 +680,7 @@ export function planAstroPreviewWorkspace(
       content: integrationSource({
         allowedPackages:
           input.allowedPackages ?? nativeAstroAllowedPackages([], toolchain),
+        platformPackages: input.platformPackages ?? [],
         fsAllow: themePreviewFsAllowRoots({ hostWorkspaceRoot, toolchainRoot }),
         locateNonce,
         resolvesWorkerEntry: setup === "cloudflare-config",
