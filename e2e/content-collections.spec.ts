@@ -280,3 +280,119 @@ test("an item is saved as a draft, then marked as published and shown as not liv
     ),
   ).toEqual([{ status: "published", marked: 1 }]);
 });
+
+test("a number field that holds no number says so, keeps the text and holds the save", async ({
+  page,
+}) => {
+  await openCollection(page, "cases");
+  await page.locator("tbody tr").filter({ hasText: "案例一" }).click();
+  const form = page.getByTestId("collection-item-form");
+  await expect(form).toBeVisible();
+  const year = form.locator('input[data-content-field="year"]');
+  await expect(year).toHaveValue("2026");
+  await expect(year).toHaveAttribute("inputmode", "decimal");
+  const error = form.locator('[data-content-field-error="year"]');
+  const save = page.getByTestId("collection-item-save");
+
+  await year.fill("二零二七");
+  await year.blur();
+  await expect(error).toHaveText("請輸入數字");
+  // The text typed stays where it was typed.
+  await expect(year).toHaveValue("二零二七");
+  await expect(save).toBeDisabled();
+
+  await year.fill("2027");
+  await expect(error).toHaveCount(0);
+  await expect(save).toBeEnabled();
+});
+
+test("a deleted item goes to the trash and frees its slug; it is restored under a new one, or deleted for good", async ({
+  page,
+}) => {
+  const slug = "案例一";
+  const renamed = "舊的案例";
+  const form = page.getByTestId("collection-item-form");
+  const list = page.getByTestId("collection-items");
+  const rowOf = (text: string) =>
+    page.locator("tbody tr").filter({ hasText: text });
+  const itemsBySlug = (value: string) =>
+    queryLocalD1<{ status: string; purged: number }>(
+      `SELECT status, deleted_at IS NOT NULL AS purged
+         FROM storefront_collection_items
+        WHERE storefront_id = ${quote(STOREFRONT_ID)} AND slug = ${quote(value)}
+        ORDER BY created_at ASC`,
+    );
+  const deleteOpenItem = async () => {
+    // By keyboard, as the publish button above: the Devtools button can sit
+    // over the form's footer.
+    await page.getByTestId("collection-item-delete").focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByTestId("collection-item-delete-dialog"),
+    ).toBeVisible();
+    await page.getByTestId("collection-item-delete-confirm").click();
+    await expect(form).toHaveCount(0);
+  };
+  const openTrash = async () => {
+    await page.getByTestId("collection-trash-open").click();
+    await expect(list).toHaveAttribute("data-collection-view", "trash");
+  };
+  const rowAction = async (text: string, name: string) => {
+    await rowOf(text).getByRole("button", { name: "Row actions" }).click();
+    await page.getByRole("menuitem", { name, exact: true }).click();
+  };
+
+  // Deleting moves the item to the trash: gone from the list, kept in D1.
+  await openCollection(page, "cases");
+  await rowOf(slug).click();
+  await expect(form).toBeVisible();
+  await deleteOpenItem();
+  await expect(list).toHaveAttribute("data-collection-view", "list");
+  await expect(rowOf(slug)).toHaveCount(0);
+  expect(itemsBySlug(slug)).toEqual([{ status: "archived", purged: 0 }]);
+  await openTrash();
+  await expect(rowOf(slug)).toBeVisible();
+  await expect(page.getByTestId("collection-item-create")).toHaveCount(0);
+
+  // The slug is free at once: a new item takes it.
+  await page.getByTestId("collection-trash-back").click();
+  await expect(list).toHaveAttribute("data-collection-view", "list");
+  await page.getByTestId("collection-item-create").click();
+  await expect(form).toBeVisible();
+  await form.locator("#collection-item-slug").fill(slug);
+  await form.locator('input[data-content-field="title"]').fill("新的案例");
+  await page.getByTestId("collection-item-save").click();
+  await expect(form).toHaveCount(0);
+  await expect(rowOf("新的案例")).toBeVisible();
+
+  // Restoring the old one asks for a new slug; nothing is renamed for it.
+  await openTrash();
+  await rowAction(slug, "還原");
+  const dialog = page.getByTestId("collection-restore-slug-dialog");
+  await expect(dialog).toBeVisible();
+  expect(itemsBySlug(slug)).toEqual([
+    { status: "archived", purged: 0 },
+    { status: "draft", purged: 0 },
+  ]);
+  await dialog.locator("#collection-restore-slug").fill(renamed);
+  await page.getByTestId("collection-restore-slug-confirm").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(rowOf(slug)).toHaveCount(0);
+  // Back among the items, and not published: the author publishes it again.
+  expect(itemsBySlug(renamed)).toEqual([{ status: "unpublished", purged: 0 }]);
+  await page.getByTestId("collection-trash-back").click();
+  await expect(rowOf(renamed)).toBeVisible();
+  await expect(rowOf("新的案例")).toBeVisible();
+
+  // Deleted again and then for good: the admin no longer has it.
+  await rowOf(renamed).click();
+  await expect(form).toBeVisible();
+  await deleteOpenItem();
+  await openTrash();
+  await rowAction(renamed, "永久刪除");
+  await expect(page.getByTestId("collection-purge-dialog")).toBeVisible();
+  await page.getByTestId("collection-purge-confirm").click();
+  await expect(page.getByTestId("collection-purge-dialog")).toHaveCount(0);
+  await expect(rowOf(renamed)).toHaveCount(0);
+  expect(itemsBySlug(renamed)).toEqual([{ status: "archived", purged: 1 }]);
+});
