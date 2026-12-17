@@ -215,12 +215,33 @@ test.describe("Astro collections", () => {
         publish,
         expectedDraftVersion: item.version,
       });
-    /** What the Live Preview answers for a path, read from inside its frame. */
-    const previewed = async (path: string) =>
-      (await liveFrame(page)).evaluate(async (path) => {
-        const response = await fetch(path, { cache: "no-store" });
-        return { status: response.status, body: await response.text() };
-      }, path);
+    /**
+     * What the Live Preview answers for a path, read from inside its frame.
+     * A content sync reloads the frame, which ends a read in flight: that
+     * read is made again in the frame that replaced it.
+     */
+    const previewed = async (path: string) => {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await (
+            await liveFrame(page)
+          ).evaluate(async (path) => {
+            const response = await fetch(path, { cache: "no-store" });
+            return { status: response.status, body: await response.text() };
+          }, path);
+        } catch (error) {
+          if (
+            attempt >= 20 ||
+            !/Execution context was destroyed|Frame was detached|Failed to fetch/.test(
+              String(error),
+            )
+          ) {
+            throw error;
+          }
+          await page.waitForTimeout(1_000);
+        }
+      }
+    };
     /** Every URL the site could have, with what the public site answers. */
     const site = async () => {
       const publicSite = storefrontFetcher(origin);
