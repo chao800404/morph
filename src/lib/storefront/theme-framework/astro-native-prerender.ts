@@ -572,9 +572,12 @@ export function morphAstroBuild(options = {}) {
         addMiddleware({ order: "pre", entrypoint: path.join(root, MORPH_SDK_MIDDLEWARE) });
         updateConfig({
           // Astro's own cache, where a build keeps the entries its loaders
-          // loaded (data-store.json): this build's, never the toolchain's
-          // node_modules/.astro, which every build on the machine shares.
-          cacheDir: pathToFileURL(path.join(buildViteCacheDir(), "astro") + path.sep),
+          // loaded (data-store.json): this build's, in its own workspace,
+          // never the toolchain's node_modules/.astro, which every build on
+          // the machine shares. Not the temporary Vite cache either: Astro
+          // records this path in the server bundle, and a random one would
+          // make two builds of the same input differ.
+          cacheDir: pathToFileURL(path.join(root, ".morph-astro-cache") + path.sep),
           vite: {
             resolve: { alias: morphSdkAliases },
             cacheDir: buildViteCacheDir(),
