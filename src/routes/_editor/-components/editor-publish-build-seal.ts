@@ -7,6 +7,12 @@ export type PublishBuildSeal = Readonly<{
   draftRevisionId: string;
   layoutDraftRevisionId: string | null;
   releaseGeneration: number;
+  /**
+   * The collection items the next publish would serve, as the server named
+   * them when the build was sealed (`readCollectionPublishState`); null or
+   * absent when that reading was not had.
+   */
+  collectionsFingerprint?: string | null;
 }>;
 
 export function requiresSealedContentBuild(
@@ -44,6 +50,8 @@ export function isBuildContentCurrentForPublish(args: {
   publishDraftRevisionId: string;
   layoutDraftRevisionId: string | null;
   currentReleaseGeneration: number;
+  /** The same reading now; compared only when both were had. */
+  collectionsFingerprint?: string | null;
 }): boolean {
   const { activeBuildPreview, seal } = args;
   if (!activeBuildPreview) return true;
@@ -63,6 +71,16 @@ export function isBuildContentCurrentForPublish(args: {
     (!activeBuildPreview.contentPublicationId ||
       activeBuildPreview.contentDependency !== "dependent" ||
       seal.releaseGeneration !== args.currentReleaseGeneration)
+  ) {
+    return false;
+  }
+  // An item published, unpublished or deleted in the admin moves no draft
+  // and no release generation, yet the build holds the items it was sealed
+  // with. Without both readings this is left to the publish's own check.
+  if (
+    seal.collectionsFingerprint != null &&
+    args.collectionsFingerprint != null &&
+    seal.collectionsFingerprint !== args.collectionsFingerprint
   ) {
     return false;
   }

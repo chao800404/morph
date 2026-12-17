@@ -193,6 +193,15 @@ export const userAdminMiddleware = roleMiddleware(
   "Forbidden: User administration access is required",
 );
 
+/**
+ * The secrets vault (Settings > 私密金鑰). Even the list is admin-only: names
+ * and last four characters say which providers the store uses.
+ */
+export const secretsAdminMiddleware = roleMiddleware(
+  ["admin"],
+  "Forbidden: Administrator access is required to manage secrets",
+);
+
 export const assetReadMiddleware = createMiddleware({
   type: "function",
 }).server(async ({ next, context }) => {

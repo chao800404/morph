@@ -748,7 +748,9 @@ describe("a publication's collection items", () => {
         sealSourceGeneration: 1,
       });
       await expect(typeChanged).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
-      await expect(typeChanged).rejects.toThrow('Field "title" changed type');
+      await expect(typeChanged).rejects.toThrow(
+        "欄位「title」的型別從 text 改成了",
+      );
 
       // `cover` holds a value in an item's current revisions.
       const removedInUse = sealedSnapshotOf(site, build.buildId, {
@@ -756,7 +758,7 @@ describe("a publication's collection items", () => {
         sealSourceGeneration: 1,
       });
       await expect(removedInUse).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
-      await expect(removedInUse).rejects.toThrow('Field "cover" was removed');
+      await expect(removedInUse).rejects.toThrow("欄位「cover」已被移除或改名");
     });
 
     it("seals a source that removes a field nothing in use holds, or adds one", async () => {
@@ -780,6 +782,35 @@ describe("a publication's collection items", () => {
           })
         )?.collections?.cases,
       ).toHaveLength(1);
+    });
+
+    it("counts an item in the trash as in use until it is purged: a restore would bring its values back", async () => {
+      const site = await seedSite();
+      await createItem(site, "kept", { data: { title: "Kept" } });
+      const trashed = await createItem(site, "trashed", {
+        data: { title: "T", cover: asset("asset-t") },
+      });
+      await accept(site, ACCEPTED, 1);
+      await unpublishItem(site, trashed, true);
+      const build = await sealBuild(site);
+      const withoutCover = () =>
+        sealedSnapshotOf(site, build.buildId, {
+          declaration: TITLE_ONLY,
+          sealSourceGeneration: 1,
+        });
+
+      // Only the trashed item's draft holds `cover`.
+      await expect(withoutCover()).rejects.toThrow("COLLECTION_SCHEMA_BREAKING");
+      await expect(withoutCover()).rejects.toThrow(
+        "欄位「cover」已被移除或改名",
+      );
+
+      await itemDal.purgeItem({
+        id: trashed,
+        basis: site.basis,
+        expectedDraftVersion: await draftVersion(site, trashed),
+      });
+      expect((await withoutCover())?.collections).toBeDefined();
     });
 
     it("does not judge a revision older than the accepted declaration: its missing fields are projected out", async () => {
@@ -1104,6 +1135,275 @@ describe("rollback and collection items", () => {
     await rollbackTo(site, releaseA.releaseId);
     expect(await slugs(site)).toEqual(["a"]);
   });
+
+  const restoreItem = async (site: Site, id: string) =>
+    itemDal.restoreItem({
+      id,
+      basis: site.basis,
+      expectedDraftVersion: await draftVersion(site, id),
+      createdBy: "merchant",
+    });
+  const purgeItem = async (site: Site, id: string) =>
+    itemDal.purgeItem({
+      id,
+      basis: site.basis,
+      expectedDraftVersion: await draftVersion(site, id),
+    });
+
+  it("takes a trashed item off the site with the next publish, and serves the item that took its slug", async () => {
+    const site = await seedSite();
+    const old = await createItem(site, "a");
+    await buildAndPublish(site);
+    const stale = await sealBuild(site);
+
+    await unpublishItem(site, old, true);
+    // The slug is free at once: a new item is published under it.
+    await createItem(site, "a", { data: { title: "NEW" } });
+    // The live site is untouched until the site is published, and a build
+    // sealed before the change is not what gets published (W8).
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "T-a" } },
+    ]);
+    await expect(publish(site, stale.buildId)).rejects.toThrow(
+      "PUBLISH_BUILD_CONTENT_MISMATCH",
+    );
+
+    const { publication } = await sealBuild(site);
+    expect(
+      publication.items
+        .filter((item) => item.itemType === "collection_item")
+        .map((item) => ({
+          old: item.contentId === old,
+          removed: item.metadata?.removed === true,
+        }))
+        .sort((left, right) => Number(left.old) - Number(right.old)),
+    ).toEqual([
+      { old: false, removed: false },
+      { old: true, removed: true },
+    ]);
+    await buildAndPublish(site);
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "NEW" } },
+    ]);
+  });
+
+  it("does not put a restored item back on the site until it is published again", async () => {
+    const site = await seedSite();
+    const a = await createItem(site, "a");
+    await buildAndPublish(site);
+    await unpublishItem(site, a, true);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual([]);
+
+    await restoreItem(site, a);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual([]);
+
+    await saveItem(site, a, { publish: true });
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual(["a"]);
+  });
+
+  it("drops a purged item from the next publish, and still rolls back to a release that sealed it", async () => {
+    const site = await seedSite();
+    const a = await createItem(site, "a");
+    await createItem(site, "b");
+    const releaseA = await buildAndPublish(site);
+    const liveA = await liveCases(site);
+    const stale = await sealBuild(site);
+
+    // Deleted and purged before any site publish shipped the delete.
+    await unpublishItem(site, a, true);
+    await purgeItem(site, a);
+    expect(await liveCases(site)).toEqual(liveA);
+    await expect(publish(site, stale.buildId)).rejects.toThrow(
+      "PUBLISH_BUILD_CONTENT_MISMATCH",
+    );
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual(["b"]);
+
+    // The older release still validates and reads what it sealed: the
+    // purged item's revision is stored, though the admin no longer has it.
+    await rollbackTo(site, releaseA.releaseId);
+    expect(await liveCases(site)).toEqual(liveA);
+    expect(await itemDal.findItem(a, site.storefrontId)).toBeNull();
+
+    // A rollback restores the site only. The next publish is made from the
+    // admin's data, which no longer has the item.
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual(["b"]);
+  });
+
+  describe("what the next site publish would change of the collections", () => {
+    const state = (site: Site) =>
+      publicationDal.readCollectionPublishState({
+        storefrontId: site.storefrontId,
+        themeId: site.themeId,
+      });
+
+    it("is nothing once published, nothing for a draft, and something for every change a visitor would get", async () => {
+      const site = await seedSite();
+      const a = await createItem(site, "a");
+      const b = await createItem(site, "b");
+      // Never published: the published items are all waiting.
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      // The publish side of the reading; the drafts have their own
+      // fingerprint, which a draft save does move (below).
+      const publishSide = async () => {
+        const { pending, fingerprint } = await state(site);
+        return { pending, fingerprint };
+      };
+      const settled = await publishSide();
+      expect(settled.pending).toBe(false);
+
+      // A draft, of a live item or of a new one, changes nothing live.
+      await saveItem(site, a, { data: { title: "DRAFT" }, publish: false });
+      const draftOnly = await createItem(site, "draft", { publish: false });
+      expect(await publishSide()).toEqual(settled);
+      // Nor does deleting an item the site never had.
+      await unpublishItem(site, draftOnly, true);
+      expect(await publishSide()).toEqual(settled);
+
+      // A published edit.
+      await saveItem(site, a, { data: { title: "EDITED" } });
+      const edited = await publishSide();
+      expect(edited.pending).toBe(true);
+      expect(edited.fingerprint).not.toBe(settled.fingerprint);
+      await buildAndPublish(site);
+      expect(await publishSide()).toEqual({ ...edited, pending: false });
+
+      // A new published item.
+      const c = await createItem(site, "c");
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      expect((await state(site)).pending).toBe(false);
+
+      // Unpublished, then put in the trash, then purged.
+      await unpublishItem(site, b);
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      expect((await state(site)).pending).toBe(false);
+      await unpublishItem(site, c, true);
+      expect((await state(site)).pending).toBe(true);
+      await purgeItem(site, c);
+      expect((await state(site)).pending).toBe(true);
+      await buildAndPublish(site);
+      expect((await state(site)).pending).toBe(false);
+      expect(await slugs(site)).toEqual(["a"]);
+    });
+
+    it("names the drafts too: every admin write moves the draft fingerprint, a site publish does not", async () => {
+      const site = await seedSite();
+      const a = await createItem(site, "a");
+      let last: string | null = null;
+      // Whether the reading differs from the one before it.
+      const moved = async () => {
+        const { draftFingerprint } = await state(site);
+        const differs = draftFingerprint !== last;
+        last = draftFingerprint;
+        return differs;
+      };
+      expect(await moved()).toBe(true);
+      expect(await moved()).toBe(false);
+      await buildAndPublish(site);
+      expect(await moved()).toBe(false);
+
+      // A draft save, which the publish reading above does not count.
+      await saveItem(site, a, { data: { title: "DRAFT" }, publish: false });
+      expect(await moved()).toBe(true);
+      await createItem(site, "b", { publish: false });
+      expect(await moved()).toBe(true);
+      await unpublishItem(site, a);
+      expect(await moved()).toBe(true);
+      await unpublishItem(site, a, true);
+      expect(await moved()).toBe(true);
+      await restoreItem(site, a);
+      expect(await moved()).toBe(true);
+      await unpublishItem(site, a, true);
+      await moved();
+      await purgeItem(site, a);
+      expect(await moved()).toBe(true);
+    });
+
+    it("follows the live release after a rollback, as the publish itself does", async () => {
+      const site = await seedSite();
+      const a = await createItem(site, "a");
+      const releaseA = await buildAndPublish(site);
+      await saveItem(site, a, { data: { title: "SECOND" } });
+      await buildAndPublish(site);
+      await rollbackTo(site, releaseA.releaseId);
+      // The rolled-away edit stays off: a publish now would change nothing.
+      expect((await state(site)).pending).toBe(false);
+      await saveItem(site, a, { data: { title: "THIRD" } });
+      expect((await state(site)).pending).toBe(true);
+    });
+
+    it("counts the items of a deleted collection the site still serves", async () => {
+      const site = await seedSite();
+      await createItem(site, "a");
+      await buildAndPublish(site);
+      await run(
+        "UPDATE storefront_collections SET deleted_at = ?2 WHERE storefront_id = ?1",
+        site.storefrontId,
+        NOW,
+      );
+      expect((await state(site)).pending).toBe(true);
+    });
+  });
+
+  it("refuses a publish that would serve two items under one slug, which a rollback can bring about, and publishes once one is renamed", async () => {
+    const site = await seedSite();
+    const old = await createItem(site, "a");
+    const releaseA = await buildAndPublish(site);
+    // Deleted, the delete published, then rolled back: the site serves the
+    // deleted item again, while the admin has it in the trash and its slug
+    // free.
+    await unpublishItem(site, old, true);
+    await buildAndPublish(site);
+    await rollbackTo(site, releaseA.releaseId);
+    const taken = await createItem(site, "a", { data: { title: "NEW" } });
+    const liveA = await liveCases(site);
+
+    // The build's seal refuses it (Build Preview and publish builds alike)…
+    const sealed = await sealBuild(site);
+    const live = await liveState(site);
+    await expect(
+      sealedSnapshotOf(site, sealed.buildId, { sealSourceGeneration: 1 }),
+    ).rejects.toThrow("COLLECTION_PUBLISH_SLUG_DUPLICATE");
+    // …and so does the publish, with nothing written.
+    await expect(publish(site, sealed.buildId)).rejects.toThrow(
+      /COLLECTION_PUBLISH_SLUG_DUPLICATE: 集合「cases」.*「a」/,
+    );
+    expect(await liveState(site)).toEqual(live);
+    expect(await liveCases(site)).toEqual(liveA);
+
+    // Renaming one of the two is the author's way out.
+    await saveItem(site, taken, { slug: "a-new" });
+    await buildAndPublish(site);
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "T-a" } },
+      { slug: "a-new", data: { title: "NEW" } },
+    ]);
+  });
+
+  it("does not count trashed or purged items toward the published limit", async () => {
+    const site = await seedSite();
+    const ids: string[] = [];
+    for (let index = 0; index <= COLLECTION_PUBLISHED_ITEM_LIMIT; index += 1) {
+      ids.push(await createItem(site, `item-${index}`));
+    }
+    const overLimit = await sealBuild(site);
+    await expect(publish(site, overLimit.buildId)).rejects.toThrow(
+      "COLLECTION_PUBLISHED_LIMIT_EXCEEDED",
+    );
+    await unpublishItem(site, ids[0]!, true);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toHaveLength(COLLECTION_PUBLISHED_ITEM_LIMIT);
+    await purgeItem(site, ids[0]!);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toHaveLength(COLLECTION_PUBLISHED_ITEM_LIMIT);
+  }, 120_000);
 
   it("refuses to read one file of a revision whose manifest is corrupt, as materialising it does", async () => {
     const site = await seedSite();

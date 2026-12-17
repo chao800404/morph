@@ -178,13 +178,22 @@ export function describeContentChanges(scope: {
 export function describeUnpublishedChanges(
   diff: ThemeSourceDiff,
   content: ContentPublishDiff,
+  /**
+   * The server's reading that the next site publish would change the
+   * collection items visitors get (`readCollectionPublishState`).
+   */
+  collectionsPending = false,
 ): string {
   if (content.changed && !diff.changed) {
     return content.reason === "layout"
       ? "Shared layout edited"
       : "Page content edited";
   }
-  if (!diff.changed) return "Nothing to publish";
+  if (!diff.changed) {
+    return collectionsPending
+      ? "Collection items changed"
+      : "Nothing to publish";
+  }
 
   switch (diff.reason) {
     case "never-published":

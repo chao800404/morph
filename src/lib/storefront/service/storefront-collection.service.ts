@@ -27,6 +27,8 @@ import {
   COLLECTION_ITEM_ARCHIVED,
   COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
   COLLECTION_ITEM_NOT_PUBLISHED,
+  COLLECTION_ITEM_NOT_TRASHED,
+  COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
   COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_NOT_FOUND,
@@ -35,11 +37,14 @@ import {
   COLLECTION_SOURCE_STALE_MESSAGE,
   COLLECTION_THEME_NOT_ACTIVE,
   CollectionWriteError,
+  collectionWriteErrorCode,
 } from "../collections/collection-write-errors";
 import {
   storefrontCollectionItemDal,
   type CollectionWriteBasis,
 } from "../dal/storefront-collection-item.dal";
+import { storefrontContentPublicationDal } from "../dal/storefront-content-publication.dal";
+import { storefrontThemeBuildDal } from "../dal/storefront-theme-build.dal";
 import { storefrontThemeFileDal } from "../dal/storefront-theme-file.dal";
 import type {
   CollectionDesignEntryDTO,
@@ -158,7 +163,7 @@ async function judgeAgainstRow(
       compatible: false,
       code: COLLECTION_SCHEMA_BREAKING,
       problems: [],
-      message: `${COLLECTION_SCHEMA_BREAKING}: the stored declaration of "${row.key}" could not be read.`,
+      message: `${COLLECTION_SCHEMA_BREAKING}: 無法讀取集合「${row.key}」已儲存的宣告。`,
     };
   }
   let asked = false;
@@ -298,13 +303,11 @@ export const COLLECTION_READ_ONLY_REASONS: Readonly<
   Record<Exclude<CollectionAdminState["kind"], "ready">, string>
 > = {
   breaking:
-    "The Theme's declaration of this collection is not compatible with its stored items. Change the declaration back to edit them.",
-  invalid:
-    "The Theme's declaration of this collection is not valid. Fix it in Code to edit its items.",
-  removed:
-    "This collection is no longer in the Theme. Declare it again to edit its items.",
+    "Theme 對這個集合的宣告與已儲存的項目不相容。把宣告改回來才能編輯項目。",
+  invalid: "Theme 對這個集合的宣告有誤。請在 Code 修正後再編輯項目。",
+  removed: "這個集合已不在 Theme 中。重新宣告後才能編輯項目。",
   "file-invalid":
-    "src/morph/collections.ts cannot be parsed. Fix it in Code to edit items.",
+    "src/morph/collections.ts 無法解析。請在 Code 修正後再編輯項目。",
 };
 
 /**
@@ -323,7 +326,7 @@ async function writable(
   const resolved = await resolve(storefrontId);
   const entry = resolved.overview.entries.find((item) => item.key === key);
   if (!entry) {
-    throw new CollectionRefusal(COLLECTION_NOT_FOUND, "Collection not found");
+    throw new CollectionRefusal(COLLECTION_NOT_FOUND, "找不到這個集合。");
   }
   if (
     entry.state.kind !== "ready" ||
@@ -333,7 +336,7 @@ async function writable(
     throw new CollectionRefusal(
       COLLECTION_READ_ONLY,
       entry.state.kind === "ready"
-        ? "This collection cannot be edited now."
+        ? "這個集合目前無法編輯。"
         : COLLECTION_READ_ONLY_REASONS[entry.state.kind],
     );
   }
@@ -395,8 +398,8 @@ export function mergeCollectionItemData(
     if (!definition) {
       throw new CollectionRefusal(
         "INVALID_FIELD",
-        `"${fieldKey}" is not a field of this collection.`,
-        { [fieldKey]: ["This field is not declared by the Theme."] },
+        `「${fieldKey}」不是這個集合的欄位。`,
+        { [fieldKey]: ["Theme 沒有宣告這個欄位。"] },
       );
     }
     if (value === null) {
@@ -420,12 +423,12 @@ export function mergeCollectionItemData(
       const label = definition.label ?? fieldKey;
       throw new CollectionRefusal(
         "INVALID_FIELD",
-        `"${label}" has a value its field does not accept.`,
+        `「${label}」的值不符合欄位的設定。`,
         {
           [fieldKey]: [
             rejected.reason
-              ? `Not accepted: ${rejected.reason}`
-              : "This value is not accepted by the field.",
+              ? `欄位不接受這個值：${rejected.reason}`
+              : "欄位不接受這個值。",
           ],
         },
       );
@@ -445,26 +448,29 @@ function slugOf(input: string) {
 }
 
 /**
- * A slug stays held by a deleted (archived) item: the row keeps its
- * `slug_key`, and v1 has no way to restore or purge it. The refusal says so
- * and what is left to do, instead of pointing at an item no list shows.
+ * Another item of the collection holds the slug. An item in the trash holds
+ * none (owner decision 2026-12-17): deleting an item frees its slug.
  */
-const slugTaken = (archived: boolean) =>
-  archived
-    ? new CollectionRefusal(
-        COLLECTION_ITEM_SLUG_TAKEN,
-        "A deleted item of this collection still holds this slug. A deleted item cannot be restored and its slug cannot be used again, so choose a different slug.",
-        {
-          slug: [
-            "This slug belongs to a deleted item and cannot be used again. Choose a different slug.",
-          ],
-        },
-      )
-    : new CollectionRefusal(
-        COLLECTION_ITEM_SLUG_TAKEN,
-        "Another item of this collection already uses this slug.",
-        { slug: ["Choose a slug no other item of this collection uses."] },
-      );
+const slugTaken = () =>
+  new CollectionRefusal(
+    COLLECTION_ITEM_SLUG_TAKEN,
+    "這個集合已有其他項目使用這個網址代稱。",
+    { slug: ["請輸入這個集合裡沒有其他項目使用的網址代稱。"] },
+  );
+
+/**
+ * The slug of an item in the trash was taken since it was deleted. The
+ * admin chooses another; the server never picks one.
+ */
+const restoreSlugTaken = (slug: string) =>
+  new CollectionRefusal(
+    COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
+    `另一個項目已經使用網址代稱「${slug}」。請為要還原的項目輸入新的網址代稱。`,
+    { slug: ["這個網址代稱已被其他項目使用，請輸入另一個。"] },
+  );
+
+const notTrashed = () =>
+  new CollectionRefusal(COLLECTION_ITEM_NOT_TRASHED, "這個項目不在垃圾桶中。");
 
 /** The site path of one item, when the declaration names where it is shown. */
 export function collectionItemPath(
@@ -479,7 +485,7 @@ async function ownedItem(
   id: string,
 ): Promise<StorefrontCollectionItemDTO> {
   const item = await storefrontCollectionItemDal.findItem(id, storefrontId);
-  if (!item) throw new CollectionRefusal("NOT_FOUND", "Item not found");
+  if (!item) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
   return item;
 }
 
@@ -489,7 +495,7 @@ export type CollectionDesignPorts = Readonly<{
 }>;
 
 export const COLLECTION_THEME_NOT_ACTIVE_MESSAGE =
-  "Collections are declared by the storefront's active Theme. Open that Theme to edit this entry.";
+  "集合由商店啟用中的 Theme 宣告。請開啟那個 Theme 來編輯這筆資料。";
 
 type DesignRouteInput = Readonly<{
   themeId: string;
@@ -543,6 +549,28 @@ async function entryAt(
 }
 
 export const storefrontCollectionService = {
+  /**
+   * Whether the next site publish of the Theme would change what visitors
+   * get of the collections, and which items it would serve
+   * (`readCollectionPublishState`). What lights the editor's Publish when
+   * only items changed: the server's reading, not the editor's guess.
+   * Null for a Theme the storefront does not have.
+   */
+  async publishState(storefrontId: string, themeId: string) {
+    if (
+      !(await storefrontThemeBuildDal.verifyThemeOwnership(
+        storefrontId,
+        themeId,
+      ))
+    ) {
+      return null;
+    }
+    return storefrontContentPublicationDal.readCollectionPublishState({
+      storefrontId,
+      themeId,
+    });
+  },
+
   /**
    * What Design shows on a page of one collection entry (collections v1
    * design §1 B1, §6): the entry the page's saved source proves at the
@@ -603,7 +631,7 @@ export const storefrontCollectionService = {
       return {
         ...base,
         entry: null,
-        entryNotice: `This page reads the "${analysis.entry.collection}" collection, which the Theme does not declare (src/morph/collections.ts).`,
+        entryNotice: `這個頁面讀取集合「${analysis.entry.collection}」，但 Theme 沒有宣告它（src/morph/collections.ts）。`,
       };
     }
     const proven = new Set(analysis.fields);
@@ -680,7 +708,7 @@ export const storefrontCollectionService = {
       expectedSourceGeneration: input.expectedSourceGeneration,
     });
     if (reading.status === "not-found") {
-      throw new CollectionRefusal("NOT_FOUND", "Storefront theme not found");
+      throw new CollectionRefusal("NOT_FOUND", "找不到這個 Theme。");
     }
     if (reading.status === "stale") {
       throw new CollectionRefusal(
@@ -694,8 +722,8 @@ export const storefrontCollectionService = {
         reading.status === "unsupported"
           ? reading.reason
           : reading.status === "unconfirmable"
-            ? "This page's source could not be confirmed now. Nothing was saved; try again."
-            : "This page's source does not prove one collection entry. Nothing was saved.",
+            ? "目前無法確認這個頁面的原始碼，沒有儲存任何內容。請再試一次。"
+            : "這個頁面的原始碼無法確定顯示的是哪一筆集合資料，沒有儲存任何內容。",
       );
     }
     const proven = reading.analysis.entry;
@@ -705,12 +733,9 @@ export const storefrontCollectionService = {
     if (unproven.length > 0) {
       throw new CollectionRefusal(
         COLLECTION_FIELD_UNPROVEN,
-        "This page's source does not prove it shows every field that was sent. Nothing was saved.",
+        "這個頁面的原始碼無法確定它顯示了送出的每個欄位，沒有儲存任何內容。",
         Object.fromEntries(
-          unproven.map((key) => [
-            key,
-            ["This page does not prove it shows this field."],
-          ]),
+          unproven.map((key) => [key, ["無法確定這個頁面顯示了這個欄位。"]]),
         ),
       );
     }
@@ -725,14 +750,14 @@ export const storefrontCollectionService = {
     if (!found?.item) {
       throw new CollectionRefusal(
         "NOT_FOUND",
-        `No item of "${proven.collection}" has this page's slug.`,
+        `集合「${proven.collection}」沒有網址代稱與這個頁面相符的項目。`,
       );
     }
     const current = found.item;
     if (current.status === "archived") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_ARCHIVED,
-        "This item was deleted and cannot be edited.",
+        "這個項目在垃圾桶中，無法編輯。請先還原。",
       );
     }
     // Said before the sent values are judged: they were typed over another
@@ -774,7 +799,7 @@ export const storefrontCollectionService = {
       expectedDraftVersion: input.expectedDraftVersion,
       createdBy: input.createdBy,
     });
-    if (!saved) throw new CollectionRefusal("NOT_FOUND", "Item not found");
+    if (!saved) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
     return { id: current.id, version: saved.version };
   },
 
@@ -787,6 +812,8 @@ export const storefrontCollectionService = {
     storefrontId: string,
     options: {
       collection: string;
+      /** The collection's trash instead of its list. */
+      trashed?: boolean;
       query?: string | null;
       sortBy: "slug" | "createdAt" | "updatedAt";
       sortOrder: "asc" | "desc";
@@ -807,6 +834,7 @@ export const storefrontCollectionService = {
     const listed = await storefrontCollectionItemDal.listItems({
       storefrontId,
       collectionId: row.id,
+      trashed: options.trashed,
       query: options.query,
       sortBy: options.sortBy,
       sortOrder: options.sortOrder,
@@ -853,7 +881,7 @@ export const storefrontCollectionService = {
       basis.collectionId,
       slug.slugKey,
     );
-    if (holder) throw slugTaken(holder.status === "archived");
+    if (holder) throw slugTaken();
     return storefrontCollectionItemDal.createItem({
       id: crypto.randomUUID(),
       basis,
@@ -882,7 +910,7 @@ export const storefrontCollectionService = {
     if (current.status === "archived") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_ARCHIVED,
-        "This item was deleted and cannot be edited.",
+        "這個項目在垃圾桶中，無法編輯。請先還原。",
       );
     }
     const { declaration, basis } = await writable(
@@ -896,7 +924,7 @@ export const storefrontCollectionService = {
         slug.slugKey,
         current.id,
       );
-      if (holder) throw slugTaken(holder.status === "archived");
+      if (holder) throw slugTaken();
       // Owner decision 2: the slug of a published item changes only after
       // the author saw the old and the new URL. The old URL stops working
       // with the next site publish; nothing redirects it.
@@ -909,7 +937,7 @@ export const storefrontCollectionService = {
       if (publishedSlug !== null && !input.confirmSlugChange) {
         throw new CollectionRefusal(
           COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
-          "This item is published. Confirm the URL change to save it.",
+          "這個項目已發布。請確認網址變更後再儲存。",
           {
             oldUrl: [
               collectionItemPath(declaration, publishedSlug) ?? publishedSlug,
@@ -929,7 +957,7 @@ export const storefrontCollectionService = {
       expectedDraftVersion: input.expectedDraftVersion,
       createdBy: input.createdBy,
     });
-    if (!saved) throw new CollectionRefusal("NOT_FOUND", "Item not found");
+    if (!saved) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
     return { id: current.id, version: saved.version };
   },
 
@@ -937,6 +965,10 @@ export const storefrontCollectionService = {
    * Marks the item as unpublished (`archive: false`) or deletes it
    * (`archive: true`). Either leaves the live site as it is until the next
    * site publish.
+   *
+   * A deleted item is in the trash (owner decision 2026-12-17): listed
+   * there, its slug free for another item, until it is restored
+   * (`restoreItem`) or deleted for good (`purgeItem`).
    */
   async unpublishItem(
     storefrontId: string,
@@ -951,7 +983,7 @@ export const storefrontCollectionService = {
     if (current.status === "archived") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_ARCHIVED,
-        "This item was already deleted.",
+        "這個項目已在垃圾桶中。",
       );
     }
     const { basis } = await writable(storefrontId, current.collectionKey);
@@ -962,14 +994,86 @@ export const storefrontCollectionService = {
       expectedDraftVersion: input.expectedDraftVersion,
       createdBy: input.createdBy,
     });
-    if (!result) throw new CollectionRefusal("NOT_FOUND", "Item not found");
+    if (!result) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
     if (result.kind === "not-published") {
       throw new CollectionRefusal(
         COLLECTION_ITEM_NOT_PUBLISHED,
-        "This item is not published.",
+        "這個項目尚未發布。",
       );
     }
     return { id: current.id, kind: result.kind };
+  },
+
+  /**
+   * Takes an item out of the trash. It comes back as it was deleted, not
+   * marked as published: a restore changes nothing on the site, and the
+   * author publishes the item again when it should be there.
+   *
+   * When another item took its slug meanwhile the restore is refused with
+   * `COLLECTION_ITEM_RESTORE_SLUG_TAKEN` and is sent again with the `slug`
+   * the admin chose; the server never renames an item on its own.
+   */
+  async restoreItem(
+    storefrontId: string,
+    input: {
+      id: string;
+      expectedDraftVersion: number;
+      slug?: string;
+      createdBy: string;
+    },
+  ): Promise<{ id: string; status: "draft" | "unpublished"; version: number }> {
+    const current = await ownedItem(storefrontId, input.id);
+    if (current.status !== "archived") throw notTrashed();
+    const slug = slugOf(input.slug ?? current.slug);
+    const { basis } = await writable(storefrontId, current.collectionKey);
+    const holder = await storefrontCollectionItemDal.slugKeyTaken(
+      basis.collectionId,
+      slug.slugKey,
+      current.id,
+    );
+    if (holder) throw restoreSlugTaken(slug.slug);
+    let restored;
+    try {
+      restored = await storefrontCollectionItemDal.restoreItem({
+        id: current.id,
+        basis,
+        expectedDraftVersion: input.expectedDraftVersion,
+        ...(input.slug === undefined
+          ? {}
+          : { slug: { slug: slug.slug, slugKey: slug.slugKey } }),
+        createdBy: input.createdBy,
+      });
+    } catch (error) {
+      // The slug was taken between the check above and the batch.
+      if (collectionWriteErrorCode(error) === COLLECTION_ITEM_SLUG_TAKEN) {
+        throw restoreSlugTaken(slug.slug);
+      }
+      throw error;
+    }
+    if (!restored) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+    return { id: current.id, ...restored };
+  },
+
+  /**
+   * Deletes an item in the trash for good. The admin has nothing of it
+   * afterwards and the next site publish carries nothing of it. Releases
+   * already made keep what they sealed, so a rollback still serves the site
+   * as it was; it does not bring the item back to the admin.
+   */
+  async purgeItem(
+    storefrontId: string,
+    input: { id: string; expectedDraftVersion: number },
+  ): Promise<{ id: string }> {
+    const current = await ownedItem(storefrontId, input.id);
+    if (current.status !== "archived") throw notTrashed();
+    const { basis } = await writable(storefrontId, current.collectionKey);
+    const purged = await storefrontCollectionItemDal.purgeItem({
+      id: current.id,
+      basis,
+      expectedDraftVersion: input.expectedDraftVersion,
+    });
+    if (!purged) throw new CollectionRefusal("NOT_FOUND", "找不到這個項目。");
+    return { id: current.id };
   },
 
   /**
@@ -991,19 +1095,19 @@ export const storefrontCollectionService = {
     );
     const row = rows.get(input.collection);
     if (!entry || !row) {
-      throw new CollectionRefusal(COLLECTION_NOT_FOUND, "Collection not found");
+      throw new CollectionRefusal(COLLECTION_NOT_FOUND, "找不到這個集合。");
     }
     if (entry.state.kind !== "removed") {
       throw new CollectionRefusal(
         COLLECTION_READ_ONLY,
-        "Only a collection the Theme no longer declares can be deleted.",
+        "只有 Theme 不再宣告的集合才能刪除。",
       );
     }
     if (input.confirmation !== entry.key) {
       throw new CollectionRefusal(
         "CONFIRMATION_MISMATCH",
-        "Type the collection's name to delete it.",
-        { confirmation: ["This does not match the collection's name."] },
+        "請輸入集合名稱以確認刪除。",
+        { confirmation: ["與集合名稱不符。"] },
       );
     }
     const deleted = await storefrontCollectionItemDal.softDeleteCollection({
@@ -1020,7 +1124,7 @@ export const storefrontCollectionService = {
     if (!deleted) {
       throw new CollectionRefusal(
         "COLLECTION_CHANGED",
-        "The collection or the Theme changed while deleting it. Nothing was deleted; check the collection and try again.",
+        "刪除時集合或 Theme 已變更，沒有刪除任何內容。請檢查集合後再試一次。",
       );
     }
     return { key: entry.key };

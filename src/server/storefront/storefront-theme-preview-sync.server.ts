@@ -1,5 +1,34 @@
-import { previewConfigIdentity } from "@/lib/storefront/compiler/preview-config-identity";
-import { env } from "cloudflare:workers";
+import {
+  PREVIEW_CONFIG_PATHS,
+  previewConfigIdentity,
+} from "@/lib/storefront/compiler/preview-config-identity";
+import { env, waitUntil } from "cloudflare:workers";
+import type { PreviewContentWriteResult } from "@/lib/storefront/compiler/preview-content-write";
+import {
+  PREVIEW_INSTANCE_PATH,
+  runPreviewContentRequestInSandbox,
+  type FenceSandbox,
+} from "@/lib/storefront/compiler/preview-write-fence-sandbox";
+import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
+import { previewAddressProbePath } from "@/lib/storefront/service/preview-address-probe";
+import {
+  previewContentDraftGenerations,
+  reportingInstance,
+  withConfirmingInstance,
+} from "@/lib/storefront/service/preview-content-basis";
+import {
+  readPreviewContentProbe,
+  writeContainerPreviewContent,
+  type PreviewContentConfirmDeps,
+} from "@/lib/storefront/service/preview-content-confirm";
+import {
+  warmPreviewContent,
+  type WarmPreviewContentResult,
+} from "@/lib/storefront/service/preview-content-warm";
+import {
+  previewProxyEnv,
+  previewSandboxBinding,
+} from "@/lib/storefront/service/preview-sandbox-binding";
 import { fail } from "@/lib/db/server-result";
 import { storefrontCollectionDraftDal } from "@/lib/storefront/dal/storefront-collection-draft.dal";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
@@ -7,7 +36,10 @@ import { storefrontPreviewContentTicketDal } from "@/lib/storefront/dal/storefro
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { storefrontThemeDal } from "@/lib/storefront/dal/storefront-theme.dal";
 import type { StorefrontThemeWorkspaceEntryDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
-import type { PreviewServerTimings } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
+import {
+  THEME_PREVIEW_SERVER_PORT,
+  type PreviewServerTimings,
+} from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
 import {
   createThemePreviewContentSnapshot,
   previewContentDigest,
@@ -21,7 +53,10 @@ import {
   astroThemesEnabled,
   nativeStartBuildEnabled,
 } from "@/lib/storefront/service/theme-build-service.factory";
-import { createServerThemePreviewServer } from "@/lib/storefront/service/theme-preview-server.factory";
+import {
+  createServerThemePreviewServer,
+  type ThemePreviewServerSelection,
+} from "@/lib/storefront/service/theme-preview-server.factory";
 import { deriveThemePreviewSessionId } from "@/lib/storefront/service/theme-preview-session-id";
 import {
   themePreviewEntry,
@@ -218,11 +253,14 @@ export async function readPreviewContent(input: {
  * snapshot is built from (storefront.schema.ts,
  * `storefrontThemePreviewContentTickets`).
  */
-export async function takePreviewContentTicket(input: {
-  storefrontId: string;
-  themeId: string;
-  previewId: string;
-}): Promise<number | null> {
+export async function takePreviewContentTicket(
+  input: {
+    storefrontId: string;
+    themeId: string;
+    previewId: string;
+  },
+  options: { by?: "editor" | "warm" } = {},
+): Promise<number | null> {
   if (
     !(await storefrontThemeBuildDal.verifyThemeOwnership(
       input.storefrontId,
@@ -231,7 +269,231 @@ export async function takePreviewContentTicket(input: {
   ) {
     return null;
   }
-  return storefrontPreviewContentTicketDal.next(input);
+  return storefrontPreviewContentTicketDal.next(input, options);
+}
+
+/**
+ * The preview was stopped: an admin save's warm leaves it alone until the
+ * editor takes a ticket again (preview-content-warm.ts). Never throws; a
+ * failure is logged, as the stop it belongs to answers the same either way.
+ */
+export async function forgetPreviewEditorSync(previewId: string): Promise<void> {
+  try {
+    await storefrontPreviewContentTicketDal.forgetEditorSync(previewId);
+  } catch (error) {
+    console.warn(
+      "[preview-observe] forget-editor-sync-failed",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+/**
+ * A container preview's content requests and its Worker's address probe,
+ * reached through the Sandbox proxy at the address the preview is exposed
+ * on (docs/astro-theme-plan.md A6c).
+ */
+export async function containerContentDeps(
+  previewId: string,
+  previewHostname: string,
+): Promise<PreviewContentConfirmDeps> {
+  const { getSandbox, proxyToSandbox } = await import("@cloudflare/sandbox");
+  const sandbox = getSandbox(
+    previewSandboxBinding(env as unknown as Record<string, unknown>) as never,
+    previewId,
+  ) as unknown as FenceSandbox & {
+    getExposedPorts?(
+      hostname: string,
+    ): Promise<Array<{ port: number; status: string; url: string }>>;
+  };
+  return {
+    run: (request) => runPreviewContentRequestInSandbox(sandbox, request),
+    probe: async () => {
+      const exposed = await sandbox.getExposedPorts?.(previewHostname).catch(() => []);
+      const address = exposed?.find(
+        (entry) =>
+          entry.port === THEME_PREVIEW_SERVER_PORT && entry.status === "active",
+      )?.url;
+      if (!address) return null;
+      const response = await proxyToSandbox(
+        new Request(new URL(previewAddressProbePath(), address), {
+          headers: { Accept: "*/*", "cache-control": "no-store" },
+          signal: AbortSignal.timeout(5_000),
+        }),
+        previewProxyEnv(env as unknown as Record<string, unknown>) as never,
+      );
+      if (!response || response.status >= 400) {
+        await response?.body?.cancel();
+        return null;
+      }
+      await response.body?.cancel();
+      return readPreviewContentProbe(response.headers);
+    },
+  };
+}
+
+/**
+ * The content sync's write (`syncThemePreviewContent`): the saved drafts,
+ * read under `contentTicket`, written into the preview and confirmed through
+ * its Worker. One function for the editor's sync and for an admin save's
+ * warm (`tryWarmPreviewContent`), so the two can never write differently.
+ * The ticket is taken by the caller, before this reads the drafts.
+ */
+export async function writePreviewContentUnderTicket(input: {
+  selection: Extract<ThemePreviewServerSelection, { enabled: true }>;
+  storefrontId: string;
+  themeId: string;
+  previewId: string;
+  contentTicket: number;
+}): Promise<
+  | Readonly<{ status: "read-failed"; failure: ReturnType<typeof fail> }>
+  | Readonly<{ status: "write-threw"; error: unknown }>
+  | Readonly<{
+      status: "written";
+      written: PreviewContentWriteResult;
+      draftGenerations: ReturnType<typeof previewContentDraftGenerations>;
+      /** The dev server instance that confirmed it, when one did. */
+      instance: string | null;
+    }>
+> {
+  const { selection, storefrontId, themeId, previewId, contentTicket } = input;
+  const [read, savedConfig] = await Promise.all([
+    readPreviewContent({
+      storefrontId,
+      themeId,
+      contentTicket,
+    }),
+    // The saved build configuration: the snapshot is written only into a
+    // server started for it (preview-config-identity.ts).
+    storefrontThemeFileDal.listSavedFiles(
+      storefrontId,
+      themeId,
+      PREVIEW_CONFIG_PATHS,
+    ),
+  ]);
+  if (!read.ok) return { status: "read-failed", failure: read.failure };
+  const content = read.previewContent;
+  const previewConfig = await previewConfigIdentity(
+    [...savedConfig].map(([path, file]) => ({ path, content: file.content })),
+    nativeStartBuildEnabled(env as unknown as Record<string, unknown>),
+  );
+  const draftGenerations = previewContentDraftGenerations(
+    content.contentVersions,
+  );
+  let confirmingInstance: () => string | null = () => null;
+
+  let written: PreviewContentWriteResult;
+  try {
+    written =
+      selection.kind === "cloudflare-sandbox"
+        ? await (async () => {
+            const recorded = withConfirmingInstance(
+              await containerContentDeps(previewId, selection.previewHostname),
+            );
+            confirmingInstance = recorded.instance;
+            return writeContainerPreviewContent(recorded.deps, {
+              content: JSON.stringify(content),
+              instancePath: PREVIEW_INSTANCE_PATH,
+              config: previewConfig,
+            });
+          })()
+        : selection.writeContent
+          ? reportingInstance(
+              await selection.writeContent({
+                previewId,
+                content: JSON.stringify(content),
+                config: previewConfig,
+              }),
+              (instance) => {
+                confirmingInstance = instance;
+              },
+            )
+          : (() => {
+              throw new Error("PREVIEW_CONTENT_SYNC_UNAVAILABLE");
+            })();
+  } catch (error) {
+    return { status: "write-threw", error };
+  }
+  return {
+    status: "written",
+    written,
+    draftGenerations,
+    instance: confirmingInstance(),
+  };
+}
+
+/**
+ * An admin save's write into the author's running Live Preview
+ * (preview-content-warm.ts): the editor's content sync, made from the
+ * server because the editor is in another tab. Never throws.
+ */
+export async function tryWarmPreviewContent(input: {
+  storefrontId: string;
+  userId: string;
+}): Promise<WarmPreviewContentResult> {
+  const startedAt = Date.now();
+  const selection = createServerThemePreviewServer(
+    env as unknown as Record<string, unknown>,
+  );
+  const outcome = await warmPreviewContent(input, {
+    previewAvailable: () =>
+      selection.enabled
+        ? { available: true }
+        : { available: false, reason: selection.reason },
+    activeThemeId: (storefrontId) =>
+      storefrontPreviewContentTicketDal.activeThemeId(storefrontId),
+    previewId: deriveThemePreviewSessionId,
+    lastEditorSyncAt: (previewId) =>
+      storefrontPreviewContentTicketDal.lastEditorSyncAt(previewId),
+    now: Date.now,
+    takeTicket: (scope) => takePreviewContentTicket(scope, { by: "warm" }),
+    write: async (scope) => {
+      if (!selection.enabled) return { applied: false, reason: selection.reason };
+      const result = await writePreviewContentUnderTicket({
+        selection,
+        ...scope,
+      });
+      if (result.status === "read-failed") {
+        return { applied: false, reason: "content-read-failed" };
+      }
+      if (result.status === "write-threw") {
+        return {
+          applied: false,
+          reason:
+            result.error instanceof Error
+              ? result.error.message
+              : "WRITE_FAILED",
+        };
+      }
+      return result.written.applied
+        ? { applied: true }
+        : { applied: false, reason: result.written.reason };
+    },
+  });
+  console.info(
+    "[preview-observe] warm-content-sync",
+    JSON.stringify({ ...outcome, syncMs: Date.now() - startedAt }),
+  );
+  return outcome;
+}
+
+/**
+ * `tryWarmPreviewContent` after the save has answered, where the runtime
+ * can keep it alive; otherwise it simply runs. The save never waits for it.
+ */
+export function scheduleWarmPreviewContent(input: {
+  storefrontId: string;
+  userId: string;
+}): void {
+  const work = tryWarmPreviewContent(input).then(
+    () => undefined,
+    () => undefined,
+  );
+  try {
+    waitUntil(work);
+  } catch {
+    void work;
+  }
 }
 
 /**

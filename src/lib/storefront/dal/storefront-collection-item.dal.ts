@@ -80,10 +80,21 @@ export type CollectionWriteBasis = Readonly<{
   accept?: Readonly<{ schema: JsonValue }>;
 }>;
 
-/** Guard 1: the item's draft is still the revision `version` the caller read. */
+/**
+ * Guard 1: the item's draft is still the revision `version` the caller read,
+ * and the item is still where the write takes it from: in the trash
+ * (`trashed`, status `archived`) for a restore or a purge, out of it for
+ * every other write. A delete or a restore that landed in between moves no
+ * draft version, so the version alone would let the write through.
+ */
 function itemDraftGuard(
   db: Db,
-  args: { id: string; storefrontId: string; expectedDraftVersion: number },
+  args: {
+    id: string;
+    storefrontId: string;
+    expectedDraftVersion: number;
+    trashed: boolean;
+  },
 ) {
   return batchGuard(
     db,
@@ -108,6 +119,9 @@ function itemDraftGuard(
           eq(storefrontCollectionItems.id, args.id),
           eq(storefrontCollectionItems.storefrontId, args.storefrontId),
           isNull(storefrontCollectionItems.deletedAt),
+          args.trashed
+            ? eq(storefrontCollectionItems.status, "archived")
+            : ne(storefrontCollectionItems.status, "archived"),
           eq(
             storefrontCollectionItemRevisions.version,
             args.expectedDraftVersion,
@@ -618,6 +632,8 @@ export const storefrontCollectionItemDal = {
   async listItems(options: {
     storefrontId: string;
     collectionId: string;
+    /** The trash (deleted items) instead of the collection's list. */
+    trashed?: boolean;
     query?: string | null;
     sortBy: "slug" | "createdAt" | "updatedAt";
     sortOrder: "asc" | "desc";
@@ -629,7 +645,9 @@ export const storefrontCollectionItemDal = {
       eq(storefrontCollectionItems.storefrontId, options.storefrontId),
       eq(storefrontCollectionItems.collectionId, options.collectionId),
       isNull(storefrontCollectionItems.deletedAt),
-      ne(storefrontCollectionItems.status, "archived"),
+      options.trashed
+        ? eq(storefrontCollectionItems.status, "archived")
+        : ne(storefrontCollectionItems.status, "archived"),
     ];
     if (options.query?.trim()) {
       conditions.push(
@@ -704,7 +722,11 @@ export const storefrontCollectionItemDal = {
     };
   },
 
-  /** Whether another live row of the collection holds `slugKey`. */
+  /**
+   * The other item of the collection that holds `slugKey`, if any. An item
+   * in the trash holds none: its slug was freed when it was deleted, which
+   * is also what the unique index says.
+   */
   async slugKeyTaken(
     collectionId: string,
     slugKey: string,
@@ -723,18 +745,24 @@ export const storefrontCollectionItemDal = {
             eq(storefrontCollectionItems.collectionId, collectionId),
             eq(storefrontCollectionItems.slugKey, slugKey),
             isNull(storefrontCollectionItems.deletedAt),
+            ne(storefrontCollectionItems.status, "archived"),
+            ...(excludeId ? [ne(storefrontCollectionItems.id, excludeId)] : []),
           ),
         )
         .limit(1),
     );
-    return row && row.id !== excludeId ? row : null;
+    return row ?? null;
   },
 
   /**
-   * The field values "in use" in a collection (design B3): the current
-   * draft of every item that is not archived, every item's current
-   * published revision, and the revisions the active release pins. History
-   * beyond those is not read.
+   * The field values "in use" in a collection (design B3): every item's
+   * current draft and current published revision, and the revisions the
+   * active release pins. History beyond those is not read.
+   *
+   * An item in the trash (`archived`) counts: a restore brings its draft
+   * back as it is, so a declaration its values do not fit must not be
+   * accepted while it can still be restored. A purged item
+   * (`deleted_at`) cannot come back and is not counted.
    */
   async listRevisionDataInUse(
     storefrontId: string,
@@ -761,7 +789,7 @@ export const storefrontCollectionItemDal = {
             storefrontCollectionItems.draftRevisionId,
           ),
         )
-        .where(and(owned, ne(storefrontCollectionItems.status, "archived"))),
+        .where(owned),
       db
         .select(selection)
         .from(storefrontCollectionItems)
@@ -905,6 +933,7 @@ export const storefrontCollectionItemDal = {
         id: data.id,
         storefrontId: data.basis.storefrontId,
         expectedDraftVersion: data.expectedDraftVersion,
+        trashed: false,
       }),
       sourceGenerationGuard(db, data.basis),
       schemaGenerationGuard(db, data.basis),
@@ -942,8 +971,11 @@ export const storefrontCollectionItemDal = {
    * would never leave the site. A new tombstone is written every time: after
    * a rollback an earlier one no longer takes the item down.
    *
-   * `archive` is deletion in v1: the same tombstone when the item was ever
-   * marked as published, and the row set to `archived`. Nothing is removed.
+   * `archive` is deletion: the same tombstone when the item was ever marked
+   * as published, and the row set to `archived`, which is the trash. Nothing
+   * is removed, and the slug is free at once: neither the unique index nor
+   * `slugKeyTaken` counts an archived row. `restoreItem` and `purgeItem`
+   * take it out of the trash.
    *
    * The draft is not moved. Null when the item is not this storefront's
    * collection's; `not-published` when there is nothing to unpublish.
@@ -975,6 +1007,7 @@ export const storefrontCollectionItemDal = {
         id: data.id,
         storefrontId: data.basis.storefrontId,
         expectedDraftVersion: data.expectedDraftVersion,
+        trashed: false,
       }),
       sourceGenerationGuard(db, data.basis),
       schemaGenerationGuard(db, data.basis),
@@ -1007,6 +1040,127 @@ export const storefrontCollectionItemDal = {
       kind: data.archive ? "archived" : "unpublished",
       tombstoneVersion,
     };
+  },
+
+  /**
+   * Takes an item out of the trash, as it was deleted: its draft, and its
+   * published mark where the delete left it. That is a tombstone for an item
+   * that was ever marked as published (`unpublished`), so a restore puts
+   * nothing back on the site by itself; the author publishes it again.
+   *
+   * The slug it had may have been taken since. The unique index refuses the
+   * batch then (`COLLECTION_ITEM_SLUG_TAKEN`) and nothing is renamed for the
+   * author: `slug` is the new one they chose, frozen in a new draft revision
+   * like any rename.
+   *
+   * Null when the item is not this storefront's collection's.
+   */
+  async restoreItem(data: {
+    id: string;
+    basis: CollectionWriteBasis;
+    expectedDraftVersion: number;
+    slug?: { slug: string; slugKey: string };
+    createdBy: string;
+  }): Promise<{
+    status: Extract<StorefrontCollectionItemStatus, "draft" | "unpublished">;
+    version: number;
+  } | null> {
+    const current = await this.findItem(data.id, data.basis.storefrontId);
+    if (!current || current.collectionId !== data.basis.collectionId) {
+      return null;
+    }
+    if (current.version !== data.expectedDraftVersion) throw draftConflict();
+    const db = await getDb();
+    const now = new Date().toISOString();
+    const renamed =
+      data.slug && data.slug.slug !== current.slug ? data.slug : null;
+    const revisionId = renamed ? crypto.randomUUID() : null;
+    const version = renamed ? await nextVersion(db, data.id) : current.version;
+    const status = current.published ? "unpublished" : "draft";
+    await runItemBatch(db, data.basis, [
+      itemDraftGuard(db, {
+        id: data.id,
+        storefrontId: data.basis.storefrontId,
+        expectedDraftVersion: data.expectedDraftVersion,
+        trashed: true,
+      }),
+      sourceGenerationGuard(db, data.basis),
+      schemaGenerationGuard(db, data.basis),
+      ...(renamed && revisionId
+        ? [
+            db.insert(storefrontCollectionItemRevisions).values({
+              id: revisionId,
+              itemId: data.id,
+              version,
+              slug: renamed.slug,
+              data: current.data,
+              removed: false,
+              createdBy: data.createdBy,
+              createdAt: now,
+              publishedAt: null,
+            }),
+          ]
+        : []),
+      db
+        .update(storefrontCollectionItems)
+        .set({
+          status,
+          ...(renamed && revisionId
+            ? {
+                slug: renamed.slug,
+                slugKey: renamed.slugKey,
+                draftRevisionId: revisionId,
+              }
+            : {}),
+          updatedAt: now,
+        })
+        .where(itemOwned(data.id, data.basis.storefrontId)),
+      ...acceptStatements(db, data.basis, now),
+    ]);
+    return { status, version };
+  },
+
+  /**
+   * Deletes an item in the trash for good: no list, no read and no write of
+   * the admin reaches it again, and the next site publish carries nothing of
+   * it (`resolveForTheme` leaves out a deleted row, as it does a deleted
+   * Page's).
+   *
+   * The row and its revisions stay stored, behind `deleted_at`. A release
+   * that sealed one of them still reads it, so rolling back to that release
+   * serves the site as it was; the admin's data is not brought back by a
+   * rollback.
+   *
+   * Null when the item is not this storefront's collection's.
+   */
+  async purgeItem(data: {
+    id: string;
+    basis: CollectionWriteBasis;
+    expectedDraftVersion: number;
+  }): Promise<true | null> {
+    const current = await this.findItem(data.id, data.basis.storefrontId);
+    if (!current || current.collectionId !== data.basis.collectionId) {
+      return null;
+    }
+    if (current.version !== data.expectedDraftVersion) throw draftConflict();
+    const db = await getDb();
+    const now = new Date().toISOString();
+    await runItemBatch(db, data.basis, [
+      itemDraftGuard(db, {
+        id: data.id,
+        storefrontId: data.basis.storefrontId,
+        expectedDraftVersion: data.expectedDraftVersion,
+        trashed: true,
+      }),
+      sourceGenerationGuard(db, data.basis),
+      schemaGenerationGuard(db, data.basis),
+      db
+        .update(storefrontCollectionItems)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(itemOwned(data.id, data.basis.storefrontId)),
+      ...acceptStatements(db, data.basis, now),
+    ]);
+    return true;
   },
 
   /**

@@ -483,6 +483,42 @@ describe("CollectionItemForm", () => {
     expect(fns.navigate).not.toHaveBeenCalled();
   });
 
+  it("does not save while a number field holds text that is no number, and says so under it", async () => {
+    renderForm(item());
+    const year = field("年份");
+    expect(year.inputMode).toBe("decimal");
+    type("年份", "二〇二六");
+    fireEvent.blur(year);
+    // The typed text stays, with the reason under the field.
+    expect(year.value).toBe("二〇二六");
+    expect(
+      document.querySelector('[data-content-field-error="year"]')?.textContent,
+    ).toBe("請輸入數字");
+    const save = screen.getByTestId(
+      "collection-item-save",
+    ) as HTMLButtonElement;
+    const publish = screen.getByTestId(
+      "collection-item-publish",
+    ) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(publish.disabled).toBe(true);
+    fireEvent.click(save);
+    fireEvent.click(publish);
+    expect(fns.saveCollectionItem).not.toHaveBeenCalled();
+
+    type("年份", "2026");
+    expect(
+      document.querySelector('[data-content-field-error="year"]'),
+    ).toBeNull();
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(saveCalls()).toEqual([
+        expect.objectContaining({ data: { year: 2026 } }),
+      ]),
+    );
+  });
+
   it("shows a field's refusal under that field", async () => {
     fns.saveCollectionItem.mockResolvedValue({
       success: false,
@@ -514,14 +550,25 @@ describe("CollectionItemForm", () => {
     fireEvent.click(screen.getByTestId("collection-item-delete"));
     expect(fns.deleteCollectionItem).not.toHaveBeenCalled();
     const dialog = await screen.findByTestId("collection-item-delete-dialog");
-    // What it costs is said before it is done.
-    expect(dialog.textContent).toContain("無法復原");
-    expect(dialog.textContent).toContain("slug");
+    // What it does is said before it is done: to the trash, slug freed.
+    expect(dialog.textContent).toContain("垃圾桶");
+    expect(dialog.textContent).toContain("網址代稱「a」會立刻釋出");
     fireEvent.click(screen.getByTestId("collection-item-delete-confirm"));
     await waitFor(() =>
       expect(fns.deleteCollectionItem).toHaveBeenCalledWith({
         data: { id: item().id, expectedDraftVersion: 3 },
       }),
+    );
+  });
+
+  it("shows an item in the trash read-only, and closes back to the trash", () => {
+    renderForm(item({ status: "archived" }));
+    expect(screen.getByText("這個項目在垃圾桶中")).toBeTruthy();
+    expect(screen.queryByTestId("collection-item-save")).toBeNull();
+    expect(screen.queryByTestId("collection-item-delete")).toBeNull();
+    fireEvent.click(screen.getByText("關閉"));
+    expect(fns.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ search: { collection: "cases", trash: true } }),
     );
   });
 

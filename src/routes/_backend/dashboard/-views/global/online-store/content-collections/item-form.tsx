@@ -40,6 +40,7 @@ import {
 } from "@queries/content-collection.queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { useInvalidFields } from "@/routes/_editor/-components/content-fields/use-invalid-fields";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -170,15 +171,20 @@ export function CollectionItemForm({
   const navigate = useNavigate();
   // Back to this collection's list. The shared close goes to the parent
   // path alone, which would drop `?collection=` and land on the chooser.
+  // An item in the trash was opened from there, and closes back to it.
+  const inTrash = item?.status === "archived";
   const close = useCallback(
     () =>
       void navigate({
         to: "/dashboard/$slug",
         params: { slug: CONTENT_COLLECTIONS_SLUG },
-        search: { collection: entry.key },
+        search: {
+          collection: entry.key,
+          ...(inTrash ? { trash: true } : {}),
+        },
         replace: true,
       }),
-    [navigate, entry.key],
+    [navigate, entry.key, inTrash],
   );
   useCloseOnEscape(close);
   const declaration = entry.declaration;
@@ -192,6 +198,9 @@ export function CollectionItemForm({
     ...(item?.data ?? {}),
   }));
   const [errors, setErrors] = useState<Record<string, string[]>>({});
+  // Fields holding text that is no value (a number field with "abc"). The
+  // control reports such a field as cleared, so nothing is saved meanwhile.
+  const invalidFields = useInvalidFields();
   const [busy, setBusy] = useState(false);
   // Set once a write succeeded: the form is on its way out, and the reload
   // that follows is the author's own write, not another writer's.
@@ -262,7 +271,7 @@ export function CollectionItemForm({
   };
 
   const save = async (publish: boolean, confirmSlugChange = false) => {
-    if (stale) return;
+    if (stale || invalidFields.any) return;
     setBusy(true);
     setErrors({});
     const loaded = base;
@@ -315,6 +324,7 @@ export function CollectionItemForm({
   const live = item?.live && !item.live.removed;
   const title = item ? `編輯${entry.label}` : `新增${entry.label}`;
   const blocked = busy || stale !== null;
+  const unsavable = blocked || invalidFields.any;
   const fieldLabel = (key: string) =>
     key === "slug" ? "Slug" : (declaration?.fields[key]?.label ?? key);
   const url = collectionItemUrl(declaration, slug || "…");
@@ -368,7 +378,7 @@ export function CollectionItemForm({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={blocked}
+                  disabled={unsavable}
                   data-testid="collection-item-save"
                   onClick={() => void save(false)}
                 >
@@ -378,7 +388,7 @@ export function CollectionItemForm({
                   type="button"
                   variant="form"
                   size="sm"
-                  disabled={blocked}
+                  disabled={unsavable}
                   data-testid="collection-item-publish"
                   onClick={() => void save(true)}
                 >
@@ -463,10 +473,9 @@ export function CollectionItemForm({
           ) : null}
           {item?.status === "archived" ? (
             <Alert variant="muted">
-              <AlertTitle>這個項目已刪除</AlertTitle>
+              <AlertTitle>這個項目在垃圾桶中</AlertTitle>
               <AlertDescription>
-                它只能檢視，不能再編輯，目前也無法復原。它的 slug
-                仍由這筆已刪除的項目保留，新項目請使用不同的 slug。
+                它只能檢視，不能編輯。到這個集合的垃圾桶可以還原或永久刪除它。它的網址代稱已釋出，可由其他項目使用。
               </AlertDescription>
             </Alert>
           ) : null}
@@ -543,6 +552,7 @@ export function CollectionItemForm({
                   onChange={(next) =>
                     setValues((current) => ({ ...current, [key]: next }))
                   }
+                  onValidityChange={(valid) => invalidFields.report(key, valid)}
                 />
                 <FieldErrors errors={errors[key]} />
               </div>
@@ -595,19 +605,18 @@ export function CollectionItemForm({
               刪除{entry.label}「{base?.slug}」？
             </AlertDialogTitle>
             <AlertDialogDescription>
-              刪除後無法復原，也不能再編輯這個項目。
+              項目會移到垃圾桶，之後可以從垃圾桶還原或永久刪除。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
             <li>
-              slug「{base?.slug}
-              」會由這筆已刪除的項目保留，之後不能再用同一個 slug
-              新增項目。想沿用這個 slug，請改用「下架」或直接編輯這個項目。
+              網址代稱「{base?.slug}
+              」會立刻釋出，其他項目可以使用。還原時若已被使用，需要為這個項目輸入新的網址代稱。
             </li>
             {marked || live ? (
               <li>
                 這個項目{live ? "目前在線上" : "已標記為發布"}
-                ：刪除只是標記，發布整站後才會從線上移除。
+                ：刪除只是標記，發布整站後才會從線上移除。還原後也需要重新發布。
               </li>
             ) : null}
           </ul>

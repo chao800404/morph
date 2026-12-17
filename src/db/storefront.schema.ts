@@ -461,9 +461,11 @@ export const storefrontCollectionItems = sqliteTable(
     ...timestamps,
   },
   (table) => [
+    // An item in the trash (`archived`) holds no slug: deleting an item
+    // frees its slug for another, and a restore meets this index again.
     uniqueIndex("storefront_collection_items_active_slug_key_unique")
       .on(table.collectionId, table.slugKey)
-      .where(sql`${table.deletedAt} IS NULL`),
+      .where(sql`${table.deletedAt} IS NULL AND ${table.status} <> 'archived'`),
     index("storefront_collection_items_collection_status_idx").on(
       table.collectionId,
       table.status,
@@ -1077,6 +1079,13 @@ export const storefrontThemePreviewContentTickets = sqliteTable(
       .notNull()
       .references(() => storefrontThemes.id, { onDelete: "cascade" }),
     ticket: integer("ticket").notNull().default(0),
+    /**
+     * When the editor itself last took a ticket (a start or a content
+     * sync); null once the preview was stopped. An admin save's warm takes
+     * tickets too but never moves it, so only the editor's own use keeps
+     * the preview "recent" (preview-content-warm.ts).
+     */
+    editorSyncedAt: text("editor_synced_at"),
     ...timestamps,
   },
 );

@@ -1,0 +1,2 @@
+DROP INDEX `storefront_collection_items_active_slug_key_unique`;--> statement-breakpoint
+CREATE UNIQUE INDEX `storefront_collection_items_active_slug_key_unique` ON `storefront_collection_items` (`collection_id`,`slug_key`) WHERE "storefront_collection_items"."deleted_at" IS NULL AND "storefront_collection_items"."status" <> 'archived';

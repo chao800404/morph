@@ -45,6 +45,9 @@ const spies = vi.hoisted(() => ({
   start: vi.fn(),
   writeContent: vi.fn(),
   confirmContent: vi.fn(),
+  stop: vi.fn(),
+  forgetEditorSync: vi.fn(),
+  order: [] as string[],
 }));
 
 // Draft collections are read beside the Documents; these tests mock the
@@ -115,6 +118,7 @@ vi.mock("@/lib/storefront/dal/storefront-preview-content-ticket.dal", () => ({
   storefrontPreviewContentTicketDal: {
     next: spies.nextTicket,
     readDraftVersions: spies.readDraftVersions,
+    forgetEditorSync: spies.forgetEditorSync,
   },
 }));
 vi.mock("@/lib/storefront/dal/storefront-page.dal", () => ({
@@ -157,7 +161,7 @@ vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
     enabled: true,
     kind: "local-sidecar",
     previewHostname: "127.0.0.1",
-    server: { start: spies.start, stop: vi.fn() },
+    server: { start: spies.start, stop: spies.stop },
     writeContent: spies.writeContent,
     confirmContent: spies.confirmContent,
     admitAddress: ({ url }: { url: string }) => ({
@@ -170,6 +174,7 @@ vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
 
 const {
   startThemePreviewServer,
+  stopThemePreviewServer,
   syncThemePreviewContent,
   confirmThemePreviewContent,
 } = await import("./storefront-theme-preview-server.serverFn");
@@ -230,6 +235,13 @@ beforeEach(() => {
     hoistedContentFields: [],
   });
   spies.writeContent.mockResolvedValue({ applied: true, ticket: 1 });
+  spies.order.length = 0;
+  spies.forgetEditorSync.mockImplementation(async () => {
+    spies.order.push("forget");
+  });
+  spies.stop.mockImplementation(async () => {
+    spies.order.push("stop");
+  });
 });
 
 describe.each([
@@ -326,5 +338,41 @@ describe("the instance a local preview names when it confirms content", () => {
     expect(refused).toMatchObject({ success: false });
     expect(refused).not.toHaveProperty("instance");
     expect(refused.data).toBeNull();
+  });
+});
+
+/**
+ * An admin save's warm writes only into a preview the editor synced lately
+ * (preview-content-warm.ts). A stop ends that before the preview stops, so
+ * a warm landing meanwhile does not wake it again.
+ */
+describe("stopping a Live Preview", () => {
+  it("forgets the editor's last sync before it stops the preview", async () => {
+    const result = await call(stopThemePreviewServer, INPUT);
+    expect(result).toMatchObject({ success: true });
+    expect(spies.forgetEditorSync).toHaveBeenCalledTimes(1);
+    expect(spies.forgetEditorSync).toHaveBeenCalledWith(
+      (result as Result & { data: { previewId: string } }).data.previewId,
+    );
+    expect(spies.order).toEqual(["forget", "stop"]);
+  });
+
+  it("still stops the preview when forgetting fails", async () => {
+    spies.forgetEditorSync.mockRejectedValue(new Error("D1 is down"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(call(stopThemePreviewServer, INPUT)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(spies.stop).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("refuses a caller who is not an administrator, forgetting nothing", async () => {
+    state.session = { user: { id: "user-1", role: "user" } };
+    expect(await refusalOf(stopThemePreviewServer, INPUT)).toBe(
+      "ACCESS_DENIED",
+    );
+    expect(spies.forgetEditorSync).not.toHaveBeenCalled();
+    expect(spies.stop).not.toHaveBeenCalled();
   });
 });

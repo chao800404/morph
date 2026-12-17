@@ -645,6 +645,208 @@ describe("unpublishItem", () => {
   });
 });
 
+describe("the trash", () => {
+  const trash = (id: string, expectedDraftVersion = 1) =>
+    dal.unpublishItem({
+      id,
+      basis,
+      archive: true,
+      expectedDraftVersion,
+      createdBy: "merchant",
+    });
+  const restore = (
+    id: string,
+    overrides: Partial<Parameters<typeof dal.restoreItem>[0]> = {},
+  ) =>
+    dal.restoreItem({
+      id,
+      basis,
+      expectedDraftVersion: 1,
+      createdBy: "merchant",
+      ...overrides,
+    });
+  const purge = (
+    id: string,
+    overrides: Partial<Parameters<typeof dal.purgeItem>[0]> = {},
+  ) => dal.purgeItem({ id, basis, expectedDraftVersion: 1, ...overrides });
+  const list = (trashed: boolean) =>
+    dal.listItems({
+      storefrontId,
+      collectionId: basis.collectionId,
+      trashed,
+      sortBy: "slug",
+      sortOrder: "asc",
+      page: 1,
+      limit: 20,
+    });
+
+  it("lists a deleted item in the trash only", async () => {
+    const kept = await create("kept");
+    const gone = await create("gone");
+    await trash(gone.id);
+    expect((await list(false)).items.map((item) => item.id)).toEqual([kept.id]);
+    const trashed = await list(true);
+    expect(trashed.total).toBe(1);
+    expect(trashed.items.map((item) => item.id)).toEqual([gone.id]);
+  });
+
+  it("frees the slug when the item is deleted: a new item takes it", async () => {
+    const old = await create("a");
+    await trash(old.id);
+    expect(await dal.slugKeyTaken(basis.collectionId, "a")).toBeNull();
+    const fresh = await create("a");
+    expect(fresh.id).not.toBe(old.id);
+    expect((await list(false)).items.map((item) => item.id)).toEqual([
+      fresh.id,
+    ]);
+    // A rename onto the freed slug is as free as a new item.
+    const other = await create("b");
+    await trash(fresh.id);
+    expect(await save(other.id, { slug: "a", slugKey: "a" })).toEqual({
+      version: 2,
+    });
+  });
+
+  it("restores a never-published item as a draft, with its slug and draft", async () => {
+    const { id } = await create("a");
+    await trash(id);
+    expect(await restore(id)).toEqual({ status: "draft", version: 1 });
+    expect(await dal.findItem(id, storefrontId)).toMatchObject({
+      slug: "a",
+      status: "draft",
+      version: 1,
+      data: { title: "a" },
+    });
+    expect((await list(true)).total).toBe(0);
+  });
+
+  it("restores a published item as unpublished: the tombstone stays the mark", async () => {
+    const { id } = await create("a", { publish: true });
+    await trash(id);
+    expect(await restore(id)).toEqual({ status: "unpublished", version: 1 });
+    expect(await dal.findItem(id, storefrontId)).toMatchObject({
+      status: "unpublished",
+      published: { removed: true, version: 2 },
+    });
+  });
+
+  it("refuses a restore onto a slug taken meanwhile, and writes nothing", async () => {
+    const old = await create("a");
+    await trash(old.id);
+    await create("a");
+    const before = await state();
+    await expect(restore(old.id)).rejects.toThrow(COLLECTION_ITEM_SLUG_TAKEN);
+    expect(await state()).toEqual(before);
+  });
+
+  it("restores under a new slug, frozen in a new draft revision", async () => {
+    const old = await create("a");
+    await trash(old.id);
+    await create("a");
+    expect(
+      await restore(old.id, { slug: { slug: "A2", slugKey: "a2" } }),
+    ).toEqual({ status: "draft", version: 2 });
+    expect(await dal.findItem(old.id, storefrontId)).toMatchObject({
+      slug: "A2",
+      status: "draft",
+      version: 2,
+      data: { title: "a" },
+    });
+    const revisions = (await state()).revisions.filter(
+      (revision) => (revision as { item_id: string }).item_id === old.id,
+    );
+    expect(
+      revisions.map((revision) => (revision as { slug: string }).slug),
+    ).toEqual(["a", "A2"]);
+  });
+
+  it("refuses to restore or purge an item that is not in the trash", async () => {
+    const { id } = await create("a");
+    const before = await state();
+    await expect(restore(id)).rejects.toThrow(
+      COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+    );
+    await expect(purge(id)).rejects.toThrow(
+      COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+    );
+    expect(await state()).toEqual(before);
+  });
+
+  it("refuses a stale restore and a stale purge (OCC), and the declaration guards hold", async () => {
+    const { id } = await create("a");
+    await trash(id);
+    const before = await state();
+    await expect(restore(id, { expectedDraftVersion: 9 })).rejects.toThrow(
+      COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+    );
+    await expect(purge(id, { expectedDraftVersion: 9 })).rejects.toThrow(
+      COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+    );
+    await run(
+      "UPDATE storefront_themes SET source_generation = 9 WHERE id = ?1",
+      themeId,
+    );
+    await expect(restore(id)).rejects.toThrow(
+      COLLECTION_SOURCE_GENERATION_MISMATCH,
+    );
+    await expect(purge(id)).rejects.toThrow(
+      COLLECTION_SOURCE_GENERATION_MISMATCH,
+    );
+    await run(
+      "UPDATE storefront_themes SET source_generation = 7 WHERE id = ?1",
+      themeId,
+    );
+    expect(await state()).toEqual(before);
+  });
+
+  it("refuses a purge a restore landed under, inside the batch", async () => {
+    const { id } = await create("a");
+    await trash(id);
+    await expect(
+      withWriteBetween(
+        async () => void (await restore(id)),
+        () => purge(id),
+      ),
+    ).rejects.toThrow(COLLECTION_ITEM_DRAFT_VERSION_MISMATCH);
+    expect(await dal.findItem(id, storefrontId)).toMatchObject({
+      status: "draft",
+    });
+  });
+
+  it("refuses a save a delete landed under, inside the batch", async () => {
+    const { id } = await create("a");
+    await expect(
+      withWriteBetween(
+        async () => void (await trash(id)),
+        () => save(id, { publish: true }),
+      ),
+    ).rejects.toThrow(COLLECTION_ITEM_DRAFT_VERSION_MISMATCH);
+    expect(await dal.findItem(id, storefrontId)).toMatchObject({
+      status: "archived",
+      version: 1,
+    });
+  });
+
+  it("purges for good: gone from the admin, its revisions kept for the releases that sealed them", async () => {
+    const { id } = await create("a", { publish: true });
+    await trash(id);
+    expect(await purge(id)).toBe(true);
+    expect(await dal.findItem(id, storefrontId)).toBeNull();
+    expect((await list(true)).total).toBe(0);
+    expect((await list(false)).total).toBe(0);
+    const after = await state();
+    expect(after.items).toHaveLength(1);
+    expect(
+      (after.items[0] as { deleted_at: string | null }).deleted_at,
+    ).not.toBeNull();
+    // The published revision and the tombstone are still there to be read.
+    expect(after.revisions).toHaveLength(2);
+    // Neither write reaches it again.
+    await expect(restore(id)).resolves.toBeNull();
+    await expect(purge(id)).resolves.toBeNull();
+  });
+});
+
 describe("what the live site serves", () => {
   async function releaseServing(revisionIds: Record<string, string>) {
     const publicationId = randomUUID();

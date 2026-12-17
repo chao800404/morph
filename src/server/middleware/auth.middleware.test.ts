@@ -15,8 +15,12 @@ vi.mock("../auth/helpers", () => ({
   }),
 }));
 
-const { authMiddleware, commerceAdminMiddleware, assetReadMiddleware } =
-  await import("./auth.middleware");
+const {
+  authMiddleware,
+  commerceAdminMiddleware,
+  assetReadMiddleware,
+  secretsAdminMiddleware,
+} = await import("./auth.middleware");
 
 type ServerFn = (options: {
   next: (options?: unknown) => Promise<unknown>;
@@ -86,5 +90,29 @@ describe("the editor's account claim in the auth middlewares", () => {
       (await refusalOf(commerceAdminMiddleware, { editorWriter: "user-a" }))
         .code,
     ).toBe("ACCESS_DENIED");
+  });
+});
+
+describe("secretsAdminMiddleware", () => {
+  it("passes an administrator", async () => {
+    expect(await refusalOf(secretsAdminMiddleware, {})).toEqual({
+      code: null,
+      passed: true,
+    });
+  });
+
+  it("refuses a signed-in non-administrator and a signed-out request", async () => {
+    for (const role of ["user", "guest"]) {
+      session.current = { user: { id: "user-a", role } };
+      expect(await refusalOf(secretsAdminMiddleware, {})).toEqual({
+        code: "ACCESS_DENIED",
+        passed: false,
+      });
+    }
+    session.current = null;
+    expect(await refusalOf(secretsAdminMiddleware, {})).toEqual({
+      code: "AUTH_REQUIRED",
+      passed: false,
+    });
   });
 });

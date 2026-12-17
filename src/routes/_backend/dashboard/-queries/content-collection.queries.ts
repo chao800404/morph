@@ -15,6 +15,8 @@ export const CONTENT_COLLECTIONS_SLUG = "content-collections";
 
 export interface CollectionItemListParams {
   collection: string;
+  /** The collection's trash instead of its list. */
+  trashed: boolean;
   query?: string;
   sortBy: "slug" | "createdAt" | "updatedAt";
   sortOrder: "asc" | "desc";
@@ -35,6 +37,7 @@ export const normalizeCollectionItemListParams = (
     : search.sortOrder;
   return {
     collection: search.collection,
+    trashed: search.trash === true,
     query: search.q,
     // The dashboard's shared sort keys call a record's own name `name`.
     sortBy:

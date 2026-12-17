@@ -11,6 +11,10 @@
  * As with Page writes (`page-write-errors.ts`), the DAL raises the cause
  * inside its error message, the only part of an error that survives an RPC
  * hop, and the server function answers a stable code.
+ *
+ * Codes are English and stable. What a person reads (the `_MESSAGE`s here,
+ * and every refusal the service and the server functions answer) is
+ * Traditional Chinese, like the admin that shows it.
  */
 
 /** DAL: the item's draft is not the revision the caller read. */
@@ -28,18 +32,28 @@ export const COLLECTION_ITEM_SLUG_TAKEN = "COLLECTION_ITEM_SLUG_TAKEN";
 /** Answer: the item changed elsewhere; the latest is loaded, save again. */
 export const COLLECTION_ITEM_CONFLICT = "COLLECTION_ITEM_CONFLICT";
 export const COLLECTION_ITEM_CONFLICT_MESSAGE =
-  "This item was changed elsewhere. The latest version is loaded; save again to apply your changes.";
+  "這個項目已在別處變更。已載入最新版本，請再儲存一次以套用你的修改。";
 /** Answer: the declaration moved under the write; nothing was saved. */
 export const COLLECTION_DECLARATION_CHANGED = "COLLECTION_DECLARATION_CHANGED";
 export const COLLECTION_DECLARATION_CHANGED_MESSAGE =
-  "The Theme's collection declaration changed while saving. Nothing was saved; check the form and save again.";
+  "儲存時 Theme 的集合宣告已變更，沒有儲存任何內容。請檢查表單後再儲存一次。";
 /** Answer: the collection cannot be written now; see the reason. */
 export const COLLECTION_READ_ONLY = "COLLECTION_READ_ONLY";
 export const COLLECTION_NOT_FOUND = "COLLECTION_NOT_FOUND";
 /** Answer: the item is published and its slug changes; confirm first. */
 export const COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED =
   "COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED";
+/** Answer: the item is in the trash; it is restored before it is edited. */
 export const COLLECTION_ITEM_ARCHIVED = "COLLECTION_ITEM_ARCHIVED";
+/** Answer: a restore or a permanent delete of an item not in the trash. */
+export const COLLECTION_ITEM_NOT_TRASHED = "COLLECTION_ITEM_NOT_TRASHED";
+/**
+ * Answer: the slug of the item being restored was taken while it was in the
+ * trash. Nothing was restored and nothing is renamed for the author: the
+ * restore is sent again with the slug they choose.
+ */
+export const COLLECTION_ITEM_RESTORE_SLUG_TAKEN =
+  "COLLECTION_ITEM_RESTORE_SLUG_TAKEN";
 export const COLLECTION_ITEM_NOT_PUBLISHED = "COLLECTION_ITEM_NOT_PUBLISHED";
 
 /**
@@ -55,7 +69,7 @@ export const COLLECTION_THEME_NOT_ACTIVE = "COLLECTION_THEME_NOT_ACTIVE";
 /** Design write: the Theme source is not at the generation the editor read. */
 export const COLLECTION_SOURCE_STALE = "COLLECTION_SOURCE_STALE";
 export const COLLECTION_SOURCE_STALE_MESSAGE =
-  "The Theme source changed since this page was read. Nothing was saved; the page is read again.";
+  "讀取這個頁面之後 Theme 原始碼已變更，沒有儲存任何內容。頁面會重新讀取。";
 
 export class CollectionWriteError extends Error {
   constructor(

@@ -13,6 +13,7 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { storefrontCollectionDesignQueries } from "../-queries/storefront-collection-design.queries";
 import { ContentFieldControl } from "./content-fields/content-field-control";
+import { useInvalidFields } from "./content-fields/use-invalid-fields";
 
 type Answer = { success: boolean; message: string; error?: string };
 type DesignEntry = NonNullable<CollectionDesignEntryDTO["entry"]>;
@@ -90,6 +91,8 @@ export function EditorCollectionEntryPanel({
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // A number field holding text that is no number: nothing is saved then.
+  const invalidFields = useInvalidFields();
 
   const changed = base
     ? changedCollectionFields(definitions, base.data, values)
@@ -161,7 +164,7 @@ export function EditorCollectionEntryPanel({
     item.status !== "archived";
 
   const save = async () => {
-    if (!entry || !base || !dirty || stale || busy) return;
+    if (!entry || !base || !dirty || stale || busy || invalidFields.any) return;
     setBusy(true);
     setRefusal(null);
     try {
@@ -268,6 +271,9 @@ export function EditorCollectionEntryPanel({
                       onChange={(next) =>
                         setValues((current) => ({ ...current, [key]: next }))
                       }
+                      onValidityChange={(valid) =>
+                        invalidFields.report(key, valid)
+                      }
                     />
                   </div>
                 ),
@@ -304,7 +310,9 @@ export function EditorCollectionEntryPanel({
                   type="button"
                   size="xs"
                   data-collection-entry-save
-                  disabled={!writable || !dirty || busy || stale}
+                  disabled={
+                    !writable || !dirty || busy || stale || invalidFields.any
+                  }
                   onClick={() => void save()}
                 >
                   儲存草稿

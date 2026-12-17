@@ -132,3 +132,65 @@ it("requires a sealed build for an SPA even without fixed page registrations", (
     compilerId: "tanstack-start-native", manifestJson: {runtime:{}},
   })).toBe(true);
 });
+
+describe("a sealed build and the collection items it read", () => {
+  const args = {
+    files: [{ path: "vite.config.ts", content: STATIC_VITE_CONFIG }],
+    activeBuildPreview: {
+      id: "bld_1",
+      compilerId: "tanstack-start-native",
+      contentPublicationId: "pub_1",
+      contentDependency: "dependent",
+      manifestJson: sealedManifest("tanstack-start-native"),
+    },
+    publishTemplateId: "tpl_about",
+    publishDraftRevisionId: "rev_about_1",
+    layoutDraftRevisionId: "rev_layout_1",
+    currentReleaseGeneration: 3,
+  } as const;
+  const seal = {
+    buildId: "bld_1",
+    templateId: "tpl_about",
+    draftRevisionId: "rev_about_1",
+    layoutDraftRevisionId: "rev_layout_1",
+    releaseGeneration: 3,
+  } as const;
+
+  it("is reused while the items the next publish serves are the ones it was sealed with", () => {
+    expect(
+      isBuildContentCurrentForPublish({
+        ...args,
+        seal: { ...seal, collectionsFingerprint: "f1" },
+        collectionsFingerprint: "f1",
+      }),
+    ).toBe(true);
+  });
+
+  it("is rebuilt once an item was published, unpublished or deleted since", () => {
+    expect(
+      isBuildContentCurrentForPublish({
+        ...args,
+        seal: { ...seal, collectionsFingerprint: "f1" },
+        collectionsFingerprint: "f2",
+      }),
+    ).toBe(false);
+  });
+
+  it("is judged as before when either reading is missing: the publish checks the content itself", () => {
+    expect(
+      isBuildContentCurrentForPublish({
+        ...args,
+        seal: { ...seal, collectionsFingerprint: null },
+        collectionsFingerprint: "f2",
+      }),
+    ).toBe(true);
+    expect(
+      isBuildContentCurrentForPublish({
+        ...args,
+        seal: { ...seal, collectionsFingerprint: "f1" },
+        collectionsFingerprint: null,
+      }),
+    ).toBe(true);
+    expect(isBuildContentCurrentForPublish({ ...args, seal })).toBe(true);
+  });
+});

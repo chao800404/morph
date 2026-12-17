@@ -4,6 +4,7 @@ import {
   type ThemeMediaUrlResolver,
 } from "@/lib/storefront/theme-media";
 import type { CollectionsDeclarationResult } from "./collection-declaration";
+import { normalizeCollectionSlug } from "./collection-slug";
 import type {
   StorefrontCollectionEntry,
   StorefrontCollectionsContent,
@@ -46,6 +47,8 @@ export const COLLECTION_PUBLISHED_LIMIT_EXCEEDED =
   "COLLECTION_PUBLISHED_LIMIT_EXCEEDED";
 export const COLLECTION_SEALED_DATA_TOO_LARGE =
   "COLLECTION_SEALED_DATA_TOO_LARGE";
+export const COLLECTION_PUBLISH_SLUG_DUPLICATE =
+  "COLLECTION_PUBLISH_SLUG_DUPLICATE";
 
 /**
  * The entries a reader sees: every selected revision but the tombstones.
@@ -184,21 +187,40 @@ export function selectDeclaredCollectionData(
  * collection, or more projected data than `COLLECTION_SEALED_DATA_MAX_BYTES`.
  * Thrown before anything is sealed or released, so nothing is published in
  * part.
+ *
+ * Nor may it carry two published entries of one collection under the same
+ * slug key: one address would have two answers. The admin keeps slugs
+ * unique among the items it lists, but an item in the trash gives its slug
+ * up, and a rollback can put that item back on the site while another one
+ * holds the slug. Refused, never resolved here: which of the two stays is
+ * the author's to say.
  */
 export function assertCollectionPublishLimits(
   collections: StorefrontCollectionsContent,
 ): void {
   for (const [key, entries] of Object.entries(collections)) {
+    const slugs = new Map<string, string>();
+    for (const entry of entries) {
+      const normalized = normalizeCollectionSlug(entry.slug);
+      const slugKey = normalized.ok ? normalized.slugKey : entry.slug;
+      const first = slugs.get(slugKey);
+      if (first !== undefined) {
+        throw new Error(
+          `${COLLECTION_PUBLISH_SLUG_DUPLICATE}: 集合「${key}」有兩個要發布的項目使用相同的網址代稱「${first}」。其中一個可能是已移到垃圾桶、在回復舊版本後重新上線的項目。請將其中一個改名，或讓其中一個下架（垃圾桶裡的項目請先還原，再下架或刪除）後再發布。這次沒有發布任何內容。`,
+        );
+      }
+      slugs.set(slugKey, entry.slug);
+    }
     if (entries.length > COLLECTION_PUBLISHED_ITEM_LIMIT) {
       throw new Error(
-        `${COLLECTION_PUBLISHED_LIMIT_EXCEEDED}: The collection "${key}" has ${entries.length} published items; a site publish carries at most ${COLLECTION_PUBLISHED_ITEM_LIMIT} per collection. Unpublish some items and publish again. Nothing was published.`,
+        `${COLLECTION_PUBLISHED_LIMIT_EXCEEDED}: 集合「${key}」有 ${entries.length} 個已發布的項目；一次整站發布每個集合最多 ${COLLECTION_PUBLISHED_ITEM_LIMIT} 個。請先下架部分項目再發布。這次沒有發布任何內容。`,
       );
     }
   }
   const bytes = new TextEncoder().encode(JSON.stringify(collections)).length;
   if (bytes > COLLECTION_SEALED_DATA_MAX_BYTES) {
     throw new Error(
-      `${COLLECTION_SEALED_DATA_TOO_LARGE}: The published collection data is ${bytes} bytes; a site publish carries at most ${COLLECTION_SEALED_DATA_MAX_BYTES}. Nothing was published.`,
+      `${COLLECTION_SEALED_DATA_TOO_LARGE}: 已發布的集合資料共 ${bytes} 位元組；一次整站發布最多 ${COLLECTION_SEALED_DATA_MAX_BYTES} 位元組。這次沒有發布任何內容。`,
     );
   }
 }

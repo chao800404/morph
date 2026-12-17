@@ -27,11 +27,12 @@ import type { CollectionDeclaration } from "./collection-declaration";
 export const COLLECTION_SCHEMA_BREAKING = "COLLECTION_SCHEMA_BREAKING";
 
 /**
- * What "in use" is counted over (B3): the current draft of every item that
- * is not archived, every item's current published revision, and the
- * revisions the active release pins. Not all history: a revision is
- * immutable and kept only to be restored, and counting it would make every
- * field that ever held a value unremovable.
+ * What "in use" is counted over (B3): every item's current draft and
+ * current published revision, and the revisions the active release pins.
+ * An item in the trash counts until it is purged, because a restore brings
+ * its values back. Not all history: a revision is immutable and kept only
+ * to be restored, and counting it would make every field that ever held a
+ * value unremovable.
  */
 export type CollectionSchemaUsage = Readonly<{
   /** How many items hold a value for the field. */
@@ -129,7 +130,7 @@ export function judgeCollectionSchemaChange(
           fieldKey,
           kind: "field-removed-in-use",
           affected,
-          message: `Field "${fieldKey}" was removed or renamed, and ${affected} item(s) still hold a value for it.`,
+          message: `欄位「${fieldKey}」已被移除或改名，但仍有 ${affected} 個項目有它的值。`,
         });
       }
       continue;
@@ -139,7 +140,7 @@ export function judgeCollectionSchemaChange(
         fieldKey,
         kind: "type-changed",
         affected: usage.itemsWithField(fieldKey),
-        message: `Field "${fieldKey}" changed type from ${before.type} to ${after.type}.`,
+        message: `欄位「${fieldKey}」的型別從 ${before.type} 改成了 ${after.type}。`,
       });
       continue;
     }
@@ -150,7 +151,7 @@ export function judgeCollectionSchemaChange(
           fieldKey,
           kind: "option-removed-in-use",
           affected,
-          message: `Option "${value}" of field "${fieldKey}" was removed, and ${affected} item(s) still use it.`,
+          message: `欄位「${fieldKey}」的選項「${value}」已被移除，但仍有 ${affected} 個項目使用它。`,
         });
       }
     }
@@ -166,7 +167,7 @@ export function judgeCollectionSchemaChange(
           fieldKey,
           kind: "list-rows-changed",
           affected: usage.itemsWithField(fieldKey),
-          message: `The rows of list "${fieldKey}" changed at "${changed[0]}". Only adding a row field is accepted.`,
+          message: `清單「${fieldKey}」的列在「${changed[0]}」有變更。只接受新增列欄位。`,
         });
       }
     }

@@ -2,7 +2,6 @@ import {
   PREVIEW_BRIDGE_SOURCE_HASH,
 } from "@/lib/storefront/compiler/preview-bridge-sources.generated";
 import {
-  PREVIEW_CONFIG_PATHS,
   previewConfigIdentity,
   previewConfigStaleMessage,
 } from "@/lib/storefront/compiler/preview-config-identity";
@@ -79,8 +78,11 @@ import {
   previewSandboxBinding,
 } from "@/lib/storefront/service/preview-sandbox-binding";
 import {
+  containerContentDeps,
   readPreviewContent,
+  forgetPreviewEditorSync,
   takePreviewContentTicket,
+  writePreviewContentUnderTicket,
 } from "./storefront-theme-preview-sync.server";
 import { previewContentRefresh } from "@/lib/storefront/service/preview-content-refresh";
 import { themePreviewRuntimeReport } from "@/lib/storefront/compiler/theme-client-only-preview-limits";
@@ -116,15 +118,11 @@ import {
 import {
   PREVIEW_INSTANCE_PATH,
   runFencedWriteInSandbox,
-  runPreviewContentRequestInSandbox,
   type FenceSandbox,
 } from "@/lib/storefront/compiler/preview-write-fence-sandbox";
 import type { PreviewContentWriteResult } from "@/lib/storefront/compiler/preview-content-write";
 import {
   confirmContainerPreviewContent,
-  readPreviewContentProbe,
-  writeContainerPreviewContent,
-  type PreviewContentConfirmDeps,
 } from "@/lib/storefront/service/preview-content-confirm";
 import {
   previewContentDraftGenerations,
@@ -673,68 +671,26 @@ export const syncThemePreviewContent = createServerFn({ method: "POST" })
     if (contentTicket === null) {
       return fail("Storefront theme not found", { error: "NOT_FOUND" });
     }
-    const [read, savedConfig] = await Promise.all([
-      readPreviewContent({
-        storefrontId,
-        themeId,
-        contentTicket,
-      }),
-      // The saved build configuration: the snapshot is written only into a
-      // server started for it (preview-config-identity.ts).
-      storefrontThemeFileDal.listSavedFiles(
-        storefrontId,
-        themeId,
-        PREVIEW_CONFIG_PATHS,
-      ),
-    ]);
-    if (!read.ok) return read.failure;
-    const content = read.previewContent;
-    const previewConfig = await previewConfigIdentity(
-      [...savedConfig].map(([path, file]) => ({ path, content: file.content })),
-      nativeStartBuildEnabled(env as unknown as Record<string, unknown>),
-    );
+    const outcome = await writePreviewContentUnderTicket({
+      selection,
+      storefrontId,
+      themeId,
+      previewId,
+      contentTicket,
+    });
+    if (outcome.status === "read-failed") return outcome.failure;
+    if (outcome.status === "write-threw") {
+      return fail("Could not update the Live Preview content.", {
+        error:
+          outcome.error instanceof Error
+            ? outcome.error.message
+            : "WRITE_FAILED",
+      });
+    }
     // For the Astro basis ack (option B): Core's generations in this
     // snapshot, and the instance that confirmed it. Said to the editor only;
     // nothing Core checks reads them.
-    const draftGenerations = previewContentDraftGenerations(
-      content.contentVersions,
-    );
-    let confirmingInstance: () => string | null = () => null;
-
-    let written: PreviewContentWriteResult;
-    try {
-      written =
-        selection.kind === "cloudflare-sandbox"
-          ? await (async () => {
-              const recorded = withConfirmingInstance(
-                await containerContentDeps(previewId, selection.previewHostname),
-              );
-              confirmingInstance = recorded.instance;
-              return writeContainerPreviewContent(recorded.deps, {
-                content: JSON.stringify(content),
-                instancePath: PREVIEW_INSTANCE_PATH,
-                config: previewConfig,
-              });
-            })()
-          : selection.writeContent
-            ? reportingInstance(
-                await selection.writeContent({
-                  previewId,
-                  content: JSON.stringify(content),
-                  config: previewConfig,
-                }),
-                (instance) => {
-                  confirmingInstance = instance;
-                },
-              )
-            : (() => {
-                throw new Error("PREVIEW_CONTENT_SYNC_UNAVAILABLE");
-              })();
-    } catch (error) {
-      return fail("Could not update the Live Preview content.", {
-        error: error instanceof Error ? error.message : "WRITE_FAILED",
-      });
-    }
+    const { written, draftGenerations } = outcome;
     logPreviewServerEvent("content-sync", {
       previewId,
       ticket: contentTicket,
@@ -753,7 +709,7 @@ export const syncThemePreviewContent = createServerFn({ method: "POST" })
         draftGenerations,
       };
     }
-    const instance = confirmingInstance();
+    const instance = outcome.instance;
     return ok("Live Preview content applied", {
       ticket: written.ticket,
       // The snapshot this sync wrote, which `draftGenerations` describe; the
@@ -846,50 +802,6 @@ export const confirmThemePreviewContent = createServerFn({ method: "POST" })
     });
   });
 
-/**
- * A container preview's content requests and its Worker's address probe,
- * reached through the Sandbox proxy at the address the preview is exposed
- * on (docs/astro-theme-plan.md A6c).
- */
-async function containerContentDeps(
-  previewId: string,
-  previewHostname: string,
-): Promise<PreviewContentConfirmDeps> {
-  const { getSandbox, proxyToSandbox } = await import("@cloudflare/sandbox");
-  const sandbox = getSandbox(
-    previewSandboxBinding(env as unknown as Record<string, unknown>) as never,
-    previewId,
-  ) as unknown as FenceSandbox & {
-    getExposedPorts?(
-      hostname: string,
-    ): Promise<Array<{ port: number; status: string; url: string }>>;
-  };
-  return {
-    run: (request) => runPreviewContentRequestInSandbox(sandbox, request),
-    probe: async () => {
-      const exposed = await sandbox.getExposedPorts?.(previewHostname).catch(() => []);
-      const address = exposed?.find(
-        (entry) =>
-          entry.port === THEME_PREVIEW_SERVER_PORT && entry.status === "active",
-      )?.url;
-      if (!address) return null;
-      const response = await proxyToSandbox(
-        new Request(new URL(previewAddressProbePath(), address), {
-          headers: { Accept: "*/*", "cache-control": "no-store" },
-          signal: AbortSignal.timeout(5_000),
-        }),
-        previewProxyEnv(env as unknown as Record<string, unknown>) as never,
-      );
-      if (!response || response.status >= 400) {
-        await response?.body?.cancel();
-        return null;
-      }
-      await response.body?.cancel();
-      return readPreviewContentProbe(response.headers);
-    },
-  };
-}
-
 export const stopThemePreviewServer = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(themePreviewServerInputSchema, data))
   .middleware([commerceAdminMiddleware])
@@ -902,6 +814,9 @@ export const stopThemePreviewServer = createServerFn({ method: "POST" })
       themeId,
       userId: context.user.id,
     });
+    // First, so an admin save's warm that lands while this stops leaves
+    // the preview alone instead of waking it (preview-content-warm.ts).
+    await forgetPreviewEditorSync(previewId);
     const selection = createServerThemePreviewServer(
       env as unknown as Record<string, unknown>,
     );

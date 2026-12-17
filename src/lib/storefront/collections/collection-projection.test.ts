@@ -153,6 +153,32 @@ describe("projectCollectionEntries", () => {
       "COLLECTION_PUBLISHED_LIMIT_EXCEEDED",
     );
   });
+
+  it("refuses two published entries of one collection under the same slug key, naming both", () => {
+    const twice = projectCollectionEntries(
+      [
+        entry("Case-A", "1"),
+        entry("b", "2"),
+        entry("case-a", "3", { itemId: "item-other", revisionId: "revision-other" }),
+      ],
+      declaration,
+    );
+    expect(() => assertCollectionPublishLimits(twice)).toThrow(
+      /^COLLECTION_PUBLISH_SLUG_DUPLICATE: 集合「cases」.*「Case-A」/,
+    );
+    // A tombstone is no entry, so the slug it held is free.
+    expect(() =>
+      assertCollectionPublishLimits(
+        projectCollectionEntries(
+          [
+            entry("a", "1", { removed: true }),
+            entry("a", "2", { itemId: "item-other", revisionId: "revision-other" }),
+          ],
+          declaration,
+        ),
+      ),
+    ).not.toThrow();
+  });
 });
 
 describe("collection reads", () => {

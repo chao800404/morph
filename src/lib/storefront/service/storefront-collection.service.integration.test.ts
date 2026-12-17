@@ -19,6 +19,9 @@ import {
 import { openMigratedD1 } from "@/lib/test-utils/real-d1";
 import { COLLECTIONS_DECLARATION_PATH } from "../collections/collection-declaration";
 import {
+  COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+  COLLECTION_ITEM_NOT_TRASHED,
+  COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
   COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_READ_ONLY,
@@ -376,7 +379,7 @@ describe("a declaration change against the accepted one (B3)", () => {
     });
     const state = overview.entries[0]!.state;
     expect(state.kind === "breaking" ? state.problems.join(" ") : "").toContain(
-      'Field "summary"',
+      "欄位「summary」已被移除或改名",
     );
     expect((await refusal(create("b"))).code).toBe(COLLECTION_READ_ONLY);
     // Changing the declaration back restores it.
@@ -404,6 +407,49 @@ describe("a declaration change against the accepted one (B3)", () => {
       ),
     );
     expect(await states()).toEqual({ cases: "breaking" });
+  });
+
+  // A type change is refused whatever is in use; removal is the change that
+  // depends on what is counted.
+  it("refuses removing a field an item in the trash holds, and accepts it once the item is purged", async () => {
+    await declare(file(CASES()));
+    const { id } = await create("a", { title: "A", summary: "S" });
+    await create("b", { title: "B" });
+    await service.unpublishItem(storefrontId, {
+      id,
+      archive: true,
+      expectedDraftVersion: 1,
+      createdBy: "merchant",
+    });
+    const withoutSummary = file(
+      `cases: { label: "案例", fields: { title: { type: "text" }, cover: { type: "image" } } },`,
+    );
+    // Only the trashed item holds `summary`: a restore would bring it back.
+    await declare(withoutSummary);
+    const overview = await service.overview(storefrontId);
+    const state = overview.entries[0]!.state;
+    expect(state.kind === "breaking" ? state.problems.join(" ") : "").toContain(
+      "欄位「summary」已被移除或改名",
+    );
+
+    // A collection that cannot be written is not purged in, so back first.
+    await declare(file(CASES()));
+    await expect(
+      service.purgeItem(storefrontId, { id, expectedDraftVersion: 1 }),
+    ).resolves.toEqual({ id });
+    await declare(withoutSummary);
+    expect(await states()).toEqual({ cases: "ready" });
+  });
+});
+
+describe("what the next site publish would change, for a Theme", () => {
+  it("answers nothing for a Theme the storefront does not have", async () => {
+    await declare(file(CASES()));
+    expect(await service.publishState(storefrontId, themeId)).toMatchObject({
+      pending: false,
+    });
+    expect(await service.publishState(storefrontId, randomUUID())).toBeNull();
+    expect(await service.publishState(randomUUID(), themeId)).toBeNull();
   });
 });
 
@@ -592,12 +638,125 @@ describe("item writes", () => {
         )
       ).code,
     ).toBe("COLLECTION_ITEM_ARCHIVED");
-    // Its slug stays held. The refusal says by what, and what can be done.
-    const held = await refusal(create("a"));
-    expect(held.code).toBe(COLLECTION_ITEM_SLUG_TAKEN);
-    expect(held.message).toContain("deleted item");
-    expect(held.message).toContain("cannot be restored");
-    expect(held.errors?.slug?.[0]).toContain("different slug");
+  });
+
+  const trash = (id: string, expectedDraftVersion = 1) =>
+    service.unpublishItem(storefrontId, {
+      id,
+      archive: true,
+      expectedDraftVersion,
+      createdBy: "merchant",
+    });
+  const restore = (id: string, slug?: string, expectedDraftVersion = 1) =>
+    service.restoreItem(storefrontId, {
+      id,
+      expectedDraftVersion,
+      ...(slug === undefined ? {} : { slug }),
+      createdBy: "merchant",
+    });
+  const purge = (id: string, expectedDraftVersion = 1) =>
+    service.purgeItem(storefrontId, { id, expectedDraftVersion });
+  const listed = async (trashed: boolean) =>
+    (
+      await service.listItems(storefrontId, {
+        collection: "cases",
+        trashed,
+        sortBy: "slug",
+        sortOrder: "asc",
+        page: 1,
+        limit: 20,
+      })
+    ).items.map((item) => item.slug);
+
+  it("moves a deleted item to the trash, frees its slug, and restores it", async () => {
+    const { id } = await create("a", { title: "A" });
+    await trash(id);
+    expect(await listed(false)).toEqual([]);
+    expect(await listed(true)).toEqual(["a"]);
+
+    await expect(restore(id)).resolves.toEqual({
+      id,
+      status: "draft",
+      version: 1,
+    });
+    expect(await listed(false)).toEqual(["a"]);
+    expect(await listed(true)).toEqual([]);
+    // Out of the trash it is edited like any item.
+    await expect(
+      service.saveItem(storefrontId, {
+        id,
+        slug: "a",
+        data: { title: "B" },
+        publish: false,
+        expectedDraftVersion: 1,
+        confirmSlugChange: false,
+        createdBy: "merchant",
+      }),
+    ).resolves.toMatchObject({ version: 2 });
+  });
+
+  it("asks for a new slug when the old one was taken meanwhile, and never renames by itself", async () => {
+    const old = await create("Case-A", { title: "OLD" });
+    await trash(old.id);
+    // The slug is free at once.
+    const fresh = await create("case-a", { title: "NEW" });
+
+    const taken = await refusal(restore(old.id));
+    expect(taken.code).toBe(COLLECTION_ITEM_RESTORE_SLUG_TAKEN);
+    expect(taken.errors?.slug?.[0]).toEqual(expect.any(String));
+    expect(await listed(true)).toEqual(["Case-A"]);
+
+    // The slug the admin chose is judged like any slug, and may be taken too.
+    expect((await refusal(restore(old.id, "a b"))).code).toBe("INVALID_SLUG");
+    expect((await refusal(restore(old.id, "CASE-a"))).code).toBe(
+      COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
+    );
+
+    await expect(restore(old.id, "case-a-2")).resolves.toEqual({
+      id: old.id,
+      status: "draft",
+      version: 2,
+    });
+    expect(await listed(false)).toEqual(["case-a", "case-a-2"]);
+    expect((await service.getItem(storefrontId, old.id))?.item).toMatchObject({
+      slug: "case-a-2",
+      data: { title: "OLD" },
+    });
+    expect((await service.getItem(storefrontId, fresh.id))?.item).toMatchObject(
+      { slug: "case-a", data: { title: "NEW" } },
+    );
+  });
+
+  it("restores and purges only what is in the trash, against the draft it read", async () => {
+    const { id } = await create("a");
+    expect((await refusal(restore(id))).code).toBe(COLLECTION_ITEM_NOT_TRASHED);
+    expect((await refusal(purge(id))).code).toBe(COLLECTION_ITEM_NOT_TRASHED);
+    await trash(id);
+    await expect(restore(id, undefined, 7)).rejects.toThrow(
+      COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+    );
+    await expect(purge(id, 7)).rejects.toThrow(
+      COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+    );
+    expect(await listed(true)).toEqual(["a"]);
+  });
+
+  it("purges a trashed item for good", async () => {
+    const { id } = await create("a");
+    await trash(id);
+    await expect(purge(id)).resolves.toEqual({ id });
+    expect(await listed(true)).toEqual([]);
+    expect(await service.getItem(storefrontId, id)).toBeNull();
+    expect((await refusal(restore(id))).code).toBe("NOT_FOUND");
+    expect((await refusal(purge(id))).code).toBe("NOT_FOUND");
+  });
+
+  it("does not restore or purge in a collection that cannot be written", async () => {
+    const { id } = await create("a");
+    await trash(id);
+    await declare(file());
+    expect((await refusal(restore(id))).code).toBe(COLLECTION_READ_ONLY);
+    expect((await refusal(purge(id))).code).toBe(COLLECTION_READ_ONLY);
   });
 
   it("answers not found for an item of another storefront", async () => {

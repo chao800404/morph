@@ -3,6 +3,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   storefrontPages,
+  storefronts,
   storefrontThemePreviewContentTickets,
   storefrontThemeTemplates,
   type StorefrontPageDocument,
@@ -29,14 +30,23 @@ export const storefrontPreviewContentTicketDal = {
    * The next ticket for `previewId`, taken in one statement so two callers
    * never share one. Take it before reading the drafts the snapshot is built
    * from: the order of tickets is then the order of what they saw.
+   *
+   * A ticket the editor takes (a start or a content sync, the default) also
+   * records when (`editorSyncedAt`). One an admin save's warm takes
+   * (`by: "warm"`) does not, so a warm never makes the preview look used
+   * (preview-content-warm.ts).
    */
-  async next(input: {
-    previewId: string;
-    storefrontId: string;
-    themeId: string;
-  }): Promise<number> {
+  async next(
+    input: {
+      previewId: string;
+      storefrontId: string;
+      themeId: string;
+    },
+    options: { by?: "editor" | "warm" } = {},
+  ): Promise<number> {
     const db = await getDb();
     const now = new Date().toISOString();
+    const byEditor = (options.by ?? "editor") === "editor";
     const [row] = await db
       .insert(storefrontThemePreviewContentTickets)
       .values({
@@ -44,6 +54,7 @@ export const storefrontPreviewContentTicketDal = {
         storefrontId: input.storefrontId,
         themeId: input.themeId,
         ticket: 1,
+        editorSyncedAt: byEditor ? now : null,
         createdAt: now,
         updatedAt: now,
       })
@@ -51,6 +62,7 @@ export const storefrontPreviewContentTicketDal = {
         target: storefrontThemePreviewContentTickets.previewId,
         set: {
           ticket: sql`${storefrontThemePreviewContentTickets.ticket} + 1`,
+          ...(byEditor ? { editorSyncedAt: now } : {}),
           updatedAt: now,
         },
       })
@@ -59,6 +71,49 @@ export const storefrontPreviewContentTicketDal = {
       throw new Error("PREVIEW_CONTENT_TICKET_UNAVAILABLE");
     }
     return row.ticket;
+  },
+
+  /**
+   * When the editor last took a ticket for `previewId` (a start or a content
+   * sync); null when it never did, or when the preview was stopped since.
+   * Reads only: what an admin save asks before it writes into a preview, so
+   * one the editor has not used lately is left alone
+   * (preview-content-warm.ts).
+   */
+  async lastEditorSyncAt(previewId: string): Promise<string | null> {
+    const db = await getDb();
+    const [row] = await db
+      .select({
+        editorSyncedAt: storefrontThemePreviewContentTickets.editorSyncedAt,
+      })
+      .from(storefrontThemePreviewContentTickets)
+      .where(eq(storefrontThemePreviewContentTickets.previewId, previewId))
+      .limit(1);
+    return row?.editorSyncedAt ?? null;
+  },
+
+  /**
+   * The preview was stopped: until the editor takes a ticket again, an
+   * admin save's warm leaves it alone (`lastEditorSyncAt` reads null). The
+   * ticket itself is kept, so the order of tickets never goes back.
+   */
+  async forgetEditorSync(previewId: string): Promise<void> {
+    const db = await getDb();
+    await db
+      .update(storefrontThemePreviewContentTickets)
+      .set({ editorSyncedAt: null })
+      .where(eq(storefrontThemePreviewContentTickets.previewId, previewId));
+  },
+
+  /** The storefront's active Theme: the one its collections belong to. */
+  async activeThemeId(storefrontId: string): Promise<string | null> {
+    const db = await getDb();
+    const [row] = await db
+      .select({ themeId: storefronts.activeThemeId })
+      .from(storefronts)
+      .where(and(eq(storefronts.id, storefrontId), isNull(storefronts.deletedAt)))
+      .limit(1);
+    return row?.themeId ?? null;
   },
 
   /**

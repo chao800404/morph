@@ -71,6 +71,7 @@ cp .env.example .env.development
 | Variable                      | Purpose                                                                                        |
 | ----------------------------- | ---------------------------------------------------------------------------------------------- |
 | `BETTER_AUTH_SECRET`          | Signs Better Auth tokens and cookies; required                                                 |
+| `MORPH_SECRETS_KEY_V1`        | Encrypts Settings > 私密金鑰 values (`openssl rand -base64 32`); without it vault writes are refused |
 | `PUBLIC_URL`                  | Canonical CMS URL; use `http://localhost:3000` locally and the CMS custom domain in production |
 | `MORPH_PLATFORM_HOSTNAMES`    | Optional comma-separated CMS/staging hostnames kept on the platform router                     |
 | `MORPH_CMS_HOSTNAME`          | Optional single CMS hostname shortcut (hostname or full origin)                                |

@@ -356,3 +356,28 @@ describe("a route document created empty", () => {
     ).toEqual({ changed: true, reason: "page" });
   });
 });
+
+describe("collection items waiting for a site publish", () => {
+  it("names them when nothing else changed", () => {
+    expect(
+      describeUnpublishedChanges({ changed: false }, { changed: false }, true),
+    ).toBe("Collection items changed");
+  });
+
+  it("leaves a source or content change as the reason", () => {
+    expect(
+      describeUnpublishedChanges(
+        { changed: true, reason: "modified", path: "src/a.tsx" },
+        { changed: false },
+        true,
+      ),
+    ).toBe("Edited src/a.tsx");
+    expect(
+      describeUnpublishedChanges(
+        { changed: false },
+        { changed: true, reason: "page" },
+        true,
+      ),
+    ).toBe("Page content edited");
+  });
+});
