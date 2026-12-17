@@ -22,36 +22,42 @@ describe("syncing the Live Preview when collection drafts changed elsewhere", ()
     };
   };
 
-  it("takes the first reading as what the canvas shows: no sync", () => {
+  it("syncs once on the first reading: nothing proves the canvas shows it", () => {
     const { requestSync, read } = mount(null);
-    read("a");
     expect(requestSync).not.toHaveBeenCalled();
+    read("a");
+    expect(requestSync).toHaveBeenCalledTimes(1);
   });
 
-  it("does not sync on a reading that is unchanged", () => {
+  it("syncs on a first reading present at mount", () => {
+    const { requestSync } = mount("a");
+    expect(requestSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not sync again on a reading that is unchanged", () => {
     const { requestSync, read } = mount("a");
     read("a");
     read("a");
-    expect(requestSync).not.toHaveBeenCalled();
+    expect(requestSync).toHaveBeenCalledTimes(1);
   });
 
   it("syncs once when a reading differs from the one last synced", () => {
     const { requestSync, read } = mount("a");
     read("b");
-    expect(requestSync).toHaveBeenCalledTimes(1);
-    read("b");
-    expect(requestSync).toHaveBeenCalledTimes(1);
-    read("c");
     expect(requestSync).toHaveBeenCalledTimes(2);
+    read("b");
+    expect(requestSync).toHaveBeenCalledTimes(2);
+    read("c");
+    expect(requestSync).toHaveBeenCalledTimes(3);
   });
 
   it("keeps what it last synced through a reading that failed", () => {
     const { requestSync, read } = mount("a");
     read(null);
     read("a");
-    expect(requestSync).not.toHaveBeenCalled();
+    expect(requestSync).toHaveBeenCalledTimes(1);
     read(null);
     read("b");
-    expect(requestSync).toHaveBeenCalledTimes(1);
+    expect(requestSync).toHaveBeenCalledTimes(2);
   });
 });
