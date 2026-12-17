@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 /**
  * The slug of a collection item (collections v1 design, B3).
  *
@@ -77,14 +75,3 @@ export function normalizeCollectionSlug(
   }
   return { ok: true, slug, slugKey: collectionSlugKey(slug) };
 }
-
-/** A slug as input: refused with its reason, answered NFC. */
-export const collectionSlugSchema = z.string().transform((value, context) => {
-  const result = normalizeCollectionSlug(value);
-  if (result.ok) return result.slug;
-  context.addIssue({
-    code: "custom",
-    message: COLLECTION_SLUG_REFUSAL_MESSAGES[result.reason],
-  });
-  return z.NEVER;
-});

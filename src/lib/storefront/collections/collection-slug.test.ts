@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   COLLECTION_SLUG_MAX_BYTES,
+  COLLECTION_SLUG_REFUSAL_MESSAGES,
   collectionSlugKey,
-  collectionSlugSchema,
   normalizeCollectionSlug,
   utf8ByteLength,
 } from "./collection-slug";
@@ -113,14 +113,15 @@ describe("collectionSlugKey", () => {
   });
 });
 
-describe("collectionSlugSchema", () => {
-  it("answers the NFC slug", () => {
-    expect(collectionSlugSchema.parse("cafe\u0301")).toBe("caf\u00e9");
-  });
-
-  it("refuses with the reason as the message", () => {
-    const result = collectionSlugSchema.safeParse("a b");
-    expect(result.success).toBe(false);
-    expect(result.error?.issues[0]?.message).toContain("文字、數字與連字號");
+// Container runtime code (collection-projection.ts) imports this module and
+// the Theme workspace has no zod, so the module stays dependency-free.
+describe("COLLECTION_SLUG_REFUSAL_MESSAGES", () => {
+  it("names the reason a slug was refused", () => {
+    const result = normalizeCollectionSlug("a b");
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(COLLECTION_SLUG_REFUSAL_MESSAGES[result.reason]).toContain(
+      "文字、數字與連字號",
+    );
   });
 });
