@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { siteMigrationArtifactFiles } from "./site-migration-artifact";
+import {
+  isIgnoredThemeProjectFile,
+  refuseThemeWorkspacePath,
+} from "../compiler/theme-workspace-path";
+import { isPreviewSyncSkippedPath } from "../service/preview-file-sync";
 
 const declaration = (bindings: unknown[]) => ({ bindings, secrets: [], ignoredRoutingKeys: [] });
 
@@ -57,4 +62,16 @@ describe("the site's D1 migrations stored with a build", () => {
       ),
     ).toEqual([]);
   });
+});
+
+describe("a Theme's root migrations/ directory (守拙: migrations/0001_auth.sql, 0002_inquiry.sql)", () => {
+  it.each(["migrations/0001_auth.sql", "migrations/0002_inquiry.sql", "db/migrations/0001_x.sql"])(
+    "%s is a Theme file every workspace keeps",
+    (path) => {
+      expect(refuseThemeWorkspacePath(path)).toBeNull();
+      expect(refuseThemeWorkspacePath(path, { ownStartConfig: true })).toBeNull();
+      expect(isIgnoredThemeProjectFile(path)).toBe(false);
+      expect(isPreviewSyncSkippedPath(path)).toBe(false);
+    },
+  );
 });
