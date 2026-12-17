@@ -36,7 +36,18 @@ Store secrets through Wrangler rather than in `wrangler.jsonc`:
 
 ```bash
 pnpm wrangler secret put BETTER_AUTH_SECRET
+pnpm wrangler secret put MORPH_SECRETS_KEY_V1   # openssl rand -base64 32
 ```
+
+**Secrets vault key.** Dashboard → Settings → 私密金鑰 stores API keys encrypted
+with AES-256-GCM under a key derived (HKDF-SHA256) from `MORPH_SECRETS_KEY_V<n>`.
+Use a dedicated random value; never reuse `BETTER_AUTH_SECRET`. Without it every
+vault write is refused (no fallback key); clearing still works. New values are
+sealed with the highest configured version and each stored value records its
+own, so rotation is: add `MORPH_SECRETS_KEY_V2` (new writes use it, old values
+keep opening with `V1`) and remove `V1` only once no stored value uses it. There
+is no re-wrap job yet, so keep `V1` until every value has been replaced. Losing a key version loses every value
+sealed with it. Live Preview and Build Preview never receive vault values.
 
 Configure the selected email provider separately; see
 [Transactional email providers](#transactional-email-providers). The commands in

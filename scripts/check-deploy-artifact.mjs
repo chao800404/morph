@@ -13,7 +13,7 @@ const forbiddenNames = new Set([
   "wrangler.json",
 ]);
 const secretKey =
-  /\b(?:BETTER_AUTH_SECRET|RESEND_API_KEY|CLOUDFLARE_EMAIL_API_TOKEN|CLOUDFLARE_EMAIL_ACCOUNT_ID|DATABASE_URL)\b/;
+  /\b(?:BETTER_AUTH_SECRET|RESEND_API_KEY|CLOUDFLARE_EMAIL_API_TOKEN|CLOUDFLARE_EMAIL_ACCOUNT_ID|DATABASE_URL|MORPH_SECRETS_KEY_V\d+)\b/;
 const violations = [];
 
 function walk(directory) {
