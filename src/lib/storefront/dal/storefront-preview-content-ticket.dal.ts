@@ -3,6 +3,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   storefrontPages,
+  storefronts,
   storefrontThemePreviewContentTickets,
   storefrontThemeTemplates,
   type StorefrontPageDocument,
@@ -59,6 +60,33 @@ export const storefrontPreviewContentTicketDal = {
       throw new Error("PREVIEW_CONTENT_TICKET_UNAVAILABLE");
     }
     return row.ticket;
+  },
+
+  /**
+   * When `previewId` last took a ticket (a start or a content sync); null
+   * when it never did. Reads only: what an admin save asks before it writes
+   * into a preview, so one nobody has used lately is left alone
+   * (preview-content-warm.ts).
+   */
+  async lastTakenAt(previewId: string): Promise<string | null> {
+    const db = await getDb();
+    const [row] = await db
+      .select({ updatedAt: storefrontThemePreviewContentTickets.updatedAt })
+      .from(storefrontThemePreviewContentTickets)
+      .where(eq(storefrontThemePreviewContentTickets.previewId, previewId))
+      .limit(1);
+    return row?.updatedAt ?? null;
+  },
+
+  /** The storefront's active Theme: the one its collections belong to. */
+  async activeThemeId(storefrontId: string): Promise<string | null> {
+    const db = await getDb();
+    const [row] = await db
+      .select({ themeId: storefronts.activeThemeId })
+      .from(storefronts)
+      .where(and(eq(storefronts.id, storefrontId), isNull(storefronts.deletedAt)))
+      .limit(1);
+    return row?.themeId ?? null;
   },
 
   /**

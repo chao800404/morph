@@ -39,6 +39,7 @@ const spies = vi.hoisted(() => ({
   designEntry: vi.fn(),
   updateItemFields: vi.fn(),
   publishState: vi.fn(),
+  warm: vi.fn(),
   readRouteCollectionEntry: vi.fn(),
   role: { current: "admin" as string | null },
 }));
@@ -78,6 +79,9 @@ vi.mock("@tanstack/react-start", async (importOriginal) => {
 vi.mock("../middleware/auth.middleware", () => ({
   commerceAdminMiddleware: { allowed: ["admin"] },
   commerceReadMiddleware: { allowed: ["admin", "user"] },
+}));
+vi.mock("./storefront-theme-preview-sync.server", () => ({
+  scheduleWarmPreviewContent: spies.warm,
 }));
 vi.mock("@/lib/storefront/dal/storefront-page.dal", () => ({
   storefrontPageDal: { activeStorefront: spies.activeStorefront },
@@ -191,7 +195,12 @@ beforeEach(() => {
     entry: null,
   });
   spies.updateItemFields.mockResolvedValue({ id: ITEM, version: 2 });
-  spies.publishState.mockResolvedValue({ pending: true, fingerprint: "f1" });
+  spies.publishState.mockResolvedValue({
+    pending: true,
+    fingerprint: "f1",
+    draftFingerprint: "d1",
+  });
+  spies.warm.mockReset();
 });
 
 describe("authorization", () => {
@@ -421,13 +430,67 @@ describe("answers", () => {
   });
 });
 
+describe("an admin write and the author's running Live Preview", () => {
+  const adminWrites = [
+    "createCollectionItem",
+    "saveCollectionItem",
+    "unpublishCollectionItem",
+    "deleteCollectionItem",
+    "restoreCollectionItem",
+    "purgeCollectionItem",
+  ] as const;
+
+  it.each(adminWrites)(
+    "%s asks for the preview's content to be warmed, for the session's user",
+    async (name) => {
+      const answer = await call(fns[name], writes[name]);
+      expect(answer).toMatchObject({ success: true });
+      expect(spies.warm).toHaveBeenCalledTimes(1);
+      expect(spies.warm).toHaveBeenCalledWith({
+        storefrontId: "storefront-1",
+        userId: "session-user",
+      });
+    },
+  );
+
+  it.each(adminWrites)(
+    "%s answers exactly as before when the warm fails",
+    async (name) => {
+      const before = await call(fns[name], writes[name]);
+      spies.warm.mockImplementation(() => {
+        throw new Error("preview is down");
+      });
+      await expect(call(fns[name], writes[name])).resolves.toEqual(before);
+    },
+  );
+
+  it("is not asked for by a write that was refused, nor by a read", async () => {
+    spies.saveItem.mockRejectedValue(
+      new CollectionRefusal("COLLECTION_READ_ONLY", "唯讀"),
+    );
+    await call(fns.saveCollectionItem, writes.saveCollectionItem);
+    await call(fns.listCollectionItems, reads.listCollectionItems);
+    await call(fns.getCollectionItem, reads.getCollectionItem);
+    await call(fns.readCollectionPublishState, { themeId: THEME });
+    expect(spies.warm).not.toHaveBeenCalled();
+  });
+
+  it("is not asked for by Design's own write: the editor syncs its preview itself", async () => {
+    await call(
+      fns.updateCollectionItemFields,
+      writes.updateCollectionItemFields,
+    );
+    expect(spies.warm).not.toHaveBeenCalled();
+  });
+});
+
 describe("what the next site publish would change of the collections", () => {
   it("is read for the session's storefront and the Theme named", async () => {
     await expect(
       call(fns.readCollectionPublishState, { themeId: THEME }),
     ).resolves.toMatchObject({
       success: true,
-      data: { pending: true, fingerprint: "f1" },
+      data: { pending: true, fingerprint: "f1", draftFingerprint: "d1" },
     });
     expect(spies.publishState).toHaveBeenCalledWith("storefront-1", THEME);
   });

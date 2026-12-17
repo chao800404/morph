@@ -1263,16 +1263,27 @@ export const storefrontContentPublicationDal = {
    * `fingerprint` names the items the next publish would serve and their
    * revisions; a build sealed under another one holds other collection
    * content. A hint for the editor only: the publish judges for itself.
+   *
+   * `draftFingerprint` names the drafts instead: every item the admin has
+   * (the trash included), its draft revision and its status. Every admin
+   * write moves it and a site publish does not, so an editor that reads
+   * another one than it last synced knows its Live Preview is behind.
    */
   async readCollectionPublishState(data: {
     storefrontId: string;
     themeId: string;
-  }): Promise<{ pending: boolean; fingerprint: string }> {
+  }): Promise<{
+    pending: boolean;
+    fingerprint: string;
+    draftFingerprint: string;
+  }> {
     const db = await getDb();
     const rows = await db
       .select({
         id: storefrontCollectionItems.id,
         rowRevisionId: storefrontCollectionItems.publishedRevisionId,
+        draftRevisionId: storefrontCollectionItems.draftRevisionId,
+        status: storefrontCollectionItems.status,
       })
       .from(storefrontCollectionItems)
       .innerJoin(
@@ -1377,19 +1388,26 @@ export const storefrontContentPublicationDal = {
       next.size !== now.size ||
       [...next].some(([itemId, revisionId]) => now.get(itemId) !== revisionId);
 
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(
-        [...next]
-          .map(([itemId, revisionId]) => `${itemId}:${revisionId}`)
-          .sort()
-          .join("\n"),
+    const sha256 = async (lines: string[]) =>
+      [
+        ...new Uint8Array(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(lines.sort().join("\n")),
+          ),
+        ),
+      ]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+    return {
+      pending,
+      fingerprint: await sha256(
+        [...next].map(([itemId, revisionId]) => `${itemId}:${revisionId}`),
       ),
-    );
-    const fingerprint = [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
-    return { pending, fingerprint };
+      draftFingerprint: await sha256(
+        rows.map((row) => `${row.id}:${row.draftRevisionId}:${row.status}`),
+      ),
+    };
   },
 
   /** Compatibility helper for callers that explicitly want persistence. */

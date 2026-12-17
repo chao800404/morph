@@ -623,6 +623,7 @@ import {
 import { storefrontThemeQueries } from "../-queries/storefront-theme.queries";
 import { storefrontCollectionDesignQueries } from "../-queries/storefront-collection-design.queries";
 import { EditorCollectionEntryPanel } from "./editor-collection-entry-panel";
+import { useCollectionDraftSync } from "./use-collection-draft-sync";
 import {
   EditorAssistantPanel,
   readStoredEditorAssistantPanelTab,
@@ -11841,6 +11842,15 @@ export function VisualEditorShell({
     collectionPublishState.data?.pending === true;
   const hasUnpublishedChanges =
     contentDiff.changed || themeSourceDiff.changed || collectionsPending;
+  // The same reading names the collection drafts. One that differs from the
+  // one this canvas last synced means an item was saved elsewhere (the
+  // admin): the Live Preview is synced, as after a save made here.
+  useCollectionDraftSync(
+    collectionPublishState?.success === true
+      ? (collectionPublishState.data?.draftFingerprint ?? null)
+      : null,
+    requestPreviewContentSync,
+  );
   // Publish being lit with nothing edited is unfalsifiable from the outside,
   // so the reason travels with the state instead of having to be guessed.
   const unpublishedReason = describeUnpublishedChanges(

@@ -84,6 +84,30 @@ function answer(scope: string, error: unknown, code: string, fallback: string) {
   return failure(scope, error, code, fallback);
 }
 
+/**
+ * After an admin write: asks for the author's running Live Preview to read
+ * the saved drafts (preview-content-warm.ts). The editor is in another tab
+ * and cannot sync them itself until it is looked at again. Best-effort: the
+ * write is already committed and answered as it was, whatever this does;
+ * the work itself runs after the response. Design's own write does not ask:
+ * its editor syncs the preview it is showing.
+ */
+async function warmLivePreview(
+  storefrontId: string,
+  userId: string,
+): Promise<void> {
+  try {
+    const { scheduleWarmPreviewContent } =
+      await import("./storefront-theme-preview-sync.server");
+    scheduleWarmPreviewContent({ storefrontId, userId });
+  } catch (error) {
+    console.warn(
+      "Warm Live Preview after collection write error",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 const noStorefront = () => fail("請先建立線上商店。", { error: "NOT_FOUND" });
 
 /** The collections the sidebar and the chooser list, with their state. */
@@ -204,6 +228,7 @@ export const createCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         { ...input.data, createdBy: context.user.id },
       );
+      await warmLivePreview(storefront.id, context.user.id);
       return ok(input.data.publish ? "已標記為發布" : "草稿已儲存", created);
     } catch (error) {
       return answer(
@@ -227,6 +252,7 @@ export const saveCollectionItem = createServerFn({ method: "POST" })
         ...input.data,
         createdBy: context.user.id,
       });
+      await warmLivePreview(storefront.id, context.user.id);
       return ok(input.data.publish ? "已標記為發布" : "草稿已儲存", saved);
     } catch (error) {
       return answer(
@@ -252,6 +278,7 @@ export const unpublishCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         { ...input.data, archive: false, createdBy: context.user.id },
       );
+      await warmLivePreview(storefront.id, context.user.id);
       return ok("已標記為下架", result);
     } catch (error) {
       return answer(
@@ -277,6 +304,7 @@ export const deleteCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         { ...input.data, archive: true, createdBy: context.user.id },
       );
+      await warmLivePreview(storefront.id, context.user.id);
       return ok("項目已移到垃圾桶", result);
     } catch (error) {
       return answer(
@@ -307,6 +335,7 @@ export const restoreCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         { ...input.data, createdBy: context.user.id },
       );
+      await warmLivePreview(storefront.id, context.user.id);
       return ok("項目已還原", result);
     } catch (error) {
       return answer(
@@ -324,7 +353,7 @@ export const purgeCollectionItem = createServerFn({ method: "POST" })
     parseInput(collectionItemActionInputSchema, data),
   )
   .middleware([commerceAdminMiddleware])
-  .handler(async ({ data: input }) => {
+  .handler(async ({ data: input, context }) => {
     if (!input.success) return input;
     try {
       const storefront = await storefrontPageDal.activeStorefront();
@@ -333,6 +362,7 @@ export const purgeCollectionItem = createServerFn({ method: "POST" })
         storefront.id,
         input.data,
       );
+      await warmLivePreview(storefront.id, context.user.id);
       return ok("項目已永久刪除", result);
     } catch (error) {
       return answer(
