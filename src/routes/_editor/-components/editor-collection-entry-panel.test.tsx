@@ -177,6 +177,34 @@ describe("EditorCollectionEntryPanel", () => {
     ).toBe("新標題");
   });
 
+  it("does not save while a number field holds text that is no number, and says so under it", async () => {
+    read.mockResolvedValue(answerOf(entryRead()));
+    update.mockResolvedValue({ success: true, message: "Draft saved" });
+    mount();
+    const year = (await screen.findByRole("textbox", {
+      name: "年份",
+    })) as HTMLInputElement;
+    fireEvent.change(year, { target: { value: "abc" } });
+    fireEvent.blur(year);
+    expect(year.value).toBe("abc");
+    expect(
+      document.querySelector('[data-content-field-error="year"]')?.textContent,
+    ).toBe("請輸入數字");
+    const save = screen.getByRole("button", {
+      name: "儲存草稿",
+    }) as HTMLButtonElement;
+    // The control reported the field as cleared; that is not what is saved.
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(update).not.toHaveBeenCalled();
+
+    fireEvent.change(year, { target: { value: "2030" } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0]?.[0].data.fields).toEqual({ year: 2030 });
+  });
+
   it("shows a refusal as the server said it, keeps what was typed and syncs nothing", async () => {
     read.mockResolvedValue(answerOf(entryRead()));
     update.mockResolvedValue({

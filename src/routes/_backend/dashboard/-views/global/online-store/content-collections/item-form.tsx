@@ -40,6 +40,7 @@ import {
 } from "@queries/content-collection.queries";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { useInvalidFields } from "@/routes/_editor/-components/content-fields/use-invalid-fields";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -197,6 +198,9 @@ export function CollectionItemForm({
     ...(item?.data ?? {}),
   }));
   const [errors, setErrors] = useState<Record<string, string[]>>({});
+  // Fields holding text that is no value (a number field with "abc"). The
+  // control reports such a field as cleared, so nothing is saved meanwhile.
+  const invalidFields = useInvalidFields();
   const [busy, setBusy] = useState(false);
   // Set once a write succeeded: the form is on its way out, and the reload
   // that follows is the author's own write, not another writer's.
@@ -267,7 +271,7 @@ export function CollectionItemForm({
   };
 
   const save = async (publish: boolean, confirmSlugChange = false) => {
-    if (stale) return;
+    if (stale || invalidFields.any) return;
     setBusy(true);
     setErrors({});
     const loaded = base;
@@ -320,6 +324,7 @@ export function CollectionItemForm({
   const live = item?.live && !item.live.removed;
   const title = item ? `編輯${entry.label}` : `新增${entry.label}`;
   const blocked = busy || stale !== null;
+  const unsavable = blocked || invalidFields.any;
   const fieldLabel = (key: string) =>
     key === "slug" ? "Slug" : (declaration?.fields[key]?.label ?? key);
   const url = collectionItemUrl(declaration, slug || "…");
@@ -373,7 +378,7 @@ export function CollectionItemForm({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={blocked}
+                  disabled={unsavable}
                   data-testid="collection-item-save"
                   onClick={() => void save(false)}
                 >
@@ -383,7 +388,7 @@ export function CollectionItemForm({
                   type="button"
                   variant="form"
                   size="sm"
-                  disabled={blocked}
+                  disabled={unsavable}
                   data-testid="collection-item-publish"
                   onClick={() => void save(true)}
                 >
@@ -547,6 +552,7 @@ export function CollectionItemForm({
                   onChange={(next) =>
                     setValues((current) => ({ ...current, [key]: next }))
                   }
+                  onValidityChange={(valid) => invalidFields.report(key, valid)}
                 />
                 <FieldErrors errors={errors[key]} />
               </div>

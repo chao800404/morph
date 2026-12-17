@@ -111,11 +111,52 @@ describe("ContentFieldControl", () => {
     expect(input.value).toBe("1.");
     fireEvent.blur(input);
     expect(input.value).toBe("1");
-    // Text that is no number is no value, and is not left standing.
+  });
+
+  it("keeps text that is no number, says so under the field, and reports itself invalid", () => {
+    const onValidityChange = vi.fn();
+    const Harness = () => {
+      const [value, setValue] = useState<unknown>(3);
+      return (
+        <ContentFieldControl
+          name="year"
+          definition={{ type: "number", label: "年份" }}
+          value={value}
+          onChange={setValue}
+          onValidityChange={onValidityChange}
+        />
+      );
+    };
+    renderControl(<Harness />);
+    const input = screen.getByLabelText("年份") as HTMLInputElement;
+    expect(input.inputMode).toBe("decimal");
+    expect(onValidityChange).not.toHaveBeenCalled();
+
+    // "1e" may still become "1e3": invalid for a save, but not said yet.
     fireEvent.change(input, { target: { value: "1e" } });
-    expect(input.value).toBe("1e");
+    expect(onValidityChange).toHaveBeenLastCalledWith(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Left as it is, it is said, and the text is not cleared.
     fireEvent.blur(input);
-    expect(input.value).toBe("");
+    expect(input.value).toBe("1e");
+    expect(screen.getByRole("alert").textContent).toBe("請輸入數字");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    // Text that can never become a number is said at once.
+    fireEvent.change(input, { target: { value: "二〇二六" } });
+    expect(input.value).toBe("二〇二六");
+    expect(screen.getByRole("alert").textContent).toBe("請輸入數字");
+
+    // A number again: nothing to say, and the save is no longer held.
+    fireEvent.change(input, { target: { value: "2026" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(onValidityChange).toHaveBeenLastCalledWith(true);
+    // An emptied field is a cleared value, not an invalid one.
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onValidityChange).toHaveBeenLastCalledWith(true);
   });
 
   it("shows a number set from outside the control", () => {

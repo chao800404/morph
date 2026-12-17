@@ -3,7 +3,7 @@ import { Select, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { ThemeContentFieldDefinition } from "@/lib/storefront/theme-content-capabilities";
 import { normalizeThemeLinkValue } from "@/lib/storefront/theme-link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EditorMediaField } from "../editor-media-field";
 import {
   InspectorSelectContent,
@@ -30,6 +30,11 @@ function numberOfText(text: string): number | undefined {
 const textOfNumber = (value: number | undefined) =>
   value === undefined ? "" : String(value);
 
+/** Text a number can still be typed from: "-", "1.", "2e". */
+const NUMBER_TEXT_SO_FAR = /^[+-]?\d*\.?\d*(e[+-]?\d*)?$/i;
+
+export const NUMBER_FIELD_INVALID_MESSAGE = "請輸入數字";
+
 /**
  * A number typed as text.
  *
@@ -40,6 +45,11 @@ const textOfNumber = (value: number | undefined) =>
  * `undefined`), so a save never waits for the field to be left; leaving it
  * settles the text into that number. A value set from outside replaces the
  * text.
+ *
+ * Text that stands for no number is kept as typed, never cleared: the field
+ * says "請輸入數字" under it (once it is left, or as soon as the text can no
+ * longer become a number) and reports itself invalid, so the form holding it
+ * can refuse to save what would otherwise be sent as a cleared field.
  *
  * Not `type="number"`: there the browser, not this control, decides what
  * text may stand in the field and reports an unfinished number as empty.
@@ -52,15 +62,30 @@ function NumberFieldInput({
   value,
   disabled,
   onChange,
+  onValidityChange,
 }: {
   name: string;
   label: string;
   value: number | undefined;
   disabled: boolean;
   onChange: (next: number | undefined) => void;
+  onValidityChange?: (valid: boolean) => void;
 }) {
   const [text, setText] = useState(() => textOfNumber(value));
   const [seen, setSeen] = useState(value);
+  const [left, setLeft] = useState(false);
+  const invalid = text.trim() !== "" && numberOfText(text) === undefined;
+  const reportValidity = useRef(onValidityChange);
+  reportValidity.current = onValidityChange;
+  useEffect(() => {
+    if (!invalid) return;
+    reportValidity.current?.(false);
+    // Valid again, or gone: either way it no longer holds a save back.
+    return () => reportValidity.current?.(true);
+  }, [invalid]);
+  const showInvalid =
+    invalid && (left || !NUMBER_TEXT_SO_FAR.test(text.trim()));
+  const errorId = `${name}-number-error`;
   if (seen !== value) {
     // Set from outside, or the echo of what was typed. Only the first
     // replaces the text. (State set while rendering; React renders again.)
@@ -68,21 +93,40 @@ function NumberFieldInput({
     if (numberOfText(text) !== value) setText(textOfNumber(value));
   }
   return (
-    <Input
-      type="text"
-      inputMode="decimal"
-      autoComplete="off"
-      value={text}
-      onChange={(event) => {
-        const next = event.currentTarget.value;
-        setText(next);
-        onChange(numberOfText(next));
-      }}
-      onBlur={() => setText(textOfNumber(numberOfText(text)))}
-      disabled={disabled}
-      aria-label={label}
-      data-content-field={name}
-    />
+    <>
+      <Input
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        value={text}
+        onChange={(event) => {
+          const next = event.currentTarget.value;
+          setText(next);
+          setLeft(false);
+          onChange(numberOfText(next));
+        }}
+        onBlur={() => {
+          setLeft(true);
+          // Settled only when it is a number; anything else stays as typed.
+          if (!invalid) setText(textOfNumber(numberOfText(text)));
+        }}
+        disabled={disabled}
+        aria-label={label}
+        aria-invalid={showInvalid ? true : undefined}
+        aria-describedby={showInvalid ? errorId : undefined}
+        data-content-field={name}
+      />
+      {showInvalid ? (
+        <p
+          id={errorId}
+          role="alert"
+          className="mt-1 text-xs text-destructive"
+          data-content-field-error={name}
+        >
+          {NUMBER_FIELD_INVALID_MESSAGE}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -101,6 +145,10 @@ function NumberFieldInput({
  * `array` field is shown here and cannot be edited here.
  *
  * `undefined` reported by `onChange` means the field is cleared.
+ *
+ * `onValidityChange` says when what is typed cannot be a value at all (a
+ * number field holding text that is no number). `onChange` has reported
+ * `undefined` for it, so a form must not save while a field is invalid.
  */
 export function ContentFieldControl({
   name,
@@ -108,6 +156,7 @@ export function ContentFieldControl({
   value,
   disabled = false,
   onChange,
+  onValidityChange,
 }: {
   /** The field's key; the label when the declaration gives none. */
   name: string;
@@ -115,6 +164,7 @@ export function ContentFieldControl({
   value: unknown;
   disabled?: boolean;
   onChange: (next: unknown) => void;
+  onValidityChange?: (valid: boolean) => void;
 }) {
   const label = definition.label ?? name;
   const hint = definition.description ? (
@@ -162,6 +212,7 @@ export function ContentFieldControl({
             value={typeof value === "number" ? value : undefined}
             disabled={disabled}
             onChange={onChange}
+            onValidityChange={onValidityChange}
           />
           {hint}
         </InspectorField>

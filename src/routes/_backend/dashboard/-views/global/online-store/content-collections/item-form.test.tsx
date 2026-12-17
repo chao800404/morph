@@ -483,6 +483,42 @@ describe("CollectionItemForm", () => {
     expect(fns.navigate).not.toHaveBeenCalled();
   });
 
+  it("does not save while a number field holds text that is no number, and says so under it", async () => {
+    renderForm(item());
+    const year = field("年份");
+    expect(year.inputMode).toBe("decimal");
+    type("年份", "二〇二六");
+    fireEvent.blur(year);
+    // The typed text stays, with the reason under the field.
+    expect(year.value).toBe("二〇二六");
+    expect(
+      document.querySelector('[data-content-field-error="year"]')?.textContent,
+    ).toBe("請輸入數字");
+    const save = screen.getByTestId(
+      "collection-item-save",
+    ) as HTMLButtonElement;
+    const publish = screen.getByTestId(
+      "collection-item-publish",
+    ) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(publish.disabled).toBe(true);
+    fireEvent.click(save);
+    fireEvent.click(publish);
+    expect(fns.saveCollectionItem).not.toHaveBeenCalled();
+
+    type("年份", "2026");
+    expect(
+      document.querySelector('[data-content-field-error="year"]'),
+    ).toBeNull();
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(saveCalls()).toEqual([
+        expect.objectContaining({ data: { year: 2026 } }),
+      ]),
+    );
+  });
+
   it("shows a field's refusal under that field", async () => {
     fns.saveCollectionItem.mockResolvedValue({
       success: false,
