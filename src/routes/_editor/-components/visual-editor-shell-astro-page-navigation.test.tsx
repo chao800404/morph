@@ -202,6 +202,9 @@ const FILES = [
   file("src/pages/index.astro", "<main>Home</main>\n"),
   file(ABOUT_PAGE, ABOUT_SOURCE),
   file("src/pages/blog/[slug].astro", "<main>Post</main>\n"),
+  // A dynamic page under a type prefix: `/pages/about` reads as an address
+  // of the shared `page` template.
+  file("src/pages/pages/[slug].astro", "<main>Page</main>\n"),
   file(
     "src/pages/feed.xml.ts",
     "export const GET = () => new Response('<rss />');\n",
@@ -817,6 +820,59 @@ describe("following a link the author clicks inside an Astro preview", () => {
     expect(
       (screen.getByRole("textbox", { name: "標題" }) as HTMLInputElement).value,
     ).toBe("Hello");
+    commitText();
+    await tick(400);
+    expect(updateSectionProps).not.toHaveBeenCalled();
+  });
+
+  it("an address of a dynamic route under a type prefix does not take the shared type template as its Document", async () => {
+    // Review of 164496c: `/pages/about` of `src/pages/pages/[slug].astro`
+    // matched the shared `page` template, so its stored sections (and Hide,
+    // section writes and bases with them) were offered as this page's own.
+    const withPageTemplate = {
+      ...astroContext,
+      templates: [
+        ...astroContext.templates,
+        {
+          id: "template-page",
+          type: "page",
+          name: "Page",
+          document: {
+            version: 1,
+            sections: [{ id: "promo", type: "promo", props: {} }],
+          },
+          draftGeneration: 1,
+          version: 1,
+        },
+      ],
+    } as unknown as StorefrontThemeEditorDTO;
+    readCollectionEntry.mockResolvedValue({
+      success: true,
+      message: "Page sources read",
+      data: {
+        status: "read",
+        sourceGeneration: 3,
+        routeFile: "src/pages/pages/[slug].astro",
+        jsonFiles: [],
+        codeOnly: [],
+        entryNotice: null,
+        entry: null,
+      },
+    });
+    await routed("/", withPageTemplate);
+    await linkFollowedTo("/pages/about");
+    expect(searchChanges.some((next) => next.routePath === "/pages/about")).toBe(
+      true,
+    );
+    frameAnswers("/pages/about");
+    report("/pages/about");
+    await tick();
+    expect(currentSearch().routePath).toBe("/pages/about");
+    expect(document.querySelector("[data-editor-page-not-found]")).toBeNull();
+    // The shared template's stored section is not this page's.
+    expect(
+      document.querySelector('[data-astro-section-row="promo"]'),
+    ).toBeNull();
     commitText();
     await tick(400);
     expect(updateSectionProps).not.toHaveBeenCalled();

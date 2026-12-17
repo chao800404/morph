@@ -2130,13 +2130,18 @@ export function VisualEditorShell({
    * route no type covers, its own document — a placeholder id until the first
    * write creates it. Null when neither applies: the editor loaded a borrowed
    * template, and writing this page's sections into it is exactly what the
-   * server refuses.
+   * server refuses. Null first of all on a concrete address of a dynamic
+   * page: under a type prefix (`/pages/about` of `pages/[slug].astro`) the
+   * shared type template would otherwise read as this page's own, and Hide,
+   * section writes and bases would go to the Document every such page uses.
    */
-  const pageTemplateId = templateAppliesToAddress(activeTemplate, search)
-    ? (activeTemplate?.id ?? null)
-    : addressOwnsDocument
-      ? routeTemplatePlaceholderId(contentTargetRoutePath(search.routePath!))
-      : null;
+  const pageTemplateId = dynamicAddressPage
+    ? null
+    : templateAppliesToAddress(activeTemplate, search)
+      ? (activeTemplate?.id ?? null)
+      : addressOwnsDocument
+        ? routeTemplatePlaceholderId(contentTargetRoutePath(search.routePath!))
+        : null;
   const queryClient = useQueryClient();
   const [pendingRoutePath, setPendingRoutePath] = useState<string | null>(null);
   const [pendingRouteSelection, setPendingRouteSelection] = useState<{
@@ -8074,7 +8079,7 @@ export function VisualEditorShell({
       : pageDocument.reason === "page-missing"
         ? `${missingRoutePage?.routePath ?? "This page"} is not a page of this Theme. Go back to Home, or restore the page in Code mode.`
         : dynamicAddressPage
-          ? "this page shows a collection entry. Publish the entry in Collections, then publish the site."
+          ? `this address is one page of ${dynamicAddressPage.route.path}, which has no content of its own to publish. Publish the site from another page; a collection entry it shows is published in Collections first.`
           : "this page has no content of its own yet. Edit a section on it first.";
   // Checked when the confirmation opens, so broken images are named before
   // the release goes live rather than after. Of the page's own document
