@@ -299,6 +299,19 @@ export async function nativeBuildResult(options: {
   );
   if (limitExceeded) return fail("output-limits", limitExceeded);
 
+  // What the collector noticed in the build's own output (an ignored
+  // routing setting) joins the plan's notices.
+  if ("warnings" in collected && collected.warnings) {
+    for (const warning of collected.warnings) {
+      diagnosticWarnings.push({
+        severity: "warning" as const,
+        message: warning.message,
+        ...(warning.code ? { code: warning.code } : {}),
+        ...(warning.path ? { file: warning.path } : {}),
+      });
+    }
+  }
+
   const staticEntry =
     "staticEntry" in collected ? collected.staticEntry : undefined;
   try {

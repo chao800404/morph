@@ -224,11 +224,13 @@ describe("planNativeStartBuild", () => {
       "NATIVE_WRANGLER_CONFIG",
     ],
     [
+      // D1, R2, KV, send_email and rate limits are a site's own resources
+      // since the theme-owned bindings plan (2026-12-17); a queue is not.
       "a binding Morph cannot map yet",
       {
         "wrangler.jsonc": WRANGLER.replace(
           '"name": "shop",',
-          '"name": "shop", "d1_databases": [{ "binding": "DB" }],',
+          '"name": "shop", "queues": { "producers": [{ "binding": "Q", "queue": "q" }] },',
         ),
       },
       "NATIVE_BINDINGS_UNMAPPED",

@@ -279,9 +279,11 @@ console.log(JSON.stringify({
 describe("refusals the native build makes, made by the preview too (c)", () => {
   it.each([
     [
-      "a routes key",
-      '{ "name": "x", "compatibility_date": "2025-09-02", "routes": ["example.com/*"] }',
-      /^NATIVE_ROUTE_CLAIM: /,
+      // routes are ignored with a notice since the theme-owned bindings
+      // plan (2026-12-17); a cron trigger is still refused.
+      "a triggers key",
+      '{ "name": "x", "compatibility_date": "2025-09-02", "triggers": { "crons": ["0 * * * *"] } }',
+      /^NATIVE_WRANGLER_SETTING_UNSUPPORTED: /,
     ],
     [
       "wrangler.toml beside wrangler.jsonc",

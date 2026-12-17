@@ -29,6 +29,7 @@ import {
   NATIVE_WRANGLER_CONFIG_PATH,
   checkNativeWranglerConfig,
   collectNativeCloudflareArtifact,
+  declareNativeWranglerSiteBindings,
   isIgnoredNativeProjectFile,
   nativeProjectFileWarnings,
   planNativeWranglerConfig,
@@ -40,6 +41,9 @@ import {
   type NativeThemeBuildPlan,
 } from "./cloudflare-native-build";
 import { configDeclaresViteProxy } from "./config-source";
+import { parseJsonc } from "./jsonc";
+import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
+import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import {
   NATIVE_ADAPTER_CALLS_PATH,
   NATIVE_ADAPTER_REFUSAL_PATH,
@@ -229,6 +233,8 @@ export function planNativeStartBuild(
   if (proxy.length > 0) {
     warnings.push(proxyInactiveWarning(viteConfigs[0]!, proxy));
   }
+  // Routing settings the author's wrangler.jsonc sets, ignored (plan §3 c).
+  warnings.push(...(wrangler.notices ?? []));
 
   return {
     ok: true,
@@ -420,5 +426,48 @@ export async function collectNativeStartArtifact(
       publicDir: sdk.publicDir,
     }),
   };
-  return { ...artifact, metadata: { nativeProof } };
+  const siteBindings = nativeStartSiteBindings(files);
+  return {
+    ...artifact,
+    metadata: {
+      nativeProof,
+      ...(siteBindings ? { siteBindings } : {}),
+    },
+  };
+}
+
+/**
+ * The site binding declaration of a native Start build, read from the
+ * author's Wrangler config among the build's input files (the copy the build
+ * read carries none, so the emitted config cannot say). The plan already
+ * held the file to the contract; a file that no longer reads, or a
+ * declaration that no longer passes, refuses the artifact.
+ */
+function nativeStartSiteBindings(
+  files: ReadonlyArray<Readonly<{ path: string; content: string }>>,
+): SiteBindingDeclaration | null {
+  const file = files.find(
+    (candidate) =>
+      candidate.path === "wrangler.jsonc" || candidate.path === "wrangler.json",
+  );
+  if (!file) return null;
+  let config: unknown;
+  try {
+    config = parseJsonc(file.content);
+  } catch {
+    config = null;
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error(
+      `NATIVE_WRANGLER_CONFIG: ${file.path} could not be read when the artifact was collected.`,
+    );
+  }
+  const site = declareNativeWranglerSiteBindings(
+    config as Record<string, unknown>,
+    file.path,
+  );
+  if (!site.ok) throw new Error(site.message);
+  return isEmptySiteBindingDeclaration(site.declaration)
+    ? null
+    : site.declaration;
 }

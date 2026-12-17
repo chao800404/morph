@@ -15,7 +15,9 @@ export type ThemeWorkerDeploymentFailureReason =
   | "ARTIFACT_UNREADABLE"
   | "UPLOAD_REJECTED"
   | "DEPLOY_TIMEOUT"
-  | "DEPLOY_ERROR";
+  | "DEPLOY_ERROR"
+  /** A secret the build declares has no value; nothing was deployed. */
+  | "SITE_SECRET_MISSING";
 
 export type ThemeWorkerDeploymentResult =
   | {

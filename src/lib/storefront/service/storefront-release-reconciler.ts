@@ -17,6 +17,11 @@ import type {
   ThemeWorkerDeploymentFailureReason,
 } from "./theme-worker-deployer.types";
 import { deployerUploadsPlan } from "./theme-worker-deployer.types";
+import { readManifestSiteBindings } from "../site-bindings/site-binding-admission";
+import type {
+  ResolvedSiteBinding,
+  SiteBindingDeclaration,
+} from "../site-bindings/site-binding-types";
 
 /**
  * Path of the Worker config the build toolchain generates inside the artifact.
@@ -146,6 +151,19 @@ export type ReleaseReconcilerPorts = Readonly<{
    * only guarded at the pointer flip. See `deployment-lease.ts`.
    */
   deploymentLease?: DeploymentLeasePorts;
+  /**
+   * Resolves (and, the first time, provisions) the storefront's own
+   * resources for the bindings a build declares, in the publish environment
+   * (site-bindings provisioning; theme-owned bindings plan §3 a, b). Throws
+   * when a binding cannot be mapped or is denied; nothing is deployed then.
+   * Absent, a build that declares a binding is refused at the plan
+   * (`SITE_BINDING_UNMAPPED`), never deployed without it.
+   */
+  resolveSiteBindings?(args: {
+    storefrontId: string;
+    environment: "publish";
+    declaration: SiteBindingDeclaration;
+  }): Promise<readonly ResolvedSiteBinding[]>;
   /**
    * Records the build the Theme Worker now runs.
    *
@@ -378,6 +396,40 @@ export type ReleaseDeploymentOutcome =
     };
 
 /**
+ * The resources resolved for the bindings a release's build declares, or
+ * `null` when it declares none (or the declaration is unreadable: the plan
+ * refuses that itself). A resolver failure is reported by message only.
+ */
+async function resolveSiteBindingsForRelease(
+  ports: Pick<ReleaseReconcilerPorts, "resolveSiteBindings">,
+  storefrontId: string,
+  manifest: unknown,
+): Promise<{ resolved: readonly ResolvedSiteBinding[] } | { failure: string } | null> {
+  const declaration = readManifestSiteBindings(
+    manifest as { siteBindings?: unknown } | null,
+  );
+  if (!declaration || "ok" in declaration) return null;
+  if (declaration.bindings.length === 0) return null;
+  if (!ports.resolveSiteBindings) return null;
+  try {
+    return {
+      resolved: await ports.resolveSiteBindings({
+        storefrontId,
+        environment: "publish",
+        declaration,
+      }),
+    };
+  } catch (error) {
+    return {
+      failure:
+        error instanceof Error
+          ? error.message
+          : "SITE_BINDING_UNMAPPED: The site's resources could not be resolved.",
+    };
+  }
+}
+
+/**
  * Deploys one release's immutable artifact as the storefront's Theme Worker.
  *
  * It only transports bytes: activation state is never read or written here, so
@@ -387,7 +439,10 @@ export type ReleaseDeploymentOutcome =
 export async function deployReleaseArtifact(args: {
   releaseId: string;
   deployer: ThemeWorkerDeployer;
-  ports: Pick<ReleaseReconcilerPorts, "getRelease" | "getBuild">;
+  ports: Pick<
+    ReleaseReconcilerPorts,
+    "getRelease" | "getBuild" | "resolveSiteBindings"
+  >;
   r2Bucket?: R2BucketLike;
 }): Promise<ReleaseDeploymentOutcome> {
   const release = await args.ports.getRelease(args.releaseId);
@@ -459,11 +514,25 @@ export async function deployReleaseArtifact(args: {
     };
   }
 
+  const siteBindings = await resolveSiteBindingsForRelease(
+    args.ports,
+    release.storefrontId,
+    build.manifestJson,
+  );
+  if (siteBindings && "failure" in siteBindings) {
+    return {
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: "SITE_BINDING_UNMAPPED",
+      message: siteBindings.failure,
+    };
+  }
   const planned = planThemeWorkerDeployment({
     target: "production",
     storefrontId: release.storefrontId,
     manifest: build.manifestJson as CanonicalThemeBuildManifest,
     workerConfig,
+    ...(siteBindings ? { siteBindings: siteBindings.resolved } : {}),
   });
   if (!planned.success) {
     return {
@@ -758,11 +827,25 @@ async function activateReleaseWithDeploymentUnsynchronised(
     };
   }
 
+  const siteBindings = await resolveSiteBindingsForRelease(
+    args.ports,
+    release.storefrontId,
+    build.manifestJson,
+  );
+  if (siteBindings && "failure" in siteBindings) {
+    return {
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: "SITE_BINDING_UNMAPPED",
+      message: siteBindings.failure,
+    };
+  }
   const planned = planThemeWorkerDeployment({
     target: "production",
     storefrontId: release.storefrontId,
     manifest: build.manifestJson as CanonicalThemeBuildManifest,
     workerConfig,
+    ...(siteBindings ? { siteBindings: siteBindings.resolved } : {}),
   });
   if (!planned.success) {
     return {

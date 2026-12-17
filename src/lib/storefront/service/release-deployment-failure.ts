@@ -44,6 +44,12 @@ const EXPLANATIONS: Record<ReleaseDeploymentFailureCode, string> = {
   UPLOAD_REJECTED: "Cloudflare rejected the upload",
   DEPLOY_TIMEOUT: "the deployment timed out",
   DEPLOY_ERROR: "the deployment failed unexpectedly",
+  SITE_BINDING_UNMAPPED:
+    "a resource the site declares (D1, R2, KV, mail or rate limit) has no resource of its own yet; see Settings > Site resources",
+  SITE_BINDING_INVALID:
+    "the site's declared resources do not match what Morph resolved for it",
+  SITE_SECRET_MISSING:
+    "a secret the site declares has no value; set it in Settings and publish again",
 };
 
 /** Codes that a retry cannot fix: the build itself has to change. */
@@ -56,6 +62,7 @@ const BUILD_SHAPE_CODES = new Set<ReleaseDeploymentFailureCode>([
   "NATIVE_PROOF_MISSING",
   "NATIVE_HTML_ASSET_UNAVAILABLE",
   "CONFLICTING_COMPATIBILITY_FLAG",
+  "SITE_BINDING_INVALID",
 ]);
 
 function isCode(value: unknown): value is ReleaseDeploymentFailureCode {
