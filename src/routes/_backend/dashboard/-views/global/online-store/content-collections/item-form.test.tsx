@@ -514,14 +514,25 @@ describe("CollectionItemForm", () => {
     fireEvent.click(screen.getByTestId("collection-item-delete"));
     expect(fns.deleteCollectionItem).not.toHaveBeenCalled();
     const dialog = await screen.findByTestId("collection-item-delete-dialog");
-    // What it costs is said before it is done.
-    expect(dialog.textContent).toContain("無法復原");
-    expect(dialog.textContent).toContain("slug");
+    // What it does is said before it is done: to the trash, slug freed.
+    expect(dialog.textContent).toContain("垃圾桶");
+    expect(dialog.textContent).toContain("網址代稱「a」會立刻釋出");
     fireEvent.click(screen.getByTestId("collection-item-delete-confirm"));
     await waitFor(() =>
       expect(fns.deleteCollectionItem).toHaveBeenCalledWith({
         data: { id: item().id, expectedDraftVersion: 3 },
       }),
+    );
+  });
+
+  it("shows an item in the trash read-only, and closes back to the trash", () => {
+    renderForm(item({ status: "archived" }));
+    expect(screen.getByText("這個項目在垃圾桶中")).toBeTruthy();
+    expect(screen.queryByTestId("collection-item-save")).toBeNull();
+    expect(screen.queryByTestId("collection-item-delete")).toBeNull();
+    fireEvent.click(screen.getByText("關閉"));
+    expect(fns.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ search: { collection: "cases", trash: true } }),
     );
   });
 

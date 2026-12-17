@@ -48,6 +48,7 @@ describe("the content collections route's URL state", () => {
       }),
     ).toEqual({
       collection: "cases",
+      trashed: false,
       query: "案例",
       sortBy: "slug",
       sortOrder: "asc",
@@ -56,12 +57,28 @@ describe("the content collections route's URL state", () => {
     });
     expect(normalizeCollectionItemListParams({ collection: "cases" })).toEqual({
       collection: "cases",
+      trashed: false,
       query: undefined,
       sortBy: "updatedAt",
       sortOrder: "desc",
       page: 1,
       limit: 20,
     });
+  });
+
+  it("reads the trash from the URL, keyed apart from the list", () => {
+    expect(
+      dashboardSearchSchema.parse({ collection: "cases", trash: true }),
+    ).toEqual({ collection: "cases", trash: true });
+    const list = normalizeCollectionItemListParams({ collection: "cases" })!;
+    const trash = normalizeCollectionItemListParams({
+      collection: "cases",
+      trash: true,
+    })!;
+    expect(trash.trashed).toBe(true);
+    expect(contentCollectionQueries.list(trash).queryKey).not.toEqual(
+      contentCollectionQueries.list(list).queryKey,
+    );
   });
 
   it("keys each collection's list apart, under one root", () => {

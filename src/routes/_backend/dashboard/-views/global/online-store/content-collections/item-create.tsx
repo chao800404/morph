@@ -18,6 +18,7 @@ export default function CollectionItemCreate() {
     ...contentCollectionQueries.list(
       params ?? {
         collection: "",
+        trashed: false,
         sortBy: "updatedAt",
         sortOrder: "desc",
         page: 1,

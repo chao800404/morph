@@ -5,6 +5,7 @@ import {
   COLLECTION_FIELD_UNPROVEN,
   COLLECTION_ITEM_CONFLICT,
   COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
+  COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_SCHEMA_GENERATION_MISMATCH,
   COLLECTION_SOURCE_GENERATION_MISMATCH,
@@ -32,6 +33,8 @@ const spies = vi.hoisted(() => ({
   createItem: vi.fn(),
   saveItem: vi.fn(),
   unpublishItem: vi.fn(),
+  restoreItem: vi.fn(),
+  purgeItem: vi.fn(),
   deleteRemovedCollection: vi.fn(),
   designEntry: vi.fn(),
   updateItemFields: vi.fn(),
@@ -141,6 +144,8 @@ const writes = {
   },
   unpublishCollectionItem: { id: ITEM, expectedDraftVersion: 1 },
   deleteCollectionItem: { id: ITEM, expectedDraftVersion: 1 },
+  restoreCollectionItem: { id: ITEM, expectedDraftVersion: 1 },
+  purgeCollectionItem: { id: ITEM, expectedDraftVersion: 1 },
   deleteRemovedContentCollection: {
     collection: "cases",
     confirmation: "cases",
@@ -167,6 +172,12 @@ beforeEach(() => {
   spies.createItem.mockResolvedValue({ id: ITEM, version: 1 });
   spies.saveItem.mockResolvedValue({ id: ITEM, version: 2 });
   spies.unpublishItem.mockResolvedValue({ id: ITEM, kind: "unpublished" });
+  spies.restoreItem.mockResolvedValue({
+    id: ITEM,
+    status: "draft",
+    version: 1,
+  });
+  spies.purgeItem.mockResolvedValue({ id: ITEM });
   spies.deleteRemovedCollection.mockResolvedValue({ key: "cases" });
   spies.designEntry.mockResolvedValue({
     status: "read",
@@ -225,6 +236,8 @@ describe("authorization", () => {
         spies.createItem,
         spies.saveItem,
         spies.unpublishItem,
+        spies.restoreItem,
+        spies.purgeItem,
         spies.deleteRemovedCollection,
       ]) {
         expect(spy).not.toHaveBeenCalled();
@@ -257,6 +270,9 @@ describe("input", () => {
     ["saveCollectionItem", { id: ITEM, slug: "a", data: {} }],
     ["unpublishCollectionItem", { id: ITEM }],
     ["deleteCollectionItem", { id: ITEM, expectedDraftVersion: 0 }],
+    ["restoreCollectionItem", { id: ITEM }],
+    ["restoreCollectionItem", { id: ITEM, expectedDraftVersion: 1, slug: "" }],
+    ["purgeCollectionItem", { id: "not-an-id", expectedDraftVersion: 1 }],
     ["createCollectionItem", { collection: "bad key", slug: "a", data: {} }],
     ["listCollectionItems", { collection: "" }],
   ])(
@@ -332,6 +348,66 @@ describe("answers", () => {
       message: "Bad value",
       errors: { title: ["no"] },
     });
+  });
+
+  it("lists the trash only when asked for it", async () => {
+    await call(fns.listCollectionItems, { collection: "cases" });
+    expect(spies.listItems.mock.calls[0]?.[1]).toMatchObject({
+      trashed: false,
+    });
+    await call(fns.listCollectionItems, { collection: "cases", trashed: true });
+    expect(spies.listItems.mock.calls[1]?.[1]).toMatchObject({ trashed: true });
+  });
+
+  it("restores as the session's user, with the slug only when one was chosen", async () => {
+    await call(fns.restoreCollectionItem, {
+      ...writes.restoreCollectionItem,
+      createdBy: "someone-else",
+    });
+    expect(spies.restoreItem).toHaveBeenCalledWith("storefront-1", {
+      id: ITEM,
+      expectedDraftVersion: 1,
+      createdBy: "session-user",
+    });
+    await call(fns.restoreCollectionItem, {
+      ...writes.restoreCollectionItem,
+      slug: "a-2",
+    });
+    expect(spies.restoreItem.mock.calls[1]?.[1]).toMatchObject({ slug: "a-2" });
+    await call(fns.purgeCollectionItem, writes.purgeCollectionItem);
+    expect(spies.purgeItem).toHaveBeenCalledWith("storefront-1", {
+      id: ITEM,
+      expectedDraftVersion: 1,
+    });
+  });
+
+  it("answers a restore whose slug was taken with its own code, and a stale one as a conflict", async () => {
+    spies.restoreItem.mockRejectedValue(
+      new CollectionRefusal(COLLECTION_ITEM_RESTORE_SLUG_TAKEN, "taken", {
+        slug: ["choose another"],
+      }),
+    );
+    await expect(
+      call(fns.restoreCollectionItem, writes.restoreCollectionItem),
+    ).resolves.toMatchObject({
+      success: false,
+      error: COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
+      errors: { slug: ["choose another"] },
+    });
+    for (const [fn, spy] of [
+      [fns.restoreCollectionItem, spies.restoreItem],
+      [fns.purgeCollectionItem, spies.purgeItem],
+    ] as const) {
+      spy.mockRejectedValue(
+        new CollectionWriteError(COLLECTION_ITEM_DRAFT_VERSION_MISMATCH, "x"),
+      );
+      await expect(
+        call(fn, writes.restoreCollectionItem),
+      ).resolves.toMatchObject({
+        success: false,
+        error: COLLECTION_ITEM_CONFLICT,
+      });
+    }
   });
 
   it("keeps any other failure generic", async () => {

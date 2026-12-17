@@ -31,6 +31,7 @@ import {
   getCollectionItemInputSchema,
   listCollectionItemsInputSchema,
   readCollectionEntryForDesignInputSchema,
+  restoreCollectionItemInputSchema,
   saveCollectionItemInputSchema,
   updateCollectionItemFieldsInputSchema,
 } from "@/lib/validations/storefront-collection";
@@ -286,6 +287,62 @@ export const deleteCollectionItem = createServerFn({ method: "POST" })
         error,
         "DELETE_FAILED",
         "Failed to delete item",
+      );
+    }
+  });
+
+/**
+ * Takes an item out of the trash. A slug taken meanwhile is answered as
+ * `COLLECTION_ITEM_RESTORE_SLUG_TAKEN`; the admin sends the restore again
+ * with the slug they chose.
+ */
+export const restoreCollectionItem = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(restoreCollectionItemInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const result = await storefrontCollectionService.restoreItem(
+        storefront.id,
+        { ...input.data, createdBy: context.user.id },
+      );
+      return ok("項目已還原", result);
+    } catch (error) {
+      return answer(
+        "Restore collection item error",
+        error,
+        "UPDATE_FAILED",
+        "無法還原項目",
+      );
+    }
+  });
+
+/** Deletes an item in the trash for good. */
+export const purgeCollectionItem = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    parseInput(collectionItemActionInputSchema, data),
+  )
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      const storefront = await storefrontPageDal.activeStorefront();
+      if (!storefront) return noStorefront();
+      const result = await storefrontCollectionService.purgeItem(
+        storefront.id,
+        input.data,
+      );
+      return ok("項目已永久刪除", result);
+    } catch (error) {
+      return answer(
+        "Purge collection item error",
+        error,
+        "DELETE_FAILED",
+        "無法永久刪除項目",
       );
     }
   });

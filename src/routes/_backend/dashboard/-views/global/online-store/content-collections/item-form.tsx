@@ -170,15 +170,20 @@ export function CollectionItemForm({
   const navigate = useNavigate();
   // Back to this collection's list. The shared close goes to the parent
   // path alone, which would drop `?collection=` and land on the chooser.
+  // An item in the trash was opened from there, and closes back to it.
+  const inTrash = item?.status === "archived";
   const close = useCallback(
     () =>
       void navigate({
         to: "/dashboard/$slug",
         params: { slug: CONTENT_COLLECTIONS_SLUG },
-        search: { collection: entry.key },
+        search: {
+          collection: entry.key,
+          ...(inTrash ? { trash: true } : {}),
+        },
         replace: true,
       }),
-    [navigate, entry.key],
+    [navigate, entry.key, inTrash],
   );
   useCloseOnEscape(close);
   const declaration = entry.declaration;
@@ -463,10 +468,9 @@ export function CollectionItemForm({
           ) : null}
           {item?.status === "archived" ? (
             <Alert variant="muted">
-              <AlertTitle>這個項目已刪除</AlertTitle>
+              <AlertTitle>這個項目在垃圾桶中</AlertTitle>
               <AlertDescription>
-                它只能檢視，不能再編輯，目前也無法復原。它的 slug
-                仍由這筆已刪除的項目保留，新項目請使用不同的 slug。
+                它只能檢視，不能編輯。到這個集合的垃圾桶可以還原或永久刪除它。它的網址代稱已釋出，可由其他項目使用。
               </AlertDescription>
             </Alert>
           ) : null}
@@ -595,19 +599,18 @@ export function CollectionItemForm({
               刪除{entry.label}「{base?.slug}」？
             </AlertDialogTitle>
             <AlertDialogDescription>
-              刪除後無法復原，也不能再編輯這個項目。
+              項目會移到垃圾桶，之後可以從垃圾桶還原或永久刪除。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <ul className="list-disc space-y-1 pl-4 text-sm text-muted-foreground">
             <li>
-              slug「{base?.slug}
-              」會由這筆已刪除的項目保留，之後不能再用同一個 slug
-              新增項目。想沿用這個 slug，請改用「下架」或直接編輯這個項目。
+              網址代稱「{base?.slug}
+              」會立刻釋出，其他項目可以使用。還原時若已被使用，需要為這個項目輸入新的網址代稱。
             </li>
             {marked || live ? (
               <li>
                 這個項目{live ? "目前在線上" : "已標記為發布"}
-                ：刪除只是標記，發布整站後才會從線上移除。
+                ：刪除只是標記，發布整站後才會從線上移除。還原後也需要重新發布。
               </li>
             ) : null}
           </ul>

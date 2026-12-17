@@ -19,7 +19,6 @@ import type {
 import {
   COLLECTION_ENTRY_UNPROVEN,
   COLLECTION_FIELD_UNPROVEN,
-  COLLECTION_ITEM_ARCHIVED,
   COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
   COLLECTION_READ_ONLY,
   COLLECTION_SOURCE_STALE,
@@ -517,9 +516,10 @@ describe("the Design write of one entry", () => {
       expectedDraftVersion: a.version,
       createdBy: "merchant",
     });
+    // In the trash it holds no slug: the address has no item.
     expect(
       (await refusal(write("/works/a", { title: "x" }, a.version))).code,
-    ).toBe(COLLECTION_ITEM_ARCHIVED);
+    ).toBe("NOT_FOUND");
   });
 
   it("refuses a stale source generation, before and inside the batch", async () => {

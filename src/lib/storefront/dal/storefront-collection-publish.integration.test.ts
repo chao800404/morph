@@ -1105,6 +1105,122 @@ describe("rollback and collection items", () => {
     expect(await slugs(site)).toEqual(["a"]);
   });
 
+  const restoreItem = async (site: Site, id: string) =>
+    itemDal.restoreItem({
+      id,
+      basis: site.basis,
+      expectedDraftVersion: await draftVersion(site, id),
+      createdBy: "merchant",
+    });
+  const purgeItem = async (site: Site, id: string) =>
+    itemDal.purgeItem({
+      id,
+      basis: site.basis,
+      expectedDraftVersion: await draftVersion(site, id),
+    });
+
+  it("takes a trashed item off the site with the next publish, and serves the item that took its slug", async () => {
+    const site = await seedSite();
+    const old = await createItem(site, "a");
+    await buildAndPublish(site);
+    const stale = await sealBuild(site);
+
+    await unpublishItem(site, old, true);
+    // The slug is free at once: a new item is published under it.
+    await createItem(site, "a", { data: { title: "NEW" } });
+    // The live site is untouched until the site is published, and a build
+    // sealed before the change is not what gets published (W8).
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "T-a" } },
+    ]);
+    await expect(publish(site, stale.buildId)).rejects.toThrow(
+      "PUBLISH_BUILD_CONTENT_MISMATCH",
+    );
+
+    const { publication } = await sealBuild(site);
+    expect(
+      publication.items
+        .filter((item) => item.itemType === "collection_item")
+        .map((item) => ({
+          old: item.contentId === old,
+          removed: item.metadata?.removed === true,
+        }))
+        .sort((left, right) => Number(left.old) - Number(right.old)),
+    ).toEqual([
+      { old: false, removed: false },
+      { old: true, removed: true },
+    ]);
+    await buildAndPublish(site);
+    expect(await liveCases(site)).toEqual([
+      { slug: "a", data: { title: "NEW" } },
+    ]);
+  });
+
+  it("does not put a restored item back on the site until it is published again", async () => {
+    const site = await seedSite();
+    const a = await createItem(site, "a");
+    await buildAndPublish(site);
+    await unpublishItem(site, a, true);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual([]);
+
+    await restoreItem(site, a);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual([]);
+
+    await saveItem(site, a, { publish: true });
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual(["a"]);
+  });
+
+  it("drops a purged item from the next publish, and still rolls back to a release that sealed it", async () => {
+    const site = await seedSite();
+    const a = await createItem(site, "a");
+    await createItem(site, "b");
+    const releaseA = await buildAndPublish(site);
+    const liveA = await liveCases(site);
+    const stale = await sealBuild(site);
+
+    // Deleted and purged before any site publish shipped the delete.
+    await unpublishItem(site, a, true);
+    await purgeItem(site, a);
+    expect(await liveCases(site)).toEqual(liveA);
+    await expect(publish(site, stale.buildId)).rejects.toThrow(
+      "PUBLISH_BUILD_CONTENT_MISMATCH",
+    );
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual(["b"]);
+
+    // The older release still validates and reads what it sealed: the
+    // purged item's revision is stored, though the admin no longer has it.
+    await rollbackTo(site, releaseA.releaseId);
+    expect(await liveCases(site)).toEqual(liveA);
+    expect(await itemDal.findItem(a, site.storefrontId)).toBeNull();
+
+    // A rollback restores the site only. The next publish is made from the
+    // admin's data, which no longer has the item.
+    await buildAndPublish(site);
+    expect(await slugs(site)).toEqual(["b"]);
+  });
+
+  it("does not count trashed or purged items toward the published limit", async () => {
+    const site = await seedSite();
+    const ids: string[] = [];
+    for (let index = 0; index <= COLLECTION_PUBLISHED_ITEM_LIMIT; index += 1) {
+      ids.push(await createItem(site, `item-${index}`));
+    }
+    const overLimit = await sealBuild(site);
+    await expect(publish(site, overLimit.buildId)).rejects.toThrow(
+      "COLLECTION_PUBLISHED_LIMIT_EXCEEDED",
+    );
+    await unpublishItem(site, ids[0]!, true);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toHaveLength(COLLECTION_PUBLISHED_ITEM_LIMIT);
+    await purgeItem(site, ids[0]!);
+    await buildAndPublish(site);
+    expect(await slugs(site)).toHaveLength(COLLECTION_PUBLISHED_ITEM_LIMIT);
+  }, 120_000);
+
   it("refuses to read one file of a revision whose manifest is corrupt, as materialising it does", async () => {
     const site = await seedSite();
     const bytes = new TextEncoder().encode(DECLARATION);

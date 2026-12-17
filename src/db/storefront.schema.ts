@@ -461,9 +461,11 @@ export const storefrontCollectionItems = sqliteTable(
     ...timestamps,
   },
   (table) => [
+    // An item in the trash (`archived`) holds no slug: deleting an item
+    // frees its slug for another, and a restore meets this index again.
     uniqueIndex("storefront_collection_items_active_slug_key_unique")
       .on(table.collectionId, table.slugKey)
-      .where(sql`${table.deletedAt} IS NULL`),
+      .where(sql`${table.deletedAt} IS NULL AND ${table.status} <> 'archived'`),
     index("storefront_collection_items_collection_status_idx").on(
       table.collectionId,
       table.status,

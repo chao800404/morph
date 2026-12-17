@@ -39,7 +39,17 @@ export const COLLECTION_NOT_FOUND = "COLLECTION_NOT_FOUND";
 /** Answer: the item is published and its slug changes; confirm first. */
 export const COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED =
   "COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED";
+/** Answer: the item is in the trash; it is restored before it is edited. */
 export const COLLECTION_ITEM_ARCHIVED = "COLLECTION_ITEM_ARCHIVED";
+/** Answer: a restore or a permanent delete of an item not in the trash. */
+export const COLLECTION_ITEM_NOT_TRASHED = "COLLECTION_ITEM_NOT_TRASHED";
+/**
+ * Answer: the slug of the item being restored was taken while it was in the
+ * trash. Nothing was restored and nothing is renamed for the author: the
+ * restore is sent again with the slug they choose.
+ */
+export const COLLECTION_ITEM_RESTORE_SLUG_TAKEN =
+  "COLLECTION_ITEM_RESTORE_SLUG_TAKEN";
 export const COLLECTION_ITEM_NOT_PUBLISHED = "COLLECTION_ITEM_NOT_PUBLISHED";
 
 /**

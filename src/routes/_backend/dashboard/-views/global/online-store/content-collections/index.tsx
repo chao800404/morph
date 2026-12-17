@@ -28,7 +28,7 @@ import {
 } from "@queries/content-collection.queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { Plus } from "lucide-react";
+import { ArrowLeft, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -38,10 +38,13 @@ import {
   liveVersionText,
   PublishSiteLink,
 } from "./collection-shared";
+import { useCollectionTrash } from "./collection-trash";
 
 /**
  * Every content collection of the Theme, at one route:
- * `/dashboard/content-collections?collection=<name>`.
+ * `/dashboard/content-collections?collection=<name>`. `&trash=true` shows
+ * that collection's trash: the items deleted from it, to restore or to
+ * delete for good.
  *
  * `collection` is URL state the server judges against the Theme's
  * declaration. Without it, or with a name the Theme does not have, this page
@@ -51,7 +54,9 @@ export default function ContentCollections() {
   const search = useSearch({ strict: false }) as DashboardSearch;
   const params = normalizeCollectionItemListParams(search);
   return params ? (
-    <CollectionItems key={params.collection} />
+    <CollectionItems
+      key={`${params.collection}:${params.trashed ? "trash" : "list"}`}
+    />
   ) : (
     <CollectionChooser />
   );
@@ -153,6 +158,9 @@ function CollectionItems() {
   const entry = listed?.collection ?? null;
   const declaration = entry?.declaration ?? null;
   const writable = entry?.state.kind === "ready";
+  const trashed = params.trashed;
+  const label = entry?.label ?? params.collection;
+  const trash = useCollectionTrash(label);
 
   const columns = useMemo<
     DataTableColumn<StorefrontCollectionItemSummaryDTO>[]
@@ -194,11 +202,12 @@ function CollectionItems() {
       },
       {
         key: "updatedAt",
-        header: "更新時間",
+        // A deleted item is not written again until it leaves the trash.
+        header: trashed ? "刪除時間" : "更新時間",
         cell: (row) => new Date(row.updatedAt).toLocaleDateString(),
       },
     ];
-  }, [declaration]);
+  }, [declaration, trashed]);
 
   const invalidate = useCallback(
     () =>
@@ -212,9 +221,12 @@ function CollectionItems() {
       void navigate({
         to: "/dashboard/$slug/$id/edit",
         params: { slug: CONTENT_COLLECTIONS_SLUG, id },
-        search: { collection: params.collection },
+        search: {
+          collection: params.collection,
+          ...(trashed ? { trash: true } : {}),
+        },
       }),
-    [navigate, params.collection],
+    [navigate, params.collection, trashed],
   );
 
   if (
@@ -227,10 +239,13 @@ function CollectionItems() {
 
   const rows = listed?.items ?? [];
   const pending = rows.some((row) => awaitsSitePublish(row.siteState));
-  const label = entry?.label ?? params.collection;
 
   return (
-    <div className="flex flex-col gap-4" data-testid="collection-items">
+    <div
+      className="flex flex-col gap-4"
+      data-testid="collection-items"
+      data-collection-view={trashed ? "trash" : "list"}
+    >
       {entry ? <CollectionStateNotice state={entry.state} /> : null}
       {pending ? (
         <Alert variant="muted" data-testid="collection-pending-publish">
@@ -247,21 +262,44 @@ function CollectionItems() {
         </Alert>
       ) : null}
       <DataTableCard
-        label={label}
+        label={trashed ? `${label}的垃圾桶` : label}
         description={
-          declaration?.path
-            ? `每個項目顯示在 ${declaration.path}`
-            : "Theme 宣告的內容集合。"
+          trashed
+            ? "已刪除的項目。可以還原，或永久刪除；它們的網址代稱已釋出，可由其他項目使用。"
+            : declaration?.path
+              ? `每個項目顯示在 ${declaration.path}`
+              : "Theme 宣告的內容集合。"
         }
         headerActions={
           <div className="flex items-center gap-2">
-            {entry?.state.kind === "removed" ? (
+            <Button variant="cardHeader" size="xs" className="gap-2" asChild>
+              <Link
+                to="/dashboard/$slug"
+                params={{ slug: CONTENT_COLLECTIONS_SLUG }}
+                search={
+                  trashed
+                    ? { collection: params.collection }
+                    : { collection: params.collection, trash: true }
+                }
+                data-testid={
+                  trashed ? "collection-trash-back" : "collection-trash-open"
+                }
+              >
+                {trashed ? (
+                  <ArrowLeft className="size-4" />
+                ) : (
+                  <Trash2 className="size-4" />
+                )}
+                {trashed ? "返回列表" : "垃圾桶"}
+              </Link>
+            </Button>
+            {entry?.state.kind === "removed" && !trashed ? (
               <DeleteRemovedCollection
                 collection={params.collection}
                 label={label}
               />
             ) : null}
-            {writable ? (
+            {writable && !trashed ? (
               <Button
                 variant="form"
                 size="xs"
@@ -287,9 +325,13 @@ function CollectionItems() {
         isPending={query.isPending}
         errorMessage={result && !result.success ? result.message : null}
         onRetry={invalidate}
-        emptyTitle="還沒有項目"
+        emptyTitle={trashed ? "垃圾桶是空的" : "還沒有項目"}
         emptyDescription={
-          writable ? "新增這個集合的第一個項目。" : "這個集合目前沒有項目。"
+          trashed
+            ? "刪除的項目會先放在這裡。"
+            : writable
+              ? "新增這個集合的第一個項目。"
+              : "這個集合目前沒有項目。"
         }
         searchPlaceholder="以 slug 搜尋"
         sortOptions={[
@@ -298,15 +340,42 @@ function CollectionItems() {
           { value: "updatedAt", label: "更新時間" },
         ]}
         onRowClick={(row) => openItem(row.id)}
-        rowActions={(row) => [
-          {
-            label: writable ? "編輯" : "檢視",
-            icon: editActionIcon,
-            onSelect: () => openItem(row.id),
-          },
-        ]}
+        rowActions={(row) =>
+          trashed
+            ? [
+                {
+                  label: "檢視",
+                  icon: editActionIcon,
+                  onSelect: () => openItem(row.id),
+                },
+                ...(writable
+                  ? [
+                      {
+                        label: "還原",
+                        icon: <RotateCcw className="size-4" />,
+                        disabled: trash.busy,
+                        onSelect: () => trash.restore(row),
+                      },
+                      {
+                        label: "永久刪除",
+                        destructive: true,
+                        disabled: trash.busy,
+                        onSelect: () => trash.purge(row),
+                      },
+                    ]
+                  : []),
+              ]
+            : [
+                {
+                  label: writable ? "編輯" : "檢視",
+                  icon: editActionIcon,
+                  onSelect: () => openItem(row.id),
+                },
+              ]
+        }
         pagination={listed?.pagination}
       />
+      {trash.dialogs}
     </div>
   );
 }

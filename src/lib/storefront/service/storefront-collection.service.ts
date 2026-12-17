@@ -27,6 +27,8 @@ import {
   COLLECTION_ITEM_ARCHIVED,
   COLLECTION_ITEM_DRAFT_VERSION_MISMATCH,
   COLLECTION_ITEM_NOT_PUBLISHED,
+  COLLECTION_ITEM_NOT_TRASHED,
+  COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
   COLLECTION_ITEM_SLUG_CHANGE_UNCONFIRMED,
   COLLECTION_ITEM_SLUG_TAKEN,
   COLLECTION_NOT_FOUND,
@@ -35,6 +37,7 @@ import {
   COLLECTION_SOURCE_STALE_MESSAGE,
   COLLECTION_THEME_NOT_ACTIVE,
   CollectionWriteError,
+  collectionWriteErrorCode,
 } from "../collections/collection-write-errors";
 import {
   storefrontCollectionItemDal,
@@ -445,26 +448,29 @@ function slugOf(input: string) {
 }
 
 /**
- * A slug stays held by a deleted (archived) item: the row keeps its
- * `slug_key`, and v1 has no way to restore or purge it. The refusal says so
- * and what is left to do, instead of pointing at an item no list shows.
+ * Another item of the collection holds the slug. An item in the trash holds
+ * none (owner decision 2026-12-17): deleting an item frees its slug.
  */
-const slugTaken = (archived: boolean) =>
-  archived
-    ? new CollectionRefusal(
-        COLLECTION_ITEM_SLUG_TAKEN,
-        "A deleted item of this collection still holds this slug. A deleted item cannot be restored and its slug cannot be used again, so choose a different slug.",
-        {
-          slug: [
-            "This slug belongs to a deleted item and cannot be used again. Choose a different slug.",
-          ],
-        },
-      )
-    : new CollectionRefusal(
-        COLLECTION_ITEM_SLUG_TAKEN,
-        "Another item of this collection already uses this slug.",
-        { slug: ["Choose a slug no other item of this collection uses."] },
-      );
+const slugTaken = () =>
+  new CollectionRefusal(
+    COLLECTION_ITEM_SLUG_TAKEN,
+    "Another item of this collection already uses this slug.",
+    { slug: ["Choose a slug no other item of this collection uses."] },
+  );
+
+/**
+ * The slug of an item in the trash was taken since it was deleted. The
+ * admin chooses another; the server never picks one.
+ */
+const restoreSlugTaken = (slug: string) =>
+  new CollectionRefusal(
+    COLLECTION_ITEM_RESTORE_SLUG_TAKEN,
+    `另一個項目已經使用網址代稱「${slug}」。請為要還原的項目輸入新的網址代稱。`,
+    { slug: ["這個網址代稱已被其他項目使用，請輸入另一個。"] },
+  );
+
+const notTrashed = () =>
+  new CollectionRefusal(COLLECTION_ITEM_NOT_TRASHED, "這個項目不在垃圾桶中。");
 
 /** The site path of one item, when the declaration names where it is shown. */
 export function collectionItemPath(
@@ -787,6 +793,8 @@ export const storefrontCollectionService = {
     storefrontId: string,
     options: {
       collection: string;
+      /** The collection's trash instead of its list. */
+      trashed?: boolean;
       query?: string | null;
       sortBy: "slug" | "createdAt" | "updatedAt";
       sortOrder: "asc" | "desc";
@@ -807,6 +815,7 @@ export const storefrontCollectionService = {
     const listed = await storefrontCollectionItemDal.listItems({
       storefrontId,
       collectionId: row.id,
+      trashed: options.trashed,
       query: options.query,
       sortBy: options.sortBy,
       sortOrder: options.sortOrder,
@@ -853,7 +862,7 @@ export const storefrontCollectionService = {
       basis.collectionId,
       slug.slugKey,
     );
-    if (holder) throw slugTaken(holder.status === "archived");
+    if (holder) throw slugTaken();
     return storefrontCollectionItemDal.createItem({
       id: crypto.randomUUID(),
       basis,
@@ -896,7 +905,7 @@ export const storefrontCollectionService = {
         slug.slugKey,
         current.id,
       );
-      if (holder) throw slugTaken(holder.status === "archived");
+      if (holder) throw slugTaken();
       // Owner decision 2: the slug of a published item changes only after
       // the author saw the old and the new URL. The old URL stops working
       // with the next site publish; nothing redirects it.
@@ -937,6 +946,10 @@ export const storefrontCollectionService = {
    * Marks the item as unpublished (`archive: false`) or deletes it
    * (`archive: true`). Either leaves the live site as it is until the next
    * site publish.
+   *
+   * A deleted item is in the trash (owner decision 2026-12-17): listed
+   * there, its slug free for another item, until it is restored
+   * (`restoreItem`) or deleted for good (`purgeItem`).
    */
   async unpublishItem(
     storefrontId: string,
@@ -970,6 +983,78 @@ export const storefrontCollectionService = {
       );
     }
     return { id: current.id, kind: result.kind };
+  },
+
+  /**
+   * Takes an item out of the trash. It comes back as it was deleted, not
+   * marked as published: a restore changes nothing on the site, and the
+   * author publishes the item again when it should be there.
+   *
+   * When another item took its slug meanwhile the restore is refused with
+   * `COLLECTION_ITEM_RESTORE_SLUG_TAKEN` and is sent again with the `slug`
+   * the admin chose; the server never renames an item on its own.
+   */
+  async restoreItem(
+    storefrontId: string,
+    input: {
+      id: string;
+      expectedDraftVersion: number;
+      slug?: string;
+      createdBy: string;
+    },
+  ): Promise<{ id: string; status: "draft" | "unpublished"; version: number }> {
+    const current = await ownedItem(storefrontId, input.id);
+    if (current.status !== "archived") throw notTrashed();
+    const slug = slugOf(input.slug ?? current.slug);
+    const { basis } = await writable(storefrontId, current.collectionKey);
+    const holder = await storefrontCollectionItemDal.slugKeyTaken(
+      basis.collectionId,
+      slug.slugKey,
+      current.id,
+    );
+    if (holder) throw restoreSlugTaken(slug.slug);
+    let restored;
+    try {
+      restored = await storefrontCollectionItemDal.restoreItem({
+        id: current.id,
+        basis,
+        expectedDraftVersion: input.expectedDraftVersion,
+        ...(input.slug === undefined
+          ? {}
+          : { slug: { slug: slug.slug, slugKey: slug.slugKey } }),
+        createdBy: input.createdBy,
+      });
+    } catch (error) {
+      // The slug was taken between the check above and the batch.
+      if (collectionWriteErrorCode(error) === COLLECTION_ITEM_SLUG_TAKEN) {
+        throw restoreSlugTaken(slug.slug);
+      }
+      throw error;
+    }
+    if (!restored) throw new CollectionRefusal("NOT_FOUND", "Item not found");
+    return { id: current.id, ...restored };
+  },
+
+  /**
+   * Deletes an item in the trash for good. The admin has nothing of it
+   * afterwards and the next site publish carries nothing of it. Releases
+   * already made keep what they sealed, so a rollback still serves the site
+   * as it was; it does not bring the item back to the admin.
+   */
+  async purgeItem(
+    storefrontId: string,
+    input: { id: string; expectedDraftVersion: number },
+  ): Promise<{ id: string }> {
+    const current = await ownedItem(storefrontId, input.id);
+    if (current.status !== "archived") throw notTrashed();
+    const { basis } = await writable(storefrontId, current.collectionKey);
+    const purged = await storefrontCollectionItemDal.purgeItem({
+      id: current.id,
+      basis,
+      expectedDraftVersion: input.expectedDraftVersion,
+    });
+    if (!purged) throw new CollectionRefusal("NOT_FOUND", "Item not found");
+    return { id: current.id };
   },
 
   /**

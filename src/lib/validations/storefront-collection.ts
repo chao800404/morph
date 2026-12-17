@@ -39,6 +39,8 @@ const expectedDraftVersionSchema = z.number().int().min(1);
 
 export const listCollectionItemsInputSchema = z.object({
   collection: collectionKeySchema,
+  /** The collection's trash (deleted items) instead of its list. */
+  trashed: z.boolean().default(false),
   query: z.string().trim().max(200).nullish(),
   sortBy: z.enum(["slug", "createdAt", "updatedAt"]).default("updatedAt"),
   sortOrder: z.enum(["asc", "desc"]).default("desc"),
@@ -72,6 +74,14 @@ export const collectionItemActionInputSchema = z.object({
   id: z.uuid(),
   expectedDraftVersion: expectedDraftVersionSchema,
 });
+
+/**
+ * Takes an item out of the trash. `slug` is sent only after the server
+ * answered that the item's own slug was taken meanwhile: the one the admin
+ * typed for it.
+ */
+export const restoreCollectionItemInputSchema =
+  collectionItemActionInputSchema.extend({ slug: slugInputSchema.optional() });
 
 export const deleteCollectionInputSchema = z.object({
   collection: collectionKeySchema,
