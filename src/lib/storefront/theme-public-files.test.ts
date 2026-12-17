@@ -381,10 +381,13 @@ describe("checkThemePublicFiles", () => {
     });
   });
 
-  it("follows the build output caps: 5000 files, 300 MB, 25 MiB a file", () => {
+  // The total is the owner's decision of 2026-12-17: 1 GiB of binary files
+  // (a site of 3D models held 320 MB). The file count and one file's size
+  // still follow the build output's.
+  it("holds 5000 files, 1 GiB in all, 25 MiB a file", () => {
     expect(THEME_PUBLIC_LIMITS).toMatchObject({
       maxFiles: 5000,
-      maxTotalBytes: 300 * MB,
+      maxTotalBytes: 1024 * MB,
       maxFileBytes: 25 * MB,
     });
   });
@@ -411,8 +414,9 @@ describe("checkThemePublicFiles", () => {
         path: `public/h${i}.png`,
         size: 25 * MB,
       }));
-    expect(checkThemePublicFiles(heavy(12)).ok).toBe(true);
-    expect(checkThemePublicFiles(heavy(13))).toMatchObject({
+    // 1 GiB in all: 40 files of 25 MiB fit, 41 do not.
+    expect(checkThemePublicFiles(heavy(40)).ok).toBe(true);
+    expect(checkThemePublicFiles(heavy(41))).toMatchObject({
       ok: false,
       problems: [{ path: "public/", reason: "total-too-large" }],
     });

@@ -395,7 +395,9 @@ Morph 的產物格式、Build Preview、發布與回滾不分工具鏈。
 | `UNSUPPORTED_THEME_TOOLCHAIN` | lockfile 沒有安裝 `astro`，或平台固定的套件與所選工具鏈的版本不同（規則見 2.2.3；`@astrojs/compiler-rs` 只比對 minor） |
 | `THEME_DEPS_NOT_INSTALLED` | 有 lockfile 的 Theme 還沒建置過（或 lockfile 改了）就開 Live Preview：預覽容器沒有網路、不安裝套件。編輯器顯示一個按鈕，按下後建置一次（安裝並封存套件），成功後 Live Preview 自動重新啟動 |
 | `THEME_DEPS_ROOT_SCRIPT_UNSUPPORTED` | `package.json` 宣告了只有 `npm run` 會跑、`npm ci` 不會跑的腳本（例如 `prepreinstall`、`postprepublish`）。改名或併入原本的腳本（2.2.3） |
-| `THEME_DEPS_ARCHIVE_FAILED` | 套件裝好了，但封存寫不進儲存空間：建置失敗，不用沒有封存記錄的套件繼續建置。Theme 沒有問題，重新建置即可 |
+| `THEME_DEPS_ARCHIVE_FAILED` | 套件裝好了，但封存寫不進儲存空間，或儲存空間讀不到（manifest 或分段）：建置失敗，不用沒有封存記錄的套件繼續建置。Theme 沒有問題，重新建置即可 |
+| `THEME_DEPS_INTEGRITY_MISMATCH` | 已存的封存驗證不過。建置會重新安裝並取代它；只有取代輸給另一份同樣壞掉的封存，或在 Live Preview（不安裝）時才會看到這個代碼。重新建置即可 |
+| `THEME_BUILD_DEADLINE_EXCEEDED` | 整次建置超過 12 分鐘的總時限（低於 Queue consumer 的 15 分鐘）。重新建置；套件已封存時下一次會直接還原（2.2.3） |
 | `NATIVE_ROUTE_CLAIM` | `domains`、`routes` |
 | `NATIVE_BINDINGS_UNMAPPED` | `env` 宣告了資源綁定，或一個以上的 assets 綁定 |
 | `NATIVE_SECRET_UNMAPPED`／`NATIVE_VARS_UNMAPPED` | `env` 宣告了 secret／變數 |
@@ -440,11 +442,16 @@ Theme 都會遇到；Docker smoke 每個指令各開一個 shell，所以沒有�
 - 例外：巢狀的 `vite` 若裝在另一個固定套件底下（`node_modules/astro/node_modules/vite`、
   `node_modules/@astrojs/cloudflare/node_modules/vite`、`node_modules/@cloudflare/vite-plugin/node_modules/vite`）
   且版本不同，拒絕。那個固定套件會載入自己底下這一份，等於框架用了不是工具鏈的 Vite。
-- 巢狀的其他固定套件（`astro`、`@astrojs/cloudflare` 等）版本不同時仍然拒絕：同一次建置有兩份 Astro runtime
-  或兩份轉接器會讓渲染出錯。
+- 巢狀的其他固定套件（`astro`、`@astrojs/cloudflare` 等）一律拒絕，版本與工具鏈相同也一樣：同一次建置有兩份
+  Astro runtime 或兩份轉接器會讓渲染出錯，與版本無關。只有 `vite` 可以有巢狀的複本。
 - 以別名安裝也算同一個套件（`"astro-legacy": "npm:astro@7.3.0"`）。比對的名稱有三個來源：lockfile 的位置
   （`node_modules/<name>`）、該筆的 `name`、以及從 `resolved` 的 registry 網址讀出的套件名。任何一個是固定套件，
-  就套用上面的規則；任何一個是平台自己的套件（`@morph/sdk`），以 `THEME_DEPS_PLATFORM_PACKAGE` 拒絕。
+  就套用上面的規則；任何一個是平台自己的套件（`@morph/sdk`），以 `THEME_DEPS_PLATFORM_PACKAGE` 拒絕。別名不是
+  最上層那一份，所以固定套件的別名（`vite` 除外）即使版本相同也拒絕。判斷巢狀 `vite` 的持有者時同樣看這三個
+  名稱，持有者是固定套件的別名也算固定套件。
+- lockfile 沒有安裝 `@astrojs/cloudflare` 時，安裝計畫補上工具鏈的那一份（`suppliedPackages`）。Live Preview
+  的匯入檢查與安裝計畫用同一份清單：lockfile 的套件給 Theme 匯入；計畫補上的套件只給 Morph 自己的預覽 Worker
+  入口（`__morph_preview_worker.ts`）匯入，Theme 自己的檔案不能匯入它沒有安裝的套件。
 
 **封存寫不進去，建置就失敗。** 有儲存空間的建置只在封存的 manifest 寫入後才把安裝記為完成；容器裡已經有
 套件、但儲存空間沒有封存時（前一次建置封存失敗），這次建置先補存，補存失敗一樣以
@@ -461,8 +468,55 @@ Theme 都會遇到；Docker smoke 每個指令各開一個 shell，所以沒有�
   雜湊），再繼續建置。兩次建置因此用同一份套件。
 - 容器記錄的不只是 `installKey`，還有它持有的那份封存的雜湊。之後的建置若發現容器持有的與已存的 manifest
   不是同一份（或沒有記錄），以已存的封存取代，不只看 manifest 存不存在。
-- 沒有成為正式封存的那次 attempt 的分段留在 R2，沒有東西會讀它（目前不清理）。
+- 沒有成為正式封存的那次 attempt 的分段留在 R2，沒有東西會讀它，目前不清理（見下方「留在 R2 的孤兒分段」）。
 - 2026-12-17 之前的封存沒有 attempt，分段在 `theme-deps/v1/<installKey>/part-NNNNN`，仍然可以還原。
+
+**壞掉的封存由下一次建置換掉。** 已存的 manifest 驗證不過有三種情況：manifest 本身讀不出來；某個分段不見了，
+或不是 manifest 記錄的那一段（2026-12-17 之前兩次建置互相覆寫留下的「A 的 manifest 配 B 的分段」）；整份解開前
+的雜湊不符。以前這會讓同一份 lockfile 的每次建置和預覽永遠失敗。現在：
+
+- 建置（可以安裝）遇到驗證不過的封存：重新 `npm ci`，再以條件式寫入取代那一份 manifest。條件是「現在存的
+  仍然是我驗證過的那個版本」（R2 的 `etagMatches`，`readManifest` 會回傳 etag），所以不會蓋掉別的建置剛換好的。
+- 取代沒成功（別的建置先換了）：重新讀取並驗證現在那一份，只驗一次。通過就用它；還是不過就以
+  `THEME_DEPS_INTEGRITY_MISMATCH` 結束，不會無限重試。
+- 第一次寫入就輸給一份壞的 manifest 時也一樣：用自己剛存好的分段取代它一次。
+- Live Preview 不安裝也不取代，回 `THEME_DEPS_INTEGRITY_MISMATCH`；重新建置一次就會修好。
+- 儲存空間本身讀寫失敗（`readManifest`、`readPart`、寫入）一律回 `THEME_DEPS_ARCHIVE_FAILED`，不會丟出例外，
+  也不會因此取代任何東西：讀不到不等於壞掉。
+
+**留在 R2 的孤兒分段。** 兩種分段不會再被讀取：輸掉條件式寫入的那次 attempt 的分段，以及被取代的壞封存的
+分段（含 2026-12-17 之前直接放在 `theme-deps/v1/<installKey>/part-NNNNN` 的舊版分段）。Morph 目前不刪除它們，
+因為刪除需要先確定沒有任何 manifest 指向它，而 manifest 可能正在被另一個建置寫入。建議的做法（**尚未建立，
+需要另外決定**）：
+
+- 不能直接對 `theme-deps/v1/` 設 R2 lifecycle 到期規則：正式封存的分段也在同一個前綴下，到期會把還在用的
+  封存一起刪掉。
+- 可行的方向一：改成寫入時先放在暫存前綴（例如 `theme-deps/v1-pending/<installKey>/<attempt>/`），manifest 寫入
+  成功後再複製到正式前綴，然後只對暫存前綴設 lifecycle（例如 7 天到期）。代價是每份封存多一次複製。
+- 可行的方向二：定期工作列出每個 `installKey` 目錄，保留 manifest 的 `attempt` 那一組，刪除建立超過 N 天的
+  其他 attempt。需要處理「manifest 剛被取代」的競態，所以 N 要遠大於一次建置的時間。
+- 在決定之前，孤兒只佔儲存空間，不影響正確性。每次輸掉的競爭或一次取代，最多留下一份封存大小的分段
+  （上限 1200 MiB）。
+
+**建置有總時限。** 建置在 Queue consumer 裡執行，Cloudflare 限制一次 consumer 呼叫的實際時間為 15 分鐘
+（https://developers.cloudflare.com/queues/platform/limits/ ，「Consumer duration (wall clock time)」）。被平台
+切斷的建置不會被標成失敗：資料列停在「建置中」，重送的訊息看到它不是 queued 就略過，容器裡的 `npm ci` 繼續跑到
+容器閒置後休眠。所以 runner 自己先停：
+
+- 總時限 12 分鐘（`THEME_BUILD_DEADLINE_MS`），留 3 分鐘給 consumer 在 runner 前後做的事（讀原始碼與內容、
+  把產物從容器逐檔存到 R2、更新資料列）。
+- 每個步驟拿到的時間是「自己的上限」和「剩餘時間」取小：`npm ci` 20 分、封存 5 分、根目錄腳本 5 分、建置指令
+  10 分這些上限都保留，作用是偵測單一指令卡住；總時限管的是整體。
+- 用完時以 `THEME_BUILD_DEADLINE_EXCEEDED` 結束（中文訊息），容器銷毀，資料列標為失敗。
+- 還沒處理的部分：runner 回傳之後存放產物的時間不在這 12 分鐘內，也沒有自己的上限；已經卡在「建置中」的
+  資料列沒有回收機制。
+
+**二進位檔的額度與建置輸出。** `public/` 與 `src/` 的二進位檔合計上限是 1 GiB（2026-12-17 擁有者決定，原本
+300 MiB；單檔 25 MiB、5000 個檔不變）。建置輸出的上限仍是 300 MiB，但 Astro／Vite 會把 `public/` 原樣複製進
+輸出，這些位元組在上傳時已經算過額度，所以不再算進輸出：容器在建置後列出每個檔的 sha256 與大小，與某個二進位
+輸入完全相同的檔，每個輸入只扣一份。同樣內容的第二份複本、或任何其他檔案照常計入，所以 Theme 無法靠多寫檔案
+取得額外空間。因此一份產物最大是 300 MiB 加上二進位輸入的總量（上限 1324 MiB），Build Preview 接收產物的上限
+也是這個數字。
 
 **根目錄的 lifecycle 腳本必須可重複執行（idempotent）。** `preinstall`、`install`、`postinstall`、`prepublish`、
 `preprepare`、`prepare`、`postprepare` 依 `npm ci` 的順序在工作區執行，每次執行每個腳本只跑一次

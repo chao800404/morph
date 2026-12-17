@@ -33,7 +33,14 @@ export const THEME_PUBLIC_LIMITS = {
    * media library's, since both are held to the same rules.
    */
   maxSvgBytes: 2 * 1024 * 1024,
-  maxTotalBytes: 300 * 1024 * 1024,
+  /**
+   * All binary files of a Theme together, under public/ and src/. 1 GiB by
+   * the owner's decision of 2026-12-17 (it was 300 MiB, the build output's
+   * total; a site of 3D models held 320 MB). A build's copy of these files
+   * in its output is not counted against the output's own total
+   * (`admittedInputCopies`, compiler/theme-build-outputs.ts).
+   */
+  maxTotalBytes: 1024 * 1024 * 1024,
   maxFiles: 5000,
 } as const;
 

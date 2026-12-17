@@ -12,6 +12,13 @@ export type SandboxViteThemeBuildRunnerOptions = {
    * measured build times instead of near them.
    */
   maxDurationMs?: number;
+  /**
+   * The whole time of one build, from the runner's start to its result
+   * (default: `THEME_BUILD_DEADLINE_MS`, theme-build-deadline.ts, which sits
+   * under the platform's limit on the Queue consumer a build runs in). Every
+   * step gets the lesser of its own timeout and what is left.
+   */
+  deadlineMs?: number;
   /** Maximum number of virtual source files allowed (default: 200) */
   maxSourceFiles?: number;
   /** Maximum total size of input source files in bytes (default: 5MB) */
@@ -57,7 +64,7 @@ export const THEME_BUILD_OUTPUT_LIMITS = Object.freeze({
  * here as a number so what reads a build's artifact in a container need not
  * load the upload rules.
  */
-const THEME_BINARY_INPUT_MAX_BYTES = 300 * 1024 * 1024;
+const THEME_BINARY_INPUT_MAX_BYTES = 1024 * 1024 * 1024;
 
 /**
  * The most a build's artifact can be: its output, and one copy of each

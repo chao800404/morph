@@ -414,9 +414,9 @@ function stringMap(value: unknown): Record<string, string> {
  * The package a nested entry is installed inside:
  * `node_modules/@s/a/node_modules/b` is held by `@s/a`.
  */
-function lockedPackageHolder(key: string): string | null {
+function lockedPackageHolderKey(key: string): string | null {
   const at = key.lastIndexOf("/node_modules/");
-  return at < 0 ? null : lockedPackageName(key.slice(0, at));
+  return at < 0 ? null : key.slice(0, at);
 }
 
 /**
@@ -712,6 +712,16 @@ export function planThemeDependencyInstall(
     const locked = typeof entry.version === "string" ? entry.version : "";
     // The copy the Theme builds on. An alias is never it, wherever it sits.
     const topLevel = key === `node_modules/${name}`;
+    // One copy of each pinned package, at the top: a second copy of the
+    // framework, the adapter or a tool is refused at any version, the
+    // certified one included, because the build would hold two of it. Vite
+    // alone may be nested: packages carry their own, and it is judged below.
+    if (!topLevel && !NESTED_COPY_ALLOWED.has(name)) {
+      return refuse(
+        "UNSUPPORTED_THEME_TOOLCHAIN",
+        `package-lock.json installs a second copy of ${name} (${locked || "from another source"}, at ${key}), and a ${toolchain.framework} Theme is built with one ${name}: the ${certified} at node_modules/${name}. Remove whatever asks for the other copy, or make it use ${name} ${certified}; then write the lockfile again with ${RELOCK} and save package.json and package-lock.json together.`,
+      );
+    }
     const expected = `${REGISTRY_ORIGIN}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${certified}.tgz`;
     if (CERTIFIED_BY_MINOR.has(name)) {
       // Certified as a range (ROADMAP 1.6): any patch of the toolchain's
@@ -731,8 +741,17 @@ export function planThemeDependencyInstall(
       );
     }
     if (locked !== certified || entry.resolved !== expected) {
-      const holder = lockedPackageHolder(key);
-      if (holder && pinnedNames.has(holder) && NESTED_COPY_ALLOWED.has(name)) {
+      // The holder by every name it goes by: an alias of a pinned package
+      // holds its nested copy as that package does.
+      const holderKey = lockedPackageHolderKey(key);
+      const holder = holderKey ? lockedPackageName(holderKey) : null;
+      const pinnedHolder = holderKey
+        ? lockedPackageIdentities(
+            holderKey,
+            record(packages[holderKey]) ?? {},
+          ).find((identity) => pinnedNames.has(identity))
+        : undefined;
+      if (holder && pinnedHolder && NESTED_COPY_ALLOWED.has(name)) {
         return refuse(
           "UNSUPPORTED_THEME_TOOLCHAIN",
           `package-lock.json installs ${name} ${locked || "from another source"} inside "${holder}" (at ${key}), so "${holder}" would run on it instead of the ${name} ${certified} Morph builds and proves ${toolchain.framework} Themes with. Run ${npmAdd(`${name}@${certified}`)}, write the lockfile again with ${RELOCK}, and save package.json and package-lock.json together.`,

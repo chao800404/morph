@@ -2,6 +2,7 @@ import {
   THEME_DEPENDENCY_ARCHIVE_ATTEMPT,
   type ThemeDependencyArchiveManifest,
   type ThemeDependencyArchiveStore,
+  type ThemeDependencyStoredManifest,
 } from "./sandbox-toolchain";
 
 /**
@@ -22,10 +23,18 @@ import {
  * and every restore of that key be refused. A manifest without an attempt is
  * of that time and still read from there. A reader checks every part
  * against the manifest it read. The parts of an attempt whose manifest did
- * not stand are left where they are; nothing reads them.
+ * not stand are left where they are; nothing reads them
+ * (docs/astro-theme-plan.md 2.2.3 says what may clear them).
+ *
+ * A manifest that fails its check is replaced by the build that checked it,
+ * with `onlyIf: { etagMatches }` of the version it read: R2 writes only if
+ * that version still stands, so a manifest another build already replaced is
+ * never written over. Both conditions are run on a real bucket in
+ * r2-theme-dependency-archive-store.integration.test.ts.
  */
 type DependencyArchiveBucket = {
   get(key: string): Promise<{
+    etag: string;
     arrayBuffer(): Promise<ArrayBuffer>;
     text(): Promise<string>;
   } | null>;
@@ -33,8 +42,8 @@ type DependencyArchiveBucket = {
   put(
     key: string,
     value: ArrayBuffer | Uint8Array | string,
-    options?: { onlyIf?: { etagDoesNotMatch?: string } },
-  ): Promise<unknown>;
+    options?: { onlyIf?: { etagDoesNotMatch?: string; etagMatches?: string } },
+  ): Promise<{ etag: string } | null>;
 };
 
 const PREFIX = "theme-deps/v1";
@@ -58,16 +67,18 @@ export function r2ThemeDependencyArchiveStore(
   const r2 = bucket as DependencyArchiveBucket;
   const readManifest = async (
     installKey: string,
-  ): Promise<ThemeDependencyArchiveManifest | null> => {
+  ): Promise<ThemeDependencyStoredManifest | null> => {
     assertKey(installKey);
     const object = await r2.get(`${PREFIX}/${installKey}/manifest.json`);
     if (!object) return null;
+    let manifest: ThemeDependencyArchiveManifest | null = null;
     try {
       const parsed = JSON.parse(await object.text()) as ThemeDependencyArchiveManifest;
-      return parsed && Array.isArray(parsed.parts) ? parsed : null;
+      manifest = parsed && Array.isArray(parsed.parts) ? parsed : null;
     } catch {
-      return null;
+      // Stored, and not a manifest: answered as such, so it can be replaced.
     }
+    return { etag: object.etag, manifest };
   };
   return {
     readManifest,
@@ -80,19 +91,23 @@ export function r2ThemeDependencyArchiveStore(
       assertKey(installKey, attempt);
       await r2.put(partKey(installKey, index, attempt), bytes);
     },
-    async writeManifest(installKey, manifest) {
+    async writeManifest(installKey, manifest, replace) {
       assertKey(installKey, manifest.attempt);
       const written = await r2.put(
         `${PREFIX}/${installKey}/manifest.json`,
         JSON.stringify(manifest),
-        { onlyIf: { etagDoesNotMatch: "*" } },
+        {
+          onlyIf: replace
+            ? { etagMatches: replace.etag }
+            : { etagDoesNotMatch: "*" },
+        },
       );
-      if (written !== null && written !== undefined) return manifest;
-      // Another writer's manifest was there first: it stands.
+      if (written) return { etag: written.etag, manifest };
+      // Not written: another writer's manifest stands.
       const standing = await readManifest(installKey);
       if (!standing) {
         throw new Error(
-          "the dependency archive's manifest was not written, and the manifest stored in its place cannot be read",
+          "the dependency archive's manifest was not written, and no manifest stands in its place",
         );
       }
       return standing;

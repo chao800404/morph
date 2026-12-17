@@ -43,7 +43,7 @@ const REPOSITORY_ROOT = resolve(import.meta.dirname, "../../../..");
 /** The one file and function a Theme dependency install may live in. */
 const THEME_INSTALL_HOME = {
   file: "src/lib/storefront/compiler/sandbox-toolchain.ts",
-  function: "installThemeDependencies",
+  function: "installWithinDeadline",
 } as const;
 
 /**

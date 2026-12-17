@@ -30,6 +30,7 @@ import {
 } from "./sandbox-toolchain";
 import { answerToolchainCommand } from "./sandbox-toolchain.test-support";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
+import { themeBuildDeadline } from "./theme-build-deadline";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
   editedLockfile,
@@ -55,7 +56,12 @@ const PART_A = new Uint8Array(Buffer.from("archive-part-a"));
 const PART_B = new Uint8Array(Buffer.from("archive-part-b"));
 const WHOLE = new Uint8Array(Buffer.concat([PART_A, PART_B]));
 
-type Call = { command: string; cwd?: string; env?: Record<string, string> };
+type Call = {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+};
 
 function standIn(
   answer: (command: string) => { exitCode: number; stdout?: string; stderr?: string } | null = () => null,
@@ -67,7 +73,12 @@ function standIn(
   const written = new Map<string, Uint8Array>();
   const session: SandboxDependencySession = {
     async exec(command, options) {
-      calls.push({ command, cwd: options?.cwd, env: (options as { env?: Record<string, string> } | undefined)?.env });
+      calls.push({
+        command,
+        cwd: options?.cwd,
+        env: (options as { env?: Record<string, string> } | undefined)?.env,
+        timeoutMs: (options as { timeoutMs?: number } | undefined)?.timeoutMs,
+      });
       const custom = answer(command);
       if (custom) {
         return { success: custom.exitCode === 0, stdout: "", stderr: "", ...custom };
@@ -109,6 +120,9 @@ function logs() {
   };
 }
 
+/** The command that records a set, and the archive it is, in the container. */
+const MARKED = /> \.morph-installed/;
+
 const ran = (calls: Call[], pattern: RegExp) =>
   calls.filter((call) => pattern.test(call.command));
 
@@ -128,6 +142,294 @@ function storedArchive() {
   });
   return store;
 }
+
+/**
+ * A stored archive that fails its check: a manifest that cannot be read, a
+ * part that is missing or is not the part the manifest records (one build's
+ * manifest over another's parts, as could be stored before 2026-12-17), or
+ * a whole that is not the manifest's. A Live Preview cannot use it. A build
+ * can install, so it does, and replaces the manifest it checked: otherwise
+ * every build and preview of that lockfile fails for good.
+ */
+describe("a stored archive that fails its check", () => {
+  const OTHER_ATTEMPT = "99999999-9999-4999-8999-999999999999";
+  const OTHER_A = new Uint8Array(Buffer.from("other-part-a"));
+  const OTHER_B = new Uint8Array(Buffer.from("other-part-b"));
+  const OTHER_WHOLE = new Uint8Array(Buffer.concat([OTHER_A, OTHER_B]));
+  const otherManifest = () => ({
+    format: 1 as const,
+    installKey: INSTALL.installKey,
+    attempt: OTHER_ATTEMPT,
+    sha256: sha(OTHER_WHOLE),
+    sizeBytes: OTHER_WHOLE.byteLength,
+    parts: [
+      { sha256: sha(OTHER_A), sizeBytes: OTHER_A.byteLength },
+      { sha256: sha(OTHER_B), sizeBytes: OTHER_B.byteLength },
+    ],
+  });
+
+  const broken: Record<string, () => ReturnType<typeof storedArchive>> = {
+    "a manifest that cannot be read": () => {
+      const store = memoryDependencyArchiveStore();
+      store.unreadable.add(INSTALL.installKey);
+      return store;
+    },
+    "a missing part": () => {
+      const store = storedArchive();
+      store.parts.delete(`${INSTALL.installKey}/1`);
+      return store;
+    },
+    "another archive's part": () => {
+      const store = storedArchive();
+      store.parts.set(`${INSTALL.installKey}/0`, OTHER_A);
+      return store;
+    },
+  };
+
+  it.each(Object.keys(broken))(
+    "is replaced by a build, which installs again: %s",
+    async (name) => {
+      const store = broken[name]!();
+      const { session, calls } = standIn();
+      const log = logs();
+      expect(
+        await installThemeDependencies(session, INSTALL, {
+          install: true,
+          store,
+          addLog: log.addLog,
+        }),
+      ).toEqual({ ok: true, source: "installed" });
+      expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+      // The manifest that stands is this build's, of the parts it wrote.
+      const standing = store.manifests.get(INSTALL.installKey)!;
+      expect(standing.attempt).toMatch(/^[0-9a-f-]{36}$/);
+      expect(standing.sha256).toBe(sha(WHOLE));
+      expect(store.unreadable.has(INSTALL.installKey)).toBe(false);
+      expect(store.parts.get(`${INSTALL.installKey}/${standing.attempt}/0`)).toEqual(PART_A);
+      expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(WHOLE));
+      expect(log.lines.some((line) => /replac/i.test(line.message))).toBe(true);
+      // And the next container restores it.
+      const later = standIn();
+      expect(
+        await installThemeDependencies(later.session, INSTALL, {
+          install: false,
+          store,
+          addLog: logs().addLog,
+        }),
+      ).toEqual({ ok: true, source: "archive" });
+    },
+  );
+
+  it("is replaced when the whole is not the manifest's, as the container finds", async () => {
+    const store = storedArchive();
+    let unpacks = 0;
+    const { session, calls } = standIn((command) => {
+      if (!command.includes("tar -xzf")) return null;
+      unpacks += 1;
+      return { exitCode: 41, stderr: "MORPH_ARCHIVE_DIGEST_MISMATCH" };
+    });
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      }),
+    ).toEqual({ ok: true, source: "installed" });
+    expect(unpacks).toBe(1);
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    expect(store.manifests.get(INSTALL.installKey)!.attempt).toBeDefined();
+  });
+
+  it.each(Object.keys(broken))(
+    "is refused by a Live Preview, which installs nothing and replaces nothing: %s",
+    async (name) => {
+      const store = broken[name]!();
+      const before = store.manifests.get(INSTALL.installKey);
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, INSTALL, {
+        install: false,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        code: "THEME_DEPS_INTEGRITY_MISMATCH",
+      });
+      expect(ran(calls, /\bnpm ci\b|split -b/)).toEqual([]);
+      expect(store.manifests.get(INSTALL.installKey)).toBe(before);
+    },
+  );
+
+  // Two builds find the same bad archive. One replaces it first; the other's
+  // replacement loses, and it checks what stands now, once.
+  it("uses the archive another build replaced it with, when its own replacement loses", async () => {
+    const store = broken["a missing part"]!();
+    const writeManifest = store.writeManifest.bind(store);
+    store.writeManifest = async (installKey, manifest, replace) => {
+      // The other build's replacement lands just before this one's.
+      store.parts.set(`${installKey}/${OTHER_ATTEMPT}/0`, OTHER_A);
+      store.parts.set(`${installKey}/${OTHER_ATTEMPT}/1`, OTHER_B);
+      store.manifests.set(installKey, otherManifest());
+      return writeManifest(installKey, manifest, replace);
+    };
+    const { session, calls } = standIn();
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      }),
+    ).toEqual({ ok: true, source: "archive" });
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    expect(store.manifests.get(INSTALL.installKey)).toEqual(otherManifest());
+    expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(OTHER_WHOLE));
+  });
+
+  it("fails cleanly when what stands after its replacement lost is bad too", async () => {
+    const store = broken["a missing part"]!();
+    const writeManifest = store.writeManifest.bind(store);
+    let writes = 0;
+    store.writeManifest = async (installKey, manifest, replace) => {
+      writes += 1;
+      // Another manifest, and no part of it.
+      store.manifests.set(installKey, otherManifest());
+      return writeManifest(installKey, manifest, replace);
+    };
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store,
+      addLog: logs().addLog,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_INTEGRITY_MISMATCH",
+    });
+    // One install, one write, no loop.
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    expect(writes).toBe(1);
+    expect(ran(calls, /ln -s/)).toEqual([]);
+  });
+
+  // The first writer of a key can meet the same thing: its manifest loses to
+  // one that fails its check. It replaces that one, once, with its own.
+  it("replaces a bad archive another build stored first with this build's own", async () => {
+    const store = memoryDependencyArchiveStore();
+    const writeManifest = store.writeManifest.bind(store);
+    let writes = 0;
+    store.writeManifest = async (installKey, manifest, replace) => {
+      writes += 1;
+      if (writes === 1) store.manifests.set(installKey, otherManifest());
+      return writeManifest(installKey, manifest, replace);
+    };
+    const { session, calls } = standIn();
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+      }),
+    ).toEqual({ ok: true, source: "archive" });
+    expect(writes).toBe(2);
+    expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
+    const standing = store.manifests.get(INSTALL.installKey)!;
+    expect(standing.sha256).toBe(sha(WHOLE));
+    // Its own set went when the bad archive was tried, so it is unpacked
+    // again from the parts it stored.
+    expect(ran(calls, /tar -xzf/).at(-1)!.command).toContain(sha(WHOLE));
+  });
+});
+
+/** The store failing is the store's failure, reported, never an exception. */
+describe("a dependency archive store that cannot be read", () => {
+  it.each([true, false])(
+    "is an archive failure when the manifest cannot be asked for (install: %s)",
+    async (install) => {
+      const store = memoryDependencyArchiveStore();
+      store.readManifest = async () => {
+        throw new Error("R2 answered 503");
+      };
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, INSTALL, {
+        install,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_ARCHIVE_FAILED" });
+      if (!result.ok) expect(result.message).toContain("R2 answered 503");
+      expect(ran(calls, /\bnpm ci\b/)).toEqual([]);
+    },
+  );
+
+  it.each([true, false])(
+    "is an archive failure when a part cannot be read, and replaces nothing (install: %s)",
+    async (install) => {
+      const store = storedArchive();
+      const before = store.manifests.get(INSTALL.installKey);
+      store.readPart = async () => {
+        throw new Error("R2 answered 503");
+      };
+      const { session, calls } = standIn();
+      const result = await installThemeDependencies(session, INSTALL, {
+        install,
+        store,
+        addLog: logs().addLog,
+      });
+      expect(result).toMatchObject({ ok: false, code: "THEME_DEPS_ARCHIVE_FAILED" });
+      expect(ran(calls, /\bnpm ci\b/)).toEqual([]);
+      expect(store.manifests.get(INSTALL.installKey)).toBe(before);
+    },
+  );
+});
+
+describe("an install inside a build's deadline", () => {
+  it("gives npm ci what is left of the build, where that is less than its own time", async () => {
+    const { session, calls } = standIn();
+    const start = Date.now();
+    await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store: memoryDependencyArchiveStore(),
+      addLog: logs().addLog,
+      deadline: themeBuildDeadline(start + 100_000),
+    });
+    const install = ran(calls, /\bnpm ci\b/)[0]!;
+    expect(install.timeoutMs).toBeGreaterThan(90_000);
+    expect(install.timeoutMs).toBeLessThanOrEqual(100_000);
+  });
+
+  it("is refused under the deadline's own code once the deadline has passed, running nothing more", async () => {
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: true,
+      store: memoryDependencyArchiveStore(),
+      addLog: logs().addLog,
+      deadline: themeBuildDeadline(Date.now() - 1),
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_BUILD_DEADLINE_EXCEEDED",
+    });
+    expect(ran(calls, /\bnpm ci\b/)).toEqual([]);
+  });
+
+  it("reports a step that ran out of the build's time as the deadline, not as its own failure", async () => {
+    let now = 0;
+    const deadline = themeBuildDeadline(100_000, () => now);
+    const { session } = standIn((command) => {
+      if (!/\bnpm ci\b/.test(command)) return null;
+      now = 100_000;
+      return { exitCode: 124, stderr: "timed out" };
+    });
+    expect(
+      await installThemeDependencies(session, INSTALL, {
+        install: true,
+        store: memoryDependencyArchiveStore(),
+        addLog: logs().addLog,
+        deadline,
+      }),
+    ).toMatchObject({ ok: false, code: "THEME_BUILD_DEADLINE_EXCEEDED" });
+  });
+});
 
 describe("installing a Theme's packages in a build container", () => {
   it("installs the frozen lockfile, archives the set, and links the workspace", async () => {
@@ -322,7 +624,6 @@ describe("installing a Theme's packages in a build container", () => {
   // next preview or build cannot be shown to have: it fails instead (lead
   // decision, 2026-12-17).
   describe("when the archive cannot be stored", () => {
-    const MARKED = /> \.morph-installed/;
     const failingStore = (fail: "writePart" | "writeManifest") => {
       const store = memoryDependencyArchiveStore();
       store[fail] = async () => {
@@ -1046,14 +1347,23 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     options: {
       files?: { path: string; content: string }[];
       dependencyArchiveStore?: ThemeDependencyArchiveStore;
+      deadlineMs?: number;
     } = {},
   ) {
     const calls: Call[] = [];
     const ids: string[] = [];
     let destroyed = 0;
     const session = {
-      async exec(command: string, options?: { cwd?: string; env?: Record<string, string> }) {
-        calls.push({ command, cwd: options?.cwd, env: options?.env });
+      async exec(
+        command: string,
+        options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number },
+      ) {
+        calls.push({
+          command,
+          cwd: options?.cwd,
+          env: options?.env,
+          timeoutMs: options?.timeoutMs,
+        });
         const toolchain = answerToolchainCommand(command);
         if (toolchain) return toolchain;
         // The build itself: stop there, the commands before it are the test.
@@ -1083,10 +1393,37 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
       ...(options.dependencyArchiveStore
         ? { dependencyArchiveStore: options.dependencyArchiveStore }
         : {}),
+      ...(options.deadlineMs !== undefined
+        ? { deadlineMs: options.deadlineMs }
+        : {}),
     });
     const result = await runner.run(input(options.files));
     return { result, calls, ids, destroyed };
   }
+
+  it("ends a build that has run out of its whole time under the deadline's code, and destroys its container", async () => {
+    const { result, calls, destroyed } = await run({ deadlineMs: 0 });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.errorMessage).toMatch(/^THEME_BUILD_DEADLINE_EXCEEDED: /);
+      expect(result.diagnosticsJson).toMatchObject({
+        stage: "build-deadline",
+        // Then what the step that ran out said.
+        errors: [{ code: "THEME_BUILD_DEADLINE_EXCEEDED" }, {}],
+      });
+    }
+    expect(calls.some((call) => /\bnpm ci\b/.test(call.command))).toBe(false);
+    expect(destroyed).toBe(1);
+  });
+
+  it("gives the install and the build command no more than what is left of the build", async () => {
+    const { calls } = await run({ deadlineMs: 200_000 });
+    for (const pattern of [/\bnpm ci\b/, /\/node_modules\/\.bin\/astro /]) {
+      const call = calls.find((candidate) => pattern.test(candidate.command))!;
+      expect(call.timeoutMs, call.command).toBeGreaterThan(0);
+      expect(call.timeoutMs, call.command).toBeLessThanOrEqual(200_000);
+    }
+  });
 
   it("fails, and builds nothing, when the installed set's archive cannot be stored", async () => {
     const store = memoryDependencyArchiveStore();

@@ -326,6 +326,43 @@ describe("the platform's pinned packages", () => {
     },
   );
 
+  // A second copy of a pinned package is refused whatever its version: two
+  // Astro runtimes or two adapters break rendering at the same version too.
+  it.each(["astro", "@astrojs/cloudflare", "@cloudflare/vite-plugin", "wrangler"])(
+    "refuses a second, nested copy of %s at the certified version",
+    (name) => {
+      const key = `node_modules/ms/node_modules/${name}`;
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages[key] = { ...lock.packages[`node_modules/${name}`] };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      });
+      if (!refused.ok) {
+        expect(refused.message).toContain(key);
+        expect(refused.message).toContain("second copy");
+      }
+    },
+  );
+
+  it("installs a nested Vite at the certified version without a word", () => {
+    const planned = install(
+      themeDependencyFixtureFiles({
+        lockfile: editedLockfile((lock) => {
+          lock.packages["node_modules/ms/node_modules/vite"] = {
+            ...lock.packages["node_modules/vite"],
+          };
+        }),
+      }),
+    );
+    expect(planned.warnings).toEqual([]);
+  });
+
   // A Vite nested under a pinned package is the Vite that package loads:
   // the framework would then run on a Vite it was not proven with.
   it.each(["astro", "@astrojs/cloudflare", "@cloudflare/vite-plugin"])(
@@ -375,8 +412,26 @@ describe("the platform's pinned packages", () => {
       });
       expect(refused).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
       if (!refused.ok) {
-        expect(refused.message).toContain("astro 7.3.5");
+        expect(refused.message).toContain("second copy of astro (7.3.5");
         expect(refused.message).toContain("node_modules/astro-legacy");
+      }
+    });
+
+    it("is refused at the certified version too: an alias is a second copy", () => {
+      const refused = plan(
+        themeDependencyFixtureFiles({
+          lockfile: editedLockfile((lock) => {
+            lock.packages["node_modules/astro-again"] = {
+              ...lock.packages["node_modules/astro"],
+              name: "astro",
+            };
+          }),
+        }),
+      );
+      expect(refused).toMatchObject({ ok: false, code: "UNSUPPORTED_THEME_TOOLCHAIN" });
+      if (!refused.ok) {
+        expect(refused.message).toContain("node_modules/astro-again");
+        expect(refused.message).toContain("second copy");
       }
     });
 
