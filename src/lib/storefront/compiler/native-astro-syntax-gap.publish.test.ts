@@ -896,9 +896,10 @@ ${body}
             "static-dynamic-rogue-" + (path.includes("rogue") ? "outside" : "under"),
             staticFiles([
               postPage("", "<html><body><h1>{title}</h1></body></html>"),
-              { path, content: "<h1>ROGUE-HTML</h1>" },
             ]),
             [],
+            // Astro copies public/ into the output beside the pages.
+            [{ path, bytes: new TextEncoder().encode("<h1>ROGUE-HTML</h1>") }],
           ),
         );
         expect(result.success).toBe(false);
