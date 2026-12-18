@@ -16,24 +16,34 @@ describe("the parser binding check is fenced", () => {
   it("leaves every other path alone", async () => {
     expect(
       await serveAstroParserBindingCheck(at("/_morph/e2e/other"), {
-        ASTRO_PARSER: binding(),
+        ASTRO_PARSER_0_6_0: binding(),
       }),
     ).toBeNull();
   });
 
-  it("is not there without the parser binding, as in plain dev", async () => {
+  it("is not there without a parser binding, as in plain dev", async () => {
     const response = await serveAstroParserBindingCheck(
       at(ASTRO_PARSER_BINDING_CHECK_PATH),
       {},
     );
     expect(response?.status).toBe(404);
+    // The unversioned binding of before is not a parser binding any more.
+    const old = binding();
+    expect(
+      (
+        await serveAstroParserBindingCheck(at(ASTRO_PARSER_BINDING_CHECK_PATH), {
+          ASTRO_PARSER: old,
+        })
+      )?.status,
+    ).toBe(404);
+    expect(old.fetch).not.toHaveBeenCalled();
   });
 
   it("is not there in a production environment, binding or not", async () => {
     const parser = binding();
     const response = await serveAstroParserBindingCheck(
       at(ASTRO_PARSER_BINDING_CHECK_PATH),
-      { ASTRO_PARSER: parser, ENVIRONMENT: "production" },
+      { ASTRO_PARSER_0_6_0: parser, ENVIRONMENT: "production" },
     );
     expect(response?.status).toBe(404);
     expect(parser.fetch).not.toHaveBeenCalled();
@@ -43,7 +53,7 @@ describe("the parser binding check is fenced", () => {
     const parser = binding();
     const response = await serveAstroParserBindingCheck(
       at(ASTRO_PARSER_BINDING_CHECK_PATH, "POST"),
-      { ASTRO_PARSER: parser },
+      { ASTRO_PARSER_0_6_0: parser },
     );
     expect(response?.status).toBe(405);
     expect(parser.fetch).not.toHaveBeenCalled();
@@ -59,5 +69,42 @@ describe("the parser binding check is fenced", () => {
     expect(
       entry.replace(devBlock, "").includes("astro-parser-binding-check"),
     ).toBe(false);
+  });
+});
+
+describe("the parser binding check", () => {
+  it("answers for every compiler, each through its own binding, and names a missing one", async () => {
+    const only = binding();
+    const response = await serveAstroParserBindingCheck(
+      at(ASTRO_PARSER_BINDING_CHECK_PATH),
+      { ASTRO_PARSER_0_6_0: only },
+    );
+    expect(response?.status).toBe(200);
+    const body = (await response!.json()) as {
+      parsers: {
+        compiler: string;
+        bindingName: string | null;
+        outcome: { status: string; code?: string; detail?: string };
+      }[];
+    };
+    expect(body.parsers.map((entry) => entry.compiler)).toEqual([
+      "0.5.1",
+      "0.6.0",
+    ]);
+    // 0.5.1 is not bound here: refused by name, never answered by 0.6.0's.
+    expect(body.parsers[0]).toMatchObject({
+      bindingName: null,
+      outcome: {
+        status: "refused",
+        code: "binding-missing",
+        detail: expect.stringContaining("ASTRO_PARSER_0_5_1"),
+      },
+    });
+    // "{}" is no parser answer; what matters is that it was asked once.
+    expect(body.parsers[1]).toMatchObject({
+      bindingName: "ASTRO_PARSER_0_6_0",
+      outcome: { status: "refused" },
+    });
+    expect(only.fetch).toHaveBeenCalledTimes(1);
   });
 });

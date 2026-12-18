@@ -1,20 +1,21 @@
 // Types for the imports the parser loader needs and that ship none.
 
 /**
- * The compiler binding's manifest, for its version. Bundled as JSON by
- * esbuild and Wrangler alike; declared here because the project does not
- * enable `resolveJsonModule`.
+ * A compiler binding's manifest, for its version: one aliased package per
+ * compiler-rs version (`@astrojs/compiler-binding-wasm32-wasi-<version>`,
+ * package.json). Bundled as JSON by esbuild and Wrangler alike; declared here
+ * because the project does not enable `resolveJsonModule`.
  */
-declare module "@astrojs/compiler-binding-wasm32-wasi/package.json" {
+declare module "@astrojs/compiler-binding-wasm32-wasi-*/package.json" {
   const manifest: { version: string };
   export default manifest;
 }
 
 /**
- * The compiler's precompiled module, imported through Wrangler's
+ * A compiler's precompiled module, imported through Wrangler's
  * `CompiledWasm` rule: workerd refuses to compile Wasm from bytes at runtime.
  */
-declare module "@astrojs/compiler-binding-wasm32-wasi/astro.wasm32-wasi.wasm" {
+declare module "@astrojs/compiler-binding-wasm32-wasi-*/astro.wasm32-wasi.wasm" {
   const module: WebAssembly.Module;
   export default module;
 }

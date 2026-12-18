@@ -1,4 +1,5 @@
 import path from "node:path";
+import { checkAstroParserBindings } from "./astro-parser-workers";
 import type { DeployTarget } from "./deploy-target";
 import { platformManifest } from "./platform-manifest";
 import {
@@ -234,6 +235,7 @@ export function checkSourceConfig(config: unknown, target: DeployTarget): string
     ...checkBindingPolicy(config, "wrangler.jsonc"),
     ...checkIdentity(config, target, "wrangler.jsonc"),
     ...checkStagingPolicy(config, target, "wrangler.jsonc"),
+    ...checkAstroParserBindings(config, "wrangler.jsonc"),
   ];
   const manifest = platformManifest(isObject(config.vars) ? config.vars : undefined);
   if (!manifest.ok) {
@@ -299,6 +301,7 @@ export function checkArtifactConfig(
     ...checkBindingPolicy(artifact, ARTIFACT_CONFIG_PATH),
     ...checkIdentity(artifact, target, ARTIFACT_CONFIG_PATH),
     ...checkStagingPolicy(artifact, target, ARTIFACT_CONFIG_PATH),
+    ...checkAstroParserBindings(artifact, ARTIFACT_CONFIG_PATH),
   ];
   // The Vite plugin records the config it built from. Another file there means
   // the artifact did not come from the config this guard read.

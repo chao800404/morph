@@ -25,9 +25,9 @@ import {
 import { getDb } from "@/db";
 import * as storefrontSchema from "@/db/storefront.schema";
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   D2_LIST,
   D2_LIST_EXPECTED_CLAIMS,
@@ -102,9 +102,9 @@ const database = {
     )(),
 };
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -216,7 +216,7 @@ beforeEach(() => {
     drizzle(sqlite, { schema: storefrontSchema }) as never,
   );
   mock.env.DATABASE = database;
-  mock.env.ASTRO_PARSER = parser.binding;
+  mock.env[parser.bindingName] = parser.binding;
   const insert = sqlite.prepare(
     `INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, 'now', 'now')`,

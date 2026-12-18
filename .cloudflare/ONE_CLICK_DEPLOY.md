@@ -98,6 +98,14 @@ pnpm run deploy:bootstrap
 pnpm run platform:ensure
 ```
 
+## Astro Themes and the .astro parser Workers
+
+The one-click deployment is a production deployment: Astro Themes are off, and
+Core binds none of the `.astro` parser Workers. A deployment that turns Astro
+on deploys those Workers (one per compiler version) before Core and binds each
+one; see DEPLOY.md, "The .astro parser Workers". `pnpm run deploy` refuses a
+Core that binds a parser Worker the account does not have.
+
 ## Learn More
 
 - [Main README](../README.md) - Full documentation

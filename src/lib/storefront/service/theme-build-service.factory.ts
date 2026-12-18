@@ -12,7 +12,7 @@ import type { ThemeBuildRunner } from "@/lib/storefront/compiler/theme-build-run
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { themeRevisionStore } from "@/lib/storefront/storage/theme-storage.server";
 import type { ThemeRevisionStore } from "@/lib/storefront/storage/theme-storage.types";
-import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
+import { astroParserForToolchainId } from "@/lib/storefront/source-language/astro-parser-client";
 import { planAstroHideGuards } from "@/lib/storefront/theme-framework/astro-hide-plan";
 import { ThemeBuildService } from "./theme-build.service";
 import { isProductionEnvironment } from "./storefront-domain-provider";
@@ -99,9 +99,17 @@ export function createServerThemeBuildService(options?: {
       ? new CloudflareSandboxThemeBuildTerminator((env as any).Sandbox)
       : undefined,
     undefined,
-    // D3: an Astro build's Hide guards, planned with the `.astro` parser.
-    async (files) => {
-      const binding = astroParserBindingFrom(env);
+    // D3: an Astro build's Hide guards, planned with the `.astro` parser of
+    // the compiler the build's recorded toolchain compiles with.
+    async (files, build) => {
+      const binding = astroParserForToolchainId(env, build.toolchainId);
+      // No parser for this toolchain at all: nothing to retry.
+      if (
+        binding.status === "unbound" &&
+        binding.code === "toolchain-unsupported"
+      ) {
+        return { ok: false, retryable: false, detail: binding.detail };
+      }
       await validateStaticSources(binding, files);
       return planAstroHideGuards({ binding, files });
     },

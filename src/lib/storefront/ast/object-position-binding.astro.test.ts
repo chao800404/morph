@@ -9,18 +9,18 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import { D2_LIST } from "@/lib/test-utils/astro-d3-cases";
 import { parseAstroTemplate } from "../source-language/astro-parser-client";
 import { projectAstroTemplate } from "../source-language/astro-source-language";
 import type { ThemeContentFieldDefinition } from "../theme-content-capabilities";
 import { astroListPositionFields } from "./object-position-binding";
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 120_000);
 afterAll(() => parser?.dispose());
 
@@ -42,7 +42,7 @@ async function positions(
   source: string,
   fields: Record<string, ThemeContentFieldDefinition> = declaredFields,
 ) {
-  const outcome = await parseAstroTemplate(parser.binding, source);
+  const outcome = await parseAstroTemplate(parser.bound, source);
   if (outcome.status !== "confirmed") {
     throw new Error(`parser: ${outcome.reason}`);
   }

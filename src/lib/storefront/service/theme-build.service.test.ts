@@ -962,6 +962,21 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
       );
     });
 
+    it("plans with the toolchain the build records, so the parser is that toolchain's compiler", async () => {
+      seedAstro();
+      const toolchains: Array<string | null> = [];
+      const built = await build(
+        astroService(async (_files, planned) => {
+          toolchains.push(planned.toolchainId);
+          return noAstroGuards;
+        }),
+        () => {},
+      );
+      expect(built.status).toBe("succeeded");
+      expect(built.toolchainId).toMatch(/^[0-9a-f]{64}$/);
+      expect(toolchains).toEqual([built.toolchainId]);
+    });
+
     it("hands the runner the guarded text of a planned page", async () => {
       seedAstro();
       const page = astroThemeFiles().find((file) =>
@@ -1011,6 +1026,29 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
       );
       expect(failed.status).toBe("failed");
       expect(failed.errorMessage).toMatch(/^ASTRO_HIDE_PLAN_UNAVAILABLE: .*parser busy.*try again/i);
+      expect(failed.diagnosticsJson).toMatchObject({ stage: "astro-hide-plan" });
+      expect(ran).toBe(false);
+    });
+
+    it("refuses without asking for a retry when the plan can never be made (no parser for the toolchain)", async () => {
+      seedAstro();
+      let ran = false;
+      const failed = await build(
+        astroService(async () => ({
+          ok: false,
+          retryable: false,
+          detail:
+            "Morph has no .astro parser for this build: it records no toolchain",
+        })),
+        () => {
+          ran = true;
+        },
+      );
+      expect(failed.status).toBe("failed");
+      expect(failed.errorMessage).toMatch(
+        /^ASTRO_HIDE_PLAN_UNSUPPORTED: .*records no toolchain/,
+      );
+      expect(failed.errorMessage).not.toMatch(/try again|in a moment/i);
       expect(failed.diagnosticsJson).toMatchObject({ stage: "astro-hide-plan" });
       expect(ran).toBe(false);
     });

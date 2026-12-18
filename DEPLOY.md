@@ -377,7 +377,11 @@ order, the command:
    identities);
 2. removes `dist/` and `.wrangler/deploy/`, so nothing from an earlier build is
    checked or deployed;
-3. runs the migration check below, against the target's database id;
+3. runs the migration check below, against the target's database id, then
+   checks that every `.astro` parser Worker the top level of `wrangler.jsonc`
+   binds is in the account (see
+   [The .astro parser Workers](#the-astro-parser-workers)); none is bound in
+   production;
 4. reads the binding inventory and stops unless it is clean;
 5. builds, then checks `.wrangler/deploy/config.json` and the artifact it
    points at (`dist/server/wrangler.json`), and refuses a stray `wrangler.json`
@@ -428,6 +432,56 @@ does more than upload a Worker, and each part can fail on its own:
   (`morph-theme-builds`). A deployment that registers the producer but not the
   consumer accepts builds and never runs them, which looks like a hung build
   rather than a misconfiguration.
+
+## The .astro parser Workers
+
+Design mode reads an Astro Theme's `.astro` source through a separate parser
+Worker (`packages/astro-parser-worker`), one Worker per `@astrojs/compiler-rs`
+version, because a Theme is read with exactly the compiler its Astro toolchain
+compiles with. Each Worker has its own Wrangler config, and Core binds each
+under its own name:
+
+| compiler-rs | Astro toolchain | Worker | Core binding | Config |
+| ----------- | --------------- | ------ | ------------ | ------ |
+| 0.5.1 | `astro-7.4` | `morph-astro-parser-0-5-1` | `ASTRO_PARSER_0_5_1` | `packages/astro-parser-worker/wrangler.compiler-0.5.1.jsonc` |
+| 0.6.0 | `astro-7.5` | `morph-astro-parser-0-6-0` | `ASTRO_PARSER_0_6_0` | `packages/astro-parser-worker/wrangler.compiler-0.6.0.jsonc` |
+
+The table follows the toolchain registry
+(`src/lib/storefront/theme-framework/theme-toolchains.generated.ts`); tests
+hold the configs, the parser package's dependencies and Core's bindings to it.
+A Theme whose toolchain has no parser, or whose parser this deployment does
+not bind, gets no Design for its `.astro` pages (Code mode still works); there
+is no fallback to another version.
+
+Production does not bind them: Astro Themes are staging-only
+(`MORPH_ASTRO_THEMES`), and the top level of `wrangler.jsonc` binds no parser.
+A deployment that turns Astro on (a staging target, see
+[The deploy target](#the-deploy-target)) must bind every row of the table at
+its top level; the deploy guard refuses a config with `MORPH_ASTRO_THEMES` set
+to `"1"` that does not, and refuses the unversioned `ASTRO_PARSER` binding of
+the earlier single-parser setup.
+
+Deploy the parser Workers first, then Core. A service binding to a Worker that
+does not exist uploads without complaint and fails every parse, so
+`pnpm run deploy` reads each bound parser Worker's settings
+(`GET /accounts/{account}/workers/scripts/{name}/script-settings`, with the
+inventory credential) before it builds, and refuses when one is missing or
+cannot be read. From the repository root, for each version:
+
+```bash
+cd packages/astro-parser-worker
+npx wrangler deploy -c wrangler.compiler-0.5.1.jsonc
+npx wrangler deploy -c wrangler.compiler-0.6.0.jsonc
+```
+
+Each Worker is reachable only through Core's binding: `workers_dev` and
+`preview_urls` are `false`, and it has no routes and no bindings of its own.
+A deployment that renames them (a staging prefix) renames both the Worker
+(`--name`) and the `service` of the matching Core binding; the binding names
+stay as above. A new Astro toolchain with another compiler-rs adds a row: a
+config and entry for the version in the parser package, its Core binding, and
+a deploy of that Worker before the Core that binds it. A retired version's
+Worker can be deleted once no deployed Core binds it.
 
 ## Core deploy and hostname bindings
 

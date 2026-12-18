@@ -310,8 +310,14 @@ describe("parser parity with the pinned Wrangler (round 5)", () => {
 describe("the staging-only vars (Astro staging gate)", () => {
   const sourcePath = "/repo/wrangler.jsonc";
   const STAGING: DeployTarget = { ...TARGET, stage: "staging" };
+  // Every registered .astro parser bound, as a config that turns Astro on
+  // must (astro-parser-workers.ts); harmless where Astro stays off.
+  const PARSERS = [
+    { binding: "ASTRO_PARSER_0_5_1", service: "morph-astro-parser-0-5-1" },
+    { binding: "ASTRO_PARSER_0_6_0", service: "morph-astro-parser-0-6-0" },
+  ];
   const withVars = (vars: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-    config({ vars: { ...(config().vars as object), ...vars }, ...extra });
+    config({ vars: { ...(config().vars as object), ...vars }, services: PARSERS, ...extra });
   const stageProblems = (problems: string[]) =>
     problems.filter((p) => /MORPH_DEPLOY_STAGE|MORPH_ASTRO_THEMES/.test(p));
 
@@ -338,6 +344,17 @@ describe("the staging-only vars (Astro staging gate)", () => {
     const source = withVars({ MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" });
     expect(checkSourceConfig(source, STAGING)).toEqual([]);
     expect(checkArtifactConfig(built(source), source, STAGING, sourcePath)).toEqual([]);
+  });
+
+  it("refuses Astro on for a staging target whose config, or build, binds not every .astro parser", () => {
+    const source = withVars({ MORPH_ASTRO_THEMES: "1" }, { services: [PARSERS[1]] });
+    expect(checkSourceConfig(source, STAGING)).toEqual([
+      expect.stringMatching(/^wrangler\.jsonc: MORPH_ASTRO_THEMES is "1" and the top level does not bind ASTRO_PARSER_0_5_1;/),
+    ]);
+    const complete = withVars({ MORPH_ASTRO_THEMES: "1" });
+    expect(checkArtifactConfig(built({ ...complete, services: [PARSERS[1]] }), complete, STAGING, sourcePath)).toEqual([
+      expect.stringMatching(/^dist\/server\/wrangler\.json: MORPH_ASTRO_THEMES is "1" and the top level does not bind ASTRO_PARSER_0_5_1;/),
+    ]);
   });
 
   it("accepts a staging target whose config holds neither var", () => {

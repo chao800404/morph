@@ -23,14 +23,16 @@
  * request is collected when V8 decides, and M1c sampled more than 128 MB
  * before GC in several patterns. Only the cloud verification decides whether
  * a deployment stays inside the limit.
+ *
+ * One Worker per compiler-rs version: an entry in src/entries/ hands its
+ * compiler to `createAstroParserWorker` and is the `main` of that version's
+ * Wrangler config (`wrangler.compiler-<version>.jsonc`).
  */
 import { answer, ResultTooLarge } from "./answer";
 import {
-  COMPILER_VERSION,
   CompilerPoisoned,
   CompilerTrapped,
-  compilerMemoryBytes,
-  parse,
+  type AstroCompiler,
 } from "./compiler";
 import {
   ASTRO_PARSER_CONTRACT_VERSION,
@@ -216,7 +218,11 @@ function failure(code: AstroParserErrorCode, detail: string): Response {
 /** Changes when the platform starts a new isolate; made on first use. */
 let isolateId: string | undefined;
 
-async function handleParse(request: Request, env: Env): Promise<Response> {
+async function handleParse(
+  compiler: AstroCompiler,
+  request: Request,
+  env: Env,
+): Promise<Response> {
   const header = request.headers.get(ASTRO_PARSER_REQUEST_ID_HEADER);
   const requestId =
     header && ASTRO_PARSER_REQUEST_ID_PATTERN.test(header) ? header : null;
@@ -228,7 +234,8 @@ async function handleParse(request: Request, env: Env): Promise<Response> {
         requestId,
         version: env.VERSION?.id ?? null,
         isolate: (isolateId ??= crypto.randomUUID()),
-        wasmBytes: compilerMemoryBytes(),
+        compiler: compiler.version,
+        wasmBytes: compiler.memoryBytes(),
         totalMs: Date.now() - started,
         ...fields,
       }),
@@ -252,9 +259,9 @@ async function handleParse(request: Request, env: Env): Promise<Response> {
       length: text.length,
     };
     const parseStarted = Date.now();
-    const parsed = parse(text);
+    const parsed = compiler.parse(text);
     const parseMs = Date.now() - parseStarted;
-    const body = answer(parsed, parseRequest, source, text, COMPILER_VERSION);
+    const body = answer(parsed, parseRequest, source, text, compiler.version);
     log({
       status: 200,
       mode: parseRequest.mode,
@@ -291,12 +298,24 @@ async function handleParse(request: Request, env: Env): Promise<Response> {
   }
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    if (request.method === "POST" && url.pathname === ASTRO_PARSER_PARSE_PATH)
-      return handleParse(request, env);
-    request.body?.cancel().catch(() => {});
-    return failure("not-found", `${request.method} ${url.pathname}`);
-  },
-};
+/**
+ * The parser Worker for one compiler, as an entry's default export. An
+ * entry creates exactly one per isolate: the admission slot above is the
+ * isolate's, and so is the compiler's memory.
+ */
+export function createAstroParserWorker(compiler: AstroCompiler): {
+  fetch(request: Request, env: Env): Promise<Response>;
+} {
+  return {
+    async fetch(request, env) {
+      const url = new URL(request.url);
+      if (
+        request.method === "POST" &&
+        url.pathname === ASTRO_PARSER_PARSE_PATH
+      )
+        return handleParse(compiler, request, env);
+      request.body?.cancel().catch(() => {});
+      return failure("not-found", `${request.method} ${url.pathname}`);
+    },
+  };
+}

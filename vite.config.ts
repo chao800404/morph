@@ -310,8 +310,9 @@ const config = defineConfig({
       // be told from anyone else's by name and by image; see
       // `src/server/e2e-container-isolation.ts`. Unset everywhere else, so
       // `pnpm dev` and builds keep `morph` and the shared image.
-      // `MORPH_E2E_ASTRO_PARSER=1` also binds `ASTRO_PARSER` for that run (the
-      // container transport's default environment declares no services).
+      // `MORPH_E2E_ASTRO_PARSER=1` also binds every `.astro` parser
+      // (`ASTRO_PARSER_<version>`) for that run (the container transport's
+      // default environment declares no services).
       //
       // A running dev server also keeps Vite's module paths off the Worker
       // (dev-vite-module-routing.ts): this Vite answers Morph's own pages, but

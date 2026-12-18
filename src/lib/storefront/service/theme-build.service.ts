@@ -130,10 +130,12 @@ export class ThemeBuildService {
    * which the build's input hash already names. The runner's synchronous
    * plan (`planNativeAstroBuild`) has no parser, so the guards are computed
    * here. Any doubt refuses the build: never an artifact whose identity
-   * names a guard it does not carry.
+   * names a guard it does not carry. Planned with the parser of the
+   * toolchain the build records, the compiler the build compiles with.
    */
   private async guardAstroBuildFiles(
     files: StorefrontThemeBuildInput["files"],
+    toolchainId: string | null | undefined,
   ): Promise<
     | Readonly<{ ok: true; files: StorefrontThemeBuildInput["files"] }>
     | Readonly<{ ok: false; message: string }>
@@ -149,11 +151,18 @@ export class ThemeBuildService {
     try {
       result = await this.astroHidePlanner(
         files.map(({ path, content }) => ({ path, content })),
+        { toolchainId: toolchainId ?? null },
       );
     } catch (error) {
       return unavailable(
         error instanceof Error ? error.message : String(error),
       );
+    }
+    if (!result.ok && !result.retryable) {
+      return {
+        ok: false,
+        message: `ASTRO_HIDE_PLAN_UNSUPPORTED: Morph cannot plan this Theme's hidden sections (${result.detail}). Building again will not change this; the Theme's Astro version needs a toolchain Morph supports.`,
+      };
     }
     if (!result.ok) return unavailable(result.detail);
     const paths = new Set(files.map((file) => file.path));
@@ -614,7 +623,10 @@ export class ThemeBuildService {
     // is a function of, and before the build starts, so a refusal leaves
     // nothing running.
     if (buildInput.framework === "astro") {
-      const guarded = await this.guardAstroBuildFiles(buildInput.files);
+      const guarded = await this.guardAstroBuildFiles(
+        buildInput.files,
+        buildInput.toolchainId,
+      );
       if (!guarded.ok) {
         const current = await this.dal.getBuild(
           params.storefrontId,

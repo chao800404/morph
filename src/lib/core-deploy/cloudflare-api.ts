@@ -394,6 +394,13 @@ export type InventoryApi = Readonly<{
    */
   listAccountZones(): Promise<Zone[]>;
   queryD1(databaseId: string, sql: string): Promise<Record<string, unknown>[]>;
+  /**
+   * Whether the account has a Worker named `name`
+   * (`GET /accounts/{a}/workers/scripts/{name}/script-settings`): true for its
+   * settings, false for the API's "script not found" (404, code 10007).
+   * Anything else is unreadable and throws.
+   */
+  workerScriptExists(name: string): Promise<boolean>;
 }>;
 
 /**
@@ -477,6 +484,19 @@ export function createInventoryApi(transport: CloudflareTransport): InventoryApi
         throw new CloudflareReadError(`D1: unreadable answer (${describe(envelope, status)})`);
       }
       return results as Record<string, unknown>[];
+    },
+    async workerScriptExists(name) {
+      const label = `Worker ${name}`;
+      let answer: Awaited<ReturnType<typeof send>>;
+      try {
+        answer = await send(transport, "GET", `${account}/workers/scripts/${encodeURIComponent(name)}/script-settings`);
+      } catch (error) {
+        throw new CloudflareReadError(`${label}: request failed (${error instanceof Error ? error.message : String(error)})`);
+      }
+      const { status, envelope } = answer;
+      if (status === 200 && envelope?.success === true && envelope.result && typeof envelope.result === "object") return true;
+      if (status === 404 && envelope?.success === false && envelope.errors?.some((error) => error.code === 10007)) return false;
+      throw new CloudflareReadError(`${label}: unreadable answer (${describe(envelope, status)})`);
     },
   };
 }

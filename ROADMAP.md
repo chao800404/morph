@@ -194,6 +194,7 @@ Morph 希望同時具備：
   - 【已完成】Astro 解析／分析／身分前置鏈（D101：#354 → PR-A → PR-B → PR-I），一次一個，各自在 main push CI 通過後才開始下一個。這是 M2 的前置，不等於 M2 完成：
     - `.astro` 解析 Worker（#354）：已合併，未部署。
     - 解析契約 v2（#370，PR-A）：`mode=template`；binding 錯誤分為 binding-missing、binding-failed、invalid-response。E2E 以 `MORPH_E2E_ASTRO_PARSER=1` 選用解析 Worker，預設不變。
+    - 每個 `@astrojs/compiler-rs` 版本一個解析 Worker（`morph-astro-parser-0-5-1`、`morph-astro-parser-0-6-0`，Core binding `ASTRO_PARSER_0_5_1`、`ASTRO_PARSER_0_6_0`），依 Theme 的 Astro 工具鏈選用，不再有全站固定的 compiler 版本；沒有對應解析器的工具鏈不提供 Design，不退回其他版本。部署順序：解析 Worker 先於 Core（DEPLOY.md）。
     - B1 分析用的 `.astro` 模板投影（#373，PR-B）。文字掃描是分析完整性守衛，不是第二套 Astro 語法判斷；被擋下的合法寫法是能力限制。
     - Astro Design 選取的實例身分（#375，PR-I）：
       - 完整驗證通過。容器 smoke 與 native／Wasm 比對只在 d12be72、指定樣本上通過，沒有在最終 head 重跑。

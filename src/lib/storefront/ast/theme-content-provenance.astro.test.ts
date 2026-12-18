@@ -13,9 +13,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import { astroRouteRegistry } from "@/lib/storefront/compiler/astro-route-registry";
 import { parseAstroTemplate } from "@/lib/storefront/source-language/astro-parser-client";
 import {
@@ -49,16 +49,16 @@ import {
   type B1SourceFile,
 } from "./theme-content-provenance";
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
 type Variant = "in-place" | "hoist";
 
 async function project(source: string, variant: Variant = "in-place") {
-  const outcome = await parseAstroTemplate(parser.binding, source);
+  const outcome = await parseAstroTemplate(parser.bound, source);
   if (outcome.status !== "confirmed") {
     throw new Error(`parser refused: ${outcome.code} ${outcome.detail}`);
   }
@@ -149,7 +149,7 @@ describe("the experiment's samples under the Astro profile", () => {
   for (const sample of ASTRO_B1_SAMPLES) {
     it(`${sample.id}: ${sample.title}`, async () => {
       if (sample.expected === "refused") {
-        const outcome = await parseAstroTemplate(parser.binding, sample.source);
+        const outcome = await parseAstroTemplate(parser.bound, sample.source);
         expect(outcome).toMatchObject({
           status: "refused",
           class: "author-syntax",

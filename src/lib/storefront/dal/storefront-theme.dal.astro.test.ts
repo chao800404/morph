@@ -24,9 +24,9 @@ import {
 import { getDb } from "@/db";
 import * as storefrontSchema from "@/db/storefront.schema";
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   ASTRO_B1_SAMPLES,
   ASTRO_FIXTURE,
@@ -108,9 +108,9 @@ const database = {
     )(),
 };
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -209,7 +209,7 @@ beforeEach(() => {
     drizzle(sqlite, { schema: storefrontSchema }) as never,
   );
   mock.env.DATABASE = database;
-  mock.env.ASTRO_PARSER = parser.binding;
+  mock.env[parser.bindingName] = parser.binding;
   seedFiles(THEME, STOREFRONT, [
     ...ASTRO_FIXTURE,
     { path: INDEX, content: HOME_SOURCE },
@@ -269,7 +269,7 @@ function databaseState() {
 function countParserCalls() {
   const binding = parser.binding;
   const counter = { calls: 0 };
-  mock.env.ASTRO_PARSER = {
+  mock.env[parser.bindingName] = {
     fetch: (input: string, init: RequestInit) => {
       counter.calls += 1;
       return binding.fetch(input, init);
@@ -416,7 +416,7 @@ describe("the binding view of an Astro page (readRouteBindings)", () => {
   it("refuses a view whose source changed while it was read, never a half-old one", async () => {
     // A source save lands while the parser is answering.
     const binding = parser.binding;
-    mock.env.ASTRO_PARSER = {
+    mock.env[parser.bindingName] = {
       fetch: async (input: string, init: RequestInit) => {
         sqlite.exec(
           "UPDATE storefront_themes SET source_generation = 4 WHERE id = 'theme-a'",
@@ -435,8 +435,83 @@ describe("the binding view of an Astro page (readRouteBindings)", () => {
     });
   });
 
+  describe("for a Theme whose lockfile installs Astro 7.5", () => {
+    let parser060: CoreAstroParser;
+    beforeAll(async () => {
+      parser060 = await startCoreAstroParser("0.6.0");
+    }, 60_000);
+    afterAll(() => parser060?.dispose());
+
+    const lockFiles = (astro: string) => [
+      {
+        path: "package.json",
+        content: JSON.stringify({ dependencies: { astro } }),
+      },
+      {
+        path: "package-lock.json",
+        content: JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { dependencies: { astro } },
+            "node_modules/astro": { version: astro },
+          },
+        }),
+      },
+    ];
+
+    it("reads it through the 0.6.0 parser's binding, never 0.5.1's", async () => {
+      expect(parser.bindingName).toBe("ASTRO_PARSER_0_5_1");
+      seedFiles(THEME, STOREFRONT, lockFiles("7.5.2"));
+      const calls = { "0.5.1": 0, "0.6.0": 0 };
+      mock.env.ASTRO_PARSER_0_5_1 = {
+        fetch: () => {
+          calls["0.5.1"] += 1;
+          throw new Error("the 0.5.1 parser must not be asked");
+        },
+      };
+      mock.env.ASTRO_PARSER_0_6_0 = {
+        fetch: (input: string, init: RequestInit) => {
+          calls["0.6.0"] += 1;
+          return parser060.binding.fetch(input, init);
+        },
+      };
+      const result = await read();
+      expect(result).toMatchObject({
+        status: "view",
+        view: { routeFile: INDEX, status: { kind: "confirmed" } },
+      });
+      expect(calls["0.5.1"]).toBe(0);
+      expect(calls["0.6.0"]).toBeGreaterThan(0);
+    });
+
+    it("refuses an Astro minor with no toolchain, asking neither parser", async () => {
+      seedFiles(THEME, STOREFRONT, lockFiles("7.6.1"));
+      const asked: string[] = [];
+      for (const name of ["ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0"])
+        mock.env[name] = {
+          fetch: () => {
+            asked.push(name);
+            throw new Error(`${name} must not be asked`);
+          },
+        };
+      const result = await read();
+      expect(result).toMatchObject({
+        status: "view",
+        view: {
+          status: {
+            kind: "refused",
+            class: "capability-limit",
+            reason: "parser-toolchain-unsupported",
+          },
+          instances: [],
+        },
+      });
+      expect(asked).toEqual([]);
+    });
+  });
+
   it("refuses with the parser's class when the environment has no parser", async () => {
-    delete mock.env.ASTRO_PARSER;
+    delete mock.env[parser.bindingName];
     const result = await read();
     expect(result).toMatchObject({
       status: "view",
@@ -610,7 +685,7 @@ describe("an Astro page's own Document (D7 create, C5) and the home template (N1
       .all();
 
   it("creates /about's Document empty, without asking the parser", async () => {
-    delete mock.env.ASTRO_PARSER;
+    delete mock.env[parser.bindingName];
     const result = await ensure("/about");
     expect(result).toMatchObject({
       ok: true,
@@ -678,7 +753,7 @@ describe("an Astro page's own Document (D7 create, C5) and the home template (N1
   });
 
   it("creates the home page's index template once, empty, and returns it after (N1)", async () => {
-    delete mock.env.ASTRO_PARSER;
+    delete mock.env[parser.bindingName];
     const first = await ensure("/");
     expect(first).toMatchObject({
       ok: true,
@@ -976,7 +1051,7 @@ describe("an Astro section write checks instance identity (design v2 section 8)"
     const before = stored("tpl-about");
     const request = await identityOf("/about", "intro");
     const binding = parser.binding;
-    mock.env.ASTRO_PARSER = {
+    mock.env[parser.bindingName] = {
       fetch: async (input: string, init: RequestInit) => {
         sqlite.exec(
           "UPDATE storefront_themes SET source_generation = 4 WHERE id = 'theme-a'",
@@ -994,7 +1069,7 @@ describe("an Astro section write checks instance identity (design v2 section 8)"
   it("refuses as temporarily unconfirmable where the parser is missing, and writes nothing", async () => {
     const request = await identityOf("/about", "intro");
     const before = stored("tpl-about");
-    delete mock.env.ASTRO_PARSER;
+    delete mock.env[parser.bindingName];
     await expect(write(request)).rejects.toThrow(
       /^SECTION_SOURCE_UNCONFIRMABLE: parser-binding-missing: /,
     );
@@ -1242,7 +1317,7 @@ describe("an Astro section write checks instance identity (design v2 section 8)"
     const request = await identityOf("/about", "intro");
     const before = stored("tpl-about");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    mock.env.ASTRO_PARSER = {
+    mock.env[parser.bindingName] = {
       fetch: async () => {
         throw new Error(
           "connect ECONNREFUSED 10.9.8.7:4431 parser-internal-host",
@@ -1475,7 +1550,7 @@ describe("the D3 container fixtures, as Core's binding view reads them", () => {
     ]);
 
   beforeEach(() => {
-    mock.env.ASTRO_PARSER = parser.binding;
+    mock.env[parser.bindingName] = parser.binding;
     writeFiles([
       { path: D3_HERO_PATH, content: D3_HERO },
       { path: D3_HERO_FIELDS_PATH, content: d3HeroFields() },

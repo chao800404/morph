@@ -73,11 +73,19 @@ export type AstroHidePlanResult =
       /** Per route path, per section: why it is not guarded. */
       refusals: ReadonlyMap<string, ReadonlyMap<string, AstroHidePlanRefusal>>;
     }>
-  | Readonly<{ ok: false; retryable: true; detail: string }>;
+  /** The parser could not answer now: the same files may plan later. */
+  | Readonly<{ ok: false; retryable: true; detail: string }>
+  /** These files can never be planned here (no parser for the toolchain). */
+  | Readonly<{ ok: false; retryable: false; detail: string }>;
 
-/** How a build service asks for the plan of one source snapshot. */
+/**
+ * How a build service asks for the plan of one source snapshot, built on the
+ * toolchain its record names: the plan is read with that toolchain's
+ * compiler (`astroParserForToolchainId`), never chosen again.
+ */
 export type AstroHideBuildPlanner = (
   files: readonly SourceFile[],
+  build: Readonly<{ toolchainId: string | null }>,
 ) => Promise<AstroHidePlanResult>;
 
 /** The static `.astro` pages of a Theme's registry, one per path. */

@@ -24,9 +24,9 @@ import {
 import { getDb } from "@/db";
 import * as storefrontSchema from "@/db/storefront.schema";
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   D3_HERO,
   D3_HERO_FIELDS_PATH,
@@ -93,9 +93,9 @@ const database = {
     )(),
 };
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -231,7 +231,7 @@ beforeEach(() => {
     drizzle(sqlite, { schema: storefrontSchema }) as never,
   );
   mock.env.DATABASE = database;
-  mock.env.ASTRO_PARSER = parser.binding;
+  mock.env[parser.bindingName] = parser.binding;
   const insert = sqlite.prepare(
     `INSERT INTO storefront_theme_files (id, storefront_id, theme_id, path, content, created_at, updated_at)
      VALUES (?, 'storefront-a', 'theme-a', ?, ?, 'now', 'now')`,
@@ -308,7 +308,7 @@ function sourceState() {
 function countParserCalls() {
   const binding = parser.binding;
   const counter = { calls: 0 };
-  mock.env.ASTRO_PARSER = {
+  mock.env[parser.bindingName] = {
     fetch: (input: string, init: RequestInit) => {
       counter.calls += 1;
       return binding.fetch(input, init);
@@ -445,7 +445,7 @@ const about = await morph.pages.get("/about");
 
   it("refuses retryably when the parser is unavailable, never saving unjudged", async () => {
     const before = sourceState();
-    delete mock.env.ASTRO_PARSER;
+    delete mock.env[parser.bindingName];
     await expect(saveAbout(ABOUT_EDITED)).rejects.toThrow(
       /^THEME_HIDDEN_SECTIONS_UNCONFIRMABLE: .*Try again in a moment\./,
     );
@@ -882,7 +882,7 @@ const about = await morph.pages.get("/about");
 
   it("refuses retryably when the parser is unavailable, never hiding unjudged", async () => {
     const before = contentState();
-    delete mock.env.ASTRO_PARSER;
+    delete mock.env[parser.bindingName];
     await expect(setVisibility("team", false)).rejects.toThrow(
       /^SECTION_SOURCE_UNCONFIRMABLE: /,
     );
@@ -896,7 +896,7 @@ describe("Hide and Code save, both commit orders, with the real Hide write (D5)"
   it("save first: a save committing while the Hide is judged fails the Hide on its source CAS", async () => {
     const binding = parser.binding;
     let saved = false;
-    mock.env.ASTRO_PARSER = {
+    mock.env[parser.bindingName] = {
       fetch: async (input: string, init: RequestInit) => {
         if (!saved) {
           saved = true;
@@ -1050,7 +1050,7 @@ const about = await morph.pages.get("/about");
   });
 
   it("carries no verdicts on a refused view", async () => {
-    mock.env.ASTRO_PARSER = undefined;
+    mock.env[parser.bindingName] = undefined;
     const view = await viewOfAbout();
     expect(view.status.kind).toBe("refused");
     expect(view.hide).toBeUndefined();

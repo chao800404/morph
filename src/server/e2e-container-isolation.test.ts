@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEV_IMAGE_RUN_ARG, e2eWorkerConfig } from "./e2e-container-isolation";
+import { astroParserServices, DEV_IMAGE_RUN_ARG, e2eWorkerConfig } from "./e2e-container-isolation";
 
 const RUN = "morph-e2e-0123456789ab";
 
@@ -60,23 +60,28 @@ describe("e2eWorkerConfig", () => {
     expect(bare.services).toBeUndefined();
   });
 
-  it("binds ASTRO_PARSER beside existing services, once, only with the opt-in", () => {
+  it("binds every .astro parser beside existing services, once, only with the opt-in", () => {
     const config: ReturnType<typeof sandboxes> & {
       services?: { binding: string; service: string }[];
     } = { ...sandboxes(), services: [{ binding: "OTHER", service: "other" }] };
     const result = e2eWorkerConfig(RUN, { astroParser: true })!(config);
     expect(result).toEqual({ name: RUN });
+    const parsers = [
+      { binding: "ASTRO_PARSER_0_5_1", service: "morph-astro-parser-0-5-1" },
+      { binding: "ASTRO_PARSER_0_6_0", service: "morph-astro-parser-0-6-0" },
+    ];
+    expect(astroParserServices()).toEqual(parsers);
     expect(config.services).toEqual([
       { binding: "OTHER", service: "other" },
-      { binding: "ASTRO_PARSER", service: "morph-astro-parser" },
+      ...parsers,
     ]);
     e2eWorkerConfig(RUN, { astroParser: true })!(config);
-    expect(config.services).toHaveLength(2);
+    expect(config.services).toHaveLength(3);
     const bare: ReturnType<typeof sandboxes> & {
       services?: { binding: string; service: string }[];
     } = sandboxes();
     e2eWorkerConfig(RUN, { astroParser: true })!(bare);
-    expect(bare.services).toEqual([{ binding: "ASTRO_PARSER", service: "morph-astro-parser" }]);
+    expect(bare.services).toEqual(parsers);
   });
 
   it("is inert outside a run even with the parser opt-in (no worker name)", () => {

@@ -318,6 +318,57 @@ describe("pnpm run deploy", () => {
     expect(h.steps.some((s) => s.startsWith("build"))).toBe(false);
   });
 
+  describe("with the .astro parser Workers bound", () => {
+    const PARSERS = [
+      { binding: "ASTRO_PARSER_0_5_1", service: "morph-astro-parser-0-5-1" },
+      { binding: "ASTRO_PARSER_0_6_0", service: "morph-astro-parser-0-6-0" },
+    ];
+    const source = { ...SOURCE, services: PARSERS };
+    const parserReads = (h: Harness) =>
+      h.api.requests.filter((r) => r.path.endsWith("/script-settings")).map((r) => r.path.split("/")[5]);
+
+    it("deploys once every bound parser Worker is in the account, checked before the inventory and the build", async () => {
+      const h = await harness({ source });
+      h.api.state.scripts = PARSERS.map((parser) => parser.service);
+      expect(await deploy(h)).toEqual({ exitCode: EXIT.ok, problems: [] });
+      expect(parserReads(h)).toEqual(["morph-astro-parser-0-5-1", "morph-astro-parser-0-6-0"]);
+      const firstParserRead = h.api.requests.findIndex((r) => r.path.endsWith("/script-settings"));
+      const firstInventoryRead = h.api.requests.findIndex((r) => r.path.endsWith("/workers/domains"));
+      expect(firstParserRead).toBeLessThan(firstInventoryRead);
+      expect(h.logs).toContain("[core-deploy] astro parsers: morph-astro-parser-0-6-0: present.");
+      expect(h.api.writes()).toEqual([]);
+    });
+
+    it("refuses, before building, when a bound parser Worker is not in the account", async () => {
+      const h = await harness({ source });
+      h.api.state.scripts = ["morph-astro-parser-0-6-0"];
+      const result = await deploy(h);
+      expect(result.exitCode).toBe(EXIT.refused);
+      expect(h.steps.some((s) => s.startsWith("build") || s.startsWith("wrangler"))).toBe(false);
+      expect(h.logs.some((l) => l.includes("morph-astro-parser-0-5-1: not in this account"))).toBe(true);
+    });
+
+    it("refuses, before building, when the parser Workers cannot be read", async () => {
+      const h = await harness({ source });
+      h.api.state.scripts = PARSERS.map((parser) => parser.service);
+      h.api.faults.push({ method: "GET", path: /\/script-settings$/, times: 99, status: 403 });
+      expect((await deploy(h)).exitCode).toBe(EXIT.refused);
+      expect(h.steps.some((s) => s.startsWith("build"))).toBe(false);
+    });
+
+    it("refuses the unversioned ASTRO_PARSER before any remote read", async () => {
+      const h = await harness({ source: { ...SOURCE, services: [{ binding: "ASTRO_PARSER", service: "morph-astro-parser" }] } });
+      expect((await deploy(h)).exitCode).toBe(EXIT.refused);
+      expect(h.api.requests).toEqual([]);
+    });
+
+    it("reads no Worker when none is bound", async () => {
+      const h = await harness();
+      expect((await deploy(h)).exitCode).toBe(EXIT.ok);
+      expect(parserReads(h)).toEqual([]);
+    });
+  });
+
   it("refuses a second run in the same checkout", async () => {
     const h = await harness();
     h.files.set(at(".wrangler/core-deploy.lock/pid"), "999");

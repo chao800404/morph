@@ -1,9 +1,10 @@
 /**
- * Test support, Node only: compiler-rs 0.5.1 through the same `wasm32-wasi`
- * module the parser Worker bundles (packages/astro-parser-worker), loaded the
- * way that Worker's `compiler.ts` does (module minimum of 981 pages, no
- * threads, synchronous calls). Lets the preview locate plugin, which runs on
- * compiler-rs in the container, run here on the same compiler version.
+ * Test support, Node only: the compiler-rs of the baseline Astro toolchain
+ * through the same `wasm32-wasi` module the parser Worker of that version
+ * bundles (packages/astro-parser-worker), loaded the way that Worker's
+ * `compiler.ts` does (module minimum of 981 pages, no threads, synchronous
+ * calls). Lets the preview locate plugin, which runs on compiler-rs in the
+ * container, run here on the same compiler version.
  *
  * Not the container's native binding: native and Wasm agreeing is U1 of the
  * PR-I design and is checked in the container, not by this helper.
@@ -18,7 +19,9 @@ import {
   ASTRO_HIDE_GUARD_VERSION,
   ASTRO_HIDE_PREVIEW_PLAN_PATH,
 } from "@/lib/storefront/theme-framework/astro-hide-guard";
+import { astroToolchainCompiler } from "@/lib/storefront/source-language/astro-compiler-version";
 import { astroPreviewLocatePluginSource } from "@/lib/storefront/theme-framework/astro-preview-locate";
+import { themeToolchainForFramework } from "@/lib/storefront/theme-framework/theme-toolchains";
 
 /**
  * The Hide plan file's text a test's plugin reads: by default a valid plan
@@ -34,6 +37,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const requireFromParser = createRequire(
   join(HERE, "../../../packages/astro-parser-worker/package.json"),
 );
+
+/** The parser package's alias of the baseline toolchain's Wasm binding. */
+function bindingPackage(): string {
+  const compiler = astroToolchainCompiler(themeToolchainForFramework("astro"));
+  if (!compiler.ok) throw new Error(compiler.detail);
+  return `@astrojs/compiler-binding-wasm32-wasi-${compiler.version}`;
+}
 
 type CompilerDiagnostic = { severity: string; text: string };
 type Binding = {
@@ -61,9 +71,7 @@ function load(): Binding {
   };
   const wasm = new WebAssembly.Module(
     readFileSync(
-      requireFromParser.resolve(
-        "@astrojs/compiler-binding-wasm32-wasi/astro.wasm32-wasi.wasm",
-      ),
+      requireFromParser.resolve(`${bindingPackage()}/astro.wasm32-wasi.wasm`),
     ),
   );
   const memory = new WebAssembly.Memory({
@@ -103,9 +111,7 @@ export function astroCompilerVersion(): string {
   return (
     JSON.parse(
       readFileSync(
-        requireFromParser.resolve(
-          "@astrojs/compiler-binding-wasm32-wasi/package.json",
-        ),
+        requireFromParser.resolve(`${bindingPackage()}/package.json`),
         "utf8",
       ),
     ) as { version: string }

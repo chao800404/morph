@@ -60,9 +60,10 @@ import {
   readFixtureFileDigests,
   requiredClientLaneRefusal,
 } from "./e2e-client-lane-guard.mjs";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { editorShardArguments } from "./editor-e2e-shards.mjs";
 import {
   RECORD_PREVIEW_RUNTIME_VAR,
@@ -173,13 +174,16 @@ const DEV_PORT = Number(process.env.MORPH_E2E_PORT ?? 3000);
 const DEV_ORIGIN = `http://localhost:${DEV_PORT}`;
 
 /**
- * Whether this run also starts the `.astro` parser Worker
- * (packages/astro-parser-worker) behind Core's `ASTRO_PARSER` binding.
+ * Whether this run also starts the `.astro` parser Workers
+ * (packages/astro-parser-worker), one per @astrojs/compiler-rs version, each
+ * behind its own Core binding (`ASTRO_PARSER_0_6_0` for 0.6.0): Core reads a
+ * Theme only with the parser of its own toolchain's compiler.
  *
- * `local_preview_e2e` declares that binding (the container transport runs the
- * default environment, which declares no services; there `vite.config.ts`
- * adds the binding to the run's resolved config through `e2eWorkerConfig`,
- * keyed on this same variable, so the top level that deploys never gains it).
+ * `local_preview_e2e` declares those bindings (the container transport runs
+ * the default environment, which declares no services; there
+ * `vite.config.ts` adds them to the run's resolved config through
+ * `e2eWorkerConfig`, keyed on this same variable, so the top level that
+ * deploys never gains them).
  * The Vite dev server does not
  * run the Worker it names: the binding resolves through Wrangler's dev
  * registry, finds no session and answers HTTP 503, which the client reports
@@ -191,9 +195,9 @@ const DEV_ORIGIN = `http://localhost:${DEV_PORT}`;
  * the suite runs today calls the parser, and without it Core refuses the parse
  * fail-closed, so a default run has nothing to gain from a third process and
  * one more way to fail before the first test. A run that needs the parser
- * says so, and then gets it or does not start: the runner waits until the
+ * says so, and then gets it or does not start: the runner waits until every
  * parser is registered and answering, and then until Core itself confirms a
- * parse through the binding, before the suite starts.
+ * parse through every binding, before the suite starts.
  *
  * Both processes share a dev registry of this run's own, in the state
  * directory, so neither can find, or be found by, another session's Workers.
@@ -207,17 +211,56 @@ if (!["", "0", "1"].includes(ASTRO_PARSER_SETTING)) {
   await exitAfterFlush(1);
 }
 const WITH_ASTRO_PARSER = ASTRO_PARSER_SETTING === "1";
-/** Clear of 3000 (`pnpm dev`) and the 3417/3418 the E2E dev server uses. */
+/**
+ * The first parser's port, clear of 3000 (`pnpm dev`) and the 3417/3418 the
+ * E2E dev server uses; the next version's parser takes the next port.
+ */
 const ASTRO_PARSER_PORT = Number(
   process.env.MORPH_E2E_ASTRO_PARSER_PORT ?? 3419,
 );
-/** Explicit, so it cannot meet another `wrangler dev`'s default 9229. */
+/** Explicit, so it cannot meet another `wrangler dev`'s default 9229; one up per version too. */
 const ASTRO_PARSER_INSPECTOR_PORT = Number(
   process.env.MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT ?? 9319,
 );
-const ASTRO_PARSER_CONFIG = "packages/astro-parser-worker/wrangler.jsonc";
-/** Its `name`, which is also its file name in the dev registry. */
-const ASTRO_PARSER_WORKER = "morph-astro-parser";
+/** From this script, not the working directory: tests run the runner elsewhere. */
+const ASTRO_PARSER_DIR = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "packages",
+  "astro-parser-worker",
+);
+/**
+ * One per version, from the package's own configs
+ * (`wrangler.compiler-<version>.jsonc`), each Worker named as contract.ts
+ * names it (`astroParserWorkerName`, also its file name in the dev
+ * registry). Read only by a run that asks for the parser
+ * (`WITH_ASTRO_PARSER`), once.
+ */
+let astroParsersRead = null;
+async function astroParsers() {
+  if (astroParsersRead) return astroParsersRead;
+  const { astroParserWorkerName } = await import(
+    pathToFileURL(path.join(ASTRO_PARSER_DIR, "src", "contract.ts")).href
+  );
+  astroParsersRead = readdirSync(ASTRO_PARSER_DIR)
+    .flatMap((name) => {
+      const version = /^wrangler\.compiler-(\d+\.\d+\.\d+)\.jsonc$/.exec(name)?.[1];
+      return version ? [version] : [];
+    })
+    .sort((a, b) => {
+      const pa = a.split(".").map(Number);
+      const pb = b.split(".").map(Number);
+      return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
+    })
+    .map((version, index) => ({
+      version,
+      config: path.join(ASTRO_PARSER_DIR, `wrangler.compiler-${version}.jsonc`),
+      worker: astroParserWorkerName(version),
+      port: ASTRO_PARSER_PORT + index,
+      inspectorPort: ASTRO_PARSER_INSPECTOR_PORT + index,
+    }));
+  return astroParsersRead;
+}
 /** Core's DEV-only hook (src/server/dev/astro-parser-binding-check.ts). */
 const ASTRO_PARSER_CHECK_PATH = "/_morph/e2e/astro-parser-binding-check";
 /** How long a `binding-failed` from Core is waited out after the parser is up. */
@@ -1223,60 +1266,80 @@ async function startAstroParser(report) {
       to: `${report}.astro-parser.log`,
     });
   }
-  const args = [
-    "wrangler",
-    "dev",
-    "--config",
-    ASTRO_PARSER_CONFIG,
-    "--port",
-    String(ASTRO_PARSER_PORT),
-    "--ip",
-    "127.0.0.1",
-    "--inspector-port",
-    String(ASTRO_PARSER_INSPECTOR_PORT),
-    "--persist-to",
-    stateDir,
-    "--show-interactive-dev-session=false",
-  ];
-  log(
-    `starting the .astro parser on ${ASTRO_PARSER_PORT}, dev registry ${registry}`,
-  );
-  const parser = start(
-    "astro parser",
-    "npx",
-    args,
-    registryEnv,
-    (line, stream) => appendFileSync(parserLog, `[${stream}] ${line}\n`),
-  );
-  const origin = `http://127.0.0.1:${ASTRO_PARSER_PORT}`;
-  const deadline = Date.now() + READY_TIMEOUT_MS;
-  for (;;) {
-    if (parser.exitCode !== null || parser.signalCode !== null) {
-      throw new Error(
-        `ASTRO_PARSER_EXITED: the .astro parser exited before it was ready (code ${parser.exitCode}, signal ${parser.signalCode}). Its output is above.`,
-      );
-    }
-    if (existsSync(path.join(registry, ASTRO_PARSER_WORKER))) {
-      const answered = await fetch(origin, { redirect: "manual" }).then(
-        (response) => response.status > 0,
-        () => false,
-      );
-      if (answered) break;
-    }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `ASTRO_PARSER_NOT_READY: the .astro parser was not registered and answering within ${READY_TIMEOUT_MS}ms.`,
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+  const parsersToRun = await astroParsers();
+  if (parsersToRun.length === 0) {
+    throw new Error(
+      `ASTRO_PARSER_NOT_FOUND: ${ASTRO_PARSER_DIR} has no wrangler.compiler-<version>.jsonc.`,
+    );
   }
-  log(`.astro parser ready on ${origin}, registered as ${ASTRO_PARSER_WORKER}`);
+  const running = parsersToRun.map((parser) => {
+    const args = [
+      "wrangler",
+      "dev",
+      "--config",
+      parser.config,
+      "--port",
+      String(parser.port),
+      "--ip",
+      "127.0.0.1",
+      "--inspector-port",
+      String(parser.inspectorPort),
+      // One directory per parser: two `wrangler dev` started together on one
+      // persist directory lock each other's SQLite (SQLITE_BUSY, one exits).
+      // The parsers keep no state; the registry stays shared.
+      "--persist-to",
+      path.join(stateDir, `astro-parser-${parser.version}`),
+      "--show-interactive-dev-session=false",
+    ];
+    log(
+      `starting the .astro parser for compiler-rs ${parser.version} on ${parser.port}, dev registry ${registry}`,
+    );
+    return {
+      ...parser,
+      child: start(
+        `astro parser ${parser.version}`,
+        "npx",
+        args,
+        registryEnv,
+        (line, stream) =>
+          appendFileSync(parserLog, `[${parser.version} ${stream}] ${line}\n`),
+      ),
+    };
+  });
+  const deadline = Date.now() + READY_TIMEOUT_MS;
+  for (const parser of running) {
+    const origin = `http://127.0.0.1:${parser.port}`;
+    for (;;) {
+      if (parser.child.exitCode !== null || parser.child.signalCode !== null) {
+        throw new Error(
+          `ASTRO_PARSER_EXITED: the .astro parser for compiler-rs ${parser.version} exited before it was ready (code ${parser.child.exitCode}, signal ${parser.child.signalCode}). Its output is above.`,
+        );
+      }
+      if (existsSync(path.join(registry, parser.worker))) {
+        const answered = await fetch(origin, { redirect: "manual" }).then(
+          (response) => response.status > 0,
+          () => false,
+        );
+        if (answered) break;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `ASTRO_PARSER_NOT_READY: the .astro parser for compiler-rs ${parser.version} was not registered and answering within ${READY_TIMEOUT_MS}ms.`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    log(
+      `.astro parser ready on ${origin}, registered as ${parser.worker} (compiler-rs ${parser.version})`,
+    );
+  }
   return registryEnv;
 }
 
 /**
- * Asks Core, through its DEV-only hook, to parse a fixed source over its real
- * `ASTRO_PARSER` binding, and refuses the run unless the answer is confirmed.
+ * Asks Core, through its DEV-only hook, to parse a fixed source over each of
+ * its real parser bindings, and refuses the run unless every answer is
+ * confirmed, from its own compiler.
  * That the parser answers on its own port says nothing about whether Core
  * reaches it; this is the check that does. The answer is kept beside the
  * report.
@@ -1296,25 +1359,40 @@ async function confirmAstroParserBinding(report) {
       /* Not answering yet. */
     }
     if (status === 200) {
-      const outcome = JSON.parse(body).outcome;
-      if (outcome?.status === "confirmed") {
+      const parsers = JSON.parse(body).parsers ?? [];
+      const byVersion = new Map(parsers.map((entry) => [entry.compiler, entry]));
+      const pending = (await astroParsers()).map(({ version }) => ({
+        version,
+        entry: byVersion.get(version),
+      })).filter(({ entry }) => entry?.outcome?.status !== "confirmed");
+      if (pending.length === 0) {
         await writeFile(`${report}.astro-parser-check.json`, body);
-        log(
-          `Core confirmed a parse through ASTRO_PARSER (compiler ${outcome.result?.compiler})`,
-        );
+        for (const { compiler, bindingName, outcome } of parsers) {
+          log(
+            `Core confirmed a parse through ${bindingName} (compiler ${outcome.result?.compiler}, expected ${compiler})`,
+          );
+        }
         return;
       }
       // Only a binding Core could not reach yet is waited out, and briefly:
-      // the parser is up, so anything else is the answer.
+      // the parsers are up, so anything else is the answer.
       graceUntil ||= Date.now() + ASTRO_PARSER_BINDING_GRACE_MS;
-      if (outcome?.code !== "binding-failed" || Date.now() > graceUntil) {
+      const first = pending[0];
+      const outcome = first.entry?.outcome;
+      if (
+        !first.entry ||
+        pending.some(({ entry }) => entry?.outcome?.code !== "binding-failed") ||
+        Date.now() > graceUntil
+      ) {
         throw new Error(
-          `ASTRO_PARSER_UNREACHABLE: Core's ${ASTRO_PARSER_CHECK_PATH} answered ${outcome?.status} ${outcome?.code} (${outcome?.reason}): ${outcome?.detail}`,
+          first.entry
+            ? `ASTRO_PARSER_UNREACHABLE: Core's ${ASTRO_PARSER_CHECK_PATH} answered for compiler-rs ${first.version} ${outcome?.status} ${outcome?.code} (${outcome?.reason}): ${outcome?.detail}`
+            : `ASTRO_PARSER_UNREACHABLE: Core's ${ASTRO_PARSER_CHECK_PATH} has no parser for compiler-rs ${first.version}.`,
         );
       }
     } else if (status > 0 && status < 500) {
       throw new Error(
-        `ASTRO_PARSER_CHECK_REFUSED: Core's ${ASTRO_PARSER_CHECK_PATH} answered HTTP ${status}; a 404 means this dev server has no ASTRO_PARSER binding.`,
+        `ASTRO_PARSER_CHECK_REFUSED: Core's ${ASTRO_PARSER_CHECK_PATH} answered HTTP ${status}; a 404 means this dev server binds no .astro parser.`,
       );
     }
     if (Date.now() > deadline) {
@@ -1916,10 +1994,14 @@ async function main() {
     );
   }
   if (WITH_ASTRO_PARSER) {
-    for (const port of [ASTRO_PARSER_PORT, ASTRO_PARSER_INSPECTOR_PORT]) {
+    const parsersToRun = await astroParsers();
+    for (const port of parsersToRun.flatMap((parser) => [
+      parser.port,
+      parser.inspectorPort,
+    ])) {
       if (await portInUse(port)) {
         throw new Error(
-          `ASTRO_PARSER_PORT_IN_USE: something already listens on ${port}. Stop it, or set MORPH_E2E_ASTRO_PARSER_PORT and MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT to free ports.`,
+          `ASTRO_PARSER_PORT_IN_USE: something already listens on ${port}. Stop it, or set MORPH_E2E_ASTRO_PARSER_PORT and MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT to the first of ${parsersToRun.length} free ports each.`,
         );
       }
     }

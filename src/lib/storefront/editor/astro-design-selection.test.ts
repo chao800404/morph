@@ -383,6 +383,18 @@ describe("astroDesignHint", () => {
     );
   });
 
+  it("says Design cannot read this Astro version, and offers Code, when the toolchain has no parser", () => {
+    expect(
+      astroDesignHint("capability-limit", "parser-toolchain-unsupported"),
+    ).toEqual({
+      class: "capability-limit",
+      reason: "parser-toolchain-unsupported",
+      action: "open-code",
+      message:
+        "Design can't read pages for this site's Astro version. You can edit them in Code mode.",
+    });
+  });
+
   it("uses the code-controlled wording only for class D", () => {
     expect(astroDesignHint("controlled-by-code", "analysis-diagnostics").message).toMatch(
       /controlled by code/i,

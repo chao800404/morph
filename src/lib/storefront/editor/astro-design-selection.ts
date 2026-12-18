@@ -135,6 +135,15 @@ export function astroDesignHint(
           "This section can't be confirmed against the source the preview shows; the source is fine. Reload the preview, then select it again.",
       };
     case "capability-limit":
+      if (reason === "parser-toolchain-unsupported") {
+        return {
+          class: klass,
+          reason,
+          action: "open-code",
+          message:
+            "Design can't read pages for this site's Astro version. You can edit them in Code mode.",
+        };
+      }
       return {
         class: klass,
         reason,

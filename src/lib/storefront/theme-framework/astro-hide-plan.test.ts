@@ -2,9 +2,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   D3_HERO,
   D3_HERO_FIELDS_PATH,
@@ -28,9 +28,9 @@ import {
  * Preview share (Codex review of the D2 design, finding 7), on the real
  * `.astro` parser.
  */
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -67,7 +67,7 @@ const files = (extra: readonly { path: string; content: string }[] = []) => [
 describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
   it("guards every supported mount of every fixed page, on the author file's digest, and names why the others are not", async () => {
     const result = await planAstroHideGuards({
-      binding: parser.binding,
+      binding: parser.bound,
       files: files(),
     });
     if (!result.ok) throw new Error(result.detail);
@@ -127,7 +127,7 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
       () => "const { title } = other;\nconst $$MorphGate = 1;",
     );
     const result = await planAstroHideGuards({
-      binding: parser.binding,
+      binding: parser.bound,
       files: files().map((file) =>
         file.path === INDEX ? { ...file, content: aliased } : file,
       ),
@@ -143,7 +143,7 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
 
   it("guards nothing, and refuses with custom-build, when the Astro config moves the pages (srcDir)", async () => {
     const result = await planAstroHideGuards({
-      binding: parser.binding,
+      binding: parser.bound,
       files: files().map((file) =>
         file.path === "astro.config.mjs"
           ? { ...file, content: `export default { srcDir: "./site" };\n` }
@@ -171,7 +171,7 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
 describe("the Live Preview's Hide plan (D3 design §2.4)", () => {
   it("lists every fixed .astro page, guarded where the Theme plan guards it", async () => {
     const plan = await planAstroHidePreviewGuards({
-      binding: parser.binding,
+      binding: parser.bound,
       files: files([
         // Unplannable (no frontmatter): listed, unguarded, so checked.
         { path: "src/pages/plain.astro", content: "<p>plain</p>\n" },
@@ -205,7 +205,7 @@ describe("the Live Preview's Hide plan (D3 design §2.4)", () => {
     expect(astroHidePreviewPlanText(plan)).toBe(
       astroHidePreviewPlanText(
         await planAstroHidePreviewGuards({
-          binding: parser.binding,
+          binding: parser.bound,
           files: [...files([
             { path: "src/pages/plain.astro", content: "<p>plain</p>\n" },
             {
@@ -235,7 +235,7 @@ describe("the Live Preview's Hide plan (D3 design §2.4)", () => {
 
   it("records its coverage: the sha256 of every .astro file under src/ it was made of", async () => {
     const plan = await planAstroHidePreviewGuards({
-      binding: parser.binding,
+      binding: parser.bound,
       files: files([{ path: "src/lib/read.ts", content: "export {};\n" }]),
     });
     expect(plan.sources).toEqual({
