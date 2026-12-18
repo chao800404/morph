@@ -248,7 +248,11 @@ jobs:
       - name: Install the Start Theme toolchain
         run: pnpm toolchain:start
 
+      # The SSR chunk rendering step peaks at about 4.0 GB of heap on main
+      # (measured 2026-12-18), right at Node's default limit; CI died there.
       - name: Build
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm build
 
   # Keep the existing check name, and reject every result except success.
