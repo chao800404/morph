@@ -95,7 +95,9 @@ function clientPreview(router: ReturnType<typeof memoryRouter>) {
     let selectedItem = null;
     let hoveredItem = null;
     ${source}
-    return { applyEditorRoute, reportStructure, syncFrameNavigationEpoch };`,
+    const navigations = [];
+    viewportNavigation = () => navigations.push(frameNavigationEpoch);
+    return { applyEditorRoute, reportStructure, syncFrameNavigationEpoch, navigations };`,
   );
   const bridge = build(
     window,
@@ -115,6 +117,7 @@ function clientPreview(router: ReturnType<typeof memoryRouter>) {
   ) as {
     applyEditorRoute: (message: Posted) => void;
     reportStructure: () => void;
+    navigations: number[];
     syncFrameNavigationEpoch: () => number;
   };
   const structures = () =>
@@ -223,6 +226,7 @@ describe("a Client-only preview (memory history) counting frame navigations", ()
     expect(page.lastEpoch()).toBe(before + 2);
     router.history.forward();
     expect(page.lastEpoch()).toBe(before + 3);
+    expect(page.navigations.slice(-3)).toEqual([before+1, before+2, before+3]);
     expect(page.withdrawn.slice(withdrawalsBefore)).toEqual([
       "/detail",
       "/home",
