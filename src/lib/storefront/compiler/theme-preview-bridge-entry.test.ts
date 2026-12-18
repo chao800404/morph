@@ -296,6 +296,75 @@ describe("applying document changes to the real React preview", () => {
     expect(frames).toHaveLength(1);
   });
 
+  it("holds the page's scroll across each content refresh, released before the new DOM is reported", async () => {
+    // A router's scroll restoration may scroll to the top when the same
+    // location re-renders. The viewport frame puts the position back.
+    const source = BRIDGE.slice(
+      BRIDGE.indexOf("let contentRefreshScheduled = false;"),
+      BRIDGE.indexOf("// Off until the editor asks"),
+    );
+    const frames: (() => void)[] = [];
+    const order: string[] = [];
+    const finishes: (() => void)[] = [];
+    const fails: (() => void)[] = [];
+    const invalidate = vi.fn(() => {
+      order.push("invalidate");
+      return new Promise<void>((resolve, reject) => {
+        finishes.push(resolve);
+        fails.push(() => reject(new Error("render failed")));
+      });
+    });
+    const viewportHoldScroll = vi.fn(() => {
+      order.push("hold");
+      return () => order.push("release");
+    });
+    const refresh = new Function(
+      "window",
+      "requestAnimationFrame",
+      "restoreSelectedSection",
+      "restoreSelectedTarget",
+      "selectionEnabled",
+      "lastRestoreTarget",
+      "selectedSectionId",
+      "reportStructure",
+      "drawOverlays",
+      "viewportHoldScroll",
+      "console",
+      source + "; return refreshPreviewContent;",
+    )(
+      { __morphPreviewRouter: { invalidate } },
+      (callback: () => void) => frames.push(callback),
+      () => {},
+      () => {},
+      false,
+      null,
+      null,
+      () => order.push("report"),
+      () => {},
+      viewportHoldScroll,
+      { warn: () => {} },
+    );
+    refresh();
+    frames.shift()!();
+    await Promise.resolve();
+    expect(order).toEqual(["hold", "invalidate"]);
+    finishes.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(["hold", "invalidate", "release", "report"]);
+
+    order.length = 0;
+    refresh();
+    frames.shift()!();
+    await Promise.resolve();
+    fails.at(-1)!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order, "a failed refresh still releases").toEqual([
+      "hold",
+      "invalidate",
+      "release",
+    ]);
+  });
+
   it("moves only sibling sections when the document order changes", () => {
     const reorder = BRIDGE.slice(
       BRIDGE.indexOf('"morph:storefront-preview-set-section-order"'),

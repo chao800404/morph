@@ -1040,12 +1040,15 @@ async function listAllFiles(page: Page, scope: ThemeScope) {
  * click reaches it, and waits until it is hit there.
  *
  * `scrollIntoView` scrolls every scroll container up to the editor, the
- * frame's own document included. That is only safe once the editor has sized
- * the frame to its content: while the frame is still shorter, the scroll
- * lands inside the frame, and when the frame then grows to its full height
- * the browser clamps that scroll back and the target moves away from where
- * it was checked. So the canvas is first waited for until it is as tall as
- * the frame's content and its height has held still for a few frames.
+ * frame's own document included. That is only safe once the frame's size has
+ * settled: a scroll made while it still changes is clamped back afterwards
+ * and the target moves away from where it was checked.
+ *
+ * Canvas and Device (the viewport frame) keep the frame a fixed viewport and
+ * the page scrolls natively inside it, so the frame is waited for until it
+ * has taken up that layout and its height has held still. Only a frame left
+ * on the legacy layout (an old bridge) grows to its content, and is waited
+ * for until it is as tall as the content, as before.
  */
 async function scrollIntoExposedCanvas(
   page: Page,
@@ -1084,15 +1087,22 @@ async function scrollIntoExposedCanvas(
     const content = await target.evaluate(
       (element) => element.ownerDocument.documentElement.scrollHeight,
     );
+    const mode = await page
+      .locator("[data-viewport-mode]")
+      .first()
+      .getAttribute("data-viewport-mode", { timeout: 1_000 })
+      .catch(() => null);
     const held = boxes.every((height) => height === boxes[0]);
-    const whole = Number.isFinite(boxes[0]) && boxes[0]! >= content - 1;
-    return held && whole
+    // A viewport frame never grows to its content; a legacy one must.
+    const laidOut =
+      Number.isFinite(boxes[0]) && (mode !== null || boxes[0]! >= content - 1);
+    return held && laidOut
       ? "stable"
-      : `canvas ${boxes.join(",")} content ${content}`;
+      : `mode ${mode ?? "legacy"} canvas ${boxes.join(",")} content ${content}`;
   };
   await expect
     .poll(() => canvasSettled().catch((error: unknown) => String(error)), {
-      message: "the canvas never reached the frame's content height and held still",
+      message: "the canvas never settled on its layout and held still",
       timeout: 30_000,
     })
     .toBe("stable");

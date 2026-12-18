@@ -171,6 +171,210 @@ it("stays legacy until targeted activation, retries safely and drops pending wor
     frame.dispose();
   }
 });
+it("samples again once a new epoch's structure is posted, so the editor never waits for a scroll", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const sent: PreviewToEditorMessage[] = [];
+  let epoch = 2;
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => epoch,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  try {
+    frame.structurePosted(2);
+    frame.handle(activate);
+    tick();
+    const settled = sent.length;
+    frame.structurePosted(2);
+    tick();
+    expect(sent, "the same epoch's structure again").toHaveLength(settled);
+    epoch = 3;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    tick();
+    expect(sent.at(-1)).toMatchObject({ frameNavigationEpoch: 3, cause: "nav" });
+    frame.structurePosted(3);
+    tick();
+    expect(sent).toHaveLength(settled + 2);
+    expect(sent.at(-1)).toMatchObject({
+      type: "morph:storefront-preview-scroll-metrics",
+      frameNavigationEpoch: 3,
+      cause: "nav",
+    });
+    frame.structurePosted(3);
+    tick();
+    expect(sent).toHaveLength(settled + 2);
+  } finally {
+    frame.dispose();
+  }
+});
+it("reports every resize at once but re-resolves the root at most once per batch", () => {
+  vi.useFakeTimers();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  let resized: ResizeObserverCallback | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resized = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const query = vi.spyOn(document, "querySelectorAll");
+  const resolves = () =>
+    query.mock.calls.filter(([selector]) => selector === "body, body *")
+      .length;
+  const sent: PreviewToEditorMessage[] = [];
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  try {
+    frame.handle(activate);
+    tick();
+    const resolved = resolves();
+    const reported = sent.length;
+    for (let i = 0; i < 4; i++) {
+      resized!([], {} as ResizeObserver);
+      tick();
+    }
+    expect(sent).toHaveLength(reported + 4);
+    expect(sent.at(-1)).toMatchObject({ cause: "content" });
+    expect(resolves(), "no full scan per resize frame").toBe(resolved);
+    vi.advanceTimersByTime(120);
+    tick();
+    expect(resolves()).toBe(resolved + 1);
+  } finally {
+    frame.dispose();
+    vi.useRealTimers();
+  }
+});
+function activeFrame() {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const sent: PreviewToEditorMessage[] = [];
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  frame.handle(activate);
+  tick();
+  return { frame, tick, scroll, sent };
+}
+it("settles an intent a same-epoch navigation (hash, same-path history) dropped", () => {
+  const { frame, tick, scroll, sent } = activeFrame();
+  try {
+    frame.handle(intent);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    tick();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(sent.at(-1)).toMatchObject({
+      frameNavigationEpoch: 2,
+      cause: "nav",
+      intentId: 7,
+    });
+  } finally {
+    frame.dispose();
+  }
+});
+it("does not treat a forwarded Ctrl+wheel zoom as the user taking over", () => {
+  const { frame, tick, scroll, sent } = activeFrame();
+  try {
+    frame.handle(intent);
+    window.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true }));
+    tick();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({
+      top: 121,
+      behavior: "instant",
+    });
+    expect(sent.at(-1)).toMatchObject({ intentId: 7 });
+  } finally {
+    frame.dispose();
+  }
+});
+it("rechecks the root before applying an intent when a resize lands in between", () => {
+  vi.useFakeTimers();
+  let resized: ResizeObserverCallback | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resized = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const query = vi.spyOn(document, "querySelectorAll");
+  const resolves = () =>
+    query.mock.calls.filter(([selector]) => selector === "body, body *")
+      .length;
+  const { frame, tick } = activeFrame();
+  try {
+    vi.advanceTimersByTime(200);
+    tick();
+    const resolved = resolves();
+    frame.handle(intent);
+    resized!([], {} as ResizeObserver);
+    tick();
+    expect(resolves(), "the intent's root is rechecked").toBe(resolved + 1);
+  } finally {
+    frame.dispose();
+    vi.useRealTimers();
+  }
+});
+it("settles an intent the user took over, so the editor stops building on it", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const sent: PreviewToEditorMessage[] = [];
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  try {
+    frame.handle(activate);
+    tick();
+    frame.handle(intent);
+    window.dispatchEvent(new Event("wheel"));
+    tick();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(sent.at(-1)).toMatchObject({
+      type: "morph:storefront-preview-scroll-metrics",
+      intentId: 7,
+    });
+    document.dispatchEvent(new Event("scroll"));
+    tick();
+    expect(sent.at(-1)).not.toHaveProperty("intentId");
+  } finally {
+    frame.dispose();
+  }
+});
 it("prefers page scroll, then a single substantial inner scroller, not arbitrary nested panes", async () => {
   const { resolveViewportRoot } = await import("./preview-viewport-frame");
   const html = document.documentElement;
@@ -282,6 +486,83 @@ it("tracks real element events and reports uncertainty after a competing pane ap
       top: 121,
       behavior: "instant",
     });
+  } finally {
+    frame.dispose();
+  }
+});
+it("keeps the page where it was across a content refresh unless the user, the editor or a navigation moved it", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  let y = 802;
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => y);
+  const scroll = vi
+    .spyOn(window, "scrollTo")
+    .mockImplementation(((options: ScrollToOptions) => {
+      y = options.top ?? y;
+    }) as typeof window.scrollTo);
+  // A framework router (TanStack's scroll restoration) scrolls to the top
+  // after re-rendering the same location.
+  const routerReset = () => {
+    y = 0;
+  };
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: () => {},
+  });
+  try {
+    frame.holdScroll()();
+    expect(scroll, "a legacy frame grows to its content").not.toHaveBeenCalled();
+    frame.handle(activate);
+    tick();
+
+    let release = frame.holdScroll();
+    routerReset();
+    release();
+    expect(y).toBe(802);
+    expect(scroll).toHaveBeenLastCalledWith({
+      top: 802,
+      left: 0,
+      behavior: "instant",
+    });
+
+    // Overlapping refreshes share the position from before the first.
+    const first = frame.holdScroll();
+    routerReset();
+    const second = frame.holdScroll();
+    first();
+    expect(y).toBe(802);
+    routerReset();
+    second();
+    expect(y).toBe(802);
+
+    scroll.mockClear();
+    frame.holdScroll()();
+    expect(scroll, "nothing moved").not.toHaveBeenCalled();
+
+    release = frame.holdScroll();
+    window.dispatchEvent(new WheelEvent("wheel"));
+    y = 400;
+    release();
+    expect(y, "the user scrolled during the refresh").toBe(400);
+
+    y = 802;
+    release = frame.holdScroll();
+    frame.handle({ ...intent, y: 100 });
+    tick();
+    release();
+    expect(y, "the editor's own intent wins").toBe(100);
+
+    y = 802;
+    release = frame.holdScroll();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    routerReset();
+    release();
+    expect(y, "a navigation owns its scroll").toBe(0);
   } finally {
     frame.dispose();
   }

@@ -738,6 +738,8 @@ import {
   saveOptionsForOrigin,
 } from "./pending-design-writes";
 import { createThemeFileSaveQueue } from "./theme-file-save-queue";
+import { useViewportCanvas, useViewportGeometry } from "./use-viewport-canvas";
+import { frameBox, pinTop } from "./preview-canvas-session";
 import { useEditorCanvasTransform } from "./use-editor-canvas-transform";
 import { usePreviewSelection } from "./use-preview-selection";
 import { useEditorContextReset } from "./use-editor-context-reset";
@@ -2050,6 +2052,7 @@ export function VisualEditorShell({
     string | null
   >(null);
   const [draftCommentPin, setDraftCommentPin] = useState<{
+    anchor?: string;
     x: number;
     y: number;
   } | null>(null);
@@ -7601,7 +7604,7 @@ export function VisualEditorShell({
     previewLifecycle.phase !== "failed" &&
     previewLifecycle.phase !== "theme-error",
   );
-  const previewFrameHeight =
+  const legacyFrameHeight =
     previewContentSize?.key === previewKey
       ? previewContentSize.height
       : previewDefaultHeights[search.viewport];
@@ -10377,6 +10380,8 @@ export function VisualEditorShell({
     },
     [postEditorToPreviewMessage],
   );
+  const viewportCanvas = useViewportCanvas(previewKey, postSelectionMessage);
+  const { session: viewportSession, layout: viewportLayout } = viewportCanvas;
   const readLatestStyleRevision = useCallback(
     () => latestStyleRevisionRef.current,
     [],
@@ -10626,6 +10631,7 @@ export function VisualEditorShell({
   }, []);
   const requestPreviewSize = useCallback(
     (measurementRevision = beginPreviewSizeMeasurement()) => {
+      if (viewportSession.active) return;
       postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
         type: "morph:storefront-preview-request-size",
         measurementRevision,
@@ -15965,7 +15971,7 @@ export function VisualEditorShell({
   }, [normalWidthSessionKey]);
 
   const previewWidthRef = useRef(previewWidth);
-  const previewFrameHeightRef = useRef(previewFrameHeight);
+  const previewFrameHeightRef = useRef(legacyFrameHeight);
   const {
     transform: canvasTransform,
     transformRef: canvasTransformRef,
@@ -15975,6 +15981,11 @@ export function VisualEditorShell({
     commitTimerRef: canvasTransformCommitTimerRef,
     schedule: scheduleCanvasTransform,
   } = useEditorCanvasTransform({ previewWidthRef, previewFrameHeightRef });
+  const viewportHeightPx = useViewportGeometry(viewportCanvas, canvasViewportRef, canvasTransform.scale);
+  const canvasMirrorsScroll = viewportLayout.active && viewportCanvas.mode === "canvas";
+  const previewFrameHeight = viewportLayout.active
+    ? frameBox(viewportCanvas.mode, viewportHeightPx, previewDefaultHeights[search.viewport], canvasTransform.scale)
+    : legacyFrameHeight;
   const previewRemeasureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -16042,14 +16053,21 @@ export function VisualEditorShell({
     [],
   );
 
+  // Canvas: the canvas is the page, so input over its margin scrolls the
+  // page. Device: the canvas holds a device; the page scrolls natively
+  // inside it, and input over the margin moves the canvas, as for any frame.
   const scheduleCanvasScroll = useCallback(
     (deltaY: number) => {
+      if (canvasMirrorsScroll) {
+        viewportSession.by(deltaY / canvasTransformRef.current.scale);
+        return;
+      }
       scheduleCanvasTransform((current) => ({
         ...current,
         y: current.y - deltaY,
       }));
     },
-    [scheduleCanvasTransform],
+    [canvasMirrorsScroll, scheduleCanvasTransform],
   );
 
   /**
@@ -16064,9 +16082,23 @@ export function VisualEditorShell({
     );
   }, [scheduleCanvasTransform]);
 
+  // While Canvas mirrors the page, the frame has no vertical canvas offset,
+  // but the resize handles and size control are still placed by it. A pan
+  // made in Device (or before activation) must not leave them off the frame.
+  useEffect(() => {
+    if (canvasMirrorsScroll) resetCanvasScrollPosition();
+  }, [canvasMirrorsScroll, resetCanvasScrollPosition]);
+
   const centerCanvasOnThread = useCallback(
     (thread: StorefrontCommentThreadDTO, frameHeight: number) => {
       if (typeof thread.positionY !== "number") return;
+      const metrics = viewportSession.metrics;
+      if (viewportSession.active) {
+        if (metrics) viewportSession.to(
+          pinTop(thread.elementKey, thread.positionY, metrics.scrollHeight) - metrics.innerHeight / 2, "comment",
+        );
+        return;
+      }
       scheduleCanvasTransform((current) => {
         const viewportHeight = canvasViewportHeightRef.current || 800;
         const pinYInFrame = (thread.positionY / 100) * frameHeight;
@@ -16180,7 +16212,7 @@ export function VisualEditorShell({
 
     const handlePreviewMessage = (event: MessageEvent<unknown>) => {
       const message = parseLivePreviewMessage(event);
-      if (message?.type !== "morph:storefront-preview-size") return;
+      if (viewportSession.active || message?.type !== "morph:storefront-preview-size") return;
 
       // A validated size response proves that the preview has installed its
       // editor message bridge. This recovers when the preview's one-shot
@@ -16455,7 +16487,14 @@ export function VisualEditorShell({
         }
         return;
       }
-      if (message.type === "morph:storefront-preview-select-section") {
+      if (message.type === "morph:storefront-preview-viewport-frame-active" ||
+          message.type === "morph:storefront-preview-scroll-metrics" ||
+          message.type === "morph:storefront-preview-pin-sample") {
+        const verdict = previewDocumentOf(event);
+        if (verdict?.kind === "message" && verdict.verified && previewKeyRef.current === previewKey) {
+          viewportSession.receive(message);
+        }
+        return;
       }
 
       if (message.type === "morph:storefront-preview-pong") {
@@ -16900,6 +16939,7 @@ export function VisualEditorShell({
           sourceGeneration: frameTree.sourceGeneration,
           answeredAt: frameTree.answeredAt,
         });
+        viewportSession.ready(documentId, (message.capabilities ?? []).includes("viewport-frame"));
         // This round's record replaces the last one: a capability counts only
         // for the ready that named it.
         previewFrameRecordRef.current = {
@@ -17057,6 +17097,10 @@ export function VisualEditorShell({
         return;
       }
       if (message.type === "morph:storefront-preview-structure") {
+        const viewportVerdict = previewDocumentOf(event);
+        if (viewportVerdict?.kind === "message" && viewportVerdict.verified && previewKeyRef.current === previewKey) {
+          viewportSession.structure(message.frameNavigationEpoch, message.routePath ?? null);
+        }
         // Whether the frame names routes at all: one that does has a router,
         // and its "no router" answer to a route request is no confirmation.
         instanceContentReplayRef.current?.structure(
@@ -17691,11 +17735,15 @@ export function VisualEditorShell({
 
       if (outcome.reveal && message.documentRect) {
         const rect = message.documentRect;
+        const metrics = viewportSession.metrics;
+        if (metrics) {
+          viewportSession.to(rect.top - (metrics.innerHeight - rect.height) / 2, "reveal");
+        }
         // A frame later: the preview reports where the element is as it marks
         // it, and React may not have finished committing around it yet.
         // Reading the viewport after that commit costs nothing and avoids
         // centring against a height that is about to change.
-        window.requestAnimationFrame(() => {
+        if (!viewportSession.active) window.requestAnimationFrame(() => {
           const viewportHeight =
             canvasViewportHeightRef.current ||
             canvasViewportRef.current?.clientHeight ||
@@ -24306,6 +24354,7 @@ export function VisualEditorShell({
   }, [previewKey, syncPreviewSpacingOverlay]);
 
   const syncPreviewViewportHeight = useCallback(() => {
+    if (viewportSession.active) return;
     postEditorToPreviewMessage(previewIframeRef.current?.contentWindow, {
       type: "morph:storefront-preview-set-viewport-height",
       height: previewDefaultHeights[search.viewport],
@@ -24318,8 +24367,9 @@ export function VisualEditorShell({
   }, [previewKey, syncPreviewViewportHeight]);
 
   const resetCanvas = useCallback(() => {
+    if (canvasMirrorsScroll) viewportSession.to(0, "outer");
     scheduleCanvasTransform(initialCanvasTransform);
-  }, [scheduleCanvasTransform]);
+  }, [canvasMirrorsScroll, scheduleCanvasTransform]);
 
   const beginCanvasPan = useCallback(
     (
@@ -24357,13 +24407,17 @@ export function VisualEditorShell({
         return;
       }
 
+      if (canvasMirrorsScroll) {
+        scheduleCanvasScroll(origin.pointerY - pointerY);
+        origin.pointerY = pointerY;
+      }
       scheduleCanvasTransform((current) => ({
         ...current,
         x: origin.canvasX + pointerX - origin.pointerX,
         y: origin.canvasY + pointerY - origin.pointerY,
       }));
     },
-    [scheduleCanvasTransform],
+    [canvasMirrorsScroll, scheduleCanvasScroll, scheduleCanvasTransform],
   );
 
   const endCanvasPan = useCallback(
@@ -24431,17 +24485,20 @@ export function VisualEditorShell({
           return current;
         }
 
+        if (canvasMirrorsScroll) {
+          viewportSession.zoomAt(pointerY + bounds.height / 2 - CANVAS_TOP_INSET, current.scale, nextScale);
+        }
         const contentX = (pointerX - current.x) / current.scale;
         const contentY = (pointerY - current.y) / current.scale;
 
         return {
           scale: nextScale,
           x: pointerX - contentX * nextScale,
-          y: pointerY - contentY * nextScale,
+          y: canvasMirrorsScroll ? 0 : pointerY - contentY * nextScale,
         };
       });
     },
-    [scheduleCanvasScroll, scheduleCanvasTransform],
+    [canvasMirrorsScroll, viewportSession, scheduleCanvasScroll, scheduleCanvasTransform],
   );
 
   useEffect(() => {
@@ -24499,12 +24556,15 @@ export function VisualEditorShell({
         );
         if (nextScale === current.scale) return current;
 
+        if (canvasMirrorsScroll) {
+          viewportSession.zoomAt(pointerY + viewportBounds.height / 2 - CANVAS_TOP_INSET, current.scale, nextScale);
+        }
         const contentX = (pointerX - current.x) / current.scale;
         const contentY = (pointerY - current.y) / current.scale;
         return {
           scale: nextScale,
           x: pointerX - contentX * nextScale,
-          y: pointerY - contentY * nextScale,
+          y: canvasMirrorsScroll ? 0 : pointerY - contentY * nextScale,
         };
       });
     };
@@ -24513,6 +24573,8 @@ export function VisualEditorShell({
     return () => window.removeEventListener("message", handlePreviewWheel);
   }, [
     allowFrameActivity,
+    canvasMirrorsScroll,
+    viewportSession,
     parseLivePreviewMessage,
     previewKey,
     scheduleCanvasScroll,
@@ -24551,7 +24613,7 @@ export function VisualEditorShell({
     const tick = () => {
       const viewport = canvasViewportRef.current;
       const frame = previewIframeRef.current;
-      if (pointerY === null || !viewport || !frame) return stop();
+      if (viewportSession.active || pointerY === null || !viewport || !frame) return stop();
       const viewportBounds = viewport.getBoundingClientRect();
       const frameBounds = frame.getBoundingClientRect();
       const step = dragAutoScrollStep({
@@ -24565,7 +24627,9 @@ export function VisualEditorShell({
     const handleDragAutoScroll = (event: MessageEvent<unknown>) => {
       const message = parseLivePreviewMessage(event);
       if (message?.type !== "morph:storefront-preview-drag-autoscroll") return;
-      if (message.phase === "end") return stop();
+      // Native HTML drag scrolling owns the live document. The timer is
+      // only needed for legacy bridges with locked document overflow.
+      if (viewportSession.active || message.phase === "end") return stop();
       pointerY = message.clientY;
       // A drop outside the canvas ends the drag without a further message, so
       // the loop is also bounded by the drag still reporting where it is.
@@ -24704,6 +24768,18 @@ export function VisualEditorShell({
   const handleCanvasKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       const panStep = event.shiftKey ? 80 : 40;
+      // As the wheel: Device keys move the canvas, not the page inside it.
+      if (canvasMirrorsScroll) {
+        const height = viewportSession.metrics?.innerHeight ?? 0;
+        const step = panStep / canvasTransformRef.current.scale;
+        const offsets: Record<string, number> = {ArrowUp:-step,ArrowDown:step,PageUp:-height,PageDown:height,Home:-1e6,End:1e6};
+        if (Object.hasOwn(offsets,event.key)) {
+          event.preventDefault();
+          viewportSession.by(offsets[event.key]!);
+          return;
+        }
+        if (event.key === "0") viewportSession.to(0, "outer");
+      }
       const actions: Partial<
         Record<string, (current: CanvasTransform) => CanvasTransform>
       > = {
@@ -24731,7 +24807,7 @@ export function VisualEditorShell({
       event.preventDefault();
       scheduleCanvasTransform(action);
     },
-    [scheduleCanvasTransform],
+    [canvasMirrorsScroll, scheduleCanvasTransform],
   );
 
   const updatePreviewWidth = useCallback((width: number) => {
@@ -25013,6 +25089,17 @@ export function VisualEditorShell({
         </div>
         <div className="flex items-center gap-2 justify-self-center">
           <div className="flex h-9 items-center rounded-lg border bg-popover p-1 text-popover-foreground shadow-sm">
+            {viewportLayout.active && (
+              <div role="group" aria-label="Preview mode" className="flex items-center border-r pr-1">
+                {(["canvas","device"] as const).map(mode => (
+                  <Button key={mode} size="xs" variant={viewportCanvas.mode === mode ? "secondary" : "ghost"}
+                    aria-pressed={viewportCanvas.mode === mode} onClick={() => viewportCanvas.setMode(mode)}
+                    title="Display zoom does not change device pixel ratio">
+                    {mode === "canvas" ? "Canvas" : "Device"}
+                  </Button>
+                ))}
+              </div>
+            )}
             <div
               role="group"
               aria-label="Canvas zoom"
@@ -26237,20 +26324,42 @@ export function VisualEditorShell({
               using the mouse wheel, or use plus and minus keys, to zoom. Drag
               or use the arrow keys to pan. Press zero to reset the canvas.
             </span>
+            {viewportLayout.legacy ? (
+              <span className="absolute top-1 right-2 z-40 rounded bg-background px-2 py-1 text-xs">
+                {/* A supporting bridge that never answered may only be slow. */}
+                {viewportLayout.timedOut ? "預覽沒有回應，暫時無法使用 Canvas" : "請更新預覽橋接程式以使用 Canvas"}
+              </span>
+            ) : viewportLayout.active && viewportLayout.root ? (
+              <div className="absolute top-1 right-2 z-40 rounded bg-background px-2 py-1 text-xs text-muted-foreground">
+                {viewportLayout.root === "unavailable" ? (viewportCanvas.mode === "canvas"
+                  ? <Button variant="ghost" size="xs" onClick={() => viewportCanvas.setMode("device")}>無法同步捲動，切換 Device</Button>
+                  : "原生捲動") : viewportLayout.root === "element" ? "跟隨主要內容區" : "跟隨整頁"}
+              </div>
+            ) : null}
+            <div ref={viewportCanvas.outer}
+              data-viewport-mode={viewportLayout.active ? viewportCanvas.mode : undefined}
+              className={viewportLayout.active ? "absolute inset-x-0 bottom-0 top-12 overflow-hidden" : "contents"}>
+            <div ref={viewportCanvas.spacer} className={viewportLayout.active ? "relative" : "contents"}>
+            <div className={viewportLayout.active ? "sticky top-0 h-full overflow-clip" : "contents"}
+              style={viewportLayout.active ? {height: "100%", maxHeight: Math.max(1,viewportHeightPx - CANVAS_TOP_INSET)} : undefined}>
             <div
               // Kept mounted for the bridge, out of reach while an added
               // page's preview has not shown it (the panel below says so).
               inert={pageAddShielded}
               className={cn(
-                "absolute left-1/2 top-12 will-change-transform transition-opacity duration-200 z-30",
-                isPreviewLoading && previewUrl
+                "absolute left-1/2 will-change-transform transition-opacity duration-200 z-30",
+                viewportLayout.active ? "top-0" : "top-12",
+                // Hidden while loading, with or without a URL yet: an empty
+                // frame would show as a dark box behind the status text.
+                isPreviewLoading
                   ? "pointer-events-none opacity-0"
                   : "opacity-100",
               )}
               style={{
                 width: previewWidth,
-                transform:
-                  "translate3d(calc(-50% + var(--morph-canvas-x)), var(--morph-canvas-y), 0) scale(var(--morph-canvas-scale))",
+                transform: canvasMirrorsScroll
+                  ? "translate3d(calc(-50% + var(--morph-canvas-x)), 0, 0) scale(var(--morph-canvas-scale))"
+                  : "translate3d(calc(-50% + var(--morph-canvas-x)), var(--morph-canvas-y), 0) scale(var(--morph-canvas-scale))",
                 transformOrigin: "top center",
               }}
             >
@@ -26261,6 +26370,7 @@ export function VisualEditorShell({
                 )}
                 style={{
                   height: previewFrameHeight,
+                  ...(viewportLayout.active ? {borderWidth:0} : {}),
                 }}
               >
                 {previewUrl ? (
@@ -26275,7 +26385,7 @@ export function VisualEditorShell({
                         : undefined
                     }
                     referrerPolicy="same-origin"
-                    scrolling="no"
+                    scrolling={viewportLayout.active ? undefined : "no"}
                     className="block size-full border-0 bg-stone-50"
                     onLoad={() => {
                       if (!previewKey) return;
@@ -26376,6 +26486,12 @@ export function VisualEditorShell({
                       const rect = e.currentTarget.getBoundingClientRect();
                       if (rect.width <= 0 || rect.height <= 0) return;
                       const x = ((e.clientX - rect.left) / rect.width) * 100;
+                      if (viewportSession.active) {
+                        viewportSession.sample((e.clientX - rect.left) / canvasTransformRef.current.scale,
+                          (e.clientY - rect.top) / canvasTransformRef.current.scale,
+                          (y,anchor) => setDraftCommentPin({x,y,anchor}));
+                        return;
+                      }
                       const y = ((e.clientY - rect.top) / rect.height) * 100;
                       setDraftCommentPin({
                         x: Math.max(2, Math.min(98, Math.round(x * 10) / 10)),
@@ -26390,9 +26506,11 @@ export function VisualEditorShell({
               {activeTemplate && isCommentMode ? (
                 <div
                   className="pointer-events-none absolute inset-0 z-30"
-                  style={{ height: previewFrameHeight }}
+                  ref={viewportCanvas.pins}
+                  style={{ height: viewportLayout.height || previewFrameHeight }}
                 >
                   <EditorCanvasComments
+                    previewHeight={viewportLayout.height || undefined}
                     storefrontId={context.storefront.id}
                     themeId={context.theme.id}
                     templateId={activeTemplate.id}
@@ -26413,6 +26531,9 @@ export function VisualEditorShell({
               ) : null}
             </div>
 
+            </div>
+            </div>
+            </div>
             {pageAddShielded && pageAddPreview ? (
               <div
                 data-page-add-preview-shield={pageAddPreview.status}

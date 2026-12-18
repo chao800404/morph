@@ -91,13 +91,17 @@ function clientPreview(router: ReturnType<typeof memoryRouter>) {
     "restoreSelectedSection",
     "selectionEnabled",
     "withdrawAppliedPresentationAcks",
+    "postedTypes",
     `let appliedRoutePath = null;
     let selectedItem = null;
     let hoveredItem = null;
     ${source}
     const navigations = [];
     viewportNavigation = () => navigations.push(frameNavigationEpoch);
-    return { applyEditorRoute, reportStructure, syncFrameNavigationEpoch, navigations };`,
+    const structured = [];
+    viewportStructurePosted = (epoch) =>
+      structured.push({ epoch, after: postedTypes().at(-1) });
+    return { applyEditorRoute, reportStructure, syncFrameNavigationEpoch, navigations, structured };`,
   );
   const bridge = build(
     window,
@@ -114,10 +118,12 @@ function clientPreview(router: ReturnType<typeof memoryRouter>) {
     () => {},
     false,
     (route: string) => withdrawn.push(route),
+    () => posted.map((message) => message.type),
   ) as {
     applyEditorRoute: (message: Posted) => void;
     reportStructure: () => void;
     navigations: number[];
+    structured: { epoch: number; after: unknown }[];
     syncFrameNavigationEpoch: () => number;
   };
   const structures = () =>
@@ -232,6 +238,17 @@ describe("a Client-only preview (memory history) counting frame navigations", ()
       "/home",
       "/detail",
     ]);
+  });
+
+  it("tells the viewport frame each structure it posted, after posting it, with its epoch", async () => {
+    const { router, page } = await openedOn("/home");
+    const before = page.lastEpoch();
+    await router.navigate({ to: "/detail" });
+    page.reportStructure();
+    expect(page.structured.at(-1)).toEqual({
+      epoch: before + 1,
+      after: "morph:storefront-preview-structure",
+    });
   });
 
   it("does not advance for repeated structure reports, renders or the editor's echo of the page on screen", async () => {

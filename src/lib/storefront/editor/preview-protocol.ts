@@ -323,6 +323,14 @@ export type PreviewEditableNode = Readonly<{
 
 export type EditorToPreviewMessage =
   | {
+      type: "morph:storefront-preview-sample-pin";
+      previewDocument: string;
+      frameNavigationEpoch: number;
+      requestId: number;
+      x: number;
+      y: number;
+    }
+  | {
       type: "morph:storefront-preview-activate-viewport-frame";
       previewDocument: string;
       frameNavigationEpoch: number;
@@ -677,7 +685,10 @@ export function previewScrollPixel(value: number) {
 }
 export type PreviewScrollMetrics = {
   rootGeneration: number;
+  /** The scroll-to this report settles: applied, or dropped because the
+   * user took over inside the frame first. `y` is where the page is. */
   intentId?: number;
+  canRestore?: boolean;
   type: "morph:storefront-preview-scroll-metrics";
   frameNavigationEpoch: number;
   root: "window" | "element" | "unavailable";
@@ -690,6 +701,14 @@ export type PreviewScrollMetrics = {
 };
 
 export type PreviewToEditorMessage =
+  | {
+      type: "morph:storefront-preview-pin-sample";
+      frameNavigationEpoch: number;
+      requestId: number;
+      documentY: number;
+      scrollHeight: number;
+      hit: boolean;
+    }
   | {
       type: "morph:storefront-preview-viewport-frame-active";
       frameNavigationEpoch: number;
@@ -1529,6 +1548,13 @@ export function parseEditorToPreviewMessage(
   if (!isRecord(value) || typeof value.type !== "string") return null;
 
   switch (value.type) {
+    case "morph:storefront-preview-sample-pin": {
+      const { previewDocument, frameNavigationEpoch, requestId, x, y } = value;
+      return isPreviewDocumentId(previewDocument) && isSafeRevision(frameNavigationEpoch) &&
+        isSafeRevision(requestId) && scrollCoordinate(x) && scrollCoordinate(y)
+        ? { type: value.type, previewDocument, frameNavigationEpoch, requestId, x, y }
+        : null;
+    }
     case "morph:storefront-preview-activate-viewport-frame":
     case "morph:storefront-preview-scroll-to": {
       const { previewDocument, frameNavigationEpoch, requestId, reason, y } = value;
@@ -1986,6 +2012,14 @@ export function parsePreviewToEditorMessage(
       return value.direction === "undo" || value.direction === "redo"
         ? { type: value.type, direction: value.direction }
         : null;
+    case "morph:storefront-preview-pin-sample": {
+      const { frameNavigationEpoch, requestId, documentY, scrollHeight, hit } = value;
+      return isSafeRevision(frameNavigationEpoch) && isSafeRevision(requestId) &&
+        scrollCoordinate(scrollHeight, 1) && scrollCoordinate(documentY) &&
+        documentY <= scrollHeight && typeof hit === "boolean"
+        ? { type: value.type, frameNavigationEpoch, requestId, documentY, scrollHeight, hit }
+        : null;
+    }
     case "morph:storefront-preview-viewport-frame-active": {
       const { frameNavigationEpoch, requestId } = value;
       return isSafeRevision(frameNavigationEpoch) && isSafeRevision(requestId)
@@ -2005,7 +2039,7 @@ export function parsePreviewToEditorMessage(
           !scrollCoordinate(y) || y > scrollHeight - innerHeight ||
           (cause !== "scroll" && cause !== "resize" && cause !== "content" &&
            cause !== "nav" && cause !== "ready")) return null;
-      return { type: value.type, frameNavigationEpoch, root, origin, y, scrollHeight, innerHeight, innerWidth, cause, rootGeneration, ...(intentId === undefined ? {} : { intentId }) };
+      return { type: value.type, frameNavigationEpoch, root, origin, y, scrollHeight, innerHeight, innerWidth, cause, ...(value.canRestore === true ? {canRestore:true} : {}), rootGeneration, ...(intentId === undefined ? {} : { intentId }) };
     }
     case "morph:storefront-preview-size":
       return typeof value.height === "number" &&
@@ -2434,7 +2468,7 @@ export function parsePreviewToEditorEnvelope(
   const previewDocument = isPreviewDocumentId(event.data.previewDocument)
     ? event.data.previewDocument
     : null;
-  if (!previewDocument && (message.type === "morph:storefront-preview-scroll-metrics" ||
+  if (!previewDocument && (message.type === "morph:storefront-preview-pin-sample" || message.type === "morph:storefront-preview-scroll-metrics" ||
       message.type === "morph:storefront-preview-viewport-frame-active")) return null;
   return {
     message,

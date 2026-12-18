@@ -507,6 +507,7 @@ test.describe("the editor on a preview page running an older bridge", () => {
             `${path} was asked for at one address`,
           ).toHaveLength(1);
         }
+        await expect(page.locator("[data-viewport-mode]")).toHaveCount(0);
         const recordedOld = await recordedIn(page);
         const ready = recordedOld.fromFrame.find(
           (message) => message.type === READY,
@@ -659,6 +660,34 @@ test.describe("the editor on a preview page running an older bridge", () => {
       ).toBe(true);
 
       await selectCardTitle(page);
+      const viewport = page.locator("[data-viewport-mode]");
+      await expect(viewport).toHaveAttribute("data-viewport-mode", "canvas");
+      const live = await previewFrameObject(page);
+      const timeOrigin = await live.evaluate(() => performance.timeOrigin);
+      await page.getByRole("button",{name:"Device",exact:true}).click();
+      await expect(viewport).toHaveAttribute("data-viewport-mode","device");
+      await page.getByRole("button",{name:"Canvas",exact:true}).click();
+      await expect(viewport).toHaveAttribute("data-viewport-mode","canvas");
+      expect(await live.evaluate(()=>performance.timeOrigin)).toBe(timeOrigin);
+      // An ordinary CSS viewport unit must never grow the real viewport.
+      const baseline=await live.evaluate(()=>innerHeight);
+      await live.evaluate(()=>{
+        const tail=document.createElement("div");
+        tail.id="viewport-test-tail";
+        tail.style.height="400vh";
+        document.body.appendChild(tail);
+        window.scrollTo({top:300,behavior:"instant"});
+      });
+      await expect.poll(()=>viewport.evaluate(node=>node.scrollTop)).toBeGreaterThan(0);
+      expect(await live.evaluate(()=>innerHeight)).toBe(baseline);
+      await viewport.hover();
+      await page.mouse.wheel(0, 150);
+      await expect.poll(() => live.evaluate(() => window.scrollY)).toBeGreaterThan(300);
+      await live.evaluate(()=>{
+        window.scrollTo({top:0,behavior:"instant"});
+        document.getElementById("viewport-test-tail")?.remove();
+      });
+      await expect.poll(()=>viewport.evaluate(node=>node.scrollTop)).toBe(0);
       const restored = `current after ${expected.label} ${Date.now()}`;
       await titleField(page).fill(restored);
       await expect(cardTitle(page)).toHaveText(restored, { timeout: 15_000 });

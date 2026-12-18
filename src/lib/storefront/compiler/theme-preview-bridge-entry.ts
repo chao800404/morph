@@ -587,9 +587,16 @@ function refreshPreviewContent() {
       return;
     }
     contentRefreshInFlightCount += 1;
+    // Re-rendering the same location may run the router's scroll
+    // restoration, which scrolls to the top. In a viewport frame that would
+    // move the page on every Inspector keystroke; the frame puts it back
+    // unless the user, the editor or a navigation moved it meanwhile.
+    const releaseScroll =
+      typeof viewportHoldScroll === "function" ? viewportHoldScroll() : () => {};
     void Promise.resolve()
       .then(() => router.invalidate({ sync: true }))
       .then(() => {
+        releaseScroll();
         contentRefreshInFlightCount = Math.max(0, contentRefreshInFlightCount - 1);
         if (refreshEpoch > latestRefreshSucceededEpoch) {
           latestRefreshSucceededEpoch = refreshEpoch;
@@ -613,6 +620,7 @@ function refreshPreviewContent() {
         }
       })
       .catch(() => {
+        releaseScroll();
         contentRefreshInFlightCount = Math.max(0, contentRefreshInFlightCount - 1);
         if (refreshEpoch > latestRefreshFailedEpoch) {
           latestRefreshFailedEpoch = refreshEpoch;
@@ -1059,6 +1067,9 @@ function matchesReachedPath(router, pathname) {
 
 let frameNavigationEpoch = 0;
 let viewportNavigation = () => {};
+let viewportStructurePosted = () => {};
+let viewportHoldScroll = () => () => {};
+let viewportDocumentTop = null;
 let lastCommittedRouteLocation =
   typeof location !== "undefined" ? location.pathname + location.search : "";
 let subscribedEpochRouter = null;
@@ -1248,6 +1259,11 @@ function reportStructure() {
     },
     channel,
   );
+  // The editor may hold a navigation's scroll sample until this structure
+  // names its epoch; the viewport frame sends one more after it.
+  if (typeof viewportStructurePosted === "function") {
+    viewportStructurePosted(epoch);
+  }
   if (typeof traceFrame === "function") {
     // Said when what the report says changes, not on every DOM commit: the
     // count of reports so far is on the line.
@@ -1566,7 +1582,9 @@ function sendSelectionReport(item) {
       documentRect: (() => {
         const rect = item.element.getBoundingClientRect();
         return {
-          top: rect.top + window.scrollY,
+          top: typeof viewportDocumentTop === "function"
+            ? viewportDocumentTop(rect.top)
+            : rect.top + window.scrollY,
           height: rect.height,
         };
       })(),
@@ -2433,6 +2451,9 @@ if (channel) {
     },
   });
   viewportNavigation = viewportFrame.navigation;
+  viewportStructurePosted = viewportFrame.structurePosted;
+  viewportHoldScroll = viewportFrame.holdScroll;
+  viewportDocumentTop = viewportFrame.documentTop;
 
   // The bridge and the Theme are sibling module scripts. React may commit
   // after the bridge's load callback, so the first structure snapshots can
