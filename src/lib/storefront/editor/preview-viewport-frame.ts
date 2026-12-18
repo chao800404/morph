@@ -209,8 +209,10 @@ export function startViewportFrame(options: {
   function navigation() {
     interrupted = true;
     lastScroller = null;
+    // A hash or same-path history move keeps the epoch: the editor still
+    // waits for this intent to be settled.
+    dropped = pending?.intentId ?? dropped;
     pending = null;
-    dropped = undefined;
     schedule("nav");
   }
   function listen() {
@@ -241,7 +243,10 @@ export function startViewportFrame(options: {
     for (const name of ["wheel", "touchstart", "pointerdown", "keydown"])
       window.addEventListener(
         name,
-        () => {
+        (event) => {
+          // Ctrl+wheel is forwarded to the editor as zoom, which anchors
+          // with its own intent; the user is not taking over the page.
+          if (event.type === "wheel" && (event as WheelEvent).ctrlKey) return;
           interrupted = true;
           if (!pending) return;
           dropped = pending.intentId;
@@ -251,10 +256,11 @@ export function startViewportFrame(options: {
         { ...opts, capture: true },
       );
     // Sizes can change every frame. The range is reported at once; the
-    // root is re-resolved with the batched scan.
+    // root is re-resolved with the batched scan, unless an intent is
+    // waiting: it never runs on a root that has not been rechecked.
     if (typeof ResizeObserver !== "undefined")
       resize = new ResizeObserver(() => {
-        schedule("content", false);
+        schedule("content", !!pending);
         rescanSoon();
       });
     // Streamed content can mutate every frame. Batch subtree scans, but

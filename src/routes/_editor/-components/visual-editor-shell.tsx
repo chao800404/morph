@@ -16082,6 +16082,13 @@ export function VisualEditorShell({
     );
   }, [scheduleCanvasTransform]);
 
+  // While Canvas mirrors the page, the frame has no vertical canvas offset,
+  // but the resize handles and size control are still placed by it. A pan
+  // made in Device (or before activation) must not leave them off the frame.
+  useEffect(() => {
+    if (canvasMirrorsScroll) resetCanvasScrollPosition();
+  }, [canvasMirrorsScroll, resetCanvasScrollPosition]);
+
   const centerCanvasOnThread = useCallback(
     (thread: StorefrontCommentThreadDTO, frameHeight: number) => {
       if (typeof thread.positionY !== "number") return;

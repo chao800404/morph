@@ -306,13 +306,19 @@ test.describe("visual editor", () => {
     const before = await canvasY();
     await marginWheel();
     await expect.poll(canvasY).not.toBe(before);
+    const wheeled = await canvasY();
     await canvas.focus();
     await page.keyboard.press("ArrowDown");
-    await page.waitForTimeout(250);
+    await expect
+      .poll(canvasY, { message: "Device: the key moved the canvas" })
+      .not.toBe(wheeled);
     expect(await siteY(), "Device: the page is not scrolled from outside").toBe(0);
 
     await page.getByRole("button", { name: "Canvas", exact: true }).click();
     await expect(viewport).toHaveAttribute("data-viewport-mode", "canvas");
+    // The canvas has no vertical offset while it mirrors the page: the
+    // resize handles and size control are placed by it.
+    await expect.poll(canvasY).toBe("0px");
     await marginWheel();
     await expect.poll(siteY).toBeGreaterThan(0);
   });
@@ -716,7 +722,7 @@ async function settleAfterWrite(page: Page, expectedDepth: number) {
  * The editor's outer range, in editor pixels, beside two page measurements
  * mapped through the frame's scale: the document's scroll range (what the
  * bridge reports) and, independently of the bridge, how far the rendered
- * storefront root extends below the viewport.
+ * page (storefront root and body box) extends below the viewport.
  */
 async function canvasSize(page: Page) {
   const canvas = page.locator('[data-viewport-mode="canvas"]');
@@ -730,13 +736,26 @@ async function canvasSize(page: Page) {
     .evaluate((root) => {
       const rect = root.getBoundingClientRect();
       const top = rect.top + scrollY;
+      // Layout geometry, not scrollHeight: the root's extent, and the body's
+      // box with its own margin and the document's bottom padding and
+      // border, so a Theme's body spacing cannot open a gap.
+      const body = document.body;
+      const bodyStyle = getComputedStyle(body);
+      const htmlStyle = getComputedStyle(document.documentElement);
+      const bottom =
+        Math.max(
+          rect.bottom + scrollY,
+          top + root.scrollHeight,
+          body.getBoundingClientRect().bottom +
+            scrollY +
+            parseFloat(bodyStyle.marginBottom),
+        ) +
+        parseFloat(htmlStyle.paddingBottom) +
+        parseFloat(htmlStyle.borderBottomWidth);
       return {
         height: innerHeight,
         range: document.scrollingElement!.scrollHeight - innerHeight,
-        rootRange: Math.max(
-          0,
-          Math.max(rect.bottom + scrollY, top + root.scrollHeight) - innerHeight,
-        ),
+        rootRange: Math.max(0, bottom - innerHeight),
       };
     });
   return {

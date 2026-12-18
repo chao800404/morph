@@ -262,6 +262,87 @@ it("reports every resize at once but re-resolves the root at most once per batch
     vi.useRealTimers();
   }
 });
+function activeFrame() {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const sent: PreviewToEditorMessage[] = [];
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  frame.handle(activate);
+  tick();
+  return { frame, tick, scroll, sent };
+}
+it("settles an intent a same-epoch navigation (hash, same-path history) dropped", () => {
+  const { frame, tick, scroll, sent } = activeFrame();
+  try {
+    frame.handle(intent);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    tick();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(sent.at(-1)).toMatchObject({
+      frameNavigationEpoch: 2,
+      cause: "nav",
+      intentId: 7,
+    });
+  } finally {
+    frame.dispose();
+  }
+});
+it("does not treat a forwarded Ctrl+wheel zoom as the user taking over", () => {
+  const { frame, tick, scroll, sent } = activeFrame();
+  try {
+    frame.handle(intent);
+    window.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true }));
+    tick();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({
+      top: 121,
+      behavior: "instant",
+    });
+    expect(sent.at(-1)).toMatchObject({ intentId: 7 });
+  } finally {
+    frame.dispose();
+  }
+});
+it("rechecks the root before applying an intent when a resize lands in between", () => {
+  vi.useFakeTimers();
+  let resized: ResizeObserverCallback | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resized = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const query = vi.spyOn(document, "querySelectorAll");
+  const resolves = () =>
+    query.mock.calls.filter(([selector]) => selector === "body, body *")
+      .length;
+  const { frame, tick } = activeFrame();
+  try {
+    vi.advanceTimersByTime(200);
+    tick();
+    const resolved = resolves();
+    frame.handle(intent);
+    resized!([], {} as ResizeObserver);
+    tick();
+    expect(resolves(), "the intent's root is rechecked").toBe(resolved + 1);
+  } finally {
+    frame.dispose();
+    vi.useRealTimers();
+  }
+});
 it("settles an intent the user took over, so the editor stops building on it", () => {
   const frames: FrameRequestCallback[] = [];
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
