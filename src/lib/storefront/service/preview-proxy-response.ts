@@ -19,6 +19,16 @@ const previewRoots = new Set(
   ),
 );
 
+/** The packages of a Theme that installs its own: Morph installs them under
+ * `THEME_DEPENDENCY_ROOT/<install key>` (theme-dependency-install.ts, which
+ * refuses any other directory), and the dev server serves its client and the
+ * Theme's browser dependencies from that `node_modules`. Only that shape: the
+ * 64-hex key, and nothing beside `node_modules` (the install's package.json
+ * and npm config stay unreachable). Spelled out here rather than imported so
+ * this module stays free of the installer; a test ties the two together. */
+const THEME_DEPENDENCY_MODULES =
+  /^\/opt\/morph-deps\/[0-9a-f]{64}\/node_modules\//;
+
 /** Vite's explicit filesystem URLs: `/@fs/<abs>`, and `/@id/` followed by an
  * absolute file id (`/@id//etc/passwd`). A virtual or bare id (`/@id/react`,
  * `/@id/__x00__...`, `/@id/virtual:...`) is not a file path. */
@@ -64,7 +74,10 @@ function forbiddenFsRead(pathname: string): boolean {
     /\.server\.[cm]?[jt]sx?(?:\.map)?$/i.test(path)
   )
     return true;
-  return ![...previewRoots].some((root) => path.startsWith(root + "/"));
+  return (
+    !THEME_DEPENDENCY_MODULES.test(path) &&
+    ![...previewRoots].some((root) => path.startsWith(root + "/"))
+  );
 }
 
 /** Revalidation applies to all reads. Replay remains restricted to modules. */

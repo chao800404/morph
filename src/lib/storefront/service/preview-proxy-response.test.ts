@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
+import { THEME_DEPENDENCY_ROOT } from "../compiler/theme-dependency-install";
 import {
   finishPreviewResponse,
   proxyPreviewModuleRequest,
@@ -613,6 +614,9 @@ describe("finishPreviewResponse", () => {
 });
 
 describe("Core's sandbox filesystem boundary", () => {
+  it("names the same Theme dependency root as the installer", () => {
+    expect(THEME_DEPENDENCY_ROOT).toBe("/opt/morph-deps");
+  });
   it.each([
     "/@fs/outside/file.txt",
     "/@fs//workspace-sibling/file.txt",
@@ -626,6 +630,15 @@ describe("Core's sandbox filesystem boundary", () => {
     "/%2540%2566%2573%252foutside/file",
     "/%252540fs%25252Foutside/file",
     "/@fs/opt/morph-toolchain/other/node_modules/file.js",
+    // A Theme dependency root is only Morph's own 64-hex install directory,
+    // and only its node_modules.
+    "/@fs/opt/morph-deps/937a716eeaf6932dceb8436b58a0038629a2adde9cde991b85c56b31b03c7e65/package.json",
+    "/@fs/opt/morph-deps/937a716eeaf6932dceb8436b58a0038629a2adde9cde991b85c56b31b03c7e65/.npmrc",
+    "/@fs/opt/morph-deps/abc/node_modules/vite/dist/client/env.mjs",
+    "/@fs/opt/morph-deps/937A716EEAF6932DCEB8436B58A0038629A2ADDE9CDE991B85C56B31B03C7E65/node_modules/vite/dist/client/env.mjs",
+    "/@fs/opt/morph-deps/937a716eeaf6932dceb8436b58a0038629a2adde9cde991b85c56b31b03c7e650/node_modules/vite/dist/client/env.mjs",
+    "/@fs/opt/morph-deps/937a716eeaf6932dceb8436b58a0038629a2adde9cde991b85c56b31b03c7e65/node_modules/%2e%2e/%2e%2e/.npmrc",
+    "/@fs/opt/morph-deps/937a716eeaf6932dceb8436b58a0038629a2adde9cde991b85c56b31b03c7e65/node_modules/pkg/src/db.server.ts",
     // Vite also serves an absolute file id under /@id/.
     "/@id//etc/passwd?import",
     "/__morph-theme-preview__/@id//outside/file",
@@ -648,6 +661,10 @@ describe("Core's sandbox filesystem boundary", () => {
     "/@fs//workspace/src/component%20name.vue",
     "/__morph-theme-preview__/@fs/opt/morph-toolchain/tanstack-start-1.170/node_modules/vite/dist/client/client.mjs",
     "/@fs/opt/morph-toolchain/astro-7.4/node_modules/astro/client.js",
+    // A Theme that installs its own packages (theme-dependency-install.ts):
+    // the dev server's client comes from that install.
+    "/@fs/opt/morph-deps/937a716eeaf6932dceb8436b58a0038629a2adde9cde991b85c56b31b03c7e65/node_modules/vite/dist/client/env.mjs",
+    "/__morph-theme-preview__/@fs/opt/morph-deps/937a716eeaf6932dceb8436b58a0038629a2adde9cde991b85c56b31b03c7e65/node_modules/astro/dist/runtime/client/dev-toolbar/entrypoint.js",
     "/about?path=/@fs/outside/file",
     // Virtual and bare ids under /@id/ are not file paths.
     "/@id/virtual:tanstack-start-dev-client-entry",
