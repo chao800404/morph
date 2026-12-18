@@ -14,4 +14,4 @@
  * this parser is not yet measured against: positions read for a Theme on that
  * toolchain are those of 0.5.1.
  */
-export const MORPH_ASTRO_COMPILER_RS_VERSION = "0.5.1";
+export const MORPH_ASTRO_COMPILER_RS_VERSION = "0.6.0";

@@ -9,7 +9,7 @@
     "./testing": "./src/testing/local-binding.ts"
   },
   "dependencies": {
-    "@astrojs/compiler-binding-wasm32-wasi": "0.5.1",
+    "@astrojs/compiler-binding-wasm32-wasi": "0.6.0",
     "@emnapi/core": "1.11.3",
     "@emnapi/runtime": "1.11.3",
     "@napi-rs/wasm-runtime": "1.2.5"
