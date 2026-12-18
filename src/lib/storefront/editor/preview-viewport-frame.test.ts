@@ -490,3 +490,80 @@ it("tracks real element events and reports uncertainty after a competing pane ap
     frame.dispose();
   }
 });
+it("keeps the page where it was across a content refresh unless the user, the editor or a navigation moved it", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  let y = 802;
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => y);
+  const scroll = vi
+    .spyOn(window, "scrollTo")
+    .mockImplementation(((options: ScrollToOptions) => {
+      y = options.top ?? y;
+    }) as typeof window.scrollTo);
+  // A framework router (TanStack's scroll restoration) scrolls to the top
+  // after re-rendering the same location.
+  const routerReset = () => {
+    y = 0;
+  };
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: () => {},
+  });
+  try {
+    frame.holdScroll()();
+    expect(scroll, "a legacy frame grows to its content").not.toHaveBeenCalled();
+    frame.handle(activate);
+    tick();
+
+    let release = frame.holdScroll();
+    routerReset();
+    release();
+    expect(y).toBe(802);
+    expect(scroll).toHaveBeenLastCalledWith({
+      top: 802,
+      left: 0,
+      behavior: "instant",
+    });
+
+    // Overlapping refreshes share the position from before the first.
+    const first = frame.holdScroll();
+    routerReset();
+    const second = frame.holdScroll();
+    first();
+    expect(y).toBe(802);
+    routerReset();
+    second();
+    expect(y).toBe(802);
+
+    scroll.mockClear();
+    frame.holdScroll()();
+    expect(scroll, "nothing moved").not.toHaveBeenCalled();
+
+    release = frame.holdScroll();
+    window.dispatchEvent(new WheelEvent("wheel"));
+    y = 400;
+    release();
+    expect(y, "the user scrolled during the refresh").toBe(400);
+
+    y = 802;
+    release = frame.holdScroll();
+    frame.handle({ ...intent, y: 100 });
+    tick();
+    release();
+    expect(y, "the editor's own intent wins").toBe(100);
+
+    y = 802;
+    release = frame.holdScroll();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    routerReset();
+    release();
+    expect(y, "a navigation owns its scroll").toBe(0);
+  } finally {
+    frame.dispose();
+  }
+});

@@ -107,6 +107,23 @@ export function startViewportFrame(options: {
   let listeners: AbortController | undefined;
   let generation = 0;
   let rescan: ReturnType<typeof setTimeout> | undefined;
+  // The position before a content refresh. Overlapping refreshes share it;
+  // user input, an editor intent or a navigation breaks it.
+  let hold: {
+    root: Window | HTMLElement;
+    x: number;
+    y: number;
+    count: number;
+    broken: boolean;
+  } | null = null;
+  function position(target: Window | HTMLElement) {
+    return target instanceof HTMLElement
+      ? { x: target.scrollLeft, y: target.scrollTop }
+      : { x: window.scrollX, y: window.scrollY };
+  }
+  function breakHold() {
+    if (hold) hold.broken = true;
+  }
   const bound = (n: number) => Math.min(PREVIEW_SCROLL_LIMIT, Math.max(1, n));
   function sample() {
     frame = null;
@@ -207,6 +224,7 @@ export function startViewportFrame(options: {
     }, 120);
   }
   function navigation() {
+    breakHold();
     interrupted = true;
     lastScroller = null;
     // A hash or same-path history move keeps the epoch: the editor still
@@ -247,6 +265,7 @@ export function startViewportFrame(options: {
           // Ctrl+wheel is forwarded to the editor as zoom, which anchors
           // with its own intent; the user is not taking over the page.
           if (event.type === "wheel" && (event as WheelEvent).ctrlKey) return;
+          breakHold();
           interrupted = true;
           if (!pending) return;
           dropped = pending.intentId;
@@ -347,12 +366,42 @@ export function startViewportFrame(options: {
         message.type === "morph:storefront-preview-scroll-to"
       ) {
         if (rescan !== undefined) dirty = true;
+        breakHold();
         pending = message;
         schedule("scroll");
       }
       return true;
     },
+    /** Called before re-rendering the same location for a content edit;
+     * call the result once it has rendered. A router's scroll restoration
+     * may reset the page to the top on that render. A legacy frame grew to
+     * its content and never showed it; a viewport frame would jump on every
+     * Inspector keystroke, so the position from before is put back. */
+    holdScroll(): () => void {
+      if (!active || !root) return () => {};
+      if (!hold) hold = { root, ...position(root), count: 0, broken: false };
+      const held = hold;
+      held.count++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (!held.broken && held.root === root) {
+          const now = position(held.root);
+          if (now.x !== held.x || now.y !== held.y) {
+            held.root.scrollTo({
+              top: held.y,
+              left: held.x,
+              behavior: "instant",
+            });
+            schedule("scroll");
+          }
+        }
+        if (--held.count === 0 && hold === held) hold = null;
+      };
+    },
     dispose() {
+      hold = null;
       active = false;
       listeners?.abort();
       clearTimeout(rescan);
