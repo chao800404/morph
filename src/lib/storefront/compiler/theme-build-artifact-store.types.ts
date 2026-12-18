@@ -4,6 +4,7 @@ import type {
 } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 import type { NativeBuildProof } from "../theme-framework/native-start-proof";
+import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import type {
   OpenedStoredArtifact,
   StoredArtifactExpectation,
@@ -71,6 +72,15 @@ export type CanonicalThemeBuildManifest = {
      */
     nativeProof?: NativeBuildProof;
   };
+
+  /**
+   * What the Theme's own Worker config declares of its resources and
+   * secrets, reduced to names, types and kept options (no resource id;
+   * site-bindings/site-binding-admission.ts). Absent when the build declares
+   * nothing, so every other manifest is byte-identical to before. Read back
+   * with `readManifestSiteBindings`, which refuses anything else.
+   */
+  siteBindings?: SiteBindingDeclaration;
 
   filesCount: number;
   totalSizeBytes: number;

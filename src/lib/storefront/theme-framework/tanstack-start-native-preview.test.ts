@@ -279,9 +279,11 @@ console.log(JSON.stringify({
 describe("refusals the native build makes, made by the preview too (c)", () => {
   it.each([
     [
-      "a routes key",
-      '{ "name": "x", "compatibility_date": "2025-09-02", "routes": ["example.com/*"] }',
-      /^NATIVE_ROUTE_CLAIM: /,
+      // routes are ignored with a notice since the theme-owned bindings
+      // plan (2026-12-17); a cron trigger is still refused.
+      "a triggers key",
+      '{ "name": "x", "compatibility_date": "2025-09-02", "triggers": { "crons": ["0 * * * *"] } }',
+      /^NATIVE_WRANGLER_SETTING_UNSUPPORTED: /,
     ],
     [
       "wrangler.toml beside wrangler.jsonc",
@@ -463,4 +465,82 @@ describe("saving a config file (g)", () => {
       expect(isThemePreviewRestartPath(path)).toBe(false);
     },
   );
+});
+
+describe("an own-config Start Theme that declares the site's own resources", () => {
+  const official = OFFICIAL.find((file) => file.path === "wrangler.jsonc")!;
+  const authored = JSON.parse(
+    official.content.replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1"),
+  ) as Record<string, unknown>;
+  const withSite = (extra: Record<string, unknown>, files: PlanThemeWorkspaceInput["files"] = []) =>
+    planStartThemeWorkspace(
+      input(
+        [
+          ...OFFICIAL.filter((file) => file.path !== "wrangler.jsonc"),
+          { path: "wrangler.jsonc", content: JSON.stringify({ ...authored, ...extra }, null, 2) },
+          ...files,
+        ],
+        { nativeStartBuild: true },
+      ),
+    );
+  const SITE = {
+    d1_databases: [
+      {
+        binding: "AUTH_DB",
+        database_name: "owner-db",
+        database_id: "770e9aea-5b9d-4bc0-9641-5273cfe04ab8",
+        migrations_dir: "db/migrations",
+      },
+    ],
+    kv_namespaces: [{ binding: "USAGE", id: "f27b3d13da664bde96e2a9b15e2dd0c5" }],
+    r2_buckets: [{ binding: "UPLOADS", bucket_name: "owner-bucket" }],
+    send_email: [{ name: "EMAIL", allowed_sender_addresses: ["noreply@mail.example.com"] }],
+    ratelimits: [{ name: "AI_RATE_LIMIT", namespace_id: "1001", simple: { limit: 30, period: 60 } }],
+    secrets: { required: ["ANTHROPIC_API_KEY"] },
+  };
+
+  it("gives the preview Worker a local stand-in for each, never the author's ids or a secret", () => {
+    const plan = withSite(SITE, [
+      { path: "db/migrations/0001_auth.sql", content: "CREATE TABLE users (id TEXT);\n" },
+    ]);
+    expect(plan.ok, !plan.ok ? plan.errorMessage : "").toBe(true);
+    const source = text(plan, `/workspace/${NATIVE_PREVIEW_WRANGLER_PATH}`)!;
+    const wrangler = JSON.parse(source) as Record<string, unknown>;
+    expect(wrangler.d1_databases).toEqual([
+      expect.objectContaining({ binding: "AUTH_DB", database_id: "morph-preview-local-auth-db" }),
+    ]);
+    expect(wrangler.kv_namespaces).toEqual([{ binding: "USAGE", id: "morph-preview-local-usage" }]);
+    expect(wrangler.r2_buckets).toEqual([{ binding: "UPLOADS", bucket_name: "morph-preview-local-uploads" }]);
+    expect(wrangler.send_email).toEqual([
+      { name: "EMAIL", allowed_sender_addresses: ["noreply@mail.example.com"] },
+    ]);
+    expect(wrangler.ratelimits).toEqual([
+      expect.objectContaining({ name: "AI_RATE_LIMIT", simple: { limit: 30, period: 60 } }),
+    ]);
+    for (const authorValue of ["770e9aea", "owner-db", "f27b3d13", "owner-bucket", '"1001"']) {
+      expect(source).not.toContain(authorValue);
+    }
+    expect(wrangler).not.toHaveProperty("secrets");
+    expect(wrangler).not.toHaveProperty("account_id");
+    // The D1 target's migrations are applied at the first request from the
+    // directory the author's file names.
+    const config = text(plan, `/workspace/${NATIVE_PREVIEW_CONFIG_PATH}`)!;
+    expect(config).toContain("siteD1MigrationsPlugin");
+    expect(config).toContain('"directory":"db/migrations"');
+    expect(text(plan, "/workspace/__morph_preview_worker.ts")).toContain(
+      "await ensureSiteD1Migrations(env);",
+    );
+  });
+
+  it("adds nothing for a Theme that declares none", () => {
+    const plan = planStartThemeWorkspace(input(OFFICIAL, { nativeStartBuild: true }));
+    expect(text(plan, `/workspace/${NATIVE_PREVIEW_CONFIG_PATH}`)).not.toContain(
+      "siteD1MigrationsPlugin",
+    );
+    expect(text(plan, "/workspace/__morph_preview_worker.ts")).not.toContain(
+      "ensureSiteD1Migrations",
+    );
+    const wrangler = JSON.parse(text(plan, `/workspace/${NATIVE_PREVIEW_WRANGLER_PATH}`)!);
+    expect(wrangler).not.toHaveProperty("d1_databases");
+  });
 });

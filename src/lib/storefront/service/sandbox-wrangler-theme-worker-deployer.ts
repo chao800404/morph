@@ -20,6 +20,9 @@ import {
   THEME_BUILD_MATCH_MODULE,
   themeBuildMatchModuleSource,
 } from "./theme-worker-build-match";
+import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
+import type { SiteSecretSourceFactory } from "../site-bindings/site-secret-source";
+import { SITE_BINDING_NAME } from "../site-bindings/site-binding-admission";
 
 const DEPLOY_ROOT = "/workspace/deploy";
 const SERVER_DIR = `${DEPLOY_ROOT}/server`;
@@ -37,6 +40,19 @@ const WORKING_DIR = `${DEPLOY_ROOT}/run`;
 // deployment's tool does not change with the Theme's framework.
 const WRANGLER_BIN = SANDBOX_PLATFORM_WRANGLER_BIN;
 const DEFAULT_MAX_DURATION_MS = 180_000;
+/**
+ * Where a deployment's site secrets file is written: a fresh 0700 directory,
+ * memory-backed under `/dev/shm` when the container has it (else the
+ * system's temporary directory), outside everything that is uploaded
+ * (`SERVER_DIR`, `CLIENT_DIR`) and outside wrangler's working directory;
+ * the file is 0600, removed with its directory after the deploy whatever its
+ * outcome, and gone with the container in any case.
+ */
+export const SITE_SECRETS_DIR_COMMAND =
+  "mktemp -d /dev/shm/morph-site-secrets.XXXXXXXXXX 2>/dev/null || mktemp -d -t morph-site-secrets.XXXXXXXXXX";
+const SITE_SECRETS_DIR_PATTERN = /^\/[A-Za-z0-9._/-]*morph-site-secrets\.[A-Za-z0-9]+$/;
+/** Names Morph reserves for what it puts in a Theme Worker's env. */
+const MORPH_RESERVED_NAME = /^MORPH_/i;
 
 /** The Cloudflare API every Theme Worker is deployed through. */
 export const CLOUDFLARE_API_BASE_URL = "https://api.cloudflare.com/client/v4";
@@ -88,6 +104,13 @@ export function wranglerDeployInvocation(args: {
   configPath?: string;
   workingDir?: string;
   apiBaseUrl?: string;
+  /**
+   * A JSON file of the site's secret values (`--secrets-file`), uploaded
+   * with the Worker version itself. JSON, never dotenv: wrangler expands
+   * `$VAR` in a dotenv file and lets the process environment, which holds
+   * the API token, override its values; a JSON file is read as written.
+   */
+  secretsFile?: string;
 }): Readonly<{
   argv: readonly string[];
   command: string;
@@ -101,23 +124,128 @@ export function wranglerDeployInvocation(args: {
     args.configPath ?? `${SERVER_DIR}/wrangler.json`,
     "--env-file",
     "/dev/null",
+    ...(args.secretsFile ? ["--secrets-file", args.secretsFile] : []),
   ];
   return {
     argv,
     command: argv.join(" "),
     cwd: args.workingDir ?? WORKING_DIR,
-    env: {
-      CLOUDFLARE_API_TOKEN: args.apiToken,
-      CLOUDFLARE_ACCOUNT_ID: args.accountId,
-      CLOUDFLARE_API_BASE_URL: args.apiBaseUrl ?? CLOUDFLARE_API_BASE_URL,
-      WRANGLER_API_ENVIRONMENT: "production",
-      CLOUDFLARE_COMPLIANCE_REGION: "public",
-      WRANGLER_SEND_METRICS: "false",
-      CI: "true",
-      // No Worker code is run where the token is (NO_LOCAL_WORKERS_RUNTIME).
-      MINIFLARE_WORKERD_PATH: NO_LOCAL_WORKERS_RUNTIME,
-    },
+    env: wranglerCredentialEnv(args),
   };
+}
+
+/**
+ * The environment every wrangler command of a deployment runs with: the
+ * credential, pinned to the official API (see `wranglerDeployInvocation`).
+ */
+function wranglerCredentialEnv(args: {
+  apiToken: string;
+  accountId: string;
+  apiBaseUrl?: string;
+}): Readonly<Record<string, string>> {
+  return {
+    CLOUDFLARE_API_TOKEN: args.apiToken,
+    CLOUDFLARE_ACCOUNT_ID: args.accountId,
+    CLOUDFLARE_API_BASE_URL: args.apiBaseUrl ?? CLOUDFLARE_API_BASE_URL,
+    WRANGLER_API_ENVIRONMENT: "production",
+    CLOUDFLARE_COMPLIANCE_REGION: "public",
+    WRANGLER_SEND_METRICS: "false",
+    CI: "true",
+    // No Worker code is run where the token is (NO_LOCAL_WORKERS_RUNTIME).
+    MINIFLARE_WORKERD_PATH: NO_LOCAL_WORKERS_RUNTIME,
+  };
+}
+
+/**
+ * The wrangler commands that remove the Worker's secrets a build no longer
+ * declares (`wrangler deploy` keeps every secret it is not given). Names are
+ * checked as binding names before they reach a command line, so a name the
+ * API returns can never be read by the shell as anything else.
+ */
+export function wranglerSecretListCommand(scriptName: string): string {
+  return [WRANGLER_BIN, "secret", "list", "--name", scriptName, "--format", "json", "--env-file", "/dev/null"].join(" ");
+}
+
+export function wranglerSecretDeleteCommand(
+  scriptName: string,
+  name: string,
+): string {
+  if (!SITE_BINDING_NAME.test(name)) {
+    throw new Error("SITE_SECRET_CLEANUP_FAILED: a listed secret name is not a binding name.");
+  }
+  return [WRANGLER_BIN, "secret", "delete", name, "--name", scriptName, "--env-file", "/dev/null"].join(" ");
+}
+
+/** The secret names `wrangler secret list --format json` printed. */
+function listedSecretNames(stdout: string): string[] {
+  const start = stdout.indexOf("[");
+  const end = stdout.lastIndexOf("]");
+  if (start === -1 || end < start) {
+    throw new Error("SITE_SECRET_CLEANUP_FAILED: the Worker's secrets could not be listed.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.slice(start, end + 1));
+  } catch {
+    throw new Error("SITE_SECRET_CLEANUP_FAILED: the Worker's secrets could not be listed.");
+  }
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every(
+      (entry) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof (entry as { name?: unknown }).name === "string" &&
+        SITE_BINDING_NAME.test((entry as { name: string }).name),
+    )
+  ) {
+    throw new Error("SITE_SECRET_CLEANUP_FAILED: the Worker's secrets could not be listed.");
+  }
+  return parsed.map((entry) => (entry as { name: string }).name);
+}
+
+/** A Theme's own resources as Wrangler binds them, from the plan only. */
+function siteBindingsConfig(
+  bindings: readonly ResolvedSiteBinding[],
+): Record<string, unknown> {
+  const config: Record<string, unknown[]> = {};
+  const add = (key: string, entry: unknown) => {
+    (config[key] ??= []).push(entry);
+  };
+  for (const binding of bindings) {
+    switch (binding.type) {
+      case "d1":
+        add("d1_databases", {
+          binding: binding.name,
+          database_id: binding.databaseId,
+          database_name: binding.databaseName,
+        });
+        break;
+      case "r2":
+        add("r2_buckets", { binding: binding.name, bucket_name: binding.bucketName });
+        break;
+      case "kv":
+        add("kv_namespaces", { binding: binding.name, id: binding.namespaceId });
+        break;
+      case "send_email":
+        add("send_email", {
+          name: binding.name,
+          allowed_sender_addresses: [...binding.allowedSenderAddresses],
+          ...(binding.destinationAddress
+            ? { destination_address: binding.destinationAddress }
+            : {}),
+        });
+        break;
+      case "ratelimit":
+        add("ratelimits", {
+          name: binding.name,
+          namespace_id: binding.namespaceId,
+          simple: { limit: binding.limit, period: binding.period },
+        });
+        break;
+    }
+  }
+  return config;
 }
 
 /**
@@ -217,6 +345,14 @@ export function wranglerDeployConfig(
             keep_vars: false,
           }
         : {}),
+    // The Theme's own resources (theme-owned-bindings plan §3 a), as Morph
+    // resolved them for this storefront: from the plan, never from the
+    // build's config, whose ids are dropped at admission. Absent for every
+    // plan without them, so its config is the one it had before, byte for
+    // byte. Secrets are never here: they travel in the secrets file.
+    ...(plan.site && plan.site.bindings.length > 0
+      ? siteBindingsConfig(plan.site.bindings)
+      : {}),
   };
 }
 
@@ -254,6 +390,12 @@ export type SandboxWranglerDeployerOptions = Readonly<{
    * `MORPH_RELEASE_WORKER_MATCH=1`; off, every deployment is what it was.
    */
   releaseWorkerMatch?: boolean;
+  /**
+   * Where a storefront's declared site secrets are read at deploy (the
+   * secrets vault). Absent, a plan that declares a secret is refused
+   * (`SITE_SECRET_MISSING`); a plan that declares none never reads it.
+   */
+  siteSecrets?: SiteSecretSourceFactory;
 }>;
 
 /**
@@ -400,13 +542,56 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       buildMatch = { themeBuildId: request.themeBuildId };
     }
 
+    // The site's secret values, read before any container starts: a
+    // declared secret without a value refuses the deployment, names only.
+    const secretNames = request.plan.site?.secretNames ?? [];
+    let secretValues: Map<string, string> | null = null;
+    if (secretNames.length > 0) {
+      const source = this.options.siteSecrets?.(request.storefrontId);
+      if (!source) {
+        return {
+          success: false,
+          reason: "SITE_SECRET_MISSING",
+          message: `SITE_SECRET_MISSING: The build declares the secrets ${secretNames.join(", ")}, and no secret store is configured for this deployment. Nothing was deployed.`,
+        };
+      }
+      let read: Map<string, string>;
+      try {
+        read = await source.read([...secretNames]);
+      } catch {
+        return {
+          success: false,
+          reason: "SITE_SECRET_MISSING",
+          message: "SITE_SECRET_MISSING: The site's secrets could not be read. Nothing was deployed.",
+        };
+      }
+      const missing = secretNames.filter((name) => {
+        const value = read.get(name);
+        return typeof value !== "string" || value.length === 0;
+      });
+      if (missing.length > 0) {
+        return {
+          success: false,
+          reason: "SITE_SECRET_MISSING",
+          message: `SITE_SECRET_MISSING: The build declares ${missing.join(", ")}, which ${missing.length === 1 ? "has" : "have"} no value. Set ${missing.length === 1 ? "it" : "them"} in Settings and publish again. Nothing was deployed.`,
+        };
+      }
+      secretValues = new Map(secretNames.map((name) => [name, read.get(name)!]));
+    }
+
     let sandbox: CloudflareSandboxSession | null = null;
     const varValues = deploymentVarValues(request.plan);
+    const siteSecretValues = secretValues ? [...secretValues.values()] : [];
     const scrub = (text: string) =>
-      varValues.reduce(
-        (scrubbed, value) => scrubbed.split(value).join("[var]"),
-        scrubDeploymentSecrets(text, [apiToken, accountId]),
+      siteSecretValues.reduce(
+        (scrubbed, value) => scrubbed.split(value).join("[secret]"),
+        varValues.reduce(
+          (scrubbed, value) => scrubbed.split(value).join("[var]"),
+          scrubDeploymentSecrets(text, [apiToken, accountId]),
+        ),
       );
+    let secretsFile: string | null = null;
+    let secretsDir: string | null = null;
 
     try {
       const sessionId = await deploymentSandboxSessionId(
@@ -512,9 +697,45 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       );
       await sandbox.mkdir(WORKING_DIR, { recursive: true });
 
+      if (secretValues) {
+        // A fresh directory per deployment; the values exist in this file
+        // only until the deploy returns.
+        const made = await sandbox.exec(SITE_SECRETS_DIR_COMMAND, {
+          cwd: WORKING_DIR,
+        });
+        const directory = (made.stdout ?? "").trim();
+        if (
+          !(made.success ?? made.exitCode === 0) ||
+          !SITE_SECRETS_DIR_PATTERN.test(directory) ||
+          directory.includes("..")
+        ) {
+          throw new Error(
+            "SITE_SECRETS_FILE_UNAVAILABLE: no private directory for the site's secrets could be made.",
+          );
+        }
+        secretsDir = directory;
+        secretsFile = `${directory}/secrets.json`;
+        await sandbox.writeFile(
+          secretsFile,
+          JSON.stringify(Object.fromEntries(secretValues)),
+        );
+        const restricted = await sandbox.exec(`chmod 600 '${secretsFile}'`, {
+          cwd: WORKING_DIR,
+        });
+        if (!(restricted.success ?? restricted.exitCode === 0)) {
+          throw new Error(
+            "SITE_SECRETS_FILE_UNAVAILABLE: the site's secrets file could not be made private.",
+          );
+        }
+      }
+
       const maxDurationMs =
         this.options.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
-      const invocation = wranglerDeployInvocation({ apiToken, accountId });
+      const invocation = wranglerDeployInvocation({
+        apiToken,
+        accountId,
+        ...(secretsFile ? { secretsFile } : {}),
+      });
       const execResult = await sandbox.exec(invocation.command, {
         timeout: maxDurationMs,
         timeoutMs: maxDurationMs,
@@ -527,6 +748,12 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       const stdout = scrub(execResult.stdout ?? "");
       const stderr = scrub(execResult.stderr ?? "");
       const succeeded = execResult.success ?? execResult.exitCode === 0;
+      if (secretsDir) {
+        const removed = secretsDir;
+        secretsDir = null;
+        secretsFile = null;
+        await sandbox.exec(`rm -rf '${removed}'`, { cwd: WORKING_DIR });
+      }
 
       if (!succeeded) {
         const detail = stderr || stdout || "wrangler deploy exited non-zero";
@@ -543,6 +770,36 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       const versionMatch = stdout.match(
         /Current Version ID:\s*([0-9a-f-]{8,})/i,
       );
+
+      // `wrangler deploy` keeps every secret it is not given, so a secret a
+      // later build stopped declaring stays readable by the Worker. Removed
+      // here, after the new version is live (the running code no longer
+      // declares it). Names Morph reserves are Morph's own and kept. A
+      // listing that cannot be read fails the deployment: the release is not
+      // reported as deployed while an undeclared secret may remain.
+      if (request.plan.site) {
+        const declared = new Set(request.plan.site.secretNames);
+        const env = { ...invocation.env };
+        const listed = await sandbox.exec(
+          wranglerSecretListCommand(request.plan.scriptName),
+          { timeout: maxDurationMs, timeoutMs: maxDurationMs, cwd: invocation.cwd, env },
+        );
+        if (!(listed.success ?? listed.exitCode === 0)) {
+          throw new Error("SITE_SECRET_CLEANUP_FAILED: the Worker's secrets could not be listed.");
+        }
+        const stale = listedSecretNames(listed.stdout ?? "").filter(
+          (name) => !declared.has(name) && !MORPH_RESERVED_NAME.test(name),
+        );
+        for (const name of stale) {
+          const deleted = await sandbox.exec(
+            wranglerSecretDeleteCommand(request.plan.scriptName, name),
+            { timeout: maxDurationMs, timeoutMs: maxDurationMs, cwd: invocation.cwd, env },
+          );
+          if (!(deleted.success ?? deleted.exitCode === 0)) {
+            throw new Error(`SITE_SECRET_CLEANUP_FAILED: the secret ${name} the build no longer declares could not be removed.`);
+          }
+        }
+      }
 
       return {
         success: true,
@@ -562,6 +819,12 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         message: `Theme Worker deployment error: ${message.slice(0, 500)}`,
       };
     } finally {
+      // The secrets file goes first, whatever happened, then the container.
+      if (secretsDir && sandbox) {
+        try {
+          await sandbox.exec(`rm -rf '${secretsDir}'`, { cwd: WORKING_DIR });
+        } catch {}
+      }
       // The container held a credential in its process environment; never leave
       // it running after the deployment completes.
       try {

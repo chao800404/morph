@@ -73,6 +73,14 @@ import {
 } from "@/lib/storefront/service/theme-worker-deployment-state";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
 import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deployer.types";
+import { createPublishSiteMigrationStep } from "@/lib/storefront/site-bindings/publish-site-migration-step";
+import { serverReleaseSiteBindingPorts } from "@/lib/storefront/site-bindings/site-binding.server";
+import { createSiteMigrationRunnerFactory } from "@/lib/storefront/site-bindings/site-migration-runner.factory";
+import { storefrontSiteMigrationRunDal } from "@/lib/storefront/dal/storefront-site-migration-run.dal";
+import {
+  siteMigrationFailureDetails,
+  type SiteMigrationRefusal,
+} from "@/lib/storefront/site-bindings/site-d1-migrations";
 import { getRequest } from "@tanstack/react-start/server";
 import { isUntrustedFetchSiteRequest } from "@/server/admin-fetch-metadata";
 import { commerceAdminMiddleware } from "../middleware/auth.middleware";
@@ -679,7 +687,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
     // renders. Letting the ZodError escape the validator instead would
     // reach the browser as an opaque 500 with the reason stripped.
     if (!input.success) return input;
-    const data = input.data;
+    const { confirmDestructiveSiteMigrations, ...data } = input.data;
     try {
       // The lease covers the whole sequence, not just the deploy.
       //
@@ -894,9 +902,69 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                     },
                     getBuild: (buildId) =>
                       storefrontThemeBuildDal.getBuildById(buildId),
+                    // The site's own resources: resolved (and provisioned
+                    // the first time) before planning, then held against
+                    // Morph's own resources by the plan.
+                    ...serverReleaseSiteBindingPorts(),
                   },
+                  // The site's own D1 migrations, before the upload. Only
+                  // publish runs them; a rollback never does.
+                  siteMigrations: createPublishSiteMigrationStep({
+                    // The D1 target is the one the approved plan binds
+                    // (resolved above, before planning).
+                    readRevisionFiles: async (sourceRevisionId) =>
+                      (
+                        await themeRevisionStore.materializeRevision(
+                          data.storefrontId,
+                          data.themeId,
+                          sourceRevisionId,
+                        )
+                      ).snapshot.map((file) => ({
+                        path: file.path,
+                        content:
+                          file.encoding === "binary" ? null : file.content,
+                      })),
+                    createRunner: createSiteMigrationRunnerFactory(
+                      cloudflareEnv as unknown as Record<string, unknown>,
+                    ),
+                    ledger: storefrontSiteMigrationRunDal,
+                    confirmation: confirmDestructiveSiteMigrations
+                      ? {
+                          token: confirmDestructiveSiteMigrations,
+                          confirmedBy: context.user.id,
+                        }
+                      : null,
+                  }),
                 }),
             });
+            const siteMigrationRefusal = deployed.success
+              ? undefined
+              : (deployed as { siteMigration?: SiteMigrationRefusal })
+                  .siteMigration;
+            if (siteMigrationRefusal) {
+              // Said with the file and D1 error, or with the statements
+              // that need the owner's confirmation; the previous release
+              // was restored either way (unless that restore failed).
+              const drift =
+                (deployed as { deploymentDrift?: boolean }).deploymentDrift ===
+                true;
+              console.error(
+                `Publish site migration refused: ${siteMigrationRefusal.code}`,
+                siteMigrationRefusal.file ?? "",
+              );
+              return fail(
+                drift
+                  ? `${siteMigrationRefusal.message} The previous activation could not be restored. The storefront requires reconciliation.`
+                  : siteMigrationRefusal.message,
+                {
+                  error: drift
+                    ? "RELEASE_DEPLOYMENT_DRIFT"
+                    : siteMigrationRefusal.code,
+                  reason: siteMigrationRefusal.code,
+                  details: siteMigrationFailureDetails(siteMigrationRefusal),
+                },
+              );
+            }
             if (!deployed.success) {
               // The specific reason (a plan rule or the deployer's) travels
               // with the failure, so the editor can say why rather than

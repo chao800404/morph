@@ -1,4 +1,5 @@
 import { themePreviewContentModuleSource } from "./theme-preview-content";
+import { siteD1MigrationsWorkerSource } from "../site-bindings/site-binding-live-preview";
 import {
   THEME_PREVIEW_MODULE_FAILED_EVENT,
   themePreviewDiagnosticScriptSource,
@@ -318,6 +319,13 @@ export type ThemePreviewWorkerOptions = Readonly<{
    * it names is a Start server function, laid out with that workspace.
    */
   routeEvidence?: boolean;
+  /**
+   * Apply the site's D1 migrations to the dev server's local database before
+   * the first page request of each evaluation (site-binding-live-preview.ts).
+   * An Astro Live Preview on adapter 15 only: its integration serves the
+   * virtual module this imports.
+   */
+  siteD1Migrations?: boolean;
 }>;
 
 /**
@@ -597,8 +605,9 @@ async function loadSnapshot() {
       },
     );
 `;
+  const siteD1 = options.siteD1Migrations === true;
   return `import startEntry from ${JSON.stringify(serverEntry)};
-${pinImports}
+${pinImports}${siteD1 ? siteD1MigrationsWorkerSource() : ""}
 const CONTENT_ORIGIN = ${JSON.stringify(THEME_PREVIEW_START_CONTENT_ORIGIN)};
 const CONTENT_PATH = ${JSON.stringify(THEME_PREVIEW_CONTENT_PATH)};
 const previewOutboundRefusal = ${previewOutboundRefusal.toString()};
@@ -710,7 +719,7 @@ export default {
         },
       });
     }
-${options.routeEvidence === true ? ROUTE_EVIDENCE_BLOCK : ""}${pin ? pinnedPageBlock(options.stampServedContent !== false) : START_PAGE_BLOCK}  },
+${siteD1 ? "    // Never throws: a failure is logged and the page is served.\n    await ensureSiteD1Migrations(env);\n" : ""}${options.routeEvidence === true ? ROUTE_EVIDENCE_BLOCK : ""}${pin ? pinnedPageBlock(options.stampServedContent !== false) : START_PAGE_BLOCK}  },
 };
 `;
 }

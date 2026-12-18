@@ -17,6 +17,7 @@ import { createRouteSurfacePendingView } from "@/components/dialog/route-surface
 const StoreEditPendingView = createRouteSurfacePendingView(4);
 const DomainsIndexPendingView = createCollectionIndexPendingView(4);
 const DomainCreatePendingView = createRouteSurfacePendingView(1);
+const SiteResourcesIndexPendingView = createCollectionIndexPendingView(5);
 const UsersIndexPendingView = createCollectionIndexPendingView(5);
 const UserInvitePendingView = createRouteSurfacePendingView(2);
 const UserEditPendingView = createRouteSurfacePendingView(6);
@@ -311,6 +312,21 @@ export const General: CollectionGroup = {
         label: "新增私密金鑰",
         view: lazyView(() => import("@views/settings/secrets/secret-create")),
         pendingView: SecretCreatePendingView,
+      },
+    },
+    {
+      title: "Site resources",
+      slug: "site-resources",
+      icon: "Database",
+      label: "Site resources",
+      index: {
+        view: lazyView(() => import("@views/settings/site-resources")),
+        pendingView: SiteResourcesIndexPendingView,
+        prefetch: async ({ queryClient }: CollectionLoadContext) => {
+          const { storefrontSiteBindingQueries } =
+            await import("@queries/storefront-site-binding.queries");
+          void queryClient.prefetchQuery(storefrontSiteBindingQueries.list());
+        },
       },
     },
     {

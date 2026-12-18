@@ -44,6 +44,44 @@ const EXPLANATIONS: Record<ReleaseDeploymentFailureCode, string> = {
   UPLOAD_REJECTED: "Cloudflare rejected the upload",
   DEPLOY_TIMEOUT: "the deployment timed out",
   DEPLOY_ERROR: "the deployment failed unexpectedly",
+  SITE_BINDING_UNMAPPED:
+    "a resource the site declares (D1, R2, KV, mail or rate limit) has no resource of its own yet; see Settings > Site resources",
+  SITE_BINDING_INVALID:
+    "the site's declared resources do not match what Morph resolved for it",
+  SITE_BINDING_DENIED:
+    "a resource the site would be bound to is one of Morph's own, or Morph could not tell; nothing was bound",
+  SITE_EMAIL_DOMAIN_NOT_ONBOARDED:
+    "the site sends mail from a domain that is not onboarded to Cloudflare Email Sending in this account",
+  SITE_SECRET_MISSING:
+    "a secret the site declares has no value; set it in Settings and publish again",
+  SITE_MIGRATION_REFUSED: "the site's D1 migrations could not be applied",
+  SITE_MIGRATION_DECLARATION_INVALID:
+    "the build's D1 binding names a migrations directory outside the site",
+  SITE_MIGRATION_DIR_AMBIGUOUS:
+    "the site declares more than one D1 database without a migrations_dir for each",
+  SITE_MIGRATION_FILE_INVALID: "a migration file cannot be applied as it is",
+  SITE_MIGRATION_BINDING_UNMAPPED:
+    "a D1 binding with migrations has no database in this environment",
+  SITE_MIGRATION_UNAVAILABLE:
+    "this environment cannot run the site's D1 migrations",
+  SITE_MIGRATION_APPLIED_UNREADABLE:
+    "the site database's applied migrations could not be read",
+  SITE_MIGRATION_APPLIED_MISSING:
+    "an applied migration file was removed or renamed",
+  SITE_MIGRATION_APPLIED_EDITED: "an applied migration file was edited",
+  SITE_MIGRATION_APPLIED_UNRECORDED:
+    "the site database has a migration Morph has no record of applying",
+  SITE_MIGRATION_OUT_OF_ORDER:
+    "a new migration sorts before one already applied",
+  SITE_MIGRATION_DRY_RUN_FAILED:
+    "the migrations failed on an empty test database",
+  SITE_MIGRATION_CONFIRM_REQUIRED:
+    "the migrations drop or rename data and need the owner's confirmation",
+  SITE_MIGRATION_BOOKMARK_FAILED:
+    "no Time Travel bookmark of the site database could be taken",
+  SITE_MIGRATION_RECORD_FAILED:
+    "Morph's record of the site's migrations could not be read or written",
+  SITE_MIGRATION_APPLY_FAILED: "a migration failed on the site database",
 };
 
 /** Codes that a retry cannot fix: the build itself has to change. */
@@ -56,6 +94,14 @@ const BUILD_SHAPE_CODES = new Set<ReleaseDeploymentFailureCode>([
   "NATIVE_PROOF_MISSING",
   "NATIVE_HTML_ASSET_UNAVAILABLE",
   "CONFLICTING_COMPATIBILITY_FLAG",
+  "SITE_BINDING_INVALID",
+  "SITE_MIGRATION_DECLARATION_INVALID",
+  "SITE_MIGRATION_DIR_AMBIGUOUS",
+  "SITE_MIGRATION_FILE_INVALID",
+  "SITE_MIGRATION_APPLIED_MISSING",
+  "SITE_MIGRATION_APPLIED_EDITED",
+  "SITE_MIGRATION_OUT_OF_ORDER",
+  "SITE_MIGRATION_DRY_RUN_FAILED",
 ]);
 
 function isCode(value: unknown): value is ReleaseDeploymentFailureCode {

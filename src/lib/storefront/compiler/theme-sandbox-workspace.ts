@@ -499,6 +499,12 @@ export type OwnStartConfigPreview = Readonly<{
    * imports it: the `main` of the project's checked Wrangler config.
    */
   serverEntry: string;
+  /**
+   * Apply the site's D1 migrations to the dev server's local database at the
+   * first request (site-binding-live-preview.ts); the config's plugin serves
+   * the virtual module the preview Worker imports.
+   */
+  siteD1Migrations?: boolean;
 }>;
 
 /**
@@ -840,6 +846,7 @@ function planThemeWorkspace(
           stampServedContent: false,
           preloadBridge: true,
           routeEvidence: true,
+          ...(own?.siteD1Migrations ? { siteD1Migrations: true } : {}),
         },
       ),
     );

@@ -26,6 +26,8 @@ import {
 import { registerThemeStaticPages } from "./theme-static-pages";
 import { isDocumentContentType } from "../service/theme-artifact-server";
 import { readNativeBuildProof } from "../theme-framework/native-start-proof";
+import { readSiteBindingDeclaration } from "../site-bindings/site-binding-admission";
+import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 
 /**
@@ -73,6 +75,33 @@ function withNativeProof<T extends object>(
     );
   }
   return { ...runtime, nativeProof: proof };
+}
+
+/**
+ * The runner's site binding declaration, as the manifest records it
+ * (`siteBindings`), or `undefined` when the build declares nothing. Held to
+ * the one stored shape (`readSiteBindingDeclaration`), so a manifest can only
+ * ever carry a declaration this Morph would have admitted; and only a Worker
+ * runtime may carry one, since nothing deploys a Worker for anything else.
+ */
+function canonicalSiteBindings(
+  reported: unknown,
+  runtimeKind: "static" | "cloudflare-worker",
+): SiteBindingDeclaration | undefined {
+  if (reported === undefined) return undefined;
+  const declaration = readSiteBindingDeclaration(reported);
+  if ("ok" in declaration) {
+    throw new Error(`INVALID_SITE_BINDINGS: ${declaration.message}`);
+  }
+  if (
+    runtimeKind !== "cloudflare-worker" &&
+    (declaration.bindings.length > 0 || declaration.secrets.length > 0)
+  ) {
+    throw new Error(
+      "INVALID_SITE_BINDINGS: A build with no Worker reported site bindings.",
+    );
+  }
+  return declaration;
 }
 
 /**
@@ -499,6 +528,10 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       buildInput.compilerId,
       new Set(validatedFiles.map((file) => file.relPath)),
     );
+    const siteBindings = canonicalSiteBindings(
+      runtimeMetadata?.siteBindings,
+      runtime.kind,
+    );
 
     // Stage 2: Upload all artifact files via atomic conditional creates
     const uploadedManifestFiles: CanonicalThemeBuildManifestFile[] = [];
@@ -638,6 +671,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       entry: buildInput.entry,
       artifactEntry,
       runtime: canonicalRuntime,
+      ...(siteBindings ? { siteBindings } : {}),
       filesCount: uploadedManifestFiles.length,
       totalSizeBytes,
       files: uploadedManifestFiles,

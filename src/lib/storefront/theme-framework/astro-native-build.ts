@@ -659,6 +659,16 @@ async function collectAstroBuildOutputArtifact(
     outputs,
     refuseAstroBuildOutputWorker,
   );
+  // A static site has no server code to read a binding or a secret, and
+  // nothing deploys a Worker for it: a declaration would bind nothing.
+  if (
+    worker.siteBindings.bindings.length > 0 ||
+    worker.siteBindings.secrets.length > 0
+  ) {
+    throw new Error(
+      `SITE_BINDING_STATIC: cloudflare.config.ts declares ${[...worker.siteBindings.bindings, ...worker.siteBindings.secrets].map((entry) => entry.name).join(", ")}, and astro.config sets output: "static", which deploys no Worker to read them. Remove them, or render the pages that read them on the server.`,
+    );
+  }
   const assetsPrefix = `${CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY}/`;
   if (
     worker.mainModule !== null ||

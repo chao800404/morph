@@ -12,6 +12,7 @@ import {
   clearStorefrontSecretValue,
   listStorefrontSecrets,
   readSecretForPlatform,
+  readSiteSecretsForDeploy,
   setStorefrontSecretValue,
 } from "./storefront-secrets.server";
 
@@ -117,6 +118,23 @@ describe("storefront secrets service (real D1)", () => {
     expect(
       await readSecretForPlatform(await seedStorefront(), "publish", "SITE_ONLY", deps),
     ).toBeNull();
+  });
+
+  it("gives the Theme Worker deployer the declared site secrets only", async () => {
+    await set("ANTHROPIC_API_KEY", VALUE, { kind: "site" });
+    await set("STRIPE_SECRET_KEY", VALUE, { kind: "platform" });
+    const read = await readSiteSecretsForDeploy(
+      storefrontId,
+      "publish",
+      ["ANTHROPIC_API_KEY", "STRIPE_SECRET_KEY", "NEVER_SET"],
+      deps,
+    );
+    // A platform value is never a Theme's; a name with no value is absent,
+    // which the deployer refuses as SITE_SECRET_MISSING.
+    expect([...read.entries()]).toEqual([["ANTHROPIC_API_KEY", VALUE]]);
+    expect(
+      (await readSiteSecretsForDeploy(await seedStorefront(), "publish", ["ANTHROPIC_API_KEY"], deps)).size,
+    ).toBe(0);
   });
 
   it("refuses to open a ciphertext copied to another storefront or name", async () => {

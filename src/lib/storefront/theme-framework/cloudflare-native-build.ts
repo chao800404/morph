@@ -6,6 +6,17 @@ import {
 import type { ThemeNpmrcUse } from "../compiler/theme-dependency-install";
 import { parseJsonc } from "./jsonc";
 import {
+  WRANGLER_ROUTING_KEYS,
+  WRANGLER_SITE_BINDING_KEYS,
+  admitWranglerEntry,
+  admitWranglerSecrets,
+  finishSiteBindingDeclaration,
+  ignoredRoutingNotice,
+  isWranglerSiteBindingKey,
+  type SiteBindingAdmission,
+} from "../site-bindings/site-binding-admission";
+import type { DeclaredSiteBinding } from "../site-bindings/site-binding-types";
+import {
   asThemeBuildOutputs,
   heldThemeBuildOutputFile,
   type ThemeBuildOutputFile,
@@ -176,7 +187,14 @@ export function refuseNativeReservedPaths(
 export function planNativeWranglerConfig(
   byPath: ReadonlyMap<string, string>,
   options: Readonly<{ contract?: "start-ssr" }> = {},
-): Readonly<{ ok: true; file: SourceFile }> | NativeBuildRefusal {
+):
+  | Readonly<{
+      ok: true;
+      file: SourceFile;
+      /** Non-blocking notices (ignored routing settings), contract only. */
+      notices?: readonly NativeBuildWarning[];
+    }>
+  | NativeBuildRefusal {
   if (options.contract === "start-ssr") {
     const refused = refuseNativeProjectFiles([...byPath.keys()]);
     if (refused) return refused;
@@ -214,12 +232,16 @@ export function planNativeWranglerConfig(
     if (refused) return refused;
     const copy = nativeWranglerBuildCopy(wrangler, byPath, file);
     if (!copy.ok) return copy;
+    const site = declareNativeWranglerSiteBindings(wrangler, file);
     return {
       ok: true,
       file: {
         path: NATIVE_WRANGLER_CONFIG_PATH,
         content: `${JSON.stringify(copy.config, null, 2)}\n`,
       },
+      ...(site.ok && site.notices.length > 0
+        ? { notices: site.notices.map((notice) => ({ ...notice, path: file })) }
+        : {}),
     };
   }
   const declaredBindings = unmappedBindings(wrangler);
@@ -298,6 +320,14 @@ type KeyRule =
   | Readonly<{ kind: "ignore" }>
   | Readonly<{ kind: "binding" }>
   | Readonly<{ kind: "default" }>
+  /**
+   * Author shape only: a Theme's own resource or secret, admitted by the
+   * shared rule (`declareNativeWranglerSiteBindings`), never copied into the
+   * build's config; the manifest records the reduced declaration.
+   */
+  | Readonly<{ kind: "site" }>
+  /** Author shape only: a routing setting, ignored with a notice. */
+  | Readonly<{ kind: "routing" }>
   | Refuse;
 
 const refuse = (code: string, why: string, remedy: string): Refuse => ({
@@ -312,6 +342,8 @@ const OVERRIDE = { kind: "override" } as const;
 const IGNORE = { kind: "ignore" } as const;
 const BINDING = { kind: "binding" } as const;
 const DEFAULT = { kind: "default" } as const;
+const SITE = { kind: "site" } as const;
+const ROUTING = { kind: "routing" } as const;
 
 const UNSUPPORTED_BUNDLING = refuse(
   "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
@@ -453,12 +485,9 @@ const WRANGLER_KEY_TABLE: Readonly<
   python_modules: { author: UNSUPPORTED_BUNDLING, emitted: DEFAULT },
   triggers: { author: UNSUPPORTED_SCHEDULE, emitted: DEFAULT },
   previews: { author: UNSUPPORTED_PREVIEWS, emitted: DEFAULT },
-  routes: { author: ROUTE_CLAIM, emitted: ROUTE_CLAIM },
-  route: { author: ROUTE_CLAIM, emitted: ROUTE_CLAIM },
   account_id: { author: DEPLOY_TARGET, emitted: DEPLOY_TARGET },
   env: { author: ENVIRONMENTS, emitted: ENVIRONMENTS },
   legacy_env: { author: ENVIRONMENTS, emitted: ENVIRONMENTS },
-  secrets: { author: SECRETS, emitted: SECRETS },
   tail_consumers: {
     author: UNSUPPORTED_LOG_DESTINATION,
     emitted: UNSUPPORTED_LOG_DESTINATION,
@@ -502,6 +531,24 @@ const WRANGLER_KEY_TABLE: Readonly<
     CONTRACT_BINDING_KEYS.map((key) => [
       key,
       { author: BINDING, emitted: BINDING },
+    ]),
+  ),
+  // A Theme's own resources and secrets (theme-owned-bindings plan §3 a, d):
+  // admitted in the author's file, stripped from the build's copy, so the
+  // emitted config still declares none (an emitted list is refused).
+  ...Object.fromEntries(
+    Object.keys(WRANGLER_SITE_BINDING_KEYS).map((key) => [
+      key,
+      { author: SITE, emitted: BINDING },
+    ]),
+  ),
+  secrets: { author: SITE, emitted: SECRETS },
+  // Routing (§3 c): Morph serves the site on its connected domains, so the
+  // author's routes are ignored with a notice and never deployed.
+  ...Object.fromEntries(
+    WRANGLER_ROUTING_KEYS.map((key) => [
+      key,
+      { author: ROUTING, emitted: ROUTE_CLAIM },
     ]),
   ),
   $schema: { author: IGNORE, emitted: IGNORE },
@@ -704,7 +751,83 @@ export function checkNativeWranglerConfig(
       `${file} sets no compatibility_date. The Worker's runtime behaviour is pinned by it. Add "compatibility_date": "YYYY-MM-DD".`,
     );
   }
-  return checkNameRegistry(config, file);
+  const registry = checkNameRegistry(config, file);
+  if (registry) return registry;
+  if (shape === "author") {
+    const site = declareNativeWranglerSiteBindings(config, file);
+    if (!site.ok) return refuseNativeBuild(site.code, site.message.slice(site.code.length + 2));
+  }
+  return null;
+}
+
+/**
+ * A Theme's own resources and secrets from the author's Wrangler config,
+ * by the shared admission rule (site-bindings/site-binding-admission.ts):
+ * reduced to names, types and kept options, every resource id dropped, and
+ * every name unique among the Worker's env (its assets binding and `vars`
+ * included). Routing settings it sets are listed, for a notice.
+ */
+export function declareNativeWranglerSiteBindings(
+  config: Readonly<Record<string, unknown>>,
+  file: string,
+): SiteBindingAdmission {
+  const bindings: DeclaredSiteBinding[] = [];
+  for (const [key, value] of Object.entries(config)) {
+    if (!isWranglerSiteBindingKey(key) || value === undefined) continue;
+    if (!Array.isArray(value)) {
+      return {
+        ok: false,
+        code: "SITE_BINDING_INVALID",
+        message: `SITE_BINDING_INVALID: ${file} sets ${key} to something that is not a list. Fix "${key}" in ${file}.`,
+      };
+    }
+    for (const [index, entry] of value.entries()) {
+      const admitted = admitWranglerEntry(key, index, entry, file);
+      if ("ok" in admitted) return admitted;
+      if (admitted.kind !== "binding") {
+        return {
+          ok: false,
+          code: "SITE_BINDING_INVALID",
+          message: `SITE_BINDING_INVALID: ${file} declares ${key}[${index}] in a shape Morph has not checked.`,
+        };
+      }
+      bindings.push(admitted.binding);
+    }
+  }
+  const secrets = admitWranglerSecrets(config.secrets, file);
+  if ("ok" in secrets) return secrets;
+  const ignoredRoutingKeys: string[] = [];
+  const domains: string[] = [];
+  for (const key of WRANGLER_ROUTING_KEYS) {
+    const value = config[key];
+    if (!declaresSomething(value)) continue;
+    ignoredRoutingKeys.push(key);
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      if (typeof entry === "string") domains.push(entry);
+      else if (isPlainObject(entry) && typeof entry.pattern === "string")
+        domains.push(entry.pattern);
+    }
+  }
+  const otherNames: string[] = [];
+  if (isPlainObject(config.assets) && typeof config.assets.binding === "string")
+    otherNames.push(config.assets.binding);
+  if (isPlainObject(config.vars)) otherNames.push(...Object.keys(config.vars));
+  const declaration = finishSiteBindingDeclaration({
+    bindings,
+    secrets,
+    ignoredRoutingKeys,
+    otherNames,
+    file,
+  });
+  if ("ok" in declaration) return declaration;
+  return {
+    ok: true,
+    declaration,
+    notices:
+      ignoredRoutingKeys.length > 0
+        ? [ignoredRoutingNotice(file, ignoredRoutingKeys, domains)]
+        : [],
+  };
 }
 
 function invalidType(file: string, key: string, expected: string) {
@@ -722,7 +845,24 @@ function checkKey(
 ): NativeBuildRefusal | null {
   switch (rule.kind) {
     case "ignore":
+    case "routing":
+      // `routing` is never deployed (ignored with a notice).
       return null;
+    case "site": {
+      // Admitted as a whole after every key is checked
+      // (`declareNativeWranglerSiteBindings`); `remote` is named here, in
+      // the same form as for every other binding.
+      const remote = findRemote(value, key);
+      return remote
+        ? contractRefusal(
+            "NATIVE_REMOTE_BINDING",
+            file,
+            `remote: true on ${remote}`,
+            "Builds never connect to a Cloudflare account",
+            'Remove "remote"',
+          )
+        : null;
+    }
     case "default":
       return isPinnedDefault(key, value)
         ? null
@@ -1274,6 +1414,11 @@ export type NativeThemeArtifact = Readonly<{
    * manifests are unchanged.
    */
   metadata?: Readonly<Record<string, unknown>>;
+  /**
+   * Non-blocking notices the collector found in what the build wrote (an
+   * ignored routing setting), reported with the build's other warnings.
+   */
+  warnings?: readonly NativeBuildWarning[];
 }>;
 
 const SERVER_PREFIX = "runtime/server";

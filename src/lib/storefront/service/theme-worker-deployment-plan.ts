@@ -5,8 +5,15 @@ import {
   checkNativeWranglerConfig,
 } from "../theme-framework/cloudflare-native-build";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
+import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import { nativeProductionAdmission } from "../theme-framework/native-start-proof";
 import { themeWorkerScriptNameForStorefront } from "./theme-runtime.types";
+import {
+  checkResolvedSiteBindings,
+  readManifestSiteBindings,
+} from "../site-bindings/site-binding-admission";
+import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
+import { checkResolvedSiteBindingsAllowed } from "../site-bindings/site-binding-resolver";
 
 /**
  * Bindings a Theme Worker may never request.
@@ -33,6 +40,10 @@ const FORBIDDEN_BINDING_KEYS = [
   "pipelines",
   "browser",
   "ai",
+  // A Theme's own resources are bound from the plan only (`site`), never
+  // from a list in the build's config.
+  "send_email",
+  "ratelimits",
 ] as const;
 
 export type ThemeWorkerModule = Readonly<{
@@ -92,6 +103,18 @@ export type ThemeWorkerDeploymentPlan = Readonly<{
     /** `observability.enabled` as the build set it; `false` when unset. */
     observabilityEnabled: boolean;
   }>;
+  /**
+   * The Theme's own resources and secrets (theme-owned-bindings plan §3),
+   * production only, and only for a build whose manifest declares them
+   * (`siteBindings`). `bindings` are what Morph resolved for this storefront
+   * and environment, held to the declaration; the build's own ids never
+   * reach them. `secretNames` are the names whose values the deployer reads
+   * from the secret source at deploy; no value is in the plan.
+   */
+  site?: Readonly<{
+    bindings: readonly ResolvedSiteBinding[];
+    secretNames: readonly string[];
+  }>;
 }>;
 
 /**
@@ -114,7 +137,11 @@ export type ThemeWorkerDeploymentPlanFailureReason =
   | "INVALID_STATIC_PAGES"
   | "NATIVE_PROOF_MISSING"
   | "NATIVE_HTML_ASSET_UNAVAILABLE"
-  | "CONFLICTING_COMPATIBILITY_FLAG";
+  | "CONFLICTING_COMPATIBILITY_FLAG"
+  | "SITE_BINDING_UNMAPPED"
+  | "SITE_BINDING_INVALID"
+  | "SITE_BINDING_DENIED"
+  | "SITE_EMAIL_DOMAIN_NOT_ONBOARDED";
 
 /**
  * Compatibility flags every production Theme Worker is deployed with.
@@ -251,6 +278,19 @@ export function planThemeWorkerDeployment(args: {
   storefrontId: string;
   manifest: CanonicalThemeBuildManifest;
   workerConfig: unknown;
+  /**
+   * What Morph resolved for the build's declared bindings in the publish
+   * environment (site-bindings provisioning), production only. Absent, a
+   * build that declares a binding is refused (`SITE_BINDING_UNMAPPED`).
+   */
+  siteBindings?: readonly ResolvedSiteBinding[];
+  /**
+   * Core's generated `MORPH_SELF_RESOURCES` var, raw. Every resolved binding
+   * is held against it once more here (the deny lock at the plan layer), so a
+   * mapping row edited to name Morph's own database is refused at deploy.
+   * Missing or unreadable, a plan that binds a resource is refused.
+   */
+  selfResources?: unknown;
 }): ThemeWorkerDeploymentPlanResult {
   let scriptName: string;
   try {
@@ -376,6 +416,54 @@ export function planThemeWorkerDeployment(args: {
     if (conflict) return fail("CONFLICTING_COMPATIBILITY_FLAG", conflict);
   }
 
+  // The Theme's own resources and secrets: the declaration the manifest
+  // stored, read back fail closed, and the resources Morph resolved for it.
+  // A Build Preview binds no real resource and no secret (local emulation
+  // only), so it is never given any.
+  const declared = readManifestSiteBindings(args.manifest);
+  if (declared && "ok" in declared) {
+    return fail("SITE_BINDING_INVALID", declared.message);
+  }
+  let site: ThemeWorkerDeploymentPlan["site"];
+  if (args.target === "build-preview") {
+    if (args.siteBindings !== undefined) {
+      return fail(
+        "SITE_BINDING_INVALID",
+        "SITE_BINDING_INVALID: A Build Preview is never bound to a site's real resources.",
+      );
+    }
+  } else if (declared) {
+    const resolved = checkResolvedSiteBindings(declared, args.siteBindings);
+    if ("ok" in resolved) {
+      return fail(
+        resolved.code === "SITE_BINDING_UNMAPPED"
+          ? "SITE_BINDING_UNMAPPED"
+          : "SITE_BINDING_INVALID",
+        resolved.message,
+      );
+    }
+    const denied = checkResolvedSiteBindingsAllowed(resolved, args.selfResources);
+    if (denied) return fail("SITE_BINDING_DENIED", `SITE_BINDING_DENIED: ${denied.message}`);
+    site = {
+      bindings: resolved,
+      secretNames: declared.secrets.map((secret) => secret.name),
+    };
+  } else if (args.siteBindings !== undefined && args.siteBindings.length > 0) {
+    return fail(
+      "SITE_BINDING_INVALID",
+      "SITE_BINDING_UNDECLARED: Morph was given resources for a build that declares none; nothing is bound.",
+    );
+  } else if (
+    args.manifest?.compilerId === NATIVE_START_COMPILER_ID ||
+    args.manifest?.compilerId === NATIVE_ASTRO_COMPILER_ID
+  ) {
+    // A native build that declares nothing may follow one that declared
+    // secrets: `wrangler deploy` keeps every secret it is not given, so the
+    // deployer still lists the Worker's secrets and removes the site's
+    // (theme-owned-bindings plan §3 d). Binds nothing, injects nothing.
+    site = { bindings: [], secretNames: [] };
+  }
+
   const assetsConfig = args.workerConfig.assets;
   const assetsBinding = isRecord(assetsConfig)
     ? assetsConfig.binding
@@ -472,6 +560,7 @@ export function planThemeWorkerDeployment(args: {
         : {}),
       ...(assetsBinding ? { assetsBinding } : {}),
       ...(contract ? { native: nativeSettings(args.workerConfig) } : {}),
+      ...(site ? { site } : {}),
     },
   };
 }

@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { DeployTarget } from "./deploy-target";
 import { platformManifest } from "./platform-manifest";
+import {
+  deriveMorphSelfResources,
+  MORPH_SELF_RESOURCES_VAR,
+  serializeMorphSelfResources,
+} from "../storefront/site-bindings/morph-self-resources";
 
 /**
  * The effective-config guard for a Core deploy (design 2, option B).
@@ -305,7 +310,13 @@ export function checkArtifactConfig(
   if (artifact.topLevelName !== undefined && artifact.topLevelName !== target.workerName) {
     problems.push(`${ARTIFACT_CONFIG_PATH}: topLevelName is ${JSON.stringify(artifact.topLevelName)}.`);
   }
-  const sourceVars = isObject(source) && isObject(source.vars) ? source.vars : {};
+  // The build adds exactly one var: Morph's own resources, derived by
+  // vite.config.ts from this same config (site-bindings deny list). It is
+  // recomputed here from the source, so it must match byte for byte.
+  const sourceVars = {
+    ...(isObject(source) && isObject(source.vars) ? source.vars : {}),
+    [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+  };
   const artifactVars = isObject(artifact.vars) ? artifact.vars : {};
   if (stableJson(sourceVars) !== stableJson(artifactVars)) {
     problems.push(`${ARTIFACT_CONFIG_PATH}: vars differ from wrangler.jsonc; the build used another config or environment.`);

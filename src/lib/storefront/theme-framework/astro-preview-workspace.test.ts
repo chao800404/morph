@@ -27,6 +27,8 @@ import {
   ASTRO_PREVIEW_WRANGLER_PATH,
   planAstroPreviewWorkspace,
 } from "./astro-preview-workspace";
+import { themeToolchainsForFramework } from "./theme-toolchains";
+import { SITE_D1_MIGRATIONS_VIRTUAL_ID } from "../site-bindings/site-binding-live-preview";
 import {
   THEME_MORPH_SDK_ASTRO_MIDDLEWARE,
   themeMorphSdkAstroMiddlewareFile,
@@ -450,3 +452,50 @@ export const collections = { cases: defineCollection({ loader: morphLoader(name)
   });
 });
 
+
+describe("the site's D1 migrations in an Astro Live Preview", () => {
+  const astro75 = themeToolchainsForFramework("astro").find((toolchain) =>
+    (toolchain.directDependencies.astro ?? "").startsWith("7.5."),
+  )!;
+  const onCloudflareConfig = () => [
+    ...astroThemeFiles().filter((file) => file.path !== "wrangler.jsonc"),
+    {
+      path: "cloudflare.config.ts",
+      content:
+        'import { defineConfig } from "cf/config";\nexport default defineConfig({ worker: { name: "theme", compatibilityDate: "2026-11-01" }, env: { AUTH_DB: { type: "d1" } } });\n',
+    },
+    {
+      path: "package-lock.json",
+      content: JSON.stringify({
+        packages: {
+          "node_modules/astro": { version: astro75.directDependencies.astro },
+        },
+      }),
+    },
+  ];
+
+  it("are applied to the local database by the preview Worker on the adapter that reads cloudflare.config.ts", () => {
+    const { file } = planned(onCloudflareConfig());
+    const integration = file(ASTRO_PREVIEW_INTEGRATION_PATH)!;
+    expect(integration).toContain('name: "morph:site-d1-migrations"');
+    expect(integration).toContain("siteD1MigrationsPlugin");
+    const worker = file(THEME_PREVIEW_START_WORKER_PATH)!;
+    expect(worker).toContain(`from "${SITE_D1_MIGRATIONS_VIRTUAL_ID}"`);
+    expect(worker).toContain("await ensureSiteD1Migrations(env);");
+  });
+
+  it("are not looked for on the adapter that reads wrangler.jsonc", () => {
+    const { file } = planned(astroThemeFiles());
+    expect(file(ASTRO_PREVIEW_INTEGRATION_PATH)).not.toContain("morph:site-d1-migrations");
+    expect(file(THEME_PREVIEW_START_WORKER_PATH)).not.toContain("ensureSiteD1Migrations");
+  });
+
+  it("give the dev server no value of Morph's or the site's", () => {
+    // Only these two; Miniflare reads secrets from process.env, so a Morph
+    // value here would reach the site's Worker (theme-owned-bindings-plan 3 f).
+    expect(ASTRO_PREVIEW_DEV_SERVER.env).toEqual({
+      CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: ASTRO_PREVIEW_WRANGLER_PATH,
+      ASTRO_TELEMETRY_DISABLED: "1",
+    });
+  });
+});

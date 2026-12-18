@@ -172,28 +172,32 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
     expect(paths).toContain("runtime/client/_astro/app.js.map");
   });
 
-  it("refuses a binding cloudflare.config.ts declares, saying whose domains and secrets are", async () => {
+  // Since the theme-owned bindings plan (owner decision 2026-12-17) D1, R2,
+  // KV, send_email and rate-limit bindings and secrets are admitted
+  // (site-bindings-admit.test.ts); every other binding type is refused.
+  it("refuses a binding type Morph does not provide, saying which ones it does", async () => {
     await expect(
       collectNativeAstroArtifact(
         built({
           env: {
             ASSETS: { type: "assets" },
-            CACHE: { type: "kv" },
-            DB: { type: "d1" },
+            JOBS: { type: "queue" },
+            AI: { type: "ai" },
           },
         }),
       ),
     ).rejects.toThrow(
-      /^NATIVE_BINDINGS_UNMAPPED: .*declares CACHE \(kv\), DB \(d1\), which Morph cannot map to its own resources yet\. Remove them from "env" in cloudflare\.config\.ts.*Domains, bindings and secrets of a Theme Worker are Morph's/,
+      /^NATIVE_BINDINGS_UNMAPPED: .*declares JOBS \(queue\), AI \(ai\), which Morph cannot map to its own resources yet\. Remove them from "env" in cloudflare\.config\.ts.*A Theme can declare D1, R2, KV, send_email and rate-limit bindings and secrets/,
     );
   });
 
-  it("refuses a secret by name, and never names a variable's value", async () => {
-    await expect(
-      collectNativeAstroArtifact(
-        built({ env: { ASSETS: { type: "assets" }, TOKEN: { type: "secret" } } }),
-      ),
-    ).rejects.toThrow(/^NATIVE_SECRET_UNMAPPED: .*TOKEN.*Secrets reach a Theme Worker only from Morph/);
+  it("admits a secret by name, refuses a variable, and never names a variable's value", async () => {
+    const admitted = await collectNativeAstroArtifact(
+      built({ env: { ASSETS: { type: "assets" }, TOKEN: { type: "secret" } } }),
+    );
+    expect("metadata" in admitted && admitted.metadata).toEqual({
+      siteBindings: { bindings: [], secrets: [{ name: "TOKEN" }], ignoredRoutingKeys: [] },
+    });
     const refusal = await collectNativeAstroArtifact(
       built({
         env: {
@@ -211,9 +215,8 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
     expect(refusal).not.toContain("nor-me");
   });
 
-  it("refuses a domain, a trigger, a log destination, a limit and an account, each by name", async () => {
+  it("refuses a trigger, a log destination, a limit and an account, each by name", async () => {
     for (const [worker, code] of [
-      [{ domains: ["shop.example.com"] }, "NATIVE_ROUTE_CLAIM"],
       [
         { triggers: [{ type: "scheduled", schedule: "0 * * * *" }] },
         "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
@@ -235,10 +238,17 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
         built({}, {}, { settings: { accountId: "0123456789abcdef0123456789abcdef" } }),
       ),
     ).rejects.toThrow(/^NATIVE_DEPLOY_TARGET: cloudflare\.config\.ts sets accountId/);
-    // The domain refusal says where a domain is connected.
-    await expect(
-      collectNativeAstroArtifact(built({ domains: ["shop.example.com"] })),
-    ).rejects.toThrow(/connect the domain in Settings > Domains/);
+    // A domain is ignored with a notice saying where it is connected
+    // (plan §3 c); nothing of it reaches the deploy config.
+    const routed = await collectNativeAstroArtifact(
+      built({ domains: ["shop.example.com"] }),
+    );
+    expect("warnings" in routed && routed.warnings).toEqual([
+      expect.objectContaining({
+        code: "SITE_ROUTING_IGNORED",
+        message: expect.stringMatching(/shop\.example\.com.*Settings > Domains/),
+      }),
+    ]);
   });
 
   it("accepts the same settings when they declare nothing", async () => {

@@ -154,17 +154,18 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
   ],
-  // refused
+  // routing: ignored with a notice in the author's file (theme-owned
+  // bindings plan §3 c, owner decision 2026-12-17); still refused emitted
   [
     "routes",
     [{ pattern: "shop.example.com/*", zone_name: "example.com" }],
-    "NATIVE_ROUTE_CLAIM",
+    "ok",
     "NATIVE_ROUTE_CLAIM",
   ],
   [
     "route",
     { pattern: "shop.example.com", custom_domain: true },
-    "NATIVE_ROUTE_CLAIM",
+    "ok",
     "NATIVE_ROUTE_CLAIM",
   ],
   [
@@ -188,7 +189,8 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   [
     "secrets",
     { required: ["API_KEY"] },
-    "NATIVE_SECRET_UNMAPPED",
+    // A declared site secret (plan §3 d); the vault supplies its value.
+    "ok",
     "NATIVE_SECRET_UNMAPPED",
   ],
   [
@@ -244,18 +246,21 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
     "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
   ]),
-  // bindings: refused once declared; empty is the adapter's default
+  // bindings: refused once declared; empty is the adapter's default. The
+  // five site types (D1, R2, KV, send_email, rate limit) are admitted in the
+  // author's file since the theme-owned bindings plan (2026-12-17); the
+  // emitted config still declares none.
   [
     "kv_namespaces",
     [{ binding: "CACHE", id: "x" }],
-    "NATIVE_BINDINGS_UNMAPPED",
+    "ok",
     "NATIVE_BINDINGS_UNMAPPED",
   ],
   ["kv_namespaces", [], "ok", "ok"],
   [
     "d1_databases",
     [{ binding: "DB", database_id: "x" }],
-    "NATIVE_BINDINGS_UNMAPPED",
+    "ok",
     "NATIVE_BINDINGS_UNMAPPED",
   ],
   [
@@ -267,7 +272,7 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   [
     "r2_buckets",
     [{ binding: "R2", bucket_name: "x" }],
-    "NATIVE_BINDINGS_UNMAPPED",
+    "ok",
     "NATIVE_BINDINGS_UNMAPPED",
   ],
   [
@@ -336,7 +341,8 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   [
     "send_email",
     [{ name: "MAIL" }],
-    "NATIVE_BINDINGS_UNMAPPED",
+    // Admitted only with the addresses it may send from.
+    "SITE_EMAIL_SENDER_UNRESTRICTED",
     "NATIVE_BINDINGS_UNMAPPED",
   ],
   [
@@ -420,7 +426,7 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   [
     "ratelimits",
     [{ name: "RL", namespace_id: "1", simple: { limit: 1, period: 60 } }],
-    "NATIVE_BINDINGS_UNMAPPED",
+    "ok",
     "NATIVE_BINDINGS_UNMAPPED",
   ],
   [
@@ -437,7 +443,8 @@ const ROWS: Array<[string, unknown, Expect, Expect]> = [
   ],
   // an empty value that is not the adapter's default
   ["ai", {}, "ok", "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
-  ["kv_namespaces", {}, "ok", "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
+  // Not a list: Wrangler's shape for a site binding is a list of entries.
+  ["kv_namespaces", {}, "SITE_BINDING_INVALID", "NATIVE_WRANGLER_SETTING_UNSUPPORTED"],
   // unknown, top level and nested, empty values included
   [
     "compliance_region",
@@ -621,16 +628,10 @@ describe("the Wrangler key contract", () => {
 
   it("names the file, the setting, why, and what to do, in one stable form", () => {
     expect(
-      author({ ...AUTHOR_BASE, routes: [{ pattern: "shop.example.com/*" }] })
+      author({ ...AUTHOR_BASE, vectorize: [{ binding: "INDEX", index_name: "x" }] })
         ?.message,
     ).toBe(
-      'NATIVE_ROUTE_CLAIM: wrangler.jsonc sets routes. Morph serves the storefront on its connected domains through Core; a Theme Worker cannot claim routes or domains. Remove "routes" and connect the domain in Settings > Domains.',
-    );
-    expect(
-      author({ ...AUTHOR_BASE, kv_namespaces: [{ binding: "CACHE", id: "x" }] })
-        ?.message,
-    ).toBe(
-      'NATIVE_BINDINGS_UNMAPPED: wrangler.jsonc declares kv_namespaces (binding "CACHE"). Morph does not provide this resource to Themes yet. Remove it, or read data through the Morph SDK.',
+      'NATIVE_BINDINGS_UNMAPPED: wrangler.jsonc declares vectorize (binding "INDEX"). Morph does not provide this resource to Themes yet. Remove it, or read data through the Morph SDK.',
     );
     expect(
       author({
@@ -788,13 +789,13 @@ describe("what reaches the build: Morph's copy of the author's config", () => {
   "name": "shop",
   "compatibility_date": "2025-09-02",
   "main": "@tanstack/react-start/server-entry",
-  "routes": [{ "pattern": "shop.example.com/*" }],
+  "triggers": { "crons": ["0 * * * *"] },
 }`,
       }),
     ).toMatchObject({
       ok: false,
-      code: "NATIVE_ROUTE_CLAIM",
-      message: expect.stringContaining("wrangler.jsonc sets routes."),
+      code: "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+      message: expect.stringContaining("wrangler.jsonc sets triggers."),
     });
     expect(
       plan({

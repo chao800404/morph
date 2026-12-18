@@ -9,6 +9,11 @@ import {
   checkSourceConfig,
 } from "./deploy-config-guard";
 import { parseDeployTarget, type DeployTarget } from "./deploy-target";
+import {
+  deriveMorphSelfResources,
+  MORPH_SELF_RESOURCES_VAR,
+  serializeMorphSelfResources,
+} from "../storefront/site-bindings/morph-self-resources";
 import { ACCOUNT, D1_ID, WORKER, ZONE } from "./test-support/mock-cloudflare-api";
 
 const TARGET: DeployTarget = {
@@ -141,11 +146,22 @@ describe("the deploy redirect", () => {
   });
 });
 
+/** The source as the build emits it: vite.config.ts adds the self-resources var. */
+function built(source: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...source,
+    vars: {
+      ...(source.vars as object),
+      [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+    },
+  };
+}
+
 describe("the artifact guard", () => {
   const source = config();
   const sourcePath = "/repo/wrangler.jsonc";
   const artifact = (overrides: Record<string, unknown> = {}) => ({
-    ...config(),
+    ...built(config()),
     main: "index.js",
     configPath: sourcePath,
     userConfigPath: sourcePath,
@@ -170,6 +186,26 @@ describe("the artifact guard", () => {
   it("refuses an artifact whose vars differ from the source (another environment)", () => {
     const problems = checkArtifactConfig(
       artifact({ vars: { ...(source.vars as object), PUBLIC_URL: "http://localhost:3000" } }),
+      source,
+      TARGET,
+      sourcePath,
+    );
+    expect(problems).toEqual([expect.stringContaining("vars differ")]);
+  });
+
+  it("refuses an artifact without the self-resources var the build adds", () => {
+    const problems = checkArtifactConfig(artifact({ vars: source.vars }), source, TARGET, sourcePath);
+    expect(problems).toEqual([expect.stringContaining("vars differ")]);
+  });
+
+  it("refuses a self-resources var that is not what the source derives", () => {
+    const problems = checkArtifactConfig(
+      artifact({
+        vars: {
+          ...(source.vars as object),
+          [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources({})),
+        },
+      }),
       source,
       TARGET,
       sourcePath,
@@ -301,7 +337,7 @@ describe("the staging-only vars (Astro staging gate)", () => {
   it("accepts both vars for a target marked staging", () => {
     const source = withVars({ MORPH_DEPLOY_STAGE: "staging", MORPH_ASTRO_THEMES: "1" });
     expect(checkSourceConfig(source, STAGING)).toEqual([]);
-    expect(checkArtifactConfig(source, source, STAGING, sourcePath)).toEqual([]);
+    expect(checkArtifactConfig(built(source), source, STAGING, sourcePath)).toEqual([]);
   });
 
   it("accepts a staging target whose config holds neither var", () => {
@@ -315,7 +351,7 @@ describe("the staging-only vars (Astro staging gate)", () => {
       expect(checkSourceConfig(source, STAGING)).toEqual([
         expect.stringContaining('vars.MORPH_DEPLOY_STAGE'),
       ]);
-      expect(checkArtifactConfig(source, source, STAGING, sourcePath)).toEqual([
+      expect(checkArtifactConfig(built(source), source, STAGING, sourcePath)).toEqual([
         expect.stringContaining('vars.MORPH_DEPLOY_STAGE'),
       ]);
     },

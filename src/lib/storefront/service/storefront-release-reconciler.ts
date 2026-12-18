@@ -17,6 +17,16 @@ import type {
   ThemeWorkerDeploymentFailureReason,
 } from "./theme-worker-deployer.types";
 import { deployerUploadsPlan } from "./theme-worker-deployer.types";
+import { readManifestSiteBindings } from "../site-bindings/site-binding-admission";
+import type {
+  ResolvedSiteBinding,
+  SiteBindingDeclaration,
+} from "../site-bindings/site-binding-types";
+import type {
+  SiteMigrationFailureCode,
+  SiteMigrationOutcome,
+  SiteMigrationRefusal,
+} from "../site-bindings/site-d1-migrations";
 
 /**
  * Path of the Worker config the build toolchain generates inside the artifact.
@@ -66,15 +76,19 @@ export type ReleaseActivationFailureReason =
   | "WORKER_CONFIG_UNREADABLE"
   | "PLAN_REJECTED"
   | "DEPLOY_FAILED"
+  | "SITE_MIGRATION_REFUSED"
   | "ACTIVATION_CONFLICT";
 
 /**
- * Which rule refused, under PLAN_REJECTED, or what the deployer reported,
- * under DEPLOY_FAILED. Kept so a publish can name the reason instead of a
+ * Which rule refused, under PLAN_REJECTED, what the deployer reported,
+ * under DEPLOY_FAILED, or which site migration check refused, under
+ * SITE_MIGRATION_REFUSED. Kept so a publish can name the reason instead of a
  * generic failure.
  */
 export type ReleaseDeploymentFailureDetail =
-  ThemeWorkerDeploymentPlanFailureReason | ThemeWorkerDeploymentFailureReason;
+  | ThemeWorkerDeploymentPlanFailureReason
+  | ThemeWorkerDeploymentFailureReason
+  | SiteMigrationFailureCode;
 
 export type ReleaseActivationResult =
   | {
@@ -146,6 +160,30 @@ export type ReleaseReconcilerPorts = Readonly<{
    * only guarded at the pointer flip. See `deployment-lease.ts`.
    */
   deploymentLease?: DeploymentLeasePorts;
+  /**
+   * Resolves (and, the first time, provisions) the storefront's own
+   * resources for the bindings a build declares, in the publish environment
+   * (site-bindings provisioning; theme-owned bindings plan §3 a, b). Throws
+   * when a binding cannot be mapped or is denied; nothing is deployed then.
+   * Absent, a build that declares a binding is refused at the plan
+   * (`SITE_BINDING_UNMAPPED`), never deployed without it. A thrown error may
+   * carry the refusal's `code` (`SiteBindingResolutionError`).
+   *
+   * `provision` is true for a publish only: a rollback binds what is already
+   * mapped and never creates a resource.
+   */
+  resolveSiteBindings?(args: {
+    storefrontId: string;
+    environment: "publish";
+    declaration: SiteBindingDeclaration;
+    provision: boolean;
+  }): Promise<readonly ResolvedSiteBinding[]>;
+  /**
+   * Core's generated `MORPH_SELF_RESOURCES` var, raw, for the deny lock the
+   * deployment plan applies to every resolved binding. Absent, a release
+   * that binds a resource is refused (`SITE_BINDING_DENIED`).
+   */
+  morphSelfResources?: unknown;
   /**
    * Records the build the Theme Worker now runs.
    *
@@ -375,7 +413,96 @@ export type ReleaseDeploymentOutcome =
       reason: Exclude<ReleaseActivationFailureReason, "ACTIVATION_CONFLICT">;
       detail?: ReleaseDeploymentFailureDetail;
       message: string;
+      /** With SITE_MIGRATION_REFUSED: the file, error, bookmark or confirmation asked for. */
+      siteMigration?: SiteMigrationRefusal;
     };
+
+/**
+ * The resources resolved for the bindings a release's build declares, or
+ * `null` when it declares none (or the declaration is unreadable: the plan
+ * refuses that itself). A resolver failure is reported by message only.
+ */
+async function resolveSiteBindingsForRelease(
+  ports: Pick<ReleaseReconcilerPorts, "resolveSiteBindings">,
+  storefrontId: string,
+  manifest: unknown,
+  provision: boolean,
+): Promise<
+  | { resolved: readonly ResolvedSiteBinding[] }
+  | { failure: string; code: SiteBindingResolutionFailureCode }
+  | null
+> {
+  const declaration = readManifestSiteBindings(
+    manifest as { siteBindings?: unknown } | null,
+  );
+  if (!declaration || "ok" in declaration) return null;
+  if (declaration.bindings.length === 0) return null;
+  if (!ports.resolveSiteBindings) return null;
+  try {
+    return {
+      resolved: await ports.resolveSiteBindings({
+        storefrontId,
+        environment: "publish",
+        declaration,
+        provision,
+      }),
+    };
+  } catch (error) {
+    return {
+      code: siteBindingResolutionFailureCode(error),
+      failure:
+        error instanceof Error
+          ? error.message
+          : "SITE_BINDING_UNMAPPED: The site's resources could not be resolved.",
+    };
+  }
+}
+
+type SiteBindingResolutionFailureCode = Extract<
+  ThemeWorkerDeploymentPlanFailureReason,
+  | "SITE_BINDING_UNMAPPED"
+  | "SITE_BINDING_INVALID"
+  | "SITE_BINDING_DENIED"
+  | "SITE_EMAIL_DOMAIN_NOT_ONBOARDED"
+>;
+
+const SITE_BINDING_RESOLUTION_FAILURE_CODES: ReadonlySet<string> = new Set<SiteBindingResolutionFailureCode>([
+  "SITE_BINDING_UNMAPPED",
+  "SITE_BINDING_INVALID",
+  "SITE_BINDING_DENIED",
+  "SITE_EMAIL_DOMAIN_NOT_ONBOARDED",
+]);
+
+/** The refusal code a resolver error carries; anything else is unmapped. */
+function siteBindingResolutionFailureCode(
+  error: unknown,
+): SiteBindingResolutionFailureCode {
+  const code =
+    typeof error === "object" && error !== null
+      ? (error as { code?: unknown }).code
+      : undefined;
+  return typeof code === "string" && SITE_BINDING_RESOLUTION_FAILURE_CODES.has(code)
+    ? (code as SiteBindingResolutionFailureCode)
+    : "SITE_BINDING_UNMAPPED";
+}
+
+/**
+ * The site's own D1 migrations for one release (`runSiteD1Migrations`), run
+ * after the deployment plan is approved and before the Worker upload.
+ */
+export type ReleaseSiteMigrationStep = (context: {
+  storefrontId: string;
+  releaseId: string;
+  themeBuildId: string;
+  sourceRevisionId: string | null;
+  manifestJson: unknown;
+  /**
+   * The bindings the approved plan binds: resolved once for this deploy and
+   * held against Morph's own resources, so the migrations target exactly the
+   * database the Worker will be bound to.
+   */
+  siteBindings: readonly ResolvedSiteBinding[];
+}) => Promise<SiteMigrationOutcome>;
 
 /**
  * Deploys one release's immutable artifact as the storefront's Theme Worker.
@@ -383,12 +510,22 @@ export type ReleaseDeploymentOutcome =
  * It only transports bytes: activation state is never read or written here, so
  * the same routine serves both the publish path (where D1 was already updated
  * atomically) and the rollback path (where activation is claimed first).
+ *
+ * `siteMigrations` is publish's alone: it applies the site's own D1
+ * migrations before the upload, and a refusal returns before the deployer is
+ * called, so the caller's restore leaves `active_release_id` and the live
+ * Worker as they were. A rollback never passes it — it rolls back Worker
+ * code only, never a site's schema.
  */
 export async function deployReleaseArtifact(args: {
   releaseId: string;
   deployer: ThemeWorkerDeployer;
-  ports: Pick<ReleaseReconcilerPorts, "getRelease" | "getBuild">;
+  ports: Pick<
+    ReleaseReconcilerPorts,
+    "getRelease" | "getBuild" | "resolveSiteBindings" | "morphSelfResources"
+  >;
   r2Bucket?: R2BucketLike;
+  siteMigrations?: ReleaseSiteMigrationStep;
 }): Promise<ReleaseDeploymentOutcome> {
   const release = await args.ports.getRelease(args.releaseId);
   if (!release) {
@@ -459,11 +596,28 @@ export async function deployReleaseArtifact(args: {
     };
   }
 
+  const siteBindings = await resolveSiteBindingsForRelease(
+    args.ports,
+    release.storefrontId,
+    build.manifestJson,
+    // Publish: a declared binding with no resource yet is provisioned.
+    true,
+  );
+  if (siteBindings && "failure" in siteBindings) {
+    return {
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: siteBindings.code,
+      message: siteBindings.failure,
+    };
+  }
   const planned = planThemeWorkerDeployment({
     target: "production",
     storefrontId: release.storefrontId,
     manifest: build.manifestJson as CanonicalThemeBuildManifest,
     workerConfig,
+    selfResources: args.ports.morphSelfResources,
+    ...(siteBindings ? { siteBindings: siteBindings.resolved } : {}),
   });
   if (!planned.success) {
     return {
@@ -472,6 +626,41 @@ export async function deployReleaseArtifact(args: {
       detail: planned.reason,
       message: planned.message,
     };
+  }
+
+  // The site's schema first, then its code: the Worker that needs the new
+  // tables is uploaded only once they exist. The previous Worker keeps
+  // running during the apply, which is why site migrations must stay
+  // backward compatible (plan §3e).
+  if (args.siteMigrations) {
+    let migrated: SiteMigrationOutcome;
+    try {
+      migrated = await args.siteMigrations({
+        storefrontId: release.storefrontId,
+        releaseId: release.id,
+        themeBuildId: build.id,
+        sourceRevisionId: build.sourceRevisionId ?? release.sourceRevisionId ?? null,
+        manifestJson: build.manifestJson,
+        siteBindings: planned.plan.site?.bindings ?? [],
+      });
+    } catch {
+      return {
+        success: false,
+        reason: "SITE_MIGRATION_REFUSED",
+        detail: "SITE_MIGRATION_UNAVAILABLE",
+        message:
+          "The site's D1 migrations failed unexpectedly, so the Worker was not deployed and the previous release stays live.",
+      };
+    }
+    if (!migrated.ok) {
+      return {
+        success: false,
+        reason: "SITE_MIGRATION_REFUSED",
+        detail: migrated.code,
+        message: migrated.message,
+        siteMigration: migrated,
+      };
+    }
   }
 
   const deployed = await args.deployer.deploy({
@@ -758,11 +947,28 @@ async function activateReleaseWithDeploymentUnsynchronised(
     };
   }
 
+  const siteBindings = await resolveSiteBindingsForRelease(
+    args.ports,
+    release.storefrontId,
+    build.manifestJson,
+    // A rollback binds what is mapped; it never creates a resource.
+    false,
+  );
+  if (siteBindings && "failure" in siteBindings) {
+    return {
+      success: false,
+      reason: "PLAN_REJECTED",
+      detail: siteBindings.code,
+      message: siteBindings.failure,
+    };
+  }
   const planned = planThemeWorkerDeployment({
     target: "production",
     storefrontId: release.storefrontId,
     manifest: build.manifestJson as CanonicalThemeBuildManifest,
     workerConfig,
+    selfResources: args.ports.morphSelfResources,
+    ...(siteBindings ? { siteBindings: siteBindings.resolved } : {}),
   });
   if (!planned.success) {
     return {

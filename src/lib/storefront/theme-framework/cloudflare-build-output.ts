@@ -5,6 +5,18 @@ import {
   type ThemeBuildOutputsInput,
 } from "../compiler/theme-build-outputs";
 import type { NativeThemeArtifact } from "./cloudflare-native-build";
+import {
+  admitBuildOutputEntry,
+  finishSiteBindingDeclaration,
+  ignoredRoutingNotice,
+  isEmptySiteBindingDeclaration,
+  type SiteBindingNotice,
+} from "../site-bindings/site-binding-admission";
+import type {
+  DeclaredSiteBinding,
+  DeclaredSiteSecret,
+  SiteBindingDeclaration,
+} from "../site-bindings/site-binding-types";
 
 /**
  * Reading the Cloudflare Build Output (`.cloudflare/output/v1/`).
@@ -34,10 +46,16 @@ import type { NativeThemeArtifact } from "./cloudflare-native-build";
  * leaves: the deployment plan, Build Preview and publish read that one shape
  * whichever adapter built the Theme.
  *
- * Everything else a `cloudflare.config.ts` can declare is refused here, on
- * the build's own output, rather than dropped at deploy: a domain, a binding,
- * a secret, a variable, a trigger, a log destination, a limit. Keys Morph has
- * not decided on are refused too (fail closed).
+ * A Theme's own resources — D1, R2, KV, send_email and rate-limit bindings —
+ * and its secrets are admitted by the shared rule
+ * (site-bindings/site-binding-admission.ts): reduced to names, types and the
+ * options Morph keeps, every resource id dropped. Its routing settings
+ * (`domains`, `routes`, `workersDev`, `previewUrls`) are ignored with a
+ * notice: Morph serves the site on the domains connected in Settings >
+ * Domains. Everything else a `cloudflare.config.ts` can declare is refused
+ * here, on the build's own output, rather than dropped at deploy: another
+ * binding type, a variable, a trigger, a log destination, a limit. Keys
+ * Morph has not decided on are refused too (fail closed).
  */
 
 export const CLOUDFLARE_BUILD_OUTPUT_ROOT = ".cloudflare/output/v1";
@@ -63,7 +81,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const COMPATIBILITY_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const OWNERSHIP =
-  "Domains, bindings and secrets of a Theme Worker are Morph's: a domain is connected in Settings > Domains, and resources and secrets reach a Theme only from Morph.";
+  "A Theme can declare D1, R2, KV, send_email and rate-limit bindings and secrets, which Morph binds to resources and values of its own; other resources are not available to Theme Workers yet.";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -89,6 +107,13 @@ export type CloudflareBuildOutputWorker = Readonly<{
   assetsBinding: string | null;
   /** `manifest.mainModule`, or null for a Worker with assets only. */
   mainModule: string | null;
+  /**
+   * The Theme's own bindings and secrets, reduced (no resource id), and the
+   * routing settings that were ignored.
+   */
+  siteBindings: SiteBindingDeclaration;
+  /** Non-blocking notices for the author (ignored routing settings). */
+  notices: readonly SiteBindingNotice[];
 }>;
 
 type Refusal = Readonly<{ code: string; why: string; remedy: string }>;
@@ -111,16 +136,6 @@ const PLATFORM_OWNED: Refusal = {
 
 /** Keys refused once they declare anything. */
 const REFUSED_WORKER_KEYS: Readonly<Record<string, Refusal>> = {
-  domains: {
-    code: "NATIVE_ROUTE_CLAIM",
-    why: "Morph serves the storefront on its connected domains through Core; a Theme Worker cannot claim routes or domains",
-    remedy: `Remove "{key}" from ${AUTHOR_CONFIG} and connect the domain in Settings > Domains`,
-  },
-  routes: {
-    code: "NATIVE_ROUTE_CLAIM",
-    why: "Morph serves the storefront on its connected domains through Core; a Theme Worker cannot claim routes or domains",
-    remedy: `Remove "{key}" from ${AUTHOR_CONFIG} and connect the domain in Settings > Domains`,
-  },
   triggers: SCHEDULE,
   tailConsumers: LOG_DESTINATION,
   streamingTailConsumers: LOG_DESTINATION,
@@ -148,6 +163,10 @@ export function checkCloudflareBuildOutputWorker(
   }
   let assetsBinding: string | null = null;
   let mainModule: string | null = null;
+  const siteBindings: DeclaredSiteBinding[] = [];
+  const siteSecrets: DeclaredSiteSecret[] = [];
+  const ignoredRoutingKeys: string[] = [];
+  const ignoredDomains: string[] = [];
   for (const [key, value] of Object.entries(config)) {
     switch (key) {
       case "name":
@@ -211,6 +230,37 @@ export function checkCloudflareBuildOutputWorker(
           );
         }
         continue;
+      case "domains":
+      case "routes": {
+        // Ignored with a notice: Morph routes the site (plan §3 c).
+        if (value !== undefined && !Array.isArray(value)) {
+          throw refusal(
+            "NATIVE_WRANGLER_SETTING_UNKNOWN",
+            `${EMITTED_LABEL} sets ${key} to something that is not a list. Remove "${key}" from ${AUTHOR_CONFIG}.`,
+          );
+        }
+        if (declaresSomething(value)) {
+          ignoredRoutingKeys.push(key);
+          for (const entry of value as unknown[]) {
+            if (typeof entry === "string") ignoredDomains.push(entry);
+            else if (isRecord(entry) && typeof entry.pattern === "string")
+              ignoredDomains.push(entry.pattern);
+          }
+        }
+        continue;
+      }
+      case "workersDev":
+      case "previewUrls":
+        // Morph deploys every Theme Worker with neither; `false` is what it
+        // writes anyway, `true` is ignored with a notice.
+        if (value !== undefined && typeof value !== "boolean") {
+          throw refusal(
+            "NATIVE_WRANGLER_SETTING_UNKNOWN",
+            `${EMITTED_LABEL} sets ${key} to something that is not true or false. Fix "${key}" in ${AUTHOR_CONFIG}.`,
+          );
+        }
+        if (value === true) ignoredRoutingKeys.push(key);
+        continue;
       case "env": {
         if (!isRecord(value)) {
           throw refusal(
@@ -219,16 +269,32 @@ export function checkCloudflareBuildOutputWorker(
           );
         }
         const resources: string[] = [];
-        const secrets: string[] = [];
         const variables: string[] = [];
         const assets: string[] = [];
+        let firstRefusal: string | null = null;
         for (const [name, binding] of Object.entries(value)) {
+          // `DEV_X: dev && bindings.secret()` is `false` in a production
+          // build: a config's way of declaring nothing.
+          if (binding === false) continue;
           const type = isRecord(binding) ? binding.type : undefined;
-          if (type === "assets") assets.push(name);
-          else if (type === "secret") secrets.push(name);
-          else if (typeof type === "string" && VARIABLE_TYPES.has(type)) {
+          if (type === "assets") {
+            assets.push(name);
+            continue;
+          }
+          if (typeof type === "string" && VARIABLE_TYPES.has(type)) {
             variables.push(name);
-          } else {
+            continue;
+          }
+          const admitted = admitBuildOutputEntry(
+            name,
+            binding,
+            EMITTED_LABEL,
+            AUTHOR_CONFIG,
+          );
+          if ("ok" in admitted) firstRefusal ??= admitted.message;
+          else if (admitted.kind === "binding") siteBindings.push(admitted.binding);
+          else if (admitted.kind === "secret") siteSecrets.push(admitted.secret);
+          else {
             resources.push(
               `${name} (${typeof type === "string" ? type : "unknown type"})`,
             );
@@ -241,16 +307,11 @@ export function checkCloudflareBuildOutputWorker(
             `${EMITTED_LABEL} declares ${listed(resources)}, which Morph cannot map to its own resources yet. Remove ${resources.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG}, or read data through the Morph SDK. ${OWNERSHIP}`,
           );
         }
-        if (secrets.length > 0) {
-          throw refusal(
-            "NATIVE_SECRET_UNMAPPED",
-            `${EMITTED_LABEL} declares the secret${secrets.length === 1 ? "" : "s"} ${listed(secrets)}. Secrets reach a Theme Worker only from Morph. Remove ${secrets.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG}. ${OWNERSHIP}`,
-          );
-        }
+        if (firstRefusal) throw new Error(firstRefusal);
         if (variables.length > 0) {
           throw refusal(
             "NATIVE_VARS_UNMAPPED",
-            `${EMITTED_LABEL} declares the variable${variables.length === 1 ? "" : "s"} ${listed(variables)}. Morph deploys an Astro Theme Worker without variables yet, so the published site would read ${variables.length === 1 ? "it" : "them"} as undefined while the build read a value. Remove ${variables.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG} and write the value in the Theme's source.`,
+            `${EMITTED_LABEL} declares the variable${variables.length === 1 ? "" : "s"} ${listed(variables)}. Morph deploys an Astro Theme Worker without variables yet, so the published site would read ${variables.length === 1 ? "it" : "them"} as undefined while the build read a value. Remove ${variables.length === 1 ? "it" : "them"} from "env" in ${AUTHOR_CONFIG} and write the value in the Theme's source, or declare it as a secret.`,
           );
         }
         if (assets.length > 1) {
@@ -305,7 +366,7 @@ export function checkCloudflareBuildOutputWorker(
         if (declaresSomething(value)) {
           throw refusal(
             refused.code,
-            `${EMITTED_LABEL} sets ${key}. ${refused.why}. ${refused.remedy.replaceAll("{key}", key)}.${refused.code === "NATIVE_ROUTE_CLAIM" ? ` ${OWNERSHIP}` : ""}`,
+            `${EMITTED_LABEL} sets ${key}. ${refused.why}. ${refused.remedy.replaceAll("{key}", key)}.`,
           );
         }
       }
@@ -328,12 +389,31 @@ export function checkCloudflareBuildOutputWorker(
       `${EMITTED_LABEL} sets compatibilityFlags to something that is not a list of strings.`,
     );
   }
+  const declaration = finishSiteBindingDeclaration({
+    bindings: siteBindings,
+    secrets: siteSecrets,
+    ignoredRoutingKeys,
+    otherNames: assetsBinding ? [assetsBinding] : [],
+    file: EMITTED_LABEL,
+  });
+  if ("ok" in declaration) throw new Error(declaration.message);
   return {
     name: typeof config.name === "string" ? config.name : "theme",
     compatibilityDate,
     compatibilityFlags: flags as string[],
     assetsBinding,
     mainModule,
+    siteBindings: declaration,
+    notices:
+      declaration.ignoredRoutingKeys.length > 0
+        ? [
+            ignoredRoutingNotice(
+              AUTHOR_CONFIG,
+              declaration.ignoredRoutingKeys,
+              ignoredDomains,
+            ),
+          ]
+        : [],
   };
 }
 
@@ -518,15 +598,26 @@ export async function collectCloudflareBuildOutputArtifact(
       server: CLOUDFLARE_BUILD_OUTPUT_BUNDLE_DIRECTORY,
       client: CLOUDFLARE_BUILD_OUTPUT_ASSETS_DIRECTORY,
     },
+    // The declaration joins the manifest (`siteBindings`); a build that
+    // declares nothing adds nothing, so its manifest is as it was.
+    ...(isEmptySiteBindingDeclaration(worker.siteBindings)
+      ? {}
+      : { metadata: { siteBindings: worker.siteBindings } }),
+    ...(worker.notices.length > 0 ? { warnings: worker.notices } : {}),
   };
 }
 
 /**
  * The checked Worker config in the shape `runtime/server/wrangler.json` has
  * for every other build: what the deployment plan reads, and nothing else.
+ * No binding, secret or route: the Theme's declaration is the manifest's
+ * `siteBindings`, and what is bound comes from the deployment plan.
  */
 export function cloudflareBuildOutputWranglerConfig(
-  worker: CloudflareBuildOutputWorker,
+  worker: Pick<
+    CloudflareBuildOutputWorker,
+    "name" | "mainModule" | "compatibilityDate" | "compatibilityFlags" | "assetsBinding"
+  >,
 ): Record<string, unknown> {
   return {
     name: worker.name,

@@ -182,6 +182,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  EditorSiteMigrationConfirm,
+  siteMigrationConfirmRequest,
+  type SiteMigrationConfirmRequest,
+} from "./editor-site-migration-confirm";
 import { usePanelResize } from "./use-panel-resize";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -2455,6 +2460,16 @@ export function VisualEditorShell({
     message: string;
     details: PublishHiddenSectionsDetails;
   } | null>(null);
+  /**
+   * A publish refused until the owner confirms site migrations that drop or
+   * rename data; nothing was applied or published while it is open.
+   */
+  const [siteMigrationConfirm, setSiteMigrationConfirm] =
+    useState<SiteMigrationConfirmRequest | null>(null);
+  /** Set once `handlePublish` exists: publishes again with the confirmation. */
+  const confirmSiteMigrationsRef = useRef<(token: string) => Promise<void>>(
+    async () => {},
+  );
   const publishMutation = useMutation({
     mutationFn: (variables: {
       templateId: string;
@@ -2465,6 +2480,7 @@ export function VisualEditorShell({
       expectedDraftGeneration: number;
       expectedReleaseGeneration: number;
       expectedSharedLayoutRevisionId: string | null;
+      confirmDestructiveSiteMigrations?: string;
     }) => {
       if (!activeTemplate) throw new Error("No active template");
       return sendEditorWrite(
@@ -2484,13 +2500,23 @@ export function VisualEditorShell({
               expectedReleaseGeneration: variables.expectedReleaseGeneration,
               expectedSharedLayoutRevisionId:
                 variables.expectedSharedLayoutRevisionId,
+              ...(variables.confirmDestructiveSiteMigrations
+                ? {
+                    confirmDestructiveSiteMigrations:
+                      variables.confirmDestructiveSiteMigrations,
+                  }
+                : {}),
             },
           }),
       );
     },
     onSuccess: async (result, variables) => {
       if (!result.success) {
-        if (result.error === PUBLISH_HIDE_REBUILD_REQUIRED) {
+        const confirmRequest = siteMigrationConfirmRequest(result);
+        if (confirmRequest) {
+          // The owner decides, with each statement in front of them.
+          setSiteMigrationConfirm(confirmRequest);
+        } else if (result.error === PUBLISH_HIDE_REBUILD_REQUIRED) {
           // The build predates Morph's hide guard (M3). Rebuilding is the
           // author's call, made here with its reason in front of them; a
           // publish never rebuilds onto other source for this by itself.
@@ -13536,7 +13562,11 @@ export function VisualEditorShell({
        * publish said its build cannot hide a section (M3 Hide). Nothing else
        * about the publish changes.
        */
-      options: Readonly<{ rebuild?: boolean }> = {},
+      options: Readonly<{
+        rebuild?: boolean;
+        /** The owner's confirmation token for destructive site migrations. */
+        confirmDestructiveSiteMigrations?: string;
+      }> = {},
     ) => {
       lastPublishNoteRef.current = note;
       lastPublishScopeRef.current = scope;
@@ -13873,6 +13903,8 @@ export function VisualEditorShell({
         expectedReleaseGeneration: context.theme.releaseGeneration ?? 1,
         expectedSharedLayoutRevisionId:
           sealedScope.expectedSharedLayoutRevisionId,
+        confirmDestructiveSiteMigrations:
+          options.confirmDestructiveSiteMigrations,
       });
     },
     [
@@ -13901,6 +13933,14 @@ export function VisualEditorShell({
     const scope = lastPublishScopeRef.current;
     if (!scope) return;
     await handlePublish(scope, lastPublishNoteRef.current, { rebuild: true });
+  };
+
+  confirmSiteMigrationsRef.current = async (token: string) => {
+    const scope = lastPublishScopeRef.current;
+    if (!scope) return;
+    await handlePublish(scope, lastPublishNoteRef.current, {
+      confirmDestructiveSiteMigrations: token,
+    });
   };
 
   const confirmPublish = useCallback(async () => {
@@ -25796,6 +25836,16 @@ export function VisualEditorShell({
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
+          <EditorSiteMigrationConfirm
+            request={siteMigrationConfirm}
+            onOpenChange={(open) => {
+              if (!open) setSiteMigrationConfirm(null);
+            }}
+            onConfirm={(token) => {
+              setSiteMigrationConfirm(null);
+              void confirmSiteMigrationsRef.current(token);
+            }}
+          />
           <EditorPublishHiddenSections
             refusal={hiddenSectionsRefusal}
             activeTemplateId={activeTemplate?.id ?? null}
