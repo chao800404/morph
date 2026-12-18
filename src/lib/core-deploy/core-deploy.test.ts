@@ -9,6 +9,11 @@ import { createBootstrapApi, createInventoryApi } from "./cloudflare-api";
 import { EXIT, runCoreDeploy, type CoreDeployDeps } from "./core-deploy";
 import { PINNED_VITE_PLUGIN_VERSION, PINNED_WRANGLER_VERSION } from "./deploy-invocation";
 import {
+  deriveMorphSelfResources,
+  MORPH_SELF_RESOURCES_VAR,
+  serializeMorphSelfResources,
+} from "../storefront/site-bindings/morph-self-resources";
+import {
   ACCOUNT,
   D1_ID,
   WORKER,
@@ -186,6 +191,11 @@ async function harness(
         const source = JSON.parse(files.get(at("wrangler.jsonc"))!.replace(/^\/\/.*\n/, ""));
         const artifact = options.artifact?.(source) ?? {
           ...source,
+          // As vite.config.ts adds it: Morph's own resources, from this config.
+          vars: {
+            ...source.vars,
+            [MORPH_SELF_RESOURCES_VAR]: serializeMorphSelfResources(deriveMorphSelfResources(source)),
+          },
           main: "index.js",
           // As the Vite plugin writes it: relative to dist/server.
           d1_databases: source.d1_databases.map((entry: Record<string, unknown>) => ({ ...entry, migrations_dir: "../../drizzle" })),
