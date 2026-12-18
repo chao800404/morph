@@ -323,6 +323,19 @@ export type PreviewEditableNode = Readonly<{
 
 export type EditorToPreviewMessage =
   | {
+      type: "morph:storefront-preview-activate-viewport-frame";
+      previewDocument: string;
+      frameNavigationEpoch: number;
+      requestId: number;
+    }
+  | {
+      type: "morph:storefront-preview-scroll-to";
+      previewDocument: string;
+      frameNavigationEpoch: number;
+      y: number;
+      reason: "outer" | "reveal" | "restore" | "comment";
+    }
+  | {
       /**
        * What this editor can read back, sent after every ready. The bridge
        * keeps it for that document only and reports `code-default` fields
@@ -595,6 +608,7 @@ export type PreviewSelectionMessage = {
  *   `sourceDigest`, and does so only once the editor names the same token.
  */
 export const PREVIEW_CAPABILITIES = [
+  "viewport-frame",
   "selection-field-section",
   "code-default-selection",
   "astro-identity-v2",
@@ -653,7 +667,27 @@ export const PREVIEW_LOAD_MILESTONES = [
 ] as const;
 export type PreviewLoadMilestone = (typeof PREVIEW_LOAD_MILESTONES)[number];
 
+// Telemetry only. The envelope names the document, the epoch its committed route.
+export const PREVIEW_SCROLL_LIMIT = 1_000_000;
+export type PreviewScrollMetrics = {
+  type: "morph:storefront-preview-scroll-metrics";
+  frameNavigationEpoch: number;
+  root: "window" | "element" | "unavailable";
+  origin: number;
+  y: number;
+  scrollHeight: number;
+  innerHeight: number;
+  innerWidth: number;
+  cause: "scroll" | "resize" | "content" | "nav" | "ready";
+};
+
 export type PreviewToEditorMessage =
+  | {
+      type: "morph:storefront-preview-viewport-frame-active";
+      frameNavigationEpoch: number;
+      requestId: number;
+    }
+  | PreviewScrollMetrics
   | {
       type: "morph:storefront-preview-ready";
       /**
@@ -1476,12 +1510,30 @@ function isStyleSnapshot(value: unknown): value is PreviewStyleSnapshot {
   );
 }
 
+function scrollCoordinate(value: unknown, min = 0): value is number {
+  return typeof value === "number" && Number.isFinite(value) &&
+    value >= min && value <= PREVIEW_SCROLL_LIMIT;
+}
+
 export function parseEditorToPreviewMessage(
   value: unknown,
 ): EditorToPreviewMessage | null {
   if (!isRecord(value) || typeof value.type !== "string") return null;
 
   switch (value.type) {
+    case "morph:storefront-preview-activate-viewport-frame":
+    case "morph:storefront-preview-scroll-to": {
+      const { previewDocument, frameNavigationEpoch, requestId, reason, y } = value;
+      if (!isPreviewDocumentId(previewDocument) || !isSafeRevision(frameNavigationEpoch)) return null;
+      if (value.type === "morph:storefront-preview-activate-viewport-frame") {
+        return isSafeRevision(requestId)
+          ? { type: value.type, previewDocument, frameNavigationEpoch, requestId }
+          : null;
+      }
+      if (!scrollCoordinate(y) || (reason !== "outer" && reason !== "reveal" &&
+          reason !== "restore" && reason !== "comment")) return null;
+      return { type: value.type, previewDocument, frameNavigationEpoch, y, reason };
+    }
     case "morph:storefront-preview-editor-capabilities": {
       if (!isPreviewDocumentId(value.previewDocument)) return null;
       const capabilities = Array.isArray(value.capabilities)
@@ -1924,6 +1976,24 @@ export function parsePreviewToEditorMessage(
       return value.direction === "undo" || value.direction === "redo"
         ? { type: value.type, direction: value.direction }
         : null;
+    case "morph:storefront-preview-viewport-frame-active": {
+      const { frameNavigationEpoch, requestId } = value;
+      return isSafeRevision(frameNavigationEpoch) && isSafeRevision(requestId)
+        ? { type: value.type, frameNavigationEpoch, requestId }
+        : null;
+    }
+    case "morph:storefront-preview-scroll-metrics": {
+      const { frameNavigationEpoch, root, origin, y, scrollHeight, innerHeight, innerWidth, cause } = value;
+      if (!isSafeRevision(frameNavigationEpoch) ||
+          (root !== "window" && root !== "element" && root !== "unavailable") ||
+          !scrollCoordinate(origin, -PREVIEW_SCROLL_LIMIT) ||
+          !scrollCoordinate(innerHeight, 1) || !scrollCoordinate(innerWidth, 1) ||
+          !scrollCoordinate(scrollHeight, innerHeight) ||
+          !scrollCoordinate(y) || y > scrollHeight - innerHeight ||
+          (cause !== "scroll" && cause !== "resize" && cause !== "content" &&
+           cause !== "nav" && cause !== "ready")) return null;
+      return { type: value.type, frameNavigationEpoch, root, origin, y, scrollHeight, innerHeight, innerWidth, cause };
+    }
     case "morph:storefront-preview-size":
       return typeof value.height === "number" &&
         Number.isFinite(value.height) &&
@@ -2351,6 +2421,8 @@ export function parsePreviewToEditorEnvelope(
   const previewDocument = isPreviewDocumentId(event.data.previewDocument)
     ? event.data.previewDocument
     : null;
+  if (!previewDocument && (message.type === "morph:storefront-preview-scroll-metrics" ||
+      message.type === "morph:storefront-preview-viewport-frame-active")) return null;
   return {
     message,
     previewDocument,

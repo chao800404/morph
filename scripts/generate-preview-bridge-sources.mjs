@@ -59,6 +59,7 @@ const MODULES = [
   "preview-protocol",
   "preview-sizing-css",
   "preview-height-reporter",
+  "preview-viewport-frame",
   "preview-dom",
   "preview-empty-text-layout",
   "selection-overlay-geometry",

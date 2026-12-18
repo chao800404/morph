@@ -19,8 +19,9 @@ import {
 const BRIDGE = themePreviewBridgeEntrySource();
 
 describe("the bridge's basis ack", () => {
-  it("leaves the capabilities every bridge names as they were", () => {
+  it("adds viewport activation to both navigation modes without granting Astro basis", () => {
     expect(THEME_PREVIEW_BRIDGE_CAPABILITIES).toEqual([
+      "viewport-frame",
       "selection-field-section",
       "code-default-selection",
       "astro-identity-v2",

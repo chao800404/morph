@@ -21,6 +21,7 @@ import { THEME_PREVIEW_HMR_FAILED_EVENT } from "./theme-preview-dev-server";
  * capability of its own beyond the preview URL it was loaded from.
  */
 export const THEME_PREVIEW_BRIDGE_CAPABILITIES = [
+  "viewport-frame",
   "selection-field-section",
   "code-default-selection",
   "astro-identity-v2",
@@ -61,6 +62,7 @@ import {
   selectionStyleSnapshot,
 } from "./preview/preview-dom";
 import { startPreviewHeightReporter } from "./preview/preview-height-reporter";
+import { startViewportFrame } from "./preview/preview-viewport-frame";
 import {
   createPreviewSelectionOverlays,
   isPreviewEditorUiMutation,
@@ -1056,6 +1058,7 @@ function matchesReachedPath(router, pathname) {
 }
 
 let frameNavigationEpoch = 0;
+let viewportNavigation = () => {};
 let lastCommittedRouteLocation =
   typeof location !== "undefined" ? location.pathname + location.search : "";
 let subscribedEpochRouter = null;
@@ -1119,6 +1122,7 @@ function syncFrameNavigationEpoch() {
   if (committed.key !== lastCommittedRouteLocation) {
     lastCommittedRouteLocation = committed.key;
     frameNavigationEpoch += 1;
+    viewportNavigation();
     // The route pattern only once the router's matches have reached the
     // committed location: the router takes up a new location before its
     // matches follow, and until then the leaf still names the page left.
@@ -2411,12 +2415,24 @@ if (channel) {
   // A Theme mounts itself; there is no Morph wrapper to measure. The mount
   // point is the whole page, and body is the fallback for a Theme that
   // renders somewhere else entirely.
-  startPreviewHeightReporter({
+  const disposeHeight = startPreviewHeightReporter({
     resolveRoot: () => {
       ensurePreviewRoot();
       return document.getElementById("root") ?? document.body;
     },
   });
+
+  const viewportFrame = startViewportFrame({
+    identity: documentPreviewIdentity,
+    epoch: syncFrameNavigationEpoch,
+    post: (message) => postPreviewToEditorMessage(message, channel),
+    disposeLegacy: () => {
+      disposeHeight?.();
+      document.documentElement.style.removeProperty("--storefront-preview-viewport-height");
+      document.querySelector("[data-storefront-preview-root]")?.style.removeProperty("--storefront-preview-viewport-height");
+    },
+  });
+  viewportNavigation = viewportFrame.navigation;
 
   // The bridge and the Theme are sibling module scripts. React may commit
   // after the bridge's load callback, so the first structure snapshots can
@@ -2651,6 +2667,7 @@ if (channel) {
     const wheel = pendingWheel;
     pendingWheel = null;
     if (!wheel || !channel) return;
+    if (viewportFrame.active && !wheel.ctrlKey) return;
     postPreviewToEditorMessage(
       { type: "morph:storefront-preview-wheel", ...wheel },
       channel,
@@ -2660,6 +2677,7 @@ if (channel) {
   window.addEventListener(
     "wheel",
     (event) => {
+      if (viewportFrame.active && !event.ctrlKey) return;
       // Ctrl+wheel is the browser's own page zoom, and a bare wheel would
       // scroll this document inside a frame the editor has sized to the whole
       // page. Both have to be taken before the canvas can act on them.
@@ -2699,7 +2717,7 @@ if (channel) {
   // The rings are drawn in viewport coordinates, so anything that moves the
   // page moves what they should be around.
   for (const moved of ["scroll", "resize"]) {
-    window.addEventListener(moved, () => drawOverlays(), { passive: true });
+    window.addEventListener(moved, () => drawOverlays(), { passive: true, capture: moved === "scroll" });
   }
 
   // Dragging starts from the handle on the selection ring and nowhere else,
@@ -2805,6 +2823,7 @@ if (channel) {
     // Origin, source, session and schema are all checked in here. Anything
     // that fails any of them is not a message as far as this page cares.
     const message = parseEditorToPreviewWindowEvent(event);
+    if (viewportFrame.handle(message)) return;
     if (message?.type === "morph:storefront-preview-ping") {
       postPreviewToEditorMessage(previewPong(message.heartbeatId), channel);
       return;
@@ -2923,6 +2942,7 @@ if (channel) {
       return;
     }
     if (message?.type === "morph:storefront-preview-set-viewport-height") {
+      if (viewportFrame.active) return;
       const h = message.height;
       if (typeof h === "number" && h >= 320 && h <= 2160) {
         const heightValue = Math.round(h) + "px";
