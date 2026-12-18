@@ -85,6 +85,12 @@ export function startViewportFrame(options: {
   post: (message: PreviewToEditorMessage) => void;
 }) {
   let active = false;
+  let interrupted = false;
+  function documentTop(top: number) {
+    return root instanceof HTMLElement
+      ? top + root.scrollTop - root.getBoundingClientRect().top - root.clientTop
+      : top + window.scrollY;
+  }
   let frame: number | null = null;
   let pending: Intent | null = null;
   let cause: Cause = "ready";
@@ -170,6 +176,14 @@ export function startViewportFrame(options: {
       innerHeight,
       innerWidth,
       cause,
+      canRestore:
+        !interrupted &&
+        !location.hash &&
+        !window.scrollY &&
+        (
+          performance.getEntriesByType?.("navigation")[0] as
+            PerformanceNavigationTiming | undefined
+        )?.type !== "back_forward",
     });
   }
   function schedule(next: Cause) {
@@ -179,6 +193,7 @@ export function startViewportFrame(options: {
     if (frame === null) frame = requestAnimationFrame(sample);
   }
   function navigation() {
+    interrupted = true;
     lastScroller = null;
     pending = null;
     schedule("nav");
@@ -212,6 +227,7 @@ export function startViewportFrame(options: {
       window.addEventListener(
         name,
         () => {
+          interrupted = true;
           pending = null;
         },
         { ...opts, capture: true },
@@ -245,9 +261,11 @@ export function startViewportFrame(options: {
       return active;
     },
     navigation,
+    documentTop,
     handle(message: EditorToPreviewMessage | null) {
       if (
         message?.type !== "morph:storefront-preview-activate-viewport-frame" &&
+        message?.type !== "morph:storefront-preview-sample-pin" &&
         message?.type !== "morph:storefront-preview-scroll-to"
       )
         return false;
@@ -268,7 +286,34 @@ export function startViewportFrame(options: {
           frameNavigationEpoch: message.frameNavigationEpoch,
         });
         schedule("ready");
-      } else if (active) {
+      } else if (
+        active &&
+        message.type === "morph:storefront-preview-sample-pin"
+      ) {
+        const hit = document.elementFromPoint(message.x, message.y);
+        const element = root instanceof HTMLElement ? root : null;
+        const scrollHeight = bound(
+          (element ?? document.scrollingElement ?? document.documentElement)
+            .scrollHeight,
+        );
+        const documentY = documentTop(message.y);
+        options.post({
+          type: "morph:storefront-preview-pin-sample",
+          requestId: message.requestId,
+          frameNavigationEpoch: message.frameNavigationEpoch,
+          hit:
+            !!root &&
+            !!hit &&
+            (!element || element.contains(hit)) &&
+            documentY >= 0 &&
+            documentY <= scrollHeight,
+          documentY: Math.max(0, Math.min(documentY, scrollHeight)),
+          scrollHeight,
+        });
+      } else if (
+        active &&
+        message.type === "morph:storefront-preview-scroll-to"
+      ) {
         if (rescan !== undefined) dirty = true;
         pending = message;
         schedule("scroll");

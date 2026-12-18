@@ -264,56 +264,18 @@ test.describe("visual editor", () => {
     );
   });
 
-  test("the preview frame is as tall as the rendered page, not taller", async ({
-    page,
-  }) => {
+  test("the preview fills the viewport and the canvas spans the rendered page", async ({ page }) => {
     await openEditor(page);
-    const frame = page.locator("iframe").first();
-    await expect(frame).toBeVisible();
-
-    // Layout is the whole point of running in a browser: jsdom reports 0 for
-    // every height, so this measurement cannot exist in the unit suite.
-    await expect
-      .poll(
-        async () => {
-          const frameHeight = await frame.evaluate(
-            (el) => el.getBoundingClientRect().height,
-          );
-          const contentHeight = await previewFrame(page)
-            .locator("[data-storefront-preview-root]")
-            .evaluate((el) =>
-              Math.max(el.getBoundingClientRect().height, el.scrollHeight),
-            );
-          return Math.abs(frameHeight - contentHeight);
-        },
-        {
-          timeout: 30_000,
-          message: "frame height never settled on the content height",
-        },
-      )
-      .toBeLessThan(4);
+    await expect.poll(async () => {
+      const { rangeHeight, contentHeight, viewportError } = await canvasSize(page);
+      return Math.max(viewportError, Math.abs(rangeHeight - contentHeight));
+    }, { timeout: 30_000 }).toBeLessThan(4);
   });
 
-  test("the frame follows content that shrinks, not only content that grows", async ({
-    page,
-  }) => {
+  test("the canvas range shrinks without resizing the viewport", async ({ page }) => {
     await openEditor(page);
-
-    const frame = page.locator("iframe").first();
-    const measure = async () => {
-      const frameHeight = await frame.evaluate((el) =>
-        Math.round(el.getBoundingClientRect().height),
-      );
-      const contentHeight = await previewFrame(page)
-        .locator("[data-storefront-preview-root]")
-        .evaluate((el) =>
-          Math.round(
-            Math.max(el.getBoundingClientRect().height, el.scrollHeight),
-          ),
-        );
-      return { frameHeight, contentHeight };
-    };
-
+    const measure = () => canvasSize(page);
+    const initialHeight = await previewFrame(page).locator("body").evaluate(() => innerHeight);
     const before = await settleHeight(page, measure);
     const hide = page.getByRole("button", { name: /^Hide section / }).first();
     // Restoring by "the first Show button" put the wrong section back when an
@@ -342,22 +304,20 @@ test.describe("visual editor", () => {
     await hide.click();
 
     try {
-      // The theme's own `min-h-screen` resolves against the frame, so content
-      // that becomes shorter cannot report itself shorter while the frame is
-      // still tall. Without a re-measure the removed section's space stays
-      // behind as blank canvas, and only a file write ever cleared it.
+      // Removing a section must not leave blank space below the page.
       await expect
-        .poll(async () => (await measure()).frameHeight, {
+        .poll(async () => (await measure()).rangeHeight, {
           timeout: 20_000,
           message: "the hidden section never changed the preview height",
         })
-        .toBeLessThan(before.frameHeight);
+        .toBeLessThan(before.rangeHeight);
       const after = await settleHeight(page, measure);
+      expect(await previewFrame(page).locator("body").evaluate(() => innerHeight)).toBe(initialHeight);
       expect(
-        after.frameHeight,
-        "the frame kept the height of a section that is no longer rendered",
-      ).toBeLessThan(before.frameHeight);
-      expect(Math.abs(after.frameHeight - after.contentHeight)).toBeLessThan(4);
+        after.rangeHeight,
+        "the canvas kept the height of a section that is no longer rendered",
+      ).toBeLessThan(before.rangeHeight);
+      expect(Math.abs(after.rangeHeight - after.contentHeight)).toBeLessThan(4);
     } finally {
       const show = page.getByRole("button", {
         name: `Show section ${hidden}`,
@@ -376,22 +336,8 @@ test.describe("visual editor", () => {
     await openEditor(page);
 
     const frame = page.locator("iframe").first();
-    const currentHeight = await settleHeight(page, async () => {
-      const frameHeight = await frame.evaluate((element) =>
-        Math.round(element.getBoundingClientRect().height),
-      );
-      const contentHeight = await previewFrame(page)
-        .locator("[data-storefront-preview-root]")
-        .evaluate((element) =>
-          Math.round(
-            Math.max(
-              element.getBoundingClientRect().height,
-              element.scrollHeight,
-            ),
-          ),
-        );
-      return { frameHeight, contentHeight };
-    });
+    const currentHeight = await settleHeight(page, () => canvasSize(page));
+    const initialHeight = await frame.evaluate(el => el.clientHeight);
 
     // The channel the frame was loaded with. Read from the editor's iframe
     // element rather than the frame's own location: a TanStack Start preview
@@ -423,13 +369,8 @@ test.describe("visual editor", () => {
       }, channel);
 
     await page.waitForTimeout(250);
-    await expect
-      .poll(() =>
-        frame.evaluate((element) =>
-          Math.round(element.getBoundingClientRect().height),
-        ),
-      )
-      .toBe(currentHeight.frameHeight);
+    expect(await frame.evaluate(el => el.clientHeight)).toBe(initialHeight);
+    expect((await canvasSize(page)).rangeHeight).toBe(currentHeight.rangeHeight);
   });
 
   test("a style edit reaches the canvas and can be reversed", async ({
@@ -726,16 +667,34 @@ async function settleAfterWrite(page: Page, expectedDepth: number) {
 }
 
 /** Reads a measurement repeatedly until two consecutive reads agree. */
+async function canvasSize(page: Page) {
+  const canvas = page.locator('[data-viewport-mode="canvas"]');
+  const box = await canvas.evaluate(el => ({
+    rangeHeight: el.scrollHeight - el.clientHeight,
+    height: el.clientHeight,
+    frame: el.querySelector("iframe")!.getBoundingClientRect().height,
+  }));
+  const doc = await previewFrame(page).locator("body").evaluate(() => ({
+    height: innerHeight,
+    range: document.scrollingElement!.scrollHeight - innerHeight,
+  }));
+  return {
+    rangeHeight: box.rangeHeight,
+    contentHeight: doc.range * box.frame / doc.height,
+    viewportError: Math.abs(box.frame - box.height),
+  };
+}
+
 async function settleHeight(
   page: Page,
-  measure: () => Promise<{ frameHeight: number; contentHeight: number }>,
+  measure: () => Promise<{ rangeHeight: number; contentHeight: number }>,
 ) {
   let previous = "";
   let latest = await measure();
   for (let attempt = 0; attempt < 25; attempt += 1) {
     await page.waitForTimeout(600);
     latest = await measure();
-    const now = `${latest.frameHeight}/${latest.contentHeight}`;
+    const now = `${latest.rangeHeight}/${latest.contentHeight}`;
     if (now === previous) return latest;
     previous = now;
   }

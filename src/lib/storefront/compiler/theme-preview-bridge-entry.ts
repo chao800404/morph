@@ -1059,6 +1059,7 @@ function matchesReachedPath(router, pathname) {
 
 let frameNavigationEpoch = 0;
 let viewportNavigation = () => {};
+let viewportDocumentTop = null;
 let lastCommittedRouteLocation =
   typeof location !== "undefined" ? location.pathname + location.search : "";
 let subscribedEpochRouter = null;
@@ -1566,7 +1567,9 @@ function sendSelectionReport(item) {
       documentRect: (() => {
         const rect = item.element.getBoundingClientRect();
         return {
-          top: rect.top + window.scrollY,
+          top: typeof viewportDocumentTop === "function"
+            ? viewportDocumentTop(rect.top)
+            : rect.top + window.scrollY,
           height: rect.height,
         };
       })(),
@@ -2433,6 +2436,7 @@ if (channel) {
     },
   });
   viewportNavigation = viewportFrame.navigation;
+  viewportDocumentTop = viewportFrame.documentTop;
 
   // The bridge and the Theme are sibling module scripts. React may commit
   // after the bridge's load callback, so the first structure snapshots can

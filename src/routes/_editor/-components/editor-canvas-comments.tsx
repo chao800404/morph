@@ -1,3 +1,4 @@
+import { pinTop, pinAnchor } from "./preview-canvas-session";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -38,8 +39,8 @@ type EditorCanvasCommentsProps = {
   isCommentMode: boolean;
   activeThreadId: string | null;
   onActiveThreadChange: (threadId: string | null) => void;
-  draftPin: { x: number; y: number } | null;
-  onDraftPinChange: (draft: { x: number; y: number } | null) => void;
+  draftPin: { x: number; y: number; anchor?: string } | null;
+  onDraftPinChange: (draft: { x: number; y: number; anchor?: string } | null) => void;
   previewWidth?: number;
   previewHeight?: number;
   currentUser?: {
@@ -65,6 +66,7 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
   draftPin,
   onDraftPinChange,
   previewWidth,
+  previewHeight,
   currentUser,
   canvasScale = 1,
 }: EditorCanvasCommentsProps) {
@@ -168,6 +170,7 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
               viewport: currentViewport,
               positionX,
               positionY,
+              ...(draftPin?.anchor ? { elementKey: draftPin.anchor } : {}),
               content,
             },
           }),
@@ -212,6 +215,7 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
               threadId,
               positionX,
               positionY,
+              ...(previewHeight ? {elementKey: pinAnchor(positionY * previewHeight / 100, previewHeight)} : {}),
             },
           }),
       );
@@ -229,7 +233,10 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
       prefix: storefrontCommentQueries.all(),
       patch: (threads, { threadId, positionX, positionY }) =>
         threads.map((thread) =>
-          thread.id === threadId ? { ...thread, positionX, positionY } : thread,
+          thread.id === threadId ? {
+            ...thread, positionX, positionY,
+            ...(previewHeight ? { elementKey: pinAnchor(positionY * previewHeight / 100, previewHeight) } : {}),
+          } : thread,
         ),
       onError: (error) => toast.error(error.message),
     }),
@@ -336,8 +343,8 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
         Math.min(99.5, drag.initialX + deltaXPercent),
       );
       const nextY = Math.max(
-        0.5,
-        Math.min(99.5, drag.initialY + deltaYPercent),
+        previewHeight ? 0 : 0.5,
+        Math.min(previewHeight ? 100 : 99.5, drag.initialY + deltaYPercent),
       );
 
       // The gesture's only job while the pointer is down: remember where it
@@ -346,7 +353,7 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
       drag.nextY = nextY;
       paintPin();
     },
-    [canvasScale, paintPin],
+    [canvasScale, paintPin, previewHeight],
   );
 
   const handlePinPointerUp = useCallback(
@@ -383,7 +390,9 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
       // read the position as it was before the drag, because the drag no
       // longer writes there.
       if (wasDraft || isDraft) {
-        onDraftPinChange({ x: finalX, y: finalY });
+        onDraftPinChange({ x: finalX, y: finalY,
+          ...(previewHeight ? {anchor: pinAnchor(finalY * previewHeight / 100,previewHeight)} : {}),
+        });
         return;
       }
 
@@ -400,6 +409,7 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
       }
     },
     [
+      previewHeight,
       cancelPinFrame,
       onActiveThreadChange,
       onDraftPinChange,
@@ -436,7 +446,9 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
           isDraggingPin && dragRef.current?.threadId === thread.id;
         const pos = optimisticPositions[thread.id] ?? {
           x: thread.positionX,
-          y: thread.positionY,
+          y: previewHeight
+            ? pinTop(thread.elementKey,thread.positionY,previewHeight)*100/previewHeight
+            : thread.positionY,
         };
         const leftPercent = pos.x;
         const topPercent = pos.y;
@@ -510,7 +522,9 @@ export const EditorCanvasComments = memo(function EditorCanvasComments({
           style={
             {
               "--morph-pin-x": `${draftPin.x}%`,
-              "--morph-pin-y": `${draftPin.y}%`,
+              "--morph-pin-y": previewHeight
+                ? `${pinTop(draftPin.anchor,draftPin.y,previewHeight)}px`
+                : `${draftPin.y}%`,
               left: "var(--morph-pin-x)",
               top: "var(--morph-pin-y)",
               transform: `scale(${scaleFactor}) translate(-50%, -50%)`,
