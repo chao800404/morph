@@ -726,6 +726,19 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       ]);
       currentFiles = entries;
       const deleted = new Set((options.deletions ?? []).map((d) => d.path));
+      // The commit is judged against the workspace without the deleted files
+      // (their quota and case-collision slots are freed), so a path both
+      // deleted and written would be judged against nothing while the DAL's
+      // delete removes the row the write names. Refused as what it is, not
+      // reported as a conflict.
+      const both = (options.binaryFiles ?? []).find((file) =>
+        deleted.has(file.path),
+      );
+      if (both) {
+        throw new Error(
+          `INVALID_INPUT: "${both.path}" is both deleted and written in one batch; write it in place instead.`,
+        );
+      }
       const nextSource = new Map<string, { path: string; content: string }>();
       for (const entry of entries) {
         if (!isBinaryThemeFile(entry) && !deleted.has(entry.path)) {

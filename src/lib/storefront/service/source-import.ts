@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { listThemeFilesInputSchema } from "@/lib/validations/storefront-theme-file";
-import { classify, validateImport } from "../source-import";
+import {
+  classify,
+  refuseLegacyManifestReplace,
+  validateImport,
+} from "../source-import";
 import type {
   ThemeSourceStore,
   SaveThemeSourceFilesBatchItem,
@@ -55,6 +59,7 @@ export async function commitImport(
   );
   if (!snapshot || snapshot.sourceGeneration !== expectedSourceGeneration)
     throw Error("工作區版本已變更，請重新檢查：" + files[0]!.path);
+  refuseLegacyManifestReplace(snapshot.entries.map((e) => e.path));
   const remaining = new Map(snapshot.entries.map((e) => [e.path, e]));
   const writes: SaveThemeSourceFilesBatchItem[] = [];
   const binaryFiles: ThemeBinaryCommitRequest[] = [];

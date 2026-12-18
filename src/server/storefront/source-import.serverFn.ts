@@ -21,7 +21,11 @@ export const importThemeSource = createServerFn({ method: "POST" })
       return ok("原始碼已匯入", { sourceGeneration });
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      if (/^(工作區版本|需要 UTF|檔案|路徑|二進位|超過|沒有可)/.test(message))
+      if (
+        /^(工作區版本|工作區仍有|需要 UTF|檔案|路徑|二進位|超過|沒有可)/.test(
+          message,
+        )
+      )
         return fail(message);
       if (message.startsWith("CONFLICT_"))
         return fail("工作區已變更，請重新檢查：" + data.data.files[0]?.path);

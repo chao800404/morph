@@ -28,17 +28,51 @@ export function classify(path: string) {
   if (unsafe(path) || (exclusion && exclusion !== "binary-directory"))
     return null;
   if (checkThemeBinaryPath(path).ok) return "binary";
+  // A src/ SVG is text, as sync and the editor carry it (themeTextFilePathSchema).
+  // A compressed SVG is neither text nor a src/ binary: the plan lists it as skipped.
   if (
     path.startsWith("public/") ||
-    /^src\/.*\.(svgz?|png|jpe?g|webp|gif|avif|woff2?)$/i.test(path)
+    /^src\/.*\.(svgz|png|jpe?g|webp|gif|avif|woff2?)$/i.test(path)
   )
     return null;
   return "text";
 }
 
+/** Directories a Theme holds at its root; a zip of only one of them is not a wrapper. */
+const THEME_TOP_LEVEL_DIRECTORIES: ReadonlySet<string> = new Set([
+  "src",
+  "public",
+  "migrations",
+]);
+
 type Entry = { path: string; read: () => Promise<Uint8Array> };
 type Sized = { path: string; size: number };
 type Planned = Sized & (Entry | { content: string });
+/**
+ * Refuses replacing a workspace that holds the legacy manifest: the replace
+ * would delete it as a file the zip does not name, and no generic write may
+ * (`rejectLegacyManifestDeletion`); only the server-owned manifest migration
+ * removes it. Checked in the dry-run and again by the commit.
+ */
+export function refuseLegacyManifestReplace(paths: Iterable<string>) {
+  for (const path of paths)
+    if (themeSyncPathExclusion(path) === "legacy-manifest")
+      throw Error(
+        "工作區仍有舊版 " +
+          path +
+          "，匯入會刪除它。請先執行佈景主題資訊清單遷移，再匯入原始碼",
+      );
+}
+
+/**
+ * Text files one import may carry. The commit is one Worker invocation: each
+ * new text file is an R2 put (two calls when its blob already exists), each
+ * binary one verified R2 read, all against the 10,000 subrequests a Paid
+ * invocation has by default. With this cap the 5,000-file worst case stays
+ * near 7,000 (source-import-scale.integration.test.ts).
+ */
+export const MAX_IMPORT_TEXT_FILES = 2000;
+
 export function validateImport(files: Sized[]) {
   if (!files.length) throw Error("沒有可匯入的檔案");
   if (files.length > limits.maxFiles)
@@ -46,6 +80,7 @@ export function validateImport(files: Sized[]) {
   const seen = new Set<string>();
   const binaries: Sized[] = [];
   let text = 0,
+    textFiles = 0,
     binary = 0;
   for (const f of files) {
     const kind = classify(f.path);
@@ -56,7 +91,12 @@ export function validateImport(files: Sized[]) {
       binary += f.size;
       if (binary > limits.maxTotalBytes)
         throw Error("二進位檔案總量超過 1 GiB：" + f.path);
-    } else text += f.size;
+    } else {
+      text += f.size;
+      textFiles += 1;
+      if (textFiles > MAX_IMPORT_TEXT_FILES)
+        throw Error("超過 " + MAX_IMPORT_TEXT_FILES + " 個文字檔：" + f.path);
+    }
     // D1 stores source inline. Bound each row and the complete text payload.
     if (
       f.size >
@@ -86,8 +126,12 @@ export async function planImport(
   );
   const root = roots.size === 1 ? [...roots][0] : "";
   // A wrapper can have a localized name. Never strip traversal or a local-only directory.
+  // A lone src/, public/ or migrations/ is the Theme's own directory, not a
+  // wrapper, unless it holds the project's package.json.
   const strip =
     root &&
+    (!THEME_TOP_LEVEL_DIRECTORIES.has(root) ||
+      entries.some((e) => e.path === root + "/package.json")) &&
     root !== "." &&
     root !== ".." &&
     !/[\\:\0]/.test(root) &&

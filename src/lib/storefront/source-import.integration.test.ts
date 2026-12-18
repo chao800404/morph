@@ -132,6 +132,61 @@ it("imports a zip atomically and leaves the previous revision readable", async (
     version: 2,
   });
 }, 60000);
+it("refuses a batch that deletes and writes the same binary path, changing nothing", async () => {
+  const { d1ThemeSourceStore: store } =
+    await import("./storage/d1-theme-storage");
+  await db.d1
+    .prepare(
+      "INSERT INTO storefronts (id,sales_channel_id,name,status,created_at,updated_at) VALUES ('s3','channel3','Store','active','now','now')",
+    )
+    .run();
+  await db.d1
+    .prepare(
+      "INSERT INTO storefront_themes (id,storefront_id,name,status,source_generation,framework,created_at,updated_at) VALUES ('t3','s3','Theme','draft',1,'tanstack-start','now','now')",
+    )
+    .run();
+  const first = await store.stageBinaryFile({
+    path: "public/a.txt",
+    bytes: new TextEncoder().encode("first"),
+  });
+  const second = await store.stageBinaryFile({
+    path: "public/a.txt",
+    bytes: new TextEncoder().encode("second"),
+  });
+  await store.saveFilesBatch("s3", "t3", [], {
+    expectedSourceGeneration: 1,
+    binaryFiles: [
+      { path: "public/a.txt", digest: first.digest, expectMissing: true },
+    ],
+  });
+  const before = await store.getWorkspaceSnapshotWithGeneration("s3", "t3");
+  const existing = before!.entries.find((e) => e.path === "public/a.txt")!;
+  const deletion = {
+    path: "public/a.txt",
+    expectedFileId: existing.id,
+    expectedVersion: existing.version,
+  };
+  for (const rewrite of [
+    {
+      path: "public/a.txt",
+      digest: second.digest,
+      expectedFileId: existing.id,
+      expectedVersion: existing.version,
+    },
+    { path: "public/a.txt", digest: second.digest, expectMissing: true },
+  ]) {
+    await expect(
+      store.saveFilesBatch("s3", "t3", [], {
+        expectedSourceGeneration: before!.sourceGeneration,
+        deletions: [deletion],
+        binaryFiles: [rewrite],
+      }),
+    ).rejects.toThrow("INVALID_INPUT");
+  }
+  const after = await store.getWorkspaceSnapshotWithGeneration("s3", "t3");
+  expect(after?.sourceGeneration).toBe(before!.sourceGeneration);
+  expect(after?.entries).toEqual(before!.entries);
+}, 60000);
 it("can switch nearly a thousand public paths together under one generation", async () => {
   const { d1ThemeSourceStore: store } =
     await import("./storage/d1-theme-storage");

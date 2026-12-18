@@ -21,6 +21,7 @@ import {
   planImport,
   zipEntries,
   checkImportFramework,
+  refuseLegacyManifestReplace,
 } from "@/lib/storefront/source-import";
 import { importThemeSource } from "@/server/storefront/source-import.serverFn";
 import { listStorefrontThemeFiles } from "@/server/storefront/storefront-theme-files.serverFn";
@@ -32,19 +33,22 @@ type Plan = Awaited<ReturnType<typeof planImport>> & {
   replaced: string[];
 };
 
-async function stage(path: string, bytes: Uint8Array): Promise<string> {
+async function postBinary(
+  query: Record<string, string>,
+  contentType: string,
+  body: BodyInit,
+  what: string,
+): Promise<unknown> {
   const writer = getActiveEditorWriter();
   const res = await fetch(
-    THEME_BINARY_FILE_ENDPOINT +
-      "?" +
-      new URLSearchParams({ op: "stage-import", path }),
+    THEME_BINARY_FILE_ENDPOINT + "?" + new URLSearchParams(query),
     {
       method: "POST",
       headers: {
-        "content-type": "application/octet-stream",
+        "content-type": contentType,
         ...(writer ? { [EDITOR_WRITER_HEADER]: writer } : {}),
       },
-      body: new Uint8Array(bytes),
+      body,
     },
   );
   if (!res.ok) {
@@ -56,12 +60,44 @@ async function stage(path: string, bytes: Uint8Array): Promise<string> {
       status: res.status,
       error: failure?.error,
     });
-    if (refusal) throw new AuthFailure(refusal, "無法上傳：" + path);
-    throw Error("上傳失敗：" + path);
+    if (refusal) throw new AuthFailure(refusal, "無法上傳：" + what);
+    throw Error("上傳失敗：" + what);
   }
-  const result = (await res.json()) as { data?: { digest: string } };
-  if (!result.data?.digest) throw Error("無法確認上傳：" + path);
-  return result.data.digest;
+  return ((await res.json()) as { data?: unknown }).data;
+}
+
+async function stage(path: string, bytes: Uint8Array): Promise<string> {
+  const data = (await postBinary(
+    { op: "stage-import", path },
+    "application/octet-stream",
+    new Uint8Array(bytes),
+    path,
+  )) as { digest?: string } | undefined;
+  if (!data?.digest) throw Error("無法確認上傳：" + path);
+  return data.digest;
+}
+
+/**
+ * Which of these digests the server holds no bytes for (`op=missing`), so a
+ * retry after a stale generation or a failed commit uploads only those. The
+ * commit reads and checks every file's bytes again, uploaded now or not.
+ */
+async function missingDigests(digests: string[]): Promise<Set<string>> {
+  const data = (await postBinary(
+    { op: "missing" },
+    "application/json",
+    JSON.stringify({ digests }),
+    "檢查已上傳的檔案",
+  )) as { missing?: unknown } | undefined;
+  if (!Array.isArray(data?.missing)) throw Error("無法檢查已上傳的檔案");
+  return new Set(data.missing as string[]);
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
 }
 export function EditorSourceImport({
   storefrontId,
@@ -97,6 +133,7 @@ export function EditorSourceImport({
       const current = [...result.data.files, ...result.data.binaryFiles].map(
         (f) => f.path,
       );
+      refuseLegacyManifestReplace(current);
       const paths = new Set(next.files.map((f) => f.path));
       setPlan({
         ...next,
@@ -117,22 +154,43 @@ export function EditorSourceImport({
       const files: Array<
         { path: string; content: string } | { path: string; digest: string }
       > = [];
+      const binaries: Array<{
+        path: string;
+        digest: string;
+        read: () => Promise<Uint8Array>;
+      }> = [];
       for (const [i, f] of plan.files.entries()) {
+        if ("content" in f) {
+          files.push({ path: f.path, content: f.content });
+          continue;
+        }
         setBusy(
-          "準備檔案 " + (i + 1) + " / " + plan.files.length + "　" + f.path,
+          "計算檔案雜湊 " + (i + 1) + " / " + plan.files.length + "　" + f.path,
         );
-        files.push(
-          "content" in f
-            ? { path: f.path, content: f.content }
-            : {
-                path: f.path,
-                digest: await sendEditorWrite(
-                  { storefrontId, themeId },
-                  "theme",
-                  async () => stage(f.path, await f.read()),
-                ),
-              },
+        const digest = await sha256Hex(await f.read());
+        binaries.push({ path: f.path, digest, read: f.read });
+        files.push({ path: f.path, digest });
+      }
+      // Only bytes the server does not hold yet are sent: a retry after a
+      // failed commit uploads nothing it already has.
+      const missing = binaries.length
+        ? await sendEditorWrite({ storefrontId, themeId }, "theme", () =>
+            missingDigests([...new Set(binaries.map((b) => b.digest))]),
+          )
+        : new Set<string>();
+      const toUpload = binaries.filter((b) => missing.has(b.digest));
+      for (const [i, b] of toUpload.entries()) {
+        if (!missing.has(b.digest)) continue;
+        setBusy(
+          "上傳檔案 " + (i + 1) + " / " + toUpload.length + "　" + b.path,
         );
+        const staged = await sendEditorWrite(
+          { storefrontId, themeId },
+          "theme",
+          async () => stage(b.path, await b.read()),
+        );
+        if (staged !== b.digest) throw Error("檔案內容在上傳時改變：" + b.path);
+        missing.delete(b.digest);
       }
       setBusy("正在建立版本…");
       const result = await sendEditorWrite(
