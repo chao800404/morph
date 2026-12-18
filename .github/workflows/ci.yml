@@ -2187,7 +2187,7 @@ jobs:
       # it skips itself. Local container runs (Mac, emulated amd64, seven
       # samples): 3.6-4.1 min for the spec.
       - name: Run native publish container acceptance
-        timeout-minutes: 10
+        timeout-minutes: 15
         id: native_publish_run
         env:
           MORPH_E2E_TRANSPORT: cloudflare-sandbox
