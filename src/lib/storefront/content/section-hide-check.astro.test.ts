@@ -156,6 +156,33 @@ describe("publishing an Astro Theme's hidden sections (D3)", () => {
     );
   });
 
+  it("refuses, without asking for a retry, when Morph has no parser for the build's toolchain", async () => {
+    const judged = await judge(
+      [template("index", ["hero"])],
+      ASTRO_HIDE_GUARD_VERSION,
+      {
+        status: "unbound",
+        code: "toolchain-unsupported",
+        detail:
+          "Morph has no .astro parser for this build: it records no toolchain",
+      },
+    );
+    expect(judged.rebuild).toEqual([]);
+    expect(judged.unsupported).toMatchObject([
+      { sectionId: "hero", reason: "unsupported-shape" },
+    ]);
+    let message = "";
+    try {
+      assertPublishHiddenSections(judged);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(/^PUBLISH_HIDDEN_SECTION_UNSUPPORTED: /);
+    expect(message).not.toMatch(
+      /try again|publish again|in a moment|size limit/i,
+    );
+  });
+
   it("reads no source when nothing is hidden", async () => {
     await expect(judge([template("index", [])], null, null)).resolves.toEqual({
       unsupported: [],

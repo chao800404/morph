@@ -325,6 +325,11 @@ export async function findAstroPublishHiddenSectionProblems(args: {
     (file): file is B1SourceFile => typeof file.content === "string",
   );
   const planned = await planAstroHideGuards({ binding: args.binding, files });
+  if (!planned.ok && !planned.retryable) {
+    throw new Error(
+      `${PUBLISH_HIDDEN_SECTION_UNSUPPORTED}: Morph cannot read this Theme's pages (${planned.detail}), so it cannot confirm that its hidden sections would be left out of the live site. Show the sections again, or publish a build on a supported Astro version. The live site is unchanged.`,
+    );
+  }
   if (!planned.ok) {
     throw new Error(
       `${PUBLISH_HIDDEN_SECTION_UNSUPPORTED}: Morph cannot read this Theme's pages right now (${planned.detail}), so it cannot confirm that its hidden sections would be left out of the live site. Publish again in a moment. The live site is unchanged.`,

@@ -1030,6 +1030,29 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
       expect(ran).toBe(false);
     });
 
+    it("refuses without asking for a retry when the plan can never be made (no parser for the toolchain)", async () => {
+      seedAstro();
+      let ran = false;
+      const failed = await build(
+        astroService(async () => ({
+          ok: false,
+          retryable: false,
+          detail:
+            "Morph has no .astro parser for this build: it records no toolchain",
+        })),
+        () => {
+          ran = true;
+        },
+      );
+      expect(failed.status).toBe("failed");
+      expect(failed.errorMessage).toMatch(
+        /^ASTRO_HIDE_PLAN_UNSUPPORTED: .*records no toolchain/,
+      );
+      expect(failed.errorMessage).not.toMatch(/try again|in a moment/i);
+      expect(failed.diagnosticsJson).toMatchObject({ stage: "astro-hide-plan" });
+      expect(ran).toBe(false);
+    });
+
     it("refuses an Astro build on a service with no planner, never building it unguarded", async () => {
       seedAstro();
       let ran = false;

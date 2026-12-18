@@ -63,7 +63,7 @@ import {
 import { appendFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { editorShardArguments } from "./editor-e2e-shards.mjs";
 import {
   RECORD_PREVIEW_RUNTIME_VAR,
@@ -231,27 +231,36 @@ const ASTRO_PARSER_DIR = path.join(
 );
 /**
  * One per version, from the package's own configs
- * (`wrangler.compiler-<version>.jsonc`), with the Worker `name` each sets,
- * which is also its file name in the dev registry (contract.ts,
- * `astroParserWorkerName`).
+ * (`wrangler.compiler-<version>.jsonc`), each Worker named as contract.ts
+ * names it (`astroParserWorkerName`, also its file name in the dev
+ * registry). Read only by a run that asks for the parser
+ * (`WITH_ASTRO_PARSER`), once.
  */
-const ASTRO_PARSERS = readdirSync(ASTRO_PARSER_DIR)
-  .flatMap((name) => {
-    const version = /^wrangler\.compiler-(\d+\.\d+\.\d+)\.jsonc$/.exec(name)?.[1];
-    return version ? [version] : [];
-  })
-  .sort((a, b) => {
-    const pa = a.split(".").map(Number);
-    const pb = b.split(".").map(Number);
-    return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
-  })
-  .map((version, index) => ({
-    version,
-    config: path.join(ASTRO_PARSER_DIR, `wrangler.compiler-${version}.jsonc`),
-    worker: `morph-astro-parser-${version.split(".").join("-")}`,
-    port: ASTRO_PARSER_PORT + index,
-    inspectorPort: ASTRO_PARSER_INSPECTOR_PORT + index,
-  }));
+let astroParsersRead = null;
+async function astroParsers() {
+  if (astroParsersRead) return astroParsersRead;
+  const { astroParserWorkerName } = await import(
+    pathToFileURL(path.join(ASTRO_PARSER_DIR, "src", "contract.ts")).href
+  );
+  astroParsersRead = readdirSync(ASTRO_PARSER_DIR)
+    .flatMap((name) => {
+      const version = /^wrangler\.compiler-(\d+\.\d+\.\d+)\.jsonc$/.exec(name)?.[1];
+      return version ? [version] : [];
+    })
+    .sort((a, b) => {
+      const pa = a.split(".").map(Number);
+      const pb = b.split(".").map(Number);
+      return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
+    })
+    .map((version, index) => ({
+      version,
+      config: path.join(ASTRO_PARSER_DIR, `wrangler.compiler-${version}.jsonc`),
+      worker: astroParserWorkerName(version),
+      port: ASTRO_PARSER_PORT + index,
+      inspectorPort: ASTRO_PARSER_INSPECTOR_PORT + index,
+    }));
+  return astroParsersRead;
+}
 /** Core's DEV-only hook (src/server/dev/astro-parser-binding-check.ts). */
 const ASTRO_PARSER_CHECK_PATH = "/_morph/e2e/astro-parser-binding-check";
 /** How long a `binding-failed` from Core is waited out after the parser is up. */
@@ -1257,12 +1266,13 @@ async function startAstroParser(report) {
       to: `${report}.astro-parser.log`,
     });
   }
-  if (ASTRO_PARSERS.length === 0) {
+  const parsersToRun = await astroParsers();
+  if (parsersToRun.length === 0) {
     throw new Error(
       `ASTRO_PARSER_NOT_FOUND: ${ASTRO_PARSER_DIR} has no wrangler.compiler-<version>.jsonc.`,
     );
   }
-  const running = ASTRO_PARSERS.map((parser) => {
+  const running = parsersToRun.map((parser) => {
     const args = [
       "wrangler",
       "dev",
@@ -1348,7 +1358,7 @@ async function confirmAstroParserBinding(report) {
     if (status === 200) {
       const parsers = JSON.parse(body).parsers ?? [];
       const byVersion = new Map(parsers.map((entry) => [entry.compiler, entry]));
-      const pending = ASTRO_PARSERS.map(({ version }) => ({
+      const pending = (await astroParsers()).map(({ version }) => ({
         version,
         entry: byVersion.get(version),
       })).filter(({ entry }) => entry?.outcome?.status !== "confirmed");
@@ -1981,13 +1991,14 @@ async function main() {
     );
   }
   if (WITH_ASTRO_PARSER) {
-    for (const port of ASTRO_PARSERS.flatMap((parser) => [
+    const parsersToRun = await astroParsers();
+    for (const port of parsersToRun.flatMap((parser) => [
       parser.port,
       parser.inspectorPort,
     ])) {
       if (await portInUse(port)) {
         throw new Error(
-          `ASTRO_PARSER_PORT_IN_USE: something already listens on ${port}. Stop it, or set MORPH_E2E_ASTRO_PARSER_PORT and MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT to the first of ${ASTRO_PARSERS.length} free ports each.`,
+          `ASTRO_PARSER_PORT_IN_USE: something already listens on ${port}. Stop it, or set MORPH_E2E_ASTRO_PARSER_PORT and MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT to the first of ${parsersToRun.length} free ports each.`,
         );
       }
     }

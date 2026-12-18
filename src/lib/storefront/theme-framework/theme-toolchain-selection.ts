@@ -81,6 +81,26 @@ function newestWithSetup(
   );
 }
 
+/**
+ * The `astro` version a Theme's `package-lock.json` installs, or null when
+ * the files have no lockfile naming one.
+ */
+export function lockedAstroVersion(
+  files: readonly SelectionFile[],
+): string | null {
+  const lock = parseObject(
+    files.find((file) => file.path === "package-lock.json")?.content,
+  );
+  const locked = record(record(lock?.packages)["node_modules/astro"]).version;
+  return typeof locked === "string" ? locked : null;
+}
+
+/** Whether two Astro versions share a minor (`7.5.2` and `7.5.0`). */
+export function sameAstroMinor(a: string, b: string): boolean {
+  const minor = minorOf(a);
+  return minor !== null && minor === minorOf(b);
+}
+
 function selectAstroToolchain(
   files: readonly SelectionFile[],
   candidates: readonly ThemeToolchain[],

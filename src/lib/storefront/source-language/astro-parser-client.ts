@@ -45,7 +45,11 @@ import {
   type AstroParserErrorCode,
 } from "@morph/astro-parser-worker/contract";
 
-import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
+import {
+  lockedAstroVersion,
+  sameAstroMinor,
+  selectThemeToolchain,
+} from "../theme-framework/theme-toolchain-selection";
 import {
   themeToolchainById,
   unregisteredToolchainRefusal,
@@ -200,12 +204,27 @@ export function astroParserForToolchainId(
  * from these files by `selectThemeToolchain`, as a new build and a Live
  * Preview of the same files choose it. `files` must be the whole snapshot
  * the call reads (its package.json and package-lock.json decide).
+ *
+ * Stricter than the selection in one case: a lockfile that installs an
+ * `astro` minor with no toolchain of its own. The selection then names the
+ * nearest toolchain, for the install to refuse; its compiler is not the one
+ * that Astro compiles with, so the parser is `toolchain-unsupported`.
  */
 export function astroParserForFiles(
   env: unknown,
   files: readonly Readonly<{ path: string; content?: unknown }>[],
 ): AstroParserBinding {
-  return astroParserForToolchain(env, selectThemeToolchain("astro", files));
+  const toolchain = selectThemeToolchain("astro", files);
+  const locked = lockedAstroVersion(files);
+  const toolchainAstro = toolchain.directDependencies.astro ?? "";
+  if (locked !== null && !sameAstroMinor(locked, toolchainAstro)) {
+    return {
+      status: "unbound",
+      code: "toolchain-unsupported",
+      detail: `Morph has no .astro parser for this Theme: its package-lock.json installs astro ${locked}, and no registered Astro toolchain is on that minor`,
+    };
+  }
+  return astroParserForToolchain(env, toolchain);
 }
 
 /**

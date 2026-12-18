@@ -435,6 +435,81 @@ describe("the binding view of an Astro page (readRouteBindings)", () => {
     });
   });
 
+  describe("for a Theme whose lockfile installs Astro 7.5", () => {
+    let parser060: CoreAstroParser;
+    beforeAll(async () => {
+      parser060 = await startCoreAstroParser("0.6.0");
+    }, 60_000);
+    afterAll(() => parser060?.dispose());
+
+    const lockFiles = (astro: string) => [
+      {
+        path: "package.json",
+        content: JSON.stringify({ dependencies: { astro } }),
+      },
+      {
+        path: "package-lock.json",
+        content: JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { dependencies: { astro } },
+            "node_modules/astro": { version: astro },
+          },
+        }),
+      },
+    ];
+
+    it("reads it through the 0.6.0 parser's binding, never 0.5.1's", async () => {
+      expect(parser.bindingName).toBe("ASTRO_PARSER_0_5_1");
+      seedFiles(THEME, STOREFRONT, lockFiles("7.5.2"));
+      const calls = { "0.5.1": 0, "0.6.0": 0 };
+      mock.env.ASTRO_PARSER_0_5_1 = {
+        fetch: () => {
+          calls["0.5.1"] += 1;
+          throw new Error("the 0.5.1 parser must not be asked");
+        },
+      };
+      mock.env.ASTRO_PARSER_0_6_0 = {
+        fetch: (input: string, init: RequestInit) => {
+          calls["0.6.0"] += 1;
+          return parser060.binding.fetch(input, init);
+        },
+      };
+      const result = await read();
+      expect(result).toMatchObject({
+        status: "view",
+        view: { routeFile: INDEX, status: { kind: "confirmed" } },
+      });
+      expect(calls["0.5.1"]).toBe(0);
+      expect(calls["0.6.0"]).toBeGreaterThan(0);
+    });
+
+    it("refuses an Astro minor with no toolchain, asking neither parser", async () => {
+      seedFiles(THEME, STOREFRONT, lockFiles("7.6.1"));
+      const asked: string[] = [];
+      for (const name of ["ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0"])
+        mock.env[name] = {
+          fetch: () => {
+            asked.push(name);
+            throw new Error(`${name} must not be asked`);
+          },
+        };
+      const result = await read();
+      expect(result).toMatchObject({
+        status: "view",
+        view: {
+          status: {
+            kind: "refused",
+            class: "capability-limit",
+            reason: "parser-toolchain-unsupported",
+          },
+          instances: [],
+        },
+      });
+      expect(asked).toEqual([]);
+    });
+  });
+
   it("refuses with the parser's class when the environment has no parser", async () => {
     delete mock.env[parser.bindingName];
     const result = await read();

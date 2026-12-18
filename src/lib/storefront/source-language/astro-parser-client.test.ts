@@ -138,6 +138,38 @@ describe("choosing the parser from the Theme's toolchain", () => {
       expect(chosen.fetcher).toBe(env.ASTRO_PARSER_0_6_0);
   });
 
+  it.each([
+    ["a later minor (newest fallback)", "7.6.1"],
+    ["an earlier minor (baseline fallback)", "7.3.5"],
+  ])(
+    "refuses a Theme whose lockfile installs an Astro with no toolchain of its own: %s",
+    (_label, astro) => {
+      const env = envWith("ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0");
+      const chosen = astroParserForFiles(env, [
+        {
+          path: "package.json",
+          content: JSON.stringify({ dependencies: { astro } }),
+        },
+        {
+          path: "package-lock.json",
+          content: JSON.stringify({
+            lockfileVersion: 3,
+            packages: {
+              "": { dependencies: { astro } },
+              "node_modules/astro": { version: astro },
+            },
+          }),
+        },
+      ]);
+      expect(chosen).toMatchObject({
+        status: "unbound",
+        code: "toolchain-unsupported",
+      });
+      if (chosen.status === "unbound")
+        expect(chosen.detail).toContain(`astro ${astro}`);
+    },
+  );
+
   it("never falls back to another version's binding", () => {
     const chosen = astroParserForToolchain(
       envWith("ASTRO_PARSER_0_6_0", "ASTRO_PARSER"),

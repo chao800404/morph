@@ -144,6 +144,11 @@ function parserRefusalDetail(
   }>,
 ): string {
   if (outcome.class === "author-syntax") return outcome.detail;
+  // Core's own refusal, before any call: nothing internal to hide, and not
+  // a size limit.
+  if (outcome.reason === "parser-toolchain-unsupported") {
+    return "Morph has no .astro parser for this Theme's Astro version; edit it in Code mode";
+  }
   console.warn(
     `[astro-route] parser refused ${path} (${outcome.reason}): ${outcome.detail}`,
   );

@@ -158,6 +158,12 @@ export class ThemeBuildService {
         error instanceof Error ? error.message : String(error),
       );
     }
+    if (!result.ok && !result.retryable) {
+      return {
+        ok: false,
+        message: `ASTRO_HIDE_PLAN_UNSUPPORTED: Morph cannot plan this Theme's hidden sections (${result.detail}). Building again will not change this; the Theme's Astro version needs a toolchain Morph supports.`,
+      };
+    }
     if (!result.ok) return unavailable(result.detail);
     const paths = new Set(files.map((file) => file.path));
     for (const path of result.guarded.keys()) {

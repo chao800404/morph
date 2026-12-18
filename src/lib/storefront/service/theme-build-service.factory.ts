@@ -103,6 +103,13 @@ export function createServerThemeBuildService(options?: {
     // the compiler the build's recorded toolchain compiles with.
     async (files, build) => {
       const binding = astroParserForToolchainId(env, build.toolchainId);
+      // No parser for this toolchain at all: nothing to retry.
+      if (
+        binding.status === "unbound" &&
+        binding.code === "toolchain-unsupported"
+      ) {
+        return { ok: false, retryable: false, detail: binding.detail };
+      }
       await validateStaticSources(binding, files);
       return planAstroHideGuards({ binding, files });
     },

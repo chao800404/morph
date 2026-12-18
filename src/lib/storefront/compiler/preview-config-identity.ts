@@ -1,3 +1,5 @@
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
+import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
 import {
   isThemePreviewRestartPath,
   isThemeStartConfigPath,
@@ -26,6 +28,15 @@ import {
  * the native build is on. A Theme without one (every Starter) is the same
  * identity whatever the switch says, so turning it off or on never refuses
  * a Starter's sync.
+ *
+ * For files that choose an Astro toolchain other than the baseline (their
+ * package-lock.json, package.json or cloudflare.config.ts), the identity
+ * also names that toolchain. The preview server lays its toolchain out at
+ * start, and a sync plans with the `.astro` parser of the toolchain its
+ * files choose: a save that moves the Theme to another toolchain is then a
+ * different identity, refused by the running instance, never planned with
+ * one compiler and served by another. Files on the baseline toolchain (a
+ * Start Theme among them) keep the identity they had.
  *
  * Integrity, not a boundary: the ledger lives in the container (or the
  * sidecar), and nothing Core authorizes is decided by it.
@@ -79,24 +90,49 @@ export async function previewConfigIdentity(
   files: Iterable<Readonly<{ path: string; content?: unknown }>>,
   nativeStartBuild: boolean,
 ): Promise<string> {
-  const config = [...files]
-    .map((file) => ({ path: file.path.replace(/\\/g, "/"), content: file.content }))
+  const all = [...files].map((file) => ({
+    path: file.path.replace(/\\/g, "/"),
+    content: file.content,
+  }));
+  const config = all
     .filter(
       (file): file is { path: string; content: string } =>
         isThemePreviewRestartPath(file.path) && typeof file.content === "string",
     )
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  if (config.length === 0) return "managed:none";
+  const toolchain = astroToolchainSuffix(all);
+  if (config.length === 0) return `managed:none${toolchain}`;
   const ownConfig = config.some((file) => isThemeStartConfigPath(file.path));
   const mode = ownConfig ? (nativeStartBuild ? "native" : "refused") : "managed";
   const digest = await sha256Hex(
     JSON.stringify(config.map((file) => [file.path, file.content])),
   );
-  return `${mode}:${digest}`;
+  return `${mode}:${digest}${toolchain}`;
 }
 
-/** The restart files a content sync reads to state its identity. */
+/** The files that choose an Astro toolchain (theme-toolchain-selection.ts). */
+const ASTRO_TOOLCHAIN_PATHS = [
+  "package.json",
+  "package-lock.json",
+  "cloudflare.config.ts",
+] as const;
+
+/** `:astro-7.5…` for files choosing a non-baseline Astro toolchain, else "". */
+function astroToolchainSuffix(
+  files: readonly Readonly<{ path: string; content: unknown }>[],
+): string {
+  const chosen = selectThemeToolchain("astro", files);
+  return chosen.id === themeToolchainForFramework("astro").id
+    ? ""
+    : `:${chosen.id}`;
+}
+
+/**
+ * The files a content sync reads to state its identity: the restart files
+ * and the files that choose the Astro toolchain.
+ */
 export const PREVIEW_CONFIG_PATHS: readonly string[] = [
+  ...ASTRO_TOOLCHAIN_PATHS,
   "vite.config.ts",
   "vite.config.js",
   "vite.config.mjs",

@@ -73,7 +73,10 @@ export type AstroHidePlanResult =
       /** Per route path, per section: why it is not guarded. */
       refusals: ReadonlyMap<string, ReadonlyMap<string, AstroHidePlanRefusal>>;
     }>
-  | Readonly<{ ok: false; retryable: true; detail: string }>;
+  /** The parser could not answer now: the same files may plan later. */
+  | Readonly<{ ok: false; retryable: true; detail: string }>
+  /** These files can never be planned here (no parser for the toolchain). */
+  | Readonly<{ ok: false; retryable: false; detail: string }>;
 
 /**
  * How a build service asks for the plan of one source snapshot, built on the
