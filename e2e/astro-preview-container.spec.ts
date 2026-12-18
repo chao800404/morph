@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
@@ -323,6 +324,7 @@ test.describe("an Astro site's Live Preview in the container (A6c)", () => {
     );
 
     // The list is the Astro site's own pages, not the Starter's Start routes.
+    await openPagesPanel(page);
     const pages = page.getByRole("list", { name: "Theme pages" });
     await pages.getByRole("button", { name: NAV_ROUTE, exact: true }).click();
 

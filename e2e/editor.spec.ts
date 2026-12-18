@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { expect, test, type Page } from "@playwright/test";
 
 import {
@@ -76,6 +77,7 @@ test.describe("visual editor", () => {
     });
 
     const removeTestPages = async () => {
+      await openPagesPanel(page);
       const deleteButtons = page.getByRole("button", {
         name: /^Delete page \/e2e-page-/,
       });
@@ -155,6 +157,7 @@ test.describe("visual editor", () => {
         .locator("[data-storefront-section-id]")
         .count();
 
+      await page.getByRole("button", { name: "區塊", exact: true }).click();
       const addSection = page.getByRole("button", {
         name: "Add section",
         exact: true,

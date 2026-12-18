@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
@@ -474,6 +475,7 @@ test.describe("Start preview content sync on the container transport", () => {
     const ownPage = `main[data-morph-source-file="${marker}"]`;
 
     // ---- add ----
+    await openPagesPanel(page);
     await page.getByRole("button", { name: "Add page", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Path").fill(routePath);
@@ -544,6 +546,7 @@ test.describe("Start preview content sync on the container transport", () => {
     const marker2 = `src/routes/${slug2}.tsx`;
     const ownPage2 = `main[data-morph-source-file="${marker2}"]`;
 
+    await openPagesPanel(page);
     await page.getByRole("button", { name: "Add page", exact: true }).click();
     const dialog2 = page.getByRole("dialog");
     await dialog2.getByLabel("Path").fill(routePath2);
@@ -1209,6 +1212,7 @@ test.describe("Start preview content sync on the container transport", () => {
 
     /** Deletes this test's pages; the container preview keeps its frame. */
     const removeTestPages = async () => {
+      await openPagesPanel(page);
       const deleteButtons = page.getByRole("button", {
         name: /^Delete page \/e2e-early-/,
       });

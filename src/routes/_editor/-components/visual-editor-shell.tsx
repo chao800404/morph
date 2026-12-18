@@ -187,6 +187,8 @@ import {
   siteMigrationConfirmRequest,
   type SiteMigrationConfirmRequest,
 } from "./editor-site-migration-confirm";
+import { EditorPanelRail, type RailPanel } from "./editor-panel-rail";
+import { EditorPagesSearch } from "./editor-pages-search";
 import { usePanelResize } from "./use-panel-resize";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1793,15 +1795,21 @@ export function VisualEditorShell({
   // `usePanelResize` for why that matters here specifically.
   const designSurfaceRef = useRef<HTMLDivElement>(null);
 
+  const [railPanel, setRailPanel] = useState<RailPanel>("sections");
+  const [railExpanded, setRailExpanded] = useState(true);
   const leftPanelResize = usePanelResize({
-    initialWidth: context.panelWidths?.left ?? DEFAULT_LEFT_PANEL_WIDTH,
-    defaultWidth: DEFAULT_LEFT_PANEL_WIDTH,
+    userKey: currentUser?.id ?? "",
+    initialWidth: DEFAULT_LEFT_PANEL_WIDTH,
+    defaultWidth: railPanel === "ai" ? 380 : DEFAULT_LEFT_PANEL_WIDTH,
     minWidth: MIN_LEFT_PANEL_WIDTH,
     maxWidth: MAX_LEFT_PANEL_WIDTH,
     edge: "left",
     cssVariable: LEFT_PANEL_WIDTH_VARIABLE,
     surfaceRef: designSurfaceRef,
-    storageKey: "morph:editor-left-panel-width",
+    storageKey:
+      railPanel === "ai"
+        ? "morph:editor-agent-width"
+        : "morph:editor-left-panel-width",
   });
 
   const rightPanelResize = usePanelResize({
@@ -24882,6 +24890,7 @@ export function VisualEditorShell({
   }, [isCommentMode, activeGroupId, commentGroups, applyPreviewWidth]);
 
   const handleExitCommentMode = useCallback(() => {
+    setRailPanel(current=>current==="comments"?"sections":current);
     setIsCommentMode(false);
     setDraftCommentPin(null);
     setActiveCommentThreadId(null);
@@ -24890,6 +24899,35 @@ export function VisualEditorShell({
     applyPreviewWidth(restoredWidth, true);
     setIsWidthLocked(false);
   }, [applyPreviewWidth]);
+
+  function changeCommentMode(enabled: boolean) {
+    setRailPanel(enabled ? "comments" : "sections");
+    setRailExpanded(true);
+
+    autoEnabledSelectionForStylesRef.current = false;
+    if (enabled) {
+      setIsCommentMode(true);
+      setIsSelectionMode(false);
+      if (commentGroups.length > 0) {
+        const targetGroupId = activeGroupId ?? commentGroups[0].id;
+        const targetGroup =
+          commentGroups.find((g) => g.id === targetGroupId) ?? commentGroups[0];
+        if (targetGroup && targetGroup.viewportWidth > 0) {
+          applyPreviewWidth(targetGroup.viewportWidth, true);
+          setIsWidthLocked(true);
+        }
+      }
+    } else {
+      handleExitCommentMode();
+    }
+  }
+  function selectRail(panel: RailPanel) {
+    if ((panel === "comments") !== isCommentMode)
+      changeCommentMode(panel === "comments");
+    if (panel === "ai") setIsSelectionMode(true);
+    setRailPanel(panel);
+    setRailExpanded(true);
+  }
 
   const handleResizePointerDown = useCallback(
     (edge: "left" | "right") => (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -26186,8 +26224,14 @@ export function VisualEditorShell({
           } as React.CSSProperties
         }
       >
+        <EditorPanelRail active={railPanel} enabled={editorMode==="design"&&!editorLock} expanded={railExpanded} onSelect={selectRail} onToggle={()=>setRailExpanded(open=>!open)}/>
+        <div className={cn("relative min-h-0 shrink-0 max-md:hidden",!railExpanded&&"hidden")} style={LEFT_PANEL_STYLE}>
+        {railPanel==="settings"&&<div className="flex h-full flex-col gap-3 border-r bg-component p-3"><h2>設定</h2>
+          <Button variant="outline" onClick={leftPanelResize.handlers.onDoubleClick}>重設左欄寬度</Button>
+          <Button variant="outline" onClick={()=>setRailExpanded(false)}>收合左欄</Button></div>}
         <EditorSectionsPanel
-          style={LEFT_PANEL_STYLE}
+          railPanel={railPanel==="pages"?"pages":"sections"}
+          className={cn("h-full w-full",railPanel!=="pages"&&railPanel!=="sections"&&"hidden")}
           documentPresentationReady={sectionPresentationReady}
           documentPresentationPausedReason={
             presentationCannotConfirm
@@ -26283,7 +26327,9 @@ export function VisualEditorShell({
           }
         />
 
+        </div>
         {/* Left Panel Resizer */}
+        {railExpanded && (
         <div
           role="separator"
           aria-label="Resize sections panel"
@@ -26297,9 +26343,18 @@ export function VisualEditorShell({
           title="Drag to resize sections panel. Arrow keys adjust, Home/End jump to the limits, double-click resets."
         >
           <div className="h-8 w-1 rounded-full bg-border group-hover:bg-primary group-active:bg-primary transition-colors" />
-        </div>
+        </div>)}
 
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:hidden">
+          {editorMode==="design" && !editorLock && <div className="flex h-9 shrink-0 items-center border-b bg-component px-2">
+            <EditorPagesSearch
+              siteName={context.storefront.name}
+              currentPath={search.routePath || "/"}
+              routes={themeRouteRegistry.routes.filter(route=>route.kind==="route"&&!isThemeEndpointRoute(route)&&!(documentNavigation&&route.dynamic)&&!pendingPageMutations.some(m=>m.kind==="deleting"&&m.sourcePath===route.sourcePath))}
+              onOpenRoute={handleOpenThemeRoute}
+              onPrefetchRoute={handlePrefetchThemeRoute}
+            />
+          </div>}
           <div
             ref={canvasViewportRef}
             className="relative min-h-0 flex-1 touch-none select-none overflow-hidden cursor-grab data-[panning=true]:cursor-grabbing"
@@ -26896,25 +26951,7 @@ export function VisualEditorShell({
                 : null
             }
             isCommentMode={isCommentMode}
-            onCommentModeChange={(enabled) => {
-              autoEnabledSelectionForStylesRef.current = false;
-              if (enabled) {
-                setIsCommentMode(true);
-                setIsSelectionMode(false);
-                if (commentGroups.length > 0) {
-                  const targetGroupId = activeGroupId ?? commentGroups[0].id;
-                  const targetGroup =
-                    commentGroups.find((g) => g.id === targetGroupId) ??
-                    commentGroups[0];
-                  if (targetGroup && targetGroup.viewportWidth > 0) {
-                    applyPreviewWidth(targetGroup.viewportWidth, true);
-                    setIsWidthLocked(true);
-                  }
-                }
-              } else {
-                handleExitCommentMode();
-              }
-            }}
+            onCommentModeChange={changeCommentMode}
             onRefresh={retryLivePreview}
           />
         </main>

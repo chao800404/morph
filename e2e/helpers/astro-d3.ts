@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./panel-rail";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -150,6 +151,7 @@ export const pageListName = (routePath: string) =>
 
 /** Switches the editor to another page from the Theme's page list. */
 export async function openPageFromList(page: Page, routePath: string) {
+  await openPagesPanel(page);
   const pages = page.getByRole("list", { name: "Theme pages" });
   await pages
     .getByRole("button", { name: pageListName(routePath), exact: true })
