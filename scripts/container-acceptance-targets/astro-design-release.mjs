@@ -9,7 +9,7 @@
  * published, then release 2 served with the sibling's draft still off; a
  * rollback naming a stale active release refused, the real one serving
  * release 1 again; and the editor reloading after it with every draft
- * intact. All four must run, once each, and pass with zero skip and zero
+ * intact. The canvas case and these four must run, once each, and pass with zero skip and zero
  * retry.
  *
  * `node scripts/check-container-acceptance.mjs <report> <this module>`
@@ -22,6 +22,7 @@ export const TARGET = Object.freeze({
   file: "astro-design-release-acceptance.spec.ts",
   titles: Object.freeze(
     [
+      "Canvas and Device preserve the native viewport and follow the active scroller",
       "release 1: the home title edited in the Inspector through Design and published, and the public home shows it",
       "release 2: a sibling page's draft stays unpublished, the home's draft stays off the public site until published, then the public home shows release 2",
       "rollback to release 1: a stale expectedActiveReleaseId is refused, then the public site is back to release 1",

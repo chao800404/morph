@@ -1,3 +1,4 @@
+import { startLab, checkCanvasLab } from "./helpers/canvas-lab";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -43,6 +44,7 @@ const scope = EDITOR_PATH ? themeScopeFromEditorPath(EDITOR_PATH) : null;
 const START_PREVIEW = process.env.MORPH_E2E_PREVIEW_RUNTIME === "start";
 const ALL_FILES = [
   ...NATIVE_COMPAT_FILES,
+  startLab,
   ...NATIVE_COMPAT_COOKIE_HELPER_FILES,
   ...(START_PREVIEW ? NATIVE_COMPAT_SERVER_HELPER_FILES : []),
 ];
@@ -159,6 +161,11 @@ test.describe("TanStack Start in the Live Preview", () => {
     const removed = await removeThemeFiles(page, scope!, FILE_PATHS);
     expect(removed.success, JSON.stringify(removed)).toBe(true);
     await page.context().close();
+  });
+
+  test("Canvas and Device preserve the native viewport and follow the active scroller", async ({ page }) => {
+    await openRoute(page, "/canvas-lab");
+    await checkCanvasLab(page);
   });
 
   test("runs a route loader in the browser", async ({ page }) => {

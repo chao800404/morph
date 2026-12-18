@@ -1,3 +1,4 @@
+import { astroLab, checkCanvasLab } from "./helpers/canvas-lab";
 import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
@@ -141,10 +142,11 @@ test.describe("Astro Design edits published and rolled back (D3 rows 21-24)", ()
         { path: "astro.config.mjs", content: astroConfig() },
         { path: D3_HERO_PATH, content: D3_HERO },
         { path: D3_HERO_FIELDS_PATH, content: d3HeroFields() },
+        astroLab,
         { path: "src/pages/index.astro", content: d3ReleaseHomePage() },
         { path: "src/pages/about.astro", content: d3ReleaseAboutPage() },
       ],
-      { "/": home, "/about": about },
+      { "/": home, "/about": about, "/canvas-lab": { sections: [] } },
     );
     const page = await signedInPage(browser);
     try {
@@ -184,6 +186,11 @@ test.describe("Astro Design edits published and rolled back (D3 rows 21-24)", ()
       }
     }
     await theme?.tearDown(browser);
+  });
+
+  test("Canvas and Device preserve the native viewport and follow the active scroller", async ({ page }) => {
+    await openEditorAt(page, theme!.editorPath("/canvas-lab"));
+    await checkCanvasLab(page);
   });
 
   test("release 1: the home title edited in the Inspector through Design and published, and the public home shows it", async ({
