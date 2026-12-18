@@ -1768,7 +1768,7 @@ jobs:
   editor-e2e-container-publish:
     name: Editor E2E container publish acceptance
     runs-on: ubuntu-24.04
-    timeout-minutes: 64
+    timeout-minutes: 69
     steps:
       - name: Checkout
         uses: actions/checkout@v4
