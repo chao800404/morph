@@ -21,9 +21,13 @@ export function useViewportCanvas(
   const [layout, setLayout] = useState<{
     active: boolean;
     legacy: boolean;
+    timedOut?: boolean;
     root?: PreviewScrollMetrics["root"];
     height: number;
   }>({ active: false, legacy: false, height: 0 });
+  // What was last set, to skip repeats. Reset with the layout on a new key:
+  // an old bridge reports the same legacy state again after a reload.
+  const last = useRef("");
   const outer = useRef<HTMLDivElement>(null),
     spacer = useRef<HTMLDivElement>(null),
     pins = useRef<HTMLDivElement>(null);
@@ -50,7 +54,6 @@ export function useViewportCanvas(
     sender.current = send;
   }, [send]);
   const session = useMemo(() => {
-    let last = "";
     const instance = createCanvasSession(
       (message) => sender.current(message),
       (m) => {
@@ -58,12 +61,13 @@ export function useViewportCanvas(
         const next = {
           active: instance.active,
           legacy: instance.legacy,
+          ...(instance.timedOut ? { timedOut: true } : {}),
           root: m?.root,
           height: m?.scrollHeight ?? 0,
         };
         const id = JSON.stringify(next);
-        if (id !== last) {
-          last = id;
+        if (id !== last.current) {
+          last.current = id;
           setLayout(next);
         }
       },
@@ -71,6 +75,7 @@ export function useViewportCanvas(
     return instance;
   }, [sync]);
   useLayoutEffect(() => {
+    last.current = "";
     setLayout({ active: false, legacy: false, height: 0 });
     return () => session.dispose();
   }, [session, key]);

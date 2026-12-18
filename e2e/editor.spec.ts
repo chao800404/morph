@@ -267,9 +267,54 @@ test.describe("visual editor", () => {
   test("the preview fills the viewport and the canvas spans the rendered page", async ({ page }) => {
     await openEditor(page);
     await expect.poll(async () => {
-      const { rangeHeight, contentHeight, viewportError } = await canvasSize(page);
-      return Math.max(viewportError, Math.abs(rangeHeight - contentHeight));
+      const { rangeHeight, contentHeight, pageHeight, viewportError } =
+        await canvasSize(page);
+      // The rendered root is measured apart from the bridge's own report.
+      return Math.max(
+        viewportError,
+        Math.abs(rangeHeight - contentHeight),
+        Math.abs(rangeHeight - pageHeight),
+      );
     }, { timeout: 30_000 }).toBeLessThan(4);
+  });
+
+  test("Canvas margin input scrolls the page; Device margin input moves the canvas", async ({
+    page,
+  }) => {
+    await openEditor(page);
+    const canvas = page.getByRole("region", {
+      name: /^Storefront preview canvas/,
+    });
+    const viewport = page.locator("[data-viewport-mode]");
+    await expect(viewport).toHaveAttribute("data-viewport-mode", "canvas");
+    const site = previewFrame(page).locator("body");
+    const siteY = () => site.evaluate(() => Math.round(scrollY));
+    const canvasY = () =>
+      canvas.evaluate((el) => el.style.getPropertyValue("--morph-canvas-y"));
+    // A wheel over the canvas outside the frame: the frame would take a
+    // real wheel over itself natively.
+    const marginWheel = () =>
+      viewport.evaluate((el) =>
+        el.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: 150, bubbles: true, cancelable: true }),
+        ),
+      );
+    await expect.poll(siteY).toBe(0);
+
+    await page.getByRole("button", { name: "Device", exact: true }).click();
+    await expect(viewport).toHaveAttribute("data-viewport-mode", "device");
+    const before = await canvasY();
+    await marginWheel();
+    await expect.poll(canvasY).not.toBe(before);
+    await canvas.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.waitForTimeout(250);
+    expect(await siteY(), "Device: the page is not scrolled from outside").toBe(0);
+
+    await page.getByRole("button", { name: "Canvas", exact: true }).click();
+    await expect(viewport).toHaveAttribute("data-viewport-mode", "canvas");
+    await marginWheel();
+    await expect.poll(siteY).toBeGreaterThan(0);
   });
 
   test("the canvas range shrinks without resizing the viewport", async ({ page }) => {
@@ -318,6 +363,7 @@ test.describe("visual editor", () => {
         "the canvas kept the height of a section that is no longer rendered",
       ).toBeLessThan(before.rangeHeight);
       expect(Math.abs(after.rangeHeight - after.contentHeight)).toBeLessThan(4);
+      expect(Math.abs(after.rangeHeight - after.pageHeight)).toBeLessThan(4);
     } finally {
       const show = page.getByRole("button", {
         name: `Show section ${hidden}`,
@@ -666,7 +712,12 @@ async function settleAfterWrite(page: Page, expectedDepth: number) {
   );
 }
 
-/** Reads a measurement repeatedly until two consecutive reads agree. */
+/**
+ * The editor's outer range, in editor pixels, beside two page measurements
+ * mapped through the frame's scale: the document's scroll range (what the
+ * bridge reports) and, independently of the bridge, how far the rendered
+ * storefront root extends below the viewport.
+ */
 async function canvasSize(page: Page) {
   const canvas = page.locator('[data-viewport-mode="canvas"]');
   const box = await canvas.evaluate(el => ({
@@ -674,27 +725,43 @@ async function canvasSize(page: Page) {
     height: el.clientHeight,
     frame: el.querySelector("iframe")!.getBoundingClientRect().height,
   }));
-  const doc = await previewFrame(page).locator("body").evaluate(() => ({
-    height: innerHeight,
-    range: document.scrollingElement!.scrollHeight - innerHeight,
-  }));
+  const doc = await previewFrame(page)
+    .locator("[data-storefront-preview-root]")
+    .evaluate((root) => {
+      const rect = root.getBoundingClientRect();
+      const top = rect.top + scrollY;
+      return {
+        height: innerHeight,
+        range: document.scrollingElement!.scrollHeight - innerHeight,
+        rootRange: Math.max(
+          0,
+          Math.max(rect.bottom + scrollY, top + root.scrollHeight) - innerHeight,
+        ),
+      };
+    });
   return {
     rangeHeight: box.rangeHeight,
     contentHeight: doc.range * box.frame / doc.height,
+    pageHeight: doc.rootRange * box.frame / doc.height,
     viewportError: Math.abs(box.frame - box.height),
   };
 }
 
+/** Reads a measurement repeatedly until two consecutive reads agree. */
 async function settleHeight(
   page: Page,
-  measure: () => Promise<{ rangeHeight: number; contentHeight: number }>,
+  measure: () => Promise<{
+    rangeHeight: number;
+    contentHeight: number;
+    pageHeight: number;
+  }>,
 ) {
   let previous = "";
   let latest = await measure();
   for (let attempt = 0; attempt < 25; attempt += 1) {
     await page.waitForTimeout(600);
     latest = await measure();
-    const now = `${latest.rangeHeight}/${latest.contentHeight}`;
+    const now = `${latest.rangeHeight}/${latest.contentHeight}/${latest.pageHeight}`;
     if (now === previous) return latest;
     previous = now;
   }

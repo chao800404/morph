@@ -452,6 +452,22 @@ describe("the first ready's presentation replay and the canvas measurement", () 
     const later = sizeRequests().slice(requestsBeforeReplay);
     expect(later, "one remeasure for the whole replay").toHaveLength(1);
     expect(later[0]!.measurementRevision).toBe(revisionBeforeReplay + 1);
+
+    // The legacy layout's stale-revision guard: an answer measured for the
+    // revision before the replay can no longer size the canvas.
+    const sized = canvasHeight();
+    fromPreview({
+      type: "morph:storefront-preview-size",
+      height: 29_000,
+      measurementRevision: revisionBeforeReplay,
+    });
+    expect(canvasHeight(), "a stale measurement is ignored").toBe(sized);
+    fromPreview({
+      type: "morph:storefront-preview-size",
+      height: CONTENT_HEIGHT - 600,
+      measurementRevision: later[0]!.measurementRevision,
+    });
+    expect(canvasHeight()).toBe(`${CONTENT_HEIGHT - 600}px`);
   });
 
   it("a frame that comes back to the editor's page is replayed with one remeasure, not one per section", async () => {

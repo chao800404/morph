@@ -26314,7 +26314,10 @@ export function VisualEditorShell({
               or use the arrow keys to pan. Press zero to reset the canvas.
             </span>
             {viewportLayout.legacy ? (
-              <span className="absolute top-1 right-2 z-40 rounded bg-background px-2 py-1 text-xs">請更新預覽橋接程式以使用 Canvas</span>
+              <span className="absolute top-1 right-2 z-40 rounded bg-background px-2 py-1 text-xs">
+                {/* A supporting bridge that never answered may only be slow. */}
+                {viewportLayout.timedOut ? "預覽沒有回應，暫時無法使用 Canvas" : "請更新預覽橋接程式以使用 Canvas"}
+              </span>
             ) : viewportLayout.active && viewportLayout.root ? (
               <div className="absolute top-1 right-2 z-40 rounded bg-background px-2 py-1 text-xs text-muted-foreground">
                 {viewportLayout.root === "unavailable" ? (viewportCanvas.mode === "canvas"
@@ -26335,7 +26338,9 @@ export function VisualEditorShell({
               className={cn(
                 "absolute left-1/2 will-change-transform transition-opacity duration-200 z-30",
                 viewportLayout.active ? "top-0" : "top-12",
-                isPreviewLoading && previewUrl
+                // Hidden while loading, with or without a URL yet: an empty
+                // frame would show as a dark box behind the status text.
+                isPreviewLoading
                   ? "pointer-events-none opacity-0"
                   : "opacity-100",
               )}
