@@ -50,8 +50,8 @@
  * its own analysis, and a compiler version (`AstroParseTemplate.compiler`:
  * the version in the compiler binding's own package.json, bundled with the
  * `.wasm` the Worker loads, not a version the Wasm reports at runtime), so
- * Core can refuse an answer from any compiler but the one it is pinned to.
- * Still no
+ * Core can refuse an answer from any compiler but the one the Theme's
+ * toolchain compiles with. Still no
  * AST, and still at most `maxResponseBytes`, else `result-too-large`.
  * Whether an element is a component, or sits inside an expression, is not
  * in the answer: both follow from the tag and the ranges.
@@ -60,8 +60,41 @@
  * in the parser.
  */
 
-/** The deployment unit's name; Core's service binding targets it. */
-export const ASTRO_PARSER_WORKER_NAME = "morph-astro-parser";
+const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
+
+/** Whether `version` is an exact `x.y.z`, the only form a parser is named by. */
+export function isAstroParserCompilerVersion(version: string): boolean {
+  return EXACT_VERSION.test(version);
+}
+
+function versionToken(version: string, separator: string): string {
+  if (!EXACT_VERSION.test(version)) {
+    throw new Error(
+      `ASTRO_PARSER_VERSION_INVALID: "${version}" is not an exact x.y.z @astrojs/compiler-rs version`,
+    );
+  }
+  return version.split(".").join(separator);
+}
+
+/**
+ * The deployment unit for one exact `@astrojs/compiler-rs` version, e.g.
+ * `morph-astro-parser-0-6-0`: one Worker per version, because a compiler's
+ * 61 MiB of shared Wasm memory never shrinks and two do not fit one isolate.
+ * Its Wrangler config is `wrangler.compiler-<version>.jsonc` and its entry
+ * `src/entries/compiler-<version>.ts`.
+ */
+export function astroParserWorkerName(version: string): string {
+  return `morph-astro-parser-${versionToken(version, "-")}`;
+}
+
+/**
+ * Core's service binding to that Worker, e.g. `ASTRO_PARSER_0_6_0`. Core
+ * calls the binding of the compiler the Theme compiles with and no other
+ * (src/lib/storefront/source-language/astro-parser-client.ts).
+ */
+export function astroParserBindingName(version: string): string {
+  return `ASTRO_PARSER_${versionToken(version, "_")}`;
+}
 
 /**
  * Bumped on any change a caller could observe.

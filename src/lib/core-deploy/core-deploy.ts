@@ -1,4 +1,5 @@
 import path from "node:path";
+import { boundAstroParserWorkers, checkAstroParserWorkers } from "./astro-parser-workers";
 import type { BootstrapApi, InventoryApi } from "./cloudflare-api";
 import {
   ARTIFACT_CONFIG_PATH,
@@ -39,7 +40,8 @@ import { expectedSnapshotConfig, pathsOutsideSnapshot, type Snapshot } from "./s
  * a build or a Wrangler run.
  *
  *   deploy:  pins → env → target → source guard → lock → clean → migration
- *            check → pre-inventory → build → redirect + artifact guard →
+ *            check → parser Workers check → pre-inventory → build →
+ *            redirect + artifact guard →
  *            fingerprint → wrangler → fingerprint again → post-inventory
  *            (always, once Wrangler has been started) → unlock
  *   verify:  pins → target → source guard → inventory
@@ -322,6 +324,15 @@ async function deployLocked(options: RunnerOptions, deps: CoreDeployDeps, prepar
   });
   for (const line of migrations.lines) deps.log(`[core-deploy] migrations: ${line}`);
   if (!migrations.ok) return refuse(deps, ["The remote D1 migration check did not pass."]);
+
+  // A service binding to a Worker that is not there uploads fine and fails
+  // every call; the .astro parser Workers are deployed first (DEPLOY.md).
+  const parsers = await checkAstroParserWorkers({
+    api: deps.inventoryApi(target.accountId),
+    workers: boundAstroParserWorkers(prepared.source),
+  });
+  for (const line of parsers.lines) deps.log(`[core-deploy] astro parsers: ${line}`);
+  if (!parsers.ok) return refuse(deps, ["A .astro parser Worker this deploy binds is not in the account, or could not be read."]);
 
   const before = await inventory(deps, prepared, mode);
   report(deps, "pre", before, target.workerName);

@@ -294,17 +294,24 @@
           },
         ],
       },
-      // The dedicated `.astro` parser Worker (packages/astro-parser-worker).
+      // The dedicated `.astro` parser Workers (packages/astro-parser-worker),
+      // one per @astrojs/compiler-rs version a registered Astro toolchain
+      // compiles with: Core reads a Theme only with its own toolchain's
+      // (astro-compiler-version.ts; a test holds this list to the registry).
       // In this environment only, and deliberately not at the top level: the
       // top level is also what `wrangler deploy` ships, and pointing
-      // production Core at the parser is a separate approval. Nothing calls it
-      // yet; the client (src/lib/storefront/source-language/
-      // astro-parser-client.ts) answers "unavailable" when the binding is
-      // absent or no parser is running behind it.
+      // production Core at a parser is a separate approval. The client
+      // (src/lib/storefront/source-language/astro-parser-client.ts) answers
+      // "unavailable" when the Theme's binding is absent or no parser is
+      // running behind it, and never uses another version's.
       "services": [
         {
-          "binding": "ASTRO_PARSER",
-          "service": "morph-astro-parser",
+          "binding": "ASTRO_PARSER_0_5_1",
+          "service": "morph-astro-parser-0-5-1",
+        },
+        {
+          "binding": "ASTRO_PARSER_0_6_0",
+          "service": "morph-astro-parser-0-6-0",
         },
       ],
       "vars": {

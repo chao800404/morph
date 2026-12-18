@@ -6,9 +6,9 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   D3_DEFAULT_DESC,
   D3_DEFAULT_TITLE,
@@ -102,7 +102,7 @@ async function snapshot(hidden: boolean, contentTicket: number) {
   });
 }
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 let server: LocalVitePreviewServer;
 let origin = "";
 let workspace = "";
@@ -121,7 +121,7 @@ function expectNothingOfTheHero(html: string) {
 
 beforeAll(async () => {
   if (!available) return;
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
   await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
   server = new LocalVitePreviewServer({
     workspacesRoot: WORKSPACES_ROOT,
@@ -130,7 +130,7 @@ beforeAll(async () => {
     readyTimeoutMs: 120_000,
   });
   const astroHidePlan = await planAstroHidePreviewGuards({
-    binding: parser.binding,
+    binding: parser.bound,
     files,
   });
   const started = await server.start({

@@ -1,26 +1,32 @@
 /**
- * Core's side of the `.astro` parser Worker (packages/astro-parser-worker):
- * one call over the `ASTRO_PARSER` service binding, and an answer Core can
- * trust or a typed refusal. Never an exception.
+ * Core's side of the `.astro` parser Workers (packages/astro-parser-worker):
+ * one call over the service binding of the compiler the Theme's toolchain
+ * compiles with, and an answer Core can trust or a typed refusal. Never an
+ * exception.
  *
- * Fail-closed by construction. No binding (`binding-missing`), a binding
- * that throws or answers without the JSON type (`binding-failed`), a JSON
- * answer that is malformed, not the contract's or about some other source
- * (`invalid-response`): all of them are `unavailable`, and an unavailable
- * parse gives no Design capability. The parser's own refusals arrive as
- * codes in its payload, because an error that crosses a binding keeps only
- * its message.
+ * One parser Worker per `@astrojs/compiler-rs` version, each behind its own
+ * binding (`ASTRO_PARSER_0_6_0` for 0.6.0). Which one a call uses is decided
+ * once, from the Theme's toolchain (`astroParserForToolchain`, or
+ * `astroParserForFiles` for a snapshot of its source), and travels with the
+ * call as an `AstroParserBinding`: the binding together with the compiler it
+ * must answer from. There is no fallback to another version's binding.
+ *
+ * Fail-closed by construction. A Theme on a toolchain with no compiler Morph
+ * reads (`toolchain-unsupported`), no binding for its compiler
+ * (`binding-missing`), a binding that throws or answers without the JSON
+ * type (`binding-failed`), a JSON answer that is malformed, not the
+ * contract's or about some other source (`invalid-response`): all of them
+ * are `unavailable`, and an unavailable parse gives no Design capability.
+ * The parser's own refusals arrive as codes in its payload, because an error
+ * that crosses a binding keeps only its message.
  *
  * `parseAstroTemplate` is the entry for analysis (contract v2 `template`):
- * it accepts an answer only from the pinned compiler and only for a source
- * without diagnostics, and sorts every refusal into the M2 plan's failure
- * classes (`AstroParserFailureClass`). None of them is "controlled by code":
- * that is the analysis's verdict on a source it did read. The client gives
- * the class and a reason code; wording is the caller's. It never falls back
- * to any other reading of the source.
- *
- * Nothing calls this yet. Wiring it into field editing (L1.5b) is a separate
- * step, as is binding production Core to a deployed parser.
+ * it accepts an answer only from the compiler the binding was chosen for and
+ * only for a source without diagnostics, and sorts every refusal into the M2
+ * plan's failure classes (`AstroParserFailureClass`). None of them is
+ * "controlled by code": that is the analysis's verdict on a source it did
+ * read. The client gives the class and a reason code; wording is the
+ * caller's. It never falls back to any other reading of the source.
  */
 import {
   ASTRO_PARSE_CONTRACT_VERSION_REASON,
@@ -29,6 +35,8 @@ import {
   ASTRO_PARSER_REQUEST_ID_HEADER,
   ASTRO_PARSER_REQUEST_ID_PATTERN,
   astroParseRequestPath,
+  astroParserBindingName,
+  astroParserWorkerName,
   checkAstroParseResponse,
   type AstroParseDiagnostics,
   type AstroParseRequest,
@@ -37,19 +45,48 @@ import {
   type AstroParserErrorCode,
 } from "@morph/astro-parser-worker/contract";
 
-import { MORPH_ASTRO_COMPILER_RS_VERSION } from "./astro-compiler-version";
-
-/** The service binding's name in Core's wrangler configuration. */
-export const ASTRO_PARSER_BINDING = "ASTRO_PARSER";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
+import {
+  themeToolchainById,
+  unregisteredToolchainRefusal,
+  type ThemeToolchain,
+} from "../theme-framework/theme-toolchains";
+import { astroToolchainCompiler } from "./astro-compiler-version";
 
 /** The part of a service binding (`Fetcher`) this client uses. */
-export interface AstroParserBinding {
+export interface AstroParserFetcher {
   fetch(input: string, init: RequestInit): Promise<Response>;
 }
 
+/**
+ * The parser one call uses, chosen from the Theme's toolchain:
+ *
+ * - `bound`: the binding of the compiler-rs version the toolchain compiles
+ *   with (`compiler`), under `bindingName`;
+ * - `unbound`: why there is none. `toolchain-unsupported` when the toolchain
+ *   is not a registered Astro one with a compiler Morph reads (a retired or
+ *   unknown toolchain included), `binding-missing` when this environment
+ *   does not bind that compiler's parser. Every call with it is refused
+ *   with the same code and detail.
+ */
+export type AstroParserBinding =
+  | Readonly<{
+      status: "bound";
+      compiler: string;
+      bindingName: string;
+      fetcher: AstroParserFetcher;
+    }>
+  | Readonly<{
+      status: "unbound";
+      code: "toolchain-unsupported" | "binding-missing";
+      detail: string;
+    }>;
+
 export type AstroParserUnavailableCode =
   | AstroParserErrorCode
-  /** The environment has no `ASTRO_PARSER` binding. */
+  /** The Theme's toolchain has no compiler-rs Morph reads `.astro` with. */
+  | "toolchain-unsupported"
+  /** The environment does not bind the parser of the Theme's compiler. */
   | "binding-missing"
   /** The binding is there but nothing answered in the protocol: the call
    * threw (the connection broke), or the reply is not typed as JSON, such
@@ -70,20 +107,105 @@ export type AstroParseOutcome =
       detail: string;
     };
 
-/** Reads the binding from a Worker `env`, or null when it is not bound. */
-export function astroParserBindingFrom(
-  env: unknown,
-): AstroParserBinding | null {
+function fetcherIn(env: unknown, name: string): AstroParserFetcher | null {
   if (typeof env !== "object" || env === null) return null;
-  const candidate = (env as Record<string, unknown>)[ASTRO_PARSER_BINDING];
+  const candidate = (env as Record<string, unknown>)[name];
   if (
     typeof candidate === "object" &&
     candidate !== null &&
     typeof (candidate as { fetch?: unknown }).fetch === "function"
   ) {
-    return candidate as AstroParserBinding;
+    return candidate as AstroParserFetcher;
   }
   return null;
+}
+
+/**
+ * A parser for exactly `compiler`, over `fetcher`. What
+ * `astroParserForToolchain` returns when the environment binds it; tests
+ * use it to put a local parser behind the client.
+ */
+export function boundAstroParser(
+  fetcher: AstroParserFetcher,
+  compiler: string,
+): AstroParserBinding {
+  return {
+    status: "bound",
+    compiler,
+    bindingName: astroParserBindingName(compiler),
+    fetcher,
+  };
+}
+
+/**
+ * The parser of the compiler-rs `toolchain` compiles with, from a Worker
+ * `env`. Never another version's: a toolchain with no such compiler is
+ * `toolchain-unsupported`, an environment without its binding
+ * `binding-missing`.
+ */
+export function astroParserForToolchain(
+  env: unknown,
+  toolchain: ThemeToolchain,
+): AstroParserBinding {
+  const compiler = astroToolchainCompiler(toolchain);
+  if (!compiler.ok) {
+    return {
+      status: "unbound",
+      code: "toolchain-unsupported",
+      detail: `Morph has no .astro parser for this Theme: ${compiler.detail}`,
+    };
+  }
+  const bindingName = astroParserBindingName(compiler.version);
+  const fetcher = fetcherIn(env, bindingName);
+  if (!fetcher) {
+    return {
+      status: "unbound",
+      code: "binding-missing",
+      detail: `no ${bindingName} service binding in this environment (the .astro parser Worker ${astroParserWorkerName(compiler.version)} for @astrojs/compiler-rs ${compiler.version}, which this Theme's Astro ${toolchain.directDependencies.astro ?? ""} toolchain compiles with)`,
+    };
+  }
+  return { status: "bound", compiler: compiler.version, bindingName, fetcher };
+}
+
+/**
+ * The parser of a recorded toolchain (a build's `toolchainId`): a retired or
+ * unknown identity is `toolchain-unsupported`, never the current toolchain's
+ * parser.
+ */
+export function astroParserForToolchainId(
+  env: unknown,
+  toolchainId: string | null | undefined,
+): AstroParserBinding {
+  if (!toolchainId) {
+    return {
+      status: "unbound",
+      code: "toolchain-unsupported",
+      detail:
+        "Morph has no .astro parser for this build: it records no toolchain",
+    };
+  }
+  const toolchain = themeToolchainById(toolchainId);
+  if (!toolchain) {
+    return {
+      status: "unbound",
+      code: "toolchain-unsupported",
+      detail: `Morph has no .astro parser for this build: ${unregisteredToolchainRefusal(toolchainId).detail}`,
+    };
+  }
+  return astroParserForToolchain(env, toolchain);
+}
+
+/**
+ * The parser for a snapshot of an Astro Theme's source: its toolchain chosen
+ * from these files by `selectThemeToolchain`, as a new build and a Live
+ * Preview of the same files choose it. `files` must be the whole snapshot
+ * the call reads (its package.json and package-lock.json decide).
+ */
+export function astroParserForFiles(
+  env: unknown,
+  files: readonly Readonly<{ path: string; content?: unknown }>[],
+): AstroParserBinding {
+  return astroParserForToolchain(env, selectThemeToolchain("astro", files));
 }
 
 /**
@@ -156,9 +278,11 @@ export async function parseAstroSource(
   if (!binding) {
     return unavailable(
       "binding-missing",
-      `no ${ASTRO_PARSER_BINDING} service binding in this environment`,
+      "no .astro parser was chosen for this call",
     );
   }
+  if (binding.status === "unbound")
+    return unavailable(binding.code, binding.detail);
   try {
     const bytes = new TextEncoder().encode(source);
     if (bytes.byteLength > ASTRO_PARSER_LIMITS.maxSourceBytes) {
@@ -181,7 +305,7 @@ export async function parseAstroSource(
 
     let response: Response;
     try {
-      response = await binding.fetch(
+      response = await binding.fetcher.fetch(
         `https://astro-parser${astroParseRequestPath(request)}`,
         { method: "POST", headers, body: bytes },
       );
@@ -290,6 +414,10 @@ export type AstroParserFailureClass =
 /** The plan's reason codes for refusals that come from the parser call. */
 export type AstroParserFailureReason =
   | "parser-binding-missing"
+  /** The Theme's toolchain has no compiler-rs Morph reads `.astro` with
+   * (retired, unknown, or not Astro): no parser of another version stands
+   * in for it. */
+  | "parser-toolchain-unsupported"
   | "parser-binding-failed"
   | "parser-invalid-response"
   | "parser-contract-mismatch"
@@ -310,7 +438,8 @@ export type AstroParserFailureReason =
 /** Why a template answer was refused: the transport codes plus two of its own. */
 export type AstroTemplateRefusalCode =
   | AstroParserUnavailableCode
-  /** The answer names a compiler other than `MORPH_ASTRO_COMPILER_RS_VERSION`. */
+  /** The answer names a compiler other than the one the binding was chosen
+   * for (the Theme's toolchain's). */
   | "version-mismatch"
   /** The compiler reported diagnostics for the source. */
   | "author-syntax";
@@ -333,6 +462,11 @@ export function classifyAstroParserRefusal(
   switch (code) {
     case "binding-missing":
       return temporarily("parser-binding-missing");
+    case "toolchain-unsupported":
+      return {
+        class: "capability-limit",
+        reason: "parser-toolchain-unsupported",
+      };
     case "binding-failed":
       return temporarily("parser-binding-failed");
     case "invalid-response":
@@ -391,11 +525,12 @@ function refused(
  * 1. it passes every check `parseAstroSource` makes: the contract version,
  *    the source's hash, byte size and length, every range inside the source
  *    and every index consistent;
- * 2. its `compiler` is `MORPH_ASTRO_COMPILER_RS_VERSION`, the version the
- *    Astro toolchain compiles with, since ranges from another compiler need
- *    not match what is built. `compiler` is the version in the compiler
- *    binding's own package.json, bundled with the `.wasm` the Worker loads;
- *    the Wasm does not report a version at runtime;
+ * 2. its `compiler` is `binding.compiler`, the version the Theme's Astro
+ *    toolchain compiles with, since ranges from another compiler need not
+ *    match what is built: a binding pointed at the wrong Worker is caught
+ *    here. `compiler` is the version in the compiler binding's own
+ *    package.json, bundled with the `.wasm` the Worker loads; the Wasm does
+ *    not report a version at runtime;
  * 3. `diagnostics.total` is 0.
  *
  * In that order: an answer from another compiler is not trusted for its
@@ -424,10 +559,12 @@ export async function parseAstroTemplate(
     // `checkAstroParseResponse` already holds the mode to the request.
     return refused("invalid-response", `a ${result.mode} answer`);
   }
-  if (result.compiler !== MORPH_ASTRO_COMPILER_RS_VERSION) {
+  // `parsed` comes only through a bound parser.
+  const expected = binding?.status === "bound" ? binding.compiler : null;
+  if (result.compiler !== expected) {
     return refused(
       "version-mismatch",
-      `compiler ${result.compiler}; Morph is pinned to ${MORPH_ASTRO_COMPILER_RS_VERSION}`,
+      `compiler ${result.compiler}; this Theme's toolchain compiles with ${expected}`,
     );
   }
   if (result.diagnostics.total > 0) {

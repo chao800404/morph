@@ -1,17 +1,21 @@
 /**
- * The dedicated `.astro` parser Worker (docs/astro-theme-plan.md 0.3). Not
- * deployed: deploying this unit and pointing production Core at it are two
- * separate approvals, neither given yet.
+ * The `.astro` parser Worker for `@astrojs/compiler-rs` 0.5.1 (Astro 7.4
+ * toolchain), docs/astro-theme-plan.md 0.3. One Worker per compiler-rs
+ * version; every `wrangler.compiler-<version>.jsonc` differs from the others
+ * only in `name` and `main`, which src/wrangler-configs.test.ts holds.
  *
- * Reached only through Core's service binding. Nothing here makes it public:
- * no workers.dev URL, no preview or version URLs, no routes. It has no D1, R2,
- * KV, queue or deployment binding; its limits are code (src/contract.ts), not
- * vars, so no environment can loosen them.
+ * Reached only through Core's service binding `ASTRO_PARSER_0_5_1`. Nothing
+ * here makes it public: no workers.dev URL, no preview or version URLs, no
+ * routes. It has no D1, R2, KV, queue or deployment binding; its limits are
+ * code (src/contract.ts), not vars, so no environment can loosen them.
+ *
+ * Deployed before Core whenever Core binds it (DEPLOY.md, "The .astro parser
+ * Workers"): `npx wrangler deploy -c wrangler.compiler-0.5.1.jsonc`.
  */
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  "name": "morph-astro-parser",
-  "main": "src/worker.ts",
+  "name": "morph-astro-parser-0-5-1",
+  "main": "src/entries/compiler-0.5.1.ts",
   // Core's date and flags, which M1c and M1c-C ran the parser with.
   "compatibility_date": "2026-03-24",
   "compatibility_flags": ["nodejs_compat"],

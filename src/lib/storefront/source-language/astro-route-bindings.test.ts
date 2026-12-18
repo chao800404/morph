@@ -9,6 +9,7 @@ import {
   readAstroRoute,
   type AstroRouteReading,
 } from "./astro-route-bindings";
+import { boundAstroParser } from "./astro-parser-client";
 
 const INDEX = "src/pages/index.astro";
 const page = astroPage(
@@ -39,11 +40,14 @@ describe("which .astro modules a page reaches", () => {
 describe("reading a page refuses before guessing", () => {
   it("refuses a dynamic page as a capability limit without asking the parser", async () => {
     const result = await readAstroRoute({
-      binding: {
-        fetch: () => {
-          throw new Error("the parser must not be asked");
+      binding: boundAstroParser(
+        {
+          fetch: () => {
+            throw new Error("the parser must not be asked");
+          },
         },
-      },
+        "0.5.1",
+      ),
       files,
       route: { path: "/blog/[slug]", sourcePath: INDEX, dynamic: true },
     });
@@ -74,11 +78,14 @@ describe("reading a page refuses before guessing", () => {
       "src/pages/notes.html",
     ]) {
       const result = await readAstroRoute({
-        binding: {
-          fetch: () => {
-            throw new Error("the parser must not be asked");
+        binding: boundAstroParser(
+          {
+            fetch: () => {
+              throw new Error("the parser must not be asked");
+            },
           },
-        },
+          "0.5.1",
+        ),
         files: [...files, { path: sourcePath, content: "# Notes\n" }],
         route: { path: "/notes", sourcePath, dynamic: false },
       });
@@ -93,13 +100,16 @@ describe("reading a page refuses before guessing", () => {
   it("answers a binding failure by its reason code, never the binding's own message", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const result = await readAstroRoute({
-      binding: {
-        fetch: async () => {
-          throw new Error(
-            "connect ECONNREFUSED 10.9.8.7:4431 parser-internal-host",
-          );
+      binding: boundAstroParser(
+        {
+          fetch: async () => {
+            throw new Error(
+              "connect ECONNREFUSED 10.9.8.7:4431 parser-internal-host",
+            );
+          },
         },
-      },
+        "0.5.1",
+      ),
       files,
       route: { path: "/", sourcePath: INDEX, dynamic: false },
     });

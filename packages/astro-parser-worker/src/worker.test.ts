@@ -23,12 +23,27 @@ import {
   type AstroParserErrorCode,
 } from "./contract";
 import {
+  astroParserConfigPath,
+  astroParserVersions,
   PACKAGE_DIR,
   startLocalAstroParser,
   type LocalAstroParser,
 } from "./testing/local-binding";
 
 const FIXTURES = join(PACKAGE_DIR, "..", "..", "fixtures", "astro");
+
+/**
+ * Every parser Worker this package ships, one per compiler-rs version. The
+ * corpus, the contract and the bundle are checked on each; the admission
+ * line, whose code does not depend on the compiler, on the newest only (its
+ * assertions are about elapsed time, and this file runs in its own phase).
+ */
+const VERSIONS = astroParserVersions();
+const NEWEST = VERSIONS.at(-1)!;
+
+it("ships a parser for at least the two registered Astro compilers", () => {
+  expect(VERSIONS).toEqual(expect.arrayContaining(["0.5.1", "0.6.0"]));
+});
 
 function astroFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -100,10 +115,10 @@ const TINY_ELEMENTS = "<i/>".repeat(25_250);
 /** M1c's `t-fm-array-1600`: 3.2 KB that overflows the compiler's stack. */
 const TRAP = `---\nconst a = ${"[".repeat(1600)}${"]".repeat(1600)};\n---\n<p/>`;
 
-describe("the parser Worker through Core's service binding", () => {
+describe.each(VERSIONS)("the compiler-rs %s parser Worker through Core's service binding", (version) => {
   let parser: LocalAstroParser;
   beforeAll(async () => {
-    parser = await startLocalAstroParser();
+    parser = await startLocalAstroParser(version);
   }, 60_000);
   afterAll(() => parser?.dispose());
 
@@ -288,6 +303,24 @@ describe("the parser Worker through Core's service binding", () => {
     await parseOk(parser, TINY_ELEMENTS, { mode: "at", offset: 4 });
   });
 
+  it("names its compiler in a template answer", async () => {
+    const response = await parser.binding.fetch(
+      "https://astro-parser/parse/v1?mode=template",
+      { method: "POST", body: "<p/>" },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ compiler: version });
+    expect(parser.compiler).toBe(version);
+  });
+});
+
+describe(`admission, on the compiler-rs ${NEWEST} parser`, () => {
+  let parser: LocalAstroParser;
+  beforeAll(async () => {
+    parser = await startLocalAstroParser(NEWEST);
+  }, 60_000);
+  afterAll(() => parser?.dispose());
+
   it("takes one parse at a time with a bounded line, refusing the rest at once", async () => {
     // Takes the slot and keeps its body open for HOLD_MS. The clock is read
     // before the hold is sent, so the stream cannot close before
@@ -365,21 +398,22 @@ describe("the parser Worker through Core's service binding", () => {
   });
 });
 
-describe("bundled by Wrangler from its own wrangler.jsonc", () => {
-  // What a deployment would ship: Wrangler resolves the `.wasm` import with
-  // the config's CompiledWasm rule. The binding tests above bundle with
-  // esbuild directly, so this is the check that the config itself works.
+describe.each(VERSIONS)("bundled by Wrangler from wrangler.compiler-%s.jsonc", (version) => {
+  // What a deployment would ship: Wrangler resolves the aliased `.wasm`
+  // import with the config's CompiledWasm rule. The binding tests above
+  // bundle with esbuild directly, so this is the check that each config
+  // itself works, and that it loads its own compiler.
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
   beforeAll(async () => {
     worker = await unstable_startWorker({
-      config: join(PACKAGE_DIR, "wrangler.jsonc"),
+      config: astroParserConfigPath(version),
       dev: { server: { port: 0 }, inspector: false, logLevel: "error" },
     });
     await worker.ready;
   }, 120_000);
   afterAll(() => worker?.dispose());
 
-  it("parses", async () => {
+  it("parses with its own compiler", async () => {
     const response = await worker!.fetch(
       "http://localhost/parse/v1?mode=outline",
       { method: "POST", body: "<p>bundled</p>" },
@@ -390,13 +424,18 @@ describe("bundled by Wrangler from its own wrangler.jsonc", () => {
       tags: ["p"],
       nodes: [0, 14, 0, 0, 0],
     });
+    const template = await worker!.fetch(
+      "http://localhost/parse/v1?mode=template",
+      { method: "POST", body: "<p>bundled</p>" },
+    );
+    expect(await template.json()).toMatchObject({ ok: true, compiler: version });
   });
 });
 
-describe("after the compiler traps", () => {
+describe.each(VERSIONS)("after the compiler-rs %s compiler traps", (version) => {
   let parser: LocalAstroParser;
   beforeAll(async () => {
-    parser = await startLocalAstroParser();
+    parser = await startLocalAstroParser(version);
   }, 60_000);
   afterAll(() => parser?.dispose());
 

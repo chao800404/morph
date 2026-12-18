@@ -29,9 +29,9 @@ import {
 import { getDb } from "@/db";
 import * as storefrontSchema from "@/db/storefront.schema";
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import { D3_HERO_PATH, d3Row } from "@/lib/test-utils/astro-d3-cases";
 import {
   MODES_CLOCK_PATH,
@@ -96,9 +96,9 @@ const database = {
     )(),
 };
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -242,7 +242,7 @@ beforeEach(() => {
     drizzle(sqlite, { schema: storefrontSchema }) as never,
   );
   mock.env.DATABASE = database;
-  mock.env.ASTRO_PARSER = parser.binding;
+  mock.env[parser.bindingName] = parser.binding;
   for (const routePath of MODES_DOCUMENT_ROUTES) {
     const revision = `rev-${templateId(routePath)}`;
     const document = JSON.stringify(documentOf(routePath));

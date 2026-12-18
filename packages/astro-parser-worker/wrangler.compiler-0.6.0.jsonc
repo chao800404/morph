@@ -1,0 +1,39 @@
+/**
+ * The `.astro` parser Worker for `@astrojs/compiler-rs` 0.6.0 (Astro 7.5
+ * toolchain), docs/astro-theme-plan.md 0.3. One Worker per compiler-rs
+ * version; every `wrangler.compiler-<version>.jsonc` differs from the others
+ * only in `name` and `main`, which src/wrangler-configs.test.ts holds.
+ *
+ * Reached only through Core's service binding `ASTRO_PARSER_0_6_0`. Nothing
+ * here makes it public: no workers.dev URL, no preview or version URLs, no
+ * routes. It has no D1, R2, KV, queue or deployment binding; its limits are
+ * code (src/contract.ts), not vars, so no environment can loosen them.
+ *
+ * Deployed before Core whenever Core binds it (DEPLOY.md, "The .astro parser
+ * Workers"): `npx wrangler deploy -c wrangler.compiler-0.6.0.jsonc`.
+ */
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "morph-astro-parser-0-6-0",
+  "main": "src/entries/compiler-0.6.0.ts",
+  // Core's date and flags, which M1c and M1c-C ran the parser with.
+  "compatibility_date": "2026-03-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  // workerd refuses to compile Wasm from bytes, so the compiler's `.wasm` is
+  // imported precompiled.
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false },
+  ],
+  // The deployment's version id, written into every log line.
+  "version_metadata": { "binding": "VERSION" },
+  // Every invocation in Workers Logs, unsampled, so a caller's request id can
+  // be matched to the platform's outcome for it (the M1c-C method; tail
+  // samples under load and was not enough on its own).
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "invocation_logs": true },
+  },
+}

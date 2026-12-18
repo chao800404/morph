@@ -42,7 +42,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -55,6 +55,13 @@ import {
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
+/** The parser package's compiler versions, one Wrangler config each. */
+const PARSER_VERSIONS = readdirSync(
+  path.join(REPO_ROOT, "packages", "astro-parser-worker"),
+)
+  .map((name) => /^wrangler\.compiler-(\d+\.\d+\.\d+)\.jsonc$/.exec(name)?.[1])
+  .filter(Boolean);
+
 // Follows the plan's count, so a change of count cannot leave these tests
 // exercising a flag the runner now refuses.
 const FIRST_SHARD = `--shard=1/${EDITOR_SHARD_COUNT}`;
@@ -66,7 +73,7 @@ const ISOLATED_RUNNER = fileURLToPath(
 
 const FAKE_NPX = `#!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 
@@ -75,9 +82,13 @@ if (process.env.FAKE_PID_DIR && (tool === "vite" || tool === "playwright")) {
   writeFileSync(process.env.FAKE_PID_DIR + "/" + process.pid, tool);
 }
 
-// The .astro parser under \`wrangler dev\`: registers itself in the registry it
-// was given, as the real one does, and serves until stopped.
-if (tool === "wrangler" && rest[0] === "dev" && rest.includes("packages/astro-parser-worker/wrangler.jsonc")) {
+// The .astro parsers under \`wrangler dev\`, one per compiler-rs version: each
+// registers itself in the registry it was given under its Worker name, as the
+// real one does, and serves until stopped.
+const parserConfig = tool === "wrangler" && rest[0] === "dev"
+  ? rest.map((arg) => /wrangler\\.compiler-(\\d+\\.\\d+\\.\\d+)\\.jsonc$/.exec(arg)).find(Boolean)
+  : undefined;
+if (parserConfig) {
   if (process.env.FAKE_PID_DIR) writeFileSync(process.env.FAKE_PID_DIR + "/" + process.pid, "astro parser");
   console.log("[fake-parser] starting");
   if (process.env.FAKE_PARSER_MODE === "exit") process.exit(3);
@@ -86,7 +97,7 @@ if (tool === "wrangler" && rest[0] === "dev" && rest.includes("packages/astro-pa
   }
   const port = Number(rest[rest.indexOf("--port") + 1]);
   http.createServer((request, response) => response.end("{}")).listen(port, "127.0.0.1", () => {
-    writeFileSync(process.env.WRANGLER_REGISTRY_PATH + "/morph-astro-parser", "{}");
+    writeFileSync(process.env.WRANGLER_REGISTRY_PATH + "/morph-astro-parser-" + parserConfig[1].split(".").join("-"), "{}");
     console.log("[fake-parser] ready");
   });
 } else if (tool === "wrangler") process.exit(0);
@@ -111,16 +122,22 @@ if (tool === "vite") {
   http
     .createServer((request, response) => {
       if (request.url === "/_morph/e2e/astro-parser-binding-check") {
-        // Core's hook: confirmed only when the parser is in this server's
-        // registry, as the real binding resolves it.
-        const reached = registry !== null && existsSync(registry + "/morph-astro-parser");
-        const outcome = process.env.FAKE_CORE_PARSER_OUTCOME
-          ? JSON.parse(process.env.FAKE_CORE_PARSER_OUTCOME)
-          : reached
-            ? { status: "confirmed", result: { compiler: "0.5.1" } }
-            : { status: "refused", code: "binding-failed", reason: "parser-binding-failed", detail: "no session" };
+        // Core's hook: one answer per parser binding, each confirmed only
+        // when that parser is in this server's registry, as the real binding
+        // resolves it.
+        const versions = readdirSync(process.env.FAKE_REPO_ROOT + "/packages/astro-parser-worker")
+          .flatMap((name) => /^wrangler\\.compiler-(\\d+\\.\\d+\\.\\d+)\\.jsonc$/.exec(name)?.[1] ?? []);
+        const parsers = versions.map((compiler) => {
+          const reached = registry !== null && existsSync(registry + "/morph-astro-parser-" + compiler.split(".").join("-"));
+          const outcome = process.env.FAKE_CORE_PARSER_OUTCOME
+            ? JSON.parse(process.env.FAKE_CORE_PARSER_OUTCOME)
+            : reached
+              ? { status: "confirmed", result: { compiler } }
+              : { status: "refused", code: "binding-failed", reason: "parser-binding-failed", detail: "no session" };
+          return { compiler, bindingName: "ASTRO_PARSER_" + compiler.split(".").join("_"), outcome };
+        });
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ outcome }));
+        response.end(JSON.stringify({ parsers }));
         return;
       }
       if (request.url === "/log") {
@@ -975,10 +992,38 @@ describe("the e2e runner's .astro parser", () => {
     await rm(sidecarEnv(), { force: true });
   });
 
+  /** Whether nothing listens on `port` on loopback right now. */
+  function portIsFree(port) {
+    return new Promise((resolve) => {
+      const server = createServer();
+      server.once("error", () => resolve(false));
+      server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+    });
+  }
+
+  /**
+   * The first of `count` consecutive free ports, none of them in `taken`:
+   * the runner starts one parser per compiler version on base, base + 1, ...
+   */
+  async function freePortRun(count, taken = new Set()) {
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const base = await freePort();
+      const run = Array.from({ length: count }, (_, index) => base + index);
+      if (run.some((port) => taken.has(port) || port > 65_535)) continue;
+      const free = await Promise.all(run.map(portIsFree));
+      if (free.every(Boolean)) return base;
+    }
+    throw new Error(`no ${count} consecutive free ports`);
+  }
+
   async function parserPorts() {
+    const count = PARSER_VERSIONS.length;
+    const port = await freePortRun(count);
+    const taken = new Set(Array.from({ length: count }, (_, index) => port + index));
+    const inspector = await freePortRun(count, taken);
     return {
-      MORPH_E2E_ASTRO_PARSER_PORT: String(await freePort()),
-      MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT: String(await freePort()),
+      MORPH_E2E_ASTRO_PARSER_PORT: String(port),
+      MORPH_E2E_ASTRO_PARSER_INSPECTOR_PORT: String(inspector),
     };
   }
 
@@ -1004,7 +1049,11 @@ describe("the e2e runner's .astro parser", () => {
       const ready = out.indexOf("[e2e] .astro parser ready");
       const devServer = out.indexOf("[e2e] starting the dev server");
       const confirmed = out.indexOf(
-        "[e2e] Core confirmed a parse through ASTRO_PARSER (compiler 0.5.1)",
+        "[e2e] Core confirmed a parse through ASTRO_PARSER_0_5_1 (compiler 0.5.1, expected 0.5.1)",
+      );
+      assert.match(
+        out,
+        /\[e2e\] Core confirmed a parse through ASTRO_PARSER_0_6_0 \(compiler 0\.6\.0, expected 0\.6\.0\)/,
       );
       const suite = out.indexOf("[e2e] running playwright");
       assert.ok(ready >= 0 && ready < devServer, out.slice(-2000));
@@ -1054,7 +1103,11 @@ describe("the e2e runner's .astro parser", () => {
       const ready = out.indexOf("[e2e] .astro parser ready");
       const devServer = out.indexOf("[e2e] starting the dev server");
       const confirmed = out.indexOf(
-        "[e2e] Core confirmed a parse through ASTRO_PARSER (compiler 0.5.1)",
+        "[e2e] Core confirmed a parse through ASTRO_PARSER_0_5_1 (compiler 0.5.1, expected 0.5.1)",
+      );
+      assert.match(
+        out,
+        /\[e2e\] Core confirmed a parse through ASTRO_PARSER_0_6_0 \(compiler 0\.6\.0, expected 0\.6\.0\)/,
       );
       const suite = out.indexOf("[e2e] running playwright");
       assert.ok(ready >= 0 && ready < devServer, out.slice(-2000));
@@ -1068,12 +1121,20 @@ describe("the e2e runner's .astro parser", () => {
       assert.ok(parser.args.includes("--inspector-port"));
       assert.match(
         await readFile(`${report}.astro-parser.log`, "utf8"),
-        /\[stdout\] \[fake-parser\] ready/,
+        /\[0\.5\.1 stdout\] \[fake-parser\] ready/,
       );
-      assert.equal(
-        JSON.parse(await readFile(`${report}.astro-parser-check.json`, "utf8"))
-          .outcome.status,
-        "confirmed",
+      assert.deepEqual(
+        JSON.parse(
+          await readFile(`${report}.astro-parser-check.json`, "utf8"),
+        ).parsers.map((entry) => [entry.compiler, entry.outcome.status]),
+        [
+          ["0.5.1", "confirmed"],
+          ["0.6.0", "confirmed"],
+        ],
+      );
+      assert.match(
+        await readFile(`${report}.astro-parser.log`, "utf8"),
+        /\[0\.6\.0 stdout\] \[fake-parser\] ready/,
       );
       assert.deepEqual(result.leftBehind, []);
     },
@@ -1114,7 +1175,7 @@ describe("the e2e runner's .astro parser", () => {
       assert.equal(result.code, 1);
       assert.match(
         result.stderr,
-        /ASTRO_PARSER_UNREACHABLE: .*refused version-mismatch/,
+        /ASTRO_PARSER_UNREACHABLE: .*compiler-rs 0\.5\.1 refused version-mismatch/,
       );
       assert.ok(!result.stdout.includes("running playwright"));
       assert.match(result.stdout, /\[e2e\] stopped astro parser/);

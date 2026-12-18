@@ -962,6 +962,21 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
       );
     });
 
+    it("plans with the toolchain the build records, so the parser is that toolchain's compiler", async () => {
+      seedAstro();
+      const toolchains: Array<string | null> = [];
+      const built = await build(
+        astroService(async (_files, planned) => {
+          toolchains.push(planned.toolchainId);
+          return noAstroGuards;
+        }),
+        () => {},
+      );
+      expect(built.status).toBe("succeeded");
+      expect(built.toolchainId).toMatch(/^[0-9a-f]{64}$/);
+      expect(toolchains).toEqual([built.toolchainId]);
+    });
+
     it("hands the runner the guarded text of a planned page", async () => {
       seedAstro();
       const page = astroThemeFiles().find((file) =>

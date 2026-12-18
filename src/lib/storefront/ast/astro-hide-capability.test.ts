@@ -2,9 +2,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   D3_HERO,
   D3_HERO_FIELDS_PATH,
@@ -20,9 +20,9 @@ import { classifyAstroHideCapability } from "./astro-hide-capability";
  * `.astro` page (category D2 design §2.1, Codex review finding 6), on the
  * real `.astro` parser. Each rule has a supported case and its refusals.
  */
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -54,7 +54,7 @@ async function classify(
     ...extra,
   ];
   const reading = await readAstroRoute({
-    binding: parser.binding,
+    binding: parser.bound,
     files,
     route: { path: "/", sourcePath: INDEX, dynamic: false },
   });

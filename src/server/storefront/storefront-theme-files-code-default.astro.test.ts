@@ -25,9 +25,9 @@ import {
 } from "vitest";
 import { themeSourceStore } from "@/lib/storefront/storage/theme-storage.server";
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   D3_DEFAULT_DESC,
   D3_HERO,
@@ -168,11 +168,12 @@ const TEMPLATE_ID = "00000000-0000-4000-8000-000000000010";
 const HERO_PATH = D3_HERO_PATH;
 const ROUTE_PATH = "src/pages/index.astro";
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
   const { env } = await import("cloudflare:workers");
-  (env as unknown as Record<string, unknown>).ASTRO_PARSER = parser.binding;
+  (env as unknown as Record<string, unknown>)[parser.bindingName] =
+    parser.binding;
 }, 120_000);
 afterAll(() => parser?.dispose());
 
@@ -305,7 +306,12 @@ afterEach(() => {
 });
 
 function seedFiles(
-  files: ReadonlyArray<{ id: string; path: string; content: string; version?: number }>,
+  files: ReadonlyArray<{
+    id: string;
+    path: string;
+    content: string;
+    version?: number;
+  }>,
 ) {
   const insert = sqlite.prepare(
     `INSERT INTO storefront_theme_files
@@ -313,7 +319,14 @@ function seedFiles(
      VALUES (?, ?, ?, ?, ?, 'text/typescript', 0, ?, 'now', 'now')`,
   );
   for (const file of files) {
-    insert.run(file.id, STORE, THEME, file.path, file.content, file.version ?? 1);
+    insert.run(
+      file.id,
+      STORE,
+      THEME,
+      file.path,
+      file.content,
+      file.version ?? 1,
+    );
   }
 }
 
@@ -328,7 +341,9 @@ function readRawTemplateRow() {
 
 function countRevisions(): number {
   const row = sqlite
-    .prepare(`SELECT COUNT(*) AS count FROM storefront_theme_revisions WHERE theme_id = ?`)
+    .prepare(
+      `SELECT COUNT(*) AS count FROM storefront_theme_revisions WHERE theme_id = ?`,
+    )
     .get(THEME) as { count: number };
   return row.count;
 }
@@ -341,9 +356,8 @@ type SaveResult = {
 };
 
 async function callSave(data: Record<string, unknown>): Promise<SaveResult> {
-  const { saveStorefrontThemeFile } = await import(
-    "./storefront-theme-files.serverFn"
-  );
+  const { saveStorefrontThemeFile } =
+    await import("./storefront-theme-files.serverFn");
   return (
     saveStorefrontThemeFile as unknown as (args: {
       data: unknown;
@@ -425,7 +439,9 @@ describe("saveStorefrontThemeFile operation: 'code-default' on an .astro compone
   it("refuses a stale source generation before proving anything, and writes nothing", async () => {
     seedListTheme();
     sqlite
-      .prepare("UPDATE storefront_themes SET source_generation = 2 WHERE id = ?")
+      .prepare(
+        "UPDATE storefront_themes SET source_generation = 2 WHERE id = ?",
+      )
       .run(THEME);
     const before = await stored();
     const res = await callSave(request());
@@ -465,7 +481,10 @@ describe("saveStorefrontThemeFile operation: 'code-default' on an .astro compone
         },
       }),
     );
-    expect(res).toMatchObject({ success: false, error: "SOURCE_DEFAULT_STALE" });
+    expect(res).toMatchObject({
+      success: false,
+      error: "SOURCE_DEFAULT_STALE",
+    });
     expect(await stored()).toEqual(before);
   });
 
@@ -512,8 +531,8 @@ describe("saveStorefrontThemeFile operation: 'code-default' on an .astro compone
     const before = await stored();
     const { env } = await import("cloudflare:workers");
     const bound = env as unknown as Record<string, unknown>;
-    const binding = bound.ASTRO_PARSER;
-    delete bound.ASTRO_PARSER;
+    const binding = bound[parser.bindingName];
+    delete bound[parser.bindingName];
     try {
       const res = await callSave(request());
       expect(res).toMatchObject({
@@ -521,7 +540,7 @@ describe("saveStorefrontThemeFile operation: 'code-default' on an .astro compone
         error: "SOURCE_DEFAULT_UNREADABLE",
       });
     } finally {
-      bound.ASTRO_PARSER = binding;
+      bound[parser.bindingName] = binding;
     }
     expect(await stored()).toEqual(before);
   });

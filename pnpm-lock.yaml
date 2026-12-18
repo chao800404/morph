@@ -351,9 +351,12 @@ importers:
 
   packages/astro-parser-worker:
     dependencies:
-      '@astrojs/compiler-binding-wasm32-wasi':
-        specifier: 0.6.0
-        version: 0.6.0
+      '@astrojs/compiler-binding-wasm32-wasi-0.5.1':
+        specifier: npm:@astrojs/compiler-binding-wasm32-wasi@0.5.1
+        version: '@astrojs/compiler-binding-wasm32-wasi@0.5.1'
+      '@astrojs/compiler-binding-wasm32-wasi-0.6.0':
+        specifier: npm:@astrojs/compiler-binding-wasm32-wasi@0.6.0
+        version: '@astrojs/compiler-binding-wasm32-wasi@0.6.0'
       '@emnapi/core':
         specifier: 1.11.3
         version: 1.11.3
@@ -390,6 +393,11 @@ packages:
 
   '@asamuzakjp/nwsapi@2.3.9':
     resolution: {integrity: sha512-n8GuYSrI9bF7FFZ/SjhwevlHc8xaVlb/7HmHelnc/PZXBD2ZR49NnN9sMMuDdEGPeeRQ5d0hqlSlEpgCX3Wl0Q==}
+
+  '@astrojs/compiler-binding-wasm32-wasi@0.5.1':
+    resolution: {integrity: sha512-yMhLL8asmLydoAdnEZxAw6eLfNDs3YJl6jqn0pjPt6zrb2U5qIDLnii4/twThpIFODKkQ6YDpBRTOz/vSfZCxw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [wasm32]
 
   '@astrojs/compiler-binding-wasm32-wasi@0.6.0':
     resolution: {integrity: sha512-1koROT2WxgTgPkw/EHeiJrNRJsJEBM0UirQgct0GUa2mlE6ze40sL3ESTmFdXLiMrQKqkE3u/zeOyh0aTn8jNw==}
@@ -4957,6 +4965,12 @@ snapshots:
       lru-cache: 11.2.4
 
   '@asamuzakjp/nwsapi@2.3.9': {}
+
+  '@astrojs/compiler-binding-wasm32-wasi@0.5.1':
+    dependencies:
+      '@emnapi/core': 1.11.3
+      '@emnapi/runtime': 1.11.3
+      '@napi-rs/wasm-runtime': 1.2.5(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)
 
   '@astrojs/compiler-binding-wasm32-wasi@0.6.0':
     dependencies:

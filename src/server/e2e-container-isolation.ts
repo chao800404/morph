@@ -24,6 +24,8 @@
  * malformed id, no containers, or a container whose image is not built from a
  * local Dockerfile (a pulled image takes no build argument).
  */
+import { astroParserBindingName, astroParserWorkerName } from "../../packages/astro-parser-worker/src/contract";
+import { registeredAstroCompilerVersions } from "../lib/storefront/source-language/astro-compiler-version";
 
 export const E2E_WORKER_NAME = /^morph-e2e-[0-9a-f]{12}$/;
 
@@ -44,23 +46,34 @@ function isLocalDockerfile(image: string | undefined): boolean {
   );
 }
 
-/** The `.astro` parser Worker (packages/astro-parser-worker), by its `name`. */
-export const ASTRO_PARSER_BINDING = "ASTRO_PARSER";
-export const ASTRO_PARSER_SERVICE = "morph-astro-parser";
+/**
+ * The `.astro` parser Workers (packages/astro-parser-worker), one per
+ * compiler-rs version a registered Astro toolchain compiles with, each as
+ * Core binds it: what `env.local_preview_e2e` in wrangler.jsonc declares
+ * (astro-compiler-version.test.ts holds both to the registry). Relative
+ * imports only: this module is loaded with vite.config.ts.
+ */
+export function astroParserServices(): ServiceBinding[] {
+  return registeredAstroCompilerVersions().map((version) => ({
+    binding: astroParserBindingName(version),
+    service: astroParserWorkerName(version),
+  }));
+}
 
-interface ServiceBinding {
+export interface ServiceBinding {
   binding: string;
   service: string;
 }
 
 export interface E2eWorkerConfigOptions {
   /**
-   * Bind `ASTRO_PARSER` for this run (`MORPH_E2E_ASTRO_PARSER=1`). The
-   * container transport runs Wrangler's default environment, which is what
-   * `wrangler deploy` ships and so declares no `services`; the binding is
-   * added here, to this run's resolved config only. The runner starts the
-   * parser Worker in a dev registry of its own, which is where the binding
-   * resolves. Without a run (no worker name) this does nothing.
+   * Bind every `.astro` parser (`astroParserServices`) for this run
+   * (`MORPH_E2E_ASTRO_PARSER=1`). The container transport runs Wrangler's
+   * default environment, which is what `wrangler deploy` ships and so
+   * declares no `services`; the bindings are added here, to this run's
+   * resolved config only. The runner starts the parser Workers in a dev
+   * registry of its own, which is where the bindings resolve. Without a run
+   * (no worker name) this does nothing.
    */
   astroParser?: boolean;
 }
@@ -102,8 +115,10 @@ export function e2eWorkerConfig(
     }
     if (options.astroParser === true) {
       const services = (config.services ??= []);
-      if (!services.some((service) => service.binding === ASTRO_PARSER_BINDING)) {
-        services.push({ binding: ASTRO_PARSER_BINDING, service: ASTRO_PARSER_SERVICE });
+      for (const parser of astroParserServices()) {
+        if (!services.some((service) => service.binding === parser.binding)) {
+          services.push(parser);
+        }
       }
     }
     return { name: workerName };

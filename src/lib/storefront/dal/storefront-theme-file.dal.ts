@@ -50,7 +50,7 @@ import {
   findAstroHiddenSectionsUnguarded,
   type AstroHiddenDraftSection,
 } from "../content/section-hide-check";
-import { astroParserBindingFrom } from "../source-language/astro-parser-client";
+import { astroParserForFiles } from "../source-language/astro-parser-client";
 
 type StorefrontThemeRevisionRow = typeof storefrontThemeRevisions.$inferSelect;
 
@@ -419,8 +419,11 @@ async function prepareAstroHiddenSourceGuard(args: {
     ]),
   );
   const finalPlacement = finalDocumentRoutePaths(args.documentMoves ?? []);
+  // Judged, and read with the parser of the toolchain, as the files will be
+  // after this change.
+  const files = await args.prospective();
   const judged = await findAstroHiddenSectionsUnguarded({
-    files: await args.prospective(),
+    files,
     hidden: hidden.map((section) => ({
       ...section,
       templateRoutePath:
@@ -429,7 +432,7 @@ async function prepareAstroHiddenSourceGuard(args: {
           ? (moved.get(section.templateRoutePath) ?? section.templateRoutePath)
           : null),
     })),
-    binding: astroParserBindingFrom(env),
+    binding: astroParserForFiles(env, files),
   });
   if (!judged.ok) {
     throw new Error(

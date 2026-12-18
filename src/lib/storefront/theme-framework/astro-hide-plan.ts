@@ -75,9 +75,14 @@ export type AstroHidePlanResult =
     }>
   | Readonly<{ ok: false; retryable: true; detail: string }>;
 
-/** How a build service asks for the plan of one source snapshot. */
+/**
+ * How a build service asks for the plan of one source snapshot, built on the
+ * toolchain its record names: the plan is read with that toolchain's
+ * compiler (`astroParserForToolchainId`), never chosen again.
+ */
 export type AstroHideBuildPlanner = (
   files: readonly SourceFile[],
+  build: Readonly<{ toolchainId: string | null }>,
 ) => Promise<AstroHidePlanResult>;
 
 /** The static `.astro` pages of a Theme's registry, one per path. */

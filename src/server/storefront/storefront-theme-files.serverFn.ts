@@ -94,7 +94,7 @@ import {
   astroModuleReader,
   proveAndPatchAstroSourceDefault,
 } from "@/lib/storefront/editor/astro-source-default";
-import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
+import { astroParserForFiles } from "@/lib/storefront/source-language/astro-parser-client";
 import {
   resolveDesignElementOperation,
   DESIGN_ELEMENT_UNSAVED_MESSAGE,
@@ -1128,7 +1128,7 @@ export const saveStorefrontThemeFile = createServerFn({ method: "POST" })
               expectedCurrentDefault: data.codeDefault.expectedCurrentDefault,
               value: data.codeDefault.value,
               project: astroModuleReader({
-                binding: astroParserBindingFrom(env),
+                binding: astroParserForFiles(env, files),
               }),
             })
           : proveAndPatchSourceDefault({

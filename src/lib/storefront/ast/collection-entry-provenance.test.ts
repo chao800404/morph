@@ -8,9 +8,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import { parseAstroTemplate } from "@/lib/storefront/source-language/astro-parser-client";
 import { projectAstroTemplate } from "@/lib/storefront/source-language/astro-source-language";
 import {
@@ -23,9 +23,9 @@ import {
   type CollectionEntryAnalysis,
 } from "./collection-entry-provenance";
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -41,7 +41,7 @@ async function analyze(
   } = {},
 ): Promise<CollectionEntryAnalysis> {
   const routeFile = options.routeFile ?? PAGE;
-  const outcome = await parseAstroTemplate(parser.binding, source);
+  const outcome = await parseAstroTemplate(parser.bound, source);
   if (outcome.status !== "confirmed") {
     throw new Error(`parser refused: ${outcome.reason} ${outcome.detail}`);
   }

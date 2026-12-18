@@ -2,9 +2,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
+import type { AstroParserBinding } from "@/lib/storefront/source-language/astro-parser-client";
 import {
   D3_HERO,
   D3_HERO_FIELDS_PATH,
@@ -25,9 +26,9 @@ import {
  * its pages by (`astro-hide-plan.ts`), and the build must carry the current
  * guard (Codex review of the D2 design, finding 7).
  */
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 60_000);
 afterAll(() => parser?.dispose());
 
@@ -70,7 +71,7 @@ const template = (
 const judge = (
   documents: ReturnType<typeof template>[],
   buildGuardVersion: string | null = ASTRO_HIDE_GUARD_VERSION,
-  binding: LocalAstroParser["binding"] | null = parser.binding,
+  binding: AstroParserBinding | null = parser.bound,
 ) =>
   findAstroPublishHiddenSectionProblems({
     files: FILES,
@@ -111,7 +112,9 @@ describe("publishing an Astro Theme's hidden sections (D3)", () => {
   });
 
   it("refuses a hidden section the plan does not guard, with the reason, and only that one", async () => {
-    const judged = await judge([template("index", ["hero", "other", "missing"])]);
+    const judged = await judge([
+      template("index", ["hero", "other", "missing"]),
+    ]);
     expect(judged.rebuild).toEqual([]);
     expect(
       judged.unsupported.map(({ sectionId, reason, refusedAs }) => ({

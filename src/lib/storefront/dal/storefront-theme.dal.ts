@@ -48,7 +48,8 @@ import {
   themeRoutesFor,
 } from "@/lib/storefront/theme-framework/theme-routes";
 import {
-  astroParserBindingFrom,
+  astroParserForFiles,
+  astroParserForToolchainId,
   parseAstroTemplate,
 } from "@/lib/storefront/source-language/astro-parser-client";
 import { projectAstroTemplate } from "@/lib/storefront/source-language/astro-source-language";
@@ -962,7 +963,7 @@ async function readAstroSectionPage(args: {
   const page = astroPageAt(files, pagePath);
   if (!page.ok) throw refuse("capability-limit", page.code, page.reason);
   const reading = await readAstroRoute({
-    binding: astroParserBindingFrom(env),
+    binding: astroParserForFiles(env, files),
     files,
     route: {
       path: page.record.path,
@@ -1141,7 +1142,7 @@ async function resolveAstroSectionVisibility(args: {
   // it (`findAstroHiddenSectionsUnguarded`): every page and every reader,
   // not only this page.
   const planned = await planAstroHideGuards({
-    binding: astroParserBindingFrom(env),
+    binding: astroParserForFiles(env, files),
     files,
   });
   if (!planned.ok) {
@@ -1293,7 +1294,7 @@ export async function assertShownSectionMatchesSource(args: {
       );
     }
     const reading = await readAstroRoute({
-      binding: astroParserBindingFrom(env),
+      binding: astroParserForFiles(env, files),
       files,
       route: {
         path: page.record.path,
@@ -1764,7 +1765,7 @@ async function astroRouteHideView(args: {
   sectionIds: readonly string[];
 }): Promise<AstroRouteHideView> {
   const planned = await planAstroHideGuards({
-    binding: astroParserBindingFrom(env),
+    binding: astroParserForFiles(env, args.files),
     files: args.files,
   });
   if (!planned.ok) return { status: "unavailable", detail: planned.detail };
@@ -2581,7 +2582,7 @@ export const storefrontThemeDal = {
     const reading =
       record && !ambiguous
         ? await readAstroRoute({
-            binding: astroParserBindingFrom(env),
+            binding: astroParserForFiles(env, files),
             files,
             route: {
               path: record.path,
@@ -2723,7 +2724,7 @@ export const storefrontThemeDal = {
     const source = files.find((file) => file.path === record.sourcePath);
     if (!source) return notPage;
     const outcome = await parseAstroTemplate(
-      astroParserBindingFrom(env),
+      astroParserForFiles(env, files),
       source.content,
     );
     const projection =
@@ -4484,14 +4485,15 @@ export const storefrontThemeDal = {
         };
         if (sourceChecked.length > 0 && template.framework === "astro") {
           // D3 (M3b): judged on this build's source revision with the plan
-          // the build guarded its pages by, and the guard it records.
+          // the build guarded its pages by, and the guard it records, read
+          // with the parser of the toolchain the build records.
           judged = await findAstroPublishHiddenSectionProblems({
             files: await data.readSourceRevisionFiles(sourceRevisionId),
             buildGuardVersion: buildAstroHideGuardVersion(
               build.compilerVersion,
             ),
             documents: sourceChecked,
-            binding: astroParserBindingFrom(env),
+            binding: astroParserForToolchainId(env, build.toolchainId),
             // The page each template holds content for, as the write
             // decides it (`resolveAstroSectionWrite`); the layout has none.
             pagePathFor: ({ templateType, templateRoutePath }) =>

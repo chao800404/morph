@@ -35,7 +35,7 @@ import {
   themePreviewWorkspaceInput,
 } from "@/lib/storefront/service/theme-preview-workspace-files";
 import { resolveThemeFramework } from "@/lib/storefront/theme-framework";
-import { astroParserBindingFrom } from "@/lib/storefront/source-language/astro-parser-client";
+import { astroParserForFiles } from "@/lib/storefront/source-language/astro-parser-client";
 import {
   ASTRO_HIDE_PREVIEW_PLAN_PATH,
   astroHidePreviewPlanText,
@@ -372,14 +372,19 @@ export const startThemePreviewServer = createServerFn({ method: "POST" })
     // unguarded, so a page hiding a section fails instead of showing it.
     const astroHidePlan =
       framework.ok && framework.framework.id === "astro"
-        ? await planAstroHidePreviewGuards({
-            binding: astroParserBindingFrom(env),
-            files: entries.flatMap((file) =>
+        ? await (async () => {
+            const files = entries.flatMap((file) =>
               isBinaryThemeFile(file)
                 ? []
                 : [{ path: file.path, content: file.content }],
-            ),
-          })
+            );
+            return planAstroHidePreviewGuards({
+              // The parser of the toolchain these files choose, as the
+              // preview server chooses it from them.
+              binding: astroParserForFiles(env, files),
+              files,
+            });
+          })()
         : undefined;
     const server = selection.server;
     // What this start is planned for; every later sync names the identity of
@@ -1475,7 +1480,7 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
               derive: async (snapshotFiles: readonly PreviewFileWrite[]) => {
                 if (files.every((file) => file.path.endsWith(".css"))) return [];
                 const plan = await planAstroHidePreviewGuards({
-                  binding: astroParserBindingFrom(env),
+                  binding: astroParserForFiles(env, snapshotFiles),
                   files: snapshotFiles,
                 });
                 return [

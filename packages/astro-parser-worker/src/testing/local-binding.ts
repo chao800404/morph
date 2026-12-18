@@ -1,25 +1,34 @@
 /**
- * Test support: the parser Worker and a stand-in for Core in one local workerd
- * (Miniflare, the runtime under `wrangler dev`), wired with a real service
- * binding, `ASTRO_PARSER`, exactly as Core's configuration names it. Nothing
+ * Test support: the parser Worker of one compiler-rs version and a stand-in
+ * for Core in one local workerd (Miniflare, the runtime under `wrangler
+ * dev`), wired with a real service binding named exactly as Core's
+ * configuration names it for that version (`ASTRO_PARSER_0_6_0`). Nothing
  * here reaches the network or a Cloudflare account.
  *
  * `binding` is that service binding, handed to Node through Miniflare's
  * bindings proxy, so a test calls the parser the way Core does. `core` is the
  * stand-in Worker itself, for what Node cannot drive through the proxy: a
- * request body that keeps the stream open (see `CORE_STAND_IN`).
+ * request body that keeps the stream open (see `coreStandIn`).
+ *
+ * The versions are the package's Wrangler configs
+ * (`wrangler.compiler-<version>.jsonc`), each with its entry
+ * (`src/entries/compiler-<version>.ts`); nothing else lists them.
  *
  * Node-only; never imported by a Worker.
  */
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { experimental_readRawConfig } from "wrangler";
 
-import { ASTRO_PARSER_WORKER_NAME } from "../contract";
+import {
+  astroParserBindingName,
+  astroParserWorkerName,
+  isAstroParserCompilerVersion,
+} from "../contract";
 
 export const PACKAGE_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -27,13 +36,55 @@ export const PACKAGE_DIR = join(
   "..",
 );
 
-const WASM_SPECIFIER =
-  "@astrojs/compiler-binding-wasm32-wasi/astro.wasm32-wasi.wasm";
+const CONFIG_PATTERN = /^wrangler\.compiler-(\d+\.\d+\.\d+)\.jsonc$/;
 const WASM_MODULE = "astro.wasm32-wasi.wasm";
 const MODULES_ROOT = "/astro-parser";
 
-/** The binding name Core's configuration declares. */
-export const LOCAL_BINDING_NAME = "ASTRO_PARSER";
+/** The aliased binding package of one version (package.json). */
+export function astroCompilerBindingPackage(version: string): string {
+  return `@astrojs/compiler-binding-wasm32-wasi-${version}`;
+}
+
+const wasmSpecifier = (version: string) =>
+  `${astroCompilerBindingPackage(version)}/${WASM_MODULE}`;
+
+/** Every compiler-rs version this package ships a parser Worker for, ascending. */
+export function astroParserVersions(): string[] {
+  return readdirSync(PACKAGE_DIR)
+    .flatMap((name) => CONFIG_PATTERN.exec(name)?.[1] ?? [])
+    .sort((a, b) => {
+      const pa = a.split(".").map(Number);
+      const pb = b.split(".").map(Number);
+      return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
+    });
+}
+
+function checkedVersion(version: string): string {
+  if (
+    !isAstroParserCompilerVersion(version) ||
+    !astroParserVersions().includes(version)
+  ) {
+    throw new Error(
+      `ASTRO_PARSER_VERSION_UNKNOWN: no parser Worker for @astrojs/compiler-rs "${version}" (this package ships ${astroParserVersions().join(", ")})`,
+    );
+  }
+  return version;
+}
+
+/** The Wrangler config of one version's Worker, absolute. */
+export function astroParserConfigPath(version: string): string {
+  return join(PACKAGE_DIR, `wrangler.compiler-${checkedVersion(version)}.jsonc`);
+}
+
+/** The entry module of one version's Worker, absolute. */
+export function astroParserEntryPath(version: string): string {
+  return join(
+    PACKAGE_DIR,
+    "src",
+    "entries",
+    `compiler-${checkedVersion(version)}.ts`,
+  );
+}
 
 /**
  * The stand-in for Core. `POST /hold?ms=N` calls the parser with a body that
@@ -41,7 +92,7 @@ export const LOCAL_BINDING_NAME = "ASTRO_PARSER";
  * the parser takes its slot before reading, so this holds the slot that long.
  * It answers with the parser's status and payload.
  */
-const CORE_STAND_IN = `
+const coreStandIn = (bindingName: string) => `
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -51,7 +102,7 @@ export default {
     const writer = writable.getWriter();
     writer.write(new TextEncoder().encode("<p>held</p>"));
     setTimeout(() => writer.close().catch(() => {}), ms);
-    const response = await env.${LOCAL_BINDING_NAME}.fetch(
+    const response = await env.${bindingName}.fetch(
       "https://astro-parser/parse/v1?mode=outline",
       { method: "POST", body: readable },
     );
@@ -65,6 +116,10 @@ export interface AstroParserBindingLike {
 }
 
 export interface LocalAstroParser {
+  /** The compiler-rs version this parser runs. */
+  compiler: string;
+  /** Core's binding name for it (`astroParserBindingName`). */
+  bindingName: string;
   binding: AstroParserBindingLike;
   /** Fetches the Core stand-in (only `/hold`). */
   core(path: string, init?: RequestInit): Promise<Response>;
@@ -73,13 +128,16 @@ export interface LocalAstroParser {
   dispose(): Promise<void>;
 }
 
-/** The parser's compatibility settings, from its own wrangler.jsonc. */
-export function astroParserCompat(): {
+/**
+ * The parser's compatibility settings, from a version's Wrangler config (the
+ * first version's when none is named; the configs are held equal).
+ */
+export function astroParserCompat(version?: string): {
   compatibilityDate: string;
   compatibilityFlags: string[];
 } {
   const { rawConfig } = experimental_readRawConfig({
-    config: join(PACKAGE_DIR, "wrangler.jsonc"),
+    config: astroParserConfigPath(version ?? astroParserVersions()[0]!),
   });
   return {
     compatibilityDate: rawConfig.compatibility_date!,
@@ -87,10 +145,11 @@ export function astroParserCompat(): {
   };
 }
 
-/** Bundles `src/worker.ts` the way the Worker runtime resolves packages. */
-export async function bundleAstroParserWorker(): Promise<string> {
+/** Bundles one version's entry the way the Worker runtime resolves packages. */
+export async function bundleAstroParserWorker(version: string): Promise<string> {
+  const specifier = wasmSpecifier(version);
   const result = await build({
-    entryPoints: [join(PACKAGE_DIR, "src", "worker.ts")],
+    entryPoints: [astroParserEntryPath(version)],
     bundle: true,
     write: false,
     format: "esm",
@@ -103,11 +162,14 @@ export async function bundleAstroParserWorker(): Promise<string> {
       {
         name: "compiled-wasm",
         setup(build) {
-          build.onResolve({ filter: /\.wasm$/ }, (args) =>
-            args.path === WASM_SPECIFIER
-              ? { path: `./${WASM_MODULE}`, external: true }
-              : undefined,
-          );
+          build.onResolve({ filter: /\.wasm$/ }, (args) => {
+            if (args.path === specifier)
+              return { path: `./${WASM_MODULE}`, external: true };
+            // Any other `.wasm` would be a second compiler in one isolate.
+            throw new Error(
+              `the ${version} entry imports ${args.path}, not ${specifier}`,
+            );
+          });
         },
       },
     ],
@@ -115,19 +177,23 @@ export async function bundleAstroParserWorker(): Promise<string> {
   return result.outputFiles[0].text;
 }
 
-export function astroParserWasmBytes(): Uint8Array {
+export function astroParserWasmBytes(version: string): Uint8Array {
   const require = createRequire(join(PACKAGE_DIR, "package.json"));
-  return readFileSync(require.resolve(WASM_SPECIFIER));
+  return readFileSync(require.resolve(wasmSpecifier(checkedVersion(version))));
 }
 
-export async function startLocalAstroParser(): Promise<LocalAstroParser> {
+export async function startLocalAstroParser(
+  version: string,
+): Promise<LocalAstroParser> {
   const [script, wasm] = [
-    await bundleAstroParserWorker(),
-    astroParserWasmBytes(),
+    await bundleAstroParserWorker(version),
+    astroParserWasmBytes(version),
   ];
+  const bindingName = astroParserBindingName(version);
+  const workerName = astroParserWorkerName(version);
   // The Core stand-in runs with the parser's settings, which a test in Core
   // keeps equal to Core's own.
-  const compat = astroParserCompat();
+  const compat = astroParserCompat(version);
   const lines: string[] = [];
   const mf = new Miniflare(
     convertV4MiniflareOptions({
@@ -143,12 +209,12 @@ export async function startLocalAstroParser(): Promise<LocalAstroParser> {
         {
           name: "core",
           modules: true,
-          script: CORE_STAND_IN,
+          script: coreStandIn(bindingName),
           ...compat,
-          serviceBindings: { [LOCAL_BINDING_NAME]: ASTRO_PARSER_WORKER_NAME },
+          serviceBindings: { [bindingName]: workerName },
         },
         {
-          name: ASTRO_PARSER_WORKER_NAME,
+          name: workerName,
           modulesRoot: MODULES_ROOT,
           modules: [
             {
@@ -170,8 +236,10 @@ export async function startLocalAstroParser(): Promise<LocalAstroParser> {
   try {
     const url = await mf.ready;
     const bindings = await mf.getBindings<Record<string, unknown>>("core");
-    const binding = bindings[LOCAL_BINDING_NAME] as AstroParserBindingLike;
+    const binding = bindings[bindingName] as AstroParserBindingLike;
     return {
+      compiler: version,
+      bindingName,
       binding,
       core: (path, init) => fetch(new URL(path, url), init),
       logs: () =>

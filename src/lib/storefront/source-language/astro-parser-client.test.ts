@@ -1,24 +1,34 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { experimental_readRawConfig } from "wrangler";
 
 import {
   ASTRO_PARSER_ERROR_STATUS,
   ASTRO_PARSER_LIMITS,
-  ASTRO_PARSER_WORKER_NAME,
+  astroParserBindingName,
+  astroParserWorkerName,
 } from "@morph/astro-parser-worker/contract";
 import {
-  PACKAGE_DIR,
-  startLocalAstroParser,
-  type LocalAstroParser,
+  astroParserConfigPath,
+  astroParserVersions,
 } from "@morph/astro-parser-worker/testing";
-
-import { MORPH_ASTRO_COMPILER_RS_VERSION } from "./astro-compiler-version";
 import {
-  ASTRO_PARSER_BINDING,
-  astroParserBindingFrom,
+  baselineAstroCompiler,
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
+import { themeToolchainForFramework } from "../theme-framework/theme-toolchains";
+
+import {
+  astroToolchainCompiler,
+  registeredAstroCompilerVersions,
+} from "./astro-compiler-version";
+import {
+  astroParserForFiles,
+  astroParserForToolchain,
+  astroParserForToolchainId,
+  boundAstroParser,
   classifyAstroParserRefusal,
   parseAstroSource,
   parseAstroTemplate,
@@ -40,25 +50,163 @@ async function sha256Hex(text: string): Promise<string> {
     .join("");
 }
 
+/** The compiler the fake parsers below are bound for. */
+const COMPILER = "0.6.0";
+
+type FakeParser = Extract<AstroParserBinding, { status: "bound" }> & {
+  fetcher: { fetch: ReturnType<typeof vi.fn> };
+};
+
 /**
- * A binding that answers every call with `status` and `body`, typed as the
- * parser types every answer unless `contentType` says otherwise (null: no
- * content-type header at all).
+ * A parser for `COMPILER` that answers every call with `status` and `body`,
+ * typed as the parser types every answer unless `contentType` says otherwise
+ * (null: no content-type header at all).
  */
 function answering(
   status: number,
   body: string | Uint8Array<ArrayBuffer>,
   contentType: string | null = "application/json; charset=utf-8",
-): AstroParserBinding {
-  return {
-    fetch: vi.fn(async () => {
-      const response = new Response(body, { status });
-      if (contentType === null) response.headers.delete("content-type");
-      else response.headers.set("content-type", contentType);
-      return response;
-    }),
-  };
+): FakeParser {
+  const fetch = vi.fn(async () => {
+    const response = new Response(body, { status });
+    if (contentType === null) response.headers.delete("content-type");
+    else response.headers.set("content-type", contentType);
+    return response;
+  });
+  return boundAstroParser({ fetch }, COMPILER) as FakeParser;
 }
+
+/** A Worker env binding a fetcher under each of `names`. */
+function envWith(...names: string[]): Record<string, unknown> {
+  return Object.fromEntries(
+    names.map((name) => [name, { fetch: vi.fn() }] as const),
+  );
+}
+
+const ASTRO_7_5_LOCK = JSON.stringify({
+  lockfileVersion: 3,
+  packages: {
+    "": { dependencies: { astro: "7.5.2" } },
+    "node_modules/astro": { version: "7.5.2" },
+  },
+});
+
+describe("choosing the parser from the Theme's toolchain", () => {
+  const toolchains = () =>
+    new Map(
+      registeredAstroCompilerVersions().map((version) => [
+        version,
+        astroParserBindingName(version),
+      ]),
+    );
+
+  it("binds every registered compiler under its own name", () => {
+    expect([...toolchains().entries()]).toEqual([
+      ["0.5.1", "ASTRO_PARSER_0_5_1"],
+      ["0.6.0", "ASTRO_PARSER_0_6_0"],
+    ]);
+  });
+
+  it("takes the baseline toolchain's parser for files that name no other Astro", () => {
+    const env = envWith("ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0");
+    const chosen = astroParserForFiles(env, [
+      { path: "src/pages/index.astro", content: "<p/>" },
+    ]);
+    expect(chosen).toEqual({
+      status: "bound",
+      compiler: baselineAstroCompiler(),
+      bindingName: astroParserBindingName(baselineAstroCompiler()),
+      fetcher: env[astroParserBindingName(baselineAstroCompiler())],
+    });
+  });
+
+  it("takes the 0.6.0 parser for a Theme whose lockfile installs Astro 7.5", () => {
+    const env = envWith("ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0");
+    const chosen = astroParserForFiles(env, [
+      {
+        path: "package.json",
+        content: JSON.stringify({ dependencies: { astro: "7.5.2" } }),
+      },
+      { path: "package-lock.json", content: ASTRO_7_5_LOCK },
+    ]);
+    expect(chosen).toMatchObject({
+      status: "bound",
+      compiler: "0.6.0",
+      bindingName: "ASTRO_PARSER_0_6_0",
+    });
+    if (chosen.status === "bound")
+      expect(chosen.fetcher).toBe(env.ASTRO_PARSER_0_6_0);
+  });
+
+  it("never falls back to another version's binding", () => {
+    const chosen = astroParserForToolchain(
+      envWith("ASTRO_PARSER_0_6_0", "ASTRO_PARSER"),
+      themeToolchainForFramework("astro"),
+    );
+    expect(chosen).toMatchObject({
+      status: "unbound",
+      code: "binding-missing",
+    });
+    if (chosen.status === "unbound")
+      expect(chosen.detail).toContain("ASTRO_PARSER_0_5_1");
+  });
+
+  it("ignores an env entry that is not a binding", () => {
+    expect(
+      astroParserForToolchain(
+        { ASTRO_PARSER_0_5_1: {} },
+        themeToolchainForFramework("astro"),
+      ),
+    ).toMatchObject({ status: "unbound", code: "binding-missing" });
+    expect(
+      astroParserForToolchain(undefined, themeToolchainForFramework("astro")),
+    ).toMatchObject({ status: "unbound", code: "binding-missing" });
+  });
+
+  it("refuses a toolchain with no compiler-rs as toolchain-unsupported", () => {
+    const start = themeToolchainForFramework("tanstack-start");
+    expect(astroToolchainCompiler(start).ok).toBe(false);
+    expect(
+      astroParserForToolchain(envWith("ASTRO_PARSER_0_5_1"), start),
+    ).toMatchObject({ status: "unbound", code: "toolchain-unsupported" });
+  });
+
+  it("takes a build's recorded toolchain, never the current one for an unknown or missing record", () => {
+    const env = envWith("ASTRO_PARSER_0_5_1", "ASTRO_PARSER_0_6_0");
+    const baseline = themeToolchainForFramework("astro");
+    expect(astroParserForToolchainId(env, baseline.id)).toMatchObject({
+      status: "bound",
+      compiler: baselineAstroCompiler(),
+    });
+    for (const id of [null, undefined, "", "astro-0.0-retired"])
+      expect(astroParserForToolchainId(env, id)).toMatchObject({
+        status: "unbound",
+        code: "toolchain-unsupported",
+      });
+  });
+
+  it("refuses every call with an unbound parser's own code and detail", async () => {
+    const unbound: AstroParserBinding = {
+      status: "unbound",
+      code: "toolchain-unsupported",
+      detail: "no parser for this one",
+    };
+    expect(
+      await parseAstroSource(unbound, "<p/>", { mode: "outline" }),
+    ).toEqual({
+      status: "unavailable",
+      code: "toolchain-unsupported",
+      detail: "no parser for this one",
+    });
+    expect(await parseAstroTemplate(unbound, P)).toEqual({
+      status: "refused",
+      code: "toolchain-unsupported",
+      detail: "no parser for this one",
+      class: "capability-limit",
+      reason: "parser-toolchain-unsupported",
+    });
+  });
+});
 
 async function outlineOf(source: string) {
   return {
@@ -80,16 +228,6 @@ async function outlineOf(source: string) {
 }
 
 describe("parseAstroSource fails closed", () => {
-  it("reads the binding from env only when it is a binding", () => {
-    const binding = answering(200, "{}");
-    expect(astroParserBindingFrom({ [ASTRO_PARSER_BINDING]: binding })).toBe(
-      binding,
-    );
-    expect(astroParserBindingFrom({})).toBeNull();
-    expect(astroParserBindingFrom({ [ASTRO_PARSER_BINDING]: {} })).toBeNull();
-    expect(astroParserBindingFrom(undefined)).toBeNull();
-  });
-
   it("is unavailable without a binding", async () => {
     expect(
       await parseAstroSource(null, "<p/>", { mode: "outline" }),
@@ -97,11 +235,14 @@ describe("parseAstroSource fails closed", () => {
   });
 
   it("is unavailable when the binding throws", async () => {
-    const binding: AstroParserBinding = {
-      fetch: async () => {
-        throw new Error("Couldn't find a local dev session");
+    const binding = boundAstroParser(
+      {
+        fetch: async () => {
+          throw new Error("Couldn't find a local dev session");
+        },
       },
-    };
+      COMPILER,
+    );
     expect(
       await parseAstroSource(binding, "<p/>", { mode: "outline" }),
     ).toEqual({
@@ -117,7 +258,7 @@ describe("parseAstroSource fails closed", () => {
     expect(
       await parseAstroSource(binding, source, { mode: "outline" }),
     ).toMatchObject({ status: "unavailable", code: "source-too-large" });
-    expect(binding.fetch).not.toHaveBeenCalled();
+    expect(binding.fetcher.fetch).not.toHaveBeenCalled();
   });
 
   it("passes the parser's refusal code through", async () => {
@@ -274,7 +415,7 @@ describe("parseAstroSource fails closed", () => {
         },
       ),
     ).toEqual({ status: "parsed", result: answer });
-    const [url, init] = vi.mocked(binding.fetch).mock.calls[0];
+    const [url, init] = vi.mocked(binding.fetcher.fetch).mock.calls[0];
     expect(url).toBe("https://astro-parser/parse/v1?mode=outline");
     expect(init).toMatchObject({
       method: "POST",
@@ -318,7 +459,7 @@ async function templateOf(
     v: 2,
     ok: true,
     mode: "template",
-    compiler: MORPH_ASTRO_COMPILER_RS_VERSION,
+    compiler: COMPILER,
     source: {
       sha256: await sha256Hex(source),
       bytes: new TextEncoder().encode(source).byteLength,
@@ -340,14 +481,14 @@ async function templateOf(
 const P = "<p>{a}</p>";
 
 describe("parseAstroTemplate", () => {
-  it("takes a template answer from the pinned compiler without diagnostics", async () => {
+  it("takes a template answer from the compiler it was bound for, without diagnostics", async () => {
     const answer = await templateOf(P);
     const binding = answering(200, JSON.stringify(answer));
     expect(await parseAstroTemplate(binding, P)).toEqual({
       status: "confirmed",
       result: answer,
     });
-    expect(vi.mocked(binding.fetch).mock.calls[0][0]).toBe(
+    expect(vi.mocked(binding.fetcher.fetch).mock.calls[0][0]).toBe(
       "https://astro-parser/parse/v1?mode=template",
     );
   });
@@ -364,7 +505,7 @@ describe("parseAstroTemplate", () => {
       class: "temporarily-unconfirmable",
       reason: "parser-version-mismatch",
       code: "version-mismatch",
-      detail: `compiler 0.5.2; Morph is pinned to ${MORPH_ASTRO_COMPILER_RS_VERSION}`,
+      detail: `compiler 0.5.2; this Theme's toolchain compiles with ${COMPILER}`,
     });
   });
 
@@ -401,7 +542,7 @@ describe("parseAstroTemplate", () => {
       class: "capability-limit",
       reason: "source-too-large",
     });
-    expect(binding.fetch).not.toHaveBeenCalled();
+    expect(binding.fetcher.fetch).not.toHaveBeenCalled();
   });
 
   it("refuses an answer over the result limit as a capability limit", async () => {
@@ -556,15 +697,15 @@ describe("classifyAstroParserRefusal", () => {
 });
 
 describe("parseAstroSource through the local service binding", () => {
-  let parser: LocalAstroParser;
+  let parser: CoreAstroParser;
   beforeAll(async () => {
-    parser = await startLocalAstroParser();
+    parser = await startCoreAstroParser();
   }, 60_000);
   afterAll(() => parser?.dispose());
 
   it("parses a real .astro page and answers a position on it", async () => {
     const source = readFileSync(FIXTURE, "utf8");
-    const outline = await parseAstroSource(parser.binding, source, {
+    const outline = await parseAstroSource(parser.bound, source, {
       mode: "outline",
     });
     expect(outline.status).toBe("parsed");
@@ -575,7 +716,7 @@ describe("parseAstroSource through the local service binding", () => {
     );
 
     const offset = source.indexOf("<Header");
-    const at = await parseAstroSource(parser.binding, source, {
+    const at = await parseAstroSource(parser.bound, source, {
       mode: "at",
       offset: offset + 1,
     });
@@ -590,18 +731,18 @@ describe("parseAstroSource through the local service binding", () => {
 
   it("reports the parser's refusal as a code", async () => {
     expect(
-      await parseAstroSource(parser.binding, "<i/>".repeat(25_250), {
+      await parseAstroSource(parser.bound, "<i/>".repeat(25_250), {
         mode: "outline",
       }),
     ).toMatchObject({ status: "unavailable", code: "result-too-large" });
   });
 
-  it("confirms a real page's template from the pinned compiler", async () => {
+  it("confirms a real page's template from the compiler it was bound for", async () => {
     const source = readFileSync(FIXTURE, "utf8");
-    const outcome = await parseAstroTemplate(parser.binding, source);
+    const outcome = await parseAstroTemplate(parser.bound, source);
     if (outcome.status !== "confirmed")
       throw new Error(`refused: ${JSON.stringify(outcome)}`);
-    expect(outcome.result.compiler).toBe(MORPH_ASTRO_COMPILER_RS_VERSION);
+    expect(outcome.result.compiler).toBe(parser.compiler);
     const header = outcome.result.elements.find(
       ([, , tag]) => outcome.result.tags[tag] === "Header",
     );
@@ -610,7 +751,7 @@ describe("parseAstroSource through the local service binding", () => {
 
   it("refuses a real compiler's diagnostics as the author's syntax", async () => {
     expect(
-      await parseAstroTemplate(parser.binding, "<p>{a + }</p>"),
+      await parseAstroTemplate(parser.bound, "<p>{a + }</p>"),
     ).toMatchObject({
       status: "refused",
       class: "author-syntax",
@@ -621,7 +762,7 @@ describe("parseAstroSource through the local service binding", () => {
 
   it("refuses a real template over the result cap as a capability limit", async () => {
     expect(
-      await parseAstroTemplate(parser.binding, "<i/>".repeat(25_250)),
+      await parseAstroTemplate(parser.bound, "<i/>".repeat(25_250)),
     ).toMatchObject({
       status: "refused",
       class: "capability-limit",
@@ -635,11 +776,11 @@ describe("parseAstroSource through the local service binding", () => {
     // If the parser ever keeps the BOM, this test should be changed to
     // expect `confirmed`.
     const body = "<p>café</p>";
-    expect((await parseAstroTemplate(parser.binding, body)).status).toBe(
+    expect((await parseAstroTemplate(parser.bound, body)).status).toBe(
       "confirmed",
     );
     const bom = String.fromCharCode(0xfeff);
-    const outcome = await parseAstroTemplate(parser.binding, bom + body);
+    const outcome = await parseAstroTemplate(parser.bound, bom + body);
     expect(outcome).toEqual({
       status: "refused",
       code: "invalid-response",
@@ -650,7 +791,7 @@ describe("parseAstroSource through the local service binding", () => {
   });
 
   it("is unavailable once nothing runs behind the binding", async () => {
-    const { binding } = parser;
+    const binding = parser.bound;
     await parser.dispose();
     expect(
       await parseAstroSource(binding, "<p/>", { mode: "outline" }),
@@ -658,65 +799,71 @@ describe("parseAstroSource through the local service binding", () => {
   });
 });
 
-describe("the parser's service binding in the configuration", () => {
-  const core = experimental_readRawConfig({
-    config: "wrangler.jsonc",
-  }).rawConfig;
-  const parserConfig = experimental_readRawConfig({
-    config: join(PACKAGE_DIR, "wrangler.jsonc"),
-  }).rawConfig;
+describe.each(astroParserVersions())(
+  "the compiler-rs %s parser's service binding in the configuration",
+  (version) => {
+    const core = experimental_readRawConfig({
+      config: "wrangler.jsonc",
+    }).rawConfig;
+    const parserConfig = experimental_readRawConfig({
+      config: astroParserConfigPath(version),
+    }).rawConfig;
+    const binding = astroParserBindingName(version);
+    const service = astroParserWorkerName(version);
 
-  it("exists for the editor end-to-end environment", () => {
-    expect(core.env?.local_preview_e2e?.services).toContainEqual({
-      binding: ASTRO_PARSER_BINDING,
-      service: ASTRO_PARSER_WORKER_NAME,
+    it("exists for the editor end-to-end environment", () => {
+      expect(core.env?.local_preview_e2e?.services).toContainEqual({
+        binding,
+        service,
+      });
     });
-  });
 
-  it("does not exist at the top level, which is also what production deploys", () => {
-    const services = core.services ?? [];
-    expect(
-      services.filter(
-        (service: { binding?: string; service?: string }) =>
-          service.binding === ASTRO_PARSER_BINDING ||
-          service.service === ASTRO_PARSER_WORKER_NAME,
-      ),
-    ).toEqual([]);
-  });
+    it("does not exist at the top level, which is also what production deploys", () => {
+      const services = core.services ?? [];
+      expect(
+        services.filter(
+          (entry: { binding?: string; service?: string }) =>
+            entry.binding === binding || entry.service === service,
+        ),
+      ).toEqual([]);
+    });
 
-  it("targets a Worker that is reachable only through the binding", () => {
-    expect(parserConfig.name).toBe(ASTRO_PARSER_WORKER_NAME);
-    expect(parserConfig.workers_dev).toBe(false);
-    expect(parserConfig.preview_urls).toBe(false);
-    expect(parserConfig.route).toBeUndefined();
-    expect(parserConfig.routes).toBeUndefined();
-    expect(parserConfig.env).toBeUndefined();
-    for (const key of [
-      "vars",
-      "services",
-      "d1_databases",
-      "r2_buckets",
-      "kv_namespaces",
-      "queues",
-      "durable_objects",
-      "containers",
-      "assets",
-      "workflows",
-      "dispatch_namespaces",
-      "ai",
-      "browser",
-      "hyperdrive",
-      "vectorize",
-      "analytics_engine_datasets",
-      "send_email",
-      "secrets_store_secrets",
-    ] as const) {
-      expect(parserConfig[key], key).toBeUndefined();
-    }
-  });
+    it("targets a Worker that is reachable only through the binding", () => {
+      expect(parserConfig.name).toBe(service);
+      expect(parserConfig.workers_dev).toBe(false);
+      expect(parserConfig.preview_urls).toBe(false);
+      expect(parserConfig.route).toBeUndefined();
+      expect(parserConfig.routes).toBeUndefined();
+      expect(parserConfig.env).toBeUndefined();
+      for (const key of [
+        "vars",
+        "services",
+        "d1_databases",
+        "r2_buckets",
+        "kv_namespaces",
+        "queues",
+        "durable_objects",
+        "containers",
+        "assets",
+        "workflows",
+        "dispatch_namespaces",
+        "ai",
+        "browser",
+        "hyperdrive",
+        "vectorize",
+        "analytics_engine_datasets",
+        "send_email",
+        "secrets_store_secrets",
+      ] as const) {
+        expect(parserConfig[key], key).toBeUndefined();
+      }
+    });
 
-  it("runs on Core's compatibility date and flags", () => {
-    expect(parserConfig.compatibility_date).toBe(core.compatibility_date);
-    expect(parserConfig.compatibility_flags).toEqual(core.compatibility_flags);
-  });
-});
+    it("runs on Core's compatibility date and flags", () => {
+      expect(parserConfig.compatibility_date).toBe(core.compatibility_date);
+      expect(parserConfig.compatibility_flags).toEqual(
+        core.compatibility_flags,
+      );
+    });
+  },
+);

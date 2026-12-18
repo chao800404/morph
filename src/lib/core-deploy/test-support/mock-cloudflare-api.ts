@@ -58,6 +58,8 @@ export type MockState = {
    * page, whatever `per_page` asks for: a list too long for one page.
    */
   forcePerPage?: { dns?: number; zones?: number };
+  /** Worker scripts in the account, by name; only their existence is read. */
+  scripts?: string[];
 };
 
 /** Page size of the mock's DNS list when the request names none (the client always asks for the maximum). */
@@ -208,6 +210,12 @@ function coreHandler(request: RecordedRequest, state: MockState): Reply | undefi
       records.push(record);
       return ok(record);
     }
+  }
+  if (method === "GET" && (match = path.match(new RegExp(`^${account}/workers/scripts/([^/]+)/script-settings$`)))) {
+    const name = decodeURIComponent(match[1]!);
+    return (state.scripts ?? []).includes(name)
+      ? ok({ logpush: false, observability: { enabled: true }, tail_consumers: null })
+      : apiError(404, 10007, "This Worker does not exist on your account.");
   }
   if (method === "POST" && (match = path.match(new RegExp(`^${account}/d1/database/([^/]+)/query$`)))) {
     const rows = state.d1[match[1]!];

@@ -12,9 +12,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  startLocalAstroParser,
-  type LocalAstroParser,
-} from "@morph/astro-parser-worker/testing";
+  startCoreAstroParser,
+  type CoreAstroParser,
+} from "@/lib/test-utils/local-astro-parser";
 import {
   D3_DEFAULT_DESC,
   D3_DEFAULT_TITLE,
@@ -34,9 +34,9 @@ import {
   proveAndPatchAstroSourceDefault,
 } from "./astro-source-default";
 
-let parser: LocalAstroParser;
+let parser: CoreAstroParser;
 beforeAll(async () => {
-  parser = await startLocalAstroParser();
+  parser = await startCoreAstroParser();
 }, 120_000);
 afterAll(() => parser?.dispose());
 
@@ -58,7 +58,7 @@ const theme = (...extra: File[]): File[] => [
   ...extra,
 ];
 
-const reader = () => astroModuleReader({ binding: parser.binding });
+const reader = () => astroModuleReader({ binding: parser.bound });
 
 const analyze = (files: File[], fieldKeys = ["title", "desc"]) =>
   analyzeAstroSourceDefaults({
@@ -376,7 +376,7 @@ describe("an .astro component's code default (D2 row 31)", () => {
         expectedCurrentDefault: D3_DEFAULT_DESC,
         value: "x",
         // The component and one page; the second page is past the limit.
-        project: astroModuleReader({ binding: parser.binding, limit: 2 }),
+        project: astroModuleReader({ binding: parser.bound, limit: 2 }),
       }),
     ).toMatchObject({
       status: "refused",
