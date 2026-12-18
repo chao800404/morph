@@ -1,3 +1,4 @@
+import { EditorAgentSidebar } from "./editor-agent-sidebar";
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { EditorPanelRail } from "./editor-panel-rail";
@@ -48,4 +49,21 @@ it("opens the page path outside the sidebar and ignores IME shortcuts", () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /切換頁面.*process/ }));
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+it("requires fresh confirmation when switching pages even on return", () => {
+  const view = (path: string) => (
+    <EditorAgentSidebar path={path} selection={null} />
+  );
+  const { rerender } = render(view("/"));
+  fireEvent.click(screen.getByRole("button", { name: "確認目標" }));
+  expect(screen.getByRole("button", { name: "已確認目標" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Send prompt" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  for (const route of ["/process", "/"]) {
+    rerender(view(route));
+    expect(screen.getByRole("button", { name: "確認目標" })).toBeTruthy();
+  }
 });

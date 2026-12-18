@@ -2148,6 +2148,22 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
         return selectHero(WRITE_CONTEXT);
       };
 
+      it("keeps the unsaved Inspector input mounted across left panel changes", async () => {
+        await writeSelected();
+        const field = await heroTitleField();
+        fireEvent.change(field, { target: { value: "Still typing" } });
+        for (const name of ["AI 助理", "頁面", "留言", "設定", "區塊"]) {
+          fireEvent.click(screen.getByRole("button", { name }));
+          if (name === "AI 助理") {
+            expect(screen.getByText("未連線")).toBeTruthy();
+            expect(screen.getByRole("button", { name: "Send prompt" })).toHaveProperty("disabled", true);
+          }
+          expect(await heroTitleField()).toBe(field);
+          expect(field.value).toBe("Still typing");
+        }
+        expect(updateSectionProps).not.toHaveBeenCalled();
+      });
+
       it("an input before the basis is acknowledged is held; the frame's applied releases it", async () => {
         updateSectionProps.mockResolvedValue(answered(5, "New title"));
         const token = await writeSelected();
