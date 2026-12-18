@@ -2717,7 +2717,9 @@ if (channel) {
   // The rings are drawn in viewport coordinates, so anything that moves the
   // page moves what they should be around.
   for (const moved of ["scroll", "resize"]) {
-    window.addEventListener(moved, () => drawOverlays(), { passive: true, capture: moved === "scroll" });
+    window.addEventListener(moved, (event) => {
+      if (viewportFrame.active || event.target === window || event.target === document) drawOverlays();
+    }, { passive: true, capture: moved === "scroll" });
   }
 
   // Dragging starts from the handle on the selection ring and nowhere else,

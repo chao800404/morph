@@ -5,7 +5,7 @@ import {
   parsePreviewToEditorEnvelope,
   type PreviewToEditorMessage,
 } from "./preview-protocol";
-import { themePreviewBridgeEntrySource } from "../compiler/theme-preview-bridge-entry";
+
 import { startViewportFrame } from "./preview-viewport-frame";
 const previewDocument = "a".repeat(32);
 const target = { previewDocument, frameNavigationEpoch: 2 };
@@ -17,6 +17,8 @@ const activate = {
 const intent = {
   type: "morph:storefront-preview-scroll-to",
   ...target,
+  rootGeneration: 1,
+  intentId: 7,
   y: 120.5,
   reason: "outer",
 } as const;
@@ -28,6 +30,8 @@ const ack = {
 const metrics = {
   type: "morph:storefront-preview-scroll-metrics",
   frameNavigationEpoch: 2,
+  rootGeneration: 1,
+  intentId: 7,
   y: 120.5,
   scrollHeight: 3000,
   innerHeight: 800,
@@ -68,6 +72,8 @@ it("validates both directions, bounds and document envelope", () => {
     expect(parse()).toBeNull();
   }
   for (const change of [
+    { rootGeneration: undefined },
+    { intentId: -1 },
     { y: NaN },
     { y: -1 },
     { y: 3001 },
@@ -80,18 +86,14 @@ it("validates both directions, bounds and document envelope", () => {
   ])
     expect(report({ ...metrics, ...change })).toBeNull();
   for (const change of [
+    { rootGeneration: -1 },
+    { intentId: undefined },
     { y: Infinity },
     { y: -1 },
     { y: 1000001 },
     { reason: "login" },
   ])
     expect(command({ ...intent, ...change })).toBeNull();
-});
-it("advertises only on the Theme bridge and connects activation and wheel handling", () => {
-  const src = themePreviewBridgeEntrySource();
-  expect(src).toContain('"viewport-frame"');
-  expect(src).toContain("viewportFrame.handle(message)");
-  expect(src).toContain("viewportFrame.active && !event.ctrlKey");
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -140,18 +142,31 @@ it("stays legacy until targeted activation, retries safely and drops pending wor
     frame.handle(intent);
     tick();
     expect(scroll).toHaveBeenCalledExactlyOnceWith({
-      top: 120.5,
+      top: 121,
       behavior: "instant",
     });
+    expect(sent.at(-1)).toMatchObject({ rootGeneration: 1, intentId: 7 });
+    document.dispatchEvent(new Event("scroll"));
+    tick();
+    expect(sent.at(-1)).not.toHaveProperty("intentId");
     frame.handle(intent);
     epoch++;
-    frame.navigation();
+    window.dispatchEvent(new PopStateEvent("popstate"));
     tick();
     expect(scroll).toHaveBeenCalledTimes(1);
     expect(sent.at(-1)).toMatchObject({
       frameNavigationEpoch: 3,
       cause: "nav",
     });
+    frame.handle({ ...activate, frameNavigationEpoch: epoch });
+    frame.dispose();
+    frames.length = 0;
+    frame.handle({ ...activate, frameNavigationEpoch: epoch });
+    tick();
+    const count = sent.length;
+    document.dispatchEvent(new Event("scroll"));
+    tick();
+    expect(sent.length).toBe(count + 1);
   } finally {
     frame.dispose();
   }
@@ -181,6 +196,11 @@ it("prefers page scroll, then a single substantial inner scroller, not arbitrary
   const main = box(650);
   const height = vi.spyOn(html, "scrollHeight", "get").mockReturnValue(1500);
   expect(resolveViewportRoot()).toBe(window);
+  main.setAttribute("data-morph-scroll-root", "");
+  expect(resolveViewportRoot()).toBe(main);
+  main.removeAttribute("data-morph-scroll-root");
+  height.mockReturnValue(816);
+  expect(resolveViewportRoot()).toBe(main);
   height.mockReturnValue(800);
   expect(resolveViewportRoot()).toBe(main);
   const other = box(640);
@@ -250,12 +270,16 @@ it("tracks real element events and reports uncertainty after a competing pane ap
     frame.handle(intent);
     await tick();
     expect(rival.scrollTo).not.toHaveBeenCalled();
+    frame.handle(intent);
     rival.setAttribute("data-morph-scroll-root", "");
     await tick();
-    frame.handle(intent);
+    expect(rival.scrollTo).not.toHaveBeenCalled();
+    const rootGeneration = post.mock.calls.at(-1)![0].rootGeneration;
+    expect(rootGeneration).toBeGreaterThan(1);
+    frame.handle({ ...intent, rootGeneration });
     await tick();
     expect(rival.scrollTo).toHaveBeenCalledWith({
-      top: 120.5,
+      top: 121,
       behavior: "instant",
     });
   } finally {

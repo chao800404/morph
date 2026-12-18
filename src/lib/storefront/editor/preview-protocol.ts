@@ -330,6 +330,8 @@ export type EditorToPreviewMessage =
     }
   | {
       type: "morph:storefront-preview-scroll-to";
+      intentId: number;
+      rootGeneration: number;
       previewDocument: string;
       frameNavigationEpoch: number;
       y: number;
@@ -669,7 +671,13 @@ export type PreviewLoadMilestone = (typeof PREVIEW_LOAD_MILESTONES)[number];
 
 // Telemetry only. The envelope names the document, the epoch its committed route.
 export const PREVIEW_SCROLL_LIMIT = 1_000_000;
+// Round once in CSS pixels, including the scaled editor mirror.
+export function previewScrollPixel(value: number) {
+  return Math.round(value);
+}
 export type PreviewScrollMetrics = {
+  rootGeneration: number;
+  intentId?: number;
   type: "morph:storefront-preview-scroll-metrics";
   frameNavigationEpoch: number;
   root: "window" | "element" | "unavailable";
@@ -1530,9 +1538,11 @@ export function parseEditorToPreviewMessage(
           ? { type: value.type, previewDocument, frameNavigationEpoch, requestId }
           : null;
       }
+      const { rootGeneration, intentId } = value;
+      if (!isSafeRevision(rootGeneration) || !isSafeRevision(intentId)) return null;
       if (!scrollCoordinate(y) || (reason !== "outer" && reason !== "reveal" &&
           reason !== "restore" && reason !== "comment")) return null;
-      return { type: value.type, previewDocument, frameNavigationEpoch, y, reason };
+      return { type: value.type, previewDocument, frameNavigationEpoch, y, reason, rootGeneration, intentId };
     }
     case "morph:storefront-preview-editor-capabilities": {
       if (!isPreviewDocumentId(value.previewDocument)) return null;
@@ -1984,7 +1994,10 @@ export function parsePreviewToEditorMessage(
     }
     case "morph:storefront-preview-scroll-metrics": {
       const { frameNavigationEpoch, root, origin, y, scrollHeight, innerHeight, innerWidth, cause } = value;
-      if (!isSafeRevision(frameNavigationEpoch) ||
+      const { rootGeneration, intentId } = value;
+      if (!isSafeRevision(rootGeneration) ||
+          (intentId !== undefined && !isSafeRevision(intentId)) ||
+          !isSafeRevision(frameNavigationEpoch) ||
           (root !== "window" && root !== "element" && root !== "unavailable") ||
           !scrollCoordinate(origin, -PREVIEW_SCROLL_LIMIT) ||
           !scrollCoordinate(innerHeight, 1) || !scrollCoordinate(innerWidth, 1) ||
@@ -1992,7 +2005,7 @@ export function parsePreviewToEditorMessage(
           !scrollCoordinate(y) || y > scrollHeight - innerHeight ||
           (cause !== "scroll" && cause !== "resize" && cause !== "content" &&
            cause !== "nav" && cause !== "ready")) return null;
-      return { type: value.type, frameNavigationEpoch, root, origin, y, scrollHeight, innerHeight, innerWidth, cause };
+      return { type: value.type, frameNavigationEpoch, root, origin, y, scrollHeight, innerHeight, innerWidth, cause, rootGeneration, ...(intentId === undefined ? {} : { intentId }) };
     }
     case "morph:storefront-preview-size":
       return typeof value.height === "number" &&

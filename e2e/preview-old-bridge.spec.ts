@@ -210,6 +210,10 @@ function bridgeModulePath(url: string): string | null {
 type FromFrame = {
   type: string;
   namesDocument: boolean;
+  epoch?: number;
+  root?: string;
+  cause?: string;
+  y?: number;
   previewDocument: string | null;
   capabilities: unknown;
 };
@@ -242,6 +246,10 @@ function recordPreviewMessages(page: Page) {
         recorded.fromFrame.push({
           type: data.type,
           namesDocument: "previewDocument" in data,
+          epoch: typeof data.frameNavigationEpoch === "number" ? data.frameNavigationEpoch : undefined,
+          root: typeof data.root === "string" ? data.root : undefined,
+          cause: typeof data.cause === "string" ? data.cause : undefined,
+          y: typeof data.y === "number" ? data.y : undefined,
           previewDocument:
             typeof data.previewDocument === "string"
               ? data.previewDocument
@@ -661,9 +669,65 @@ test.describe("the editor on a preview page running an older bridge", () => {
         .poll(() => storedTitle(page), { timeout: 30_000 })
         .toBe(restored);
       await expect(page.getByRole("alert")).toHaveCount(0);
+      if (expected === OLD_BRIDGES[0]) {
+        await checkViewportBridge(page, frameNow, currentReady.previewDocument!);
+      }
       console.log(
         `[old-bridge] ${expected.label} (${manifest.sourceCommit}): ${hitsAtUnroute} fixture responses (entry ${hits.find((hit) => hit.path === "src/morph/preview-bridge.ts")?.url}), ${bridgeRequestsAfter.length} current bridge requests after unroute`,
       );
     });
   }
 });
+
+// Exercise the served bridge in Chromium. PR 1's shell needs an explicit
+// activation. Later shells may already have activated this same document.
+async function checkViewportBridge(page: Page, frame: Frame, doc: string) {
+  const posts = async () => (await recordedIn(page)).fromFrame.filter(m => m.previewDocument === doc);
+  const epoch = (await posts()).filter(m => m.epoch !== undefined).at(-1)!.epoch!;
+  const send = (command: Record<string,unknown>) => page.locator("iframe").first().evaluate((el, payload) => {
+    const iframe = el as HTMLIFrameElement;
+    const url = new URL(iframe.src);
+    iframe.contentWindow!.postMessage({...payload, previewSession:url.searchParams.get("previewSession")}, url.origin);
+  }, {...command,previewDocument:doc});
+  const legacy = () => frame.evaluate(() => !!document.querySelector("style[data-storefront-preview-sizing]"));
+  if (!(await posts()).some(m => m.type.endsWith("-viewport-frame-active"))) expect(await legacy()).toBe(true);
+  await send({type:"morph:storefront-preview-activate-viewport-frame",frameNavigationEpoch:epoch,requestId:78});
+  await expect.poll(legacy).toBe(false);
+  await send({type:"morph:storefront-preview-set-viewport-height",height:1555});
+  const metrics = async () => (await posts()).filter(m => m.type.endsWith("-scroll-metrics"));
+  const sizeCount = async () => (await posts()).filter(m => m.type.endsWith("-preview-size")).length;
+  const before = await sizeCount();
+  await frame.evaluate(() => {
+    const style=document.createElement("style");
+    style.textContent="html,body{overflow:visible!important;height:auto!important}body{margin:8px!important}body > :not(#root-check){display:none!important}";
+    document.head.appendChild(style);
+    const pane=document.createElement("main");
+    pane.id="root-check";
+    pane.style.cssText="height:100vh;overflow:auto";
+    const child=document.createElement("div");
+    child.style.height="300vh";
+    pane.appendChild(child);
+    document.body.appendChild(pane);
+  });
+  await expect.poll(async () => (await metrics()).at(-1)?.root).toBe("element");
+  expect(await frame.evaluate(() => document.documentElement.style.getPropertyValue("--storefront-preview-viewport-height"))).toBe("");
+  await frame.evaluate(() => {
+    const pane=document.getElementById("root-check")!;
+    pane.setAttribute("data-morph-scroll-root","");
+    pane.style.marginBottom="100vh";
+    pane.scrollTop=201;
+  });
+  await expect.poll(async () => (await metrics()).at(-1)?.y).toBe(201);
+  await frame.evaluate(() => {
+    const pane=document.getElementById("root-check")!;
+    pane.removeAttribute("data-morph-scroll-root");
+    pane.style.cssText="height:300vh";
+    document.body.style.cssText="height:100vh!important;overflow:auto!important;margin:0!important";
+    document.documentElement.style.cssText="height:100%!important;overflow:hidden!important";
+    document.body.scrollTop=311;
+  });
+  await expect.poll(async () => (await metrics()).at(-1)?.y).toBe(311);
+  expect(await sizeCount()).toBe(before);
+  await frame.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+  await expect.poll(async () => (await metrics()).some(m => m.cause === "nav")).toBe(true);
+}
