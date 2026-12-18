@@ -1,3 +1,4 @@
+import { SiteSecretRedeployNotice } from "@/components/storefront/site-secret-redeploy-notice";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { StorefrontSecretDTO } from "@/lib/storefront/dto/storefront-secret.dto";
 import {
@@ -118,31 +119,35 @@ export default function Secrets() {
     [invalidate, setInfoData, setInfoOpen],
   );
   return (
-    <DataTableCard
-      label="私密金鑰"
-      description="API 金鑰等私密值加密保存在這裡，只能寫入、更換或清除，畫面上只顯示最後 4 碼。預覽不會取得任何私密金鑰。"
-      headerActions={<CollectionCreateButton slug="secrets" scope="settings" />}
-      columns={columns}
-      rows={rows}
-      getRowId={(row) => `${row.environment}:${row.name}`}
-      isPending={isPending}
-      errorMessage={result && !result.success ? result.message : null}
-      onRetry={invalidate}
-      emptyTitle="尚未設定私密金鑰"
-      emptyDescription="新增網站或 Morph 需要的 API 金鑰，例如 OPENAI_API_KEY。"
-      rowActions={(row) => [
-        {
-          label: "更換值",
-          icon: editActionIcon,
-          onSelect: () => replace(row),
-        },
-        {
-          label: "清除",
-          icon: deleteActionIcon,
-          destructive: true,
-          onSelect: () => clear(row),
-        },
-      ]}
-    />
+    <div className="space-y-4">
+      {/* The live site still runs older values of secrets it declares. */}
+      <SiteSecretRedeployNotice />
+      <DataTableCard
+        label="私密金鑰"
+        description="API 金鑰等私密值加密保存在這裡，只能寫入、更換或清除，畫面上只顯示最後 4 碼。預覽不會取得任何私密金鑰。"
+        headerActions={<CollectionCreateButton slug="secrets" scope="settings" />}
+        columns={columns}
+        rows={rows}
+        getRowId={(row) => `${row.environment}:${row.name}`}
+        isPending={isPending}
+        errorMessage={result && !result.success ? result.message : null}
+        onRetry={invalidate}
+        emptyTitle="尚未設定私密金鑰"
+        emptyDescription="新增網站或 Morph 需要的 API 金鑰，例如 OPENAI_API_KEY。"
+        rowActions={(row) => [
+          {
+            label: "更換值",
+            icon: editActionIcon,
+            onSelect: () => replace(row),
+          },
+          {
+            label: "清除",
+            icon: deleteActionIcon,
+            destructive: true,
+            onSelect: () => clear(row),
+          },
+        ]}
+      />
+    </div>
   );
 }

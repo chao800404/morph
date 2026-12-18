@@ -301,6 +301,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { toast } from "sonner";
+import { SiteSecretRedeployNotice } from "@/components/storefront/site-secret-redeploy-notice";
 import { useEditorHistory } from "./use-editor-history";
 import {
   pageAddPreviewShown,
@@ -25695,6 +25696,10 @@ export function VisualEditorShell({
                 onRetry={() => void publishScopeQueryResult.refetch()}
               />
               <EditorPublishMediaCheck state={publishMediaCheck} />
+              {/* Site secrets changed since the live deploy: this publish
+                  deploys even if only content changed, and the live release
+                  can be redeployed on its own. */}
+              <SiteSecretRedeployNotice enabled={isPublishNoteOpen} compact />
               <div className="flex justify-end gap-2">
                 <Button
                   type="button"
