@@ -21,7 +21,10 @@ import {
   themeBuildMatchModuleSource,
 } from "./theme-worker-build-match";
 import type { ResolvedSiteBinding } from "../site-bindings/site-binding-types";
-import type { SiteSecretSourceFactory } from "../site-bindings/site-secret-source";
+import type {
+  SiteSecretSourceFactory,
+  SiteSecretValue,
+} from "../site-bindings/site-secret-source";
 import { SITE_BINDING_NAME } from "../site-bindings/site-binding-admission";
 
 const DEPLOY_ROOT = "/workspace/deploy";
@@ -546,6 +549,8 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
     // declared secret without a value refuses the deployment, names only.
     const secretNames = request.plan.site?.secretNames ?? [];
     let secretValues: Map<string, string> | null = null;
+    // Names and versions only: what the release records it deployed with.
+    let secretVersions: Record<string, number> = {};
     if (secretNames.length > 0) {
       const source = this.options.siteSecrets?.(request.storefrontId);
       if (!source) {
@@ -555,7 +560,7 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
           message: `SITE_SECRET_MISSING: The build declares the secrets ${secretNames.join(", ")}, and no secret store is configured for this deployment. Nothing was deployed.`,
         };
       }
-      let read: Map<string, string>;
+      let read: Map<string, SiteSecretValue>;
       try {
         read = await source.read([...secretNames]);
       } catch {
@@ -566,8 +571,12 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         };
       }
       const missing = secretNames.filter((name) => {
-        const value = read.get(name);
-        return typeof value !== "string" || value.length === 0;
+        const entry = read.get(name);
+        return (
+          typeof entry?.value !== "string" ||
+          entry.value.length === 0 ||
+          !Number.isInteger(entry.valueVersion)
+        );
       });
       if (missing.length > 0) {
         return {
@@ -576,7 +585,12 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
           message: `SITE_SECRET_MISSING: The build declares ${missing.join(", ")}, which ${missing.length === 1 ? "has" : "have"} no value. Set ${missing.length === 1 ? "it" : "them"} in Settings and publish again. Nothing was deployed.`,
         };
       }
-      secretValues = new Map(secretNames.map((name) => [name, read.get(name)!]));
+      secretValues = new Map(
+        secretNames.map((name) => [name, read.get(name)!.value]),
+      );
+      secretVersions = Object.fromEntries(
+        secretNames.map((name) => [name, read.get(name)!.valueVersion]),
+      );
     }
 
     let sandbox: CloudflareSandboxSession | null = null;
@@ -806,6 +820,10 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
         scriptName: request.plan.scriptName,
         deploymentId: versionMatch?.[1] ?? null,
         durationMs: Date.now() - startedAt,
+        // A plan with a site section had its secrets set (and the undeclared
+        // ones removed) by this deploy, so the Worker now holds exactly
+        // these versions; a plan without one says nothing about secrets.
+        ...(request.plan.site ? { siteSecretVersions: secretVersions } : {}),
       };
     } catch (error) {
       const message = scrub(

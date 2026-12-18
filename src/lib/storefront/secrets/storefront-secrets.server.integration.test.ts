@@ -13,6 +13,7 @@ import {
   listStorefrontSecrets,
   readSecretForPlatform,
   readSiteSecretsForDeploy,
+  readSiteSecretVersions,
   setStorefrontSecretValue,
 } from "./storefront-secrets.server";
 
@@ -130,10 +131,42 @@ describe("storefront secrets service (real D1)", () => {
       deps,
     );
     // A platform value is never a Theme's; a name with no value is absent,
-    // which the deployer refuses as SITE_SECRET_MISSING.
-    expect([...read.entries()]).toEqual([["ANTHROPIC_API_KEY", VALUE]]);
+    // which the deployer refuses as SITE_SECRET_MISSING. Each value comes
+    // with the version it was read at.
+    expect([...read.entries()]).toEqual([
+      ["ANTHROPIC_API_KEY", { value: VALUE, valueVersion: 1 }],
+    ]);
     expect(
       (await readSiteSecretsForDeploy(await seedStorefront(), "publish", ["ANTHROPIC_API_KEY"], deps)).size,
+    ).toBe(0);
+  });
+
+  it("tells which site value is current by version alone: replaced, cleared, platform and undeclared names", async () => {
+    await set("ROTATED", VALUE, { kind: "site" });
+    await set("ROTATED", `${VALUE}-2`, { kind: "site", expected: 1 });
+    await set("CLEARED", VALUE, { kind: "site" });
+    await clearStorefrontSecretValue(
+      {
+        storefrontId,
+        actorId: "admin-1",
+        input: { name: "CLEARED", environment: "publish", expectedValueVersion: 1 },
+      },
+      deps,
+    );
+    await set("PLATFORM_ONE", VALUE, { kind: "platform" });
+    await set("NOT_ASKED", VALUE, { kind: "site" });
+
+    const versions = await readSiteSecretVersions(storefrontId, "publish", [
+      "ROTATED",
+      "CLEARED",
+      "PLATFORM_ONE",
+      "NEVER_SET",
+    ]);
+
+    expect([...versions.entries()]).toEqual([["ROTATED", 2]]);
+    // It reads no value and needs no key.
+    expect(
+      (await readSiteSecretVersions(storefrontId, "publish", [])).size,
     ).toBe(0);
   });
 

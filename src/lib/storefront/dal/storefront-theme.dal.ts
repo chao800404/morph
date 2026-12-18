@@ -111,6 +111,7 @@ import {
   readDeployedThemeWorkerPolicyVersion,
   isDeployedUnderCurrentPolicy,
 } from "@/lib/storefront/service/theme-worker-deployment-state";
+import { readDeployedSiteSecretVersions } from "@/lib/storefront/service/site-secret-deployment-state";
 import { isNativeWranglerContractArtifact } from "@/lib/storefront/service/theme-worker-deployment-plan";
 import { nativeProductionAdmission } from "@/lib/storefront/theme-framework/native-start-proof";
 import {
@@ -5016,6 +5017,14 @@ export const storefrontThemeDal = {
        * current one (THEME_WORKER_DEPLOYMENT_POLICY_VERSION).
        */
       previousDeployedPolicyVersion: readDeployedThemeWorkerPolicyVersion(
+        activeRelease?.metadata ?? null,
+      ),
+      /**
+       * The site secret versions that Worker was deployed with; a skip also
+       * needs them to match the vault (`siteSecretsAllowSkip`), and a skip
+       * carries them forward.
+       */
+      previousDeployedSiteSecretVersions: readDeployedSiteSecretVersions(
         activeRelease?.metadata ?? null,
       ),
     };

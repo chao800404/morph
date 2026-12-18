@@ -9,6 +9,10 @@ import {
   DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY,
   THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
 } from "../service/theme-worker-deployment-state";
+import {
+  DEPLOYED_SITE_SECRET_VERSIONS_METADATA_KEY,
+  type SiteSecretVersions,
+} from "../service/site-secret-deployment-state";
 import { storefrontContentPublicationDal } from "@/lib/storefront/dal/storefront-content-publication.dal";
 import {
   storefrontReleases,
@@ -105,14 +109,27 @@ export const storefrontReleaseDal = {
      * when this is true, and removed otherwise (`withDeployedThemeBuildId`).
      */
     deploymentPolicyApplied: boolean;
+    /**
+     * The vault `value_version` of each site secret the deploy injected
+     * (names and numbers only, never a value). Written only beside the
+     * policy, since only an uploading deployer injects secrets; otherwise
+     * any earlier record is removed (`withDeployedThemeBuildId`).
+     */
+    siteSecretVersions?: SiteSecretVersions | null;
   }): Promise<boolean> {
     const db = await getDb();
-    // One UPDATE that sets only these two fields of the stored JSON, so a
+    // One UPDATE that sets only these fields of the stored JSON, so a
     // concurrent write of another field (a release rename's note) is never
     // replaced by a copy read before it.
-    const metadata = data.deploymentPolicyApplied
-      ? sql`json_set(coalesce(${storefrontReleases.metadata}, '{}'), ${`$.${DEPLOYED_THEME_BUILD_METADATA_KEY}`}, ${data.themeBuildId}, ${`$.${DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY}`}, ${THEME_WORKER_DEPLOYMENT_POLICY_VERSION})`
-      : sql`json_remove(json_set(coalesce(${storefrontReleases.metadata}, '{}'), ${`$.${DEPLOYED_THEME_BUILD_METADATA_KEY}`}, ${data.themeBuildId}), ${`$.${DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY}`})`;
+    const base = sql`coalesce(${storefrontReleases.metadata}, '{}')`;
+    const buildKey = `$.${DEPLOYED_THEME_BUILD_METADATA_KEY}`;
+    const policyKey = `$.${DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY}`;
+    const secretsKey = `$.${DEPLOYED_SITE_SECRET_VERSIONS_METADATA_KEY}`;
+    const metadata = !data.deploymentPolicyApplied
+      ? sql`json_remove(json_set(${base}, ${buildKey}, ${data.themeBuildId}), ${policyKey}, ${secretsKey})`
+      : data.siteSecretVersions
+        ? sql`json_set(${base}, ${buildKey}, ${data.themeBuildId}, ${policyKey}, ${THEME_WORKER_DEPLOYMENT_POLICY_VERSION}, ${secretsKey}, json(${JSON.stringify(data.siteSecretVersions)}))`
+        : sql`json_remove(json_set(${base}, ${buildKey}, ${data.themeBuildId}, ${policyKey}, ${THEME_WORKER_DEPLOYMENT_POLICY_VERSION}), ${secretsKey})`;
     const updated = await db
       .update(storefrontReleases)
       .set({

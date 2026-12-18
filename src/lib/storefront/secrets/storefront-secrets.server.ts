@@ -146,6 +146,9 @@ export async function readSecretForPlatform(
 
 const SITE_KIND: StorefrontSecretKind = "site";
 
+/** One site secret as the deployer receives it: the value and its version. */
+export type SiteSecretForDeploy = { value: string; valueVersion: number };
+
 /**
  * The plaintext of the `site` secrets a Theme build declares, for the Theme
  * Worker deployer alone (`theme-worker-deployer.factory.ts`), which hands
@@ -153,6 +156,11 @@ const SITE_KIND: StorefrontSecretKind = "site";
  * `site` value are returned: a `platform` or `morph-server-key` value is
  * never given to a Theme, and a declared name missing here refuses the
  * deployment (`SITE_SECRET_MISSING`).
+ *
+ * Each value comes with the `value_version` it was read at, read with it, so
+ * the release records exactly which values the Worker received
+ * (`site-secret-deployment-state.ts`); the version, never the value, is what
+ * the deployer reports back.
  *
  * Throws `SecretsKeyError` / `SecretDecryptError` like
  * `readSecretForPlatform`; the deployer refuses then, naming no value.
@@ -162,8 +170,8 @@ export async function readSiteSecretsForDeploy(
   environment: StorefrontSecretEnvironment,
   names: readonly string[],
   deps: SecretServiceDeps = {},
-): Promise<Map<string, string>> {
-  const values = new Map<string, string>();
+): Promise<Map<string, SiteSecretForDeploy>> {
+  const values = new Map<string, SiteSecretForDeploy>();
   for (const name of new Set(names)) {
     const sealed = await storefrontSecretDal.readSealed(
       storefrontId,
@@ -172,14 +180,33 @@ export async function readSiteSecretsForDeploy(
       SITE_KIND,
     );
     if (!sealed) continue;
-    values.set(
-      name,
-      await decryptSecretValue(
+    values.set(name, {
+      value: await decryptSecretValue(
         sealed,
         { storefrontId, environment, name },
         keyEnvOf(deps),
       ),
-    );
+      valueVersion: sealed.valueVersion,
+    });
   }
   return values;
+}
+
+/**
+ * The current `value_version` of each of `names` that holds a `site` value,
+ * for telling whether the live Theme Worker was deployed with the vault's
+ * current values (`site-secret-deployment.server.ts`). Reads no value and
+ * needs no key.
+ */
+export function readSiteSecretVersions(
+  storefrontId: string,
+  environment: StorefrontSecretEnvironment,
+  names: readonly string[],
+): Promise<Map<string, number>> {
+  return storefrontSecretDal.readValueVersions(
+    storefrontId,
+    environment,
+    names,
+    SITE_KIND,
+  );
 }

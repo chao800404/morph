@@ -1,3 +1,8 @@
+import {
+  DEPLOYED_SITE_SECRET_VERSIONS_METADATA_KEY,
+  type SiteSecretVersions,
+} from "./site-secret-deployment-state";
+
 /**
  * What the Theme Worker is actually running, as opposed to what D1 says should
  * be live.
@@ -135,9 +140,17 @@ export function withDeployedThemeBuildId<
   metadata: T | null | undefined,
   themeBuildId: string,
   deploymentPolicyApplied = true,
+  /**
+   * The vault versions of the site secrets the deploy injected
+   * (`site-secret-deployment-state.ts`); kept only beside the policy, since
+   * only an uploading deployer injects secrets. Absent, any earlier record
+   * is removed, so the live secrets count as unknown (stale).
+   */
+  siteSecretVersions: SiteSecretVersions | null = null,
 ): T {
   const {
     [DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY]: _previous,
+    [DEPLOYED_SITE_SECRET_VERSIONS_METADATA_KEY]: _previousSecrets,
     ...rest
   } = (metadata ?? {}) as StorefrontDeploymentMetadata;
   return {
@@ -148,6 +161,9 @@ export function withDeployedThemeBuildId<
           [DEPLOYED_THEME_WORKER_POLICY_METADATA_KEY]:
             THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
         }
+      : {}),
+    ...(deploymentPolicyApplied && siteSecretVersions
+      ? { [DEPLOYED_SITE_SECRET_VERSIONS_METADATA_KEY]: { ...siteSecretVersions } }
       : {}),
   } as unknown as T;
 }

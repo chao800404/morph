@@ -26,6 +26,13 @@ export type ThemeWorkerDeploymentResult =
       /** Provider-side identity of what was deployed, when available. */
       deploymentId: string | null;
       durationMs: number;
+      /**
+       * The vault `value_version` of each site secret this deploy set on the
+       * Worker, by name; present when the plan has a site section (a native
+       * build), whose deploy leaves the Worker with exactly these secrets.
+       * Names and numbers only: never a value.
+       */
+      siteSecretVersions?: Readonly<Record<string, number>>;
     }
   | {
       success: false;

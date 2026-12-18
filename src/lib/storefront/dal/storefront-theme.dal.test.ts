@@ -6122,6 +6122,22 @@ describe("publishing after a rollback", () => {
       previousDeployedPolicyVersion: null,
     });
   });
+
+  it("hands the caller the site secret versions the live Worker was deployed with", async () => {
+    seed("release-1");
+    sqlite.exec(
+      `UPDATE storefront_releases SET metadata = json_set(metadata, '$.deployedSiteSecretVersions', json('{"ANTHROPIC_API_KEY":3}')) WHERE id = 'release-1'`,
+    );
+
+    const result = await publishB();
+
+    // Read from the release live before this publish, for the skip
+    // (`siteSecretsAllowSkip`) and its carry-forward.
+    expect(result).toMatchObject({
+      unchanged: false,
+      previousDeployedSiteSecretVersions: { ANTHROPIC_API_KEY: 3 },
+    });
+  });
 });
 
 describe("the object position control's write, against the real Starter source", () => {

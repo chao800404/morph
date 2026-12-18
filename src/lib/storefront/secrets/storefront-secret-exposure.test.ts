@@ -51,11 +51,26 @@ describe("secrets vault exposure", () => {
     ]);
   });
 
-  it("only the vault server functions and the Theme Worker deployer use the service", () => {
+  it("only the vault server functions, the Theme Worker deployer and the secret-staleness check use the service", () => {
+    // site-secret-deployment.server.ts reads value versions only
+    // (`readSiteSecretVersions`), never a value: it tells whether the live
+    // Worker runs the vault's current values.
     expect(importersOf(importing("storefront-secrets\\.server"))).toEqual([
+      "src/lib/storefront/service/site-secret-deployment.server.ts",
       "src/lib/storefront/service/theme-worker-deployer.factory.ts",
       "src/server/storefront/storefront-secrets.serverFn.ts",
     ]);
+  });
+
+  it("the secret-staleness check reads versions, never a value", () => {
+    const checker = FILES.find(
+      (file) =>
+        file.path === "src/lib/storefront/service/site-secret-deployment.server.ts",
+    );
+    expect(checker?.text).toMatch(/\breadSiteSecretVersions\b/);
+    expect(checker?.text).not.toMatch(
+      /\breadSiteSecretsForDeploy\b|\breadSecretForPlatform\b|\breadSealed\b|decryptSecretValue/,
+    );
   });
 
   it("only the Theme Worker deployer reads site secrets, for its secrets file", () => {

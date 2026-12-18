@@ -548,6 +548,49 @@ describe("renameRelease", () => {
         .prepare("UPDATE storefront_releases SET metadata = ? WHERE id = ?")
         .run(JSON.stringify(metadata), targetReleaseId);
 
+    /**
+     * Secret-change redeploy: the site secret versions a deploy injected,
+     * names and numbers only, written by the same UPDATE as the build and
+     * policy, and removed whenever a record says nothing was injected.
+     */
+    it("records the injected site secret versions beside the policy, keeping the note", async () => {
+      await rename("Launch");
+      await storefrontReleaseDal.recordDeployedThemeBuild({
+        storefrontId: "storefront-a",
+        releaseId: targetReleaseId,
+        themeBuildId: "build-b",
+        deploymentPolicyApplied: true,
+        siteSecretVersions: { ANTHROPIC_API_KEY: 3, CONTACT_TO: 1 },
+      });
+      expect(readMetadata(targetReleaseId)).toEqual({
+        ...stamped,
+        note: "Launch",
+        deployedSiteSecretVersions: { ANTHROPIC_API_KEY: 3, CONTACT_TO: 1 },
+      });
+    });
+
+    it("removes an earlier secret record when the deploy reports none, or uploaded nothing", async () => {
+      const withSecrets = {
+        ...stamped,
+        deployedSiteSecretVersions: { ANTHROPIC_API_KEY: 3 },
+      };
+      seedMetadata(withSecrets);
+      await record(true);
+      expect(readMetadata(targetReleaseId)).toEqual(stamped);
+
+      seedMetadata(withSecrets);
+      await storefrontReleaseDal.recordDeployedThemeBuild({
+        storefrontId: "storefront-a",
+        releaseId: targetReleaseId,
+        themeBuildId: "build-b",
+        deploymentPolicyApplied: false,
+        siteSecretVersions: { ANTHROPIC_API_KEY: 4 },
+      });
+      expect(readMetadata(targetReleaseId)).toEqual({
+        deployedThemeBuildId: "build-b",
+      });
+    });
+
     it("an operator-managed rollback clearing the policy, then a rename: the policy stays cleared", async () => {
       seedMetadata(stamped);
       await record(false);
