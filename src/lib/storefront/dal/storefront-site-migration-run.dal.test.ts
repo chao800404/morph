@@ -34,7 +34,7 @@ beforeEach(() => {
   sqlite.exec("INSERT INTO storefronts VALUES ('storefront-a'), ('storefront-b');");
   // The generated migration itself, so the table is what production creates.
   const sql = readFileSync(
-    resolve("drizzle/0091_storefront_site_migration_runs.sql"),
+    resolve("drizzle/0094_site_bindings.sql"),
     "utf8",
   );
   for (const statement of sql.split("--> statement-breakpoint")) {

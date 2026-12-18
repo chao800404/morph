@@ -11,7 +11,7 @@ vi.mock("@/db", () => ({ getDb: vi.fn() }));
 
 let sqlite: Database.Database;
 
-// As drizzle/0091_storefront_site_bindings.sql creates it (indexes included).
+// As drizzle/0094_site_bindings.sql creates it (indexes included).
 const DDL = `
 CREATE TABLE storefronts (id TEXT PRIMARY KEY);
 CREATE TABLE storefront_site_bindings (
