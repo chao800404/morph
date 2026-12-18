@@ -93,6 +93,10 @@ export function startViewportFrame(options: {
   }
   let frame: number | null = null;
   let pending: Intent | null = null;
+  // An intent the user took over before it ran. The next report settles it,
+  // so the editor stops adding relative input onto a target never reached.
+  let dropped: number | undefined;
+  let structureEpoch: number | undefined;
   let cause: Cause = "ready";
   let root: Root = null;
   let lastScroller: EventTarget | null = null;
@@ -130,7 +134,8 @@ export function startViewportFrame(options: {
     }
     const intent = pending;
     pending = null;
-    let intentId: number | undefined;
+    let intentId = dropped;
+    dropped = undefined;
     if (
       intent &&
       intent.frameNavigationEpoch === epoch &&
@@ -186,16 +191,26 @@ export function startViewportFrame(options: {
         )?.type !== "back_forward",
     });
   }
-  function schedule(next: Cause) {
+  function schedule(next: Cause, resolve = next !== "scroll") {
     if (!active) return;
-    if (next !== "scroll") dirty = true;
+    if (resolve) dirty = true;
     if (frame === null || next === "nav") cause = next;
     if (frame === null) frame = requestAnimationFrame(sample);
+  }
+  // Re-resolving the root scans every element's computed style. Batch it;
+  // intents still wait for it (see handle).
+  function rescanSoon() {
+    if (rescan !== undefined) return;
+    rescan = setTimeout(() => {
+      rescan = undefined;
+      schedule("content");
+    }, 120);
   }
   function navigation() {
     interrupted = true;
     lastScroller = null;
     pending = null;
+    dropped = undefined;
     schedule("nav");
   }
   function listen() {
@@ -228,12 +243,20 @@ export function startViewportFrame(options: {
         name,
         () => {
           interrupted = true;
+          if (!pending) return;
+          dropped = pending.intentId;
           pending = null;
+          schedule("scroll");
         },
         { ...opts, capture: true },
       );
+    // Sizes can change every frame. The range is reported at once; the
+    // root is re-resolved with the batched scan.
     if (typeof ResizeObserver !== "undefined")
-      resize = new ResizeObserver(() => schedule("content"));
+      resize = new ResizeObserver(() => {
+        schedule("content", false);
+        rescanSoon();
+      });
     // Streamed content can mutate every frame. Batch subtree scans, but
     // never apply a command using a root that has not been rechecked.
     mutations = new MutationObserver((records) => {
@@ -243,12 +266,7 @@ export function startViewportFrame(options: {
         pending
       ) {
         schedule("content");
-      } else if (rescan === undefined) {
-        rescan = setTimeout(() => {
-          rescan = undefined;
-          schedule("content");
-        }, 120);
-      }
+      } else rescanSoon();
     });
     mutations.observe(document.documentElement, {
       childList: true,
@@ -262,6 +280,14 @@ export function startViewportFrame(options: {
     },
     navigation,
     documentTop,
+    /** Called after each structure report. Its navigation sample may have
+     * reached the editor first and been held there; one more after the
+     * structure means the editor never waits for the next scroll. */
+    structurePosted(epoch: number) {
+      if (epoch === structureEpoch) return;
+      structureEpoch = epoch;
+      schedule("nav");
+    },
     handle(message: EditorToPreviewMessage | null) {
       if (
         message?.type !== "morph:storefront-preview-activate-viewport-frame" &&
@@ -334,6 +360,7 @@ export function startViewportFrame(options: {
       if (frame !== null) cancelAnimationFrame(frame);
       frame = null;
       pending = null;
+      dropped = undefined;
     },
   };
 }

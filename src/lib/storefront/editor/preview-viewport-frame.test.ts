@@ -171,6 +171,129 @@ it("stays legacy until targeted activation, retries safely and drops pending wor
     frame.dispose();
   }
 });
+it("samples again once a new epoch's structure is posted, so the editor never waits for a scroll", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const sent: PreviewToEditorMessage[] = [];
+  let epoch = 2;
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => epoch,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  try {
+    frame.structurePosted(2);
+    frame.handle(activate);
+    tick();
+    const settled = sent.length;
+    frame.structurePosted(2);
+    tick();
+    expect(sent, "the same epoch's structure again").toHaveLength(settled);
+    epoch = 3;
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    tick();
+    expect(sent.at(-1)).toMatchObject({ frameNavigationEpoch: 3, cause: "nav" });
+    frame.structurePosted(3);
+    tick();
+    expect(sent).toHaveLength(settled + 2);
+    expect(sent.at(-1)).toMatchObject({
+      type: "morph:storefront-preview-scroll-metrics",
+      frameNavigationEpoch: 3,
+      cause: "nav",
+    });
+    frame.structurePosted(3);
+    tick();
+    expect(sent).toHaveLength(settled + 2);
+  } finally {
+    frame.dispose();
+  }
+});
+it("reports every resize at once but re-resolves the root at most once per batch", () => {
+  vi.useFakeTimers();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  let resized: ResizeObserverCallback | undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: ResizeObserverCallback) {
+        resized = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const query = vi.spyOn(document, "querySelectorAll");
+  const resolves = () =>
+    query.mock.calls.filter(([selector]) => selector === "body, body *")
+      .length;
+  const sent: PreviewToEditorMessage[] = [];
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  try {
+    frame.handle(activate);
+    tick();
+    const resolved = resolves();
+    const reported = sent.length;
+    for (let i = 0; i < 4; i++) {
+      resized!([], {} as ResizeObserver);
+      tick();
+    }
+    expect(sent).toHaveLength(reported + 4);
+    expect(sent.at(-1)).toMatchObject({ cause: "content" });
+    expect(resolves(), "no full scan per resize frame").toBe(resolved);
+    vi.advanceTimersByTime(120);
+    tick();
+    expect(resolves()).toBe(resolved + 1);
+  } finally {
+    frame.dispose();
+    vi.useRealTimers();
+  }
+});
+it("settles an intent the user took over, so the editor stops building on it", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) =>
+    frames.push(fn),
+  );
+  const tick = () => frames.splice(0).forEach((fn) => fn(0));
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const sent: PreviewToEditorMessage[] = [];
+  const frame = startViewportFrame({
+    identity: () => previewDocument,
+    epoch: () => 2,
+    disposeLegacy: vi.fn(),
+    post: (m) => sent.push(m),
+  });
+  try {
+    frame.handle(activate);
+    tick();
+    frame.handle(intent);
+    window.dispatchEvent(new Event("wheel"));
+    tick();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(sent.at(-1)).toMatchObject({
+      type: "morph:storefront-preview-scroll-metrics",
+      intentId: 7,
+    });
+    document.dispatchEvent(new Event("scroll"));
+    tick();
+    expect(sent.at(-1)).not.toHaveProperty("intentId");
+  } finally {
+    frame.dispose();
+  }
+});
 it("prefers page scroll, then a single substantial inner scroller, not arbitrary nested panes", async () => {
   const { resolveViewportRoot } = await import("./preview-viewport-frame");
   const html = document.documentElement;

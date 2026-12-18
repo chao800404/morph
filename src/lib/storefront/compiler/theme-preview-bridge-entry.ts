@@ -1059,6 +1059,7 @@ function matchesReachedPath(router, pathname) {
 
 let frameNavigationEpoch = 0;
 let viewportNavigation = () => {};
+let viewportStructurePosted = () => {};
 let viewportDocumentTop = null;
 let lastCommittedRouteLocation =
   typeof location !== "undefined" ? location.pathname + location.search : "";
@@ -1249,6 +1250,11 @@ function reportStructure() {
     },
     channel,
   );
+  // The editor may hold a navigation's scroll sample until this structure
+  // names its epoch; the viewport frame sends one more after it.
+  if (typeof viewportStructurePosted === "function") {
+    viewportStructurePosted(epoch);
+  }
   if (typeof traceFrame === "function") {
     // Said when what the report says changes, not on every DOM commit: the
     // count of reports so far is on the line.
@@ -2436,6 +2442,7 @@ if (channel) {
     },
   });
   viewportNavigation = viewportFrame.navigation;
+  viewportStructurePosted = viewportFrame.structurePosted;
   viewportDocumentTop = viewportFrame.documentTop;
 
   // The bridge and the Theme are sibling module scripts. React may commit

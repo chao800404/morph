@@ -685,6 +685,8 @@ export function previewScrollPixel(value: number) {
 }
 export type PreviewScrollMetrics = {
   rootGeneration: number;
+  /** The scroll-to this report settles: applied, or dropped because the
+   * user took over inside the frame first. `y` is where the page is. */
   intentId?: number;
   canRestore?: boolean;
   type: "morph:storefront-preview-scroll-metrics";

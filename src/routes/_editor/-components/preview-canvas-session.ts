@@ -54,13 +54,20 @@ export function createCanvasSession(
     route: string | null = null;
   let active = false,
     legacy = false,
+    timedOut = false,
     sequence = 0,
     request = 0;
   let metrics: PreviewScrollMetrics | null = null;
+  // The bridge samples a navigation in its next animation frame, which can
+  // reach the editor before that epoch's structure. Held until it arrives.
+  let early: PreviewScrollMetrics | null = null;
   let previous: { route: string; y: number } | null = null;
   let attempts = 0;
   let pending: { rootGeneration: number; y: number; reason: Reason } | null =
     null;
+  // The last target sent, until a report settles it (echoes its intent id or
+  // a later one). Relative input builds on it, not on a report from before.
+  let sent: { id: number; y: number } | null = null;
   let pin: { id: number; place: Placement } | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let raf: number | null = null;
@@ -68,6 +75,7 @@ export function createCanvasSession(
     if (raf !== null) cancelAnimationFrame(raf);
     raf = null;
     pending = null;
+    sent = null;
     pin = null;
     clearTimeout(retry);
     request = 0;
@@ -91,6 +99,7 @@ export function createCanvasSession(
         intentId: ++sequence,
         y: previewScrollPixel(pending.y),
       });
+      sent = { id: sequence, y: pending.y };
     }
     pending = null;
   }
@@ -110,7 +119,9 @@ export function createCanvasSession(
     if (++attempts > 3) {
       // Remain on the legacy layout. A late verified ack is still valid
       // because its sender may have torn down the legacy reporter already.
+      // The bridge said it supports this; it may only be slow.
       legacy = true;
+      timedOut = true;
       paint(null);
       return;
     }
@@ -130,9 +141,67 @@ export function createCanvasSession(
     doc = null;
     epoch = null;
     metrics = null;
+    early = null;
     active = false;
     legacy = false;
+    timedOut = false;
     route = null;
+  }
+  function receive(m: PreviewToEditorMessage) {
+    if (!doc || epoch === null) return;
+    if (m.type === "morph:storefront-preview-viewport-frame-active") {
+      if (
+        !request ||
+        m.requestId !== request ||
+        m.frameNavigationEpoch !== epoch
+      )
+        return;
+      clearTimeout(retry);
+      request = 0;
+      legacy = false;
+      timedOut = false;
+      active = true;
+      paint(null);
+    } else if (
+      active &&
+      m.type === "morph:storefront-preview-scroll-metrics" &&
+      m.frameNavigationEpoch > epoch
+    ) {
+      if (!early || m.frameNavigationEpoch >= early.frameNavigationEpoch)
+        early = m;
+    } else if (
+      active &&
+      m.type === "morph:storefront-preview-scroll-metrics" &&
+      m.frameNavigationEpoch === epoch
+    ) {
+      if (metrics && m.rootGeneration < metrics.rootGeneration) return;
+      if (metrics && metrics.rootGeneration !== m.rootGeneration) {
+        pending = null;
+        sent = null;
+        previous = null;
+        pin = null;
+      }
+      if (sent && m.intentId !== undefined && m.intentId >= sent.id)
+        sent = null;
+      metrics = m;
+      paint(m);
+      if (!m.canRestore || m.y !== 0 || m.cause === "nav") previous = null;
+      if (previous && m.scrollHeight - m.innerHeight >= previous.y)
+        to(previous.y, "restore");
+    } else if (
+      active &&
+      m.type === "morph:storefront-preview-pin-sample" &&
+      m.frameNavigationEpoch === epoch &&
+      pin?.id === m.requestId
+    ) {
+      const { place } = pin;
+      pin = null;
+      if (m.hit)
+        place(
+          (m.documentY / m.scrollHeight) * 100,
+          pinAnchor(m.documentY, m.scrollHeight),
+        );
+    }
   }
   return {
     get active() {
@@ -140,6 +209,10 @@ export function createCanvasSession(
     },
     get legacy() {
       return legacy;
+    },
+    /** Legacy because a supporting bridge never acknowledged, not an old one. */
+    get timedOut() {
+      return timedOut;
     },
     get metrics() {
       return metrics;
@@ -165,57 +238,15 @@ export function createCanvasSession(
       epoch = next;
       route = path;
       metrics = null;
+      const held = early?.frameNavigationEpoch === next ? early : null;
+      if (early && early.frameNavigationEpoch <= next) early = null;
       paint(null);
       if (!active) {
         request = ++sequence;
         activate();
-      }
+      } else if (held) receive(held);
     },
-    receive(m: PreviewToEditorMessage) {
-      if (!doc || epoch === null) return;
-      if (m.type === "morph:storefront-preview-viewport-frame-active") {
-        if (
-          !request ||
-          m.requestId !== request ||
-          m.frameNavigationEpoch !== epoch
-        )
-          return;
-        clearTimeout(retry);
-        request = 0;
-        legacy = false;
-        active = true;
-        paint(null);
-      } else if (
-        active &&
-        m.type === "morph:storefront-preview-scroll-metrics" &&
-        m.frameNavigationEpoch === epoch
-      ) {
-        if (metrics && m.rootGeneration < metrics.rootGeneration) return;
-        if (metrics && metrics.rootGeneration !== m.rootGeneration) {
-          pending = null;
-          previous = null;
-          pin = null;
-        }
-        metrics = m;
-        paint(m);
-        if (!m.canRestore || m.y !== 0 || m.cause === "nav") previous = null;
-        if (previous && m.scrollHeight - m.innerHeight >= previous.y)
-          to(previous.y, "restore");
-      } else if (
-        active &&
-        m.type === "morph:storefront-preview-pin-sample" &&
-        m.frameNavigationEpoch === epoch &&
-        pin?.id === m.requestId
-      ) {
-        const { place } = pin;
-        pin = null;
-        if (m.hit)
-          place(
-            (m.documentY / m.scrollHeight) * 100,
-            pinAnchor(m.documentY, m.scrollHeight),
-          );
-      }
-    },
+    receive,
     sample(x: number, y: number, place: Placement) {
       if (!doc || epoch === null || !active) return;
       pin = { id: ++sequence, place };
@@ -232,7 +263,7 @@ export function createCanvasSession(
       this.by(pointerY * (1 / from - 1 / toScale));
     },
     by(delta: number) {
-      to((pending?.y ?? metrics?.y ?? 0) + delta, "outer");
+      to((pending?.y ?? sent?.y ?? metrics?.y ?? 0) + delta, "outer");
     },
     to,
     flush,

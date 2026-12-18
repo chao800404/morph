@@ -189,6 +189,100 @@ it("stops retrying without acknowledgement and stays legacy", () => {
     vi.useRealTimers();
   }
 });
+function activeSession() {
+  const harness = setup();
+  harness.s.ready(doc, true);
+  harness.s.structure(1, "/");
+  harness.s.receive(ack);
+  harness.s.receive(metrics);
+  return harness;
+}
+const navMetrics = {
+  ...metrics,
+  frameNavigationEpoch: 2,
+  y: 0,
+  scrollHeight: 5000,
+  cause: "nav",
+} as const;
+it("keeps a route change's metrics that arrive before its structure", () => {
+  const { s, send } = activeSession();
+  // The bridge posts the nav sample in the next animation frame; the new
+  // epoch's structure can follow it.
+  s.receive(navMetrics);
+  expect(s.metrics).toEqual(metrics);
+  s.structure(2, "/two");
+  expect(s.metrics).toEqual(navMetrics);
+  s.to(900, "outer");
+  s.flush();
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ frameNavigationEpoch: 2, y: 900 }),
+  );
+  s.dispose();
+});
+it("takes a route change's metrics that arrive after its structure", () => {
+  const { s } = activeSession();
+  s.structure(2, "/two");
+  expect(s.metrics).toBeNull();
+  s.receive(navMetrics);
+  expect(s.metrics).toEqual(navMetrics);
+  s.dispose();
+});
+it("drops early metrics for an epoch that a later navigation skipped, or another document", () => {
+  const { s } = activeSession();
+  s.receive(navMetrics);
+  s.structure(3, "/three");
+  expect(s.metrics).toBeNull();
+  s.receive({ ...navMetrics, frameNavigationEpoch: 4 });
+  s.ready("b".repeat(32), true);
+  s.structure(4, "/four");
+  expect(s.metrics).toBeNull();
+  s.dispose();
+});
+it("adds consecutive deltas onto the last sent target until the bridge echoes it", () => {
+  const { s, send } = activeSession();
+  for (const delta of [30, 30, 30]) {
+    s.by(delta);
+    s.flush();
+  }
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ intentId: 4, y: 490 }),
+  );
+  // A report that does not settle the latest intent is not a new base.
+  s.receive({ ...metrics, y: 430, intentId: 3 });
+  s.by(10);
+  s.flush();
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ intentId: 5, y: 500 }),
+  );
+  // Once settled, the reported position is the base again.
+  s.receive({ ...metrics, y: 480, intentId: 5 });
+  s.by(10);
+  s.flush();
+  expect(send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ intentId: 6, y: 490 }),
+  );
+  s.dispose();
+});
+it("says when a supported bridge did not acknowledge in time, apart from an old bridge", () => {
+  vi.useFakeTimers();
+  const { s } = setup();
+  try {
+    s.ready(doc, false);
+    expect(s.legacy).toBe(true);
+    expect(s.timedOut).toBe(false);
+    s.ready(doc, true);
+    s.structure(1, "/");
+    vi.advanceTimersByTime(10000);
+    expect(s.legacy).toBe(true);
+    expect(s.timedOut).toBe(true);
+    s.receive(ack);
+    expect(s.active).toBe(true);
+    expect(s.timedOut).toBe(false);
+  } finally {
+    s.dispose();
+    vi.useRealTimers();
+  }
+});
 it("never redirects queued work or echoes fractional reports", () => {
   const { s, send } = setup();
   s.ready(doc, true);
