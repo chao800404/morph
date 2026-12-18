@@ -1284,8 +1284,11 @@ async function startAstroParser(report) {
       "127.0.0.1",
       "--inspector-port",
       String(parser.inspectorPort),
+      // One directory per parser: two `wrangler dev` started together on one
+      // persist directory lock each other's SQLite (SQLITE_BUSY, one exits).
+      // The parsers keep no state; the registry stays shared.
       "--persist-to",
-      stateDir,
+      path.join(stateDir, `astro-parser-${parser.version}`),
       "--show-interactive-dev-session=false",
     ];
     log(
