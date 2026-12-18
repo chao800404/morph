@@ -158,7 +158,10 @@ async function stageRequest(
     }
     throw error;
   }
-  return bulkResponse(await stageThemeBinary(deps, { path, bytes }));
+  const sourceImport = new URL(request.url).searchParams.get("op") === "stage-import";
+  return bulkResponse(
+    await stageThemeBinary(deps, { path, bytes, ...(sourceImport ? { sourceImport } : {}) }),
+  );
 }
 
 /** `?op=missing`: which digests still need their bytes, as JSON. */
@@ -248,7 +251,7 @@ export async function handleThemeBinaryUpload(
 
   const op = new URL(request.url).searchParams.get("op");
   if (op !== null) {
-    if (op === "stage" && deps.stageBinaryFile) {
+    if ((op === "stage" || op === "stage-import") && deps.stageBinaryFile) {
       return stageRequest(request, { stageBinaryFile: deps.stageBinaryFile });
     }
     if (op === "missing" && deps.missingBinaryDigests) {

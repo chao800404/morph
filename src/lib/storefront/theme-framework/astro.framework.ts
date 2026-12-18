@@ -1,3 +1,4 @@
+import { hasAstroConfig } from "../theme-source-runtime-contract";
 import { assertThemePrerenderArtifacts } from "../compiler/theme-prerender";
 import {
   astroPrerenderRecordsFailure,
@@ -17,7 +18,6 @@ import type { ThemeFrameworkAdapter } from "./theme-framework.types";
 import { THEME_FRAMEWORK_ROUTES } from "./theme-routes";
 
 const CLIENT_ASSETS_DIRECTORY = "runtime/client";
-const ASTRO_CONFIG = /^astro\.config\.(mjs|js|ts|mts)$/;
 
 /** Why the part of Astro asked for does not exist yet, and which step adds it. */
 const unavailable = (what: string, step: string) =>
@@ -37,7 +37,7 @@ const unavailable = (what: string, step: string) =>
  */
 export const astroFramework: ThemeFrameworkAdapter = {
   id: "astro",
-  detect: (files) => files.some((file) => ASTRO_CONFIG.test(file.path)),
+  detect: hasAstroConfig,
   planWorkspace: planAstroPreviewWorkspace,
   preview: {
     // `astro dev` at the root of the preview's own origin (2.4, B9).

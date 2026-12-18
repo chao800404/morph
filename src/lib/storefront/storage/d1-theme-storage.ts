@@ -1,3 +1,4 @@
+import { classify, checkImportFramework } from "../source-import";
 import {
   planThemeBinaryCopies,
   themeBinaryRoutePaths,
@@ -27,7 +28,6 @@ import { calculateThemeSourceSha256 } from "./cloudflare-r2-theme-source-blob-st
 import {
   checkThemeBinaryPath,
   checkThemePublicFiles,
-  checkThemePublicPath,
   describeThemePublicProblem,
   isThemeBinaryPath,
   isThemePublicPath,
@@ -312,14 +312,14 @@ export async function recordsForWorkspaceSave(args: {
  */
 export async function stageThemeBinaryFile(
   blobStore: ThemeSourceBlobStore,
-  file: { path: string; bytes: Uint8Array },
+  file: { path: string; bytes: Uint8Array; sourceImport?: boolean },
 ): Promise<StagedThemeBinary> {
-  if (!isThemePublicPath(file.path)) {
+  if (file.sourceImport ? classify(file.path) !== "binary" : !isThemePublicPath(file.path)) {
     throw new Error(
       `THEME_PUBLIC_FILE_REFUSED: ${file.path}: ${describeThemePublicProblem("not-public")}`,
     );
   }
-  const pathCheck = checkThemePublicPath(file.path);
+  const pathCheck = checkThemeBinaryPath(file.path);
   if (!pathCheck.ok) {
     throw new Error(
       `THEME_PUBLIC_FILE_REFUSED: ${file.path}: ${describeThemePublicProblem(pathCheck.reason)}`,
@@ -375,6 +375,7 @@ export async function stageThemeBinaryFile(
  * one of the first refused file in the order the commit names them.
  */
 async function resolveThemeBinaryCommit(args: {
+  sourceImport?: boolean;
   blobStore: ThemeSourceBlobStore;
   entries: readonly StorefrontThemeWorkspaceEntryDTO[];
   requests: ReadonlyArray<
@@ -423,6 +424,7 @@ async function resolveThemeBinaryCommit(args: {
   }
   if (refusal !== undefined) throw new Error(refusal);
   const planned = planThemeBinaryCommit({
+    sourceImport: args.sourceImport,
     entries: args.entries,
     requests: args.requests,
     verified,
@@ -675,6 +677,10 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
     return saved;
   },
   async saveFilesBatch(storefrontId, themeId, files, options) {
+    if (options.sourceImport) {
+      const target = await storefrontThemeBuildDal.readThemeFramework(storefrontId, themeId);
+      checkImportFramework(target, files);
+    }
     const manifestStartedAt = Date.now();
     // Copies are checked against the workspace as it is and the set the
     // whole batch leaves; the DAL then holds the sources to the ids and
@@ -720,6 +726,19 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       ]);
       currentFiles = entries;
       const deleted = new Set((options.deletions ?? []).map((d) => d.path));
+      // The commit is judged against the workspace without the deleted files
+      // (their quota and case-collision slots are freed), so a path both
+      // deleted and written would be judged against nothing while the DAL's
+      // delete removes the row the write names. Refused as what it is, not
+      // reported as a conflict.
+      const both = (options.binaryFiles ?? []).find((file) =>
+        deleted.has(file.path),
+      );
+      if (both) {
+        throw new Error(
+          `INVALID_INPUT: "${both.path}" is both deleted and written in one batch; write it in place instead.`,
+        );
+      }
       const nextSource = new Map<string, { path: string; content: string }>();
       for (const entry of entries) {
         if (!isBinaryThemeFile(entry) && !deleted.has(entry.path)) {
@@ -729,7 +748,8 @@ export const d1ThemeSourceStore: ThemeSourceStore = {
       for (const write of files) nextSource.set(write.path, write);
       binaryFiles = await resolveThemeBinaryCommit({
         blobStore: runtimeThemeSourceBlobStore,
-        entries,
+        entries: entries.filter((entry) => !deleted.has(entry.path)),
+        sourceImport: options.sourceImport,
         requests: options.binaryFiles ?? [],
         sourceFiles: [...nextSource.values()],
         framework,

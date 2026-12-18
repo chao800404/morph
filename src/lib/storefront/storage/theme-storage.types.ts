@@ -75,6 +75,7 @@ export type SaveThemeSourceFilesBatchItem = {
 };
 
 export type SaveThemeSourceFilesBatchOptions = {
+  sourceImport?: boolean;
   expectedSourceGeneration: number;
   /**
    * Paths to remove once the writes land, in the same transaction.
@@ -285,6 +286,7 @@ export interface ThemeSourceStore {
    * (`saveFilesBatch` with `binaryFiles`) checks everything again.
    */
   stageBinaryFile(file: {
+    sourceImport?: boolean;
     path: string;
     bytes: Uint8Array;
   }): Promise<StagedThemeBinary>;

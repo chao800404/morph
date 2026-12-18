@@ -305,6 +305,7 @@ describe("the bulk upload's steps on the same route", () => {
   }
 
   it.each([
+    ["stage-import", () => bulk("stage-import", PNG, { contentType: "application/octet-stream", query: "&path=src%2Fa.png" })],
     ["stage", () => bulk("stage", PNG, { contentType: "application/octet-stream", query: "&path=public%2Fa.png" })],
     ["missing", () => bulk("missing", JSON.stringify({ digests: [DIGEST] }))],
     ["commit", () => bulk("commit", commitBody(), { query: COMMIT_QUERY })],

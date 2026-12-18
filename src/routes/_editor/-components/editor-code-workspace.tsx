@@ -195,6 +195,7 @@ import {
   EditorCodeCommandCenter,
   type EditorCodeCommand,
 } from "./editor-code-command-center";
+import { EditorSourceImport } from "./editor-source-import";
 import { EditorLocalSyncDialog } from "./editor-local-sync-dialog";
 import {
   replaceEditorCodeMatches,
@@ -4417,6 +4418,7 @@ const EditorCodeWorkspaceContent = forwardRef<
           )}
           <span>Set up Starter Theme</span>
         </Button>
+        <EditorSourceImport storefrontId={storefrontId} themeId={themeId} framework={framework} disabled={dirtyPaths.length > 0 || saveMutation.isPending} />
       </div>
     );
   }
@@ -4553,6 +4555,7 @@ const EditorCodeWorkspaceContent = forwardRef<
               >
                 <Upload className="size-3.5" />
               </button>
+              <EditorSourceImport compact storefrontId={storefrontId} themeId={themeId} framework={framework} disabled={dirtyPaths.length > 0 || saveMutation.isPending || binaryWriteMutation.isPending} />
               {copiedPaths.length > 0 ? (
                 <button
                   type="button"
