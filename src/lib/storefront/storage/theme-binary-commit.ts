@@ -4,7 +4,7 @@ import {
 } from "../dto/storefront-theme-file.dto";
 import {
   checkThemePublicFiles,
-  checkThemePublicPath,
+  checkThemeBinaryPath,
   describeThemePublicProblem,
   isThemeBinaryPath,
 } from "../theme-public-files";
@@ -55,7 +55,7 @@ export const THEME_BINARY_COMMIT_REFUSALS = {
  * each other, and the binary set the whole commit leaves behind.
  *
  * Only `public/` is written here. Every per-file rule of a single upload
- * holds for each file (`checkThemePublicPath` with the Theme's routes), and
+ * holds for each file (`checkThemeBinaryPath` with the Theme's routes), and
  * the directory's limits hold for the result, as for any other write:
  * counts, total size and case collisions, `public/` and `src/` together. One
  * file refused refuses the commit; nothing is judged apart.
@@ -66,6 +66,7 @@ export const THEME_BINARY_COMMIT_REFUSALS = {
  * which the write already reports as a conflict.
  */
 export function planThemeBinaryCommit(args: {
+  sourceImport?: boolean;
   entries: readonly StorefrontThemeWorkspaceEntryDTO[];
   requests: readonly ThemeBinaryCommitRequest[];
   verified: ReadonlyMap<string, { sizeBytes: number }>;
@@ -104,10 +105,10 @@ export function planThemeBinaryCommit(args: {
       };
     }
 
-    if (!request.path.startsWith("public/")) {
+    if (!args.sourceImport && !request.path.startsWith("public/")) {
       return refuse(request.path, "Only files under public/ are written here.");
     }
-    const check = checkThemePublicPath(request.path, args.routePaths);
+    const check = checkThemeBinaryPath(request.path, args.routePaths);
     if (!check.ok) {
       return refuse(request.path, describeThemePublicProblem(check.reason));
     }

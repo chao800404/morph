@@ -28,7 +28,7 @@ const bulkRefusal = (
 /** Stages one file's bytes (`ThemeSourceStore.stageBinaryFile`). */
 export async function stageThemeBinary(
   deps: Pick<ThemeSourceStore, "stageBinaryFile">,
-  file: { path: string; bytes: Uint8Array },
+  file: { path: string; bytes: Uint8Array; sourceImport?: boolean },
 ): Promise<ThemeBinaryBulkResult<ThemeBinaryStagedResponse>> {
   try {
     return { ok: true, data: await deps.stageBinaryFile(file) };

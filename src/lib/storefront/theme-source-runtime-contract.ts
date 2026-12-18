@@ -119,3 +119,7 @@ export function deriveThemeSourceRuntimeContract(
     routerFramework: deriveThemeSourceRouterFramework(files),
   };
 }
+
+export function hasAstroConfig(files: readonly ThemeRuntimeContractFile[]): boolean {
+  return files.some((file) => /^astro\.config\.(mjs|js|ts|mts)$/.test(file.path));
+}
