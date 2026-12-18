@@ -6635,6 +6635,13 @@ export function VisualEditorShell({
    * effect is not listening to, nothing is shown.
    */
   const frameShowsEditorPageRef = useRef<() => boolean>(() => false);
+  // Display only. A section ack can arrive before the frame names a page.
+  // The existing presentation and write gates still decide every mutation.
+  const lastShownInspectorPage = useRef<{
+    key: string;
+    round: number;
+    route: string;
+  } | null>(null);
   const frameOnAnotherRouteRef = useRef<() => boolean>(() => false);
   /**
    * Whether the frame on screen answered the editor's latest route request
@@ -17842,8 +17849,16 @@ export function VisualEditorShell({
     frameAnsweredRouteRequestRef.current = frameAnsweredRouteRequest;
     // After each message is handled: whether the frame now names another
     // page, for the paused notice only.
-    const noteFrameShowsOtherPage = () =>
+    const noteFrameShowsOtherPage = () => {
+      if (previewKey && frameShowsEditorPage()) {
+        lastShownInspectorPage.current = {
+          key: previewKey,
+          round: previewReadyRoundRef.current,
+          route: currentSearchRoutePathRef.current ?? "/",
+        };
+      }
       setFrameShowsOtherPage(frameOnAnotherRoute());
+    };
     // And an Astro re-derive waiting for the frame to say which page it
     // shows (review finding 3) is settled once it has.
     const resumeAstroRederiveOnPage = () => {
@@ -27058,6 +27073,12 @@ export function VisualEditorShell({
           <EditorAssistantPanel
           contentResetEpoch={contentResetEpoch}
           documentPresentationReady={sectionPresentationReady}
+          unpresentedSelection={
+            frameShowsOtherPage &&
+            (lastShownInspectorPage.current?.key !== previewKey ||
+              lastShownInspectorPage.current?.round !== previewReadyRoundRef.current ||
+              lastShownInspectorPage.current?.route !== (search.routePath ?? "/"))
+          }
           documentPresentationEstablished={
             sectionPresentationReady || isSectionPresentationPageEstablished()
           }

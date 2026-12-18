@@ -150,6 +150,7 @@ type EditorAssistantPanelProps = {
   /** See the Inspector's `historyAnswered`. */
   historyAnswered?: InspectorHistoryAnswered | null;
   documentPresentationEstablished?: boolean;
+  unpresentedSelection?: boolean;
   onDiscardListConflict?: (sectionId: string, fieldPath: string) => void;
   onCodeComponentPropsChange?: (
     filePath: string,
@@ -301,6 +302,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   contentResetEpoch = 0,
   documentPresentationReady = true,
   documentPresentationEstablished,
+  unpresentedSelection = false,
   documentPresentationPausedReason = null,
   inspectorDocumentKey,
   selectionSourceCurrent = false,
@@ -366,6 +368,10 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
    * lets a selection go by when a hide is confirmed.
    */
   const contentRefused = storedSection?.enabled === false;
+  // Content is now visible on first open. Do not present fields for a page
+  // the frame never acknowledged. Keep established drafts across navigation.
+  const awaitingFirstPresentation =
+    unpresentedSelection && contentStore === "document";
   /**
    * Where an edit with no Document section behind it is written: the default
    * props of the selected component's own source.
@@ -665,7 +671,8 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
             />
           </div>
         ) : null}
-        {inspectorSection && !(contentRefused && tab === "content") ? (
+        {inspectorSection &&
+        !(tab === "content" && (contentRefused || awaitingFirstPresentation)) ? (
           <InspectorCodeDefaultContext.Provider
             value={
               tab === "content" && contentStore === "source"

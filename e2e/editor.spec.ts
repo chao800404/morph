@@ -34,6 +34,7 @@ test.describe("visual editor", () => {
     await expect(sections).toHaveAttribute("aria-pressed", "true");
     const inspector = page.locator("[data-editor-inspector-panel]");
     const original = await inspector.elementHandle();
+    await sections.focus();
     await page.keyboard.press("Alt+a");
     await expect(page.getByText("未連線", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Send prompt" })).toBeDisabled();

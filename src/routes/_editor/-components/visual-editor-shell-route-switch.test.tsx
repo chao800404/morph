@@ -1,3 +1,4 @@
+import { openRailPanel } from "./editor-panel-rail.test-helper";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { useState } from "react";
@@ -175,6 +176,7 @@ const routePathsAsked = (harness: Harness) =>
   harness.asked.filter((next) => "routePath" in next).map((next) => next.routePath);
 
 async function clickPage(label: string) {
+  openRailPanel("頁面");
   const row = await screen.findByTitle(`Preview ${label}`);
   act(() => row.click());
 }
