@@ -16053,9 +16053,12 @@ export function VisualEditorShell({
     [],
   );
 
+  // Canvas: the canvas is the page, so input over its margin scrolls the
+  // page. Device: the canvas holds a device; the page scrolls natively
+  // inside it, and input over the margin moves the canvas, as for any frame.
   const scheduleCanvasScroll = useCallback(
     (deltaY: number) => {
-      if (viewportSession.active) {
+      if (canvasMirrorsScroll) {
         viewportSession.by(deltaY / canvasTransformRef.current.scale);
         return;
       }
@@ -16064,7 +16067,7 @@ export function VisualEditorShell({
         y: current.y - deltaY,
       }));
     },
-    [scheduleCanvasTransform],
+    [canvasMirrorsScroll, scheduleCanvasTransform],
   );
 
   /**
@@ -24357,9 +24360,9 @@ export function VisualEditorShell({
   }, [previewKey, syncPreviewViewportHeight]);
 
   const resetCanvas = useCallback(() => {
-    if (viewportSession.active) viewportSession.to(0, "outer");
+    if (canvasMirrorsScroll) viewportSession.to(0, "outer");
     scheduleCanvasTransform(initialCanvasTransform);
-  }, [scheduleCanvasTransform]);
+  }, [canvasMirrorsScroll, scheduleCanvasTransform]);
 
   const beginCanvasPan = useCallback(
     (
@@ -24758,7 +24761,8 @@ export function VisualEditorShell({
   const handleCanvasKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       const panStep = event.shiftKey ? 80 : 40;
-      if (viewportSession.active) {
+      // As the wheel: Device keys move the canvas, not the page inside it.
+      if (canvasMirrorsScroll) {
         const height = viewportSession.metrics?.innerHeight ?? 0;
         const step = panStep / canvasTransformRef.current.scale;
         const offsets: Record<string, number> = {ArrowUp:-step,ArrowDown:step,PageUp:-height,PageDown:height,Home:-1e6,End:1e6};
@@ -24796,7 +24800,7 @@ export function VisualEditorShell({
       event.preventDefault();
       scheduleCanvasTransform(action);
     },
-    [scheduleCanvasTransform],
+    [canvasMirrorsScroll, scheduleCanvasTransform],
   );
 
   const updatePreviewWidth = useCallback((width: number) => {
