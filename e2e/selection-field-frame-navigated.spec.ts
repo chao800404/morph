@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import {
   expect,
   test,
@@ -1042,6 +1043,7 @@ function AsideRoute() {
 
   /** Picks a page in the editor; the leave guard asks about the kept draft. */
   async function pickPageKeepingDraft(page: Page, routePath: string) {
+    await openPagesPanel(page);
     await page.locator(`button[title="Preview ${routePath}"]`).click();
     await page
       .getByRole("button", { name: "Switch, keep draft unsaved" })
@@ -1478,6 +1480,7 @@ function StaticRoute() {
 
     // The author picks the edited page again: the editor's set-route takes
     // the frame back.
+    await openPagesPanel(page);
     await page.locator(`button[title="Preview ${HOME_ROUTE}"]`).click();
     await expect
       .poll(() => new URL(page.url()).searchParams.get("routePath"), {
