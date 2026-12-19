@@ -726,6 +726,8 @@ test.describe("Start preview content sync on the container transport", () => {
 
     const scope = themeScopeFromEditorPath(EDITOR_PATH!);
     const edited = `After route changes ${randomUUID().slice(0, 8)}`;
+    const sections = page.getByRole("button", { name: "區塊", exact: true });
+    if ((await sections.getAttribute("aria-pressed")) !== "true") await sections.click();
     await expect(page.getByRole("button", { name: "hero", exact: true }))
       .toBeEnabled({ timeout: 15_000 });
     await editHero(page, edited);
@@ -1348,6 +1350,7 @@ test.describe("Start preview content sync on the container transport", () => {
       // ---- reloaded before the sync's answer arrived ----
       await page.reload();
       releaseFirst();
+      await openPagesPanel(page);
       await expect(row(first)).toHaveCount(1, { timeout: 60_000 });
       // The preview reaches the page, by a start of its own.
       await expect(canvas().locator(ownPage(first))).toBeAttached({

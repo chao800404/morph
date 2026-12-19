@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -850,6 +851,7 @@ test.describe("TanStack Start in the Live Preview", () => {
       },
     );
     await interactWithTheme(page);
+    await openPagesPanel(page);
     await page
       .getByRole("button", { name: "Open src/routes/compat-other.tsx" })
       .click();
