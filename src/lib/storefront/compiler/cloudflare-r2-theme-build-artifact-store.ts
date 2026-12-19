@@ -362,7 +362,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     // Stage 1: Validate every file's description. No bytes are read here:
     // a build may be larger than this process, so the files are described
     // (path, size, sha256) and each one's bytes are read, checked against
-    // that description, stored and released in Stage 2, one at a time.
+    // that description, stored and released in Stage 2 in byte-bounded batches.
     const validatedFiles: Array<{
       relPath: string;
       fullKey: string;
@@ -542,15 +542,13 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     // SHA-256 (or does not hold) is still asked for on its own, below.
     let alreadyStored: Map<string, StoredArtifactRecord> | null | undefined;
 
-    for (const item of validatedFiles) {
-      // Read, verify, put, release: `body` is the only copy of any file's
-      // bytes this store holds, and it goes out of scope with this turn of
-      // the loop. Bytes that are not the declared size and sha256 throw here,
-      // before the put.
+    type Item = (typeof validatedFiles)[number];
+    const bucket = this.r2Bucket;
+    const upload = async (item: Item) => {
       const body = await readVerifiedThemeBuildArtifact(item.file);
 
       // Atomic conditional write: onlyIf etagDoesNotMatch: "*" prevents TOCTOU concurrent overwrite race
-      const putResult = await this.r2Bucket.put(item.fullKey, body, {
+      return bucket.put(item.fullKey, body, {
         onlyIf: { etagDoesNotMatch: "*" },
         sha256: item.sha256,
         httpMetadata: {
@@ -563,68 +561,93 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
           themeId: buildInput.themeId,
         },
       });
+    };
 
-      if (putResult !== null) {
-        // Successfully created new object
+    // Stay within the previous peak (one largest file). A large object
+    // travels alone. Drain every started write before inspecting conflicts
+    // or letting the caller dispose of the sandbox backing lazy reads.
+    const batchLimit = Math.min(
+      4 * 1024 * 1024,
+      validatedFiles.reduce((max, item) => Math.max(max, item.actualSizeBytes), 0),
+    );
+    for (let start = 0; start < validatedFiles.length;) {
+      let end = start;
+      let bytes = 0;
+      while (end < validatedFiles.length && end - start < 3) {
+        const size = validatedFiles[end]!.actualSizeBytes;
+        if (end > start && bytes + size > batchLimit) break;
+        bytes += size;
+        end++;
+      }
+      const batch = validatedFiles.slice(start, end);
+      const results = await Promise.allSettled(batch.map(upload));
+      for (const [index, result] of results.entries()) {
+        if (result.status === "rejected") throw result.reason;
+        const item = batch[index]!;
+        const putResult = result.value;
+        if (putResult !== null) {
+          // Successfully created new object
+          uploadedManifestFiles.push({
+            path: item.relPath,
+            contentType: item.mimeType,
+            sizeBytes: item.actualSizeBytes,
+            sha256: item.sha256,
+            r2Etag: putResult.httpEtag,
+          });
+          continue;
+        }
+
+        // Precondition failed: object already exists in R2.
+        // MUST NOT assume identical! Verify existing object hash.
+        if (alreadyStored === undefined) {
+          alreadyStored = await listStoredArtifactRecords(
+            this.r2Bucket,
+            artifactPrefix,
+          );
+        }
+        const listed = alreadyStored?.get(item.relPath);
+        const existingHead =
+          listed && listed.sha256 !== null
+            ? {
+                customMetadata: { sha256: listed.sha256 },
+                httpEtag: listed.httpEtag ?? undefined,
+                size: listed.size ?? undefined,
+              }
+            : await this.r2Bucket.head(item.fullKey);
+        let existingSha256 = existingHead?.customMetadata?.sha256;
+        let existingEtag = existingHead?.httpEtag;
+        let existingSize = existingHead?.size;
+
+        if (!existingSha256) {
+          // No SHA-256 metadata present: fetch full object to verify actual content bytes
+          const existingObj = await this.r2Bucket.get(item.fullKey);
+          if (!existingObj) {
+            throw new Error(
+              `CONCURRENT_ARTIFACT_DELETION: Object "${item.fullKey}" vanished during concurrent conflict resolution.`,
+            );
+          }
+          const downloadedBytes = new Uint8Array(await existingObj.arrayBuffer());
+          existingSha256 = calculateArtifactSha256(downloadedBytes);
+          existingEtag = existingObj.httpEtag;
+          existingSize = downloadedBytes.byteLength;
+        }
+
+        if (existingSha256 !== item.sha256) {
+          throw new Error(
+            `IMMUTABLE_ARTIFACT_OVERWRITE_FORBIDDEN: Artifact at key "${item.fullKey}" already exists with different content hash (existing: ${existingSha256}, incoming: ${item.sha256}). Succeeded/immutable build artifacts cannot be overwritten.`,
+          );
+        }
+
+        // Identical SHA-256: idempotent success
         uploadedManifestFiles.push({
           path: item.relPath,
           contentType: item.mimeType,
-          sizeBytes: item.actualSizeBytes,
+          sizeBytes: existingSize ?? item.actualSizeBytes,
           sha256: item.sha256,
-          r2Etag: putResult.httpEtag,
+          r2Etag: existingEtag,
         });
-        continue;
       }
-
-      // Precondition failed: object already exists in R2.
-      // MUST NOT assume identical! Verify existing object hash.
-      if (alreadyStored === undefined) {
-        alreadyStored = await listStoredArtifactRecords(
-          this.r2Bucket,
-          artifactPrefix,
-        );
-      }
-      const listed = alreadyStored?.get(item.relPath);
-      const existingHead =
-        listed && listed.sha256 !== null
-          ? {
-              customMetadata: { sha256: listed.sha256 },
-              httpEtag: listed.httpEtag ?? undefined,
-              size: listed.size ?? undefined,
-            }
-          : await this.r2Bucket.head(item.fullKey);
-      let existingSha256 = existingHead?.customMetadata?.sha256;
-      let existingEtag = existingHead?.httpEtag;
-      let existingSize = existingHead?.size;
-
-      if (!existingSha256) {
-        // No SHA-256 metadata present: fetch full object to verify actual content bytes
-        const existingObj = await this.r2Bucket.get(item.fullKey);
-        if (!existingObj) {
-          throw new Error(
-            `CONCURRENT_ARTIFACT_DELETION: Object "${item.fullKey}" vanished during concurrent conflict resolution.`,
-          );
-        }
-        const downloadedBytes = new Uint8Array(await existingObj.arrayBuffer());
-        existingSha256 = calculateArtifactSha256(downloadedBytes);
-        existingEtag = existingObj.httpEtag;
-        existingSize = downloadedBytes.byteLength;
-      }
-
-      if (existingSha256 !== item.sha256) {
-        throw new Error(
-          `IMMUTABLE_ARTIFACT_OVERWRITE_FORBIDDEN: Artifact at key "${item.fullKey}" already exists with different content hash (existing: ${existingSha256}, incoming: ${item.sha256}). Succeeded/immutable build artifacts cannot be overwritten.`,
-        );
-      }
-
-      // Identical SHA-256: idempotent success
-      uploadedManifestFiles.push({
-        path: item.relPath,
-        contentType: item.mimeType,
-        sizeBytes: existingSize ?? item.actualSizeBytes,
-        sha256: item.sha256,
-        r2Etag: existingEtag,
-      });
+      start = end;
     }
 
     // Stage 3: Verify all files were uploaded successfully
