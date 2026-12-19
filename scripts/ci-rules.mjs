@@ -79,6 +79,8 @@ export const CI_RULE_PATHS = Object.freeze([
   "scripts/vitest-shard-sequencer.test.mjs",
   // The Starter 31 bytes the client lane's guard compares each Theme against.
   "src/lib/storefront/__fixtures__/starter-workspace/v31.json",
+  // Resolves the immutable media object checked by verify-published-artifact.
+  "src/lib/storefront/compiler/artifact-storage-key.mjs",
   // Which preview runtime the runner expects a run to have used.
   "src/lib/storefront/theme-preview-runtime-default.mjs",
   // Which files `pnpm test` collects, per project; the shards split this set.
