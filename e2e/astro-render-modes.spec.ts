@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { randomUUID } from "node:crypto";
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
@@ -724,6 +725,7 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     // addresses): not openable, saying why, with its source one click away
     // (editor-sections-panel.tsx; Mac run d2-modes-754b39d found no row
     // named by the bare path).
+    await openPagesPanel(page);
     const pages = page.getByRole("list", { name: "Theme pages" });
     const pattern = pages.getByRole("button", { name: /^\/blog\/\[slug\]/ });
     await expect(pattern).toBeDisabled({ timeout: 60_000 });

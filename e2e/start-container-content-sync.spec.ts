@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { randomUUID } from "node:crypto";
 
 import { expect, test, type Frame, type Page } from "@playwright/test";
@@ -474,6 +475,7 @@ test.describe("Start preview content sync on the container transport", () => {
     const ownPage = `main[data-morph-source-file="${marker}"]`;
 
     // ---- add ----
+    await openPagesPanel(page);
     await page.getByRole("button", { name: "Add page", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Path").fill(routePath);
@@ -544,6 +546,7 @@ test.describe("Start preview content sync on the container transport", () => {
     const marker2 = `src/routes/${slug2}.tsx`;
     const ownPage2 = `main[data-morph-source-file="${marker2}"]`;
 
+    await openPagesPanel(page);
     await page.getByRole("button", { name: "Add page", exact: true }).click();
     const dialog2 = page.getByRole("dialog");
     await dialog2.getByLabel("Path").fill(routePath2);
@@ -723,6 +726,8 @@ test.describe("Start preview content sync on the container transport", () => {
 
     const scope = themeScopeFromEditorPath(EDITOR_PATH!);
     const edited = `After route changes ${randomUUID().slice(0, 8)}`;
+    const sections = page.getByRole("button", { name: "區塊", exact: true });
+    if ((await sections.getAttribute("aria-pressed")) !== "true") await sections.click();
     await expect(page.getByRole("button", { name: "hero", exact: true }))
       .toBeEnabled({ timeout: 15_000 });
     await editHero(page, edited);
@@ -1209,6 +1214,7 @@ test.describe("Start preview content sync on the container transport", () => {
 
     /** Deletes this test's pages; the container preview keeps its frame. */
     const removeTestPages = async () => {
+      await openPagesPanel(page);
       const deleteButtons = page.getByRole("button", {
         name: /^Delete page \/e2e-early-/,
       });
@@ -1344,6 +1350,11 @@ test.describe("Start preview content sync on the container transport", () => {
       // ---- reloaded before the sync's answer arrived ----
       await page.reload();
       releaseFirst();
+      // The rail can render before hydration. Wait for the client to mount
+      // the preview frame before clicking, without waiting for its content.
+      await expect(page.locator("iframe")).toBeAttached({ timeout: 60_000 });
+      await openPagesPanel(page);
+      await expect(page.getByRole("list", { name: "Theme pages" })).toBeVisible();
       await expect(row(first)).toHaveCount(1, { timeout: 60_000 });
       // The preview reaches the page, by a start of its own.
       await expect(canvas().locator(ownPage(first))).toBeAttached({

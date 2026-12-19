@@ -187,6 +187,10 @@ import {
   siteMigrationConfirmRequest,
   type SiteMigrationConfirmRequest,
 } from "./editor-site-migration-confirm";
+import { EditorAgentSidebar } from "./editor-agent-sidebar";
+import { EditorCommentsSidebar } from "./editor-comments-sidebar";
+import { EditorPanelRail, type RailPanel } from "./editor-panel-rail";
+import { EditorPagesSearch } from "./editor-pages-search";
 import { usePanelResize } from "./use-panel-resize";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1793,15 +1797,21 @@ export function VisualEditorShell({
   // `usePanelResize` for why that matters here specifically.
   const designSurfaceRef = useRef<HTMLDivElement>(null);
 
+  const [railPanel, setRailPanel] = useState<RailPanel>("sections");
+  const [railExpanded, setRailExpanded] = useState(true);
   const leftPanelResize = usePanelResize({
-    initialWidth: context.panelWidths?.left ?? DEFAULT_LEFT_PANEL_WIDTH,
-    defaultWidth: DEFAULT_LEFT_PANEL_WIDTH,
+    userKey: currentUser?.id ?? "",
+    initialWidth: DEFAULT_LEFT_PANEL_WIDTH,
+    defaultWidth: railPanel === "ai" ? 380 : DEFAULT_LEFT_PANEL_WIDTH,
     minWidth: MIN_LEFT_PANEL_WIDTH,
     maxWidth: MAX_LEFT_PANEL_WIDTH,
     edge: "left",
     cssVariable: LEFT_PANEL_WIDTH_VARIABLE,
     surfaceRef: designSurfaceRef,
-    storageKey: "morph:editor-left-panel-width",
+    storageKey:
+      railPanel === "ai"
+        ? "morph:editor-agent-width"
+        : "morph:editor-left-panel-width",
   });
 
   const rightPanelResize = usePanelResize({
@@ -6625,6 +6635,13 @@ export function VisualEditorShell({
    * effect is not listening to, nothing is shown.
    */
   const frameShowsEditorPageRef = useRef<() => boolean>(() => false);
+  // Display only. A section ack can arrive before the frame names a page.
+  // The existing presentation and write gates still decide every mutation.
+  const lastShownInspectorPage = useRef<{
+    key: string;
+    round: number;
+    route: string;
+  } | null>(null);
   const frameOnAnotherRouteRef = useRef<() => boolean>(() => false);
   /**
    * Whether the frame on screen answered the editor's latest route request
@@ -17832,8 +17849,16 @@ export function VisualEditorShell({
     frameAnsweredRouteRequestRef.current = frameAnsweredRouteRequest;
     // After each message is handled: whether the frame now names another
     // page, for the paused notice only.
-    const noteFrameShowsOtherPage = () =>
+    const noteFrameShowsOtherPage = () => {
+      if (previewKey && frameShowsEditorPage()) {
+        lastShownInspectorPage.current = {
+          key: previewKey,
+          round: previewReadyRoundRef.current,
+          route: currentSearchRoutePathRef.current ?? "/",
+        };
+      }
       setFrameShowsOtherPage(frameOnAnotherRoute());
+    };
     // And an Astro re-derive waiting for the frame to say which page it
     // shows (review finding 3) is settled once it has.
     const resumeAstroRederiveOnPage = () => {
@@ -24882,6 +24907,7 @@ export function VisualEditorShell({
   }, [isCommentMode, activeGroupId, commentGroups, applyPreviewWidth]);
 
   const handleExitCommentMode = useCallback(() => {
+    setRailPanel((current) => (current === "comments" ? "sections" : current));
     setIsCommentMode(false);
     setDraftCommentPin(null);
     setActiveCommentThreadId(null);
@@ -24890,6 +24916,35 @@ export function VisualEditorShell({
     applyPreviewWidth(restoredWidth, true);
     setIsWidthLocked(false);
   }, [applyPreviewWidth]);
+
+  function changeCommentMode(enabled: boolean) {
+    setRailPanel(enabled ? "comments" : "sections");
+    setRailExpanded(true);
+
+    autoEnabledSelectionForStylesRef.current = false;
+    if (enabled) {
+      setIsCommentMode(true);
+      setIsSelectionMode(false);
+      if (commentGroups.length > 0) {
+        const targetGroupId = activeGroupId ?? commentGroups[0].id;
+        const targetGroup =
+          commentGroups.find((g) => g.id === targetGroupId) ?? commentGroups[0];
+        if (targetGroup && targetGroup.viewportWidth > 0) {
+          applyPreviewWidth(targetGroup.viewportWidth, true);
+          setIsWidthLocked(true);
+        }
+      }
+    } else {
+      handleExitCommentMode();
+    }
+  }
+  function selectRail(panel: RailPanel) {
+    if ((panel === "comments") !== isCommentMode)
+      changeCommentMode(panel === "comments");
+    if (panel === "ai") setIsSelectionMode(true);
+    setRailPanel(panel);
+    setRailExpanded(true);
+  }
 
   const handleResizePointerDown = useCallback(
     (edge: "left" | "right") => (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -26186,120 +26241,205 @@ export function VisualEditorShell({
           } as React.CSSProperties
         }
       >
-        <EditorSectionsPanel
-          style={LEFT_PANEL_STYLE}
-          documentPresentationReady={sectionPresentationReady}
-          documentPresentationPausedReason={
-            presentationCannotConfirm
-              ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
-              : frameShowsOtherPage
-                ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
-                : null
-          }
-          context={routeBackedContext}
-          search={search}
-          onSearchChange={handleSectionsSearchChange}
-          onSectionOrderChange={syncPreviewSectionOrder}
-          onSaveStateChange={setDraftSaveState}
-          onReorderSections={
-            activeThemeRoute &&
-            sectionPresentationReady &&
-            !sectionsUnavailableForFramework
-              ? handleReorderSections
-              : undefined
-          }
-          onToggleSectionEnabled={
-            !sectionsUnavailableForFramework || astroPageSections
-              ? handleSectionToggleEnabled
-              : undefined
-          }
-          activeRoute={activeThemeRoute}
-          routeStructurePending={routeStructurePending}
-          sharedSectionIds={sectionModel.sharedSectionIds}
-          themeFilePaths={previewThemeFilePaths}
-          sharedLayoutPaths={sharedLayoutPaths}
-          detachableSectionIds={detachableSectionIds}
-          sourceLayoutRoots={sourceLayoutRoots}
-          editableNodes={
-            previewStructure?.key === previewKey
-              ? previewStructure.nodes
-              : undefined
-          }
-          activeSelection={editableSelection}
-          onSelectEditableNode={handleEditableNodeSelect}
-          themeRoutes={themeRouteRegistry.routes.filter(
-            (route) => route.kind === "route",
-          )}
-          dynamicRoutesNotOpenable={documentNavigation}
-          onPrefetchThemeRoute={handlePrefetchThemeRoute}
-          onOpenThemeRoute={handleOpenThemeRoute}
-          onOpenThemeRouteCode={handleOpenThemeRouteCode}
-          sectionsUnavailableForFramework={sectionsUnavailableForFramework}
-          astroSectionNotice={astroDesignNotice}
-          astroSections={astroPageSections}
-          onAddPage={
-            sectionsUnavailableForFramework ? undefined : handleAddPage
-          }
-          onDeletePage={
-            sectionsUnavailableForFramework ? undefined : handleDeletePage
-          }
-          pendingPageMutations={pendingPageMutations}
-          pagePreviewStatuses={pagePreviewStatuses}
-          designPausedReason={
-            pageAddShielded ? PAGE_ADD_PREVIEW_SHIELD_MESSAGE : null
-          }
-          sectionOptions={routeSectionOptions}
-          onAddSection={
-            activeThemeRoute && !sectionsUnavailableForFramework
-              ? handleAddSection
-              : undefined
-          }
-          unboundSectionCandidates={sectionModel.unboundSections}
-          onBindSection={
-            (activeThemeRoute || layoutStructure.unboundSections.length > 0) &&
-            !sectionsUnavailableForFramework
-              ? handleBindSection
-              : undefined
-          }
-          onDeleteSection={
-            activeThemeRoute &&
-            activeRouteSections.length > 0 &&
-            !sectionsUnavailableForFramework
-              ? handleDeleteSection
-              : undefined
-          }
-          onDetachSection={
-            activeThemeRoute && !sectionsUnavailableForFramework
-              ? handleDetachSection
-              : undefined
-          }
-          onRenameSection={
-            sectionsUnavailableForFramework ? undefined : handleRenameSection
-          }
-          onDeleteEditableNode={
-            sectionsUnavailableForFramework
-              ? undefined
-              : handleDeleteEditableNode
-          }
+        <EditorPanelRail
+          active={railPanel}
+          enabled={editorMode === "design" && !editorLock}
+          expanded={railExpanded}
+          onSelect={selectRail}
+          onToggle={() => setRailExpanded((open) => !open)}
         />
-
-        {/* Left Panel Resizer */}
         <div
-          role="separator"
-          aria-label="Resize sections panel"
-          aria-orientation="vertical"
-          aria-valuemin={MIN_LEFT_PANEL_WIDTH}
-          aria-valuemax={MAX_LEFT_PANEL_WIDTH}
-          aria-valuenow={leftPanelWidth}
-          tabIndex={0}
-          {...leftPanelResize.handlers}
-          className="group relative z-30 flex w-2 -ml-1 cursor-col-resize touch-none select-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset max-md:hidden"
-          title="Drag to resize sections panel. Arrow keys adjust, Home/End jump to the limits, double-click resets."
+          className={cn(
+            "relative min-h-0 shrink-0 max-md:hidden",
+            !railExpanded && "hidden",
+          )}
+          style={LEFT_PANEL_STYLE}
         >
-          <div className="h-8 w-1 rounded-full bg-border group-hover:bg-primary group-active:bg-primary transition-colors" />
+          {railPanel === "ai" && (
+            <EditorAgentSidebar
+              path={search.routePath || "/"}
+              selection={editableSelection ?? null}
+            />
+          )}
+          {railPanel === "comments" &&
+            (activeTemplate ? (
+              <div className="grid h-full grid-rows-[auto_minmax(0,1fr)] border-r bg-component">
+                <Button
+                  variant="ghost"
+                  disabled={createGroupMutation.isPending}
+                  onClick={() => createGroupMutation.mutate()}
+                  aria-label="Create comment group"
+                >
+                  新增留言群組
+                </Button>
+                <EditorCommentsSidebar
+                  storefrontId={context.storefront.id}
+                  themeId={context.theme.id}
+                  templateId={activeTemplate.id}
+                  filter={commentFilter}
+                  onFilterChange={setCommentFilter}
+                  groups={commentGroups}
+                  activeGroupId={activeGroupId}
+                  onSelectGroup={handleSelectGroup}
+                  threads={commentThreads}
+                  activeThreadId={activeCommentThreadId}
+                  onSelectThread={handleSelectCommentThread}
+                  previewWidth={previewWidth}
+                  onCreateGroup={() => createGroupMutation.mutate()}
+                />
+              </div>
+            ) : (
+              <p>No active template</p>
+            ))}
+          {railPanel === "settings" && (
+            <div className="flex h-full flex-col gap-3 border-r bg-component p-3">
+              <h2>設定</h2>
+              <Button
+                variant="outline"
+                onClick={leftPanelResize.handlers.onDoubleClick}
+              >
+                重設左欄寬度
+              </Button>
+              <Button variant="outline" onClick={() => setRailExpanded(false)}>
+                收合左欄
+              </Button>
+            </div>
+          )}
+          <EditorSectionsPanel
+            railPanel={railPanel === "pages" ? "pages" : "sections"}
+            className={cn(
+              "h-full w-full",
+              railPanel !== "pages" && railPanel !== "sections" && "hidden",
+            )}
+            documentPresentationReady={sectionPresentationReady}
+            documentPresentationPausedReason={
+              presentationCannotConfirm
+                ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
+                : frameShowsOtherPage
+                  ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
+                  : null
+            }
+            context={routeBackedContext}
+            search={search}
+            onSearchChange={handleSectionsSearchChange}
+            onSectionOrderChange={syncPreviewSectionOrder}
+            onSaveStateChange={setDraftSaveState}
+            onReorderSections={
+              activeThemeRoute &&
+              sectionPresentationReady &&
+              !sectionsUnavailableForFramework
+                ? handleReorderSections
+                : undefined
+            }
+            onToggleSectionEnabled={
+              !sectionsUnavailableForFramework || astroPageSections
+                ? handleSectionToggleEnabled
+                : undefined
+            }
+            activeRoute={activeThemeRoute}
+            routeStructurePending={routeStructurePending}
+            sharedSectionIds={sectionModel.sharedSectionIds}
+            themeFilePaths={previewThemeFilePaths}
+            sharedLayoutPaths={sharedLayoutPaths}
+            detachableSectionIds={detachableSectionIds}
+            sourceLayoutRoots={sourceLayoutRoots}
+            editableNodes={
+              previewStructure?.key === previewKey
+                ? previewStructure.nodes
+                : undefined
+            }
+            activeSelection={editableSelection}
+            onSelectEditableNode={handleEditableNodeSelect}
+            themeRoutes={themeRouteRegistry.routes.filter(
+              (route) => route.kind === "route",
+            )}
+            dynamicRoutesNotOpenable={documentNavigation}
+            onPrefetchThemeRoute={handlePrefetchThemeRoute}
+            onOpenThemeRoute={handleOpenThemeRoute}
+            onOpenThemeRouteCode={handleOpenThemeRouteCode}
+            sectionsUnavailableForFramework={sectionsUnavailableForFramework}
+            astroSectionNotice={astroDesignNotice}
+            astroSections={astroPageSections}
+            onAddPage={sectionsUnavailableForFramework ? undefined : handleAddPage}
+            onDeletePage={
+              sectionsUnavailableForFramework ? undefined : handleDeletePage
+            }
+            pendingPageMutations={pendingPageMutations}
+            pagePreviewStatuses={pagePreviewStatuses}
+            designPausedReason={
+              pageAddShielded ? PAGE_ADD_PREVIEW_SHIELD_MESSAGE : null
+            }
+            sectionOptions={routeSectionOptions}
+            onAddSection={
+              activeThemeRoute && !sectionsUnavailableForFramework
+                ? handleAddSection
+                : undefined
+            }
+            unboundSectionCandidates={sectionModel.unboundSections}
+            onBindSection={
+              (activeThemeRoute || layoutStructure.unboundSections.length > 0) &&
+              !sectionsUnavailableForFramework
+                ? handleBindSection
+                : undefined
+            }
+            onDeleteSection={
+              activeThemeRoute &&
+              activeRouteSections.length > 0 &&
+              !sectionsUnavailableForFramework
+                ? handleDeleteSection
+                : undefined
+            }
+            onDetachSection={
+              activeThemeRoute && !sectionsUnavailableForFramework
+                ? handleDetachSection
+                : undefined
+            }
+            onRenameSection={
+              sectionsUnavailableForFramework ? undefined : handleRenameSection
+            }
+            onDeleteEditableNode={
+              sectionsUnavailableForFramework ? undefined : handleDeleteEditableNode
+            }
+          />
         </div>
-
+        {/* Left Panel Resizer */}
+        {railExpanded && (
+          <div
+            role="separator"
+            aria-label="Resize sections panel"
+            aria-orientation="vertical"
+            aria-valuemin={MIN_LEFT_PANEL_WIDTH}
+            aria-valuemax={MAX_LEFT_PANEL_WIDTH}
+            aria-valuenow={leftPanelWidth}
+            tabIndex={0}
+            {...leftPanelResize.handlers}
+            className="group relative z-30 flex w-2 -ml-1 cursor-col-resize touch-none select-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset max-md:hidden"
+            title="Drag to resize sections panel. Arrow keys adjust, Home/End jump to the limits, double-click resets."
+          >
+            <div className="h-8 w-1 rounded-full bg-border group-hover:bg-primary group-active:bg-primary transition-colors" />
+          </div>
+        )}
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:hidden">
+          {editorMode === "design" && !editorLock && (
+            <div className="flex h-9 shrink-0 items-center border-b bg-component px-2">
+              <EditorPagesSearch
+                siteName={context.storefront.name}
+                currentPath={search.routePath || "/"}
+                routes={themeRouteRegistry.routes.filter(
+                  (route) =>
+                    route.kind === "route" &&
+                    !isThemeEndpointRoute(route) &&
+                    !(documentNavigation && route.dynamic) &&
+                    !pendingPageMutations.some(
+                      (m) =>
+                        m.kind === "deleting" && m.sourcePath === route.sourcePath,
+                    ),
+                )}
+                onOpenRoute={handleOpenThemeRoute}
+                onPrefetchRoute={handlePrefetchThemeRoute}
+              />
+            </div>
+          )}
           <div
             ref={canvasViewportRef}
             className="relative min-h-0 flex-1 touch-none select-none overflow-hidden cursor-grab data-[panning=true]:cursor-grabbing"
@@ -26896,25 +27036,7 @@ export function VisualEditorShell({
                 : null
             }
             isCommentMode={isCommentMode}
-            onCommentModeChange={(enabled) => {
-              autoEnabledSelectionForStylesRef.current = false;
-              if (enabled) {
-                setIsCommentMode(true);
-                setIsSelectionMode(false);
-                if (commentGroups.length > 0) {
-                  const targetGroupId = activeGroupId ?? commentGroups[0].id;
-                  const targetGroup =
-                    commentGroups.find((g) => g.id === targetGroupId) ??
-                    commentGroups[0];
-                  if (targetGroup && targetGroup.viewportWidth > 0) {
-                    applyPreviewWidth(targetGroup.viewportWidth, true);
-                    setIsWidthLocked(true);
-                  }
-                }
-              } else {
-                handleExitCommentMode();
-              }
-            }}
+            onCommentModeChange={changeCommentMode}
             onRefresh={retryLivePreview}
           />
         </main>
@@ -26951,6 +27073,12 @@ export function VisualEditorShell({
           <EditorAssistantPanel
           contentResetEpoch={contentResetEpoch}
           documentPresentationReady={sectionPresentationReady}
+          unpresentedSelection={
+            frameShowsOtherPage &&
+            (lastShownInspectorPage.current?.key !== previewKey ||
+              lastShownInspectorPage.current?.round !== previewReadyRoundRef.current ||
+              lastShownInspectorPage.current?.route !== (search.routePath ?? "/"))
+          }
           documentPresentationEstablished={
             sectionPresentationReady || isSectionPresentationPageEstablished()
           }
@@ -26996,17 +27124,6 @@ export function VisualEditorShell({
           }
           context={routeBackedContext}
           search={search}
-          isCommentMode={isCommentMode}
-          commentFilter={commentFilter}
-          onCommentFilterChange={setCommentFilter}
-          commentGroups={commentGroups}
-          activeCommentGroupId={activeGroupId}
-          onSelectCommentGroup={handleSelectGroup}
-          onCreateCommentGroup={() => createGroupMutation.mutate()}
-          commentThreads={commentThreads}
-          activeCommentThreadId={activeCommentThreadId}
-          onSelectCommentThread={handleSelectCommentThread}
-          previewWidth={previewWidth}
           themeFiles={effectiveThemeFiles}
           selection={editableSelection}
           listWriteStatuses={(() => {

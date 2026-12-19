@@ -1,3 +1,4 @@
+import { openRailPanel } from "./editor-panel-rail.test-helper";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
@@ -681,6 +682,7 @@ describe("following the author's navigation inside the preview frame", () => {
       const harness = await settled();
       // A page row's switch: the editor sends /c and the frame has not
       // arrived. A report from the page it is leaving is not a navigation.
+      openRailPanel("頁面");
       const row = await screen.findByTitle("Preview /c");
       act(() => row.click());
       await tick(0);
@@ -709,6 +711,7 @@ describe("following the author's navigation inside the preview frame", () => {
     it("while a switch of the editor's own is waiting for the router", async () => {
       const harness = await settled();
       harness.holdLoads();
+      openRailPanel("頁面");
       const row = await screen.findByTitle("Preview /c");
       act(() => row.click());
       await tick(0);
@@ -756,6 +759,7 @@ describe("following the author's navigation inside the preview frame", () => {
     const harness = await settled();
     // An edit on Home still waiting out its debounce.
     report("/", [heroNode]);
+    openRailPanel("區塊");
     const heading = await screen.findByText("h1");
     act(() => {
       heading.closest("button")?.click();
@@ -817,6 +821,7 @@ describe("following the author's navigation inside the preview frame", () => {
     });
     const harness = await settled();
     report("/", [heroNode]);
+    openRailPanel("區塊");
     const heading = await screen.findByText("h1");
     act(() => {
       heading.closest("button")?.click();
@@ -833,6 +838,7 @@ describe("following the author's navigation inside the preview frame", () => {
     await tick(0);
     const requestsBefore = routeRequests().length;
     // The editor's own switch: the frame never left Home.
+    openRailPanel("頁面");
     act(() => {
       screen.getByTitle("Preview /c").click();
     });
@@ -1039,6 +1045,7 @@ describe("the author picks the page the editor shows while the frame is elsewher
     return harness;
   }
   const pickHome = async () => {
+    openRailPanel("頁面");
     act(() => {
       screen.getByTitle("Preview /").click();
     });
@@ -1159,6 +1166,7 @@ describe("the author picks the page the editor shows while the frame is elsewher
     const harness = await settled();
     // An edit on Home still waiting out its debounce.
     report("/", [heroNode]);
+    openRailPanel("區塊");
     const heading = await screen.findByText("h1");
     act(() => {
       heading.closest("button")?.click();
@@ -1211,6 +1219,7 @@ describe("the frame answers that its router has no route for the page asked for"
   /** The author on /c; the frame, whose router lacks /c, answers from Home. */
   async function unmatchedAnswer() {
     const harness = await settled();
+    openRailPanel("頁面");
     act(() => {
       screen.getByTitle("Preview /c").click();
     });
@@ -1263,6 +1272,7 @@ describe("the frame answers that its router has no route for the page asked for"
 
   it("the same answer without that word is the frame's own move, followed as before", async () => {
     const harness = await settled();
+    openRailPanel("頁面");
     act(() => {
       screen.getByTitle("Preview /c").click();
     });
@@ -1294,6 +1304,7 @@ describe("an author pick replaces a route request the frame has left", () => {
       frameNavigationEpoch,
     });
   const pick = async (routePath: string) => {
+    openRailPanel("頁面");
     act(() => {
       screen.getByTitle(`Preview ${routePath}`).click();
     });
@@ -1446,6 +1457,7 @@ describe("an author pick replaces a route request the frame has left", () => {
     frameOn("/", 7, [heroNode]);
     applied(r3.routeRequestId, "/");
     await tick(20);
+    openRailPanel("區塊");
     const heading = await screen.findByText("h1");
     act(() => {
       heading.closest("button")?.click();
@@ -1673,6 +1685,7 @@ describe("the frame moving while something is unsaved", () => {
     });
     const harness = await settled();
     report("/", [heroNode]);
+    openRailPanel("區塊");
     const heading = await screen.findByText("h1");
     act(() => {
       heading.closest("button")?.click();
@@ -1749,6 +1762,7 @@ describe("the frame moving while something is unsaved", () => {
     });
     const harness = await settled();
     report("/", [heroNode]);
+    openRailPanel("區塊");
     const heading = await screen.findByText("h1");
     act(() => {
       heading.closest("button")?.click();

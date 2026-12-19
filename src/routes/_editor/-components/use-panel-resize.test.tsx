@@ -15,7 +15,7 @@ function flushFrames() {
   for (const frame of pending) frame();
 }
 
-function Harness() {
+function Harness({ userKey }: { userKey?: string }) {
   renderCount += 1;
   const surfaceRef = useRef<HTMLDivElement>(null);
   const { width, handlers } = usePanelResize({
@@ -27,6 +27,7 @@ function Harness() {
     cssVariable: CSS_VARIABLE,
     surfaceRef,
     storageKey: STORAGE_KEY,
+    userKey,
   });
 
   return (
@@ -232,4 +233,13 @@ describe("usePanelResize keyboard", () => {
     handle.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);
   });
+});
+it("isolates local widths across users and restores the previous user's width", () => {
+  const view = render(<Harness userKey="alice" />);
+  fireEvent.keyDown(view.getByRole("separator"), { key: "End" });
+  view.rerender(<Harness userKey="bob" />);
+  expect(view.getByTestId("committed").textContent).toBe("260");
+  view.rerender(<Harness userKey="alice" />);
+  expect(view.getByTestId("committed").textContent).toBe("460");
+  expect(document.cookie).not.toContain("alice");
 });

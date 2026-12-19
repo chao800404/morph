@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import {
@@ -381,6 +382,7 @@ test.describe("an author pick replaces a frame-follow request the frame left", (
 
       // The author picks the page the editor shows: the frame is taken
       // back to it, by an author set-route.
+      await openPagesPanel(page);
       await page.locator(`button[title="Preview ${DETAIL_ROUTE}"]`).click();
       await expect(cardTitle(page, DETAIL_SLOT)).toBeVisible({
         timeout: 30_000,

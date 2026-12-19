@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { expect, test, type Page } from "@playwright/test";
 import { EDITOR_PATH, previewFrame } from "./helpers";
 import { openEditor, signedInPage } from "./native-acceptance";
@@ -245,6 +246,7 @@ test.describe("Controlled repro: held frame-follow set-route(detail) after histo
     const detailTitle = frame.locator('[data-e2e="nav-matrix-detail-title"]');
 
     await expect(homeTitle).toBeVisible({ timeout: 45_000 });
+    await openPagesPanel(page);
     await page
       .locator('button[title="Preview /e2e-nav-matrix-detail"]')
       .click();
