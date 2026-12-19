@@ -196,6 +196,21 @@ describe("output parsers", () => {
     ).toMatchObject({ ok: false });
   });
 
+  it("recognizes Wrangler remote D1 missing-table notes only for the migration ledger", () => {
+    const note = "no such table: d1_migrations: SQLITE_ERROR [code: 7500]";
+    const parse = (code: number, text: string, notes: string[]) =>
+      parseAppliedMigrationNames(JSON.stringify({
+        error: { code, text, notes: notes.map((text) => ({ text })) },
+      }));
+    const failure = "A request to the Cloudflare API failed.";
+    expect(parse(7500, failure, [note])).toEqual({ ok: true, names: [] });
+    expect(parse(10000, "Authentication error", [note]).ok).toBe(false);
+    expect(parse(7500, failure, [note.replace("d1_migrations", "d1_migrations_backup")]).ok).toBe(false);
+    expect(parse(7500, failure, [note, "another failure"]).ok).toBe(false);
+    expect(parse(7500, failure, ["permission denied"]).ok).toBe(false);
+    expect(parse(7500, "no such table: d1_migrations_backup", []).ok).toBe(false);
+  });
+
   it("reads a bookmark and refuses output without one", () => {
     expect(
       parseBookmark('{\n  "bookmark": "00000085-0000024c-00004c6d-8e61117b",\n  "timestamp": "2026-12-17T00:00:00Z"\n}'),
