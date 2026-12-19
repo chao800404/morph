@@ -1350,7 +1350,11 @@ test.describe("Start preview content sync on the container transport", () => {
       // ---- reloaded before the sync's answer arrived ----
       await page.reload();
       releaseFirst();
+      // The rail can render before hydration. Wait for the client to mount
+      // the preview frame before clicking, without waiting for its content.
+      await expect(page.locator("iframe")).toBeAttached({ timeout: 60_000 });
       await openPagesPanel(page);
+      await expect(page.getByRole("list", { name: "Theme pages" })).toBeVisible();
       await expect(row(first)).toHaveCount(1, { timeout: 60_000 });
       // The preview reaches the page, by a start of its own.
       await expect(canvas().locator(ownPage(first))).toBeAttached({
