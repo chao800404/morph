@@ -1,24 +1,11 @@
 import { Button } from "@/components/ui/button";
 import type { ContentFieldOrderNode } from "@/lib/storefront/editor/content-field-order";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Textarea } from "@/components/ui/textarea";
-import type {
-  StorefrontCommentGroupDTO,
-  StorefrontCommentThreadDTO,
-} from "@/lib/storefront/dto/storefront-comment.dto";
 import type { StorefrontThemeFileDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { cn } from "@/lib/utils";
-import {
-  History,
-  Layers3,
-  MoreHorizontal,
-  Paperclip,
-  Plus,
-  SendHorizontal,
-  WandSparkles,
-} from "lucide-react";
+import { Layers3 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
 import { EditorAstroDesignNotice } from "./editor-astro-design-notice";
@@ -26,8 +13,6 @@ import {
   EditorAstroContentFields,
   type EditorAstroContent,
 } from "./editor-astro-content-fields";
-import { EditorCommentsSidebar } from "./editor-comments-sidebar";
-import { scheduleInspectorPreRender } from "./editor-inspector-pre-render";
 import {
   EditorStyleInspector,
   InspectorCodeDefaultContext,
@@ -92,7 +77,6 @@ type EditorAssistantPanelProps = {
   search: StorefrontThemeEditorSearch;
   style?: React.CSSProperties;
   className?: string;
-  isCommentMode?: boolean;
   themeFiles?: StorefrontThemeFileDTO[];
   selection?: EditorSelectionDescriptor | null;
   /** Preview nodes in document order; orders the Content tab's fields. */
@@ -129,16 +113,6 @@ type EditorAssistantPanelProps = {
     fieldKey: string,
     target: "router" | "anchor",
   ) => Promise<boolean> | boolean;
-  commentFilter?: "open" | "resolved";
-  onCommentFilterChange?: (filter: "open" | "resolved") => void;
-  commentGroups?: StorefrontCommentGroupDTO[];
-  activeCommentGroupId?: string | null;
-  onSelectCommentGroup?: (groupId: string) => void;
-  onCreateCommentGroup?: () => void;
-  commentThreads?: StorefrontCommentThreadDTO[];
-  activeCommentThreadId?: string | null;
-  onSelectCommentThread?: (threadId: string | null) => void;
-  previewWidth?: number;
   onSectionPropsChange?: (
     sectionId: string,
     nextProps: Record<string, unknown>,
@@ -176,6 +150,7 @@ type EditorAssistantPanelProps = {
   /** See the Inspector's `historyAnswered`. */
   historyAnswered?: InspectorHistoryAnswered | null;
   documentPresentationEstablished?: boolean;
+  unpresentedSelection?: boolean;
   onDiscardListConflict?: (sectionId: string, fieldPath: string) => void;
   onCodeComponentPropsChange?: (
     filePath: string,
@@ -292,17 +267,6 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   search,
   style,
   className,
-  isCommentMode = false,
-  commentFilter = "open",
-  onCommentFilterChange,
-  commentGroups = [],
-  activeCommentGroupId = null,
-  onSelectCommentGroup,
-  onCreateCommentGroup,
-  commentThreads = [],
-  activeCommentThreadId = null,
-  onSelectCommentThread,
-  previewWidth,
   themeFiles,
   selection,
   editableNodes,
@@ -338,6 +302,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   contentResetEpoch = 0,
   documentPresentationReady = true,
   documentPresentationEstablished,
+  unpresentedSelection = false,
   documentPresentationPausedReason = null,
   inspectorDocumentKey,
   selectionSourceCurrent = false,
@@ -347,7 +312,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
 }: EditorAssistantPanelProps) {
   // Seeded from the value the server already resolved, so both renders agree.
   const [tab, setTab] = useState<EditorAssistantPanelTab>(() =>
-    readEditorAssistantPanelTab(context.panelTab),
+    context.panelTab === "styles" ? "styles" : "content",
   );
   const activeTemplate = resolveEditorTemplate(context, search);
   const sections = activeTemplate?.document.sections ?? [];
@@ -403,6 +368,10 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
    * lets a selection go by when a hide is confirmed.
    */
   const contentRefused = storedSection?.enabled === false;
+  // Content is now visible on first open. Do not present fields for a page
+  // the frame never acknowledged. Keep established drafts across navigation.
+  const awaitingFirstPresentation =
+    unpresentedSelection && contentStore === "document";
   /**
    * Where an edit with no Document section behind it is written: the default
    * props of the selected component's own source.
@@ -422,24 +391,6 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
     () => sourceDefaultRefusalReader(themeFiles ?? [], codeComponentPath),
     [codeComponentPath, themeFiles],
   );
-
-  const [isStylesPreRendered, setIsStylesPreRendered] = useState(false);
-  const isInspectorTab = tab === "styles" || tab === "content";
-  const shouldRenderStyles = isStylesPreRendered || isInspectorTab;
-
-  useEffect(() => {
-    if (isStylesPreRendered || !selectedSection) return;
-    return scheduleInspectorPreRender(
-      () => setIsStylesPreRendered(true),
-      window,
-    );
-  }, [isStylesPreRendered, selectedSection]);
-
-  useEffect(() => {
-    if (isInspectorTab && !isStylesPreRendered) {
-      setIsStylesPreRendered(true);
-    }
-  }, [isInspectorTab, isStylesPreRendered]);
 
   const handleInspectorPropsChange = useCallback(
     (
@@ -469,16 +420,14 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
       contentStore,
       onCodeComponentPropsChange,
       onSectionPropsChange,
-  onSectionContentBlur,
+      onSectionContentBlur,
       sourceDefaultRefusal,
       storedSection,
     ],
   );
   const inspectorContentBasis = useCallback(
     () =>
-      storedSection
-        ? contentBasisForSection?.(storedSection.id)
-        : undefined,
+      storedSection ? contentBasisForSection?.(storedSection.id) : undefined,
     [contentBasisForSection, storedSection],
   );
   // Only a Document section has held input to show; a stand-in shows none.
@@ -525,7 +474,7 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
 
   // D2 (M2 PR 3): a confirmed Astro selection opens the Inspector on its
   // content, once per selection; the author's own tab choice after that
-  // stands. Comment mode keeps its own tab.
+  // stands.
   const astroContentKey = astroContent?.resetKey ?? null;
   /**
    * D2 (rows 25 to 27): an Astro section's proven lists and images are
@@ -538,8 +487,8 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   const astroSharedSectionId = astroShared ? astroContent!.sectionId : null;
   const astroSharedHidden =
     astroSharedSectionId !== null &&
-    sections.find((section) => section.id === astroSharedSectionId)
-      ?.enabled === false;
+    sections.find((section) => section.id === astroSharedSectionId)?.enabled ===
+      false;
   const astroSharedSection = useMemo(
     () =>
       astroShared && astroSharedSectionId
@@ -629,21 +578,12 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   );
   useEffect(() => {
     if (astroContentKey === null) return;
-    setTab((current) => (current === "comments" ? current : "content"));
+    setTab("content");
   }, [astroContentKey]);
 
   useEffect(() => {
     persistEditorAssistantPanelTab(tab);
   }, [tab]);
-
-  // Auto-switch to comments tab when switching to Comment Mode
-  useEffect(() => {
-    if (isCommentMode) {
-      setTab("comments");
-    } else {
-      setTab((prev) => (prev === "comments" ? "styles" : prev));
-    }
-  }, [isCommentMode]);
 
   return (
     <aside
@@ -651,299 +591,163 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
       style={style}
       className={cn(
         "m-3 ml-0 grid min-h-0 min-w-0 shrink-0 grid-cols-1 overflow-hidden rounded-xl border bg-component shadow-lg max-md:hidden",
-        tab === "chat"
-          ? "grid-rows-[3.25rem_minmax(0,1fr)_auto]"
-          : "grid-rows-[3.25rem_minmax(0,1fr)]",
+        "grid-rows-[3.25rem_minmax(0,1fr)]",
         className,
       )}
     >
       <header className="flex items-center justify-between border-b px-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1">
-          <PanelTab active={tab === "chat"} onClick={() => setTab("chat")}>
-            Agent
-          </PanelTab>
-
-          {isCommentMode ? (
-            <PanelTab
-              active={tab === "comments"}
-              onClick={() => setTab("comments")}
-            >
-              Comments
-            </PanelTab>
-          ) : (
-            <>
-              {/* Content edits the Page/Template Document; Styles edits the
+          {/* Content edits the Page/Template Document; Styles edits the
                   Theme Source. Rule §2 keeps those apart, and one scrolling
                   panel gave no clue which source of truth a field wrote to. */}
-              <PanelTab
-                active={tab === "content"}
-                onClick={() => setTab("content")}
-              >
-                Content
-              </PanelTab>
-              <PanelTab
-                active={tab === "styles"}
-                onClick={() => setTab("styles")}
-              >
-                Styles
-              </PanelTab>
-            </>
-          )}
-        </div>
-        {/* Never squeezed by the tab row: the actions keep their size and the
-            tabs, which are sized to their labels, take whatever is left. */}
-        <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled={tab !== "comments" && !onCreateCommentGroup}
-            aria-label={
-              tab === "comments" ? "Create comment group" : "New agent session"
-            }
-            title={
-              tab === "comments"
-                ? "Create comment group (+)"
-                : "New agent session"
-            }
-            onClick={tab === "comments" ? onCreateCommentGroup : undefined}
+          <PanelTab
+            active={tab === "content"}
+            onClick={() => setTab("content")}
           >
-            <Plus />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled
-            aria-label="Agent history"
-          >
-            <History />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled
-            aria-label="More agent actions"
-          >
-            <MoreHorizontal />
-          </Button>
+            Content
+          </PanelTab>
+          <PanelTab active={tab === "styles"} onClick={() => setTab("styles")}>
+            Styles
+          </PanelTab>
         </div>
       </header>
 
-      {tab === "chat" ? (
-        <ScrollArea
-          className={inspectorScrollAreaClassName}
-          viewportClassName={inspectorScrollAreaViewportClassName}
-        >
+      <ScrollArea
+        className={inspectorScrollAreaClassName}
+        viewportClassName={inspectorScrollAreaViewportClassName}
+      >
+        {tab === "content" && !documentPresentationReady ? (
+          <p
+            role="status"
+            className="mx-3 mt-3 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+          >
+            {documentPresentationPausedReason ??
+              "Preview syncing. Content writes are paused until every section confirms its current preview was applied."}
+          </p>
+        ) : null}
+        {astroDesignNotice ? (
+          <EditorAstroDesignNotice
+            notice={astroDesignNotice}
+            className="mx-3 mt-3 w-auto"
+          />
+        ) : null}
+        {tab === "content" && astroContent ? (
+          <EditorAstroContentFields content={astroContent} />
+        ) : null}
+        {tab === "content" && collectionEntry ? collectionEntry : null}
+        {tab === "content" &&
+        !inspectorSection &&
+        astroContent &&
+        astroSharedSection &&
+        astroParity &&
+        !astroSharedHidden ? (
+          <div data-astro-inspector-shared={astroContent.sectionId}>
+            <EditorStyleInspector
+              resourceKey={`${context.storefront.id}:${context.theme.id}:${inspectorDocumentKey ?? activeTemplate?.id ?? ""}:astro:${astroContent.resetKey}:${contentResetEpoch}`}
+              view="content"
+              disabled={
+                !(documentPresentationEstablished ?? documentPresentationReady)
+              }
+              section={astroSharedSection}
+              contentStore="document"
+              themeFiles={themeFiles}
+              framework={context.theme.framework}
+              routeSourcePath={routeSourcePath}
+              selection={null}
+              onPropsChange={handleAstroSharedPropsChange}
+              onContentBlur={handleAstroSharedBlur}
+              listWriteStatuses={listWriteStatuses}
+              listReset={listReset}
+              onListResetApplied={onListResetApplied}
+              historyAnswered={historyAnswered}
+              onDiscardListConflict={onDiscardListConflict}
+              contentBasis={astroSharedBasis}
+              heldContentProps={astroSharedHeld}
+              acceptedContentProps={astroSharedAccepted}
+              listBehindAccepted={astroSharedListBehind}
+              valueBehindAccepted={astroSharedValueBehind}
+              onJumpToCode={onJumpToCode}
+              astroParity={astroParity}
+            />
+          </div>
+        ) : null}
+        {inspectorSection &&
+        !(tab === "content" && (contentRefused || awaitingFirstPresentation)) ? (
+          <InspectorCodeDefaultContext.Provider
+            value={
+              tab === "content" && contentStore === "source"
+                ? codeComponentPath
+                : null
+            }
+          >
+            <EditorStyleInspector
+              sharedLayoutPaths={sharedLayoutPaths}
+              sectionTemplatePaths={sectionTemplatePaths}
+              resourceKey={`${context.storefront.id}:${context.theme.id}:${inspectorDocumentKey ?? activeTemplate?.id ?? ""}:${contentStore}:${contentResetEpoch}`}
+              rowIdTemplateId={activeTemplate?.id}
+              view={tab === "content" ? "content" : "styles"}
+              disabled={
+                tab === "content" &&
+                contentStore === "document" &&
+                !(documentPresentationEstablished ?? documentPresentationReady)
+              }
+              section={inspectorSection}
+              contentStore={contentStore}
+              sourceDefaultRefusal={
+                contentStore === "source" ? sourceDefaultRefusal : undefined
+              }
+              documentWritesRefused={contentRefused}
+              themeFiles={themeFiles}
+              framework={context.theme.framework}
+              routeSourcePath={routeSourcePath}
+              onPromoteText={onPromoteText}
+              onCreatePageCopy={onCreatePageCopy}
+              onResetContentFields={onResetContentFields}
+              selection={selection}
+              editableNodes={editableNodes}
+              activeComputedStyleRevision={activeComputedStyleRevision}
+              activeViewport={activeViewport ?? search.viewport}
+              onUpdateThemeFileStyle={onUpdateThemeFileStyle}
+              onPreviewSelectionStyle={onPreviewSelectionStyle}
+              onPreviewSelectionField={onPreviewSelectionField}
+              onRepairThemeLinkBinding={onRepairThemeLinkBinding}
+              onSwitchThemeLinkElement={onSwitchThemeLinkElement}
+              onPropsChange={handleInspectorPropsChange}
+              onContentBlur={
+                contentStore === "document" && storedSection
+                  ? () => onSectionContentBlur?.(storedSection.id)
+                  : undefined
+              }
+              listWriteStatuses={listWriteStatuses}
+              listReset={listReset}
+              onListResetApplied={onListResetApplied}
+              historyAnswered={historyAnswered}
+              onDiscardListConflict={onDiscardListConflict}
+              contentBasis={inspectorContentBasis}
+              heldContentProps={inspectorHeldContent}
+              acceptedContentProps={inspectorAcceptedContentProps}
+              listBehindAccepted={inspectorListBehindAccepted}
+              valueBehindAccepted={inspectorValueBehindAccepted}
+              inlineTextCommit={inlineTextCommit}
+              onJumpToCode={onJumpToCode}
+              selectionSourceCurrent={selectionSourceCurrent}
+            />
+          </InspectorCodeDefaultContext.Provider>
+        ) : astroDesignNotice ||
+          astroContent ||
+          (tab === "content" && collectionEntry) ? null : (
           <div className="flex min-h-64 flex-col items-center justify-center px-6 py-10 text-center">
             <div className="flex size-10 items-center justify-center rounded-lg border bg-background shadow-xs">
-              <WandSparkles className="size-4 text-muted-foreground" />
+              <Layers3 className="size-4 text-muted-foreground" />
             </div>
-            <h3 className="mt-4 text-sm font-medium">
-              AI Agent is not connected yet
-            </h3>
+            <h3 className="mt-4 text-sm font-medium">Select a component</h3>
             <p className="mt-1.5 max-w-64 text-xs leading-relaxed text-muted-foreground">
-              When enabled, prompts will create validated draft revisions for
-              {` ${context.storefront.name}`}. Nothing has been generated or
-              proposed yet.
+              Click any component or section on the canvas to inspect and edit
+              its design properties.
             </p>
           </div>
-        </ScrollArea>
-      ) : tab === "comments" ? (
-        activeTemplate ? (
-          <EditorCommentsSidebar
-            storefrontId={context.storefront.id}
-            themeId={context.theme.id}
-            templateId={activeTemplate.id}
-            filter={commentFilter}
-            onFilterChange={onCommentFilterChange}
-            groups={commentGroups}
-            activeGroupId={activeCommentGroupId}
-            onSelectGroup={(groupId) => onSelectCommentGroup?.(groupId)}
-            threads={commentThreads}
-            activeThreadId={activeCommentThreadId}
-            onSelectThread={(threadId) => onSelectCommentThread?.(threadId)}
-            previewWidth={previewWidth}
-            onCreateGroup={onCreateCommentGroup}
-          />
-        ) : (
-          <div className="flex min-h-64 flex-col items-center justify-center px-6 py-10 text-center text-muted-foreground">
-            <p className="text-xs">No active template</p>
-          </div>
-        )
-      ) : null}
-
-      {shouldRenderStyles ? (
-        <ScrollArea
-          className={inspectorScrollAreaClassName}
-          viewportClassName={inspectorScrollAreaViewportClassName}
-          hidden={!isInspectorTab}
-          aria-hidden={!isInspectorTab}
-        >
-          {tab === "content" && !documentPresentationReady ? (
-            <p
-              role="status"
-              className="mx-3 mt-3 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-            >
-              {documentPresentationPausedReason ??
-                "Preview syncing. Content writes are paused until every section confirms its current preview was applied."}
-            </p>
-          ) : null}
-          {astroDesignNotice ? (
-            <EditorAstroDesignNotice
-              notice={astroDesignNotice}
-              className="mx-3 mt-3 w-auto"
-            />
-          ) : null}
-          {tab === "content" && astroContent ? (
-            <EditorAstroContentFields content={astroContent} />
-          ) : null}
-          {tab === "content" && collectionEntry ? collectionEntry : null}
-          {tab === "content" &&
-          !inspectorSection &&
-          astroContent &&
-          astroSharedSection &&
-          astroParity &&
-          !astroSharedHidden ? (
-            <div data-astro-inspector-shared={astroContent.sectionId}>
-              <EditorStyleInspector
-                resourceKey={`${context.storefront.id}:${context.theme.id}:${inspectorDocumentKey ?? activeTemplate?.id ?? ""}:astro:${astroContent.resetKey}:${contentResetEpoch}`}
-                view="content"
-                disabled={
-                  !(documentPresentationEstablished ?? documentPresentationReady)
-                }
-                section={astroSharedSection}
-                contentStore="document"
-                themeFiles={themeFiles}
-                framework={context.theme.framework}
-                routeSourcePath={routeSourcePath}
-                selection={null}
-                onPropsChange={handleAstroSharedPropsChange}
-                onContentBlur={handleAstroSharedBlur}
-                listWriteStatuses={listWriteStatuses}
-                listReset={listReset}
-                onListResetApplied={onListResetApplied}
-                historyAnswered={historyAnswered}
-                onDiscardListConflict={onDiscardListConflict}
-                contentBasis={astroSharedBasis}
-                heldContentProps={astroSharedHeld}
-                acceptedContentProps={astroSharedAccepted}
-                listBehindAccepted={astroSharedListBehind}
-                valueBehindAccepted={astroSharedValueBehind}
-                onJumpToCode={onJumpToCode}
-                astroParity={astroParity}
-              />
-            </div>
-          ) : null}
-          {inspectorSection && !(contentRefused && tab === "content") ? (
-            <InspectorCodeDefaultContext.Provider
-              value={
-                tab === "content" && contentStore === "source"
-                  ? codeComponentPath
-                  : null
-              }
-            >
-              <EditorStyleInspector
-                sharedLayoutPaths={sharedLayoutPaths}
-                sectionTemplatePaths={sectionTemplatePaths}
-                resourceKey={`${context.storefront.id}:${context.theme.id}:${inspectorDocumentKey ?? activeTemplate?.id ?? ""}:${contentStore}:${contentResetEpoch}`}
-                rowIdTemplateId={activeTemplate?.id}
-                view={tab === "content" ? "content" : "styles"}
-                disabled={
-                  tab === "content" &&
-                  contentStore === "document" &&
-                  !(documentPresentationEstablished ?? documentPresentationReady)
-                }
-                section={inspectorSection}
-                contentStore={contentStore}
-                sourceDefaultRefusal={
-                  contentStore === "source" ? sourceDefaultRefusal : undefined
-                }
-                documentWritesRefused={contentRefused}
-                themeFiles={themeFiles}
-                framework={context.theme.framework}
-                routeSourcePath={routeSourcePath}
-                onPromoteText={onPromoteText}
-                onCreatePageCopy={onCreatePageCopy}
-                onResetContentFields={onResetContentFields}
-                selection={selection}
-                editableNodes={editableNodes}
-                activeComputedStyleRevision={activeComputedStyleRevision}
-                activeViewport={activeViewport ?? search.viewport}
-                onUpdateThemeFileStyle={onUpdateThemeFileStyle}
-                onPreviewSelectionStyle={onPreviewSelectionStyle}
-                onPreviewSelectionField={onPreviewSelectionField}
-                onRepairThemeLinkBinding={onRepairThemeLinkBinding}
-                onSwitchThemeLinkElement={onSwitchThemeLinkElement}
-                onPropsChange={handleInspectorPropsChange}
-                onContentBlur={
-                  contentStore === "document" && storedSection
-                    ? () => onSectionContentBlur?.(storedSection.id)
-                    : undefined
-                }
-                listWriteStatuses={listWriteStatuses}
-                listReset={listReset}
-                onListResetApplied={onListResetApplied}
-                historyAnswered={historyAnswered}
-                onDiscardListConflict={onDiscardListConflict}
-                contentBasis={inspectorContentBasis}
-                heldContentProps={inspectorHeldContent}
-                acceptedContentProps={inspectorAcceptedContentProps}
-                listBehindAccepted={inspectorListBehindAccepted}
-                valueBehindAccepted={inspectorValueBehindAccepted}
-                inlineTextCommit={inlineTextCommit}
-                onJumpToCode={onJumpToCode}
-                selectionSourceCurrent={selectionSourceCurrent}
-              />
-            </InspectorCodeDefaultContext.Provider>
-          ) : astroDesignNotice ||
-            astroContent ||
-            (tab === "content" && collectionEntry) ? null : (
-            <div className="flex min-h-64 flex-col items-center justify-center px-6 py-10 text-center">
-              <div className="flex size-10 items-center justify-center rounded-lg border bg-background shadow-xs">
-                <Layers3 className="size-4 text-muted-foreground" />
-              </div>
-              <h3 className="mt-4 text-sm font-medium">Select a component</h3>
-              <p className="mt-1.5 max-w-64 text-xs leading-relaxed text-muted-foreground">
-                Click any component or section on the canvas to inspect and edit
-                its design properties.
-              </p>
-            </div>
-          )}
-        </ScrollArea>
-      ) : null}
-
-      {tab === "chat" ? (
-        <div className="space-y-2 p-3 pt-0">
-          <div className="rounded-lg border bg-background p-2 shadow-sm focus-within:ring-2 focus-within:ring-ring/40">
-            <Textarea
-              rows={2}
-              disabled
-              placeholder="Ask Agent to design or edit storefront..."
-              className="min-h-14 resize-none border-0 bg-transparent px-1 py-1 shadow-none focus-visible:ring-0"
-            />
-            <div className="mt-1 flex items-center justify-between">
-              <Button
-                variant="ghost"
-                size="icon"
-                disabled
-                aria-label="Attach file"
-              >
-                <Paperclip />
-              </Button>
-              <Button
-                size="icon"
-                disabled
-                aria-label="Send prompt"
-                rounded="full"
-              >
-                <SendHorizontal />
-              </Button>
-            </div>
-          </div>
-          <p className="text-center text-[11px] text-muted-foreground">
-            Agent authoring will use validated draft revisions.
-          </p>
-        </div>
-      ) : null}
+        )}
+      </ScrollArea>
     </aside>
   );
 });

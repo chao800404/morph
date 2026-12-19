@@ -1,9 +1,11 @@
+import { startLab, checkCanvasLab } from "./helpers/canvas-lab";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
 import { EDITOR_PATH, previewFrame, saveEditedSource } from "./helpers";
+import { openPagesPanel } from "./helpers/panel-rail";
 import { NATIVE_COMPAT_SERVER_HELPER_FILES } from "../src/lib/storefront/compat/native-compat-server-helper";
 import {
   NATIVE_COMPAT_COOKIE_HELPER_FILES,
@@ -43,6 +45,7 @@ const scope = EDITOR_PATH ? themeScopeFromEditorPath(EDITOR_PATH) : null;
 const START_PREVIEW = process.env.MORPH_E2E_PREVIEW_RUNTIME === "start";
 const ALL_FILES = [
   ...NATIVE_COMPAT_FILES,
+  startLab,
   ...NATIVE_COMPAT_COOKIE_HELPER_FILES,
   ...(START_PREVIEW ? NATIVE_COMPAT_SERVER_HELPER_FILES : []),
 ];
@@ -159,6 +162,11 @@ test.describe("TanStack Start in the Live Preview", () => {
     const removed = await removeThemeFiles(page, scope!, FILE_PATHS);
     expect(removed.success, JSON.stringify(removed)).toBe(true);
     await page.context().close();
+  });
+
+  test("Canvas and Device preserve the native viewport and follow the active scroller", async ({ page }) => {
+    await openRoute(page, "/canvas-lab");
+    await checkCanvasLab(page);
   });
 
   test("runs a route loader in the browser", async ({ page }) => {
@@ -850,11 +858,24 @@ test.describe("TanStack Start in the Live Preview", () => {
       },
     );
     await interactWithTheme(page);
-    await page
-      .getByRole("button", { name: "Open src/routes/compat-other.tsx" })
-      .click();
-    await frame.locator('[data-compat="link"]').dispatchEvent("click");
-    await expect(frame.locator('[data-compat="other"]')).toHaveText("other");
+    // Opening a page's source also requests that route. Finish the Theme
+    // navigation first so its link cannot disappear before the click.
+    await test.step("Navigate from /compat before opening Code", async () => {
+      const link = frame.locator('[data-compat="link"]');
+      await expect(link).toBeAttached();
+      await link.dispatchEvent("click", undefined, { timeout: 10_000 });
+      await expect(frame.locator('[data-compat="other"]')).toHaveText("other");
+    });
+    await test.step("Open the current page's source and verify the preview route", async () => {
+      await openPagesPanel(page);
+      await page
+        .getByRole("button", { name: "Open src/routes/compat-other.tsx" })
+        .click();
+      await expect.poll(() =>
+        new URL(page.url()).searchParams.get("routePath"),
+      ).toBe("/compat-other");
+      await expect(frame.locator('[data-compat="other"]')).toHaveText("other");
+    });
     await markFrame(page);
     const before =
       'component: () => <p data-compat="other">{Route.useLoaderData().at}</p>,';

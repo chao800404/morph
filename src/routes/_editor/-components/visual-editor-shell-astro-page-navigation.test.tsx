@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -337,6 +337,7 @@ async function rendered(
     </QueryClientProvider>,
   );
   await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "頁面" }));
   beforeReady?.();
   fromPreview({
     type: "morph:storefront-preview-ready",
@@ -523,6 +524,7 @@ describe("the page list of an Astro Theme", () => {
     expect(pattern.textContent).toContain("Pattern");
     // The endpoint is not a page; its source still opens.
     expect(pages.queryByRole("button", { name: "/feed.xml" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /API 端點/ }));
     const endpoints = within(screen.getByLabelText("Theme endpoints"));
     expect(endpoints.getByRole("button", { name: "/feed.xml" })).toBeTruthy();
   });
@@ -704,6 +706,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "頁面" }));
     documentReady();
     await tick();
     frameAnswers(routePath);

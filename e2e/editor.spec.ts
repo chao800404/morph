@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { expect, test, type Page } from "@playwright/test";
 
 import {
@@ -27,6 +28,44 @@ function clientLaneEditorPath(): string {
 }
 
 test.describe("visual editor", () => {
+  test("rail shortcuts preserve the Inspector and ignore page-search composition", async ({ page, browserName }) => {
+    await openEditor(page);
+    const sections = page.getByRole("button", { name: "區塊", exact: true });
+    await expect(sections).toHaveAttribute("aria-pressed", "true");
+    const inspector = page.locator("[data-editor-inspector-panel]");
+    const original = await inspector.elementHandle();
+    await sections.focus();
+    await page.keyboard.press("Alt+a");
+    await expect(page.getByText("未連線", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send prompt" })).toBeDisabled();
+    await page.keyboard.press("Control+k");
+    const input = page.getByRole("dialog").getByRole("combobox");
+    await expect(input).toBeFocused();
+    const session = browserName === "chromium" ? await page.context().newCDPSession(page) : null;
+    try {
+      if (session) await session.send("Input.imeSetComposition", {
+        text: "首頁", selectionStart: 0, selectionEnd: 2,
+      });
+      else await input.fill("首頁");
+      await expect(input).toHaveValue("首頁");
+      await page.keyboard.press("Alt+1");
+      await page.keyboard.press("Control+b");
+      await expect(page.getByRole("button", { name: "AI 助理" , includeHidden: true })).toHaveAttribute("aria-pressed", "true");
+      await session?.send("Input.insertText", { text: "首頁" });
+    } finally {
+      await session?.detach();
+    }
+    await page.keyboard.press("Escape");
+    await expect(input).toBeHidden();
+    await page.keyboard.press("Alt+2");
+    await expect(sections).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Control+b");
+    await expect(page.getByRole("button", { name: "展開左側面板" })).toBeVisible();
+    await page.keyboard.press("Control+b");
+    await expect(sections).toHaveAttribute("aria-pressed", "true");
+    expect(await inspector.evaluate((node, previous) => node === previous, original)).toBe(true);
+  });
+
   test("the Code file tree scrolls when its rows exceed the sidebar", async ({
     page,
   }) => {
@@ -76,6 +115,7 @@ test.describe("visual editor", () => {
     });
 
     const removeTestPages = async () => {
+      await openPagesPanel(page);
       const deleteButtons = page.getByRole("button", {
         name: /^Delete page \/e2e-page-/,
       });
@@ -155,6 +195,7 @@ test.describe("visual editor", () => {
         .locator("[data-storefront-section-id]")
         .count();
 
+      await page.getByRole("button", { name: "區塊", exact: true }).click();
       const addSection = page.getByRole("button", {
         name: "Add section",
         exact: true,

@@ -1,6 +1,8 @@
 // Part of the visual-editor-shell-route-document-writes tests; the fixture, mocks
 // and hooks are in visual-editor-shell-route-document-writes.harness.tsx (imported first).
 import {
+  FRAME,
+  dispatchFromFrame,
   ROUTE_PATH,
   SLOT,
   ROUTE_DOC_ID,
@@ -33,7 +35,13 @@ import {
 } from "./visual-editor-shell-route-document-writes.harness";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { disablePresentationAcks, LIVE_FRAME_CAPABILITIES, reloadFrameDocument } from "@/lib/test-utils/preview-frame-handshake";
+import {
+  answerFramePings,
+  disablePresentationAcks,
+  LIVE_FRAME_CAPABILITIES,
+  modelCurrentBridge,
+  reloadFrameDocument,
+} from "@/lib/test-utils/preview-frame-handshake";
 import { PREVIEW_OTHER_PAGE_PAUSED_MESSAGE, PREVIEW_PRESENTATION_SYNCING_MESSAGE } from "./visual-editor-shell";
 
 describe("frame self-navigation to an unfollowed route while editing the editor's page", () => {
@@ -172,21 +180,25 @@ describe("frame self-navigation to an unfollowed route while editing the editor'
     renderEditor();
     await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
     await flushFrames();
-    await fromPreview({
+    // fromPreview() first loads the requested route and acknowledges it.
+    // Here the frame boots elsewhere and never answers the route request.
+    modelCurrentBridge();
+    disablePresentationAcks();
+    dispatchFromFrame({
       type: "morph:storefront-preview-ready",
-      capabilities: [
-        "selection-field-section",
-        "code-default-selection",
-        "section-presentation-ack-v1",
-      ],
+      capabilities: [...LIVE_FRAME_CAPABILITIES],
     });
-    await fromPreview({
+    act(() => answerFramePings(FRAME));
+    dispatchFromFrame({
       type: "morph:storefront-preview-structure",
       nodes: [],
       routePath: "/unfollowed/elsewhere",
       frameNavigationEpoch: 0,
     });
     await flushFrames();
+    expect(
+      screen.getAllByText(/Content writes are paused while the preview shows another page/).length,
+    ).toBeGreaterThan(0);
     expect(screen.queryByDisplayValue("Default heading")).toBeNull();
     expect(sent()).toHaveLength(0);
   });

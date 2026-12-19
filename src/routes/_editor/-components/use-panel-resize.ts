@@ -38,6 +38,7 @@ export interface PanelResizeOptions {
   surfaceRef: React.RefObject<HTMLElement | null>;
   /** Cookie and localStorage key used to remember the width. */
   storageKey: string;
+  userKey?: string;
 }
 
 export interface PanelResizeHandlers {
@@ -55,7 +56,16 @@ export interface PanelResize {
   handlers: PanelResizeHandlers;
 }
 
-function persistWidth(storageKey: string, width: number) {
+function persistWidth(storageKey: string, width: number, userKey?: string) {
+  if (userKey !== undefined) {
+    try {
+      if (userKey)
+        localStorage.setItem(storageKey + ":" + userKey, String(width));
+    } catch {
+      /* Session only. */
+    }
+    return;
+  }
   try {
     document.cookie = `${storageKey}=${width}; path=/; max-age=31536000; SameSite=Lax`;
     localStorage.setItem(storageKey, String(width));
@@ -74,6 +84,7 @@ export function usePanelResize({
   cssVariable,
   surfaceRef,
   storageKey,
+  userKey,
 }: PanelResizeOptions): PanelResize {
   const [width, setWidth] = useState(initialWidth);
 
@@ -107,6 +118,32 @@ export function usePanelResize({
   // A drag interrupted by unmount would otherwise leave a scheduled frame
   // writing to a detached node.
   useEffect(() => cancelFrame, [cancelFrame]);
+
+  useEffect(() => {
+    if (userKey === undefined) return;
+    let value = defaultWidth;
+    try {
+      const saved = userKey
+        ? Number(localStorage.getItem(storageKey + ":" + userKey))
+        : 0;
+      if (Number.isInteger(saved) && saved >= minWidth && saved <= maxWidth)
+        value = saved;
+    } catch {
+      /* Storage is optional. */
+    }
+    cancelFrame();
+    dragRef.current = null;
+    setWidth(value);
+    writeWidth(value);
+  }, [
+    userKey,
+    storageKey,
+    minWidth,
+    maxWidth,
+    defaultWidth,
+    cancelFrame,
+    writeWidth,
+  ]);
 
   const onPointerDown = useCallback(
     (event: React.PointerEvent<HTMLElement>) => {
@@ -169,9 +206,9 @@ export function usePanelResize({
       dragRef.current = null;
 
       setWidth(finalWidth);
-      persistWidth(storageKey, finalWidth);
+      persistWidth(storageKey, finalWidth, userKey);
     },
-    [cancelFrame, storageKey, writeWidth],
+    [cancelFrame, storageKey, userKey, writeWidth],
   );
 
   /**
@@ -197,16 +234,16 @@ export function usePanelResize({
       event.preventDefault();
       writeWidth(next);
       setWidth(next);
-      persistWidth(storageKey, next);
+      persistWidth(storageKey, next, userKey);
     },
-    [edge, maxWidth, minWidth, storageKey, width, writeWidth],
+    [edge, maxWidth, minWidth, storageKey, userKey, width, writeWidth],
   );
 
   const onDoubleClick = useCallback(() => {
     writeWidth(defaultWidth);
     setWidth(defaultWidth);
-    persistWidth(storageKey, defaultWidth);
-  }, [defaultWidth, storageKey, writeWidth]);
+    persistWidth(storageKey, defaultWidth, userKey);
+  }, [defaultWidth, storageKey, userKey, writeWidth]);
 
   return {
     width,

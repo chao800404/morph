@@ -1,3 +1,4 @@
+import { openRailPanel } from "./editor-panel-rail.test-helper";
 // Part of the visual-editor-shell-route-document-writes tests; the fixture, mocks
 // and hooks are in visual-editor-shell-route-document-writes.harness.tsx (imported first).
 import {
@@ -639,6 +640,7 @@ describe("a draft the author left while the frame was elsewhere", () => {
   });
 
   const pickPage = async (routePath: string) => {
+    openRailPanel("頁面");
     act(() => {
       screen.getByTitle(`Preview ${routePath}`).click();
     });
