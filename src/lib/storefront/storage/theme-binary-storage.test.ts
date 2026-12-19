@@ -689,10 +689,15 @@ describe("revisions of a workspace with binary files", () => {
     await upload("public/images/other.png", png(40, 3), generation());
     await revisionOfWorkspace();
     const gets: string[] = [];
+    let active = 0;
+    let peak = 0;
     const counting = {
       putImmutable: async () => {},
       getImmutable: async (digest: string) => {
         gets.push(digest);
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
         return r2.objects.get(`theme-source/${digest}`) ?? null;
       },
     };
@@ -700,6 +705,7 @@ describe("revisions of a workspace with binary files", () => {
       blobStore: counting,
     }).materializeRevisionByNumber(STORE, THEME, latestRevisionNumber());
 
+    expect(peak).toBe(2);
     // Five files, three blobs: a read is a request to the blob store, and an
     // invocation has a bounded number of them.
     expect(revision.snapshot.map((file) => file.path).sort()).toEqual([
@@ -718,6 +724,33 @@ describe("revisions of a workspace with binary files", () => {
         ),
       ).toMatchObject({ encoding: "binary", blobDigest: sha256(shared) });
     }
+  });
+
+  it("reads a large object on its own and leaves the snapshot in manifest order", async () => {
+    seedSource();
+    await upload("public/images/a.png", png(4 * 1024 * 1024), generation());
+    await upload("public/images/b.png", png(40), generation());
+    await revisionOfWorkspace();
+    let active = 0;
+    const sizes: number[] = [];
+    const store = createD1ThemeRevisionStore({
+      blobStore: {
+        putImmutable: async () => {},
+        getImmutable: async (digest: string) => {
+          const bytes = r2.objects.get(`theme-source/${digest}`)!;
+          active += bytes.byteLength;
+          sizes.push(active);
+          await Promise.resolve();
+          active -= bytes.byteLength;
+          return bytes;
+        },
+      },
+    });
+    const result = await store.materializeRevisionByNumber(STORE, THEME, latestRevisionNumber());
+    expect(Math.max(...sizes)).toBe(4 * 1024 * 1024);
+    expect(result.snapshot.map((f) => f.path)).toEqual(
+      result.sourceManifest!.files.map((f) => f.path),
+    );
   });
 
   it("refuses every file of a blob that does not hash to its digest, read once", async () => {

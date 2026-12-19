@@ -1061,10 +1061,8 @@ async function materializeR2SourceRevision(
   // size, whether it hashes to its digest (asked only for a binary file),
   // and its text (asked only for a text file, whose snapshot entry holds
   // that same string anyway). The bytes themselves are let go.
-  const read = new Map<
-    string,
-    { sizeBytes: number; hashes?: boolean; text?: string | null }
-  >();
+  type BlobInfo = { sizeBytes: number; hashes?: boolean; text?: string | null };
+  const read = new Map<string, BlobInfo>();
   // Whether each digest is named as a binary file, as a text file, or both.
   const named = new Map<string, { binary: boolean; text: boolean }>();
   for (const file of manifest.files) {
@@ -1073,26 +1071,57 @@ async function materializeR2SourceRevision(
     else as.text = true;
     named.set(file.digest, as);
   }
-  for (const file of manifest.files) {
+  type Entry = (typeof manifest.files)[number];
+  async function readBlob(file: Entry) {
+    const bytes = await blobStore.getImmutable(file.digest);
+    if (!bytes) {
+      throw new Error(
+        `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${file.digest}" for "${file.path}" is missing.`,
+      );
+    }
+    const as = named.get(file.digest)!;
+    const blob: BlobInfo = { sizeBytes: bytes.byteLength };
+    if (as.binary) {
+      blob.hashes = calculateThemeSourceSha256(bytes) === file.digest;
+    }
+    if (as.text) {
+      try {
+        blob.text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        blob.text = null;
+      }
+    }
+    return blob;
+  }
+
+  // Overlap adjacent small reads without buffering a whole revision. Keep
+  // large objects on the single-read path and consume results in file order.
+  const pairLimit = 4 * 1024 * 1024;
+  let ahead: PromiseSettledResult<BlobInfo> | undefined;
+  for (const [index, file] of manifest.files.entries()) {
     let blob = read.get(file.digest);
-    if (!blob) {
-      const bytes = await blobStore.getImmutable(file.digest);
-      if (!bytes) {
-        throw new Error(
-          `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${file.digest}" for "${file.path}" is missing.`,
-        );
-      }
-      const as = named.get(file.digest)!;
-      blob = { sizeBytes: bytes.byteLength };
-      if (as.binary) {
-        blob.hashes = calculateThemeSourceSha256(bytes) === file.digest;
-      }
-      if (as.text) {
-        try {
-          blob.text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        } catch {
-          blob.text = null;
-        }
+    if (ahead) {
+      if (ahead.status === "rejected") throw ahead.reason;
+      blob = ahead.value;
+      read.set(file.digest, blob);
+      ahead = undefined;
+    } else if (!blob) {
+      const next = manifest.files[index + 1];
+      if (
+        next &&
+        next.digest !== file.digest &&
+        !read.has(next.digest) &&
+        file.sizeBytes + next.sizeBytes <= pairLimit
+      ) {
+        const [first, second] = await Promise.allSettled([
+          readBlob(file),
+          readBlob(next),
+        ]);
+        if (first.status === "rejected") throw first.reason;
+        blob = first.value;
+        ahead = second;
+      } else {
+        blob = await readBlob(file);
       }
       read.set(file.digest, blob);
     }

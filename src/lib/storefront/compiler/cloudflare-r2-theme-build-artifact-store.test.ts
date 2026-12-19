@@ -678,6 +678,52 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       };
     };
 
+    it("overlaps at most three small files within the largest file budget and keeps manifest order", async () => {
+      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 100]);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const put = r2Bucket.put;
+      let active = 0;
+      let peak = 0;
+      r2Bucket.put = vi.fn(async (key, value, options) => {
+        peak = Math.max(peak, ++active);
+        if (key.endsWith("file-0.bin")) await new Promise((resolve) => setTimeout(resolve, 5));
+        const result = await put(key, value, options);
+        active--;
+        return result;
+      });
+      const result = await store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      expect(peak).toBe(3);
+      expect(measured().peakHeld).toBe(100);
+      expect(result.manifest.files.map((file) => file.path)).toEqual(artifacts.map((file) => file.path));
+    });
+
+    it("drains the failed batch before returning and never starts the next batch or manifest", async () => {
+      const { r2Bucket, artifacts, storage, measured } = lazyBuild([20, 20, 20, 100]);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      const put = r2Bucket.put;
+      let pending = 0;
+      r2Bucket.put = vi.fn(async (key, value, options) => {
+        if (key.endsWith("file-1.bin")) throw new Error("write failed");
+        pending++;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const result = await put(key, value, options);
+        pending--;
+        return result;
+      });
+      await expect(store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      })).rejects.toThrow("write failed");
+      expect(pending).toBe(0);
+      expect(measured().reads).toBe(3);
+      expect([...storage.keys()].some((key) => key.endsWith("manifest.json"))).toBe(false);
+    });
+
     it("stores 5000 files, never holding more than one file's bytes", async () => {
       const LARGEST = 512 * 1024;
       const sizes = Array.from({ length: 5000 }, (_, index) =>
@@ -698,7 +744,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       // 5000 files and the manifest.
       expect(storage.size).toBe(5001);
       expect(measured().reads).toBe(5000);
-      // One file at a time: the most ever in flight is the largest file, of
+      // The most ever in flight is the largest file, of
       // a build nearly four times its size. Twice the largest is the budget.
       expect(total).toBeGreaterThan(3 * LARGEST);
       expect(measured().peakHeld).toBe(LARGEST);
