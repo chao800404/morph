@@ -254,3 +254,51 @@ describe("ThemeBuildService storage boundary", () => {
     );
   });
 });
+
+it("reuses a verified publish across fresh seals only for the same generation and content", async () => {
+  const revision = { ...makeRevision(), sourceGeneration: 7 };
+  const store = makeRevisionStore(revision);
+  const scope = { storefrontId: "store-1", themeId: "theme-1" };
+  const { UNRECORDED_THEME_FRAMEWORK: framework } = await import("../theme-framework");
+  const { themeToolchainForFramework } = await import("../theme-framework/theme-toolchains");
+  const prior = makeBuild({
+    sourceRevisionId: "old", contentPublicationId: "old-seal", status: "succeeded",
+    framework, toolchainId: themeToolchainForFramework(framework).id, inputHashFormat: 2,
+    inputHash: "hash", compilerId: "compiler", compilerVersion: "1",
+  });
+  const old = { ...revision, id: "old" };
+  vi.mocked(store.getRevision).mockResolvedValue(old);
+  let changed = false;
+  const dal = {
+    readThemeFramework: async () => null,
+    listBuilds: vi.fn(async () => [prior]),
+    readBuildContentSnapshot: vi.fn(async ({ contentPublicationId }) => ({
+      ...scope, publicationId: contentPublicationId, documents: [],
+      collections: changed && contentPublicationId === "fresh" ? { posts: [] } : {},
+    })),
+    findSucceededBuildByIdentity: vi.fn(async () => prior),
+    createBuild: vi.fn(async () => makeBuild({ id: "new" })),
+  };
+  const materialize = vi.fn(() => ({ inputHash: "hash", compilerId: "compiler", compilerVersion: "1" }));
+  const artifacts = { verifyBuild: vi.fn(async () => true) };
+  const service = new ThemeBuildService(dal as any, undefined, materialize as any, artifacts as any, store);
+  const request = { ...scope, sourceRevisionId: revision.id, contentPublicationId: "fresh", publishRetry: true };
+  const run = async () => (await service.requestPreviewBuild(request)).id;
+  expect(await run()).toBe(prior.id);
+  expect(materialize).toHaveBeenCalledWith(expect.objectContaining({
+    revision, contentSnapshot: expect.objectContaining({ publicationId: "old-seal" }),
+  }));
+  expect(dal.findSucceededBuildByIdentity).toHaveBeenCalledWith(expect.objectContaining({
+    sourceRevisionId: old.id, inputHash: "hash",
+  }));
+  changed = true;
+  expect(await run()).toBe("new");
+  changed = false;
+  old.sourceGeneration++;
+  expect(await run()).toBe("new");
+  old.sourceGeneration--;
+  artifacts.verifyBuild.mockResolvedValue(false);
+  expect(await run()).toBe("new");
+  artifacts.verifyBuild.mockResolvedValue(true);
+  expect((await service.requestPreviewBuild({ ...request, publishRetry: false })).id).toBe("new");
+});

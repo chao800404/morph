@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { artifactStorageKey } from "../src/lib/storefront/compiler/artifact-storage-key.mjs";
 /**
  * Materializes a Theme build artifact from local storage so it can be run.
  *
@@ -81,7 +82,7 @@ if (existsSync(outDir)) rmSync(outDir, { recursive: true, force: true });
 let copied = 0;
 const missing = [];
 for (const file of files) {
-  const key = `${build.artifact_prefix}/${file.path}`;
+  const key = artifactStorageKey(build.artifact_prefix, file.path, file.storedBuildId);
   const row = lookup.get(key);
   if (!row) {
     missing.push(file.path);

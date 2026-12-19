@@ -1,3 +1,4 @@
+import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import {
   isSvgContentType,
   SVG_ISOLATION_HEADERS,
@@ -360,7 +361,15 @@ export async function serveThemeArtifact(
     };
   }
 
-  const fullKey = `${args.artifactPrefix}/${canonicalPath}`;
+  let fullKey: string;
+  try {
+    fullKey = artifactStorageKey(args.artifactPrefix, canonicalPath, manifestFile.storedBuildId);
+  } catch {
+    return {
+      success: false,
+      failure: { kind: "INVALID_MANIFEST", status: 500, message: "Invalid artifact reference" },
+    };
+  }
   const object = await args.r2Bucket.get(fullKey);
   if (!object) {
     return {
@@ -397,7 +406,7 @@ export async function serveThemeArtifact(
   // that does not hand the stream to a Response lets go of it.
   let body: StoredArtifactBody | null =
     (object.body as ReadableStream<Uint8Array> | null | undefined) ?? null;
-  if (args.verifySha256) {
+  if (args.verifySha256 || manifestFile.storedBuildId !== undefined) {
     const checked = await checkStoredArtifactObject(object, manifestFile);
     if (!checked.ok) {
       return {

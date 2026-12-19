@@ -97,10 +97,27 @@ export function parseAppliedMigrationNames(
   } catch {
     return { ok: false, error: "Wrangler did not print JSON." };
   }
-  const errorText = (parsed as { error?: { text?: unknown } } | null)?.error
-    ?.text;
-  if (typeof errorText === "string") {
-    if (/no such table: d1_migrations/.test(errorText)) {
+  const error = (parsed as {
+    error?: { text?: unknown; code?: unknown; notes?: unknown };
+  } | null)?.error;
+  if (typeof error?.text === "string") {
+    const errorText = error.text;
+    // Remote Wrangler puts the SQLite diagnostic in a note on a generic
+    // API failure. Only an absent ledger on a fresh database means no rows.
+    const missingLedger =
+      /^no such table: d1_migrations: SQLITE_ERROR(?: \[code: 7500\])?$/;
+    const notes = error.notes;
+    const direct =
+      (error.code === undefined || error.code === 7500) &&
+      missingLedger.test(errorText) &&
+      (notes === undefined || (Array.isArray(notes) && notes.length === 0));
+    const remote =
+      error.code === 7500 &&
+      Array.isArray(notes) &&
+      notes.length === 1 &&
+      typeof notes[0]?.text === "string" &&
+      missingLedger.test(notes[0].text);
+    if (direct || remote) {
       return { ok: true, names: [] };
     }
     return { ok: false, error: errorText.slice(0, 500) };

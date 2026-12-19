@@ -308,3 +308,22 @@ describe("public/ documents", () => {
     }
   });
 });
+
+it("checks referenced media against this release even on a normal preview read", async () => {
+  const bucket = r2();
+  const path = "runtime/client/hero.png";
+  const entry = { ...file(path, "image/png"), storedBuildId: "original" };
+  const read = () => serveThemeArtifact({
+    request: new Request("https://example.test/hero.png"),
+    artifactPrefix: "storefronts/s/themes/t/builds/current",
+    manifest: { ...manifest, files: [entry] },
+    artifactPath: path,
+    r2Bucket: bucket,
+    policy: PREVIEW_ARTIFACT_POLICY,
+  });
+  expect(await read()).toMatchObject({ success: false, failure: { kind: "OBJECT_MISMATCH" } });
+  expect(bucket.get).toHaveBeenCalledWith("storefronts/s/themes/t/builds/original/" + path);
+  entry.storedBuildId = "../other";
+  expect(await read()).toMatchObject({ success: false, failure: { kind: "INVALID_MANIFEST" } });
+  expect(bucket.get).toHaveBeenCalledTimes(1);
+});

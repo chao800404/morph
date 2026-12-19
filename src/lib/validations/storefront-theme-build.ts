@@ -8,6 +8,7 @@ export const createStorefrontThemeBuildInputSchema = z
     sourceRevisionId: z.string().uuid("Invalid source revision ID"),
     dependencies: z.record(z.string(), z.string()).optional(),
     contentPublicationId: z.uuid().optional(),
+    publishRetry: z.boolean().optional(),
     publicationDraft: z
       .object({
         templateId: idSchema("storefront theme template"),

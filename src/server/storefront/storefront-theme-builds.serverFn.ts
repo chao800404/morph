@@ -75,6 +75,7 @@ export const createPreviewBuild = createServerFn({ method: "POST" })
         createdBy: context.session?.user?.id,
         dependencies: data.dependencies,
         contentPublicationId,
+        ...(data.publicationDraft && data.publishRetry ? { publishRetry: true } : {}),
         deferExecution: Boolean(queue),
       });
 

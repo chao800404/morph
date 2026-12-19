@@ -1,3 +1,4 @@
+import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import { svgIsolationHeadersFile } from "../theme-svg-isolation";
 import { SANDBOX_PLATFORM_WRANGLER_BIN } from "../theme-framework/theme-toolchains";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
@@ -678,7 +679,7 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       for (const asset of request.plan.assets) {
         const bytes = await openArtifactForDeployment(
           r2Bucket,
-          `${request.artifactPrefix}/${asset.artifactPath}`,
+          artifactStorageKey(request.artifactPrefix, asset.artifactPath, asset.storedBuildId),
         );
         if (!bytes) {
           return {

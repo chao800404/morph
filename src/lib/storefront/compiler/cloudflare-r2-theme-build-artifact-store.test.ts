@@ -1,3 +1,5 @@
+import { artifactStorageKey } from "./artifact-storage-key.mjs";
+import { storedArtifactVerifier } from "./stored-artifact-object";
 import { astroConfig } from "../theme-framework/astro-native-prerender.fixtures";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -180,6 +182,68 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
     inputHash: "hash-12345",
     compilerId: "tailwind-v4-build",
     compilerVersion: "4.1.17",
+  });
+
+  it("reuses unchanged public bytes only within the same theme and keeps old versions readable", async () => {
+    const { r2Bucket, storage } = createMockR2();
+    const path = "runtime/client/images/banner.png";
+    const file = themeBuildArtifactFromBytes({ path, content: "first", mimeType: "image/png" });
+    let previous: StorefrontThemeBuildDTO | null = null;
+    const store = new CloudflareR2ThemeBuildArtifactStore({
+      r2Bucket,
+      previousBuild: async () => previous,
+    });
+    const save = async (id: string, asset = file, themeId = "theme-1") => {
+      const build = createDummyBuild({ id, themeId });
+      const result = await store.persistBuildArtifacts({
+        build,
+        buildInput: {
+          ...createDummyBuildInput(), themeId, buildId: id,
+          binaryFiles: [{ path: "public/images/banner.png", digest: asset.sha256,
+            sizeBytes: asset.size, mimeType: asset.mimeType }],
+        },
+        artifacts: [asset],
+      });
+      previous = { ...build, status: "succeeded", artifactPrefix: result.artifactPrefix,
+        manifestJson: result.manifest };
+      return result;
+    };
+    const original = await save("build-101");
+    for (const id of ["build-102", "build-103"]) {
+      const copy = await save(id);
+      expect(await store.verifyBuild(previous!)).toBe(true);
+      expect(copy.manifest.files[0]).toMatchObject({ path, storedBuildId: "build-101" });
+      expect(storage.has(copy.artifactPrefix + "/" + path)).toBe(false);
+      const verify = await storedArtifactVerifier(r2Bucket, copy.artifactPrefix, 1, copy.manifest.files);
+      expect(await verify(path, copy.manifest.files[0]!)).toBe("OK");
+      const loaded = await store.getArtifact({ storefrontId: "store-1", themeId: "theme-1", buildId: id, path });
+      expect(new TextDecoder().decode(await loaded!.read())).toBe("first");
+    }
+    storage.delete(original.artifactPrefix + "/" + path);
+    expect(await store.verifyBuild(previous!)).toBe(false);
+    const recovered = await save("build-recovered");
+    expect(storage.has(recovered.artifactPrefix + "/" + path)).toBe(true);
+    const next = themeBuildArtifactFromBytes({
+      path, content: "second", mimeType: "image/png",
+    });
+    const changed = await save("build-104", next);
+    expect(storage.has(changed.artifactPrefix + "/" + path)).toBe(true);
+    expect(storage.has(recovered.artifactPrefix + "/" + path)).toBe(true);
+    const separate = await save("build-105", next, "theme-2");
+    expect(storage.has(separate.artifactPrefix + "/" + path)).toBe(true);
+  });
+
+  it("rejects references that cross theme boundaries or redirect executable files", () => {
+    const prefix = "storefronts/s/themes/t/builds/b";
+    for (const [path, id] of [
+      ["runtime/client/image.png", "../other"],
+      ["runtime/client/../image.png", "prior"],
+      ["runtime/client/%2e%2e/image.png", "prior"],
+      ["runtime/server/index.js", "prior"],
+      ["runtime/client/index.js", "prior"],
+    ] as const) {
+      expect(() => artifactStorageKey(prefix, path, id)).toThrow("INVALID_ARTIFACT_REFERENCE");
+    }
   });
 
   it("recomputes static Astro pages and rejects mismatched inputs before uploading", async () => {
@@ -699,6 +763,33 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       expect(peak).toBe(3);
       expect(measured().peakHeld).toBe(100);
       expect(result.manifest.files.map((file) => file.path)).toEqual(artifacts.map((file) => file.path));
+    });
+
+    it("fills a free slot while an earlier upload is still pending", async () => {
+      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 100]);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      let release!: () => void;
+      const slow = new Promise<void>((resolve) => { release = resolve; });
+      const put = r2Bucket.put;
+      const started: string[] = [];
+      r2Bucket.put = vi.fn(async (key, value, options) => {
+        started.push(key.split("/").pop()!);
+        if (key.endsWith("file-0.bin")) await slow;
+        return put(key, value, options);
+      });
+      const writing = store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      try {
+        await vi.waitFor(() => expect(started).toContain("file-3.bin"), { timeout: 1000 });
+        expect(started).not.toContain("file-4.bin");
+      } finally {
+        release();
+        await writing;
+      }
+      expect(measured().peakHeld).toBe(100);
     });
 
     it("drains the failed batch before returning and never starts the next batch or manifest", async () => {

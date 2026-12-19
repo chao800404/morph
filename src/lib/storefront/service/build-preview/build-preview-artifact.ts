@@ -1,3 +1,4 @@
+import { artifactStorageKey } from "../../compiler/artifact-storage-key.mjs";
 import type { R2BucketLike } from "../../compiler/cloudflare-r2-theme-build-artifact-store";
 import {
   openStoredArtifact,
@@ -225,6 +226,7 @@ export async function readBuildPreviewArtifact(args: {
     args.r2Bucket,
     artifactPrefix,
     planned.plan.modules.length + planned.plan.assets.length,
+    manifest.files,
   );
 
   /**
@@ -237,8 +239,8 @@ export async function readBuildPreviewArtifact(args: {
     artifactPath: string,
     path: string,
   ): Promise<BuildPreviewArtifactFile | BuildPreviewArtifactResult> => {
-    const key = `${artifactPrefix}/${artifactPath}`;
     const file = recorded.get(artifactPath);
+    const key = artifactStorageKey(artifactPrefix, artifactPath, file?.storedBuildId);
     if (!file || typeof file.sha256 !== "string") {
       // A file the manifest does not record cannot be the manifest's; said
       // as before, missing first.

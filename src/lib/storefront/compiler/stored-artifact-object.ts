@@ -1,3 +1,4 @@
+import { artifactStorageKey } from "./artifact-storage-key.mjs";
 import type { R2BucketLike } from "./cloudflare-r2-theme-build-artifact-store";
 
 /**
@@ -287,7 +288,28 @@ export async function storedArtifactVerifier(
   bucket: R2BucketLike,
   prefix: string,
   fileCount: number,
+  files: readonly { path: string; storedBuildId?: string }[] = [],
 ): Promise<StoredArtifactVerifier> {
+  const refs = files.filter(file => file.storedBuildId !== undefined);
+  if (refs.length) {
+    const paths = new Map<string, string>();
+    const counts = new Map<string, number>();
+    for (const file of refs) {
+      const key = artifactStorageKey(prefix, file.path, file.storedBuildId);
+      const origin = key.slice(0, -file.path.length - 1);
+      paths.set(file.path, origin);
+      counts.set(origin, (counts.get(origin) ?? 0) + 1);
+    }
+    const local = await storedArtifactVerifier(bucket, prefix, fileCount - refs.length);
+    const verifiers = new Map<string, StoredArtifactVerifier>();
+    for (const [origin, count] of counts) {
+      verifiers.set(origin, await storedArtifactVerifier(bucket, origin, count));
+    }
+    return (path, expected) => {
+      const origin = paths.get(path);
+      return (origin ? verifiers.get(origin)! : local)(path, expected);
+    };
+  }
   const alone: StoredArtifactVerifier = (path, expected) =>
     verifyStoredArtifact(bucket, `${prefix}/${path}`, expected);
   if (fileCount <= STORED_ARTIFACT_LISTING_MIN_FILES) return alone;

@@ -55,6 +55,7 @@ export type ThemeWorkerModule = Readonly<{
 }>;
 
 export type ThemeWorkerAsset = Readonly<{
+  storedBuildId?: string;
   /** Public path the asset is served at, e.g. `/assets/index-x.js`. */
   servedPath: string;
   artifactPath: string;
@@ -515,6 +516,7 @@ export function planThemeWorkerDeployment(args: {
       if (ASSET_EXCLUSIONS.has(servedPath)) continue;
       if (staticHtml.has(path)) continue;
       assets.push({
+        ...(file.storedBuildId ? { storedBuildId: file.storedBuildId } : {}),
         servedPath: `/${servedPath}`,
         artifactPath: path,
         contentType: file.contentType || "application/octet-stream",

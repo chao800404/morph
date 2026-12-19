@@ -1,3 +1,5 @@
+import { serializeThemeBuildContentDocuments } from "../compiler/theme-compiler-hasher";
+import { serializeThemeBuildCollections } from "../collections/collection-projection";
 import { assertNoPlatformRoutes } from "../storefront-path";
 import type {
   ThemeBuildArtifactStore,
@@ -89,6 +91,8 @@ export type RequestPreviewBuildOptions = {
     compilerVersion?: string;
   };
   reuseExisting?: boolean;
+  /** Publish only, after a new draft seal. Never set for explicit rebuilds. */
+  publishRetry?: boolean;
   runner?: ThemeBuildRunner;
   artifactStore?: ThemeBuildArtifactStore;
   /** Keep the record queued for a Cloudflare Queue consumer. */
@@ -191,19 +195,12 @@ export class ThemeBuildService {
    */
   private async toolchainForNewBuild(
     framework: Parameters<typeof themeToolchainForFramework>[0],
-    options: Pick<
-      RequestPreviewBuildOptions,
-      "storefrontId" | "themeId" | "sourceRevisionId"
-    >,
+    loadRevision: () => ReturnType<ThemeRevisionStore["materializeRevision"]>,
   ) {
     const baseline = themeToolchainForFramework(framework);
     if (themeToolchainsForFramework(framework).length < 2) return baseline;
     try {
-      const revision = await this.revisionStore.materializeRevision(
-        options.storefrontId,
-        options.themeId,
-        options.sourceRevisionId,
-      );
+      const revision = await loadRevision();
       return selectThemeToolchain(
         framework,
         revision.snapshot.flatMap((file) =>
@@ -239,15 +236,20 @@ export class ThemeBuildService {
     const framework = recordedThemeFramework(
       await this.dal.readThemeFramework(options.storefrontId, options.themeId),
     );
+    // Toolchain choice and publish retry hash the same immutable revision.
+    let loaded: ReturnType<ThemeRevisionStore["materializeRevision"]> | undefined;
+    const loadRevision = () => loaded ??= this.revisionStore.materializeRevision(
+      options.storefrontId, options.themeId, options.sourceRevisionId,
+    );
     const recordedIdentity = {
       framework,
       inputHashFormat: 2 as const,
-      toolchainId: (await this.toolchainForNewBuild(framework, options)).id,
+      toolchainId: (await this.toolchainForNewBuild(framework, loadRevision)).id,
     };
 
     // 1. Identity-based reuse check. Revision bytes are obtained through the
     // storage boundary, never from a D1-specific build DAL representation.
-    if (reuseExisting) {
+    if (reuseExisting || options.publishRetry) {
       try {
         const dummyBuild: StorefrontThemeBuildDTO = {
           id: "temp",
@@ -272,31 +274,65 @@ export class ThemeBuildService {
           updatedAt: new Date().toISOString(),
         };
 
-        const revision = await this.revisionStore.getRevision(
-          options.storefrontId,
-          options.themeId,
-          options.sourceRevisionId,
-        );
+        const { storefrontId, themeId, sourceRevisionId } = options;
+        const retry = options.publishRetry === true;
+        const revision = retry
+          ? await loadRevision()
+          : await this.revisionStore.getRevision(storefrontId, themeId, sourceRevisionId);
 
         if (revision) {
-          // `revision` is not materialized: of one stored as blobs its
-          // snapshot is empty. The declaration is read through the store, so
-          // this hash is the one the build itself records and a Theme that
-          // declares collections reuses its builds too.
-          const contentSnapshot = options.contentPublicationId
+          const scope = { storefrontId, themeId };
+          const declaration = !options.contentPublicationId ? null : retry
+            ? collectionsDeclarationSourceOf(revision)
+            : await this.revisionStore.readRevisionTextFile(
+                storefrontId, themeId, sourceRevisionId, COLLECTIONS_DECLARATION_PATH,
+              );
+          let contentSnapshot = options.contentPublicationId
             ? await this.dal.readBuildContentSnapshot({
-                storefrontId: options.storefrontId,
-                themeId: options.themeId,
+                ...scope,
                 contentPublicationId: options.contentPublicationId,
-                collectionsDeclarationSource:
-                  await this.revisionStore.readRevisionTextFile(
-                    options.storefrontId,
-                    options.themeId,
-                    options.sourceRevisionId,
-                    COLLECTIONS_DECLARATION_PATH,
-                  ),
+                collectionsDeclarationSource: declaration,
+                ...(retry ? { sealSourceGeneration: revision.sourceGeneration ?? null } : {}),
               })
             : undefined;
+          let lookupRevision = sourceRevisionId;
+          let candidateId: string | undefined;
+          if (retry) {
+            const [candidate] = await this.dal.listBuilds(storefrontId, themeId, {
+              limit: 1, succeededOnly: true,
+            });
+            if (!candidate?.contentPublicationId || !contentSnapshot ||
+                candidate.storefrontId !== storefrontId || candidate.themeId !== themeId ||
+                candidate.status !== "succeeded" || candidate.framework !== framework ||
+                candidate.toolchainId !== recordedIdentity.toolchainId ||
+                candidate.inputHashFormat !== 2 || revision.sourceGeneration == null) {
+              throw new Error("No compatible publish build");
+            }
+            const previous = await this.revisionStore.getRevision(
+              storefrontId, themeId, candidate.sourceRevisionId,
+            );
+            if (previous?.sourceGeneration !== revision.sourceGeneration) {
+              throw new Error("Different source generation");
+            }
+            // A seal has its own ID even when nothing changed. Compare the
+            // content as publish does before hashing today's source against
+            // the original immutable seal. Never rewrite a build's binding.
+            const bound = await this.dal.readBuildContentSnapshot({
+              ...scope, contentPublicationId: candidate.contentPublicationId,
+              collectionsDeclarationSource: declaration,
+            });
+            if (!bound ||
+                serializeThemeBuildContentDocuments(bound.documents) !==
+                  serializeThemeBuildContentDocuments(contentSnapshot.documents) ||
+                serializeThemeBuildCollections(bound.collections) !==
+                  serializeThemeBuildCollections(contentSnapshot.collections)) {
+              throw new Error("Different publication content");
+            }
+            candidateId = candidate.id;
+            lookupRevision = candidate.sourceRevisionId;
+            dummyBuild.contentPublicationId = candidate.contentPublicationId;
+            contentSnapshot = bound;
+          }
           const computed = this.materializer({
             build: dummyBuild,
             revision,
@@ -307,13 +343,16 @@ export class ThemeBuildService {
           const existingSuccess = await this.dal.findSucceededBuildByIdentity({
             storefrontId: options.storefrontId,
             themeId: options.themeId,
-            sourceRevisionId: options.sourceRevisionId,
+            sourceRevisionId: lookupRevision,
             inputHash: computed.inputHash,
             compilerId: computed.compilerId,
             compilerVersion: computed.compilerVersion,
           });
 
-          if (existingSuccess) {
+          if (existingSuccess && (!retry || (
+            existingSuccess.id === candidateId &&
+            await (options.artifactStore ?? this.defaultArtifactStore)?.verifyBuild?.(existingSuccess)
+          ))) {
             return existingSuccess;
           }
         }

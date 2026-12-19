@@ -239,7 +239,7 @@ export async function verifyStaticAstroRelease(
   const canonical = await bucket.get(prefix + "/manifest.json");
   if (!canonical || (await canonical.text()) !== JSON.stringify(m, null, 2))
     throw invalid();
-  const verify = await storedArtifactVerifier(bucket, prefix, m.files.length);
+  const verify = await storedArtifactVerifier(bucket, prefix, m.files.length, m.files);
   for (const file of m.files) {
     const path = file.path;
     await verifyStoredR2ArtifactObject({

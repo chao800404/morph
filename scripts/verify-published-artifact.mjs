@@ -1,3 +1,4 @@
+import { artifactStorageKey } from "../src/lib/storefront/compiler/artifact-storage-key.mjs";
 /**
  * Reads back what a publish actually produced, through the same local bindings
  * the Worker wrote it with.
@@ -563,7 +564,7 @@ export async function verifyPublishedArtifact({ handoffPath, persistTo, outDir }
     await Promise.all(
       manifest.files.map(async (entry) => {
         const destination = containedPath(outDir, entry.path);
-        const object = await getRunArtifact(bucket, `${state.artifact_prefix}/${entry.path}`);
+        const object = await getRunArtifact(bucket, artifactStorageKey(state.artifact_prefix, entry.path, entry.storedBuildId));
         if (!object) {
           throw new Error(
             `ARTIFACT_OBJECT_MISSING: the manifest declares ${entry.path} and the bucket does not have it.`,

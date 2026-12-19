@@ -14,6 +14,8 @@ import type {
  * Manifest file entry representing a single persisted artifact.
  */
 export type CanonicalThemeBuildManifestFile = {
+  /** Original immutable build owning these bytes. Retain while referenced. */
+  storedBuildId?: string;
   path: string;
   contentType: string;
   sizeBytes: number;
@@ -103,6 +105,8 @@ export type ThemeBuildArtifactStoreResult = {
  * Responsible for validating, hashing, persisting, and verifying immutable build artifacts.
  */
 export interface ThemeBuildArtifactStore {
+  /** Required before a publish retry can skip the build. */
+  verifyBuild?(build: StorefrontThemeBuildDTO): Promise<boolean>;
   readonly id: string;
 
   /**
