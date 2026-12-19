@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -230,9 +231,14 @@ describe("the machine's E2E slot", { skip: !flockAvailable() && "no flock here" 
     await sleep(2500);
     assert.equal(secondHeld, false, "a second run must not start while the first still runs");
 
+    // Unlocking the descriptor can wake the waiter before stdout is drained.
+    const closed = once(owner, "close");
     owner.kill("SIGTERM");
     await waiting;
     assert.equal(secondHeld, true);
+    const [code, signal] = await closed;
+    assert.equal(signal, null);
+    assert.equal(code, 0);
     assert.match(ownerOut, /RELEASED/);
     await second.release();
   });
