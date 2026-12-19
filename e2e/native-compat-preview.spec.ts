@@ -858,12 +858,24 @@ test.describe("TanStack Start in the Live Preview", () => {
       },
     );
     await interactWithTheme(page);
-    await openPagesPanel(page);
-    await page
-      .getByRole("button", { name: "Open src/routes/compat-other.tsx" })
-      .click();
-    await frame.locator('[data-compat="link"]').dispatchEvent("click");
-    await expect(frame.locator('[data-compat="other"]')).toHaveText("other");
+    // Opening a page's source also requests that route. Finish the Theme
+    // navigation first so its link cannot disappear before the click.
+    await test.step("Navigate from /compat before opening Code", async () => {
+      const link = frame.locator('[data-compat="link"]');
+      await expect(link).toBeAttached();
+      await link.dispatchEvent("click", undefined, { timeout: 10_000 });
+      await expect(frame.locator('[data-compat="other"]')).toHaveText("other");
+    });
+    await test.step("Open the current page's source and verify the preview route", async () => {
+      await openPagesPanel(page);
+      await page
+        .getByRole("button", { name: "Open src/routes/compat-other.tsx" })
+        .click();
+      await expect.poll(() =>
+        new URL(page.url()).searchParams.get("routePath"),
+      ).toBe("/compat-other");
+      await expect(frame.locator('[data-compat="other"]')).toHaveText("other");
+    });
     await markFrame(page);
     const before =
       'component: () => <p data-compat="other">{Route.useLoaderData().at}</p>,';
