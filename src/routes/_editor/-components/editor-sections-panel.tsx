@@ -156,6 +156,7 @@ export type SectionReorderResult = {
 export type EditableNodeSelectRow = "section-root" | "field-row";
 
 export type EditorSectionsPanelProps = {
+  railPanel?: "pages" | "sections";
   context: StorefrontThemeEditorDTO;
   search: StorefrontThemeEditorSearch;
   style?: React.CSSProperties;
@@ -922,6 +923,7 @@ function EditableNodeRow({
 }
 
 export const EditorSectionsPanel = memo(function EditorSectionsPanel({
+  railPanel,
   context,
   search,
   style,
@@ -1525,7 +1527,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
         className,
       )}
     >
-      <SidebarProvider className="h-full min-h-0 w-full">
+      <SidebarProvider keyboardShortcut={!railPanel} className="h-full min-h-0 w-full">
         <Sidebar
           collapsible="none"
           className="h-full min-h-0 w-full bg-component"
@@ -1533,7 +1535,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
           <SidebarHeader className="h-[3.25rem] flex-row items-center gap-2 border-b px-3 py-0">
             <Layers3 className="size-4 shrink-0 text-muted-foreground" />
             <div className="flex min-w-0 flex-1 flex-col justify-center">
-              <h2 className="text-sm font-medium">Pages &amp; Sections</h2>
+              <h2 className="text-sm font-medium">{railPanel ? (railPanel === "pages" ? "頁面" : "區塊") : "Pages & Sections"}</h2>
               {/*
                * Routine preview-sync status lives here, in a slot that is
                * always present at a fixed height, so a status appearing,
@@ -1564,7 +1566,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
             </div>
           </SidebarHeader>
 
-          {themeRoutes.length > 0 ? (
+          {!railPanel && themeRoutes.length > 0 ? (
             <EditorPagesSearch
               routes={openablePageRoutes}
               onPrefetchRoute={onPrefetchThemeRoute}
@@ -1572,7 +1574,8 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
             />
           ) : null}
 
-          {themeRoutes.length > 0 ? (
+          <SidebarContent className="min-h-0 w-full">
+          {railPanel !== "sections" && themeRoutes.length > 0 ? (
             <Collapsible open={pagesExpanded} onOpenChange={setPagesExpanded}>
               <SidebarGroup className="border-b border-solid p-2">
                 <div className="flex items-center gap-1 px-1 pb-1">
@@ -1738,15 +1741,18 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
             </Collapsible>
           ) : null}
 
-          <SidebarContent className="min-h-0 w-full">
-            {endpointRoutes.length > 0 ? (
+            {railPanel !== "sections" && endpointRoutes.length > 0 ? (
+              <Collapsible>
               <SidebarGroup
                 className="border-b p-2"
                 aria-label="Theme endpoints"
               >
-                <div className="px-1 pb-1 text-xs font-medium text-muted-foreground">
-                  Endpoints · Code only
-                </div>
+                <CollapsibleTrigger asChild>
+                  <Button variant="ghost" size="sm" className="w-full justify-start">
+                    <Code2 /> API 端點（{endpointRoutes.length}）· 僅限 Code
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
                 <SidebarMenu>
                   {endpointRoutes.map((route) => (
                     <SidebarMenuItem key={route.sourcePath}>
@@ -1763,8 +1769,11 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                     </SidebarMenuItem>
                   ))}
                 </SidebarMenu>
+                </CollapsibleContent>
               </SidebarGroup>
+              </Collapsible>
             ) : null}
+            {railPanel !== "pages" && <>
             {unboundSectionCandidates.length > 0 ? (
               <SidebarGroup
                 className="border-b border-dashed p-2"
@@ -2139,9 +2148,10 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                 </div>
               )}
             </SidebarGroup>
+            </>}
           </SidebarContent>
 
-          {structureOff ? null : (
+          {railPanel === "pages" || structureOff ? null : (
             <SidebarFooter className="border-t p-3">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

@@ -133,7 +133,8 @@ describe("EditorSectionsPanel pages", () => {
       onOpenThemeRouteCode,
       onDeletePage: vi.fn(),
     });
-    expect(screen.getByText("Endpoints · Code only")).toBeTruthy();
+    expect(screen.queryByRole("button", {name:"/robots.txt"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:/API 端點/}));
     expect(
       screen.queryByRole("button", { name: "Delete page /robots.txt" }),
     ).toBeNull();

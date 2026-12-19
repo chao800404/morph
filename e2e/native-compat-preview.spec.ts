@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
 import { EDITOR_PATH, previewFrame, saveEditedSource } from "./helpers";
+import { openPagesPanel } from "./helpers/panel-rail";
 import { NATIVE_COMPAT_SERVER_HELPER_FILES } from "../src/lib/storefront/compat/native-compat-server-helper";
 import {
   NATIVE_COMPAT_COOKIE_HELPER_FILES,
@@ -850,6 +851,7 @@ test.describe("TanStack Start in the Live Preview", () => {
       },
     );
     await interactWithTheme(page);
+    await openPagesPanel(page);
     await page
       .getByRole("button", { name: "Open src/routes/compat-other.tsx" })
       .click();

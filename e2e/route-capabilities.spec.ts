@@ -1,3 +1,4 @@
+import { openPagesPanel } from "./helpers/panel-rail";
 import { expect, test } from "@playwright/test";
 import { EDITOR_PATH, openEditor } from "./helpers";
 import { readMonacoModel } from "./helpers/monaco-models";
@@ -32,6 +33,8 @@ export const Route = createFileRoute('/e2e-mixed')({ component: () => <main>Mixe
     await openEditor(page);
     // SidebarGroup is a div: use its explicit accessible label, not assumptions
     // about a native role that the shared primitive does not promise.
+    await openPagesPanel(page);
+    await page.getByRole("button", { name: /API 端點/ }).click();
     const endpointList = page.locator('[aria-label="Theme endpoints"]');
     await expect(
       endpointList.getByRole("button", { name: "/e2e-endpoint", exact: true }),

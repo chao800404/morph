@@ -690,7 +690,7 @@ describe("Start-only page and section structure stays off on an Astro Theme", ()
     theme: { ...context.theme, framework: null },
   } as unknown as StorefrontThemeEditorDTO;
   const panel = () =>
-    screen.getByRole("heading", { name: "Pages & Sections" }).closest("aside")!;
+    screen.getByRole("heading", { name: /^(區塊|頁面)$/ }).closest("aside")!;
 
   it("shows the unavailable state, and offers no Add/Delete page or Add section", async () => {
     await settled();
@@ -699,10 +699,12 @@ describe("Start-only page and section structure stays off on an Astro Theme", ()
     expect(
       await sections.findByText(SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE),
     ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "頁面" }));
     expect(sections.queryByRole("button", { name: "Add page" })).toBeNull();
     expect(
       sections.queryByRole("button", { name: /^Delete page / }),
     ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "區塊" }));
     expect(sections.queryByRole("button", { name: "Add section" })).toBeNull();
     expect(sections.queryByText("Sections needing binding")).toBeNull();
     expect(sections.queryByRole("button", { name: /^Bind / })).toBeNull();
@@ -717,12 +719,14 @@ describe("Start-only page and section structure stays off on an Astro Theme", ()
     await settled(startContext);
 
     const sections = within(panel());
+    fireEvent.click(screen.getByRole("button", { name: "頁面" }));
     expect(
       await sections.findByRole("button", { name: "Add page" }),
     ).toBeTruthy();
     expect(
       sections.getByRole("button", { name: `Delete page ${ROUTE_PATH}` }),
     ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "區塊" }));
     expect(sections.getByRole("button", { name: "Add section" })).toBeTruthy();
     expect(
       sections.queryByText(SECTIONS_UNAVAILABLE_FOR_FRAMEWORK_MESSAGE),
@@ -760,6 +764,7 @@ describe("Start-only page and section structure stays off on an Astro Theme", ()
       }),
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "頁面" }));
     fireEvent.click(within(panel()).getByRole("button", { name: "Add page" }));
     const dialog = screen.getByRole("dialog", { name: "Add page" });
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Path" }), {
@@ -806,6 +811,7 @@ describe("Start-only page and section structure stays off on an Astro Theme", ()
     );
     log = [];
 
+    fireEvent.click(screen.getByRole("button", { name: "頁面" }));
     fireEvent.click(
       within(panel()).getByRole("button", { name: `Delete page ${ROUTE_PATH}` }),
     );
@@ -2141,6 +2147,22 @@ describe("an Astro click is checked against Core's binding view (M2 PR-F)", () =
         readRouteBindings.mockResolvedValue(bindingView());
         return selectHero(WRITE_CONTEXT);
       };
+
+      it("keeps the unsaved Inspector input mounted across left panel changes", async () => {
+        await writeSelected();
+        const field = await heroTitleField();
+        fireEvent.change(field, { target: { value: "Still typing" } });
+        for (const name of ["AI 助理", "頁面", "留言", "設定", "區塊"]) {
+          fireEvent.click(screen.getByRole("button", { name }));
+          if (name === "AI 助理") {
+            expect(screen.getByText("未連線")).toBeTruthy();
+            expect(screen.getByRole("button", { name: "Send prompt" })).toHaveProperty("disabled", true);
+          }
+          expect(await heroTitleField()).toBe(field);
+          expect(field.value).toBe("Still typing");
+        }
+        expect(updateSectionProps).not.toHaveBeenCalled();
+      });
 
       it("an input before the basis is acknowledged is held; the frame's applied releases it", async () => {
         updateSectionProps.mockResolvedValue(answered(5, "New title"));
