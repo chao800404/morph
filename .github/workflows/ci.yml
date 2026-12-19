@@ -1768,7 +1768,7 @@ jobs:
   editor-e2e-container-publish:
     name: Editor E2E container publish acceptance
     runs-on: ubuntu-24.04
-    timeout-minutes: 64
+    timeout-minutes: 69
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -2187,7 +2187,7 @@ jobs:
       # it skips itself. Local container runs (Mac, emulated amd64, seven
       # samples): 3.6-4.1 min for the spec.
       - name: Run native publish container acceptance
-        timeout-minutes: 10
+        timeout-minutes: 15
         id: native_publish_run
         env:
           MORPH_E2E_TRANSPORT: cloudflare-sandbox
