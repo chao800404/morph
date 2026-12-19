@@ -12584,7 +12584,7 @@ export function VisualEditorShell({
   const handleBuildPreviewRef = useRef<
     | ((
         publicationDraft?: PublicationBuildDraft,
-        options?: { show?: boolean },
+        options?: { show?: boolean; publishRetry?: boolean },
       ) => Promise<BuildAttempt>)
     | null
   >(null);
@@ -13853,7 +13853,7 @@ export function VisualEditorShell({
               expectedSourceGeneration: currentGeneration,
               expectedReleaseGeneration: context.theme.releaseGeneration ?? 1,
             },
-            { show: false },
+            { show: false, publishRetry: !options.rebuild },
           );
           if (!attempt?.ok || !attempt.build) {
             // The build reported why it failed. Saying "publish failed" on top of
@@ -15096,6 +15096,7 @@ export function VisualEditorShell({
          * the store having gone live. The release is shown once it has.
          */
         show?: boolean;
+        publishRetry?: boolean;
       },
     ): Promise<BuildAttempt> => {
       const show = options?.show ?? true;
@@ -15184,6 +15185,7 @@ export function VisualEditorShell({
                 themeId: context.theme.id,
                 sourceRevisionId: freezeResult.data.id,
                 publicationDraft,
+                ...(options?.publishRetry ? { publishRetry: true } : {}),
               },
             }),
         );

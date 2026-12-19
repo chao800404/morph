@@ -668,7 +668,7 @@ export const storefrontThemeBuildDal = {
   async listBuilds(
     storefrontId: string,
     themeId: string,
-    options?: { limit?: number; offset?: number },
+    options?: { limit?: number; offset?: number; succeededOnly?: boolean },
   ): Promise<StorefrontThemeBuildDTO[]> {
     const isOwner = await this.verifyThemeOwnership(storefrontId, themeId);
     if (!isOwner) return [];
@@ -681,6 +681,7 @@ export const storefrontThemeBuildDal = {
         and(
           eq(storefrontThemeBuilds.storefrontId, storefrontId),
           eq(storefrontThemeBuilds.themeId, themeId),
+          options?.succeededOnly ? eq(storefrontThemeBuilds.status, "succeeded") : undefined,
           isNull(storefrontThemeBuilds.deletedAt),
         ),
       )

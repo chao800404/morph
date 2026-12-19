@@ -73,6 +73,12 @@ export function createServerThemeBuildService(options?: {
       ),
     });
     artifactStore = new CloudflareR2ThemeBuildArtifactStore({
+      previousBuild: async (storefrontId, themeId) => {
+        const builds = await storefrontThemeBuildDal.listBuilds(storefrontId, themeId, {
+          limit: 1, succeededOnly: true,
+        });
+        return builds[0] ?? null;
+      },
       r2Bucket: (env as any).R2_BUCKET,
     });
   }
