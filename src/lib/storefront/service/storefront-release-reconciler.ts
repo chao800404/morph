@@ -197,6 +197,12 @@ export type ReleaseReconcilerPorts = Readonly<{
     themeBuildId: string;
     /** `deployerUploadsPlan` of the deployer that just succeeded. */
     deploymentPolicyApplied: boolean;
+    /**
+     * The site secret versions the deploy injected, as the deployer
+     * reported them (`site-secret-deployment-state.ts`); absent when it
+     * reported none.
+     */
+    siteSecretVersions?: Readonly<Record<string, number>> | null;
   }): Promise<unknown>;
   /**
    * Recomputes `storefront_domains.route_state` for any page subdomains
@@ -407,7 +413,13 @@ export async function readGeneratedWorkerConfig(
 }
 
 export type ReleaseDeploymentOutcome =
-  | { success: true; scriptName: string; deploymentId: string | null }
+  | {
+      success: true;
+      scriptName: string;
+      deploymentId: string | null;
+      /** As the deployer reported it (`ThemeWorkerDeploymentResult`). */
+      siteSecretVersions?: Readonly<Record<string, number>>;
+    }
   | {
       success: false;
       reason: Exclude<ReleaseActivationFailureReason, "ACTIVATION_CONFLICT">;
@@ -683,6 +695,9 @@ export async function deployReleaseArtifact(args: {
     success: true,
     scriptName: planned.plan.scriptName,
     deploymentId: deployed.deploymentId,
+    ...(deployed.siteSecretVersions
+      ? { siteSecretVersions: deployed.siteSecretVersions }
+      : {}),
   };
 }
 
@@ -1040,6 +1055,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
         releaseId: release.id,
         themeBuildId: build.id,
         deploymentPolicyApplied: deployerUploadsPlan(args.deployer),
+        siteSecretVersions: deployed.siteSecretVersions ?? null,
       }),
     {
       storefrontId: release.storefrontId,

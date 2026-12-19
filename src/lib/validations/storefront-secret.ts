@@ -74,3 +74,12 @@ export type SetStorefrontSecretInput = z.infer<
 export type ClearStorefrontSecretInput = z.infer<
   typeof clearStorefrontSecretInputSchema
 >;
+
+/**
+ * "Redeploy the site to apply secrets": the live release the admin saw. A
+ * release that is no longer live refuses the redeploy (the activation CAS),
+ * so a redeploy can never put back a release a publish replaced.
+ */
+export const redeploySiteForSecretsInputSchema = z.object({
+  expectedActiveReleaseId: z.string().uuid(),
+});

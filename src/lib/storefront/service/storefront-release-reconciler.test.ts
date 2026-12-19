@@ -454,7 +454,37 @@ describe("recording what the Theme Worker runs", () => {
       releaseId: "rel_1",
       themeBuildId: "bld_1",
       deploymentPolicyApplied: true,
+      // The deployer reported no site secret versions.
+      siteSecretVersions: null,
     });
+  });
+
+  it("records the site secret versions the deployer reported injecting", async () => {
+    const recordDeployedThemeBuild = vi.fn(async () => ({}));
+    const deployer = okDeployer();
+    deployer.deploy.mockResolvedValueOnce({
+      success: true as const,
+      scriptName: "morph-theme-sf-1",
+      deploymentId: "dep_1",
+      durationMs: 10,
+      siteSecretVersions: { ANTHROPIC_API_KEY: 4 },
+    } as never);
+
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: null,
+      deployer,
+      r2Bucket: r2(),
+      ports: ports({ recordDeployedThemeBuild }),
+    });
+
+    expect(result.success).toBe(true);
+    expect(recordDeployedThemeBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deploymentPolicyApplied: true,
+        siteSecretVersions: { ANTHROPIC_API_KEY: 4 },
+      }),
+    );
   });
 
   it("records nothing when the deployment failed", async () => {
@@ -527,6 +557,8 @@ describe("recording what the Theme Worker runs", () => {
       releaseId: "rel_1",
       themeBuildId: "bld_1",
       deploymentPolicyApplied: false,
+      // The deployer reported no site secret versions.
+      siteSecretVersions: null,
     });
   });
 

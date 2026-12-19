@@ -2,13 +2,10 @@ import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enable
 import { env } from "cloudflare:workers";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
-import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
-import { storefrontDomainDal } from "@/lib/storefront/dal/storefront-domain.dal";
 import { activateReleaseWithDeployment } from "@/lib/storefront/service/storefront-release-reconciler";
-import { syncStorefrontMappedRouteStates } from "@/lib/storefront/service/storefront-published-routes.server";
 import { releaseDeploymentFailureCode } from "@/lib/storefront/service/release-deployment-failure";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
-import { serverReleaseSiteBindingPorts } from "@/lib/storefront/site-bindings/site-binding.server";
+import { serverReleaseActivationPorts } from "./release-activation-ports.server";
 import {
   activateStorefrontReleaseInputSchema,
   storefrontReleaseHistoryInputSchema,
@@ -109,48 +106,9 @@ export const activateStorefrontRelease = createServerFn({ method: "POST" })
         deployer: createServerThemeWorkerDeployer(),
         r2Bucket: (env as unknown as { R2_BUCKET?: unknown })
           .R2_BUCKET as never,
-        ports: {
-          getRelease: async (releaseId) => {
-            const release = await storefrontReleaseDal.getById(
-              data.storefrontId,
-              releaseId,
-            );
-            return release
-              ? {
-                  id: release.id,
-                  storefrontId: data.storefrontId,
-                  themeId: release.themeId,
-                  sourceRevisionId: release.sourceRevisionId,
-                  themeBuildId: release.themeBuildId,
-                  contentPublicationId: release.contentPublicationId ?? null,
-                }
-              : null;
-          },
-          getBuild: (buildId) => storefrontThemeBuildDal.getBuildById(buildId),
-          // A rollback binds the site's resources that are already mapped
-          // (never provisions), held against Morph's own by the plan.
-          ...serverReleaseSiteBindingPorts(),
-          activateRelease: (args) => storefrontReleaseDal.activateRelease(args),
-          // What the Worker now runs, and under which deployment policy,
-          // recorded after the deployment succeeded and still under the
-          // lease, as publish records it; without it a rollback's upload
-          // would not count, and the next publish of the same build would
-          // upload again.
-          recordDeployedThemeBuild: (args) =>
-            storefrontReleaseDal.recordDeployedThemeBuild(args),
-          syncMappedRouteStates: (args) =>
-            syncStorefrontMappedRouteStates(args),
-          markMappedRoutesUnverified: (storefrontId) =>
-            storefrontDomainDal.markMappedRoutesUnverified(storefrontId),
-          // Serialises the whole activate-and-deploy sequence for this
-          // storefront, which the activation CAS alone does not cover.
-          deploymentLease: {
-            acquire: (leaseArgs) =>
-              storefrontReleaseDal.acquireDeploymentLease(leaseArgs),
-            release: (leaseArgs) =>
-              storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
-          },
-        },
+        // The activation CAS, the deployment lease and the deployment
+        // record, wired once (`release-activation-ports.server.ts`).
+        ports: serverReleaseActivationPorts(data.storefrontId),
       });
 
       if (!result.success) {

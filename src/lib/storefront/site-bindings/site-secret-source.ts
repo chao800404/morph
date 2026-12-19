@@ -9,8 +9,16 @@
  * deployer.
  */
 export interface SiteSecretSource {
-  read(names: string[]): Promise<Map<string, string>>;
+  read(names: string[]): Promise<Map<string, SiteSecretValue>>;
 }
+
+/**
+ * One declared secret's value and the vault `value_version` it was read at.
+ * The deployer reports the versions it injected (never the values), and the
+ * release records them so Morph can tell when the vault is newer than what
+ * the Worker runs (`site-secret-deployment-state.ts`).
+ */
+export type SiteSecretValue = Readonly<{ value: string; valueVersion: number }>;
 
 /** The secret source of one storefront, for the publish environment. */
 export type SiteSecretSourceFactory = (storefrontId: string) => SiteSecretSource;

@@ -10,7 +10,7 @@ import {
 import { batchGuard } from "@/lib/db/batch-guard";
 import { runGuardedBatch } from "@/lib/db/guarded-batch";
 import { firstOrNull } from "@/lib/db/single-row";
-import { and, asc, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import {
   toStorefrontSecretDTO,
@@ -101,13 +101,18 @@ async function list(
   return rows.map(toStorefrontSecretDTO);
 }
 
-/** The sealed value of one name, or null when absent, cleared or of another kind. */
+/**
+ * The sealed value of one name, with the `value_version` it is, or null
+ * when absent, cleared or of another kind.
+ */
 async function readSealed(
   storefrontId: string,
   environment: StorefrontSecretEnvironment,
   name: string,
   kind?: StorefrontSecretKind,
-): Promise<(SealedSecret & { kind: StorefrontSecretKind }) | null> {
+): Promise<
+  (SealedSecret & { kind: StorefrontSecretKind; valueVersion: number }) | null
+> {
   const db = await getDb();
   const row = firstOrNull(
     await db
@@ -116,6 +121,7 @@ async function readSealed(
         ciphertext: storefrontSecrets.ciphertext,
         iv: storefrontSecrets.iv,
         keyVersion: storefrontSecrets.keyVersion,
+        valueVersion: storefrontSecrets.valueVersion,
       })
       .from(storefrontSecrets)
       .where(
@@ -134,7 +140,40 @@ async function readSealed(
     ciphertext: row.ciphertext,
     iv: row.iv,
     keyVersion: row.keyVersion,
+    valueVersion: row.valueVersion,
   };
+}
+
+/**
+ * The `value_version` of each of `names` that holds a value of `kind` now;
+ * a name absent, cleared or of another kind is left out. Selects no value
+ * column: it says which value is current, never what it is.
+ */
+async function readValueVersions(
+  storefrontId: string,
+  environment: StorefrontSecretEnvironment,
+  names: readonly string[],
+  kind: StorefrontSecretKind,
+): Promise<Map<string, number>> {
+  const unique = [...new Set(names)];
+  if (unique.length === 0) return new Map();
+  const db = await getDb();
+  const rows = await db
+    .select({
+      name: storefrontSecrets.name,
+      valueVersion: storefrontSecrets.valueVersion,
+    })
+    .from(storefrontSecrets)
+    .where(
+      and(
+        eq(storefrontSecrets.storefrontId, storefrontId),
+        eq(storefrontSecrets.environment, environment),
+        eq(storefrontSecrets.kind, kind),
+        inArray(storefrontSecrets.name, unique),
+        isNotNull(storefrontSecrets.ciphertext),
+      ),
+    );
+  return new Map(rows.map((row) => [row.name, row.valueVersion]));
 }
 
 /**
@@ -355,6 +394,7 @@ async function clearValue(input: {
 export const storefrontSecretDal = {
   list,
   readSealed,
+  readValueVersions,
   writeValue,
   clearValue,
 };

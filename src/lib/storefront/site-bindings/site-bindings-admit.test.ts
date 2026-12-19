@@ -503,7 +503,13 @@ function harness(options: {
     read: async (names) => {
       reads.push([storefrontId, ...names]);
       const all = options.secrets ?? SECRET_VALUES;
-      return new Map(names.filter((n) => n in all).map((n) => [n, all[n]!]));
+      // Each value at its own vault version, so the reported versions are
+      // told apart per name.
+      return new Map(
+        names
+          .filter((n) => n in all)
+          .map((n) => [n, { value: all[n]!, valueVersion: n.length }]),
+      );
     },
   });
   const deployer = new SandboxWranglerThemeWorkerDeployer({
@@ -570,6 +576,17 @@ describe("deploying a plan with site secrets", () => {
     const { deployer, writes, commands, reads } = harness({});
     const result = await deployer.deploy(deployRequest());
     expect(result).toMatchObject({ success: true });
+    // The versions it injected, by name, for the release record; never a
+    // value (secret-change redeploy).
+    expect(result.success && result.siteSecretVersions).toEqual({
+      ANTHROPIC_API_KEY: "ANTHROPIC_API_KEY".length,
+      BETTER_AUTH_SECRET: "BETTER_AUTH_SECRET".length,
+      ALLOWED_EMAILS: "ALLOWED_EMAILS".length,
+      CONTACT_TO: "CONTACT_TO".length,
+    });
+    for (const value of Object.values(SECRET_VALUES)) {
+      expect(JSON.stringify(result)).not.toContain(value);
+    }
     expect(reads).toEqual([
       ["sf1", "ANTHROPIC_API_KEY", "BETTER_AUTH_SECRET", "ALLOWED_EMAILS", "CONTACT_TO"],
     ]);

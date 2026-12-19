@@ -73,6 +73,7 @@ import {
 } from "@/lib/storefront/service/theme-worker-deployment-state";
 import { createServerThemeWorkerDeployer } from "@/lib/storefront/service/theme-worker-deployer.factory";
 import { deployerUploadsPlan } from "@/lib/storefront/service/theme-worker-deployer.types";
+import { siteSecretsAllowSkip } from "@/lib/storefront/service/site-secret-deployment.server";
 import { createPublishSiteMigrationStep } from "@/lib/storefront/site-bindings/publish-site-migration-step";
 import { serverReleaseSiteBindingPorts } from "@/lib/storefront/site-bindings/site-binding.server";
 import { createSiteMigrationRunnerFactory } from "@/lib/storefront/site-bindings/site-migration-runner.factory";
@@ -814,16 +815,31 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
             // container start and a wrangler run for a text edit. Skipped only when
             // a previous deployment of exactly this build is recorded as having
             // succeeded; every uncertain case still deploys.
+            //
+            // Site secrets are part of what the Worker runs: a value set,
+            // replaced or cleared since the live deploy reaches the Worker
+            // only through a deploy, so a publish while one the build
+            // declares is stale deploys instead of skipping. Only an
+            // uploading deployer injects secrets, so only it is asked.
+            const previousSiteSecretVersions =
+              result.previousDeployedSiteSecretVersions ?? null;
             if (
               canSkipThemeWorkerDeployment({
                 deployedThemeBuildId: result.previousDeployedThemeBuildId,
                 deployedPolicyVersion: result.previousDeployedPolicyVersion,
                 releaseThemeBuildId: result.themeBuildId,
                 deploymentPolicyRequired,
-              })
+              }) &&
+              (!deploymentPolicyRequired ||
+                (await siteSecretsAllowSkip({
+                  storefrontId: data.storefrontId,
+                  themeBuildId: result.themeBuildId,
+                  deployed: previousSiteSecretVersions,
+                })))
             ) {
               // Carried forward: the Worker already runs this build, under
-              // the policy the previous record names.
+              // the policy and with the secret versions the previous record
+              // names.
               const skippedReleaseId = result.releaseId;
               const bookkeepingWarning = await recordDeploymentOrWarn(
                 () =>
@@ -834,6 +850,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                     deploymentPolicyApplied:
                       result.previousDeployedPolicyVersion ===
                       THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
+                    siteSecretVersions: previousSiteSecretVersions,
                   }),
                 {
                   storefrontId: data.storefrontId,
@@ -1000,6 +1017,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                   releaseId,
                   themeBuildId: result.themeBuildId,
                   deploymentPolicyApplied: deployerUploadsPlan(deployer),
+                  siteSecretVersions: deployed.siteSecretVersions ?? null,
                 }),
               {
                 storefrontId: data.storefrontId,

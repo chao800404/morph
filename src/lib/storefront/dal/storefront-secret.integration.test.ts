@@ -235,6 +235,8 @@ describe("storefront secret DAL (real D1)", () => {
     expect(await dal.readSealed(storefrontId, "publish", "PLATFORM_KEY", "platform")).toEqual({
       kind: "platform",
       ...SEALED,
+      // The version the value is, read with it (secret-change redeploy).
+      valueVersion: 1,
     });
     expect(await dal.readSealed(storefrontId, "publish", "SITE_KEY", "platform")).toBeNull();
     expect(await dal.readSealed(randomUUID(), "publish", "PLATFORM_KEY", "platform")).toBeNull();
