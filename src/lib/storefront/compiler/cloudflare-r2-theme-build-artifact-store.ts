@@ -570,20 +570,47 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       4 * 1024 * 1024,
       validatedFiles.reduce((max, item) => Math.max(max, item.actualSizeBytes), 0),
     );
-    for (let start = 0; start < validatedFiles.length;) {
-      let end = start;
-      let bytes = 0;
-      while (end < validatedFiles.length && end - start < 3) {
-        const size = validatedFiles[end]!.actualSizeBytes;
-        if (end > start && bytes + size > batchLimit) break;
-        bytes += size;
-        end++;
-      }
-      const batch = validatedFiles.slice(start, end);
-      const results = await Promise.allSettled(batch.map(upload));
-      for (const [index, result] of results.entries()) {
+    // Keep the same request and memory limits, but let a completed put
+    // release its slot immediately. Pause on a conflict so readback has
+    // exclusive use of the byte budget. Preserve input order for the manifest.
+    type PutResult = Awaited<ReturnType<typeof upload>>;
+    const results: PromiseSettledResult<PutResult>[] = [];
+    let cursor = 0;
+    let pendingBytes = 0;
+    let paused = false;
+    const running = new Set<Promise<void>>();
+    const schedule = (index: number, item: Item) => {
+      pendingBytes += item.actualSizeBytes;
+      const work = upload(item).then(
+        (value) => {
+          results[index] = { status: "fulfilled", value };
+          if (value === null) paused = true;
+        },
+        (reason) => {
+          results[index] = { status: "rejected", reason };
+          paused = true;
+        },
+      ).finally(() => {
+        pendingBytes -= item.actualSizeBytes;
+        running.delete(work);
+      });
+      running.add(work);
+    };
+    while (cursor < validatedFiles.length) {
+      const start = cursor;
+      paused = false;
+      do {
+        while (!paused && cursor < validatedFiles.length && running.size < 3) {
+          const item = validatedFiles[cursor]!;
+          if (running.size && pendingBytes + item.actualSizeBytes > batchLimit) break;
+          schedule(cursor++, item);
+        }
+        if (running.size) await Promise.race(running);
+      } while (running.size || (!paused && cursor < validatedFiles.length));
+      for (let index = start; index < cursor; index++) {
+        const result = results[index]!;
         if (result.status === "rejected") throw result.reason;
-        const item = batch[index]!;
+        const item = validatedFiles[index]!;
         const putResult = result.value;
         if (putResult !== null) {
           // Successfully created new object
@@ -647,7 +674,6 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
           r2Etag: existingEtag,
         });
       }
-      start = end;
     }
 
     // Stage 3: Verify all files were uploaded successfully

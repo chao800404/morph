@@ -701,6 +701,33 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       expect(result.manifest.files.map((file) => file.path)).toEqual(artifacts.map((file) => file.path));
     });
 
+    it("fills a free slot while an earlier upload is still pending", async () => {
+      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 100]);
+      const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
+      let release!: () => void;
+      const slow = new Promise<void>((resolve) => { release = resolve; });
+      const put = r2Bucket.put;
+      const started: string[] = [];
+      r2Bucket.put = vi.fn(async (key, value, options) => {
+        started.push(key.split("/").pop()!);
+        if (key.endsWith("file-0.bin")) await slow;
+        return put(key, value, options);
+      });
+      const writing = store.persistBuildArtifacts({
+        build: createDummyBuild(),
+        buildInput: createDummyBuildInput(),
+        artifacts,
+      });
+      try {
+        await vi.waitFor(() => expect(started).toContain("file-3.bin"), { timeout: 1000 });
+        expect(started).not.toContain("file-4.bin");
+      } finally {
+        release();
+        await writing;
+      }
+      expect(measured().peakHeld).toBe(100);
+    });
+
     it("drains the failed batch before returning and never starts the next batch or manifest", async () => {
       const { r2Bucket, artifacts, storage, measured } = lazyBuild([20, 20, 20, 100]);
       const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
