@@ -146,7 +146,7 @@ test.describe("Astro Design edits published and rolled back (D3 rows 21-24)", ()
         { path: "src/pages/index.astro", content: d3ReleaseHomePage() },
         { path: "src/pages/about.astro", content: d3ReleaseAboutPage() },
       ],
-      { "/": home, "/about": about, "/canvas-lab": { sections: [] } },
+      { "/": home, "/about": about, "/canvas-lab": { version: 1, sections: [] } },
     );
     const page = await signedInPage(browser);
     try {
