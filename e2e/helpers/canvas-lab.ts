@@ -82,6 +82,23 @@ export async function checkCanvasLab(page: Page) {
     type: "Canvas WebGL context",
     description: (await lab.getAttribute("data-webgl")) ?? "unknown",
   });
+  // Keep only geometry. The frame and measurements, not message payloads,
+  // are the independent reference for the expected positions.
+  const telemetry = await frame.owner().evaluateHandle((iframe) => {
+    const state = { generation: -1, root: "", y: -1, pin: -1 };
+    window.addEventListener("message", (event) => {
+      if (event.source !== (iframe as HTMLIFrameElement).contentWindow) return;
+      const m = event.data;
+      if (m?.type === "morph:storefront-preview-scroll-metrics") {
+        state.generation = m.rootGeneration;
+        state.root = m.root;
+        state.y = m.y;
+      }
+      if (m?.type === "morph:storefront-preview-pin-sample" && m.hit)
+        state.pin = m.documentY;
+    });
+    return state;
+  });
   const sample = () =>
     lab.evaluate((el) => {
       const pane = el.querySelector("main")!;
@@ -90,7 +107,17 @@ export async function checkCanvasLab(page: Page) {
       const root = el.hasAttribute("data-layout")
         ? pane
         : document.scrollingElement!;
+      const button = rect("button");
+      const hit = document.elementFromPoint(
+        button.left + button.width / 2,
+        button.top + button.height / 2,
+      );
+      const canvas = el.querySelector("canvas")!;
       return {
+        hit: hit === el.querySelector("button"),
+        pixels: canvas.width * canvas.height,
+        gutter:
+          root.clientWidth - (root === pane ? pane.offsetWidth : innerWidth),
         y: root.scrollTop,
         animation: Number(el.querySelector("output")!.value),
         range: root.scrollHeight - innerHeight,
@@ -139,6 +166,15 @@ export async function checkCanvasLab(page: Page) {
             ).toBeHidden();
           }
           const initial = await sample();
+          expect(initial.pixels).toBeGreaterThan(0);
+          expect(initial.hit).toBe(true);
+          if (layout === "classic")
+            test
+              .info()
+              .annotations.push({
+                type: mode + " scrollbar width",
+                description: String(-initial.gutter),
+              });
           expect(initial.hero).toBe(initial.height);
           expect(initial.canvas).toBe(initial.height);
           expect(initial.range).toBeGreaterThan(initial.height);
@@ -180,6 +216,12 @@ export async function checkCanvasLab(page: Page) {
             .poll(async () => (await sample()).y)
             .toBeGreaterThan(100);
           await expect(lab.locator("[data-lazy]")).toHaveCount(1);
+          await expect
+            .poll(async () => (await sample()).range - initial.range)
+            .toBeGreaterThanOrEqual(initial.height - 1);
+          await expect
+            .poll(async () => telemetry.evaluate((state) => state.root))
+            .toBe(layout === "window" ? "window" : "element");
           if (layout === "snap") {
             await expect
               .poll(async () =>
@@ -215,8 +257,89 @@ export async function checkCanvasLab(page: Page) {
               console.info("[canvas-lab]", last);
               throw error;
             });
+          if (layout === "inner") {
+            await test.step("comment coordinates are sampled inside the active root", async () => {
+              await page
+                .getByRole("button", {
+                  name: "Enable comment mode",
+                  exact: true,
+                })
+                .click();
+              const pin = page.getByRole("button", {
+                name: "Click to place comment pin",
+              });
+              await expect(pin).toBeVisible();
+              const box = await pin.boundingBox();
+              if (!box) throw new Error("Missing comment overlay");
+              const y = Math.round(box.y + Math.min(box.height, 360) / 2);
+              const expected = await lab.evaluate((el) => {
+                const pane = el.querySelector("main")!;
+                return {
+                  height: innerHeight,
+                  offset: pane.scrollTop - pane.getBoundingClientRect().top,
+                };
+              });
+              await telemetry.evaluate((state) => {
+                state.pin = -1;
+              });
+              await page.mouse.click(box.x + box.width / 2, y);
+              await expect
+                .poll(async () =>
+                  Math.abs(
+                    (await telemetry.evaluate((state) => state.pin)) -
+                      (expected.offset +
+                        ((y - box.y) * expected.height) / box.height),
+                  ),
+                )
+                .toBeLessThanOrEqual(2);
+              await page
+                .getByRole("button", {
+                  name: "Disable comment mode",
+                  exact: true,
+                })
+                .click();
+            });
+          }
+          if (layout === "split") {
+            const before = await telemetry.evaluate(
+              (state) => state.generation,
+            );
+            const left = (await sample()).y;
+            await lab.evaluate((el) => {
+              el.querySelector("main")!.removeAttribute(
+                "data-morph-scroll-root",
+              );
+              const right = el.querySelector("aside")!;
+              right.setAttribute("data-morph-scroll-root", "");
+              right.scrollTop = 117;
+            });
+            await expect
+              .poll(() => telemetry.evaluate((state) => state.generation))
+              .toBeGreaterThan(before);
+            await expect
+              .poll(() => telemetry.evaluate((state) => state.y))
+              .toBe(117);
+            expect((await sample()).y).toBe(left);
+            await lab
+              .locator("aside")
+              .evaluate((node) =>
+                node.removeAttribute("data-morph-scroll-root"),
+              );
+            await expect
+              .poll(() => telemetry.evaluate((state) => state.root))
+              .toBe("unavailable");
+          }
         });
       }
     });
   }
+  await telemetry.dispose();
+  await test.step("Code and Design return to the same preview", async () => {
+    await page.getByRole("button", { name: "Code", exact: true }).click();
+    await expect(frame.owner()).toBeHidden();
+    await page.getByRole("button", { name: "Design", exact: true }).click();
+    await expect(lab).toBeVisible();
+    expect(await draft.evaluate(() => performance.timeOrigin)).toBe(started);
+    await expect(draft).toHaveValue("keep across mode changes");
+  });
 }
