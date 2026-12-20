@@ -650,6 +650,41 @@ describe("revisions of a workspace with binary files", () => {
     ).toMatchObject({ digest: sha256(bytes), encoding: "binary" });
   });
 
+  it("compares published media by digest and reads only changed text for the editor", async () => {
+    seedSource();
+    const bytes = png(40);
+    await upload("public/images/hero.png", bytes);
+    sqlite.exec(`UPDATE storefront_themes SET published_source_revision_id =
+      (SELECT id FROM storefront_theme_revisions WHERE revision_number = 1)`);
+    const reads: string[] = [];
+    const store = createD1ThemeRevisionStore({
+      blobStore: {
+        putImmutable: async () => {},
+        getImmutable: async (digest) => {
+          reads.push(digest);
+          return r2.objects.get("theme-source/" + digest) ?? null;
+        },
+      },
+    });
+    const text = "export default 1;";
+    const path = "src/routes/index.tsx";
+    const compare = (content: string) => store.getLatestPublishedRevision(
+      STORE, THEME, { compareWith: new Map([[path, content]]) },
+    );
+    const same = await compare(text);
+    expect(same?.snapshot).toMatchObject([
+      { encoding: "binary", blobDigest: sha256(bytes) },
+      { path, content: text },
+    ]);
+    expect(reads).toEqual([]);
+    const edited = await compare("export default 2;");
+    expect(edited?.snapshot).toEqual(same?.snapshot);
+    expect(reads).toEqual([sha256(text)]);
+    reads.length = 0;
+    await store.getLatestPublishedRevision(STORE, THEME);
+    expect(reads).toContain(sha256(bytes));
+  });
+
   it("reads a binary file back by reference once its bytes check out", async () => {
     seedSource();
     const bytes = png(40);

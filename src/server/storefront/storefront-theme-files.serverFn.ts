@@ -464,16 +464,10 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
       // reads can straddle a write and return the files from before it
       // labelled with the generation after it; the editor would then take
       // that list over a page it has just added, and drop the page.
-      const [snapshot, latestPublishedRevision] = await Promise.all([
-        themeSourceStore.getWorkspaceSnapshotWithGeneration(
-          data.storefrontId,
-          data.themeId,
-        ),
-        themeRevisionStore.getLatestPublishedRevision(
-          data.storefrontId,
-          data.themeId,
-        ),
-      ]);
+      const snapshot = await themeSourceStore.getWorkspaceSnapshotWithGeneration(
+        data.storefrontId,
+        data.themeId,
+      );
       // A Theme that is not this storefront's lists as empty, as it did when
       // the files and the generation were read apart.
       const entries = snapshot?.entries ?? [];
@@ -488,6 +482,13 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
         if (isBinaryThemeFile(entry)) binaryFiles.push(entry);
         else files.push(entry);
       }
+      const latestPublishedRevision = snapshot
+        ? await themeRevisionStore.getLatestPublishedRevision(
+            data.storefrontId,
+            data.themeId,
+            { compareWith: new Map(files.map((file) => [file.path, file.content])) },
+          )
+        : null;
       return ok("Theme files listed", {
         files,
         binaryFiles,

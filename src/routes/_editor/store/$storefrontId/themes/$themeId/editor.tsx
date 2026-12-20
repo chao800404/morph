@@ -30,6 +30,9 @@ export const Route = createFileRoute(
 )({
   // The search schema and middlewares: see `editorRouteSearchOptions`.
   ...editorRouteSearchOptions,
+  // Keep the parent session guard on the server. On direct navigation send
+  // VisualEditorPending immediately, then run the ordered reads in the browser.
+  ssr: false,
   loader: async ({ context, params }) => {
     const detailQuery = storefrontThemeQueries.detail(
       params.storefrontId,
