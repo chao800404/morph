@@ -41,7 +41,6 @@ const ROOT = "/workspace/build-preview";
  * restore has a directory of its own, `PARTS.<its id>`.
  */
 const PARTS = "/workspace/build-preview.parts";
-const READY_MARKER = "Ready on";
 // Letters, digits and combining marks of any script (a page named in
 // Chinese is a file named in Chinese), and `. _ @ / -`. No quote, space,
 // control or other character a shell or a path gives a meaning to; and none
@@ -61,12 +60,16 @@ export type BuildPreviewSandboxSession = Readonly<{
     content: string,
     options?: { encoding?: string },
   ): Promise<unknown>;
+  /**
+   * Never pass `onOutput` or `onExit`: `@cloudflare/sandbox` opens an
+   * uncancellable `streamProcessLogs` RPC stream when either is set, keeping
+   * `ContainerControlClient` busy and `inflightRequests > 0` for the life of
+   * the dev server so `sleepAfter` can never expire.
+   */
   startProcess(
     command: string,
     options?: {
       env?: Record<string, string>;
-      onOutput?: (stream: "stdout" | "stderr", data: string) => void;
-      onExit?: (code: number | null) => void;
     },
   ): Promise<{
     id?: string;
@@ -334,7 +337,6 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       }
     }
 
-    let output = "";
     let settle!: (outcome: "ready" | Error) => void;
     const outcome = new Promise<"ready" | Error>((resolve) => {
       settle = resolve;
@@ -347,17 +349,13 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
     let processId: string | undefined;
     try {
       // The command names `ROOT` by its absolute path, never a stage.
+      // Readiness uses `waitForPort` only — no `onOutput`/`onExit` callbacks,
+      // which would keep an RPC log stream open and block `sleepAfter`.
       const process = await session.startProcess(
         BUILD_PREVIEW_CONTAINER_COMMAND,
         {
           // Nothing of Morph's environment: no credential, no binding.
           env: { WRANGLER_SEND_METRICS: "false", NODE_ENV: "production" },
-          onOutput: (_stream, data) => {
-            output = `${output}${data}`.slice(-4_000);
-            if (output.includes(READY_MARKER)) settle("ready");
-          },
-          onExit: (code) =>
-            settle(new Error(`BUILD_PREVIEW_CONTAINER_EXITED: ${code}`)),
         },
       );
       processId = process.id;
@@ -366,33 +364,36 @@ export class CloudflareSandboxBuildPreviewServer implements BuildPreviewServer {
       // waits (the Live Preview transport found the same), so the first real
       // run waited out its timeout with an empty log. TCP only — an HTTP
       // probe would run the Theme's own code.
-      void process
-        .waitForPort?.(BUILD_PREVIEW_CONTAINER_PORT, {
-          mode: "tcp",
-          timeout: timeoutMs,
-        })
-        .then(
-          () => settle("ready"),
-          (error: unknown) =>
-            settle(
-              error instanceof Error
-                ? error
-                : new Error("BUILD_PREVIEW_CONTAINER_PORT"),
-            ),
-        );
+      if (!process.waitForPort) {
+        settle(new Error("BUILD_PREVIEW_CONTAINER_PORT_CHECK_UNAVAILABLE"));
+      } else {
+        void process
+          .waitForPort(BUILD_PREVIEW_CONTAINER_PORT, {
+            mode: "tcp",
+            timeout: timeoutMs,
+          })
+          .then(
+            () => settle("ready"),
+            (error: unknown) =>
+              settle(
+                error instanceof Error
+                  ? error
+                  : new Error("BUILD_PREVIEW_CONTAINER_PORT"),
+              ),
+          );
+      }
     } catch (error) {
       settle(error instanceof Error ? error : new Error(String(error)));
     }
     const result = await outcome;
     clearTimeout(timer);
     if (result !== "ready") {
-      // What the process itself said, read back rather than relied on from
-      // the callback, so a failure here names its cause.
+      // What the process itself said, read back on demand via getProcessLogs
+      // so a failure here names its cause without keeping a stream open.
       const logs = processId
         ? await session.getProcessLogs?.(processId).catch(() => null)
         : null;
-      const said =
-        `${logs?.stdout ?? ""}${logs?.stderr ?? ""}`.trim() || output.trim();
+      const said = `${logs?.stdout ?? ""}${logs?.stderr ?? ""}`.trim();
       if (processId) await session.killProcess?.(processId).catch(() => {});
       // Two requests can each find nothing running and each ask for a
       // process; one takes the port and the other's exits. When the

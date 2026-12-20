@@ -71,35 +71,24 @@ function fakeSession(
     startProcess: vi.fn(
       async (
         command: string,
-        opts?: {
+        _opts?: {
           env?: Record<string, string>;
-          onOutput?: (stream: "stdout" | "stderr", data: string) => void;
-          onExit?: (code: number | null) => void;
         },
       ) => {
         commands.push(command);
-        if (options.silent) {
-          return {
-            id: "p1",
-            waitForPort: vi.fn(async () => {
-              if (options.ready === false) throw new Error("port never opened");
-              running = true;
-            }),
-          };
-        }
-        queueMicrotask(() => {
-          if (options.ready === false) {
-            opts?.onOutput?.("stderr", "✘ [ERROR] could not start");
-            opts?.onExit?.(1);
-            return;
-          }
-          running = true;
-          opts?.onOutput?.(
-            "stdout",
-            "[wrangler:info] Ready on http://0.0.0.0:8788",
-          );
-        });
-        return { id: "p1" };
+        return {
+          id: "p1",
+          waitForPort: vi.fn(async () => {
+            if (options.ready === false) {
+              throw new Error(
+                options.silent
+                  ? "port never opened"
+                  : "BUILD_PREVIEW_CONTAINER_EXITED: 1",
+              );
+            }
+            running = true;
+          }),
+        };
       },
     ),
     listProcesses: vi.fn(async () =>
@@ -114,7 +103,12 @@ function fakeSession(
         : [],
     ),
     containerFetch: vi.fn(async () => new Response("from-container")),
-    getProcessLogs: vi.fn(async () => options.logs ?? {}),
+    getProcessLogs: vi.fn(async () =>
+      options.logs ??
+      (!options.silent && options.ready === false
+        ? { stderr: "✘ [ERROR] could not start" }
+        : {}),
+    ),
     killProcess: vi.fn(async () => undefined),
     setSleepAfter: vi.fn(async () => undefined),
     destroy: vi.fn(async () => undefined),
@@ -181,6 +175,17 @@ describe("the container Build Preview transport", () => {
       WRANGLER_SEND_METRICS: "false",
       NODE_ENV: "production",
     });
+  });
+
+  it("does not attach streaming callbacks to startProcess so sleepAfter can expire", async () => {
+    const { session } = fakeSession({ silent: true });
+    const { server: target } = server(session as never);
+    await start(target);
+    const options = session.startProcess.mock.calls[0]?.[1] as
+      | Record<string, unknown>
+      | undefined;
+    expect(options?.onOutput).toBeUndefined();
+    expect(options?.onExit).toBeUndefined();
   });
 
   it("is ready by its port when no output arrives, as in a real container", async () => {
@@ -485,7 +490,7 @@ function sharedContainer() {
       if (/\/pack-\d+$/.test(path)) await arrive(by, "pack");
       if (path.endsWith("/client/_headers")) await arrive(by, "headers");
     },
-    startProcess: async (command, opts) => {
+    startProcess: async (command) => {
       startProcess(by, command);
       await arrive(by, "start");
       const tree = under(ROOT).sort();
@@ -498,21 +503,14 @@ function sharedContainer() {
         tree,
       };
       processes.push(process);
-      queueMicrotask(() => {
-        if (process.status === "running") {
-          opts?.onOutput?.(
-            "stdout",
-            "[wrangler:info] Ready on http://0.0.0.0:8788",
-          );
-          return;
-        }
-        opts?.onOutput?.(
-          "stderr",
-          taken ? "✘ [ERROR] Address already in use" : "✘ [ERROR] no such file",
-        );
-        opts?.onExit?.(1);
-      });
-      return { id: process.id };
+      return {
+        id: process.id,
+        waitForPort: async () => {
+          if (process.status !== "running") {
+            throw new Error("BUILD_PREVIEW_CONTAINER_EXITED: 1");
+          }
+        },
+      };
     },
     listProcesses: async () =>
       processes.map(({ id, command, status }) => ({ id, command, status })),
