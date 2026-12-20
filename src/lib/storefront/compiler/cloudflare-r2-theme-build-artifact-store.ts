@@ -26,6 +26,10 @@ import {
   type StoredArtifactRecord,
 } from "./stored-artifact-object";
 import { registerThemeStaticPages } from "./theme-static-pages";
+import {
+  calculateCloudflareAssetHash,
+  isValidCloudflareAssetHash,
+} from "./cloudflare-asset-hash";
 import { isAllowedStaticXmlAsset } from "../service/astro-static-release";
 import { isDocumentContentType } from "../service/theme-artifact-server";
 import { readNativeBuildProof } from "../theme-framework/native-start-proof";
@@ -627,12 +631,31 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     const bucket = this.r2Bucket;
     const media = await this.reusableMedia(bucket, buildInput);
     const reused = new Map<string, string>();
+    const clientAssetsDir = runtime.clientAssetsDirectory?.replace(/\/+$/, "");
+    const cfAssetPrefix =
+      runtime.kind === "cloudflare-worker" && clientAssetsDir
+        ? `${clientAssetsDir}/`
+        : null;
+    const cfAssetHashes = new Map<string, string>();
     const upload = async (item: Item) => {
       const body = await readVerifiedThemeBuildArtifact(item.file);
 
       const hit = media.get(item.relPath);
-      if (hit?.storedBuildId && hit.sha256 === item.sha256 && hit.sizeBytes === item.actualSizeBytes &&
-          hit.contentType === item.mimeType) {
+      const isMediaHit = Boolean(
+        hit?.storedBuildId &&
+          hit.sha256 === item.sha256 &&
+          hit.sizeBytes === item.actualSizeBytes &&
+          hit.contentType === item.mimeType,
+      );
+      if (cfAssetPrefix !== null && item.relPath.startsWith(cfAssetPrefix)) {
+        const hash =
+          isMediaHit && isValidCloudflareAssetHash(hit?.cfAssetHash)
+            ? hit.cfAssetHash
+            : calculateCloudflareAssetHash(body, item.relPath);
+        cfAssetHashes.set(item.relPath, hash);
+      }
+
+      if (isMediaHit && hit?.storedBuildId) {
         reused.set(item.relPath, hit.storedBuildId);
         return { httpEtag: hit.r2Etag };
       }
@@ -709,6 +732,9 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
             contentType: item.mimeType,
             sizeBytes: item.actualSizeBytes,
             sha256: item.sha256,
+            ...(cfAssetHashes.has(item.relPath)
+              ? { cfAssetHash: cfAssetHashes.get(item.relPath) }
+              : {}),
             r2Etag: putResult.httpEtag,
             ...(reused.has(item.relPath) ? { storedBuildId: reused.get(item.relPath) } : {}),
           });
@@ -762,6 +788,9 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
           contentType: item.mimeType,
           sizeBytes: existingSize ?? item.actualSizeBytes,
           sha256: item.sha256,
+          ...(cfAssetHashes.has(item.relPath)
+            ? { cfAssetHash: cfAssetHashes.get(item.relPath) }
+            : {}),
           r2Etag: existingEtag,
         });
       }

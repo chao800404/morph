@@ -20,6 +20,12 @@ export type CanonicalThemeBuildManifestFile = {
   contentType: string;
   sizeBytes: number;
   sha256: string;
+  /**
+   * 32-char lowercase hex BLAKE3 digest for Cloudflare Workers Static Assets
+   * Direct Upload (`blake3(base64(bytes) + extWithoutDot)` truncated to 16
+   * bytes). Present on `cloudflare-worker` client asset files.
+   */
+  cfAssetHash?: string;
   r2Etag?: string;
 };
 
