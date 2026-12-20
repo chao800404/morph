@@ -681,6 +681,9 @@ export async function deployReleaseArtifact(args: {
     storefrontId: release.storefrontId,
     releaseId: release.id,
     themeBuildId: build.id,
+    ...(build.manifestJson
+      ? { manifest: build.manifestJson as CanonicalThemeBuildManifest }
+      : {}),
   });
   if (!deployed.success) {
     return {
@@ -1021,6 +1024,9 @@ async function activateReleaseWithDeploymentUnsynchronised(
         storefrontId: release.storefrontId,
         releaseId: release.id,
         themeBuildId: build.id,
+        ...(build.manifestJson
+          ? { manifest: build.manifestJson as CanonicalThemeBuildManifest }
+          : {}),
       }),
     restore: () => restorePriorActivation(args, release, owner),
   });

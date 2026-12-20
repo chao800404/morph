@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { readSiteSecretsForDeploy } from "../secrets/storefront-secrets.server";
+import { CloudflareDirectUploadThemeWorkerDeployer } from "./cloudflare-direct-upload-theme-worker-deployer";
 import { SandboxWranglerThemeWorkerDeployer } from "./sandbox-wrangler-theme-worker-deployer";
 import { isProductionEnvironment } from "./storefront-domain-provider";
 import { releaseWorkerMatchEnabled } from "./theme-worker-build-match";
@@ -49,8 +50,9 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
     return new OperatorManagedThemeWorkerDeployer();
   }
 
+  const directUpload = bindings.MORPH_DIRECT_UPLOAD_DEPLOY === "1";
   const missing: string[] = [];
-  if (!sandboxBinding) missing.push("Sandbox container binding");
+  if (!directUpload && !sandboxBinding) missing.push("Sandbox container binding");
   if (!r2Bucket) missing.push("R2_BUCKET binding");
   if (!apiToken) missing.push("CLOUDFLARE_API_TOKEN");
   if (!accountId) missing.push("CLOUDFLARE_ACCOUNT_ID");
@@ -61,18 +63,31 @@ export function createServerThemeWorkerDeployer(): ThemeWorkerDeployer {
     );
   }
 
+  const releaseWorkerMatch = releaseWorkerMatchEnabled(bindings);
+  const siteSecrets = (storefrontId: string) => ({
+    read: (names: string[]) =>
+      readSiteSecretsForDeploy(storefrontId, "publish", names),
+  });
+
+  if (directUpload) {
+    return new CloudflareDirectUploadThemeWorkerDeployer({
+      r2Bucket: r2Bucket as never,
+      credentials: { apiToken, accountId },
+      releaseWorkerMatch,
+      siteSecrets,
+    });
+  }
+
   return new SandboxWranglerThemeWorkerDeployer({
     sandboxBinding,
     r2Bucket: r2Bucket as never,
     credentials: { apiToken, accountId },
     // Off unless MORPH_RELEASE_WORKER_MATCH=1; the same switch Core reads
     // (storefront-request-routing.ts), so both halves of the check agree.
-    releaseWorkerMatch: releaseWorkerMatchEnabled(bindings),
+    releaseWorkerMatch,
     // The site secrets a build declares, read from the vault at deploy for
     // the publish environment only. A Build Preview never deploys through
     // here and gets none.
-    siteSecrets: (storefrontId) => ({
-      read: (names) => readSiteSecretsForDeploy(storefrontId, "publish", names),
-    }),
+    siteSecrets,
   });
 }
