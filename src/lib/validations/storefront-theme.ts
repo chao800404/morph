@@ -119,6 +119,7 @@ export const prepareInitialStorefrontThemeTemplateDraftInputSchema =
     // Omitted retains first-publish behavior. Existing drafts require their
     // exact identity before explicit preparation for a frozen content build.
     expectedDraftRevisionId: z.uuid().optional(),
+    retainNormalizedDraft: z.boolean().optional(),
   });
 
 /** Renaming an existing release, for a note written after the fact. */

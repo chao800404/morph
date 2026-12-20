@@ -705,6 +705,20 @@ describe("storefront theme DAL", () => {
         )
         .get(saved!.draftRevisionId);
     const before = readFrozen();
+    const retry = {
+      storefrontId: "storefront-a", themeId: "theme-a", templateId: "policy-template",
+      expectedDraftRevisionId: saved!.draftRevisionId, expectedDraftGeneration: 2,
+      expectedSourceGeneration: 1, createdBy: "user-1", retainNormalizedDraft: true,
+    };
+    await expect(storefrontThemeDal.prepareInitialTemplateDraft({
+      ...retry, expectedSourceGeneration: 2,
+    })).rejects.toThrow("Template was modified concurrently");
+    await expect(storefrontThemeDal.prepareInitialTemplateDraft(retry)).resolves.toMatchObject({
+      draftRevisionId: saved!.draftRevisionId,
+      draftGeneration: 2,
+    });
+    expect(readFrozen()).toEqual(before);
+    // Explicit preparation still forks when the caller needs a writable draft.
     const prepared = await storefrontThemeDal.prepareInitialTemplateDraft({
       storefrontId: "storefront-a",
       themeId: "theme-a",
