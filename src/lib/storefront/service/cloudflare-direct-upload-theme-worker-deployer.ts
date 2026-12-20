@@ -715,11 +715,15 @@ function extractTrustedManifestHints(
       sizeBytes?: unknown;
       sha256?: unknown;
     };
-    if (typeof record.path !== "string" || typeof record.sizeBytes !== "number") {
+    if (
+      typeof record.path !== "string" ||
+      !Number.isSafeInteger(record.sizeBytes) ||
+      (record.sizeBytes as number) < 0
+    ) {
       continue;
     }
     hints.set(record.path, {
-      sizeBytes: record.sizeBytes,
+      sizeBytes: record.sizeBytes as number,
       ...(typeof record.sha256 === "string" && SHA256_HEX_PATTERN.test(record.sha256)
         ? { sha256: record.sha256 }
         : {}),
@@ -961,6 +965,8 @@ export class CloudflareDirectUploadThemeWorkerDeployer
     const scriptPath = `/scripts/${scriptName}`;
     const maxDurationMs = this.options.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
 
+    const CF_NOT_FOUND = Symbol("CF_NOT_FOUND");
+
     const apiCall = async <T>(
       route: string,
       options: {
@@ -971,7 +977,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         allowNotFound?: boolean;
         duplex?: "half";
       } = {},
-    ): Promise<T | null> => {
+    ): Promise<T | typeof CF_NOT_FOUND> => {
       const method = options.method ?? "GET";
       const headers: Record<string, string> = {
         Authorization: `Bearer ${options.authToken ?? apiToken}`,
@@ -987,34 +993,62 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       };
       const response = await fetchImpl(`${workersBase}${route}`, init);
       const text = await response.text();
-      let payload: CloudflareEnvelope<T> = {};
+      let parsed: unknown;
       try {
-        payload = JSON.parse(text) as CloudflareEnvelope<T>;
+        parsed = JSON.parse(text);
       } catch {
-        payload = {};
+        throw new DeployFailureError(
+          "UPLOAD_REJECTED",
+          `Cloudflare API ${method} ${route} returned non-JSON response (HTTP ${response.status}).`,
+        );
       }
-      const errorCodes = (payload.errors ?? [])
-        .map((e) => e.code)
-        .filter((code): code is number => typeof code === "number");
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new DeployFailureError(
+          "UPLOAD_REJECTED",
+          `Cloudflare API ${method} ${route} returned an invalid response envelope (HTTP ${response.status}).`,
+        );
+      }
+      const payload = parsed as CloudflareEnvelope<T>;
+      const errorCodes = Array.isArray(payload.errors)
+        ? payload.errors
+            .map((e) => (typeof e === "object" && e !== null ? e.code : undefined))
+            .filter((code): code is number => typeof code === "number")
+        : [];
       if (
         options.allowNotFound &&
         method === "GET" &&
         response.status === 404 &&
+        payload.success === false &&
         errorCodes.some((code) => code === 10090 || code === 10007)
       ) {
-        return null;
+        return CF_NOT_FOUND;
       }
-      if (!response.ok || payload.success === false) {
-        const msg = (payload.errors ?? [])
-          .map((e) => `${e.code ?? ""}:${e.message ?? ""}`)
-          .filter(Boolean)
-          .join("; ");
+      if (!response.ok || payload.success !== true) {
+        const msg = Array.isArray(payload.errors)
+          ? payload.errors
+              .map((e) =>
+                typeof e === "object" && e !== null
+                  ? `${e.code ?? ""}:${e.message ?? ""}`
+                  : "",
+              )
+              .filter(Boolean)
+              .join("; ")
+          : "";
         throw new DeployFailureError(
           "UPLOAD_REJECTED",
           `Cloudflare API ${method} ${route} failed with HTTP ${response.status}: ${msg || text.slice(0, 300)}`,
         );
       }
-      return (payload.result ?? null) as T | null;
+      if (
+        !Object.prototype.hasOwnProperty.call(payload, "result") ||
+        payload.result === undefined
+      ) {
+        throw new DeployFailureError(
+          "UPLOAD_REJECTED",
+          `Cloudflare API ${method} ${route} returned a response without a result field.`,
+        );
+      }
+      return payload.result as T;
     };
 
     const verifyVersion = async (
@@ -1026,10 +1060,10 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         id?: unknown;
         resources?: { bindings?: DirectUploadActualBinding[] };
       }>(`${scriptPath}/versions/${versionId}`);
-      if (candidate?.id !== versionId) {
+      if (candidate === CF_NOT_FOUND || candidate?.id !== versionId) {
         throw new DeployFailureError(
           "UPLOAD_REJECTED",
-          `${phaseLabel} version identity mismatch (expected ${versionId}, received ${String(candidate?.id ?? "")}).`,
+          `${phaseLabel} version identity mismatch (expected ${versionId}, received ${candidate === CF_NOT_FOUND ? "not_found" : String(candidate?.id ?? "")}).`,
         );
       }
       const actualBindings = Array.isArray(candidate.resources?.bindings)
@@ -1050,28 +1084,25 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       }
     };
 
-    const enforcePrivateOnly = async () => {
-      let subdomain = await apiCall<{
-        enabled?: boolean;
-        previews_enabled?: boolean;
-      }>(`${scriptPath}/subdomain`);
-      if (subdomain?.enabled !== false || subdomain?.previews_enabled !== false) {
-        await apiCall(`${scriptPath}/subdomain`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: false, previews_enabled: false }),
-        });
-        subdomain = await apiCall<{
-          enabled?: boolean;
-          previews_enabled?: boolean;
-        }>(`${scriptPath}/subdomain`);
-        if (subdomain?.enabled !== false || subdomain?.previews_enabled !== false) {
-          throw new DeployFailureError(
-            "UPLOAD_REJECTED",
-            "Theme Worker subdomain or preview URLs remained enabled after disabling.",
-          );
-        }
+    const parseSubdomainStatus = (
+      raw: unknown,
+    ): { enabled: boolean; previews_enabled: boolean } => {
+      if (
+        typeof raw !== "object" ||
+        raw === null ||
+        Array.isArray(raw) ||
+        typeof (raw as { enabled?: unknown }).enabled !== "boolean" ||
+        typeof (raw as { previews_enabled?: unknown }).previews_enabled !== "boolean"
+      ) {
+        throw new DeployFailureError(
+          "UPLOAD_REJECTED",
+          "Cloudflare subdomain status response had an invalid format.",
+        );
       }
+      return raw as { enabled: boolean; previews_enabled: boolean };
+    };
+
+    const ensureNoCustomDomains = async () => {
       const domains = await apiCall<unknown[]>(
         `/domains?service=${encodeURIComponent(scriptName)}`,
       );
@@ -1083,15 +1114,39 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       }
     };
 
+    const enforcePrivateOnly = async () => {
+      let subdomain = parseSubdomainStatus(
+        await apiCall<unknown>(`${scriptPath}/subdomain`),
+      );
+      if (subdomain.enabled !== false || subdomain.previews_enabled !== false) {
+        await apiCall(`${scriptPath}/subdomain`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: false, previews_enabled: false }),
+        });
+        subdomain = parseSubdomainStatus(
+          await apiCall<unknown>(`${scriptPath}/subdomain`),
+        );
+        if (subdomain.enabled !== false || subdomain.previews_enabled !== false) {
+          throw new DeployFailureError(
+            "UPLOAD_REJECTED",
+            "Theme Worker subdomain or preview URLs remained enabled after disabling.",
+          );
+        }
+      }
+      await ensureNoCustomDomains();
+    };
+
     const verifyActiveDeployment = async (
       expectedVersionId: string | null,
     ): Promise<string> => {
       const listed = await apiCall<{ deployments?: DeploymentRecord[] }>(
         `${scriptPath}/deployments`,
       );
-      const latest = Array.isArray(listed?.deployments)
-        ? listed.deployments[0]
-        : undefined;
+      const latest =
+        listed !== CF_NOT_FOUND && Array.isArray(listed?.deployments)
+          ? listed.deployments[0]
+          : undefined;
       const versions = latest?.versions;
       if (
         !Array.isArray(versions) ||
@@ -1116,9 +1171,9 @@ export class CloudflareDirectUploadThemeWorkerDeployer
     };
 
     try {
+      const manifestHints = await resolveManifestHints(request, r2Bucket);
       let assetsJwt: string | undefined;
       if (request.plan.assets.length > 0) {
-        const manifestHints = await resolveManifestHints(request, r2Bucket);
         const cfManifest: Record<string, { hash: string; size: number }> =
           Object.create(null);
         const byHash = new Map<
@@ -1202,6 +1257,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           },
         );
         if (
+          session === CF_NOT_FOUND ||
           typeof session?.jwt !== "string" ||
           !session.jwt ||
           !Array.isArray(session.buckets)
@@ -1275,15 +1331,17 @@ export class CloudflareDirectUploadThemeWorkerDeployer
               },
             );
             const isLast = i === buckets.length - 1;
+            const uploadedJwt =
+              uploaded !== CF_NOT_FOUND && uploaded !== null ? uploaded.jwt : undefined;
             if (isLast) {
-              if (typeof uploaded?.jwt !== "string" || !uploaded.jwt) {
+              if (typeof uploadedJwt !== "string" || !uploadedJwt) {
                 throw new DeployFailureError(
                   "UPLOAD_REJECTED",
                   "Cloudflare assets upload did not return a completion token.",
                 );
               }
-              completionJwt = uploaded.jwt;
-            } else if (uploaded?.jwt) {
+              completionJwt = uploadedJwt;
+            } else if (uploadedJwt) {
               throw new DeployFailureError(
                 "UPLOAD_REJECTED",
                 "Cloudflare assets upload returned a premature completion token.",
@@ -1317,6 +1375,13 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       }
 
       for (const module of request.plan.modules) {
+        const hint = manifestHints.get(module.artifactPath);
+        if (!hint?.sha256) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" is missing a valid SHA-256 manifest entry.`,
+          );
+        }
         const loaded = await readArtifactBytes(
           r2Bucket,
           `${request.artifactPrefix}/${module.artifactPath}`,
@@ -1325,6 +1390,25 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           throw new DeployFailureError(
             "ARTIFACT_UNREADABLE",
             `Worker module "${module.modulePath}" is missing from the immutable artifact.`,
+          );
+        }
+        if (loaded.bytes.byteLength !== hint.sizeBytes) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" size (${loaded.bytes.byteLength}) does not match manifest (${hint.sizeBytes}).`,
+          );
+        }
+        const actualSha256 = calculateArtifactSha256(loaded.bytes);
+        if (actualSha256 !== hint.sha256) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" SHA-256 does not match manifest.`,
+          );
+        }
+        if (loaded.sha256 && loaded.sha256 !== actualSha256) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" SHA-256 does not match stored checksum.`,
           );
         }
         form.set(
@@ -1342,13 +1426,34 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         `${scriptPath}/deployments`,
         { allowNotFound: true },
       );
-      const isFirstDeploy =
-        !priorDeployments ||
-        !Array.isArray(priorDeployments.deployments) ||
-        priorDeployments.deployments.length === 0;
+      let isFirstDeploy = false;
+      let hasEmptyService = false;
+      if (priorDeployments === CF_NOT_FOUND) {
+        isFirstDeploy = true;
+      } else if (
+        typeof priorDeployments === "object" &&
+        priorDeployments !== null &&
+        !Array.isArray(priorDeployments) &&
+        Array.isArray(priorDeployments.deployments)
+      ) {
+        if (priorDeployments.deployments.length === 0) {
+          isFirstDeploy = true;
+          hasEmptyService = true;
+        }
+      } else {
+        throw new DeployFailureError(
+          "UPLOAD_REJECTED",
+          "Cloudflare deployments listing returned an invalid response.",
+        );
+      }
 
       let deploymentId: string | null = null;
       if (isFirstDeploy) {
+        if (hasEmptyService) {
+          await enforcePrivateOnly();
+        } else {
+          await ensureNoCustomDomains();
+        }
         await apiCall<{ id?: string }>(scriptPath, {
           method: "PUT",
           body: form,
@@ -1361,13 +1466,18 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           method: "POST",
           body: form,
         });
-        if (typeof version?.id !== "string" || !version.id) {
+        if (
+          version === CF_NOT_FOUND ||
+          typeof version?.id !== "string" ||
+          !version.id
+        ) {
           throw new DeployFailureError(
             "UPLOAD_REJECTED",
             "Cloudflare Worker version upload did not return a version id.",
           );
         }
         await verifyVersion(version.id, expectedBindings, "Candidate");
+        await enforcePrivateOnly();
         await apiCall(`${scriptPath}/deployments`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
