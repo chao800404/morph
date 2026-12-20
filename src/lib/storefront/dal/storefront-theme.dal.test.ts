@@ -679,6 +679,26 @@ describe("storefront theme DAL", () => {
       ),
     ).toBe(true);
   });
+  it("advances an unsealed draft generation on first publish preparation", async () => {
+    insertPolicyTemplate();
+    const saved = await storefrontThemeDal.updateRenderPolicy({
+      ...policyWrite(),
+      setting: { scope: "page", policy: { mode: "ssg" } },
+    });
+    const prepared = await storefrontThemeDal.prepareInitialTemplateDraft({
+      storefrontId: "storefront-a",
+      themeId: "theme-a",
+      templateId: "policy-template",
+      expectedDraftRevisionId: saved!.draftRevisionId,
+      expectedDraftGeneration: 2,
+      expectedSourceGeneration: 1,
+      createdBy: "user-1",
+      retainNormalizedDraft: true,
+    });
+    expect(prepared?.draftRevisionId).toBe(saved!.draftRevisionId);
+    expect(prepared?.draftGeneration).toBe(3);
+  });
+
   it("prepares a referenced draft by forking without modifying the frozen revision", async () => {
     insertPolicyTemplate();
     const saved = await storefrontThemeDal.updateRenderPolicy({

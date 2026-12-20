@@ -2000,10 +2000,14 @@ export const storefrontThemeDal = {
           storefrontPageDocumentSchema.parse(stored),
           template.id,
         ).value;
-        // Publishing only needs a sealable draft. Forking identical bytes
-        // would change the revision ID included in the sealed build hash.
-        unchanged = data.retainNormalizedDraft === true &&
-          JSON.stringify(stored) === JSON.stringify(document);
+        // Skip only an identical fork of an immutable seal. Unsealed drafts
+        // must still advance the writer's generation before publication.
+        unchanged =
+          data.retainNormalizedDraft === true &&
+          JSON.stringify(stored) === JSON.stringify(document) &&
+          (await storefrontContentPublicationDal.isRevisionReferenced(
+            data.expectedDraftRevisionId!,
+          ));
       }
       if (carriedLayout || unchanged) {
         const theme = await env.DATABASE.prepare(
