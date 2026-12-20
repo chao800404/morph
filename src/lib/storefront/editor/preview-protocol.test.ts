@@ -1696,3 +1696,42 @@ describe("a ready's document start", () => {
     );
   });
 });
+
+describe("trusted user activity inside the preview", () => {
+  it("accepts morph:storefront-preview-user-activity", () => {
+    expect(
+      parsePreviewToEditorMessage({
+        type: "morph:storefront-preview-user-activity",
+      }),
+    ).toEqual({
+      type: "morph:storefront-preview-user-activity",
+    });
+  });
+
+  it("requires exact origin, source, and preview session on the window event", () => {
+    const source = {} as Window;
+    const session = "11111111-1111-4111-8111-111111111111";
+    const event = {
+      origin: "https://preview.example.net",
+      source,
+      data: {
+        type: "morph:storefront-preview-user-activity",
+        previewSession: session,
+      },
+    } as MessageEvent<unknown>;
+    expect(
+      parsePreviewToEditorEvent(event, {
+        expectedOrigin: "https://preview.example.net",
+        expectedSource: source,
+        previewSession: session,
+      }),
+    ).toEqual({ type: "morph:storefront-preview-user-activity" });
+    expect(
+      parsePreviewToEditorEvent(event, {
+        expectedOrigin: "https://attacker.example",
+        expectedSource: source,
+        previewSession: session,
+      }),
+    ).toBeNull();
+  });
+});

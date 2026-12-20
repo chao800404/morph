@@ -22,7 +22,8 @@ export type LivePreviewLifecyclePhase =
    * the phase is a new frame: the editor loads one once newer source has been
    * written into the preview, or when the author refreshes.
    */
-  | "theme-error";
+  | "theme-error"
+  | "paused";
 
 export type LivePreviewLifecycleState = Readonly<{
   phase: LivePreviewLifecyclePhase;
@@ -98,6 +99,11 @@ export type LivePreviewLifecycleEvent =
     }>
   | Readonly<{ type: "recovery-request-finished"; recoveryId: number }>
   | Readonly<{ type: "manual-recovery" }>
+  | Readonly<{
+      type: "pause";
+      reason: "background-idle" | "foreground-idle";
+    }>
+  | Readonly<{ type: "resume" }>
   /**
    * A page was added to or deleted from the Theme while its preview is
    * serving, and the preview can take that without a new server
@@ -176,7 +182,12 @@ export function routeChangeKeepsFrame(
 export function interruptedRouteChangeGoTo(
   state: LivePreviewLifecycleState,
 ): "wait" | "open" | "drop" {
-  if (state.phase === "failed" || state.phase === "theme-error") return "drop";
+  if (
+    state.phase === "failed" ||
+    state.phase === "theme-error" ||
+    state.phase === "paused"
+  )
+    return "drop";
   return state.key !== null &&
     state.readySequence > 0 &&
     (state.phase === "syncing-source" || state.phase === "ready")
@@ -307,7 +318,23 @@ function reduce(
         recoveryId: state.recoveryId,
         routeChangeId: state.routeChangeId,
       };
+    case "pause":
+      if (state.phase === "paused") return state;
+      return {
+        ...state,
+        phase: "paused",
+        key: null,
+        readySequence: 0,
+        readySince: null,
+        message: null,
+        compileFailure: null,
+        routeChangePending: false,
+      };
+    case "resume":
+      if (state.phase !== "paused") return state;
+      return reduce(state, { type: "manual-recovery" });
     case "server-ready":
+      if (state.phase === "paused") return state;
       // A reconnect in progress is ended only by its own request finishing
       // (or a reset). The shell's server-state effect dispatches this after
       // every commit, from the phase that commit rendered; when a restart was
@@ -340,7 +367,8 @@ function reduce(
       };
     case "server-failed":
       // The same stale answer as above: the reconnect's own request decides.
-      if (state.phase === "reconnecting") return state;
+      if (state.phase === "reconnecting" || state.phase === "paused")
+        return state;
       if (
         state.phase === "failed" &&
         state.key === null &&
@@ -497,6 +525,7 @@ function reduce(
         routeChangePending: false,
       };
     case "route-change":
+      if (state.phase === "paused") return state;
       if (!routeChangeKeepsFrame(state)) {
         return reduce(state, { type: "manual-recovery" });
       }
@@ -530,6 +559,7 @@ export function livePreviewLifecycleLabel(
     case "ready":
     case "failed":
     case "theme-error":
+    case "paused":
       return null;
   }
 }
