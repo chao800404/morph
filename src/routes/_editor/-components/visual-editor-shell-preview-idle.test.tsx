@@ -525,6 +525,26 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     addListenerSpy.mockRestore();
   });
 
+  it("does not discard an inline edit when the tab is hidden past the deadline", async () => {
+    await mountReadyPreview();
+    const editing = (value: boolean) => dispatchIframeMessage({
+      type: "morph:storefront-preview-inline-text-editing",
+      previewSession: PREVIEW_SESSION,
+      editing: value,
+    });
+    editing(true);
+    const current = frame();
+    setVisibilityState("hidden");
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await advanceWithHeartbeats(PREVIEW_IDLE_BACKGROUND_MS + 30_000);
+    expect(frame()).toBe(current);
+    expect(touchThemePreviewServer).not.toHaveBeenCalled();
+    editing(false);
+    await advanceWithHeartbeats(15_000);
+    expect(frame()).toBeNull();
+    expect(stopThemePreviewServer).not.toHaveBeenCalled();
+  });
+
   it("defers foreground idle pause during inline editing and IME composition", async () => {
     await mountReadyPreview();
 

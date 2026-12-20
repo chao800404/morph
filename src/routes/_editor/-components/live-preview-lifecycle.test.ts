@@ -1239,6 +1239,7 @@ describe("paused for idle protection", () => {
     expect(livePreviewLifecycleLabel(paused.phase)).toBeNull();
 
     const staleEvents: LivePreviewLifecycleEvent[] = [
+      { type: "manual-recovery" },
       { type: "server-ready", key: "preview-1" },
       { type: "server-ready", key: "preview-2" },
       { type: "server-failed", message: "Down" },

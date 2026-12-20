@@ -6291,7 +6291,10 @@ export function VisualEditorShell({
   // While that server starts or reconnects the lifecycle UI is shown instead
   // of framing the old AST interpreter as a visually similar substitute.
   const previewServer = useQuery(
-    themePreviewServerQueries.forTheme(context.storefront.id, context.theme.id),
+    {
+      ...themePreviewServerQueries.forTheme(context.storefront.id, context.theme.id),
+      enabled: previewLifecycle.phase !== "paused",
+    },
   );
   const refetchPreviewServer = previewServer.refetch;
   /**

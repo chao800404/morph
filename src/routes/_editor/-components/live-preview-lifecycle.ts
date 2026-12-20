@@ -330,9 +330,6 @@ function reduce(
         compileFailure: null,
         routeChangePending: false,
       };
-    case "resume":
-      if (state.phase !== "paused") return state;
-      return reduce(state, { type: "manual-recovery" });
     case "server-ready":
       if (state.phase === "paused") return state;
       // A reconnect in progress is ended only by its own request finishing
@@ -512,7 +509,11 @@ function reduce(
         phase: "starting-server",
         message: null,
       };
+    case "resume":
     case "manual-recovery":
+      // Async editor operations can request recovery after this tab paused.
+      // Only the explicit resume action may leave the paused state.
+      if ((state.phase === "paused") !== (event.type === "resume")) return state;
       return {
         ...state,
         phase: "reconnecting",

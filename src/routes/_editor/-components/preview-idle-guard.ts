@@ -91,7 +91,11 @@ export function evaluatePreviewIdle(
   if (state.paused) return { state, pause: null };
   const backgroundMs = options?.backgroundMs ?? PREVIEW_IDLE_BACKGROUND_MS;
   const foregroundMs = options?.foregroundMs ?? PREVIEW_IDLE_FOREGROUND_MS;
-  if (state.hiddenSince !== null && now - state.hiddenSince >= backgroundMs) {
+  if (
+    !options?.busy &&
+    state.hiddenSince !== null &&
+    now - state.hiddenSince >= backgroundMs
+  ) {
     return {
       state: {
         ...state,
