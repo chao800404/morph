@@ -2025,6 +2025,8 @@ export class CloudflareSandboxVitePreviewServer {
         }
         await materializeThemeSandboxWorkspace(stagingWriter, workspaceFiles, {
           loadBinary,
+          binaryByteBudget: 12 * 1024 * 1024,
+          maxBinaryConcurrency: 6,
         });
         return {
           staging,
@@ -2688,6 +2690,7 @@ export class CloudflareSandboxVitePreviewServer {
             },
             {
               partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
+              flushConcurrency: 3,
             },
           ),
         ...(session.listFiles

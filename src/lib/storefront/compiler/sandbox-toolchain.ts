@@ -482,7 +482,11 @@ async function installWithinDeadline(
         `Could not clear ${root}: ${tail(cleared.stderr || "", 5)}`,
       );
     }
-    for (let index = 0; index < manifest.parts.length; index += 1) {
+    const restorePartConcurrency = 3;
+    let nextIndex = 0;
+    let refusal: ThemeDependencyInstallResult | null = null;
+    let thrown: { value: unknown } | undefined;
+    const writePart = async (index: number): Promise<void> => {
       const expected = manifest.parts[index]!;
       // Between parts too: the store's reads are not commands with a timeout.
       deadline?.bound(1);
@@ -492,20 +496,26 @@ async function installWithinDeadline(
       } catch (error) {
         // The store did not answer: nothing is known of the archive, so
         // nothing is replaced.
-        return refuse(
-          "THEME_DEPS_ARCHIVE_FAILED",
-          `Could not read part ${index + 1} of ${manifest.parts.length} of the dependency archive ${short} from the store. Nothing is wrong with the Theme; try again. Cause: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        if (!refusal) {
+          refusal = refuse(
+            "THEME_DEPS_ARCHIVE_FAILED",
+            `Could not read part ${index + 1} of ${manifest.parts.length} of the dependency archive ${short} from the store. Nothing is wrong with the Theme; try again. Cause: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        return;
       }
       if (
         !bytes ||
         bytes.byteLength !== expected.sizeBytes ||
         (await sha256Hex(bytes)) !== expected.sha256
       ) {
-        return refuse(
-          THEME_DEPS_INTEGRITY_MISMATCH,
-          `Part ${index + 1} of ${manifest.parts.length} of the stored dependency archive ${short} is missing or is not the part its manifest records. Nothing was installed from it.`,
-        );
+        if (!refusal) {
+          refusal = refuse(
+            THEME_DEPS_INTEGRITY_MISMATCH,
+            `Part ${index + 1} of ${manifest.parts.length} of the stored dependency archive ${short} is missing or is not the part its manifest records. Nothing was installed from it.`,
+          );
+        }
+        return;
       }
       // A part is one write. An archive stored before parts were held to
       // the writer's limit has larger ones: each is written as pieces that
@@ -516,7 +526,7 @@ async function installWithinDeadline(
           `${root}/.parts/${partName(index)}`,
           bytes,
         );
-        continue;
+        return;
       }
       for (
         let offset = 0, piece = 0;
@@ -529,10 +539,28 @@ async function installWithinDeadline(
           bytes.subarray(offset, offset + SANDBOX_WRITE_PART_BYTES),
         );
       }
-    }
+    };
+    const workers = Array.from(
+      { length: Math.min(restorePartConcurrency, manifest.parts.length) },
+      async () => {
+        while (!refusal && !thrown) {
+          const index = nextIndex;
+          nextIndex += 1;
+          if (index >= manifest.parts.length) break;
+          try {
+            await writePart(index);
+          } catch (error) {
+            if (!thrown) thrown = { value: error };
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+    if (thrown) throw thrown.value;
+    if (refusal) return refusal;
     const unpacked = await run(
       inOwnShell(
-        `set -e; export LC_ALL=C; cat .parts/part-* > .archive.tgz; rm -rf .parts; test "$(sha256sum .archive.tgz | cut -d' ' -f1)" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; ${recordCommand(manifest.sha256)}`,
+        `set -e; export LC_ALL=C; digest="$(cat .parts/part-* | tee .archive.tgz | sha256sum | cut -d' ' -f1)"; rm -rf .parts; test "$digest" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; ${recordCommand(manifest.sha256)}`,
       ),
       ARCHIVE_TIMEOUT_MS,
     );

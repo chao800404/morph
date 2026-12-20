@@ -261,21 +261,24 @@ export function sandboxPackedWriter(
     partsDirectory: string;
     partBytes?: number;
     maxPackFiles?: number;
+    /** Maximum packs uploaded and unpacked concurrently (default 1: serial). */
+    flushConcurrency?: number;
   }>,
 ): SandboxPackedWriter {
   const partBytes = options.partBytes ?? SANDBOX_WRITE_PART_BYTES;
   const maxPackFiles = options.maxPackFiles ?? SANDBOX_PACK_MAX_FILES;
+  const flushConcurrency = Math.max(1, Math.floor(options.flushConcurrency ?? 1));
   let waiting: Array<{ path: string; bytes: Uint8Array; sha256?: string }> = [];
   let waitingBytes = 0;
   let waitingChars = 0;
   let packs = 0;
+  const inFlight = new Set<Promise<void>>();
+  let firstError: { value: unknown } | undefined;
 
-  const flush = async (): Promise<void> => {
-    const files = waiting;
-    const totalBytes = waitingBytes;
-    waiting = [];
-    waitingBytes = 0;
-    waitingChars = 0;
+  const flushPack = async (
+    files: Array<{ path: string; bytes: Uint8Array; sha256?: string }>,
+    totalBytes: number,
+  ): Promise<void> => {
     if (files.length === 0) return;
     if (files.length === 1) {
       await session.writeFile(files[0]!.path, encodeBase64(files[0]!.bytes), {
@@ -313,6 +316,49 @@ export function sandboxPackedWriter(
         }`,
       );
     }
+  };
+
+  const takeWaiting = () => {
+    const files = waiting;
+    const totalBytes = waitingBytes;
+    waiting = [];
+    waitingBytes = 0;
+    waitingChars = 0;
+    return { files, totalBytes };
+  };
+
+  const settleInFlight = async (): Promise<void> => {
+    if (inFlight.size > 0) {
+      await Promise.allSettled([...inFlight]);
+    }
+    if (firstError) {
+      const error = firstError.value;
+      firstError = undefined;
+      throw error;
+    }
+  };
+
+  const startFlush = (): void => {
+    const { files, totalBytes } = takeWaiting();
+    if (files.length === 0) return;
+    const task = flushPack(files, totalBytes)
+      .catch((error: unknown) => {
+        if (!firstError) firstError = { value: error };
+      })
+      .finally(() => {
+        inFlight.delete(task);
+      });
+    inFlight.add(task);
+  };
+
+  const flush = async (): Promise<void> => {
+    if (flushConcurrency <= 1) {
+      const { files, totalBytes } = takeWaiting();
+      await flushPack(files, totalBytes);
+      return;
+    }
+    startFlush();
+    await settleInFlight();
   };
 
   return {
@@ -362,7 +408,16 @@ export function sandboxPackedWriter(
           waiting.length >= maxPackFiles ||
           waitingChars + chars > SANDBOX_UNPACK_COMMAND_CHARS)
       ) {
-        await flush();
+        if (flushConcurrency <= 1) {
+          await flush();
+        } else {
+          if (firstError) await settleInFlight();
+          startFlush();
+          if (inFlight.size >= flushConcurrency) {
+            await Promise.race(inFlight);
+            if (firstError) await settleInFlight();
+          }
+        }
       }
       waiting.push({
         path: file.path,
@@ -410,6 +465,7 @@ export function sandboxBulkWriter(
     partsDirectory: string;
     partBytes?: number;
     maxPackFiles?: number;
+    flushConcurrency?: number;
   }>,
 ): SandboxBulkWriter {
   const packed = sandboxPackedWriter(session, options);

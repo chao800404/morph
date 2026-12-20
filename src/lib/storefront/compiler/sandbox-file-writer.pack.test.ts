@@ -532,4 +532,76 @@ describe("a workspace laid out several files and directories to a call", () => {
     await closing.mkdirs(["/workspace/a"]);
     await expect(closing.close()).resolves.toBeUndefined();
   });
+
+  it("overlaps pack flushes up to flushConcurrency with unique pack paths", async () => {
+    const writes: string[] = [];
+    const commands: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const session = {
+      async writeFile(path: string) {
+        writes.push(path);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        inFlight -= 1;
+      },
+      async exec(command: string) {
+        commands.push(command);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        inFlight -= 1;
+        return { success: true, exitCode: 0, stderr: "" };
+      },
+    };
+    const bulk = sandboxBulkWriter(session, {
+      partsDirectory: "/tmp/parts",
+      maxPackFiles: 2,
+      flushConcurrency: 3,
+    });
+    for (let index = 0; index < 8; index += 1) {
+      await bulk.write({
+        path: `/workspace/public/f-${index}.bin`,
+        content: patternBytes(index, 0, 128),
+      });
+    }
+    await bulk.flush();
+    await bulk.close();
+    expect(writes).toHaveLength(4);
+    expect(new Set(writes).size).toBe(4);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+  });
+
+  it("waits for all in-flight pack flushes to settle before rejecting on failure", async () => {
+    let settled = 0;
+    let calls = 0;
+    const session = {
+      async writeFile() {
+        calls += 1;
+        const id = calls;
+        await new Promise((resolve) => setTimeout(resolve, id === 1 ? 10 : 40));
+        settled += 1;
+        if (id === 1) throw new Error("pack 0 upload failed");
+      },
+      async exec() {
+        return { success: true, exitCode: 0, stderr: "" };
+      },
+    };
+    const writer = sandboxPackedWriter(session, {
+      partsDirectory: "/tmp/parts",
+      maxPackFiles: 2,
+      flushConcurrency: 3,
+    });
+    for (let index = 0; index < 6; index += 1) {
+      await writer.write({
+        path: `/workspace/public/f-${index}.bin`,
+        body: patternBytes(index, 0, 64),
+        sizeBytes: 64,
+      });
+    }
+    await expect(writer.flush()).rejects.toThrow(/pack 0 upload failed/);
+    expect(settled).toBe(3);
+  });
 });
