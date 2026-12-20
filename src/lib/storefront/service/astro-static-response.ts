@@ -7,6 +7,7 @@ import {
   normalizedPagePath,
   readRegisteredStaticPages,
 } from "../compiler/theme-static-page-reader";
+import { isAllowedStaticXmlAsset } from "./astro-static-release";
 import {
   isDocumentContentType,
   PRODUCTION_ARTIFACT_POLICY,
@@ -125,8 +126,9 @@ export async function serveStaticAstro(
       page
         ? file.contentType?.split(";")[0]?.trim().toLowerCase() !== "text/html"
         : !file.contentType ||
-          isDocumentContentType(file.contentType) ||
-          /\.html?$/i.test(path)
+          /\.html?$/i.test(path) ||
+          (isDocumentContentType(file.contentType) &&
+            !isAllowedStaticXmlAsset(path, file.contentType))
     )
       return unavailable();
     const result = await serveThemeArtifact({

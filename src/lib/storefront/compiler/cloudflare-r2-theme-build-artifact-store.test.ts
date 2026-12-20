@@ -275,9 +275,12 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       { runnerManifest: { artifactEntry: path, metadata: { ...metadata, workerEntry: path } } },
       { runnerManifest: { artifactEntry: path } },
       { artifacts: [...args.artifacts, { path: "runtime/client/fake.js", content: "x", mimeType: "text/html" }] },
-      // The release verifier refuses every document type, so the store must
-      // too: a build that stores must not fail later at publish.
-      { artifacts: [...args.artifacts, { path: "runtime/client/feed.xml", content: "x", mimeType: "application/rss+xml" }] },
+      // Unregistered HTML/XHTML, mismatched extensions, and disallowed +xml subtypes
+      // remain rejected even though standard XML feeds/sitemaps are permitted.
+      { artifacts: [...args.artifacts, { path: "runtime/client/xhtml.xml", content: "<html/>", mimeType: "application/xhtml+xml" }] },
+      { artifacts: [...args.artifacts, { path: "runtime/client/fake.js", content: "<rss/>", mimeType: "application/xml" }] },
+      { artifacts: [...args.artifacts, { path: "runtime/client/weird.xml", content: "<math/>", mimeType: "application/mathml+xml" }] },
+      { artifacts: [...args.artifacts, { path: "runtime/client/extra.html", content: "<main/>", mimeType: "text/html" }] },
     ]) {
       await expect(store.persistBuildArtifacts({ ...args, ...change })).rejects.toThrow(/ASTRO_STATIC/);
       expect(r2Bucket.put).not.toHaveBeenCalled();
@@ -287,6 +290,23 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       kind: "static", clientAssetsDirectory: "runtime/client",
       staticPages: [{ path: "/", artifactPath: path, sha256: manifest.files[0]!.sha256 }],
     });
+
+    const xmlR2 = createMockR2();
+    const xmlStore = storeTakingBytes(xmlR2.r2Bucket);
+    const xmlArtifacts: ArtifactBytes[] = [
+      { path: "runtime/client/rss.xml", content: "<rss/>", mimeType: "application/xml; charset=utf-8" },
+      { path: "runtime/client/sitemap.xml", content: "<urlset/>", mimeType: "application/xml" },
+      { path: "runtime/client/atom.xml", content: "<feed/>", mimeType: "application/atom+xml" },
+      { path: "runtime/client/feeds/news.xml", content: "<news/>", mimeType: "text/xml" },
+      { path: "runtime/client/feed-rss.xml", content: "<rss/>", mimeType: "application/rss+xml" },
+    ];
+    const { manifest: xmlManifest } = await xmlStore.persistBuildArtifacts({
+      ...args,
+      artifacts: [...args.artifacts, ...xmlArtifacts],
+    });
+    expect(xmlManifest.files.map((file) => file.path)).toEqual(
+      expect.arrayContaining(xmlArtifacts.map((file) => file.path)),
+    );
   });
 
   it("persists dist artifacts and commits canonical manifest to R2", async () => {

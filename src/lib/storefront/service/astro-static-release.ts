@@ -172,6 +172,27 @@ type StaticReleaseInput = {
   };
 };
 
+const ALLOWED_STATIC_XML_MIMES = new Set([
+  "application/xml",
+  "text/xml",
+  "application/rss+xml",
+  "application/atom+xml",
+]);
+
+/**
+ * Standard XML feeds and sitemaps allowed beside static Astro pages.
+ * `isDocumentContentType` itself stays strict so these files still receive
+ * document security headers (nosniff, no-cache) when served.
+ */
+export function isAllowedStaticXmlAsset(
+  path: string,
+  contentType: string | null | undefined,
+): boolean {
+  if (!/\.xml$/i.test(path)) return false;
+  const essence = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+  return ALLOWED_STATIC_XML_MIMES.has(essence);
+}
+
 /** Check the trusted D1 build against the verified capability on every read.
  * R2 payload checks belong to issuance and to the requested object's server. */
 export function checkStaticAstroManifest(args: StaticReleaseInput) {
@@ -223,7 +244,9 @@ export function checkStaticAstroManifest(args: StaticReleaseInput) {
       ) ||
       (pages.has(path)
         ? file.contentType.split(";")[0]?.trim().toLowerCase() !== "text/html"
-        : /\.html?$/i.test(path) || isDocumentContentType(file.contentType))
+        : /\.html?$/i.test(path) ||
+          (isDocumentContentType(file.contentType) &&
+            !isAllowedStaticXmlAsset(path, file.contentType)))
     )
       throw invalid();
     seen.add(path);

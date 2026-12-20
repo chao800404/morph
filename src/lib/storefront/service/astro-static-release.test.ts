@@ -481,3 +481,97 @@ describe("verifying a static Astro release of 5000 files", () => {
     await expect(verify()).rejects.toThrow(/ASTRO_STATIC_RELEASE_INVALID/);
   });
 });
+
+describe("static Astro XML assets", () => {
+  const INDEX = "<!doctype html><main>Home</main>";
+
+  function makeInput(extraFiles: Array<{ path: string; body: string; contentType: string }>) {
+    const manifestJson = {
+      buildId: "bld_1",
+      storefrontId: "sf_1",
+      themeId: "th_1",
+      sourceRevisionId: "rev_1",
+      compilerId: "astro-native",
+      artifactEntry: "runtime/client/index.html",
+      runtime: {
+        kind: "static",
+        clientAssetsDirectory: "runtime/client",
+        staticPages: [
+          {
+            path: "/",
+            artifactPath: "runtime/client/index.html",
+            sha256: sha(INDEX),
+          },
+        ],
+      },
+      files: [
+        {
+          path: "runtime/client/index.html",
+          sha256: sha(INDEX),
+          sizeBytes: size(INDEX),
+          contentType: "text/html; charset=utf-8",
+        },
+        ...extraFiles.map((file) => ({
+          path: file.path,
+          sha256: sha(file.body),
+          sizeBytes: size(file.body),
+          contentType: file.contentType,
+        })),
+      ],
+    };
+    const objects: Record<string, string> = {
+      [`${PREFIX}/manifest.json`]: JSON.stringify(manifestJson, null, 2),
+      [`${PREFIX}/runtime/client/index.html`]: INDEX,
+    };
+    for (const file of extraFiles) {
+      objects[`${PREFIX}/${file.path}`] = file.body;
+    }
+    return {
+      enabled: true,
+      bucket: r2(objects),
+      build: {
+        id: "bld_1",
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        sourceRevisionId: "rev_1",
+        compilerId: "astro-native",
+        status: "succeeded",
+        contentPublicationId: "pub_1",
+        contentDependency: "dependent",
+        artifactPrefix: PREFIX,
+        manifestJson,
+      },
+      release: {
+        storefrontId: "sf_1",
+        themeId: "th_1",
+        sourceRevisionId: "rev_1",
+        themeBuildId: "bld_1",
+        contentPublicationId: "pub_1",
+      },
+    };
+  }
+
+  it("accepts allowed static XML feeds and sitemaps during release verification", async () => {
+    await expect(
+      verifyStaticAstroRelease(
+        makeInput([
+          { path: "runtime/client/sitemap.xml", body: "<urlset/>", contentType: "application/xml" },
+          { path: "runtime/client/rss.xml", body: "<rss/>", contentType: "application/rss+xml; charset=utf-8" },
+          { path: "runtime/client/atom.xml", body: "<feed/>", contentType: "application/atom+xml" },
+          { path: "runtime/client/feeds/news.xml", body: "<news/>", contentType: "text/xml" },
+        ]),
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    { path: "runtime/client/xhtml.xml", body: "<html/>", contentType: "application/xhtml+xml" },
+    { path: "runtime/client/fake.js", body: "<rss/>", contentType: "application/xml" },
+    { path: "runtime/client/weird.xml", body: "<math/>", contentType: "application/mathml+xml" },
+    { path: "runtime/client/extra.html", body: "<main/>", contentType: "text/html" },
+  ])("still rejects $path ($contentType)", async (file) => {
+    await expect(verifyStaticAstroRelease(makeInput([file]))).rejects.toThrow(
+      /ASTRO_STATIC_RELEASE_INVALID/,
+    );
+  });
+});

@@ -26,6 +26,7 @@ import {
   type StoredArtifactRecord,
 } from "./stored-artifact-object";
 import { registerThemeStaticPages } from "./theme-static-pages";
+import { isAllowedStaticXmlAsset } from "../service/astro-static-release";
 import { isDocumentContentType } from "../service/theme-artifact-server";
 import { readNativeBuildProof } from "../theme-framework/native-start-proof";
 import { readSiteBindingDeclaration } from "../site-bindings/site-binding-admission";
@@ -584,8 +585,13 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         const mime = file.mimeType.split(";")[0]!.trim().toLowerCase();
         // One document predicate with the release verifier and the static
         // server, so a build that stores cannot fail later at publish.
-        if (pages.has(file.relPath) ? mime !== "text/html" :
-            isDocumentContentType(mime)) {
+        if (
+          pages.has(file.relPath)
+            ? mime !== "text/html"
+            : /\.html?$/i.test(file.relPath) ||
+              (isDocumentContentType(mime) &&
+                !isAllowedStaticXmlAsset(file.relPath, mime))
+        ) {
           throw new Error("ASTRO_STATIC_INVALID_MIME: " + file.relPath);
         }
       }
