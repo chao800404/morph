@@ -4371,6 +4371,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                           >
                             {definition.type === "textarea" ? (
                               <Textarea
+                                key={contentFieldInputKey(fieldKey)}
                                 rows={3}
                                 defaultValue={String(value ?? "")}
                                 maxLength={definition.maxLength}
@@ -4424,6 +4425,7 @@ export const EditorStyleInspector = memo(function EditorStyleInspector({
                               />
                             ) : (
                               <Input
+                                key={contentFieldInputKey(fieldKey)}
                                 type={
                                   definition.type === "url" ? "url" : "text"
                                 }

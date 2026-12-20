@@ -689,6 +689,15 @@ import {
   type PreviewHeartbeat,
 } from "./preview-heartbeat-watchdog";
 import {
+  createPreviewIdleState,
+  evaluatePreviewIdle,
+  recordPreviewUserActivity,
+  resumePreviewIdle,
+  setPreviewVisibility,
+  type PreviewIdlePauseReason,
+  type PreviewIdleState,
+} from "./preview-idle-guard";
+import {
   editorPageDocument,
   editorPublishTargetKey,
   editorRoutePathsMatch,
@@ -1531,6 +1540,7 @@ const PREVIEW_HEARTBEAT_INTERVAL_MS = 5_000;
  * pass for a live one.
  */
 const PREVIEW_SANDBOX_RENEWAL_INTERVAL_MS = 60_000;
+const PREVIEW_IDLE_CHECK_INTERVAL_MS = 15_000;
 const PREVIEW_SANDBOX_GONE_MESSAGE =
   "Live Preview's sandbox is no longer running. Reconnecting…";
 const PREVIEW_LIVENESS_FAILURE_MESSAGE =
@@ -1862,6 +1872,51 @@ export function VisualEditorShell({
     },
     [],
   );
+  const previewIdleRef = useRef<PreviewIdleState | null>(null);
+  const editorComposingRef = useRef(false);
+  const editorDraggingRef = useRef(false);
+  const pausedPreviewScrollRef = useRef<{
+    routePath: string;
+    scrollY: number;
+  } | null>(null);
+  const previewIdleBusyRef = useRef<() => boolean>(() => false);
+  const snapshotPreviewScrollRef = useRef<() => void>(() => {});
+  const pausePreviewForIdle = useCallback(
+    (reason: PreviewIdlePauseReason) => {
+      if (previewLifecycleDispatchedRef.current.state.phase === "paused") {
+        return;
+      }
+      snapshotPreviewScrollRef.current();
+      dispatchPreviewLifecycle({ type: "pause", reason });
+    },
+    [dispatchPreviewLifecycle],
+  );
+  const recordPreviewIdleUserActivity = useCallback(() => {
+    const now = Date.now();
+    const current =
+      previewIdleRef.current ??
+      createPreviewIdleState(now, document.visibilityState !== "hidden");
+    previewIdleRef.current = recordPreviewUserActivity(current, now);
+  }, []);
+  const resumeLivePreview = useCallback(() => {
+    if (previewLifecycleDispatchedRef.current.state.phase !== "paused") {
+      return;
+    }
+    if (
+      editorSignedOut({
+        storefrontId: context.storefront.id,
+        themeId: context.theme.id,
+      })
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const visible = document.visibilityState !== "hidden";
+    previewIdleRef.current = previewIdleRef.current
+      ? resumePreviewIdle(previewIdleRef.current, now, visible)
+      : createPreviewIdleState(now, visible);
+    dispatchPreviewLifecycle({ type: "resume" });
+  }, [context.storefront.id, context.theme.id, dispatchPreviewLifecycle]);
   /**
    * A Theme that did not compile comes back in a new frame, loaded once
    * source that may fix it has been written into the preview. The page that
@@ -6236,7 +6291,10 @@ export function VisualEditorShell({
   // While that server starts or reconnects the lifecycle UI is shown instead
   // of framing the old AST interpreter as a visually similar substitute.
   const previewServer = useQuery(
-    themePreviewServerQueries.forTheme(context.storefront.id, context.theme.id),
+    {
+      ...themePreviewServerQueries.forTheme(context.storefront.id, context.theme.id),
+      enabled: previewLifecycle.phase !== "paused",
+    },
   );
   const refetchPreviewServer = previewServer.refetch;
   /**
@@ -6290,7 +6348,12 @@ export function VisualEditorShell({
         actedThrough: answers,
       };
       // Not joined to a start already out: its answer is judged first.
-      if (!fetching) dispatchPreviewLifecycle({ type: "manual-recovery" });
+      if (
+        !fetching &&
+        previewLifecycleDispatchedRef.current.state.phase !== "paused"
+      ) {
+        dispatchPreviewLifecycle({ type: "manual-recovery" });
+      }
     },
     [dispatchPreviewLifecycle],
   );
@@ -6302,6 +6365,7 @@ export function VisualEditorShell({
   );
   const previewServerUrl =
     previewLifecycle.phase !== "reconnecting" &&
+    previewLifecycle.phase !== "paused" &&
     // A route change's start runs under the frame on screen: its files are
     // laid out under the server that frame is loaded from.
     (!previewServer.isFetching || previewLifecycle.routeChangePending) &&
@@ -6707,10 +6771,22 @@ export function VisualEditorShell({
       // The renewal's own question, asked once now.
       confirm: async () => {
         const previewOrigin = previewSourceOriginRef.current;
-        if (!previewOrigin || editorSignedOut(scope)) return null;
+        const isPaused = () =>
+          previewLifecycleDispatchedRef.current.state.phase === "paused";
+        if (
+          !previewOrigin ||
+          document.visibilityState === "hidden" ||
+          isPaused() ||
+          editorSignedOut(scope)
+        ) {
+          return null;
+        }
         const result = await touchThemePreviewServer({
           data: { ...scope, previewOrigin },
         });
+        if (isPaused()) {
+          return null;
+        }
         return result?.success === true &&
           result.data.serving &&
           "servedInstance" in result.data
@@ -6737,6 +6813,11 @@ export function VisualEditorShell({
   }, [context.storefront.id, context.theme.id]);
 
   useEffect(() => {
+    previewIdleRef.current = createPreviewIdleState(
+      Date.now(),
+      document.visibilityState !== "hidden",
+    );
+    pausedPreviewScrollRef.current = null;
     dispatchPreviewLifecycle({ type: "reset" });
   }, [livePreviewWorkspaceKey]);
 
@@ -6876,7 +6957,11 @@ export function VisualEditorShell({
   }, [previewAccessMode, context.storefront.id, context.theme.id]);
 
   useEffect(() => {
-    if (previewLifecycle.phase === "reconnecting" || previewServer.isFetching) {
+    if (
+      previewLifecycle.phase === "reconnecting" ||
+      previewLifecycle.phase === "paused" ||
+      previewServer.isFetching
+    ) {
       return;
     }
     if (previewServer.isError) {
@@ -7620,7 +7705,8 @@ export function VisualEditorShell({
     activeTemplate &&
     previewLifecycle.phase !== "ready" &&
     previewLifecycle.phase !== "failed" &&
-    previewLifecycle.phase !== "theme-error",
+    previewLifecycle.phase !== "theme-error" &&
+    previewLifecycle.phase !== "paused",
   );
   const legacyFrameHeight =
     previewContentSize?.key === previewKey
@@ -11738,8 +11824,34 @@ export function VisualEditorShell({
     }
     const key = previewLifecycle.key;
     let cancelled = false;
+    let timer: number | null = null;
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
 
     const renew = () => {
+      if (
+        cancelled ||
+        document.visibilityState === "hidden" ||
+        previewLifecycleDispatchedRef.current.state.phase === "paused"
+      ) {
+        return;
+      }
+      const idleNow = Date.now();
+      const idleState =
+        previewIdleRef.current ?? createPreviewIdleState(idleNow, true);
+      const idleCheck = evaluatePreviewIdle(idleState, idleNow, {
+        busy: previewIdleBusyRef.current(),
+      });
+      previewIdleRef.current = idleCheck.state;
+      if (idleCheck.pause) {
+        pausePreviewForIdle(idleCheck.pause.reason);
+        return;
+      }
       // The origin is part of the question. A dev server can keep running
       // behind a lapsed port, and re-exposing mints a new address, so asking
       // only whether the sandbox is busy would answer yes for a preview this
@@ -11762,7 +11874,12 @@ export function VisualEditorShell({
         },
       })
         .then((result) => {
-          if (cancelled) return;
+          if (
+            cancelled ||
+            previewLifecycleDispatchedRef.current.state.phase === "paused"
+          ) {
+            return;
+          }
           if (
             result?.success === true &&
             result.data.serving &&
@@ -11786,27 +11903,191 @@ export function VisualEditorShell({
             });
           }
         })
-        .catch((error) =>
+        .catch((error) => {
+          if (
+            cancelled ||
+            previewLifecycleDispatchedRef.current.state.phase === "paused"
+          ) {
+            return;
+          }
           reportEditorReadFailure(
             { storefrontId: context.storefront.id, themeId: context.theme.id },
             error,
-          ),
-        );
+          );
+        });
     };
 
-    const timer = window.setInterval(
-      renew,
-      PREVIEW_SANDBOX_RENEWAL_INTERVAL_MS,
-    );
+    const startTimer = () => {
+      if (
+        timer !== null ||
+        cancelled ||
+        document.visibilityState === "hidden" ||
+        previewLifecycleDispatchedRef.current.state.phase === "paused"
+      ) {
+        return;
+      }
+      timer = window.setInterval(renew, PREVIEW_SANDBOX_RENEWAL_INTERVAL_MS);
+    };
+
+    const syncVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        stopTimer();
+      } else {
+        startTimer();
+      }
+    };
+
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibility);
+      stopTimer();
     };
   }, [
     context.storefront.id,
     context.theme.id,
+    pausePreviewForIdle,
     previewLifecycle.key,
     previewLifecycle.phase,
+  ]);
+
+  // Track foreground/background wall-clock idle time and pause only this tab's
+  // preview iframe. Never stops or destroys the shared preview session.
+  const isPreviewPaused = previewLifecycle.phase === "paused";
+  const presentationPausedReason = isPreviewPaused
+    ? "預覽已暫停，恢復預覽後即可編輯內容。"
+    : presentationCannotConfirm
+      ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
+      : frameShowsOtherPage
+        ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
+        : null;
+  useEffect(() => {
+    if (isPreviewPaused) return;
+    const ensureState = (now: number) => {
+      previewIdleRef.current ??= createPreviewIdleState(
+        now,
+        document.visibilityState !== "hidden",
+      );
+      return previewIdleRef.current;
+    };
+    const applyEvaluation = (
+      result: ReturnType<typeof evaluatePreviewIdle>,
+    ) => {
+      previewIdleRef.current = result.state;
+      if (result.pause) pausePreviewForIdle(result.pause.reason);
+    };
+    const evaluateNow = () => {
+      const now = Date.now();
+      applyEvaluation(
+        evaluatePreviewIdle(ensureState(now), now, {
+          busy: previewIdleBusyRef.current(),
+        }),
+      );
+    };
+    const handleVisibilityOrPageShow = () => {
+      const now = Date.now();
+      applyEvaluation(
+        setPreviewVisibility(
+          ensureState(now),
+          document.visibilityState !== "hidden",
+          now,
+          { busy: previewIdleBusyRef.current() },
+        ),
+      );
+    };
+    const handlePageHide = () => {
+      const now = Date.now();
+      applyEvaluation(
+        setPreviewVisibility(ensureState(now), false, now, {
+          busy: previewIdleBusyRef.current(),
+        }),
+      );
+    };
+    const handleFocus = () => {
+      const now = Date.now();
+      if (document.visibilityState !== "hidden") {
+        applyEvaluation(
+          setPreviewVisibility(ensureState(now), true, now, {
+            busy: previewIdleBusyRef.current(),
+          }),
+        );
+      } else {
+        evaluateNow();
+      }
+    };
+    const handleTrustedActivity = (event: Event) => {
+      if (!event.isTrusted) return;
+      recordPreviewIdleUserActivity();
+    };
+    const handleCompositionStart = () => {
+      editorComposingRef.current = true;
+    };
+    const handleCompositionEnd = () => {
+      editorComposingRef.current = false;
+    };
+    const handleDragStart = () => {
+      editorDraggingRef.current = true;
+    };
+    const handleDragEnd = () => {
+      editorDraggingRef.current = false;
+    };
+
+    const activityEvents = [
+      "pointerdown",
+      "keydown",
+      "touchstart",
+      "wheel",
+    ] as const;
+    for (const eventName of activityEvents) {
+      window.addEventListener(eventName, handleTrustedActivity, {
+        capture: true,
+        passive: true,
+      });
+    }
+    window.addEventListener("compositionstart", handleCompositionStart, true);
+    window.addEventListener("compositionend", handleCompositionEnd, true);
+    window.addEventListener("dragstart", handleDragStart, true);
+    window.addEventListener("dragend", handleDragEnd, true);
+    window.addEventListener("drop", handleDragEnd, true);
+    document.addEventListener("visibilitychange", handleVisibilityOrPageShow);
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pageshow", handleVisibilityOrPageShow);
+    window.addEventListener("focus", handleFocus);
+    const checkTimer = window.setInterval(
+      evaluateNow,
+      PREVIEW_IDLE_CHECK_INTERVAL_MS,
+    );
+    evaluateNow();
+
+    return () => {
+      window.clearInterval(checkTimer);
+      for (const eventName of activityEvents) {
+        window.removeEventListener(eventName, handleTrustedActivity, {
+          capture: true,
+        });
+      }
+      window.removeEventListener(
+        "compositionstart",
+        handleCompositionStart,
+        true,
+      );
+      window.removeEventListener("compositionend", handleCompositionEnd, true);
+      window.removeEventListener("dragstart", handleDragStart, true);
+      window.removeEventListener("dragend", handleDragEnd, true);
+      window.removeEventListener("drop", handleDragEnd, true);
+      document.removeEventListener(
+        "visibilitychange",
+        handleVisibilityOrPageShow,
+      );
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", handleVisibilityOrPageShow);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [
+    isPreviewPaused,
+    pausePreviewForIdle,
+    recordPreviewIdleUserActivity,
   ]);
 
   const getScopedOpKey = useCallback(
@@ -16525,6 +16806,11 @@ export function VisualEditorShell({
           previewKeyRef.current,
           Date.now(),
         );
+        return;
+      }
+
+      if (message.type === "morph:storefront-preview-user-activity") {
+        recordPreviewIdleUserActivity();
         return;
       }
 
@@ -24466,6 +24752,51 @@ export function VisualEditorShell({
     [],
   );
 
+  previewIdleBusyRef.current = () =>
+    inlineEditOpenRef.current ||
+    inspectorComposingRef.current ||
+    editorComposingRef.current ||
+    editorDraggingRef.current ||
+    panOriginRef.current !== null;
+
+  snapshotPreviewScrollRef.current = () => {
+    const metrics = viewportSession.metrics;
+    if (
+      viewportSession.active &&
+      metrics &&
+      metrics.root !== "unavailable" &&
+      metrics.canRestore !== false &&
+      Number.isFinite(metrics.y)
+    ) {
+      pausedPreviewScrollRef.current = {
+        routePath: currentSearchRoutePathRef.current ?? "/",
+        scrollY: metrics.y,
+      };
+      return;
+    }
+    pausedPreviewScrollRef.current = null;
+  };
+
+  useEffect(() => {
+    if (previewLifecycle.phase !== "ready") return;
+    const saved = pausedPreviewScrollRef.current;
+    if (!saved) return;
+    const currentRoute = currentSearchRoutePathRef.current ?? "/";
+    if (saved.routePath !== currentRoute) {
+      pausedPreviewScrollRef.current = null;
+      return;
+    }
+    if (!viewportSession.active || !viewportSession.metrics) return;
+    pausedPreviewScrollRef.current = null;
+    viewportSession.to(saved.scrollY, "outer");
+  }, [
+    previewLifecycle.phase,
+    previewLifecycle.readySequence,
+    viewportSession,
+    viewportSession.active,
+    viewportSession.metrics,
+  ]);
+
   const handleCanvasWheel = useCallback(
     (event: WheelEvent) => {
       const target = event.target as HTMLElement | null;
@@ -26315,13 +26646,7 @@ export function VisualEditorShell({
               railPanel !== "pages" && railPanel !== "sections" && "hidden",
             )}
             documentPresentationReady={sectionPresentationReady}
-            documentPresentationPausedReason={
-              presentationCannotConfirm
-                ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
-                : frameShowsOtherPage
-                  ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
-                  : null
-            }
+            documentPresentationPausedReason={presentationPausedReason}
             context={routeBackedContext}
             search={search}
             onSearchChange={handleSectionsSearchChange}
@@ -26988,6 +27313,26 @@ export function VisualEditorShell({
                 onBuild={buildToInstallThemePackages}
                 onRestart={retryLivePreview}
               />
+            ) : previewLifecycle.phase === "paused" ? (
+              <div
+                role="status"
+                data-testid="preview-idle-paused"
+                className="absolute left-1/2 top-16 z-50 flex max-w-md -translate-x-1/2 items-start gap-3 rounded-lg border border-amber-500/40 bg-background/95 p-3 text-sm shadow-lg backdrop-blur-sm"
+              >
+                <CircleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
+                <div className="min-w-0">
+                  <p className="text-foreground">預覽已暫停，點擊恢復</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-2"
+                    onClick={resumeLivePreview}
+                  >
+                    恢復預覽
+                  </Button>
+                </div>
+              </div>
             ) : previewLifecycle.phase === "failed" && previewLifecycle.message ? (
               <div
                 role="alert"
@@ -27085,13 +27430,7 @@ export function VisualEditorShell({
           documentPresentationEstablished={
             sectionPresentationReady || isSectionPresentationPageEstablished()
           }
-          documentPresentationPausedReason={
-            presentationCannotConfirm
-              ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
-              : frameShowsOtherPage
-                ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
-                : null
-          }
+          documentPresentationPausedReason={presentationPausedReason}
           inspectorDocumentKey={inspectorDocumentKey}
           astroDesignNotice={astroDesignNotice}
           astroContent={astroInspectorContent}
