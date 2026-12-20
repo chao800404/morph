@@ -19,24 +19,36 @@ describe("keepImport", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  it("loads once and keeps the module for later calls", async () => {
+  it("loads once and keeps the resolved module without reusing the same promise", async () => {
     const module = { value: 1 };
     const load = vi.fn(async () => module);
     const get = keepImport(load);
-    expect(await get()).toBe(module);
-    expect(await get()).toBe(module);
+    const first = get();
+    expect(await first).toBe(module);
+    const second = get();
+    expect(second).not.toBe(first);
+    expect(await second).toBe(module);
     expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it("gives concurrent callers the same load", async () => {
-    const pending = deferred<{ value: number }>();
-    const load = vi.fn(() => pending.promise);
+  it("does not share a pending load across concurrent callers when the first never settles", async () => {
+    const canceled = deferred<{ value: number }>();
+    const recovered = { value: 2 };
+    const load = vi
+      .fn<() => Promise<{ value: number }>>()
+      .mockReturnValueOnce(canceled.promise)
+      .mockResolvedValueOnce(recovered);
     const get = keepImport(load);
-    const first = get();
-    const second = get();
-    expect(load).toHaveBeenCalledTimes(1);
-    pending.resolve({ value: 2 });
-    expect(await first).toBe(await second);
+
+    // Simulate a canceled workerd request whose pending load never settles.
+    void get();
+    const second = await get();
+    expect(second).toBe(recovered);
+    expect(load).toHaveBeenCalledTimes(2);
+
+    // Once resolved, later callers reuse the kept module without loading again.
+    expect(await get()).toBe(recovered);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it("does not keep a failed load, so the next call tries again", async () => {
@@ -50,24 +62,24 @@ describe("keepImport", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it("fails every caller that shared the failed load, then recovers", async () => {
+  it("isolates a failed concurrent load from other callers and recovers", async () => {
     const pending = deferred<{ value: number }>();
+    const recovered = { value: 4 };
     const load = vi
       .fn<() => Promise<{ value: number }>>()
       .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce({ value: 4 });
+      .mockResolvedValueOnce(recovered);
     const get = keepImport(load);
     const first = get();
     const second = get();
     pending.reject(new Error("unavailable"));
     await expect(first).rejects.toThrow("unavailable");
-    await expect(second).rejects.toThrow("unavailable");
-    await expect(get()).resolves.toEqual({ value: 4 });
+    await expect(second).resolves.toBe(recovered);
+    await expect(get()).resolves.toBe(recovered);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps the retry's load once an earlier load has failed", async () => {
-    // A new load starts only after the failed one has cleared itself, so the
-    // two never overlap; what matters is that the retry is the one kept.
+  it("keeps the retry's module once an earlier load has failed", async () => {
     const older = deferred<{ value: number }>();
     const newer = deferred<{ value: number }>();
     const load = vi
@@ -84,7 +96,7 @@ describe("keepImport", () => {
     newer.resolve({ value: 5 });
     await expect(second).resolves.toEqual({ value: 5 });
 
-    // The newer load is the one kept; nothing loads again.
+    // The newer resolved module is the one kept; nothing loads again.
     await expect(get()).resolves.toEqual({ value: 5 });
     expect(load).toHaveBeenCalledTimes(2);
   });
