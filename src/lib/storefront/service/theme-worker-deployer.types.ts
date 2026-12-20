@@ -1,3 +1,4 @@
+import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import type { ThemeWorkerDeploymentPlan } from "./theme-worker-deployment-plan";
 
 export type ThemeWorkerDeploymentRequest = Readonly<{
@@ -7,6 +8,13 @@ export type ThemeWorkerDeploymentRequest = Readonly<{
   storefrontId: string;
   releaseId: string;
   themeBuildId: string;
+  /**
+   * Already-loaded canonical build manifest (`build.manifestJson`), when the
+   * caller holds it, so API deployers can reuse sealed SHA-256 digests without
+   * an extra R2 read and without modifying historical `ThemeWorkerDeploymentPlan`
+   * snapshots.
+   */
+  manifest?: CanonicalThemeBuildManifest;
 }>;
 
 export type ThemeWorkerDeploymentFailureReason =

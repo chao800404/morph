@@ -120,3 +120,38 @@ describe("the release/Worker build match switch in the deployer", () => {
     expect(optionOf()).toBe(false);
   });
 });
+
+describe("the direct upload deployer switch", () => {
+  it("stays on sandbox-wrangler unless MORPH_DIRECT_UPLOAD_DEPLOY=1", () => {
+    setEnv(FULL);
+    expect(createServerThemeWorkerDeployer().kind).toBe("sandbox-wrangler");
+    setEnv({ ...FULL, MORPH_DIRECT_UPLOAD_DEPLOY: "0" });
+    expect(createServerThemeWorkerDeployer().kind).toBe("sandbox-wrangler");
+  });
+
+  it("uses cloudflare-api without requiring Sandbox when MORPH_DIRECT_UPLOAD_DEPLOY=1", () => {
+    setEnv({
+      R2_BUCKET: {},
+      CLOUDFLARE_API_TOKEN: "token",
+      CLOUDFLARE_ACCOUNT_ID: "account",
+      MORPH_DIRECT_UPLOAD_DEPLOY: "1",
+    });
+    expect(createServerThemeWorkerDeployer().kind).toBe("cloudflare-api");
+  });
+
+  it("fails closed when R2_BUCKET or credentials are missing with MORPH_DIRECT_UPLOAD_DEPLOY=1", () => {
+    for (const missing of ["R2_BUCKET", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"]) {
+      const envConfig: Record<string, unknown> = {
+        R2_BUCKET: {},
+        CLOUDFLARE_API_TOKEN: "token",
+        CLOUDFLARE_ACCOUNT_ID: "account",
+        MORPH_DIRECT_UPLOAD_DEPLOY: "1",
+      };
+      delete envConfig[missing];
+      setEnv(envConfig);
+      expect(createServerThemeWorkerDeployer().kind, `missing ${missing}`).toBe(
+        "unavailable",
+      );
+    }
+  });
+});
