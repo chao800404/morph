@@ -2826,6 +2826,33 @@ if (channel) {
     if (gesture) endGesture();
   });
 
+  // Report trusted human interaction inside the iframe to the editor's idle
+  // guard (mirrors PREVIEW_IDLE_ACTIVITY_THROTTLE_MS). Animations,
+  // programmatic scroll, HMR, polling, and heartbeats are never reported.
+  const USER_ACTIVITY_THROTTLE_MS = 10_000;
+  let lastUserActivitySentAt = 0;
+  const reportUserActivity = (event: Event) => {
+    if (!event.isTrusted) return;
+    const now = Date.now();
+    if (
+      lastUserActivitySentAt !== 0 &&
+      now - lastUserActivitySentAt < USER_ACTIVITY_THROTTLE_MS
+    ) {
+      return;
+    }
+    lastUserActivitySentAt = now;
+    postPreviewToEditorMessage(
+      { type: "morph:storefront-preview-user-activity" },
+      channel,
+    );
+  };
+  for (const eventName of ["pointerdown", "keydown", "touchstart", "wheel"]) {
+    window.addEventListener(eventName, reportUserActivity, {
+      capture: true,
+      passive: true,
+    });
+  }
+
   window.addEventListener("keydown", (event) => {
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "z") {
       return;

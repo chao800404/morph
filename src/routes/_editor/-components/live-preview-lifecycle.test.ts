@@ -1211,3 +1211,98 @@ describe("when a route change's wait for the kept frame's reload runs out", () =
     expect(decide(recoveredAfter.state, recoveredAfter)).toBe("reconnect");
   });
 });
+
+describe("paused for idle protection", () => {
+  const ready = run([
+    { type: "server-ready", key: "preview-1" },
+    { type: "frame-ready", key: "preview-1" },
+    { type: "source-confirmed", key: "preview-1", at: 1_000 },
+  ]);
+
+  it("moves to paused, clears the frame key and pending route change, and ignores all stale events", () => {
+    const withRouteChange = reduceLivePreviewLifecycle(ready, {
+      type: "route-change",
+    });
+    const paused = reduceLivePreviewLifecycle(withRouteChange, {
+      type: "pause",
+      reason: "background-idle",
+    } as LivePreviewLifecycleEvent);
+    expect(paused).toMatchObject({
+      phase: "paused",
+      key: null,
+      readySequence: 0,
+      readySince: null,
+      message: null,
+      compileFailure: null,
+      routeChangePending: false,
+    });
+    expect(livePreviewLifecycleLabel(paused.phase)).toBeNull();
+
+    const staleEvents: LivePreviewLifecycleEvent[] = [
+      { type: "manual-recovery" },
+      { type: "server-ready", key: "preview-1" },
+      { type: "server-ready", key: "preview-2" },
+      { type: "server-failed", message: "Down" },
+      { type: "frame-signal", key: "preview-1" },
+      { type: "frame-ready", key: "preview-1" },
+      { type: "source-confirmed", key: "preview-1", at: 2_000 },
+      { type: "source-failed", key: "preview-1", message: "Err" },
+      { type: "automatic-recovery", key: "preview-1", message: "Gone", at: 2_000 },
+      { type: "frame-interrupted", key: "preview-1", message: "Cut", at: 2_000 },
+      {
+        type: "frame-compile-failed",
+        key: "preview-1",
+        failure: { files: ["a.tsx"], source: { "a.tsx": "x" }, paths: ["a.tsx"] },
+      },
+      { type: "recovery-request-finished", recoveryId: paused.recoveryId },
+      { type: "route-change" },
+      {
+        type: "route-change-finished",
+        id: withRouteChange.routeChangeId,
+        reused: false,
+      },
+    ];
+    for (const event of staleEvents) {
+      expect(reduceLivePreviewLifecycle(paused, event), event.type).toBe(paused);
+    }
+
+    // Re-pausing while already paused is a no-op.
+    expect(
+      reduceLivePreviewLifecycle(paused, {
+        type: "pause",
+        reason: "foreground-idle",
+      } as LivePreviewLifecycleEvent),
+    ).toBe(paused);
+  });
+
+  it("resumes once into reconnecting with a fresh recoveryId and reset attempt budget", () => {
+    const paused = reduceLivePreviewLifecycle(ready, {
+      type: "pause",
+      reason: "foreground-idle",
+    } as LivePreviewLifecycleEvent);
+    const resumed = reduceLivePreviewLifecycle(paused, {
+      type: "resume",
+    } as LivePreviewLifecycleEvent);
+    expect(resumed).toMatchObject({
+      phase: "reconnecting",
+      key: null,
+      readySequence: 0,
+      readySince: null,
+      automaticRecoveryAttempts: 0,
+      recoveryId: paused.recoveryId + 1,
+      message: null,
+      routeChangePending: false,
+    });
+    // Calling resume when not paused is a no-op.
+    expect(
+      reduceLivePreviewLifecycle(resumed, {
+        type: "resume",
+      } as LivePreviewLifecycleEvent),
+    ).toBe(resumed);
+    expect(
+      reduceLivePreviewLifecycle(ready, {
+        type: "resume",
+      } as LivePreviewLifecycleEvent),
+    ).toBe(ready);
+  });
+});

@@ -824,6 +824,14 @@ export type PreviewToEditorMessage =
       direction: "undo" | "redo";
     }
   | {
+      /**
+       * Trusted human interaction inside the preview iframe, throttled by the
+       * bridge. Never sent for animations, programmatic scroll, HMR, polling,
+       * or heartbeats.
+       */
+      type: "morph:storefront-preview-user-activity";
+    }
+  | {
       type: "morph:storefront-preview-size";
       height: number;
       /** Echoes the request whose route/source layout was measured. */
@@ -2012,6 +2020,8 @@ export function parsePreviewToEditorMessage(
       return value.direction === "undo" || value.direction === "redo"
         ? { type: value.type, direction: value.direction }
         : null;
+    case "morph:storefront-preview-user-activity":
+      return { type: value.type };
     case "morph:storefront-preview-pin-sample": {
       const { frameNavigationEpoch, requestId, documentY, scrollHeight, hit } = value;
       return isSafeRevision(frameNavigationEpoch) && isSafeRevision(requestId) &&
