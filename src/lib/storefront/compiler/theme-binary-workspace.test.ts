@@ -331,4 +331,93 @@ describe("materialising into a writer that takes several files to a call", () =>
     ).rejects.toThrow(/^SANDBOX_FILE_NOT_WRITTEN: /);
     expect(box.commands.at(-1)).toBe("rm -rf '/tmp/morph-parts'");
   });
+
+  it("reads small binary files concurrently up to maxBinaryConcurrency within binaryByteBudget", async () => {
+    const binaries = Array.from({ length: 8 }, (_, index) => {
+      const bytes = bytesOf(index);
+      return {
+        bytes,
+        file: image(
+          `/workspace/public/images/s-${index}.png`,
+          sha(bytes),
+          bytes.byteLength,
+        ),
+      };
+    });
+    const byDigest = new Map(
+      binaries.map((entry) => [sha(entry.bytes), entry.bytes]),
+    );
+    const box = bulkWriter();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const pending = materializeThemeSandboxWorkspace(
+      box.writer,
+      binaries.map((entry) => entry.file),
+      {
+        binaryByteBudget: 12 * 1024 * 1024,
+        maxBinaryConcurrency: 6,
+        loadBinary: async (ref) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          if (maxInFlight === 6) release();
+          await gate;
+          try {
+            return byDigest.get(ref.digest)!;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      },
+    );
+    await Promise.race([
+      gate,
+      new Promise<void>((_, reject) =>
+        setTimeout(() => reject(new Error(`Expected 6 concurrent loads, got ${maxInFlight}`)), 1000),
+      ),
+    ]);
+    await pending;
+    expect(maxInFlight).toBe(6);
+  });
+
+  it("keeps large binary files serial when two would exceed binaryByteBudget", async () => {
+    const size = 8 * 1024 * 1024;
+    const makeLarge = (fill: number) => {
+      const bytes = new Uint8Array(size).fill(fill);
+      bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      return { bytes, digest: sha(bytes) };
+    };
+    const first = makeLarge(1);
+    const second = makeLarge(2);
+    const box = bulkWriter();
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    await materializeThemeSandboxWorkspace(
+      box.writer,
+      [
+        image("/workspace/public/a.bin", first.digest, size),
+        image("/workspace/public/b.bin", second.digest, size),
+      ],
+      {
+        binaryByteBudget: 12 * 1024 * 1024,
+        maxBinaryConcurrency: 6,
+        loadBinary: async (ref) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          try {
+            return ref.digest === first.digest ? first.bytes : second.bytes;
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      },
+    );
+    expect(maxInFlight).toBe(1);
+  });
 });
