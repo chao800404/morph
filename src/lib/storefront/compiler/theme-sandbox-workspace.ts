@@ -1572,6 +1572,13 @@ export type MaterializeThemeWorkspaceOptions = Readonly<{
   /** Required whenever the plan holds a binary file. */
   loadBinary?: ThemeWorkspaceBinaryLoader;
   /**
+   * Optional total byte budget for concurrent binary loads into a bulk writer.
+   * When omitted, concurrency stays fixed at `WORKSPACE_BINARY_CONCURRENCY`.
+   */
+  binaryByteBudget?: number;
+  /** Maximum concurrent binary loads when `binaryByteBudget` is set. */
+  maxBinaryConcurrency?: number;
+  /**
    * Told how many binary files are held each time that changes — from the
    * start of a load to the end of its write. For proving the bound, not for
    * behaviour.
@@ -1656,34 +1663,80 @@ export async function materializeThemeSandboxWorkspace(
       for (const file of textFiles) await bulk.write(file);
       let held = 0;
       let turn: Promise<void> = Promise.resolve();
-      await runWithConcurrency(
-        binaryFiles,
-        WORKSPACE_BINARY_CONCURRENCY,
-        async (file) => {
-          held += 1;
-          options.onBinaryHeld?.(held);
-          try {
-            const bytes = await options.loadBinary!(file.binary, file.path);
-            if (bytes.byteLength !== file.binary.sizeBytes) {
-              throw new Error(
-                `BINARY_SIZE_MISMATCH: "${file.path}" read ${bytes.byteLength} bytes, expected ${file.binary.sizeBytes}.`,
-              );
-            }
-            const mine = turn.then(() =>
-              bulk.write({
-                path: file.path,
-                content: bytes,
-                sha256: file.binary.digest,
-              }),
+      const loadAndWrite = async (file: (typeof binaryFiles)[number]) => {
+        held += 1;
+        options.onBinaryHeld?.(held);
+        try {
+          const bytes = await options.loadBinary!(file.binary, file.path);
+          if (bytes.byteLength !== file.binary.sizeBytes) {
+            throw new Error(
+              `BINARY_SIZE_MISMATCH: "${file.path}" read ${bytes.byteLength} bytes, expected ${file.binary.sizeBytes}.`,
             );
-            turn = mine.catch(() => undefined);
-            await mine;
-          } finally {
-            held -= 1;
-            options.onBinaryHeld?.(held);
           }
-        },
-      );
+          const mine = turn.then(() =>
+            bulk.write({
+              path: file.path,
+              content: bytes,
+              sha256: file.binary.digest,
+            }),
+          );
+          turn = mine.catch(() => undefined);
+          await mine;
+        } finally {
+          held -= 1;
+          options.onBinaryHeld?.(held);
+        }
+      };
+      if (options.binaryByteBudget === undefined) {
+        await runWithConcurrency(
+          binaryFiles,
+          WORKSPACE_BINARY_CONCURRENCY,
+          loadAndWrite,
+        );
+      } else {
+        const byteBudget = Math.max(1, options.binaryByteBudget);
+        const maxConcurrency = Math.max(
+          1,
+          Math.floor(
+            options.maxBinaryConcurrency ?? WORKSPACE_BINARY_CONCURRENCY,
+          ),
+        );
+        let nextIndex = 0;
+        let inFlightCount = 0;
+        let inFlightBytes = 0;
+        let failed: { error: unknown } | undefined;
+        await new Promise<void>((resolve, reject) => {
+          const pump = () => {
+            while (
+              !failed &&
+              nextIndex < binaryFiles.length &&
+              inFlightCount < maxConcurrency &&
+              (inFlightCount === 0 ||
+                inFlightBytes + binaryFiles[nextIndex]!.binary.sizeBytes <=
+                  byteBudget)
+            ) {
+              const file = binaryFiles[nextIndex]!;
+              nextIndex += 1;
+              inFlightCount += 1;
+              inFlightBytes += file.binary.sizeBytes;
+              void loadAndWrite(file)
+                .catch((error: unknown) => {
+                  if (!failed) failed = { error };
+                })
+                .finally(() => {
+                  inFlightCount -= 1;
+                  inFlightBytes -= file.binary.sizeBytes;
+                  pump();
+                });
+            }
+            if (inFlightCount === 0) {
+              if (failed) reject(failed.error);
+              else resolve();
+            }
+          };
+          pump();
+        });
+      }
       await bulk.flush();
     } finally {
       await bulk.close();

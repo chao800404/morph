@@ -1543,3 +1543,99 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     expect(ids).toEqual([]);
   });
 });
+
+describe("concurrent dependency archive restore", () => {
+  it("reads and writes multiple archive parts concurrently and verifies sha256 in a single pass before untar", async () => {
+    const parts = Array.from({ length: 6 }, (_, index) =>
+      new Uint8Array(Buffer.from(`part-${index}-payload`)),
+    );
+    const whole = new Uint8Array(Buffer.concat(parts));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const base = memoryDependencyArchiveStore();
+    const store: ThemeDependencyArchiveStore = {
+      ...base,
+      async readManifest() {
+        return {
+          etag: "etag-1",
+          manifest: {
+            format: 1,
+            installKey: INSTALL.installKey,
+            sha256: sha(whole),
+            sizeBytes: whole.byteLength,
+            parts: parts.map((bytes) => ({
+              sha256: sha(bytes),
+              sizeBytes: bytes.byteLength,
+            })),
+          },
+        };
+      },
+      async readPart(_installKey, index) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        try {
+          return parts[index]!;
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    };
+    const { session, calls, written } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store,
+      addLog: () => {},
+    });
+    expect(result).toEqual({ ok: true, source: "archive" });
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+    expect(written.size).toBe(6);
+    const unpackCall = calls.find((c) => c.command.includes("tar -xzf"));
+    expect(unpackCall).toBeDefined();
+    expect(unpackCall!.command).toContain("tee .archive.tgz | sha256sum");
+    expect(unpackCall!.command.indexOf(sha(whole))).toBeLessThan(
+      unpackCall!.command.indexOf("tar -xzf .archive.tgz"),
+    );
+  });
+
+  it("refuses a corrupted part digest without unpacking", async () => {
+    const parts = Array.from({ length: 4 }, (_, index) =>
+      new Uint8Array(Buffer.from(`part-${index}-payload`)),
+    );
+    const whole = new Uint8Array(Buffer.concat(parts));
+    const store: ThemeDependencyArchiveStore = {
+      ...memoryDependencyArchiveStore(),
+      async readManifest() {
+        return {
+          etag: "etag-1",
+          manifest: {
+            format: 1,
+            installKey: INSTALL.installKey,
+            sha256: sha(whole),
+            sizeBytes: whole.byteLength,
+            parts: parts.map((bytes) => ({
+              sha256: sha(bytes),
+              sizeBytes: bytes.byteLength,
+            })),
+          },
+        };
+      },
+      async readPart(_installKey, index) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return index === 1 ? new Uint8Array(Buffer.from("corrupted-part-data")) : parts[index]!;
+      },
+    };
+    const { session, calls } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store,
+      addLog: () => {},
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      code: "THEME_DEPS_INTEGRITY_MISMATCH",
+    });
+    expect(calls.some((c) => c.command.includes("tar -xzf"))).toBe(false);
+  });
+});
