@@ -14,22 +14,24 @@
  * Only the module is kept — never anything read from a request, `env` or a
  * routing decision. Callers still read those per request.
  *
- * Concurrent callers share one load. A failed load is not kept, so the next
- * call tries again; the failure clears only its own load, never one that
- * replaced it.
+ * Concurrent callers do not share an in-flight Promise. In Cloudflare
+ * workerd with `handle_cross_request_promise_resolution`, a Promise created by
+ * one request can only settle inside that request; sharing a pending Promise
+ * across requests drops its settlement if the creating request ends or is
+ * canceled, throwing Error 1101 on later requests. Only the resolved module
+ * value is kept, and a failed load is not kept so the next call tries again.
  *
  * Nothing is kept across a hot update: Vite re-runs the Worker entry when a
  * module it imports changes, and the entry creates its loaders afresh.
  */
 export function keepImport<T>(load: () => Promise<T>): () => Promise<T> {
-  let kept: Promise<T> | undefined;
-  return () => {
-    if (kept) return kept;
-    const attempt = load();
-    kept = attempt;
-    attempt.catch(() => {
-      if (kept === attempt) kept = undefined;
-    });
-    return attempt;
+  let settled = false;
+  let kept: T | undefined;
+  return async () => {
+    if (settled) return kept as T;
+    const mod = await load();
+    kept = mod;
+    settled = true;
+    return mod;
   };
 }
