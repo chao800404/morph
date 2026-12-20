@@ -22,6 +22,8 @@ export type EditorSaveState =
   | "saving"
   /** Refused because the document moved; the edit is kept for a rebase. */
   | "out-of-date"
+  /** Browser is offline while edits remain unsent or failed. */
+  | "offline"
   | "failed";
 
 export function resolveEditorSaveState(facts: {
@@ -29,9 +31,11 @@ export function resolveEditorSaveState(facts: {
   outOfDate: boolean;
   failed: boolean;
   unsaved: boolean;
+  offline?: boolean;
 }): EditorSaveState {
   if (facts.saving) return "saving";
   if (facts.outOfDate) return "out-of-date";
+  if (facts.offline && (facts.failed || facts.unsaved)) return "offline";
   if (facts.failed) return "failed";
   if (facts.unsaved) return "unsaved";
   return "saved";
@@ -53,6 +57,8 @@ export function editorSaveStatusLabel(args: {
       // Not "Save failed": the author's edit is intact, and the word next to
       // it says what happened to it.
       return "Out of date";
+    case "offline":
+      return "Offline";
     case "failed":
       return args.failure
         ? `Save failed: ${args.failure.slice(0, 30)}…`

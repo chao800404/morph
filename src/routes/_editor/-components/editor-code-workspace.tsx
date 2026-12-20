@@ -1,3 +1,9 @@
+import {
+  clearLocalCodeDraft,
+  loadLocalCodeDrafts,
+  reconcileLocalCodeDrafts,
+  saveLocalCodeDraft,
+} from "@/lib/storefront/editor/editor-local-draft-storage";
 import { EditorStartPages } from "./editor-start-pages";
 import {
   planDropMoves,
@@ -650,6 +656,9 @@ const EditorCodeWorkspaceContent = forwardRef<
   );
   const markWorkspaceSaved = useThemeWorkspaceStore((state) => state.markSaved);
   const markWorkspaceError = useThemeWorkspaceStore((state) => state.markError);
+  const markWorkspaceConflict = useThemeWorkspaceStore(
+    (state) => state.markConflict,
+  );
   const discardWorkspaceLocal = useThemeWorkspaceStore(
     (state) => state.discardLocalChanges,
   );
@@ -767,6 +776,10 @@ const EditorCodeWorkspaceContent = forwardRef<
   const draftContentsRef = useRef<Record<string, string>>({});
   const draftDirtyRef = useRef<Record<string, boolean>>({});
   const draftRevisionRef = useRef<Record<string, number>>({});
+  const localDraftTimersRef = useRef<
+    Map<string, ReturnType<typeof setTimeout>>
+  >(new Map());
+  const restoredLocalDraftsScopeRef = useRef<string | null>(null);
   /**
    * Files the author typed in, here, since their last own save landed or
    * their draft was dropped; see `onSaveFile`'s `codeEdit`.
@@ -1480,6 +1493,12 @@ const EditorCodeWorkspaceContent = forwardRef<
         draftDirtyRef.current[saved.path] = false;
         // What the author typed is saved, and nothing newer is waiting.
         authorEditedPathsRef.current.delete(saved.path);
+        const draftTimer = localDraftTimersRef.current.get(saved.path);
+        if (draftTimer) {
+          clearTimeout(draftTimer);
+          localDraftTimersRef.current.delete(saved.path);
+        }
+        void clearLocalCodeDraft(storefrontId, themeId, saved.path);
       } else if (draft === "dirty") {
         draftDirtyRef.current[saved.path] = true;
       }
@@ -3041,6 +3060,31 @@ const EditorCodeWorkspaceContent = forwardRef<
     if (previewDraftTimerRef.current) {
       clearTimeout(previewDraftTimerRef.current);
     }
+    const existingLocalDraftTimer = localDraftTimersRef.current.get(path);
+    if (existingLocalDraftTimer) {
+      clearTimeout(existingLocalDraftTimer);
+      localDraftTimersRef.current.delete(path);
+    }
+    if (isDirty) {
+      const baseVersion =
+        files.find((file) => file.path === path)?.version ?? null;
+      localDraftTimersRef.current.set(
+        path,
+        setTimeout(() => {
+          localDraftTimersRef.current.delete(path);
+          void saveLocalCodeDraft({
+            storefrontId,
+            themeId,
+            path,
+            content: value,
+            baseGeneration: baseVersion,
+            savedAt: Date.now(),
+          });
+        }, 300),
+      );
+    } else {
+      void clearLocalCodeDraft(storefrontId, themeId, path);
+    }
     previewDraftTimerRef.current = setTimeout(() => {
       previewDraftTimerRef.current = null;
       onPreviewFilesChange?.(
@@ -3096,6 +3140,10 @@ const EditorCodeWorkspaceContent = forwardRef<
         clearTimeout(timer);
       }
       autoSaveTimersRef.current.clear();
+      for (const timer of localDraftTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      localDraftTimersRef.current.clear();
     },
     [],
   );
@@ -3126,11 +3174,100 @@ const EditorCodeWorkspaceContent = forwardRef<
         });
         if (draft !== "untouched") {
           draftDirtyRef.current[write.path] = draft === "dirty";
+          if (draft === "clean") {
+            const draftTimer = localDraftTimersRef.current.get(write.path);
+            if (draftTimer) {
+              clearTimeout(draftTimer);
+              localDraftTimersRef.current.delete(write.path);
+            }
+            void clearLocalCodeDraft(storefrontId, themeId, write.path);
+          }
         }
       }
       syncCombinedDirtyPaths(state.getDirtyFiles(workspaceScope));
     });
-  }, [syncCombinedDirtyPaths, workspaceScope]);
+  }, [storefrontId, syncCombinedDirtyPaths, themeId, workspaceScope]);
+
+  useEffect(() => {
+    const scopeKey = `${storefrontId}:${themeId}`;
+    if (
+      sourceFiles.length === 0 ||
+      restoredLocalDraftsScopeRef.current === scopeKey
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void loadLocalCodeDrafts(storefrontId, themeId).then((drafts) => {
+      if (cancelled || restoredLocalDraftsScopeRef.current === scopeKey) return;
+      restoredLocalDraftsScopeRef.current = scopeKey;
+      if (drafts.length === 0) return;
+      const { toRestore, toConflict, toDiscard } = reconcileLocalCodeDrafts(
+        sourceFiles.map((file) => ({
+          path: file.path,
+          content: file.content,
+          version: file.version,
+        })),
+        drafts,
+      );
+      for (const draft of toDiscard) {
+        void clearLocalCodeDraft(storefrontId, themeId, draft.path);
+      }
+      const byPath = new Map(sourceFiles.map((file) => [file.path, file]));
+      for (const draft of toRestore) {
+        draftContentsRef.current[draft.path] = draft.content;
+        draftDirtyRef.current[draft.path] = true;
+        updateWorkspaceLocal(draft.path, draft.content, workspaceScope);
+      }
+      for (const { draft } of toConflict) {
+        const serverFile = byPath.get(draft.path);
+        if (!serverFile) continue;
+        draftContentsRef.current[draft.path] = draft.content;
+        draftDirtyRef.current[draft.path] = true;
+        updateWorkspaceLocal(draft.path, draft.content, workspaceScope);
+        markWorkspaceConflict(
+          draft.path,
+          {
+            kind: "modified",
+            remoteExists: true,
+            remoteFileId: serverFile.id,
+            remoteVersion: serverFile.version,
+            remoteContent: serverFile.content,
+          },
+          workspaceScope,
+        );
+      }
+      if (toRestore.length > 0 || toConflict.length > 0) {
+        syncCombinedDirtyPaths(
+          useThemeWorkspaceStore.getState().getDirtyFiles(workspaceScope),
+        );
+      }
+      if (toRestore.length > 0) {
+        toast.info(
+          toRestore.length === 1
+            ? `Restored unsaved local draft for ${toRestore[0]!.path}.`
+            : `Restored ${toRestore.length} unsaved local drafts.`,
+        );
+      }
+      if (toConflict.length > 0) {
+        toast.warning(
+          toConflict.length === 1
+            ? `Local draft for ${toConflict[0]!.draft.path} conflicts with a newer server version.`
+            : `${toConflict.length} local drafts conflict with newer server versions.`,
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    markWorkspaceConflict,
+    sourceFiles,
+    storefrontId,
+    syncCombinedDirtyPaths,
+    themeId,
+    updateWorkspaceLocal,
+    workspaceScope,
+  ]);
 
   const dirtyPathSet = useMemo(() => new Set(dirtyPaths), [dirtyPaths]);
 
