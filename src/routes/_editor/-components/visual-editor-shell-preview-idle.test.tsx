@@ -383,6 +383,8 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     expect(screen.getByTestId("preview-idle-paused").textContent).toContain(
       "預覽已暫停，點擊恢復",
     );
+    expect(screen.queryAllByText(/Preview syncing\./)).toHaveLength(0);
+    expect(screen.getAllByText("預覽已暫停，恢復預覽後即可編輯內容。").length).toBeGreaterThan(0);
     expect(frame()).toBeNull();
     expect(stopThemePreviewServer).not.toHaveBeenCalled();
 

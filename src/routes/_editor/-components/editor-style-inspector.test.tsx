@@ -402,10 +402,10 @@ describe("code-authored text content", () => {
       createdAt: "2026-08-25T00:00:00.000Z",
       updatedAt: "2026-08-25T00:00:00.000Z",
     };
-    render(
+    const view = (nn?: string) => (
       <EditorStyleInspector
         view="content"
-        section={baseSection("principles", { items: [] })}
+        section={baseSection("principles", { items: [], ...(nn === undefined ? {} : { nn }) })}
         themeFiles={[
           {
             ...themeFileBase,
@@ -443,9 +443,10 @@ describe("code-authored text content", () => {
         })}
         onPreviewSelectionField={onPreviewSelectionField}
         onPropsChange={onPropsChange}
-      />,
+      />
     );
 
+    const { rerender } = render(view());
     const field = screen.getByDisplayValue("t");
     fireEvent.input(field, { target: { value: "saved nn" } });
 
@@ -462,6 +463,13 @@ describe("code-authored text content", () => {
       },
       { skipPreviewSync: true, inputFieldPath: "nn" },
     );
+    // Acknowledged input leaves the native control dirty. A newer read
+    // must replace its displayed value before the next edit.
+    rerender(view("saved nn"));
+    onPropsChange.mockClear();
+    rerender(view("Saved by another tab"));
+    expect(screen.getByDisplayValue("Saved by another tab")).toBeTruthy();
+    expect(onPropsChange).not.toHaveBeenCalled();
   });
 
   it("shows declared code defaults when the custom parent section is selected", () => {

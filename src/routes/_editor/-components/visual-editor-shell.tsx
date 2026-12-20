@@ -11955,6 +11955,13 @@ export function VisualEditorShell({
   // Track foreground/background wall-clock idle time and pause only this tab's
   // preview iframe. Never stops or destroys the shared preview session.
   const isPreviewPaused = previewLifecycle.phase === "paused";
+  const presentationPausedReason = isPreviewPaused
+    ? "預覽已暫停，恢復預覽後即可編輯內容。"
+    : presentationCannotConfirm
+      ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
+      : frameShowsOtherPage
+        ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
+        : null;
   useEffect(() => {
     if (isPreviewPaused) return;
     const ensureState = (now: number) => {
@@ -26638,13 +26645,7 @@ export function VisualEditorShell({
               railPanel !== "pages" && railPanel !== "sections" && "hidden",
             )}
             documentPresentationReady={sectionPresentationReady}
-            documentPresentationPausedReason={
-              presentationCannotConfirm
-                ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
-                : frameShowsOtherPage
-                  ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
-                  : null
-            }
+            documentPresentationPausedReason={presentationPausedReason}
             context={routeBackedContext}
             search={search}
             onSearchChange={handleSectionsSearchChange}
@@ -27428,13 +27429,7 @@ export function VisualEditorShell({
           documentPresentationEstablished={
             sectionPresentationReady || isSectionPresentationPageEstablished()
           }
-          documentPresentationPausedReason={
-            presentationCannotConfirm
-              ? PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE
-              : frameShowsOtherPage
-                ? PREVIEW_OTHER_PAGE_PAUSED_MESSAGE
-                : null
-          }
+          documentPresentationPausedReason={presentationPausedReason}
           inspectorDocumentKey={inspectorDocumentKey}
           astroDesignNotice={astroDesignNotice}
           astroContent={astroInspectorContent}
