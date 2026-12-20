@@ -7893,7 +7893,9 @@ export function VisualEditorShell({
   const latestStyleRevisionRef = useRef(0);
   const latestAppliedStyleRevisionRef = useRef(0);
   const [monacoDirtyFiles, setMonacoDirtyFiles] = useState<string[]>([]);
-  const [isFlushingCodeChanges, setIsFlushingCodeChanges] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
   const editorCodeWorkspaceRef = useRef<EditorCodeWorkspaceHandle>(null);
   // The Command Palette opens the same Starter upgrade review as the notice,
   // also when no notice is shown.
@@ -14651,6 +14653,7 @@ export function VisualEditorShell({
       draftSaveState === "saving" ||
       Object.values(workspaceFiles).some((file) => file.saveState === "saving"),
     outOfDate: Object.keys(contentConflicts).length > 0,
+    offline: !isOnline,
     failed:
       draftSaveState === "error" ||
       contentWrites.failed ||
@@ -24620,37 +24623,63 @@ export function VisualEditorShell({
     syncPreviewSpacingOverlay,
   ]);
 
-  const handleSwitchToDesign = useCallback(async () => {
-    if (isFlushingCodeChanges) return;
-    // Switching modes would save Code drafts on the way; with a save
-    // unanswered that is not the author's call to make for them.
+  const onlineRetryStateRef = useRef({
+    hasPendingCode: false,
+    blocked: false,
+  });
+  onlineRetryStateRef.current = {
+    hasPendingCode:
+      monacoDirtyFiles.length > 0 ||
+      Object.values(workspaceFiles).some(
+        (file) => file.dirty || file.saveState === "error",
+      ),
+    blocked:
+      unconfirmedFiles.length > 0 ||
+      authPausedFiles.length > 0 ||
+      Object.values(workspaceFiles).some((file) => file.saveState === "conflict"),
+  };
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      const { hasPendingCode, blocked } = onlineRetryStateRef.current;
+      if (hasPendingCode && !blocked) {
+        void editorCodeWorkspaceRef.current?.flushPendingChanges();
+      }
+    };
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  const handleSwitchToDesign = useCallback(() => {
+    // Switching modes must never send a new write over an unanswered save.
     if (unconfirmedFiles.length > 0) {
       toast.error(UNCONFIRMED_SAVE_HOLD);
       return;
     }
-    if (monacoDirtyFiles.length > 0) {
-      setIsFlushingCodeChanges(true);
-      try {
-        const flushed =
-          (await editorCodeWorkspaceRef.current?.flushPendingChanges()) ??
-          false;
-        if (!flushed) {
-          toast.error(
-            "Design mode is waiting for Code changes to save. Resolve the save error and try again.",
-          );
-          return;
-        }
-      } finally {
-        setIsFlushingCodeChanges(false);
-      }
-    }
     switchToDesign();
-  }, [
-    isFlushingCodeChanges,
-    monacoDirtyFiles.length,
-    switchToDesign,
-    unconfirmedFiles.length,
-  ]);
+    if (monacoDirtyFiles.length > 0 && isOnline) {
+      void editorCodeWorkspaceRef.current
+        ?.flushPendingChanges()
+        .then((flushed) => {
+          if (!flushed) {
+            toast.error(
+              "Code changes could not be saved yet. Your draft is preserved.",
+            );
+          }
+        })
+        .catch(() => {
+          toast.error(
+            "Code changes could not be saved yet. Your draft is preserved.",
+          );
+        });
+    }
+  }, [isOnline, monacoDirtyFiles.length, switchToDesign, unconfirmedFiles.length]);
 
   useEffect(() => {
     if (!previewKey) return;
@@ -25657,11 +25686,9 @@ export function VisualEditorShell({
               size="sm"
               className="h-7 gap-1.5 px-3 text-xs font-medium"
               onClick={handleSwitchToDesign}
-              disabled={isFlushingCodeChanges}
-              aria-busy={isFlushingCodeChanges}
             >
               <Layout className="size-3.5" />
-              <span>{isFlushingCodeChanges ? "Saving…" : "Design"}</span>
+              <span>Design</span>
             </Button>
             <Button
               type="button"

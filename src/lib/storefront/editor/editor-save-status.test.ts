@@ -31,6 +31,32 @@ describe("resolveEditorSaveState", () => {
   it("is saved only when nothing is waiting, out or refused", () => {
     expect(resolveEditorSaveState(none)).toBe("saved");
   });
+
+  it("reports offline only when unsent or failed edits exist", () => {
+    expect(resolveEditorSaveState({ ...none, offline: true })).toBe("saved");
+    expect(
+      resolveEditorSaveState({ ...none, offline: true, unsaved: true }),
+    ).toBe("offline");
+    expect(
+      resolveEditorSaveState({ ...none, offline: true, failed: true }),
+    ).toBe("offline");
+    expect(
+      resolveEditorSaveState({
+        ...none,
+        offline: true,
+        saving: true,
+        unsaved: true,
+      }),
+    ).toBe("saving");
+    expect(
+      resolveEditorSaveState({
+        ...none,
+        offline: true,
+        outOfDate: true,
+        unsaved: true,
+      }),
+    ).toBe("out-of-date");
+  });
 });
 
 describe("editorSaveStatusLabel", () => {
@@ -48,6 +74,7 @@ describe("editorSaveStatusLabel", () => {
     // The bug: "Unpublished" stood beside an edit nothing had sent yet.
     expect(label("unsaved")).toBe("Unsaved");
     expect(label("saving")).toBe("Saving…");
+    expect(label("offline")).toBe("Offline");
     expect(label("failed")).toBe("Save failed");
     expect(label("out-of-date")).toBe("Out of date");
   });
