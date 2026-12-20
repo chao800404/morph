@@ -341,9 +341,12 @@ export function sandboxPackedWriter(
       let only: Uint8Array = new Uint8Array(0);
       let pieces = 0;
       try {
-        for await (const piece of storedArtifactChunks(file.body, partBytes)) {
+        // Size the allocation to this file. Otherwise up to 64 tiny streams
+        // can pin 64 full parts (192 MiB) while the pack is waiting.
+        const chunkBytes = Math.max(1, file.sizeBytes);
+        for await (const piece of storedArtifactChunks(file.body, chunkBytes)) {
           pieces += 1;
-          if (pieces > 1) throw wrongSize(`over ${partBytes} bytes`);
+          if (pieces > 1) throw wrongSize(`over ${file.sizeBytes} bytes`);
           only = piece;
         }
       } finally {
@@ -363,7 +366,7 @@ export function sandboxPackedWriter(
       }
       waiting.push({
         path: file.path,
-        bytes: only,
+        bytes: only.buffer.byteLength === only.byteLength ? only : new Uint8Array(only),
         ...(file.sha256 ? { sha256: file.sha256.toLowerCase() } : {}),
       });
       waitingBytes += only.byteLength;

@@ -151,6 +151,22 @@ describe("a stored artifact file, read without holding it", () => {
     ).toBeNull();
   });
 
+  it("keeps only the bytes of small streamed files waiting together for a pack", async () => {
+    const waiting: Uint8Array[] = [];
+    for (let i = 0; i < 64; i++) {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(1024));
+          controller.close();
+        },
+      });
+      for await (const piece of storedArtifactChunks(body, 64 * 1024)) {
+        waiting.push(piece);
+      }
+    }
+    expect(waiting.reduce((sum, piece) => sum + piece.buffer.byteLength, 0)).toBe(64 * 1024);
+  });
+
   it("cuts a body into pieces of one size", async () => {
     const source = patternBytes(1, 0, 10_000);
     const stream = new ReadableStream<Uint8Array>({
@@ -165,6 +181,7 @@ describe("a stored artifact file, read without holding it", () => {
     const joined: number[] = [];
     for await (const piece of storedArtifactChunks(stream, 4096)) {
       sizes.push(piece.byteLength);
+      expect(piece.buffer.byteLength).toBe(piece.byteLength);
       joined.push(...piece);
     }
     expect(sizes).toEqual([4096, 4096, 1808]);
