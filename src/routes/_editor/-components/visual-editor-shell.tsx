@@ -13523,6 +13523,7 @@ export function VisualEditorShell({
                 1,
               expectedSourceGeneration: currentGeneration,
               expectedDraftRevisionId: currentDraftId ?? undefined,
+              ...(verb === "publish" ? { retainNormalizedDraft: true } : {}),
             },
           }),
         ).catch(() => {

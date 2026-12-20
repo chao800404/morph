@@ -1926,6 +1926,7 @@ export const storefrontThemeDal = {
     expectedDraftGeneration: number;
     expectedSourceGeneration: number;
     expectedDraftRevisionId?: string;
+    retainNormalizedDraft?: boolean;
     createdBy: string;
   }) {
     const context = await this.findEditorContext(
@@ -1987,10 +1988,28 @@ export const storefrontThemeDal = {
       // Nothing is written, so the conditions the writer's guard would have
       // checked are checked here, with the same refusal: the draft generation
       // and revision above, and the source generation now.
-      if (
+      const carriedLayout =
         template.type === "layout" &&
-        template.draftRevisionId === template.publishedRevisionId
-      ) {
+        template.draftRevisionId === template.publishedRevisionId;
+      let unchanged = false;
+      if (!carriedLayout) {
+        const stored = typeof revision.document === "string"
+          ? JSON.parse(revision.document)
+          : revision.document;
+        document = normalizeDocumentRowIds(
+          storefrontPageDocumentSchema.parse(stored),
+          template.id,
+        ).value;
+        // Skip only an identical fork of an immutable seal. Unsealed drafts
+        // must still advance the writer's generation before publication.
+        unchanged =
+          data.retainNormalizedDraft === true &&
+          JSON.stringify(stored) === JSON.stringify(document) &&
+          (await storefrontContentPublicationDal.isRevisionReferenced(
+            data.expectedDraftRevisionId!,
+          ));
+      }
+      if (carriedLayout || unchanged) {
         const theme = await env.DATABASE.prepare(
           "SELECT source_generation AS generation FROM storefront_themes WHERE id = ?1 AND storefront_id = ?2 AND deleted_at IS NULL",
         )
@@ -2002,23 +2021,12 @@ export const storefrontThemeDal = {
           );
         }
         return {
-          document: template.document,
+          document,
           version: revision.version,
           draftRevisionId: data.expectedDraftRevisionId!,
           draftGeneration: template.draftGeneration,
         };
       }
-      // Prepare only the stored document, not source-derived editor structure.
-      // The caller supplies no replacement content. The normal writer below
-      // enforces source/draft CAS and forks publication-referenced revisions.
-      document = normalizeDocumentRowIds(
-        storefrontPageDocumentSchema.parse(
-          typeof revision.document === "string"
-            ? JSON.parse(revision.document)
-            : revision.document,
-        ),
-        template.id,
-      ).value;
     }
     return writeTemplateDocument({
       ...data,

@@ -347,7 +347,7 @@ export async function* storedArtifactChunks(
     return;
   }
   const reader = body.getReader();
-  let piece = new Uint8Array(chunkBytes);
+  let piece: Uint8Array | undefined;
   let filled = 0;
   try {
     for (;;) {
@@ -355,18 +355,20 @@ export async function* storedArtifactChunks(
       if (done) break;
       let offset = 0;
       while (offset < value.byteLength) {
+        piece ??= new Uint8Array(chunkBytes);
         const take = Math.min(chunkBytes - filled, value.byteLength - offset);
         piece.set(value.subarray(offset, offset + take), filled);
         filled += take;
         offset += take;
         if (filled === chunkBytes) {
           yield piece;
-          piece = new Uint8Array(chunkBytes);
+          piece = undefined;
           filled = 0;
         }
       }
     }
-    if (filled > 0) yield piece.subarray(0, filled);
+    // A pack can keep many tails alive. A subarray would pin a full part each.
+    if (piece && filled > 0) yield piece.slice(0, filled);
   } finally {
     reader.releaseLock();
   }

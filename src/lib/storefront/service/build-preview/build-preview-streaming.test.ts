@@ -332,16 +332,14 @@ function containerSession(meter: StorageMeter) {
       return result;
     },
     writeFile: sink.writeFile,
-    async startProcess(
-      command: string,
-      options?: { onOutput?: (stream: "stdout", data: string) => void },
-    ) {
+    async startProcess(command: string) {
       sink.commands.push(command);
-      queueMicrotask(() => {
-        running = true;
-        options?.onOutput?.("stdout", "Ready on http://0.0.0.0:8788");
-      });
-      return { id: "p1" };
+      return {
+        id: "p1",
+        async waitForPort() {
+          running = true;
+        },
+      };
     },
     async listProcesses() {
       return running

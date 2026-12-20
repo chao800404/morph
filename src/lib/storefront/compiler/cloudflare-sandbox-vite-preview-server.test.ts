@@ -93,8 +93,6 @@ type Harness = {
   destroyed: number;
   sleepAfter: Array<string | number>;
   waitedPorts: Array<{ port: number; path?: string }>;
-  emit: (line: string) => void;
-  exit: () => void;
 };
 
 function parseFenceCommand(
@@ -163,8 +161,6 @@ const createSession = (
   const sleepAfter: Array<string | number> = [];
   const waitedPorts: Array<{ port: number; path?: string }> = [];
   let destroyed = 0;
-  let onOutput: ((s: "stdout" | "stderr", d: string) => void) | undefined;
-  let onExit: ((code: number | null) => void) | undefined;
 
   // The container's disk, over the same map: `exec` applies a fenced request
   // with `applyFencedRequest` itself, the source the container runs.
@@ -259,7 +255,6 @@ const createSession = (
         };
         if (standing.ownership !== "owner") {
           gated.push(command);
-          queueMicrotask(() => options?.onExit?.(75));
           return {
             id: `gated-${gated.length}`,
             waitForPort: async () => {
@@ -271,16 +266,6 @@ const createSession = (
       commands.push(command);
       envs.push(options?.env);
       cwds.push(options?.cwd);
-      onOutput = options?.onOutput;
-      onExit = options?.onExit;
-      if (behaviour === "log-ready") {
-        queueMicrotask(() =>
-          onOutput?.("stdout", "  VITE v7.3.5  ready in 3118 ms\n"),
-        );
-      }
-      if (behaviour === "exit") {
-        queueMicrotask(() => onExit?.(1));
-      }
       return {
         id: "proc-1",
         ...(behaviour === "log-ready"
@@ -357,8 +342,6 @@ const createSession = (
     get destroyed() {
       return destroyed;
     },
-    emit: (line: string) => onOutput?.("stdout", line),
-    exit: () => onExit?.(1),
   } as Harness;
 };
 
@@ -849,11 +832,16 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     });
   });
 
-  it("falls back to the Vite log marker for providers without a port check", async () => {
+  it("fails cleanly without hanging when a provider lacks waitForPort", async () => {
     const harness = createSession("log-ready");
+    const result = await startWith(harness);
 
-    expect((await startWith(harness)).ok).toBe(true);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errorMessage).toContain("PREVIEW_SERVER_EXITED");
+    expect(result.logs.join("\n")).toContain("waitForPort");
     expect(harness.waitedPorts).toEqual([]);
+    expect(harness.killed).toEqual(["proc-1"]);
   });
 
   it("pins the port so the exposed URL cannot point at nothing", async () => {
@@ -1116,6 +1104,18 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     await startWith(harness, {}, { sleepAfter: "5m" });
 
     expect(harness.sleepAfter).toEqual(["5m"]);
+  });
+
+  it("does not attach streaming callbacks to startProcess so sleepAfter can expire", async () => {
+    const harness = createSession("ready");
+    const spy = vi.spyOn(harness.session, "startProcess");
+    const result = await startWith(harness);
+
+    expect(result.ok).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    const options = spy.mock.calls[0]?.[1] as Record<string, unknown> | undefined;
+    expect(options?.onOutput).toBeUndefined();
+    expect(options?.onExit).toBeUndefined();
   });
 
   it("revokes the URL before it stops supervising the process", async () => {
@@ -4138,7 +4138,6 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       type Proc = {
         id: string;
         command: string;
-        onExit?: (code: number | null) => void;
         running: boolean;
       };
       const procs: Proc[] = [];
@@ -4153,7 +4152,6 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
         const proc = procs.find((entry) => entry.id === id && entry.running);
         if (proc) {
           proc.running = false;
-          queueMicrotask(() => proc.onExit?.(143));
         }
       });
       const exited = (id: string) => ({
@@ -4166,15 +4164,11 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       override(
         s.harness,
         "startProcess",
-        async (
-          command: string,
-          options?: { onExit?: (code: number | null) => void },
-        ) => {
+        async (command: string) => {
           // The shell exists, and is listed, from here on.
           const proc: Proc = {
             id: `proc-${procs.length + 1}`,
             command,
-            onExit: options?.onExit,
             running: true,
           };
           procs.push(proc);
@@ -4183,7 +4177,6 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
             const run = await exec(`node ${gate[1]} ${gate[2]}`);
             if (JSON.parse(run.stdout).ownership !== "owner") {
               proc.running = false;
-              queueMicrotask(() => options?.onExit?.(75));
               return exited(proc.id);
             }
             // The gate passed and released the lock; no exec yet.

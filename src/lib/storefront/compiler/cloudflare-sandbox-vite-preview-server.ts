@@ -182,9 +182,6 @@ function isPreviewViteCommand(command: string | undefined): boolean {
   );
 }
 
-/** Line Vite prints once it can serve requests. Kept as a compatibility path. */
-const READY_MARKER = "ready in";
-
 export type PreviewServerProcess = Readonly<{
   id?: string;
   /**
@@ -263,13 +260,17 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
       path: string,
       options?: { encoding?: string },
     ): Promise<{ content?: unknown } | string>;
+    /**
+     * Never pass `onOutput` or `onExit`: `@cloudflare/sandbox` opens an
+     * uncancellable `streamProcessLogs` RPC stream when either is set, keeping
+     * `ContainerControlClient` busy and `inflightRequests > 0` for the life of
+     * the dev server so `sleepAfter` can never expire.
+     */
     startProcess(
       command: string,
       options?: {
         env?: Record<string, string>;
         cwd?: string;
-        onOutput?: (stream: "stdout" | "stderr", data: string) => void;
-        onExit?: (code: number | null) => void;
       },
     ): Promise<PreviewServerProcess>;
     exposePort(
@@ -3882,10 +3883,6 @@ export class CloudflareSandboxVitePreviewServer {
       }
 
       const startedAt = Date.now();
-      let resolveLogOrExit: (value: "ready" | "exited") => void;
-      const logOrExit = new Promise<"ready" | "exited">((resolve) => {
-        resolveLogOrExit = resolve;
-      });
 
       observation.vite = {
         action: restartAfterGate
@@ -3997,16 +3994,12 @@ export class CloudflareSandboxVitePreviewServer {
             ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),
           },
           ...(launchedDevServer ? { cwd: prepared.workspaceRoot } : {}),
-          onOutput: (_stream, data) => {
-            addLog(data);
-            if (data.includes(READY_MARKER)) resolveLogOrExit("ready");
-          },
-          onExit: () => resolveLogOrExit("exited"),
         },
       );
 
-      // The port check (`waitUntilServing`), or for older providers the
-      // output marker.
+      // Readiness is checked via `waitForPort` (`waitUntilServing`) without
+      // attaching `onOutput`/`onExit` streaming callbacks. Failure diagnostics
+      // read logs on demand via `getProcessLogs`.
       observation.vite.processId = process.id ?? null;
       const portReady = waitUntilServing(process);
       // A server started because a route check failed has the ready limit
@@ -4019,10 +4012,14 @@ export class CloudflareSandboxVitePreviewServer {
           )
         : limits.readyTimeoutMs;
       if (restartAfterGate) observation.vite.readyWaitMs = readyWaitMs;
-      const outcome = await withReadyTimeout(
-        portReady ? Promise.race([portReady, logOrExit]) : logOrExit,
-        readyWaitMs,
-      );
+      if (!portReady) {
+        addLog(
+          "Preview server provider does not support waitForPort readiness checks.",
+        );
+      }
+      const outcome = portReady
+        ? await withReadyTimeout(portReady, readyWaitMs)
+        : ("exited" as const);
       if (outcome !== "ready") {
         await explainNotServing(process.id, process, outcome);
         const closed = await failClosed(`vite-${outcome}`);
