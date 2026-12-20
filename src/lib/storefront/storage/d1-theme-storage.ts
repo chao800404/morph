@@ -1166,6 +1166,45 @@ async function materializeR2SourceRevision(
   return { ...revision, snapshot };
 }
 
+/**
+ * For the editor's unpublished-change indicator only. Binary comparisons
+ * use the recorded digest. Reuse current text only when it hashes to the
+ * published bytes. Fetch the original for changed or deleted text, so undo
+ * and unsaved edits still compare against the published document.
+ */
+async function publishedComparison(
+  revision: StorefrontThemeRevisionDTO,
+  manifest: ThemeSourceRevisionManifest,
+  blobStore: ThemeSourceBlobStore,
+  current: ReadonlyMap<string, string>,
+): Promise<StorefrontThemeRevisionDTO> {
+  validateManifest(manifest);
+  const files = new Map<string, StorefrontThemeRevisionDTO["snapshot"][number]>();
+  const missing: typeof manifest.files[number][] = [];
+  for (const file of manifest.files) {
+    const { path, mimeType, isEntry, digest, sizeBytes } = file;
+    if (file.encoding === "binary") {
+      files.set(path, { path, mimeType, isEntry, encoding: "binary", blobDigest: digest, sizeBytes });
+      continue;
+    }
+    const content = current.get(path);
+    if (content !== undefined && calculateThemeSourceSha256(content) === digest &&
+        new TextEncoder().encode(content).byteLength === sizeBytes) {
+      files.set(path, { path, mimeType, isEntry, content });
+    } else {
+      missing.push(file);
+    }
+  }
+  if (missing.length) {
+    const original = await materializeR2SourceRevision(
+      { ...revision, sourceManifest: { ...manifest, files: missing } },
+      blobStore,
+    );
+    for (const file of original.snapshot) files.set(file.path, file);
+  }
+  return { ...revision, snapshot: manifest.files.map(({ path }) => files.get(path)!) };
+}
+
 export type D1ThemeRevisionStoreOptions = {
   blobStore?: ThemeSourceBlobStore;
 };
@@ -1363,7 +1402,7 @@ export function createD1ThemeRevisionStore(
      * against an empty snapshot every file reads as newly added — which left
      * Publish enabled on a store where nothing had changed.
      */
-    async getLatestPublishedRevision(storefrontId, themeId) {
+    async getLatestPublishedRevision(storefrontId, themeId, options) {
       const revision = await storefrontThemeFileDal.getLatestPublishedRevision(
         storefrontId,
         themeId,
@@ -1373,6 +1412,9 @@ export function createD1ThemeRevisionStore(
         throw new Error(
           "R2_BUCKET_UNAVAILABLE: This source revision references immutable R2 blobs, but the source blob storage binding is not configured.",
         );
+      }
+      if (options) {
+        return publishedComparison(revision, revision.sourceManifest, blobStore, options.compareWith);
       }
       return materializeR2SourceRevision(revision, blobStore);
     },

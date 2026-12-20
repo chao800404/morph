@@ -2316,6 +2316,7 @@ export const storefrontThemeDal = {
       ? await db
           .select({
             id: storefrontReleases.id,
+            metadata: storefrontReleases.metadata,
             sourceRevisionId: storefrontReleases.sourceRevisionId,
             themeBuildId: storefrontReleases.themeBuildId,
             // Carried so the editor can tell whether this release's artifact
@@ -2505,6 +2506,12 @@ export const storefrontThemeDal = {
                 id: activeRelease.id,
                 sourceRevisionId: activeRelease.sourceRevisionId,
                 themeBuildId: activeRelease.themeBuildId,
+                // Activation can survive an interrupted Worker upload. Allow
+                // the normal publish path to retry without manufacturing edits.
+                ...(readDeployedThemeBuildId(activeRelease.metadata) !== activeRelease.themeBuildId &&
+                activeRelease.metadata?.activatedReleaseBuildId !== activeRelease.themeBuildId
+                  ? { deploymentUnconfirmed: true as const }
+                  : {}),
                 sourceGeneration: activeRelease.sourceGeneration,
                 // Its artifact holds the content it was sealed with (or may:
                 // unknown counts), so other content cannot go out on it.

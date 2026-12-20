@@ -3644,6 +3644,29 @@ export default function SiteHeader() { return <header />; }`;
     expect(res?.themeBuildId).toBe("33333333-3333-4333-8333-333333333333");
   });
 
+  it("offers a publish retry only when the active build has no matching deployment or static activation", async () => {
+    sqlite.exec(`
+      INSERT INTO storefront_theme_revisions
+        (id, storefront_id, theme_id, revision_number, source_generation, snapshot, created_at, updated_at)
+      VALUES ('published-source', 'storefront-a', 'theme-a', 1, 1, '[]', 'now', 'now');
+      INSERT INTO storefront_releases
+        (id, storefront_id, theme_id, source_revision_id, theme_build_id, status, created_at, updated_at)
+      VALUES ('interrupted', 'storefront-a', 'theme-a', 'published-source', 'build-a', 'available', 'now', 'now');
+      UPDATE storefronts SET active_release_id = 'interrupted' WHERE id = 'storefront-a';
+    `);
+    const read = async () => (await storefrontThemeDal.findEditorContext(
+      "storefront-a", "theme-a",
+    ))?.theme.activeRelease;
+    expect(await read()).toMatchObject({ deploymentUnconfirmed: true });
+    for (const key of ["deployedThemeBuildId", "activatedReleaseBuildId"]) {
+      const update = sqlite.prepare("UPDATE storefront_releases SET metadata = ? WHERE id = 'interrupted'");
+      update.run(JSON.stringify({ [key]: "another-build" }));
+      expect(await read()).toMatchObject({ deploymentUnconfirmed: true });
+      update.run(JSON.stringify({ [key]: "build-a" }));
+      expect(await read()).not.toHaveProperty("deploymentUnconfirmed");
+    }
+  });
+
   it("reports no deployed build when the previously active release never recorded one", async () => {
     // A deployment can fail after its release is activated, so activation is
     // not evidence. Without a record the caller must deploy.

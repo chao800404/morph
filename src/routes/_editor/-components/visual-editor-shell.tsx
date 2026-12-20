@@ -12171,8 +12171,9 @@ export function VisualEditorShell({
   const collectionsPending =
     collectionPublishState?.success === true &&
     collectionPublishState.data?.pending === true;
+  const pendingEdits = contentDiff.changed || themeSourceDiff.changed || collectionsPending;
   const hasUnpublishedChanges =
-    contentDiff.changed || themeSourceDiff.changed || collectionsPending;
+    pendingEdits || context.theme.activeRelease?.deploymentUnconfirmed === true;
   // The same reading names the collection drafts. One that differs from the
   // one this canvas last synced means an item was saved elsewhere (the
   // admin): the Live Preview is synced, as after a save made here.
@@ -12184,11 +12185,9 @@ export function VisualEditorShell({
   );
   // Publish being lit with nothing edited is unfalsifiable from the outside,
   // so the reason travels with the state instead of having to be guessed.
-  const unpublishedReason = describeUnpublishedChanges(
-    themeSourceDiff,
-    contentDiff,
-    collectionsPending,
-  );
+  const unpublishedReason = !pendingEdits && hasUnpublishedChanges
+    ? "Deployment unconfirmed. Publish again to retry."
+    : describeUnpublishedChanges(themeSourceDiff, contentDiff, collectionsPending);
 
   type SavedThemeFile = StorefrontThemeFileDTO & {
     sourceGeneration?: number | null;

@@ -423,5 +423,7 @@ export interface ThemeRevisionStore {
   getLatestPublishedRevision(
     storefrontId: string,
     themeId: string,
+    /** Editor diff only. Binary references describe the seal, not blob availability. */
+    options?: { compareWith: ReadonlyMap<string, string> },
   ): Promise<StorefrontThemeRevisionDTO | null>;
 }

@@ -288,11 +288,8 @@ test("authenticated SSR document GETs to inventory, shipping-options, and editor
         url: `${adminOrigin()}/dashboard/settings/locations/${encodeURIComponent(locationId)}/shipping-options`,
         settledMarkers: ["Shipping options fetched successfully", locationId],
       },
-      {
-        url: `${adminOrigin()}/store/${encodeURIComponent(sfId)}/themes/${encodeURIComponent(thId)}/editor`,
-        settledMarkers: ["Storefront theme editor fetched", `SSR RO Theme ${suffix}`],
-      },
     ];
+    const editorUrl = `${adminOrigin()}/store/${encodeURIComponent(sfId)}/themes/${encodeURIComponent(thId)}/editor`;
 
     const getAuthenticatedSsrRoute = async (
       site: "same-site" | "cross-site" | "none",
@@ -319,28 +316,71 @@ test("authenticated SSR document GETs to inventory, shipping-options, and editor
       }
     };
 
-    // Under same-site and cross-site top-level document GETs, all 3 real Start
-    // SSR routes respond 200 (never redirect to sign-in), settle their SSR
-    // loader/query stream, and skip their lazy D1 setup writes.
+    // The editor route sets ssr: false, so raw document GETs must return the
+    // authenticated pending shell without executing the theme loader on SSR.
+    const getEditorPendingDocument = async (
+      site: "same-site" | "cross-site" | "none",
+      includeFetchUser: boolean,
+    ) => {
+      const res = await page.request.get(editorUrl, {
+        maxRedirects: 0,
+        headers: {
+          "sec-fetch-site": site,
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          ...(includeFetchUser ? { "sec-fetch-user": "?1" } : {}),
+        },
+      });
+      expect(res.headers()["location"], `${site} ${editorUrl} redirect`).toBeUndefined();
+      expect(res.status(), `${site} ${editorUrl}`).toBe(200);
+      const body = await res.text();
+      expect(body, `${site} ${editorUrl} should not render sign-in`).not.toContain(
+        "Sign in to your account",
+      );
+      expect(body, `${site} ${editorUrl} missing pending shell`).toContain(
+        'data-slot="skeleton"',
+      );
+      expect(
+        body,
+        `${site} ${editorUrl} should not run theme loader during SSR`,
+      ).not.toContain("Storefront theme editor fetched");
+    };
+
+    // Under same-site and cross-site top-level document GETs, all 3 routes
+    // respond 200 (never redirect to sign-in) and skip their lazy D1 setup writes.
     for (const site of ["same-site", "cross-site"] as const) {
       for (const route of routes) {
         await getAuthenticatedSsrRoute(site, route, true);
       }
+      await getEditorPendingDocument(site, true);
       expect(invLinks().length, `${site} inventory`).toBe(0);
       expect(hasAfn(), `${site} currency`).toBe(0);
       expect(themeFileCount(), `${site} editor files`).toBe(0);
     }
 
-    // Control: the exact same 3 authenticated document GETs under Sec-Fetch-Site: none
-    // execute the real Start SSR loaders and trigger all 3 D1 writes.
+    // Control: under Sec-Fetch-Site: none, inventory and shipping-options run
+    // their SSR loaders and write to D1; the ssr: false editor route still
+    // returns only the pending shell on raw document GET.
     for (const route of routes) {
       await getAuthenticatedSsrRoute("none", route, false);
     }
+    await getEditorPendingDocument("none", false);
 
     expect(invLinks().length, "none inventory").toBeGreaterThanOrEqual(1);
     expect(hasAfn(), "none currency").toBe(1);
-    expect(themeFileCount(), "none editor files").toBeGreaterThan(0);
+    expect(themeFileCount(), "none document GET editor files").toBe(0);
+
+    // Control for editor: direct browser navigation runs the client loader and
+    // provisions Starter files via the same-origin getStorefrontThemeEditor call.
+    await page.goto(editorUrl, { waitUntil: "domcontentloaded" });
+    await expect
+      .poll(() => themeFileCount(), {
+        message: "direct navigation editor files",
+        timeout: 30_000,
+      })
+      .toBeGreaterThan(0);
   } finally {
+    await page.goto("about:blank").catch(() => undefined);
     const createdInvIds = invLinks().map((r) => `'${r.inventory_item_id}'`).join(",");
     execLocalD1(`
       DELETE FROM storefront_theme_files WHERE theme_id = '${thId}';

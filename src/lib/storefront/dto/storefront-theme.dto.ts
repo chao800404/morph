@@ -95,6 +95,8 @@ export interface StorefrontThemeEditorDTO {
        * free of it, so publishing other content needs a new build.
        */
       buildBoundToContent: boolean;
+      /** Active pointer without a matching deployment or static activation record. */
+      deploymentUnconfirmed?: true;
     } | null;
   };
   templates: Array<{
