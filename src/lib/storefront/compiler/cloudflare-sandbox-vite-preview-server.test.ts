@@ -3100,6 +3100,18 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.stage).toBe("preview-start-deadline");
+      expect(starts[0]).toMatchObject({
+        outcome: "failed",
+        stage: "preview-start-deadline",
+        lateReadyTimings: {
+          processLaunchMs: expect.any(Number),
+          portReadyMs: expect.any(Number),
+          totalMs: expect.any(Number),
+          viteReadyMs: expect.any(Number),
+          workspaceMs: expect.any(Number),
+        },
+      });
+      expect(starts[0]).not.toHaveProperty("timings");
       expect(starts[0]!.outcome).toBe("failed");
     });
 
@@ -3334,6 +3346,18 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.stage).toBe("preview-start-deadline");
+      expect(starts[1]).toMatchObject({
+        outcome: "failed",
+        stage: "preview-start-deadline",
+        lateReadyTimings: {
+          processLaunchMs: expect.any(Number),
+          portReadyMs: expect.any(Number),
+          totalMs: expect.any(Number),
+          viteReadyMs: expect.any(Number),
+          workspaceMs: expect.any(Number),
+        },
+      });
+      expect(starts[1]).not.toHaveProperty("timings");
       expect(result.recoveredFrom).toBeUndefined();
       // The hand-over named the retry current under the first claim's deadline.
       expect(real.record()).toMatchObject({
@@ -4439,6 +4463,7 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.stage).toBe("preview-start-deadline");
+      expect(starts[1]).not.toHaveProperty("lateReadyTimings");
       expect(s.harness.commands).toHaveLength(0);
       expect(isDirtyWorkspaceMarker(marker(s.harness))).toBe(true);
     });
