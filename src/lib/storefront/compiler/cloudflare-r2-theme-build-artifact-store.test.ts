@@ -14,6 +14,7 @@ import {
 } from "./cloudflare-r2-theme-build-artifact-store";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 import { themeBuildArtifactFromBytes } from "./theme-build-artifact-file";
+import { calculateCloudflareAssetHash } from "./cloudflare-asset-hash";
 
 type ArtifactBytes = Parameters<typeof themeBuildArtifactFromBytes>[0];
 type PersistParams = Parameters<
@@ -1265,6 +1266,200 @@ export default defineConfig({
         );
         expect(storage.size).toBe(0);
       }
+    });
+  });
+
+  describe("Cloudflare asset BLAKE3 digest sealing (cfAssetHash)", () => {
+    const workerMeta = {
+      metadata: {
+        runtime: "cloudflare-worker",
+        workerEntry: "runtime/server/index.js",
+        clientAssetsDirectory: "runtime/client",
+      },
+    };
+
+    it("records cfAssetHash on cloudflare-worker client files and omits it on server files", async () => {
+      const { r2Bucket } = createMockR2();
+      const store = storeTakingBytes(r2Bucket);
+      const clientJs = "console.log('client');";
+      const clientSvg = "<svg></svg>";
+      const serverJs = "export default { fetch() {} };";
+
+      const result = await store.persistBuildArtifacts({
+        build: createDummyBuild({ id: "build-cf-1" }),
+        buildInput: { ...createDummyBuildInput(), buildId: "build-cf-1" },
+        runnerManifest: workerMeta,
+        artifacts: [
+          { path: "runtime/server/index.js", content: serverJs, mimeType: "application/javascript" },
+          { path: "runtime/client/assets/app.js", content: clientJs, mimeType: "application/javascript" },
+          { path: "runtime/client/logo.svg", content: clientSvg, mimeType: "image/svg+xml" },
+        ],
+      });
+
+      const byPath = new Map(result.manifest.files.map((f) => [f.path, f]));
+      expect(byPath.get("runtime/server/index.js")?.cfAssetHash).toBeUndefined();
+      expect(byPath.get("runtime/client/assets/app.js")?.cfAssetHash).toBe(
+        calculateCloudflareAssetHash(
+          new TextEncoder().encode(clientJs),
+          "runtime/client/assets/app.js",
+        ),
+      );
+      expect(byPath.get("runtime/client/logo.svg")?.cfAssetHash).toBe(
+        calculateCloudflareAssetHash(
+          new TextEncoder().encode(clientSvg),
+          "runtime/client/logo.svg",
+        ),
+      );
+    });
+
+    it("omits cfAssetHash on all files for static Astro builds", async () => {
+      const { r2Bucket } = createMockR2();
+      const store = storeTakingBytes(r2Bucket);
+      const build = createDummyBuild({
+        id: "build-static-no-cf",
+        compilerId: "astro-native",
+        framework: "astro",
+        contentPublicationId: "pub",
+        contentDependency: "dependent",
+      });
+      const buildInput: StorefrontThemeBuildInput = {
+        ...createDummyBuildInput(),
+        buildId: "build-static-no-cf",
+        compilerId: "astro-native",
+        framework: "astro",
+        files: [
+          { path: "astro.config.mjs", content: astroConfig().replace('"server"', '"static"') },
+          { path: "src/pages/index.astro", content: "<main/>" },
+        ],
+        contentSnapshot: { publicationId: "pub", storefrontId: "store-1", themeId: "theme-1", documents: [] },
+      };
+
+      const { manifest } = await store.persistBuildArtifacts({
+        build,
+        buildInput,
+        runnerManifest: {
+          artifactEntry: "runtime/client/index.html",
+          metadata: {
+            framework: "astro",
+            runtime: "static",
+            clientAssetsDirectory: "runtime/client",
+          },
+        },
+        artifacts: [
+          { path: "runtime/client/index.html", content: "sealed", mimeType: "text/html" },
+          { path: "runtime/client/assets/app.js", content: "export {};", mimeType: "application/javascript" },
+        ],
+      });
+
+      for (const file of manifest.files) {
+        expect(file.cfAssetHash).toBeUndefined();
+      }
+    });
+
+    it("preserves cfAssetHash on reusable media hits and backfills when legacy prior manifest omits it", async () => {
+      const { r2Bucket, storage } = createMockR2();
+      const imgPath = "runtime/client/images/hero.png";
+      const imgBytes = new TextEncoder().encode("hero-png-bytes");
+      const expectedHash = calculateCloudflareAssetHash(imgBytes, imgPath);
+      const imgFile = themeBuildArtifactFromBytes({
+        path: imgPath,
+        content: imgBytes,
+        mimeType: "image/png",
+      });
+      const serverFile = themeBuildArtifactFromBytes({
+        path: "runtime/server/index.js",
+        content: "export default { fetch() {} };",
+        mimeType: "application/javascript",
+      });
+      let previous: StorefrontThemeBuildDTO | null = null;
+      const store = new CloudflareR2ThemeBuildArtifactStore({
+        r2Bucket,
+        previousBuild: async () => previous,
+      });
+      const runSave = async (id: string) => {
+        const build = createDummyBuild({ id });
+        const result = await store.persistBuildArtifacts({
+          build,
+          buildInput: {
+            ...createDummyBuildInput(),
+            buildId: id,
+            binaryFiles: [{
+              path: "public/images/hero.png",
+              digest: imgFile.sha256,
+              sizeBytes: imgFile.size,
+              mimeType: imgFile.mimeType,
+            }],
+          },
+          runnerManifest: workerMeta,
+          artifacts: [serverFile, imgFile],
+        });
+        return { build, result };
+      };
+
+      const first = await runSave("build-cf-reuse-1");
+      previous = {
+        ...first.build,
+        status: "succeeded",
+        artifactPrefix: first.result.artifactPrefix,
+        manifestJson: first.result.manifest,
+      };
+      const second = await runSave("build-cf-reuse-2");
+      const secondImg = second.result.manifest.files.find((f) => f.path === imgPath);
+      expect(secondImg?.storedBuildId).toBe("build-cf-reuse-1");
+      expect(secondImg?.cfAssetHash).toBe(expectedHash);
+
+      // Legacy prior manifest with cfAssetHash stripped from the canonical R2 manifest
+      const legacyManifest = {
+        ...first.result.manifest,
+        files: first.result.manifest.files.map((file) => {
+          const copy = { ...file };
+          delete copy.cfAssetHash;
+          return copy;
+        }),
+      };
+      storage.set(
+        `${first.result.artifactPrefix}/manifest.json`,
+        {
+          body: new TextEncoder().encode(JSON.stringify(legacyManifest, null, 2)).buffer,
+          httpEtag: '"etag-legacy"',
+          httpMetadata: { contentType: "application/json" },
+        },
+      );
+      previous = {
+        ...first.build,
+        status: "succeeded",
+        artifactPrefix: first.result.artifactPrefix,
+        manifestJson: legacyManifest,
+      };
+      const third = await runSave("build-cf-reuse-3");
+      const thirdImg = third.result.manifest.files.find((f) => f.path === imgPath);
+      expect(thirdImg?.storedBuildId).toBe("build-cf-reuse-1");
+      expect(thirdImg?.cfAssetHash).toBe(expectedHash);
+    });
+
+    it("produces identical manifest including cfAssetHash on idempotent concurrent retry", async () => {
+      const { r2Bucket } = createMockR2();
+      const store = storeTakingBytes(r2Bucket);
+      const clientJs = "console.log('retry');";
+      const expectedHash = calculateCloudflareAssetHash(
+        new TextEncoder().encode(clientJs),
+        "runtime/client/assets/retry.js",
+      );
+      const params = {
+        build: createDummyBuild({ id: "build-cf-retry" }),
+        buildInput: { ...createDummyBuildInput(), buildId: "build-cf-retry" },
+        runnerManifest: workerMeta,
+        artifacts: [
+          { path: "runtime/server/index.js", content: "export default {};", mimeType: "application/javascript" },
+          { path: "runtime/client/assets/retry.js", content: clientJs, mimeType: "application/javascript" },
+        ],
+      };
+      const first = await store.persistBuildArtifacts(params);
+      const second = await store.persistBuildArtifacts(params);
+      expect(second.manifest).toEqual(first.manifest);
+      expect(
+        second.manifest.files.find((f) => f.path === "runtime/client/assets/retry.js")?.cfAssetHash,
+      ).toBe(expectedHash);
     });
   });
 });
