@@ -684,6 +684,8 @@ import {
 } from "./preview-frame-load-watchdog";
 import {
   createPreviewHeartbeat,
+  PREVIEW_HEARTBEAT_INTERVAL_MS,
+  recordPreviewNavigation,
   previewHeartbeatExpiry,
   recordPreviewPong,
   type PreviewHeartbeat,
@@ -1527,8 +1529,6 @@ const previewDefaultHeights = {
 const INLINE_EDIT_FINISH_TIMEOUT_MS = 2_000;
 /** Settling time before re-measuring, so a burst of edits measures once. */
 const PREVIEW_REMEASURE_DELAY_MS = 500;
-/** A ready iframe must keep answering while its sandbox port is alive. */
-const PREVIEW_HEARTBEAT_INTERVAL_MS = 5_000;
 /**
  * How often a watched preview is renewed at the sandbox.
  *
@@ -26886,8 +26886,11 @@ export function VisualEditorShell({
                     referrerPolicy="same-origin"
                     scrolling={viewportLayout.active ? undefined : "no"}
                     className="block size-full border-0 bg-stone-50"
-                    onLoad={() => {
+                    onLoad={(event) => {
                       if (!previewKey) return;
+                      if (event.currentTarget === previewIframeRef.current) {
+                        recordPreviewNavigation(previewHeartbeatRef.current, previewKey, Date.now());
+                      }
                       // A document with no channel in its URL (a link, a
                       // form or a redirect brought it here) is offered one:
                       // it takes it only after the preview host agrees this

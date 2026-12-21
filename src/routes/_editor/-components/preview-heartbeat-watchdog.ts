@@ -18,6 +18,7 @@ import type { LivePreviewLifecyclePhase } from "./live-preview-lifecycle";
 
 /** How long a ready frame may go without answering a ping. */
 export const PREVIEW_HEARTBEAT_TIMEOUT_MS = 15_000;
+export const PREVIEW_HEARTBEAT_INTERVAL_MS = 5_000;
 /**
  * How long a document that said it is reloading has to be replaced by the
  * one it reloads into. The same as a source sync's and a route change's wait.
@@ -31,6 +32,7 @@ export type PreviewHeartbeat = {
   nextId: number;
   lastSentAt: number;
   lastPongAt: number;
+  navigationUntil: number | null;
   /** When the document first answered that it is reloading, until it answers plainly. */
   reloadingSince: number | null;
   failed: boolean;
@@ -47,9 +49,27 @@ export function createPreviewHeartbeat(input: {
     nextId: 0,
     lastSentAt: 0,
     lastPongAt: input.now,
+    navigationUntil: null,
     reloadingSince: null,
     failed: false,
   };
+}
+
+/**
+ * A navigation can commit just before the old document's heartbeat expires.
+ * Allow one ping interval for the new bridge to boot. Load proves neither
+ * identity nor liveness. Even a redirect loop gets at most one extra interval
+ * from the original deadline, and cannot revive a failed heartbeat.
+ */
+export function recordPreviewNavigation(
+  heartbeat: PreviewHeartbeat | null,
+  key: string,
+  now: number,
+): void {
+  if (!heartbeat || heartbeat.failed || heartbeat.key !== key || heartbeat.reloadingSince !== null) return;
+  const deadline = heartbeat.lastPongAt + PREVIEW_HEARTBEAT_TIMEOUT_MS;
+  if (now >= deadline) return;
+  heartbeat.navigationUntil = now + PREVIEW_HEARTBEAT_INTERVAL_MS;
 }
 
 /**
@@ -69,6 +89,7 @@ export function recordPreviewPong(
   ) {
     return false;
   }
+  heartbeat.navigationUntil = null;
   heartbeat.lastPongAt = now;
   heartbeat.failed = false;
   heartbeat.reloadingSince =
@@ -125,7 +146,8 @@ export function previewHeartbeatExpiry(
   }
   if (
     heartbeat.lastSentAt > heartbeat.lastPongAt &&
-    now - heartbeat.lastPongAt >= PREVIEW_HEARTBEAT_TIMEOUT_MS
+    now - heartbeat.lastPongAt >= PREVIEW_HEARTBEAT_TIMEOUT_MS &&
+    (heartbeat.navigationUntil === null || now >= heartbeat.navigationUntil)
   ) {
     // Liveness names the failure. A document that had already said it is
     // reloading stopped being healthy at that mark, though, and the budget
