@@ -267,7 +267,9 @@ it("reuses a verified publish across fresh seals only for the same generation an
     inputHash: "hash", compilerId: "compiler", compilerVersion: "1",
   });
   const old = { ...revision, id: "old" };
-  vi.mocked(store.getRevision).mockResolvedValue(old);
+  vi.mocked(store.getRevision).mockImplementation(async (_store, _theme, id) =>
+    id === revision.id ? revision : old,
+  );
   let changed = false;
   const dal = {
     readThemeFramework: async () => null,
@@ -295,8 +297,14 @@ it("reuses a verified publish across fresh seals only for the same generation an
   expect(await run()).toBe("new");
   changed = false;
   old.sourceGeneration++;
+  vi.mocked(store.materializeRevision).mockClear();
   expect(await run()).toBe("new");
+  expect(store.materializeRevision).not.toHaveBeenCalled();
   old.sourceGeneration--;
+  // Matching metadata never substitutes for validating the immutable revision.
+  vi.mocked(store.materializeRevision).mockResolvedValueOnce({ ...revision, sourceGeneration: 8 });
+  expect(await run()).toBe("new");
+  expect(store.materializeRevision).toHaveBeenCalledTimes(1);
   artifacts.verifyBuild.mockResolvedValue(false);
   expect(await run()).toBe("new");
   artifacts.verifyBuild.mockResolvedValue(true);
