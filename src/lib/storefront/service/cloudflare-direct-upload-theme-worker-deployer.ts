@@ -735,26 +735,32 @@ function extractTrustedManifestHints(
 async function resolveManifestHints(
   request: ThemeWorkerDeploymentRequest,
   r2Bucket: R2BucketLike,
-): Promise<Map<string, CanonicalManifestFileHint>> {
+): Promise<{ hints: Map<string, CanonicalManifestFileHint>; r2Reads: number }> {
   if (request.manifest) {
-    return extractTrustedManifestHints(
-      request.manifest,
-      request.storefrontId,
-      request.themeBuildId,
-    );
+    return {
+      hints: extractTrustedManifestHints(
+        request.manifest,
+        request.storefrontId,
+        request.themeBuildId,
+      ),
+      r2Reads: 0,
+    };
   }
   const object = await r2Bucket.get(`${request.artifactPrefix}/manifest.json`);
   if (!object || typeof object.text !== "function") {
-    return new Map();
+    return { hints: new Map(), r2Reads: 1 };
   }
   try {
-    return extractTrustedManifestHints(
-      JSON.parse(await object.text()),
-      request.storefrontId,
-      request.themeBuildId,
-    );
+    return {
+      hints: extractTrustedManifestHints(
+        JSON.parse(await object.text()),
+        request.storefrontId,
+        request.themeBuildId,
+      ),
+      r2Reads: 1,
+    };
   } catch {
-    return new Map();
+    return { hints: new Map(), r2Reads: 1 };
   }
 }
 
@@ -830,15 +836,18 @@ async function openAssetBody(
  * Deploys a Theme Worker directly through Cloudflare's Static Assets Direct
  * Upload + Workers Versions/Deployments APIs without booting a deploy Sandbox.
  *
+ * - Verifies all Worker modules against manifest SHA-256 and size locally
+ *   before making any Cloudflare API call.
  * - Reuses `request.manifest` (falling back to one R2 `manifest.json` GET).
  * - Uses a pluggable asset hasher (default: versioned SHA-256 derivation
  *   `morph-cf-asset-v1`) while keeping full 64-char SHA-256 verification.
+ * - Initializes first deploys with an inert 404 stub (zero bindings, secrets,
+ *   or assets) and disables `workers.dev` and Preview URLs before uploading
+ *   any real Theme Worker code, assets, bindings, or secrets.
  * - Streams missing assets via pull-based backpressure Base64 multipart.
- * - Treats both missing scripts and empty services created by
- *   `assets-upload-session` as first deploys (`PUT /scripts/:name`).
- * - Verifies candidate version ID, binding identity, private-only exposure
- *   (subdomain + custom domains), and final active deployment before returning
- *   success.
+ * - Enforces private-only status before `POST /versions`, before
+ *   `POST /deployments`, and after activation, and verifies candidate version
+ *   ID, binding identity, and active deployment before returning success.
  */
 export class CloudflareDirectUploadThemeWorkerDeployer
   implements ThemeWorkerDeployer
@@ -1171,7 +1180,121 @@ export class CloudflareDirectUploadThemeWorkerDeployer
     };
 
     try {
-      const manifestHints = await resolveManifestHints(request, r2Bucket);
+      let r2Reads = 0;
+      let uploadedAssets = 0;
+      let uploadedBytes = 0;
+      let initMs = 0;
+      let assetsSessionMs = 0;
+      let assetsUploadMs = 0;
+      let versionUploadMs = 0;
+      let activateMs = 0;
+
+      const resolvedManifest = await resolveManifestHints(request, r2Bucket);
+      const manifestHints = resolvedManifest.hints;
+      r2Reads += resolvedManifest.r2Reads;
+
+      // Verify every Worker module locally before making any Cloudflare API call.
+      const verifiedModules: Array<{
+        module: ThemeWorkerDeploymentPlan["modules"][number];
+        bytes: Uint8Array;
+      }> = [];
+      for (const module of request.plan.modules) {
+        const hint = manifestHints.get(module.artifactPath);
+        if (!hint?.sha256) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" is missing a valid SHA-256 manifest entry.`,
+          );
+        }
+        r2Reads += 1;
+        const loaded = await readArtifactBytes(
+          r2Bucket,
+          `${request.artifactPrefix}/${module.artifactPath}`,
+        );
+        if (!loaded) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" is missing from the immutable artifact.`,
+          );
+        }
+        if (loaded.bytes.byteLength !== hint.sizeBytes) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" size (${loaded.bytes.byteLength}) does not match manifest (${hint.sizeBytes}).`,
+          );
+        }
+        const actualSha256 = calculateArtifactSha256(loaded.bytes);
+        if (actualSha256 !== hint.sha256) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" SHA-256 does not match manifest.`,
+          );
+        }
+        if (loaded.sha256 && loaded.sha256 !== actualSha256) {
+          throw new DeployFailureError(
+            "ARTIFACT_UNREADABLE",
+            `Worker module "${module.modulePath}" SHA-256 does not match stored checksum.`,
+          );
+        }
+        verifiedModules.push({ module, bytes: loaded.bytes });
+      }
+
+      // Check deployments before assets-upload-session so first deploys are
+      // initialized with an inert private 404 stub before any real Theme code,
+      // assets, bindings, or secrets are uploaded.
+      const initStart = Date.now();
+      const priorDeployments = await apiCall<{ deployments?: DeploymentRecord[] }>(
+        `${scriptPath}/deployments`,
+        { allowNotFound: true },
+      );
+      let isFirstDeploy = false;
+      if (priorDeployments === CF_NOT_FOUND) {
+        isFirstDeploy = true;
+      } else if (
+        typeof priorDeployments === "object" &&
+        priorDeployments !== null &&
+        !Array.isArray(priorDeployments) &&
+        Array.isArray(priorDeployments.deployments)
+      ) {
+        if (priorDeployments.deployments.length === 0) {
+          isFirstDeploy = true;
+        }
+      } else {
+        throw new DeployFailureError(
+          "UPLOAD_REJECTED",
+          "Cloudflare deployments listing returned an invalid response.",
+        );
+      }
+
+      if (isFirstDeploy) {
+        await ensureNoCustomDomains();
+        const stubForm = new FormData();
+        stubForm.set(
+          "metadata",
+          JSON.stringify({
+            main_module: "index.js",
+            compatibility_date: request.plan.compatibilityDate,
+            compatibility_flags: [],
+            keep_bindings: [],
+            bindings: [],
+          }),
+        );
+        stubForm.set(
+          "index.js",
+          new Blob(
+            ['export default { fetch() { return new Response(null, { status: 404 }); } };'],
+            { type: "application/javascript+module" },
+          ),
+          "index.js",
+        );
+        await apiCall<{ id?: string }>(scriptPath, {
+          method: "PUT",
+          body: stubForm,
+        });
+        await enforcePrivateOnly();
+      }
+      initMs = Date.now() - initStart;
+
       let assetsJwt: string | undefined;
       if (request.plan.assets.length > 0) {
         const cfManifest: Record<string, { hash: string; size: number }> =
@@ -1201,6 +1324,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
             sizeBytes = hint.sizeBytes;
             sha256 = hint.sha256;
           } else {
+            r2Reads += 1;
             const loaded = await readArtifactBytes(r2Bucket, key);
             if (!loaded) {
               throw new DeployFailureError(
@@ -1248,6 +1372,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           }
         }
 
+        const sessionStart = Date.now();
         const session = await apiCall<{ jwt?: unknown; buckets?: unknown }>(
           `${scriptPath}/assets-upload-session`,
           {
@@ -1256,6 +1381,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
             body: JSON.stringify({ manifest: cfManifest }),
           },
         );
+        assetsSessionMs = Date.now() - sessionStart;
         if (
           session === CF_NOT_FOUND ||
           typeof session?.jwt !== "string" ||
@@ -1294,6 +1420,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
             buckets.push(hashes);
           }
 
+          const uploadStart = Date.now();
           let completionJwt: string | undefined;
           for (let i = 0; i < buckets.length; i += 1) {
             const hashes = buckets[i]!;
@@ -1306,13 +1433,15 @@ export class CloudflareDirectUploadThemeWorkerDeployer
                   contentType: entry.asset.contentType || "application/octet-stream",
                   sizeBytes: entry.sizeBytes,
                   expectedSha256: entry.sha256,
-                  openBody: () =>
-                    openAssetBody(
+                  openBody: () => {
+                    r2Reads += 1;
+                    return openAssetBody(
                       r2Bucket,
                       entry.key,
                       entry.sizeBytes,
                       entry.sha256,
-                    ),
+                    );
+                  },
                 };
               }),
               randomBoundary(),
@@ -1330,6 +1459,11 @@ export class CloudflareDirectUploadThemeWorkerDeployer
                 duplex: "half",
               },
             );
+            for (const hash of hashes) {
+              const entry = byHash.get(hash)!;
+              uploadedAssets += 1;
+              uploadedBytes += entry.sizeBytes;
+            }
             const isLast = i === buckets.length - 1;
             const uploadedJwt =
               uploaded !== CF_NOT_FOUND && uploaded !== null ? uploaded.jwt : undefined;
@@ -1348,6 +1482,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
               );
             }
           }
+          assetsUploadMs = Date.now() - uploadStart;
           assetsJwt = completionJwt;
         }
       }
@@ -1374,127 +1509,78 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         );
       }
 
-      for (const module of request.plan.modules) {
-        const hint = manifestHints.get(module.artifactPath);
-        if (!hint?.sha256) {
-          throw new DeployFailureError(
-            "ARTIFACT_UNREADABLE",
-            `Worker module "${module.modulePath}" is missing a valid SHA-256 manifest entry.`,
-          );
-        }
-        const loaded = await readArtifactBytes(
-          r2Bucket,
-          `${request.artifactPrefix}/${module.artifactPath}`,
-        );
-        if (!loaded) {
-          throw new DeployFailureError(
-            "ARTIFACT_UNREADABLE",
-            `Worker module "${module.modulePath}" is missing from the immutable artifact.`,
-          );
-        }
-        if (loaded.bytes.byteLength !== hint.sizeBytes) {
-          throw new DeployFailureError(
-            "ARTIFACT_UNREADABLE",
-            `Worker module "${module.modulePath}" size (${loaded.bytes.byteLength}) does not match manifest (${hint.sizeBytes}).`,
-          );
-        }
-        const actualSha256 = calculateArtifactSha256(loaded.bytes);
-        if (actualSha256 !== hint.sha256) {
-          throw new DeployFailureError(
-            "ARTIFACT_UNREADABLE",
-            `Worker module "${module.modulePath}" SHA-256 does not match manifest.`,
-          );
-        }
-        if (loaded.sha256 && loaded.sha256 !== actualSha256) {
-          throw new DeployFailureError(
-            "ARTIFACT_UNREADABLE",
-            `Worker module "${module.modulePath}" SHA-256 does not match stored checksum.`,
-          );
-        }
+      for (const { module, bytes } of verifiedModules) {
         form.set(
           module.modulePath,
-          new Blob([loaded.bytes.slice().buffer], {
+          new Blob([bytes.slice().buffer], {
             type: moduleContentType(module.modulePath, module.contentType),
           }),
           module.modulePath,
         );
       }
 
-      // Check deployments (not merely service existence), because
-      // `assets-upload-session` creates an empty service with 0 deployments.
-      const priorDeployments = await apiCall<{ deployments?: DeploymentRecord[] }>(
-        `${scriptPath}/deployments`,
-        { allowNotFound: true },
-      );
-      let isFirstDeploy = false;
-      let hasEmptyService = false;
-      if (priorDeployments === CF_NOT_FOUND) {
-        isFirstDeploy = true;
-      } else if (
-        typeof priorDeployments === "object" &&
-        priorDeployments !== null &&
-        !Array.isArray(priorDeployments) &&
-        Array.isArray(priorDeployments.deployments)
+      // Unified candidate-version upload & activation for both first deploys
+      // (onto the private inert stub) and subsequent deploys. Verify
+      // private-only status BEFORE uploading any candidate version, BEFORE
+      // activating traffic, and AFTER activation.
+      const versionStart = Date.now();
+      await enforcePrivateOnly();
+      const version = await apiCall<{ id?: unknown }>(`${scriptPath}/versions`, {
+        method: "POST",
+        body: form,
+      });
+      if (
+        version === CF_NOT_FOUND ||
+        typeof version?.id !== "string" ||
+        !version.id
       ) {
-        if (priorDeployments.deployments.length === 0) {
-          isFirstDeploy = true;
-          hasEmptyService = true;
-        }
-      } else {
         throw new DeployFailureError(
           "UPLOAD_REJECTED",
-          "Cloudflare deployments listing returned an invalid response.",
+          "Cloudflare Worker version upload did not return a version id.",
         );
       }
+      await verifyVersion(version.id, expectedBindings, "Candidate");
+      versionUploadMs = Date.now() - versionStart;
 
-      let deploymentId: string | null = null;
-      if (isFirstDeploy) {
-        if (hasEmptyService) {
-          await enforcePrivateOnly();
-        } else {
-          await ensureNoCustomDomains();
-        }
-        await apiCall<{ id?: string }>(scriptPath, {
-          method: "PUT",
-          body: form,
-        });
-        await enforcePrivateOnly();
-        deploymentId = await verifyActiveDeployment(null);
-        await verifyVersion(deploymentId, expectedBindings, "Initial");
-      } else {
-        const version = await apiCall<{ id?: unknown }>(`${scriptPath}/versions`, {
-          method: "POST",
-          body: form,
-        });
-        if (
-          version === CF_NOT_FOUND ||
-          typeof version?.id !== "string" ||
-          !version.id
-        ) {
-          throw new DeployFailureError(
-            "UPLOAD_REJECTED",
-            "Cloudflare Worker version upload did not return a version id.",
-          );
-        }
-        await verifyVersion(version.id, expectedBindings, "Candidate");
-        await enforcePrivateOnly();
-        await apiCall(`${scriptPath}/deployments`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            strategy: "percentage",
-            versions: [{ version_id: version.id, percentage: 100 }],
-          }),
-        });
-        deploymentId = await verifyActiveDeployment(version.id);
-        await enforcePrivateOnly();
-      }
+      const activateStart = Date.now();
+      await enforcePrivateOnly();
+      await apiCall(`${scriptPath}/deployments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          strategy: "percentage",
+          versions: [{ version_id: version.id, percentage: 100 }],
+        }),
+      });
+      const deploymentId = await verifyActiveDeployment(version.id);
+      await enforcePrivateOnly();
+      activateMs = Date.now() - activateStart;
+
+      const durationMs = Date.now() - startedAt;
+      console.info(
+        JSON.stringify({
+          event: "theme_worker_direct_upload",
+          scriptName,
+          themeBuildId: request.themeBuildId,
+          isFirstDeploy,
+          plannedAssets: request.plan.assets.length,
+          uploadedAssets,
+          uploadedBytes,
+          r2Reads,
+          initMs,
+          assetsSessionMs,
+          assetsUploadMs,
+          versionUploadMs,
+          activateMs,
+          durationMs,
+        }),
+      );
 
       return {
         success: true,
         scriptName,
         deploymentId,
-        durationMs: Date.now() - startedAt,
+        durationMs,
         ...(request.plan.site ? { siteSecretVersions: secretVersions } : {}),
       };
     } catch (error) {
