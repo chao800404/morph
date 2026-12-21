@@ -28,9 +28,49 @@ vi.mock("@cloudflare/sandbox", () => {
     };
   };
   class Sandbox {
+    inflightRequests = 0;
+    sleepAfter: string | number = "10m";
+    sleepAfterMs = 0;
+    client: { busy?: boolean } | null = null;
+    activityExpiredCalls = 0;
     async onStart() {}
-    ctx: { storage: ReturnType<typeof memoryStorage> };
-    constructor(ctx?: { storage: ReturnType<typeof memoryStorage> }) {
+    async setSleepAfter(value: string | number) {
+      this.sleepAfter = value;
+      const ms =
+        typeof value === "number"
+          ? value * 1000
+          : value.endsWith("m")
+            ? Number.parseFloat(value) * 60_000
+            : Number.parseFloat(value) * 1000;
+      this.sleepAfterMs = Date.now() + ms;
+    }
+    onStop(_params: unknown) {}
+    async alarm(_alarmProps?: unknown) {
+      if (!this.ctx.container?.running) return;
+      // Mirrors @cloudflare/containers isActivityExpired(): inflightRequests > 0
+      // pins sleepAfterMs forward forever unless recovered.
+      if (this.inflightRequests > 0) {
+        const ms =
+          typeof this.sleepAfter === "number"
+            ? this.sleepAfter * 1000
+            : this.sleepAfter.endsWith("m")
+              ? Number.parseFloat(this.sleepAfter) * 60_000
+              : 10 * 60_000;
+        this.sleepAfterMs = Date.now() + ms;
+        return;
+      }
+      if (this.sleepAfterMs <= Date.now()) {
+        this.activityExpiredCalls += 1;
+      }
+    }
+    ctx: {
+      storage: ReturnType<typeof memoryStorage>;
+      container?: { running: boolean; getTcpPort?: (port: number) => unknown };
+    };
+    constructor(ctx?: {
+      storage: ReturnType<typeof memoryStorage>;
+      container?: { running: boolean; getTcpPort?: (port: number) => unknown };
+    }) {
       this.ctx = ctx ?? { storage: memoryStorage() };
     }
     static get outbound(): unknown {
@@ -59,7 +99,7 @@ import {
   PREVIEW_LEASE_EVENTS_VAR,
   PREVIEW_LEASE_VERIFIED_PREFIX,
 } from "@/lib/storefront/service/preview-access/preview-socket-lease-events";
-import { PreviewSandbox } from "./preview-sandbox";
+import { parseSleepAfterMs, PreviewSandbox } from "./preview-sandbox";
 
 describe("the Live Preview container class", () => {
   it("registers its refusal as the class's outbound handler", async () => {
@@ -620,4 +660,239 @@ it("reserves fresh preview tunnels on attachment and after restart", async () =>
   getTcpPort.mockClear();
   await sandbox.onStart();
   expect(getTcpPort.mock.calls).toEqual([[1], [2], [3], [4]]);
+});
+
+describe("PreviewSandbox idle sleep recovery for leaked inflightRequests (P0)", () => {
+  type IdleTestable = {
+    inflightRequests: number;
+    sleepAfter: string | number;
+    sleepAfterMs: number;
+    client: { busy?: boolean } | null;
+    activityExpiredCalls: number;
+    onStart(): Promise<void>;
+    setSleepAfter(value: string | number): Promise<void>;
+    onStop(params: unknown): void;
+    alarm(alarmProps?: unknown): Promise<void>;
+    fetch(request: Request): Promise<Response>;
+    closePreviewGrants(grantIds: readonly string[]): Promise<number>;
+  };
+
+  const makeRunning = () =>
+    new (PreviewSandbox as unknown as new (ctx: unknown) => IdleTestable)({
+      storage: {
+        async get() {
+          return undefined;
+        },
+        async put() {},
+      },
+      container: { running: true, getTcpPort: vi.fn() },
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    sdk.fetch.mockReset();
+    access.reverify.mockReset();
+    access.reverify.mockResolvedValue({ ok: true });
+    vi.stubGlobal(
+      "WebSocketPair",
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = fakeSocket();
+          this[1] = fakeSocket();
+        }
+      },
+    );
+    const RealResponse = Response;
+    vi.stubGlobal(
+      "Response",
+      class {
+        status: number;
+        headers: Headers;
+        webSocket: unknown;
+        body: unknown;
+        constructor(
+          body: unknown,
+          init: { status?: number; headers?: HeadersInit; webSocket?: unknown } = {},
+        ) {
+          this.body = body;
+          this.status = init.status ?? 200;
+          this.headers = new Headers(init.headers);
+          this.webSocket = init.webSocket ?? null;
+        }
+        text() {
+          return new RealResponse(this.body as string).text();
+        }
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("parses sleepAfter expressions safely with fallback", () => {
+    expect(parseSleepAfterMs(60)).toBe(60_000);
+    expect(parseSleepAfterMs("10m")).toBe(600_000);
+    expect(parseSleepAfterMs("30s")).toBe(30_000);
+    expect(parseSleepAfterMs("1h")).toBe(3_600_000);
+    expect(parseSleepAfterMs("500ms")).toBe(500);
+    expect(parseSleepAfterMs("2d")).toBe(172_800_000);
+    expect(parseSleepAfterMs("0s")).toBe(600_000);
+    expect(parseSleepAfterMs(-5)).toBe(600_000);
+    expect(parseSleepAfterMs("invalid")).toBe(600_000);
+    expect(parseSleepAfterMs(undefined)).toBe(600_000);
+  });
+
+  it("recovers leaked inflightRequests once sleepAfter elapses with no sockets or busy RPC", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const box = makeRunning();
+    box.inflightRequests = 1;
+    box.sleepAfter = "10m";
+    box.sleepAfterMs = Date.now() + 600_000;
+
+    // 1 ms before sleepAfter: must NOT recover or expire.
+    vi.setSystemTime(1_000_000 + 599_999);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(1);
+    expect(box.activityExpiredCalls).toBe(0);
+    expect(warn).not.toHaveBeenCalled();
+
+    // At sleepAfter: recovers leaked inflightRequests and expires immediately.
+    vi.setSystemTime(1_000_000 + 600_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(0);
+    expect(box.sleepAfterMs).toBeLessThanOrEqual(Date.now());
+    expect(box.activityExpiredCalls).toBe(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]![0]))).toMatchObject({
+      event: "preview_sandbox_leaked_inflight_recovered",
+      leakedInflight: 1,
+      budgetMs: 600_000,
+    });
+  });
+
+  it("does not recover while a relayed WebSocket is open, then recovers after it closes", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const containerWs = fakeSocket();
+    sdk.fetch.mockResolvedValue({
+      status: 101,
+      headers: new Headers(),
+      webSocket: containerWs,
+    });
+    const box = makeRunning();
+    box.inflightRequests = 2;
+    await box.fetch(
+      new Request("https://pv-0123456789abcdef0123456789abcdef.preview.example.test/ws", {
+        headers: {
+          upgrade: "websocket",
+          "x-morph-preview-grant": "g1",
+          "x-morph-preview-host": "pv-0123456789abcdef0123456789abcdef.preview.example.test",
+        },
+      }),
+    );
+
+    vi.setSystemTime(1_000_000 + 600_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(2);
+    expect(box.activityExpiredCalls).toBe(0);
+    expect(warn).not.toHaveBeenCalled();
+
+    // Real WS frame (within the active 30s lease) refreshes lastRealActivityAt;
+    // closing still waits a full sleepAfter window from that last frame.
+    await vi.waitFor(() => expect(access.reverify).toHaveBeenCalledTimes(1));
+    vi.setSystemTime(1_000_000 + 10_000);
+    containerWs.emit("message", { data: "hmr-update" });
+    await vi.waitFor(() => expect(box.inflightRequests).toBe(2));
+    // Verify the socket kept inflight alive across a full sleepAfter window.
+    vi.setSystemTime(1_000_000 + 10_000 + 600_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(2);
+    expect(box.activityExpiredCalls).toBe(0);
+    expect(warn).not.toHaveBeenCalled();
+
+    // Now test close immediately after a fresh relayed frame (re-verify valid).
+    await box.closePreviewGrants(["g1"]);
+    const containerWs2 = fakeSocket();
+    sdk.fetch.mockResolvedValue({
+      status: 101,
+      headers: new Headers(),
+      webSocket: containerWs2,
+    });
+    const t2 = Date.now();
+    await box.fetch(
+      new Request("https://pv-0123456789abcdef0123456789abcdef.preview.example.test/ws2", {
+        headers: {
+          upgrade: "websocket",
+          "x-morph-preview-grant": "g2",
+          "x-morph-preview-host": "pv-0123456789abcdef0123456789abcdef.preview.example.test",
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(access.reverify).toHaveBeenCalledTimes(2));
+    vi.setSystemTime(t2 + 10_000);
+    containerWs2.emit("message", { data: "hmr-update-2" });
+    await box.closePreviewGrants(["g2"]);
+
+    vi.setSystemTime(t2 + 10_000 + 599_999);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(2);
+    expect(box.activityExpiredCalls).toBe(0);
+
+    vi.setSystemTime(t2 + 10_000 + 600_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(0);
+    expect(box.activityExpiredCalls).toBe(1);
+  });
+
+  it("defers recovery while RPC client is busy, then expires after idle sleepAfter", async () => {
+    const box = makeRunning();
+    box.inflightRequests = 1;
+    box.client = { busy: true };
+
+    vi.setSystemTime(1_000_000 + 700_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(1);
+    expect(box.activityExpiredCalls).toBe(0);
+
+    box.client = { busy: false };
+    vi.setSystemTime(1_000_000 + 700_000 + 599_999);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(1);
+    expect(box.activityExpiredCalls).toBe(0);
+
+    vi.setSystemTime(1_000_000 + 700_000 + 600_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(0);
+    expect(box.activityExpiredCalls).toBe(1);
+  });
+
+  it("refreshes activity clock on fetch, onStart, and setSleepAfter, and clears inflight on onStop", async () => {
+    sdk.fetch.mockResolvedValue({ status: 200, headers: new Headers(), webSocket: null });
+    const box = makeRunning();
+    box.inflightRequests = 1;
+
+    vi.setSystemTime(1_000_000 + 400_000);
+    await box.fetch(new Request("https://pv-test.example.test/"));
+    vi.setSystemTime(1_000_000 + 800_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(1);
+
+    await box.setSleepAfter("10m");
+    vi.setSystemTime(1_000_000 + 1_300_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(1);
+
+    await box.onStart();
+    vi.setSystemTime(1_000_000 + 1_800_000);
+    await box.alarm();
+    expect(box.inflightRequests).toBe(1);
+
+    box.onStop({ exitCode: 0, reason: "exit" });
+    expect(box.inflightRequests).toBe(0);
+  });
 });

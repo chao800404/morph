@@ -310,6 +310,16 @@ const createSession = (
         io.removeTree(removal[1]!);
         return { success: true, exitCode: 0, stdout: "", stderr: "" };
       }
+      const updateCheckSeed =
+        /^mkdir -p \/tmp\/update-check && printf '%s' '([^']+)' \| tee (.+) >\/dev\/null$/.exec(
+          command,
+        );
+      if (updateCheckSeed) {
+        for (const target of updateCheckSeed[2]!.trim().split(/\s+/)) {
+          written.set(target, updateCheckSeed[1]!);
+        }
+        return { success: true, exitCode: 0, stdout: "", stderr: "" };
+      }
       const fenced = parseFenceCommand(command, written);
       if (!fenced) throw new Error(`Unexpected command: ${command}`);
       const result = runFenceScript(fenced);
@@ -492,7 +502,12 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     }
     // The processes it starts get only what they are given here.
     for (const env of harness.envs) {
-      expect(Object.keys(env ?? {}).sort()).toEqual(["NODE_ENV"]);
+      expect(Object.keys(env ?? {}).sort()).toEqual([
+        "CLOUDFLARE_CF_FETCH_ENABLED",
+        "NODE_ENV",
+        "WRANGLER_HIDE_BANNER",
+        "WRANGLER_SEND_METRICS",
+      ]);
     }
   });
 
@@ -646,6 +661,62 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       );
       expect(workspaceWrites(harness)).toEqual([]);
       expect(harness.commands.some((command) => command.includes("astro dev"))).toBe(false);
+    });
+
+    it("overlaps dependency restore with cold workspace staging and cleans up staging if restore fails", async () => {
+      const harness = createSession("ready");
+      let restoreStarted = false;
+      let stageStarted = false;
+      let markStageStarted!: () => void;
+      const stageSeen = new Promise<void>((resolve) => {
+        markStageStarted = resolve;
+      });
+      const ownWriteFile = harness.session.writeFile.bind(harness.session);
+      (
+        harness.session as { writeFile: PreviewServerSession["writeFile"] }
+      ).writeFile = async (file, content, options) => {
+        if (file.startsWith(PREVIEW_START_STAGING_PREFIX) && !stageStarted) {
+          stageStarted = true;
+          markStageStarted();
+        }
+        return ownWriteFile(file, content, options);
+      };
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: PreviewServerSession["exec"] }).exec = async (
+        command,
+      ) => {
+        if (command.includes(install.root)) {
+          restoreStarted = true;
+          await Promise.race([
+            stageSeen,
+            new Promise<void>((_, reject) =>
+              setTimeout(
+                () => reject(new Error("stageStart did not overlap restore")),
+                2_000,
+              ),
+            ),
+          ]);
+          return { success: true, exitCode: 0, stdout: "", stderr: "" };
+        }
+        return ownExec(command);
+      };
+
+      const result = await startWith(harness, input, {
+        dependencyArchiveStore: memoryDependencyArchiveStore(),
+      });
+      expect(restoreStarted).toBe(true);
+      expect(stageStarted).toBe(true);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.stage).toBe("preview-dependencies");
+        expect(result.errorMessage).toContain("THEME_DEPS_NOT_INSTALLED");
+      }
+      expect(
+        [...harness.written.keys()].filter((file) =>
+          file.startsWith(PREVIEW_START_STAGING_PREFIX),
+        ),
+      ).toEqual([]);
+      expect(workspaceWrites(harness)).toEqual([]);
     });
 
     // A saved lockfile is another installed set. The start after the build
@@ -860,7 +931,12 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     const harness = createSession("ready");
     await startWith(harness);
 
-    expect(harness.envs[0]).toEqual({ NODE_ENV: "development" });
+    expect(harness.envs[0]).toEqual({
+      NODE_ENV: "development",
+      CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      WRANGLER_SEND_METRICS: "false",
+      WRANGLER_HIDE_BANNER: "true",
+    });
   });
 
   it("turns the container-side request record on only when asked to", async () => {
@@ -870,6 +946,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     // A switch, never a credential: the record writes no header or body.
     expect(harness.envs[0]).toEqual({
       NODE_ENV: "development",
+      CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      WRANGLER_SEND_METRICS: "false",
+      WRANGLER_HIDE_BANNER: "true",
       MORPH_PREVIEW_REQUEST_TRACE: "1",
     });
   });
@@ -2190,7 +2269,7 @@ describe("a start and a newer save's sync", () => {
     (
       harness.session as { writeFile: PreviewServerSession["writeFile"] }
     ).writeFile = async (file, content, options) => {
-      if (file.startsWith(PREVIEW_START_STAGING_PREFIX) && ++staged === 2) {
+      if (file.startsWith(PREVIEW_START_STAGING_PREFIX) && ++staged === 1) {
         throw new Error("disk full");
       }
       return writeFile(file, content, options);
@@ -3021,6 +3100,18 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.stage).toBe("preview-start-deadline");
+      expect(starts[0]).toMatchObject({
+        outcome: "failed",
+        stage: "preview-start-deadline",
+        lateReadyTimings: {
+          processLaunchMs: expect.any(Number),
+          portReadyMs: expect.any(Number),
+          totalMs: expect.any(Number),
+          viteReadyMs: expect.any(Number),
+          workspaceMs: expect.any(Number),
+        },
+      });
+      expect(starts[0]).not.toHaveProperty("timings");
       expect(starts[0]!.outcome).toBe("failed");
     });
 
@@ -3255,6 +3346,18 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.stage).toBe("preview-start-deadline");
+      expect(starts[1]).toMatchObject({
+        outcome: "failed",
+        stage: "preview-start-deadline",
+        lateReadyTimings: {
+          processLaunchMs: expect.any(Number),
+          portReadyMs: expect.any(Number),
+          totalMs: expect.any(Number),
+          viteReadyMs: expect.any(Number),
+          workspaceMs: expect.any(Number),
+        },
+      });
+      expect(starts[1]).not.toHaveProperty("timings");
       expect(result.recoveredFrom).toBeUndefined();
       // The hand-over named the retry current under the first claim's deadline.
       expect(real.record()).toMatchObject({
@@ -4360,6 +4463,7 @@ describe("an interrupted start: one automatic retry (design v2)", () => {
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.stage).toBe("preview-start-deadline");
+      expect(starts[1]).not.toHaveProperty("lateReadyTimings");
       expect(s.harness.commands).toHaveLength(0);
       expect(isDirtyWorkspaceMarker(marker(s.harness))).toBe(true);
     });
@@ -5164,6 +5268,9 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     );
     expect(harness.envs.at(-1)).toEqual({
       NODE_ENV: "development",
+      CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      WRANGLER_SEND_METRICS: "false",
+      WRANGLER_HIDE_BANNER: "true",
       NODE_OPTIONS: `--import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`,
     });
     expect(harness.written.has(`/workspace/${ROUTE_MANIFEST_HOOKS_PATH}`)).toBe(
@@ -5212,6 +5319,9 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     // Neither hook replaces the other.
     expect(harness.envs.at(-1)).toEqual({
       NODE_ENV: "development",
+      CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      WRANGLER_SEND_METRICS: "false",
+      WRANGLER_HIDE_BANNER: "true",
       CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: NATIVE_PREVIEW_WRANGLER_PATH,
       NODE_OPTIONS: `--import=/workspace/${ROUTE_MANIFEST_HOOKS_PATH} ${NATIVE_PREVIEW_NODE_OPTIONS}`,
     });
@@ -5375,7 +5485,12 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       entry: "src/routes/index.tsx",
     });
     expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
-    expect(harness.envs.at(-1)).toEqual({ NODE_ENV: "development" });
+    expect(harness.envs.at(-1)).toEqual({
+      NODE_ENV: "development",
+      CLOUDFLARE_CF_FETCH_ENABLED: "false",
+      WRANGLER_SEND_METRICS: "false",
+      WRANGLER_HIDE_BANNER: "true",
+    });
     if (result.ok) {
       expect(result.routeManifest).toEqual({
         status: "unavailable",
@@ -7804,5 +7919,229 @@ describe("explaining a dev server that never served", () => {
 
     expect(result.ok).toBe(true);
     expect(asked).toEqual([]);
+  });
+});
+
+describe("P1 offline egress suppression and warm incremental full staging", () => {
+  it("sets offline env flags and seeds update-check caches before startProcess for Astro, Native Start, and Starter Start", async () => {
+    const cases = [
+      {
+        name: "astro",
+        input: {
+          framework: "astro" as const,
+          astroThemes: true,
+          files: astroThemeFiles(),
+          entry: "",
+          previewContent: { templates: {}, pages: {}, contentTicket: 1 },
+        },
+      },
+      {
+        name: "native-start",
+        input: {
+          files: [
+            {
+              path: "morph.theme.json",
+              content: JSON.stringify({
+                entry: "src/routes/index.tsx",
+                router: { framework: "tanstack-start" },
+              }),
+            },
+            {
+              path: "src/router.tsx",
+              content: `import { createRouter } from "@tanstack/react-router";\nimport { routeTree } from "./routeTree.gen";\nexport function getRouter() { return createRouter({ routeTree }); }\n`,
+            },
+            {
+              path: "src/routes/__root.tsx",
+              content: `import { createRootRoute, Outlet } from "@tanstack/react-router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
+            },
+            {
+              path: "src/routes/index.tsx",
+              content: `import { createFileRoute } from "@tanstack/react-router";\nexport const Route = createFileRoute("/")({ component: () => <h1>Home</h1> });\n`,
+            },
+            {
+              path: "vite.config.ts",
+              content: `import { defineConfig } from "vite";\nexport default defineConfig({});\n`,
+            },
+            {
+              path: "wrangler.jsonc",
+              content: `{ "name": "own", "compatibility_date": "2025-09-02", "main": "@tanstack/react-start/server-entry" }\n`,
+            },
+          ],
+          entry: "src/routes/index.tsx",
+          previewRuntime: "start" as const,
+          previewContent: { templates: {}, pages: {} } as never,
+          nativeStartBuild: true,
+        },
+      },
+      {
+        name: "starter-start",
+        input: {
+          files: [
+            {
+              path: "morph.theme.json",
+              content: JSON.stringify({
+                entry: "src/routes/index.tsx",
+                router: { framework: "tanstack-start" },
+              }),
+            },
+            {
+              path: "src/router.tsx",
+              content: `import { createRouter } from "@tanstack/react-router";\nimport { routeTree } from "./routeTree.gen";\nexport function getRouter() { return createRouter({ routeTree }); }\n`,
+            },
+            {
+              path: "src/routes/__root.tsx",
+              content: `import { createRootRoute, Outlet } from "@tanstack/react-router";\nexport const Route = createRootRoute({ component: () => <Outlet /> });\n`,
+            },
+            {
+              path: "src/routes/index.tsx",
+              content: `import { createFileRoute } from "@tanstack/react-router";\nexport const Route = createFileRoute("/")({ component: () => <h1>Home</h1> });\n`,
+            },
+          ],
+          entry: "src/routes/index.tsx",
+          previewRuntime: "start" as const,
+          previewContent: { templates: {}, pages: {} } as never,
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const harness = createSession("ready");
+      const order: string[] = [];
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: PreviewServerSession["exec"] }).exec = async (
+        command,
+      ) => {
+        if (command.includes("/tmp/update-check")) order.push("seed");
+        return ownExec(command);
+      };
+      const ownStartProcess = harness.session.startProcess.bind(harness.session);
+      (
+        harness.session as { startProcess: PreviewServerSession["startProcess"] }
+      ).startProcess = async (command, options) => {
+        order.push("startProcess");
+        return ownStartProcess(command, options);
+      };
+
+      const startedBefore = Date.now();
+      const result = await startWith(harness, testCase.input);
+      expect(result.ok, `${testCase.name}: ${!result.ok ? result.errorMessage : ""}`).toBe(true);
+      expect(harness.envs.at(-1), testCase.name).toMatchObject({
+        NODE_ENV: "development",
+        CLOUDFLARE_CF_FETCH_ENABLED: "false",
+        WRANGLER_SEND_METRICS: "false",
+        WRANGLER_HIDE_BANNER: "true",
+      });
+      expect(order.indexOf("seed"), testCase.name).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("seed"), testCase.name).toBeLessThan(
+        order.indexOf("startProcess"),
+      );
+      for (const file of [
+        "/tmp/update-check/@cloudflare-vite-plugin-latest.json",
+        "/tmp/update-check/wrangler-latest.json",
+      ]) {
+        const raw = harness.written.get(file);
+        expect(raw, `${testCase.name}:${file}`).toBeDefined();
+        const parsed = JSON.parse(raw!) as { latest: string; lastUpdate: number };
+        expect(parsed.latest).toBe("0.0.0");
+        expect(parsed.lastUpdate).toBeGreaterThanOrEqual(startedBefore);
+      }
+      expect(harness.commands.at(-1), testCase.name).toMatch(
+        /\/node_modules\/\.bin\/(astro dev|vite) --config /,
+      );
+    }
+  });
+
+  it("stages only changed files on warm full updates, skips unchanged binaries, sends requireExpected, and falls back to full on markerMismatch", async () => {
+    const harness = createSession("ready");
+    const imageBytes = new Uint8Array(64).fill(0x42);
+    imageBytes.set([0x89, 0x50, 0x4e, 0x47]);
+    const imageDigest = createHash("sha256").update(imageBytes).digest("hex");
+    const binaryFile = {
+      path: "public/images/hero.png",
+      binary: { digest: imageDigest, sizeBytes: imageBytes.byteLength },
+    };
+    let loads = 0;
+    const loadBinary = async () => {
+      loads += 1;
+      return imageBytes;
+    };
+
+    // Start 1: cold full layout loads the binary once.
+    const first = await startWith(harness, {
+      files: [...THEME, binaryFile] as never,
+      loadBinary,
+    });
+    expect(first.ok, !first.ok ? first.errorMessage : "").toBe(true);
+    expect(loads).toBe(1);
+
+    // Record fence `op: "start"` requests from subsequent starts.
+    const fencedStarts: Array<{
+      files: readonly string[];
+      requireExpected?: boolean;
+    }> = [];
+    let mismatchOnce = false;
+    const ownExec = harness.session.exec.bind(harness.session);
+    (harness.session as { exec: PreviewServerSession["exec"] }).exec = async (
+      command,
+    ) => {
+      const parsed = parseFenceCommand(command, harness.written);
+      if (parsed?.request.op === "start") {
+        const req = parsed.request;
+        fencedStarts.push({
+          files: req.files,
+          requireExpected: req.marker.requireExpected,
+        });
+        if (mismatchOnce) {
+          mismatchOnce = false;
+          return {
+            success: true,
+            exitCode: 0,
+            stdout: JSON.stringify({
+              refused: [],
+              changed: [],
+              unchanged: [],
+              committed: false,
+              markerMismatch: true,
+            }),
+            stderr: "",
+          };
+        }
+      }
+      return ownExec(command);
+    };
+
+    // Start 2: warm full update changing only 1 non-content file.
+    const second = await startWith(harness, {
+      files: [
+        ...THEME,
+        { path: "public/icons/README.md", content: "updated once\n" },
+        binaryFile,
+      ] as never,
+      loadBinary,
+    });
+    expect(second.ok, !second.ok ? second.errorMessage : "").toBe(true);
+    expect(loads).toBe(1);
+    expect(fencedStarts).toHaveLength(1);
+    expect(fencedStarts[0]!.requireExpected).toBe(true);
+    expect(fencedStarts[0]!.files).toEqual(["public/icons/README.md"]);
+    expect(fencedStarts[0]!.files).not.toContain("public/images/hero.png");
+
+    // Start 3: markerMismatch forces a full fallback without requireExpected.
+    fencedStarts.length = 0;
+    mismatchOnce = true;
+    const third = await startWith(harness, {
+      files: [
+        ...THEME,
+        { path: "public/icons/README.md", content: "updated twice\n" },
+        binaryFile,
+      ] as never,
+      loadBinary,
+    });
+    expect(third.ok, !third.ok ? third.errorMessage : "").toBe(true);
+    expect(loads).toBe(2);
+    expect(fencedStarts).toHaveLength(2);
+    expect(fencedStarts[0]!.requireExpected).toBe(true);
+    expect(fencedStarts[1]!.requireExpected).toBeUndefined();
+    expect(fencedStarts[1]!.files).toContain("public/images/hero.png");
   });
 });

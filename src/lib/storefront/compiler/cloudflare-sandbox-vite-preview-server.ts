@@ -1250,6 +1250,10 @@ export type PreviewServerTimings = Readonly<{
   configureLifecycleMs: number;
   processLookupMs: number;
   viteReadyMs: number;
+  /** Cold restore and workspace staging overlap. Do not add their durations. */
+  dependencyRestoreMs?: number;
+  processLaunchMs?: number;
+  portReadyMs?: number;
   claimMs?: number;
   applyStagedMs?: number;
   reusedProcess: boolean;
@@ -1324,6 +1328,17 @@ const PREVIEW_START_DEADLINE_MS = 180_000;
 const PREVIEW_START_RETRY_PAUSE_MS = 500;
 /** Including the pause: a retry is sent only within this of the request. */
 const PREVIEW_START_RETRY_WINDOW_MS = 30_000;
+
+/**
+ * Directory and cache filenames read by `update-check@1.5.4`
+ * (`@cloudflare/vite-plugin`) and Wrangler's own update check before calling
+ * `https://registry.npmjs.org/`.
+ */
+const UPDATE_CHECK_CACHE_DIR = "/tmp/update-check";
+const UPDATE_CHECK_CACHE_FILES = [
+  "@cloudflare-vite-plugin-latest.json",
+  "wrangler-latest.json",
+] as const;
 
 /** Request record lines per log line: each line stays some 15 KB. */
 const REQUEST_TRACE_RECORDS_PER_LINE = 100;
@@ -1705,6 +1720,7 @@ export class CloudflareSandboxVitePreviewServer {
   }> {
     const observation: StartObservation = { attemptId: attempt.attemptId };
     const startedAt = new Date().toISOString();
+    let lateReadyTimings: PreviewServerTimings | undefined;
     let result: StartPreviewServerResult | null = null;
     let retry: {
       signal: PreviewStartRetrySignal;
@@ -1778,7 +1794,11 @@ export class CloudflareSandboxVitePreviewServer {
           request,
           attempt.attemptId,
         );
-        if (refused) result = { ok: false, ...refused, logs: result.logs };
+        if (refused) {
+          // Preserve measurements without reporting a late or stale start as ready.
+          if (refused.stage === "preview-start-deadline") lateReadyTimings = result.timings;
+          result = { ok: false, ...refused, logs: result.logs };
+        }
       } else if (attempt.mayRetry && request.guard && observation.thrown) {
         const signal = classifyPreviewStartInterruption(observation.thrown);
         const now = this.now();
@@ -1819,6 +1839,7 @@ export class CloudflareSandboxVitePreviewServer {
         ...(requestTraceStatus !== undefined ? { requestTraceStatus } : {}),
         ...(requestTraceRecord !== undefined ? { requestTraceRecord } : {}),
         ...(result?.ok ? { timings: result.timings } : {}),
+        ...(lateReadyTimings ? { lateReadyTimings } : {}),
       });
     }
   }
@@ -1959,6 +1980,7 @@ export class CloudflareSandboxVitePreviewServer {
     update: "content-only" | "route-delta" | "full",
     changedPaths: ReadonlySet<string>,
     loadBinary: ThemeWorkspaceBinaryLoader | undefined,
+    incrementalFull = false,
   ): Promise<StagedStart> {
     const staging = `${PREVIEW_START_STAGING_PREFIX}${crypto.randomUUID()}`;
     const toStaging = (path: string) => {
@@ -2005,7 +2027,7 @@ export class CloudflareSandboxVitePreviewServer {
     };
 
     try {
-      if (update === "full") {
+      if (update === "full" && (!incrementalFull || changedPaths.size === 0)) {
         let prune: string[] = [];
         if (session.listFiles) {
           const listed = await session.listFiles(WORKSPACE_ROOT, {
@@ -2031,6 +2053,53 @@ export class CloudflareSandboxVitePreviewServer {
         return {
           staging,
           files: workspaceFiles.map((file) => workspaceRelative(file.path)),
+          prune,
+        };
+      }
+
+      if (update === "full") {
+        // Warm full update against a known disk: stage only differing files
+        // and prune removed ones; the fence requires the expected marker and
+        // falls back to a full rewrite on mismatch.
+        const stagedFiles = workspaceFiles.filter((file) =>
+          changedPaths.has(file.path),
+        );
+        const planned = new Set(workspaceFiles.map((file) => file.path));
+        const prune = [...changedPaths]
+          .filter((path) => !planned.has(path))
+          .map(workspaceRelative);
+        if (stagedFiles.length === 0) {
+          return {
+            staging: null,
+            files: [],
+            prune,
+          };
+        }
+        if (
+          stagedFiles.length === 1 &&
+          !isBinaryWorkspaceFile(stagedFiles[0]!) &&
+          "content" in stagedFiles[0]!
+        ) {
+          const single = stagedFiles[0]!;
+          const target = toStaging(single.path);
+          await writer.mkdir(target.slice(0, target.lastIndexOf("/")), {
+            recursive: true,
+          });
+          await stagingWriter.writeFile(single.path, single.content);
+          return {
+            staging,
+            files: [workspaceRelative(single.path)],
+            prune,
+          };
+        }
+        await materializeThemeSandboxWorkspace(stagingWriter, stagedFiles, {
+          loadBinary,
+          binaryByteBudget: 12 * 1024 * 1024,
+          maxBinaryConcurrency: 6,
+        });
+        return {
+          staging,
+          files: stagedFiles.map((file) => workspaceRelative(file.path)),
           prune,
         };
       }
@@ -2123,6 +2192,26 @@ export class CloudflareSandboxVitePreviewServer {
   ): Promise<void> {
     if (!staging) return;
     await session.exec(`rm -rf ${staging}`).catch(() => undefined);
+  }
+
+  /**
+   * Best effort: seeds 1-hour update-check caches in `/tmp/update-check` so
+   * `@cloudflare/vite-plugin` and Wrangler skip probing `registry.npmjs.org`
+   * inside the offline Live Preview container.
+   */
+  private async seedOfflineUpdateCheckCache(
+    session: PreviewServerSession,
+  ): Promise<void> {
+    if (!session.exec) return;
+    const payload = JSON.stringify({ latest: "0.0.0", lastUpdate: Date.now() });
+    const targets = UPDATE_CHECK_CACHE_FILES.map(
+      (name) => `${UPDATE_CHECK_CACHE_DIR}/${name}`,
+    ).join(" ");
+    await session
+      .exec(
+        `mkdir -p ${UPDATE_CHECK_CACHE_DIR} && printf '%s' '${payload}' | tee ${targets} >/dev/null`,
+      )
+      .catch(() => undefined);
   }
 
   /**
@@ -2690,7 +2779,7 @@ export class CloudflareSandboxVitePreviewServer {
             },
             {
               partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
-              flushConcurrency: 3,
+              flushConcurrency: 6,
             },
           ),
         ...(session.listFiles
@@ -2928,29 +3017,106 @@ export class CloudflareSandboxVitePreviewServer {
           logs,
         };
       }
+      let coldStaged: StagedStart | null = null;
+      let coldStageMs = 0;
+      let dependencyRestoreMs: number | undefined;
       if (dependencyInstall) {
         // Present already in a container that served this Theme before;
         // otherwise restored from the build's archive, checked against its
         // digests. Never installed here: this container has no network.
         for (const warning of dependencyInstall.warnings) addLog(warning);
         await beforeContainerStep();
-        const restored = await installThemeDependencies(
-          session as unknown as SandboxDependencySession,
-          dependencyInstall,
-          {
-            install: false,
-            store: this.dependencyArchiveStore,
-            addLog: (_level, message) => addLog(message),
-            link: false,
-          },
-        );
-        if (!restored.ok) {
-          return {
-            ok: false,
-            stage: THEME_DEPENDENCY_PREVIEW_STAGE,
-            errorMessage: restored.message,
-            logs,
-          };
+        if (existingWorkspaceFingerprint === null && !input.warmRouteDeltaOnly) {
+          // Cold container: `/opt/morph-deps/<key>` and `/tmp/morph-preview-stage-*`
+          // are disjoint, so overlap archive restore with workspace staging.
+          const coldStageStartedAt = Date.now();
+          observation.step = "stage";
+          const stagePromise = this.stageStart(
+            session,
+            measuredWriter,
+            prepared.workspaceFiles,
+            "full",
+            new Set(),
+            input.loadBinary,
+            false,
+          ).then((staged) => ({
+            staged,
+            ms: Date.now() - coldStageStartedAt,
+          }));
+          const restoreStartedAt = Date.now();
+          const restorePromise = installThemeDependencies(
+            session as unknown as SandboxDependencySession,
+            dependencyInstall,
+            {
+              install: false,
+              store: this.dependencyArchiveStore,
+              addLog: (_level, message) => addLog(message),
+              link: false,
+            },
+          ).finally(() => {
+            dependencyRestoreMs = Date.now() - restoreStartedAt;
+          });
+          const [restoredSettled, stagedSettled] = await Promise.allSettled([
+            restorePromise,
+            stagePromise,
+          ]);
+          if (stagedSettled.status === "fulfilled") {
+            coldStaged = stagedSettled.value.staged;
+            coldStageMs = stagedSettled.value.ms;
+            pendingStaging = coldStaged.staging;
+          }
+          if (restoredSettled.status === "rejected") {
+            if (
+              pendingStaging &&
+              !(
+                restoredSettled.reason instanceof PreviewStartNotCurrentError &&
+                restoredSettled.reason.refusal.stage ===
+                  NOT_CURRENT_START.stopped.stage
+              ) &&
+              !isContainerStartFailure(restoredSettled.reason)
+            ) {
+              await this.discardStaging(session, pendingStaging);
+              pendingStaging = null;
+            }
+            throw restoredSettled.reason;
+          }
+          const restored = restoredSettled.value;
+          if (!restored.ok) {
+            if (pendingStaging) {
+              await this.discardStaging(session, pendingStaging);
+              pendingStaging = null;
+            }
+            observation.step = undefined;
+            return {
+              ok: false,
+              stage: THEME_DEPENDENCY_PREVIEW_STAGE,
+              errorMessage: restored.message,
+              logs,
+            };
+          }
+          if (stagedSettled.status === "rejected") {
+            throw stagedSettled.reason;
+          }
+          observation.step = undefined;
+        } else {
+          const restored = await installThemeDependencies(
+            session as unknown as SandboxDependencySession,
+            dependencyInstall,
+            {
+              install: false,
+              store: this.dependencyArchiveStore,
+              addLog: (_level, message) => addLog(message),
+              link: false,
+            },
+          );
+          if (!restored.ok) {
+            return {
+              ok: false,
+              stage: THEME_DEPENDENCY_PREVIEW_STAGE,
+              errorMessage: restored.message,
+              logs,
+            };
+          }
         }
       }
 
@@ -3041,6 +3207,7 @@ export class CloudflareSandboxVitePreviewServer {
       // The check a route delta of this start leaves pending until it passes.
       let routeGate: Omit<PreviewRouteGate, "marker"> | null = null;
       let stagedStart: StagedStart = { staging: null, files: [], prune: [] };
+      let requireExpectedMarker = false;
       let startCommit: {
         marker: string;
         manifest: { path: string; content: string };
@@ -3257,7 +3424,12 @@ export class CloudflareSandboxVitePreviewServer {
         // they land at all, is decided in the container under the lock every
         // sync takes, together with the version check (below).
         const workspaceMaterializeStartedAt = Date.now();
-        if (workspaceUpdate !== "none") {
+        requireExpectedMarker =
+          workspaceUpdate === "full" && diskIsKnown && change.paths.length > 0;
+        if (coldStaged) {
+          stagedStart = coldStaged;
+          workspaceMaterializeMs = coldStageMs;
+        } else if (workspaceUpdate !== "none") {
           // One of the start's own steps: an interruption here may be
           // retried (preview-start-retry.ts).
           observation.step = "stage";
@@ -3268,11 +3440,14 @@ export class CloudflareSandboxVitePreviewServer {
             workspaceUpdate,
             new Set(change.paths),
             input.loadBinary,
+            requireExpectedMarker,
           );
           pendingStaging = stagedStart.staging;
           observation.step = undefined;
+          workspaceMaterializeMs = Date.now() - workspaceMaterializeStartedAt;
+        } else {
+          workspaceMaterializeMs = Date.now() - workspaceMaterializeStartedAt;
         }
-        workspaceMaterializeMs = Date.now() - workspaceMaterializeStartedAt;
         startCommit = {
           marker: prepared.workspaceFingerprint,
           manifest: {
@@ -3301,6 +3476,7 @@ export class CloudflareSandboxVitePreviewServer {
       const applyStaged = (
         staged: StagedStart,
         gate: Omit<PreviewRouteGate, "marker"> | null,
+        requireExpected = Boolean(gate),
       ) =>
         runFencedWriteInSandbox(session as unknown as FenceSandbox, {
           op: "start",
@@ -3322,7 +3498,7 @@ export class CloudflareSandboxVitePreviewServer {
             path: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
             dirty: newDirtyWorkspaceMarker(),
             expected: existingWorkspaceFingerprint,
-            ...(gate ? { requireExpected: true } : {}),
+            ...(requireExpected ? { requireExpected: true } : {}),
           },
           commit: startCommit,
           ...(gate ? { gate } : {}),
@@ -3360,7 +3536,11 @@ export class CloudflareSandboxVitePreviewServer {
       const applyStagedStartedAt = Date.now();
       let applied: Awaited<ReturnType<typeof applyStaged>>;
       try {
-        applied = await applyStaged(stagedStart, routeGate);
+        applied = await applyStaged(
+          stagedStart,
+          routeGate,
+          Boolean(routeGate) || requireExpectedMarker,
+        );
       } catch (error) {
         if (
           workspaceUpdate === "route-delta" &&
@@ -3441,12 +3621,13 @@ export class CloudflareSandboxVitePreviewServer {
           workspaceUpdate,
           new Set(),
           input.loadBinary,
+          false,
         );
         pendingStaging = stagedStart.staging;
         await beforeContainerStep();
         observation.step = "fence";
         const retryApplyStartedAt = Date.now();
-        applied = await applyStaged(stagedStart, null);
+        applied = await applyStaged(stagedStart, null, false);
         applyStagedMs += Date.now() - retryApplyStartedAt;
         pendingStaging = null;
       }
@@ -3593,6 +3774,8 @@ export class CloudflareSandboxVitePreviewServer {
       let gateResult:
         | Awaited<ReturnType<CloudflareSandboxVitePreviewServer["awaitRouteGate"]>>
         | null = null;
+      let updateCheckSeeded = false;
+      const shouldSeedUpdateCheck = !alreadyServing || !workspaceReused;
       if (alreadyServing && pendingGate) {
         [addressResolution, configureLifecycleMs, gateResult] =
           await Promise.all([
@@ -3605,10 +3788,26 @@ export class CloudflareSandboxVitePreviewServer {
               gateBudgetMs,
               alreadyServing.status === "starting",
             ),
+            ...(shouldSeedUpdateCheck
+              ? [
+                  this.seedOfflineUpdateCheckCache(session).then(() => {
+                    updateCheckSeeded = true;
+                  }),
+                ]
+              : []),
           ]);
       } else {
-        addressResolution = await resolveAddress();
-        configureLifecycleMs = await configureLifecycle();
+        [addressResolution, configureLifecycleMs] = await Promise.all([
+          resolveAddress(),
+          configureLifecycle(),
+          ...(shouldSeedUpdateCheck
+            ? [
+                this.seedOfflineUpdateCheckCache(session).then(() => {
+                  updateCheckSeeded = true;
+                }),
+              ]
+            : []),
+        ]);
       }
       const { exposePortMs, exposedUrl, reusedAddress } = addressResolution;
       const previewUrl = withPreviewServerBase(
@@ -3981,6 +4180,11 @@ export class CloudflareSandboxVitePreviewServer {
             devServerCommand,
           )
         : devServerCommand;
+      if (!updateCheckSeeded) {
+        await this.seedOfflineUpdateCheckCache(session);
+        updateCheckSeeded = true;
+      }
+      const launchStartedAt = Date.now();
       const process = await session.startProcess(
         launchCommand,
         {
@@ -3989,6 +4193,9 @@ export class CloudflareSandboxVitePreviewServer {
           // framework's dev server gets only what its adapter declares.
           env: {
             NODE_ENV: "development",
+            CLOUDFLARE_CF_FETCH_ENABLED: "false",
+            WRANGLER_SEND_METRICS: "false",
+            WRANGLER_HIDE_BANNER: "true",
             ...(this.requestTrace ? { [PREVIEW_REQUEST_TRACE_ENV]: "1" } : {}),
             ...launchedDevServer?.env,
             // Flags for Node, never a credential: set after the dev
@@ -4004,6 +4211,7 @@ export class CloudflareSandboxVitePreviewServer {
       // attaching `onOutput`/`onExit` streaming callbacks. Failure diagnostics
       // read logs on demand via `getProcessLogs`.
       observation.vite.processId = process.id ?? null;
+      const portStartedAt = Date.now();
       const portReady = waitUntilServing(process);
       // A server started because a route check failed has the ready limit
       // less what that check already took of it: the two together stay
@@ -4068,6 +4276,9 @@ export class CloudflareSandboxVitePreviewServer {
           configureLifecycleMs,
           processLookupMs,
           viteReadyMs,
+          ...(dependencyRestoreMs === undefined ? {} : { dependencyRestoreMs }),
+          processLaunchMs: portStartedAt - launchStartedAt,
+          portReadyMs: Date.now() - portStartedAt,
           claimMs,
           applyStagedMs,
           reusedProcess: false,

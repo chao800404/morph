@@ -51,7 +51,51 @@ import {
  * storage: `claimPreviewStart`, `checkPreviewStart`, `endPreviewStarts`.
  * These touch no container.
  */
+const DEFAULT_PREVIEW_SLEEP_AFTER_MS = 10 * 60_000;
+
+type PreviewSandboxLifecycle = {
+  inflightRequests?: number;
+  sleepAfter?: string | number;
+  sleepAfterMs?: number;
+  client?: { busy?: boolean } | null;
+};
+
+/**
+ * Parses `@cloudflare/containers` `sleepAfter` values into milliseconds.
+ * Numeric values are seconds (matching `parseTimeExpression`); invalid or
+ * non-positive values fall back to `fallbackMs`.
+ */
+export function parseSleepAfterMs(
+  value: string | number | undefined,
+  fallbackMs = DEFAULT_PREVIEW_SLEEP_AFTER_MS,
+): number {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value * 1000 : fallbackMs;
+  }
+  if (typeof value === "string") {
+    const match = value.trim().match(/^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/i);
+    if (!match) return fallbackMs;
+    const amount = Number.parseFloat(match[1]!);
+    if (!Number.isFinite(amount) || amount <= 0) return fallbackMs;
+    const unit = match[2]!.toLowerCase();
+    const factor =
+      unit === "ms"
+        ? 1
+        : unit === "s"
+          ? 1_000
+          : unit === "m"
+            ? 60_000
+            : unit === "h"
+              ? 3_600_000
+              : 86_400_000;
+    return amount * factor;
+  }
+  return fallbackMs;
+}
+
 export class PreviewSandbox extends Sandbox {
+  private lastRealActivityAt = Date.now();
+
   constructor(...args: ConstructorParameters<typeof Sandbox>) {
     // Reattaching to a running container does not call onStart.
     if (args[0]?.container?.running)
@@ -59,10 +103,64 @@ export class PreviewSandbox extends Sandbox {
     super(...args);
   }
 
+  private markRealActivity(now = Date.now()) {
+    this.lastRealActivityAt = now;
+  }
+
   override async onStart() {
+    this.markRealActivity();
     // Starting a container invalidates any previous port handles.
     reservePreviewTunnelSlots(this.ctx.container);
     await super.onStart();
+  }
+
+  override async setSleepAfter(sleepAfter: string | number): Promise<void> {
+    this.markRealActivity();
+    return super.setSleepAfter(sleepAfter);
+  }
+
+  override onStop(params: Parameters<Sandbox["onStop"]>[0]) {
+    (this as unknown as PreviewSandboxLifecycle).inflightRequests = 0;
+    return super.onStop(params);
+  }
+
+  /**
+   * Recovers leaked `inflightRequests` caused when the SDK's
+   * `forwardPreviewRequest` `pipeTo().finally(...)` is dropped on a canceled
+   * HTTP request. While `inflightRequests > 0`, `@cloudflare/containers`
+   * `isActivityExpired()` renews `sleepAfterMs` on every 3-minute alarm tick
+   * indefinitely. If no WebSocket relay is open, no RPC session is busy, and no
+   * real activity has arrived within `sleepAfter`, clear the leaked counter
+   * and let `super.alarm()` expire the container immediately.
+   */
+  override async alarm(alarmProps: Parameters<Sandbox["alarm"]>[0]) {
+    const lifecycle = this as unknown as PreviewSandboxLifecycle;
+    const now = Date.now();
+    if (lifecycle.client?.busy) {
+      this.markRealActivity(now);
+    } else {
+      const inflight = lifecycle.inflightRequests ?? 0;
+      const budgetMs = parseSleepAfterMs(lifecycle.sleepAfter);
+      const idleMs = now - this.lastRealActivityAt;
+      if (
+        this.ctx.container?.running &&
+        inflight > 0 &&
+        this.previewSockets.size === 0 &&
+        idleMs >= budgetMs
+      ) {
+        console.warn(
+          JSON.stringify({
+            event: "preview_sandbox_leaked_inflight_recovered",
+            leakedInflight: inflight,
+            idleMs,
+            budgetMs,
+          }),
+        );
+        lifecycle.inflightRequests = 0;
+        lifecycle.sleepAfterMs = this.lastRealActivityAt + budgetMs;
+      }
+    }
+    return super.alarm(alarmProps);
   }
 
   enableInternet = false;
@@ -84,12 +182,14 @@ export class PreviewSandbox extends Sandbox {
       request.headers.get("upgrade")?.toLowerCase() !== "websocket" ||
       grantId === null
     ) {
+      this.markRealActivity();
       return super.fetch(forwarded);
     }
     if (!previewHost) return refused(403);
     this.pruneRevoked();
     if (this.previewRevoked.has(grantId)) return refused(403);
 
+    this.markRealActivity();
     const response = await super.fetch(forwarded);
     const container = response.webSocket;
     if (response.status !== 101 || !container) return response;
@@ -127,6 +227,7 @@ export class PreviewSandbox extends Sandbox {
       browser: server as unknown as RelaySocket,
       container: container as unknown as RelaySocket,
       now: () => Date.now(),
+      onActivity: () => this.markRealActivity(),
       ...(onVerified ? { onVerified } : {}),
       verify: async () => {
         // Throws on a D1 error: the lease reads that as "unavailable".
