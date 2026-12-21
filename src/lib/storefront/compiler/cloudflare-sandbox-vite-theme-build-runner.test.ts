@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { sandboxPackAware } from "./sandbox-file-sink.test-support";
 import {
   routeRecordAnswerFor,
@@ -185,6 +186,37 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     toolchainId: START_TOOLCHAIN.id,
     files: files as any,
     ...overrides,
+  });
+
+  it("loads a bounded window of workspace binaries before running the compiler", async () => {
+    const mock = createMockSandbox();
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      sandboxProvider: { getSandbox: async () => sandboxPackAware(mock.session, { text: true }) },
+      sandboxBinding: { name: "SANDBOX_DO" },
+    });
+    const blobs = new Map<string, Uint8Array>();
+    const binaryFiles = Array.from({ length: 9 }, (_, i) => {
+      const bytes = Uint8Array.of(i);
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      blobs.set(digest, bytes);
+      return { path: "public/img-" + i + ".png", sizeBytes: 1, digest, mimeType: "image/png" };
+    });
+    let peak = 0;
+    let active = 0;
+    const result = await heldThemeBuildResult(runner.run(createInput([
+      { path: "src/pages/index.tsx", content: "export default () => <h1>Home</h1>;", isEntry: true },
+    ], {
+      binaryFiles,
+      readBinaryFile: async (digest) => {
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        active--;
+        return blobs.get(digest)!;
+      },
+    })));
+    expect(result.success).toBe(true);
+    expect(peak).toBe(4);
+    expect(active).toBe(0);
   });
 
   it("orchestrates build inside isolated Cloudflare Sandbox container with pinned toolchain, official readFile contract, and /workspace containment", async () => {

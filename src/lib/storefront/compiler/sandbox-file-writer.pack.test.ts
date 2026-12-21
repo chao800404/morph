@@ -605,3 +605,21 @@ describe("a workspace laid out several files and directories to a call", () => {
     expect(settled).toBe(3);
   });
 });
+
+it("drains started packs before removing staging files on an aborted workspace", async () => {
+  const events: string[] = [];
+  const bulk = sandboxBulkWriter({
+    async exec(cmd) {
+      if (cmd.startsWith("rm -rf")) events.push("cleanup");
+      return { success: true };
+    },
+    async writeFile(path) {
+      await new Promise(resolve => setTimeout(resolve, 8));
+      events.push(path);
+    },
+  }, { partsDirectory: "/parts", flushConcurrency: 2, maxPackFiles: 1 });
+  await bulk.write({ path: "/first", content: "a" });
+  await bulk.write({ path: "/waiting", content: "b" });
+  await bulk.close();
+  expect(events).toEqual(["/first", "cleanup"]);
+});

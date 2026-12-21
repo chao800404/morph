@@ -1,3 +1,4 @@
+import { runWithConcurrency } from "./run-with-concurrency";
 import {
   plannedRouteManifestCapture,
   ROUTE_MANIFEST_RECORD_PATH,
@@ -214,42 +215,14 @@ export type ThemeWorkspaceBinaryLoader = (
 const WORKSPACE_WRITE_CONCURRENCY = 8;
 
 /**
- * Binary files loaded at once. Each is held from the moment its load starts
+ * Default number of binary loads. Each is held from the moment its load starts
  * until its write returns, so at most this many files' bytes — each at most
  * the per-file quota, plus whatever the writer encodes them into — are ever
  * in memory together.
  */
 export const WORKSPACE_BINARY_CONCURRENCY = 2;
 
-export async function runWithConcurrency<T>(
-  items: readonly T[],
-  concurrency: number,
-  operation: (item: T) => Promise<void>,
-): Promise<void> {
-  // After a failure no worker takes another item, and the rejection waits
-  // for the ones already running: once this settles, nothing it started is
-  // still writing — so a caller can clean up after it without a late write
-  // landing behind the cleanup.
-  let nextIndex = 0;
-  let failure: { error: unknown } | null = null;
-  const worker = async () => {
-    while (failure === null && nextIndex < items.length) {
-      const item = items[nextIndex++];
-      if (item === undefined) continue;
-      try {
-        await operation(item);
-      } catch (error) {
-        failure ??= { error };
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, async () =>
-      worker(),
-    ),
-  );
-  if (failure !== null) throw (failure as { error: unknown }).error;
-}
+export { runWithConcurrency };
 
 /**
  * Why the workspace is being written.
@@ -1655,8 +1628,8 @@ export async function materializeThemeSandboxWorkspace(
   if (session.openBulk) {
     // Several directories to a command and several files to a call. A
     // binary file is still loaded only when it is about to be written, at
-    // most `WORKSPACE_BINARY_CONCURRENCY` at once, and handed over in turn;
-    // what waits for a call is at most one part's bytes.
+    // most the selected load count and byte budget at once. Hand files to
+    // the writer in turn. Its in-flight packs have a separate limit.
     const bulk = session.openBulk();
     try {
       await bulk.mkdirs(directories);

@@ -109,6 +109,27 @@ describe("a run of listed files, joined by a real shell", () => {
     expect(box.calls.readBytes).toEqual([box.pack]);
   });
 
+  it("isolates overlapping shell packs and still rejects changed bytes in either lane", async () => {
+    const box = shellSession("overlap", FILES);
+    writeFileSync(join(box.dist, FILES[2]![0]), new Uint8Array(1024));
+    writeFileSync(join(box.dist, FILES[4]![0]), new Uint8Array(4097));
+    const read = sandboxPackedReader(box.session, {
+      root: box.dist, files: box.listed, packPath: box.pack,
+      maxPackFiles: 2, overlapPacks: true,
+    });
+    const results = await Promise.allSettled(FILES.map(([path]) => read(path)));
+    for (const [index, result] of results.entries()) {
+      if (index === 2 || index === 4) {
+        expect(result).toMatchObject({ status: "rejected", reason: expect.objectContaining({
+          message: expect.stringContaining("ARTIFACT_HASH_MISMATCH"),
+        }) });
+      } else {
+        expect(result).toEqual({ status: "fulfilled", value: FILES[index]![1] });
+      }
+    }
+    expect(box.calls.exec).toHaveLength(3);
+  });
+
   it("refuses a file whose bytes changed after the listing, and gives the others", async () => {
     const box = shellSession("changed", FILES);
     // Same length, other bytes: only its hash can tell.
@@ -275,4 +296,34 @@ describe("how many calls a build's files cost a sandbox to read", () => {
     expect(sha(await read("f-150"))).toBe(listed[150]!.sha256);
     expect(sha(await read("f-3"))).toBe(listed[3]!.sha256);
   });
+});
+
+it("overlaps two requested packs without mixing paths or fetching unrequested packs", async () => {
+  const files = Array.from({ length: 10 }, (_, i) => ({
+    path: "f" + i, size: 1, sha256: sha(new Uint8Array([i])),
+  }));
+  const packs = new Map<string, Uint8Array>();
+  const active = new Set<string>();
+  let peak = 0;
+  let joins = 0;
+  const read = sandboxPackedReader({
+    async exec(command) {
+      const [left, right, destination] = [...command.matchAll(/'([^']+)'/g)].map(m => m[1]!);
+      expect(active.has(destination!)).toBe(false);
+      joins++;
+      packs.set(destination!, Uint8Array.of(Number(left!.slice(-1)), Number(right!.slice(-1))));
+      return { success: true };
+    },
+    async readBytes(path) {
+      active.add(path);
+      peak = Math.max(peak, active.size);
+      await new Promise(resolve => setTimeout(resolve, path.endsWith("-1") ? 1 : 8));
+      active.delete(path);
+      return packs.get(path)!;
+    },
+  }, { root: "/out", files, packPath: "/tmp/pack", maxPackFiles: 2, overlapPacks: true });
+  const buffers = await Promise.all(files.slice(0, 8).map(file => read(file.path)));
+  expect(buffers.map(bytes => bytes[0])).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  expect(joins).toBe(4);
+  expect(peak).toBe(2);
 });

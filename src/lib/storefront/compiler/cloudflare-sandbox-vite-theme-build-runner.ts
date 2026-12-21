@@ -823,6 +823,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       if (!toolchainReady.ok) {
         return toolchainRefusal(toolchainReady.code, toolchainReady.message);
       }
+      const dependencyStart = Date.now();
       if (dependencyInstall) {
         if (dependencyInstall.npmFlags.length > 0) {
           addLog(
@@ -871,6 +872,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         }
       }
       // Each read as it is written, a bounded number at a time.
+      const dependencyMs = Date.now() - dependencyStart;
       const loadBinary: ThemeWorkspaceBinaryLoader | undefined = readBinaryFile
         ? (ref) => readBinaryFile(ref.digest)
         : undefined;
@@ -884,6 +886,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             toolchain,
             dependencyInstall,
             sandbox: sandboxSession,
+            dependencyMs,
             loadBinary,
             binaryFiles,
             addLog,
@@ -929,6 +932,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           durationMs: Date.now() - startTime,
         };
       }
+      const workspaceStart = Date.now();
       await materializeThemeSandboxWorkspace(
         {
           writeFile: (filePath, content) =>
@@ -939,8 +943,12 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           openBulk: () => workspaceBulkWriter(sandboxSession),
         },
         prepared.workspaceFiles,
-        { loadBinary },
+        { loadBinary, ...BUILD_BINARY_WINDOW },
       );
+      console.info(JSON.stringify({
+        scope: "storefront.theme.workspace.timings", buildId: input.buildId,
+        dependencyMs, workspaceMs: Date.now() - workspaceStart,
+      }));
       const { workspaceRoot, routeRegistry } = prepared;
       /** The same-run route manifest Core accepted, for the build's record. */
       let routeManifest: ThemeBuildRouteManifest | null = null;
@@ -1294,6 +1302,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       toolchain: ThemeToolchain;
       dependencyInstall: ThemeDependencyInstall | null;
       sandbox: CloudflareSandboxSession;
+      dependencyMs: number;
       loadBinary: ThemeWorkspaceBinaryLoader | undefined;
       binaryFiles: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
       addLog: (level: "info" | "warn" | "error", message: string) => void;
@@ -1343,6 +1352,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       toolchain: ThemeToolchain;
       dependencyInstall: ThemeDependencyInstall | null;
       sandbox: CloudflareSandboxSession;
+      dependencyMs: number;
       loadBinary: ThemeWorkspaceBinaryLoader | undefined;
       binaryFiles: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
       addLog: (level: "info" | "warn" | "error", message: string) => void;
@@ -1406,6 +1416,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       return fail("native-plan", `NATIVE_COMMAND: unexpected "${command}".`);
     }
 
+    const workspaceStart = Date.now();
     await materializeThemeSandboxWorkspace(
       {
         writeFile: (filePath, content) =>
@@ -1425,9 +1436,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           binary: { digest: file.digest, sizeBytes: file.sizeBytes },
         })),
       ],
-      { loadBinary },
+      { loadBinary, ...BUILD_BINARY_WINDOW },
     );
 
+    const workspaceMs = Date.now() - workspaceStart;
     // The Theme's own root lifecycle scripts, in the workspace just laid out
     // (each pass lays it out again, so each pass runs them).
     if (context.dependencyInstall) {
@@ -1480,6 +1492,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       "info",
       `Executing native ${framework.id} build in Sandbox: ${command} ${args.join(" ")}`,
     );
+    const compileStart = Date.now();
     const built = await sandbox.exec(commandLine, {
       cwd: root,
       timeout: this.deadlineOf(startTime).bound(this.maxDurationMs),
@@ -1498,6 +1511,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           .join(" "),
       },
     });
+    console.info(JSON.stringify({
+      scope: "storefront.theme.workspace.timings", buildId: input.buildId,
+      dependencyMs: context.dependencyMs, workspaceMs, compileMs: Date.now() - compileStart,
+    }));
     if (built.stdout) addLog("info", built.stdout);
     if (!(built.success ?? built.exitCode === 0)) {
       const buildFailure = {
@@ -1760,9 +1777,18 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
  * `MAX_PRERENDER_RECORD_BYTES` — its size is checked before its body is
  * read. A failed body read throws.
  */
+// A build can also hold revision metadata and compiler output. Limit the
+// input window separately from the two 3 MiB packs being transferred.
+// A file over the window is loaded alone by the workspace scheduler.
+const BUILD_BINARY_WINDOW = {
+  binaryByteBudget: 4 * 1024 * 1024,
+  maxBinaryConcurrency: 4,
+};
+
 /** Where a workspace's packs and parts wait: this layout's own, outside it. */
 function workspaceBulkWriter(sandbox: CloudflareSandboxSession) {
   return sandboxBulkWriter(sandbox, {
+    flushConcurrency: 2,
     partsDirectory: `/tmp/morph-workspace-parts-${crypto.randomUUID()}`,
   });
 }
@@ -1789,6 +1815,7 @@ function outputReader(
     {
       root,
       files,
+      overlapPacks: true,
       packPath: `/tmp/morph-output-pack-${crypto.randomUUID()}`,
     },
   );

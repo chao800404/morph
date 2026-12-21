@@ -208,6 +208,21 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         manifestJson: result.manifest };
       return result;
     };
+    const timings: string[] = [];
+    const info = vi.spyOn(console, "info").mockImplementation(line => timings.push(String(line)));
+    try {
+      await save("build-metrics");
+      await save("build-reuse");
+    } finally {
+      info.mockRestore();
+    }
+    expect(JSON.parse(timings.at(-1)!)).toMatchObject({
+      scope: "storefront.theme.artifact.timings",
+      buildId: "build-reuse",
+      files: 1, verifiedBytes: 5, reusedFiles: 1, reusedBytes: 5, putFiles: 0,
+    });
+    expect(timings.join("")).not.toContain(path);
+    previous = null;
     const original = await save("build-101");
     for (const id of ["build-102", "build-103"]) {
       const copy = await save(id);
@@ -762,8 +777,8 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       };
     };
 
-    it("overlaps at most three small files within the largest file budget and keeps manifest order", async () => {
-      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 100]);
+    it("overlaps at most four small files within the largest file budget and keeps manifest order", async () => {
+      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 20, 100]);
       const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
       const put = r2Bucket.put;
       let active = 0;
@@ -780,13 +795,13 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         buildInput: createDummyBuildInput(),
         artifacts,
       });
-      expect(peak).toBe(3);
+      expect(peak).toBe(4);
       expect(measured().peakHeld).toBe(100);
       expect(result.manifest.files.map((file) => file.path)).toEqual(artifacts.map((file) => file.path));
     });
 
     it("fills a free slot while an earlier upload is still pending", async () => {
-      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 100]);
+      const { r2Bucket, artifacts, measured } = lazyBuild([20, 20, 20, 20, 20, 100]);
       const store = new CloudflareR2ThemeBuildArtifactStore({ r2Bucket });
       let release!: () => void;
       const slow = new Promise<void>((resolve) => { release = resolve; });
@@ -803,8 +818,8 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
         artifacts,
       });
       try {
-        await vi.waitFor(() => expect(started).toContain("file-3.bin"), { timeout: 1000 });
-        expect(started).not.toContain("file-4.bin");
+        await vi.waitFor(() => expect(started).toContain("file-4.bin"), { timeout: 1000 });
+        expect(started).not.toContain("file-5.bin");
       } finally {
         release();
         await writing;

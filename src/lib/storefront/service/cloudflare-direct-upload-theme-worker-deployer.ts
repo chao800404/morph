@@ -1,3 +1,4 @@
+import { runWithConcurrency } from "../compiler/run-with-concurrency";
 import crypto from "node:crypto";
 import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import {
@@ -5,6 +6,7 @@ import {
   type R2BucketLike,
 } from "../compiler/cloudflare-r2-theme-build-artifact-store";
 import {
+  discardStoredArtifactBody,
   storedObjectSha256,
   type StoredArtifactBody,
 } from "../compiler/stored-artifact-object";
@@ -767,9 +769,16 @@ async function resolveManifestHints(
 async function readArtifactBytes(
   r2Bucket: R2BucketLike,
   key: string,
+  expectedSize?: number,
 ): Promise<{ bytes: Uint8Array; sha256?: string } | null> {
   const object = await r2Bucket.get(key);
   if (!object) return null;
+  // Check metadata before allocating several buffers. The caller also checks
+  // the length and both digests of the bytes actually returned.
+  if (expectedSize !== undefined && object.size !== undefined && object.size !== expectedSize) {
+    await discardStoredArtifactBody(object.body);
+    throw new DeployFailureError("ARTIFACT_UNREADABLE", "Worker module size differs from the manifest.");
+  }
   const sha256 = storedObjectSha256(object) ?? undefined;
   if (typeof object.arrayBuffer === "function") {
     return { bytes: new Uint8Array(await object.arrayBuffer()), sha256 };
@@ -1207,7 +1216,11 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         module: ThemeWorkerDeploymentPlan["modules"][number];
         bytes: Uint8Array;
       }> = [];
-      for (const module of request.plan.modules) {
+      // Preserve plan order in the multipart body. Drain outstanding reads
+      // on failure before returning, with no requests to the deployment API.
+      const moduleStart = Date.now();
+      const indexed = request.plan.modules.map((module, index) => ({ module, index }));
+      await runWithConcurrency(indexed, 4, async ({ module, index }) => {
         const hint = manifestHints.get(module.artifactPath);
         if (!hint?.sha256) {
           throw new DeployFailureError(
@@ -1219,6 +1232,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         const loaded = await readArtifactBytes(
           r2Bucket,
           `${request.artifactPrefix}/${module.artifactPath}`,
+          hint.sizeBytes,
         );
         if (!loaded) {
           throw new DeployFailureError(
@@ -1245,8 +1259,9 @@ export class CloudflareDirectUploadThemeWorkerDeployer
             `Worker module "${module.modulePath}" SHA-256 does not match stored checksum.`,
           );
         }
-        verifiedModules.push({ module, bytes: loaded.bytes });
-      }
+        verifiedModules[index] = { module, bytes: loaded.bytes };
+      });
+      const moduleVerifyMs = Date.now() - moduleStart;
 
       // Check deployments before assets-upload-session so first deploys are
       // initialized with an inert private 404 stub before any real Theme code,
@@ -1576,6 +1591,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           uploadedAssets,
           uploadedBytes,
           r2Reads,
+          moduleVerifyMs,
           initMs,
           assetsSessionMs,
           assetsUploadMs,
