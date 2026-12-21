@@ -21,6 +21,11 @@ import path from "node:path";
 // 686 / 616 / 769 / 664 s on the same means). Four whole files moved; the
 // split halves stay beside their former file so no shard builds another
 // binding-acceptance fixture. Projections, not a measured run.
+// Four parallel runners process six shards. Move four files to the first
+// two shards so the other two runners can start shards 5 and 6 sooner.
+// Reports 50750692076, 50756557466 and 50770007258 project 1496 / 1511 /
+// 1474 seconds for this lane (previously 1690 / 1811 / 1789), assuming
+// 200 seconds of setup per job and matrix order. Keep split fixtures together.
 // New tests/files must still pass check-e2e-shards' full-suite ID comparison.
 // The number of shards is this array's length; the CI matrix, the job names
 // and `pnpm ship`'s required checks are checked against it.
@@ -44,6 +49,8 @@ export const EDITOR_SHARDS = [
     // Added after the duration measurement above; not in its projection.
     // The held-edit capture (layers-list select, type, canvas click).
     "content-hold-capture.spec.ts",
+    "preview-inline-reload-defer.spec.ts",
+    "content-fields-sidecar.spec.ts",
   ],
   [
     "preview-frame-load.spec.ts",
@@ -59,6 +66,8 @@ export const EDITOR_SHARDS = [
     // Added after the duration measurement above; not in its projection.
     "spread-override-binding.spec.ts",
     "preview-instance-reattach.spec.ts",
+    "local-code-sync.spec.ts",
+    "code-controlled-field.spec.ts",
   ],
   [
     "editor-writes-auth.spec.ts",
@@ -72,8 +81,6 @@ export const EDITOR_SHARDS = [
     "leave-before-save.spec.ts",
   ],
   [
-    "preview-inline-reload-defer.spec.ts",
-    "local-code-sync.spec.ts",
     "public-root-url.spec.ts",
     "public-text-code.spec.ts",
     "catalog.spec.ts",
@@ -89,7 +96,6 @@ export const EDITOR_SHARDS = [
   ],
   [
     "preview-error-recovery.spec.ts",
-    "code-controlled-field.spec.ts",
     "accessibility.spec.ts",
     "source-asset.spec.ts",
     "row-component-content.spec.ts",
@@ -217,7 +223,6 @@ export const EDITOR_SHARDS = [
   ],
   [
     "session-editor-writes.spec.ts",
-    "content-fields-sidecar.spec.ts",
     "media-svg.spec.ts",
     // Client lane: its hide-and-reload test runs here, and its publish test
     // skips (publishing builds in the Sandbox container). Both run, once and
