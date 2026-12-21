@@ -1188,6 +1188,7 @@ function runStep(
     log = "",
     monitor = "running",
     reporting = true,
+    missFirstProbe = false,
     sysctlValue = "1",
     uploadBlocked = false,
   } = {},
@@ -1209,12 +1210,13 @@ function runStep(
       [
         'case "$*" in',
         "  *monitor*) exec sleep 60 ;;",
-        `  "link del morphprobe"*) [ -f "${dir}/reporting" ] && echo "[2026-11-04T00:00:00.000000] Deleted 9: $3@NONE: <BROADCAST,MULTICAST> mtu 1500" >> "$RUNNER_TEMP/container-network/ip-monitor.log" ;;`,
+        `  "link del morphprobe"*) if [ -f "${dir}/miss-first" ]; then rm "${dir}/miss-first"; exit 0; fi; [ -f "${dir}/reporting" ] && echo "[2026-11-04T00:00:00.000000] Deleted 9: $3@NONE: <BROADCAST,MULTICAST> mtu 1500" >> "$RUNNER_TEMP/container-network/ip-monitor.log" ;;`,
         "esac",
         "exit 0",
       ].join("\n"),
     );
     stub("sysctl", `[ "$1" = -n ] && echo ${sysctlValue}\nexit 0`);
+    if (missFirstProbe) writeFileSync(join(dir, "miss-first"), "");
     if (reporting) writeFileSync(join(dir, "reporting"), "");
     // A file where the upload directory should go: the copy cannot be made.
     if (uploadBlocked) writeFileSync(join(dir, "test-results"), "");
@@ -1288,6 +1290,11 @@ test("no container is made before the interface monitor is shown to be receiving
   assertOutcome(
     runStep(script, { monitor: "none" }),
     "a monitor reporting the probe",
+    true,
+  );
+  assertOutcome(
+    runStep(script, { monitor: "none", missFirstProbe: true }),
+    "a monitor subscribing just after the first probe",
     true,
   );
   assertOutcome(

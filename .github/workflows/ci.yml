@@ -883,9 +883,13 @@ jobs:
           nohup ip -ts -o monitor link address > "$dir/ip-monitor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/ip-monitor.pid"
           sleep 0.2
-          sudo ip link add morphprobe0 type veth peer name morphprobe1
-          sudo ip link del morphprobe0
+          # The monitor may still be subscribing when the first probe fires.
+          # Require an observed deletion before starting any container.
           for i in $(seq 1 50); do
+            if (( i % 10 == 1 )); then
+              sudo ip link add morphprobe0 type veth peer name morphprobe1
+              sudo ip link del morphprobe0
+            fi
             grep -q 'Deleted [0-9]*: morphprobe0' "$dir/ip-monitor.log" && exit 0
             sleep 0.1
           done
@@ -1315,9 +1319,13 @@ jobs:
           nohup ip -ts -o monitor link address > "$dir/ip-monitor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/ip-monitor.pid"
           sleep 0.2
-          sudo ip link add morphprobe0 type veth peer name morphprobe1
-          sudo ip link del morphprobe0
+          # The monitor may still be subscribing when the first probe fires.
+          # Require an observed deletion before starting any container.
           for i in $(seq 1 50); do
+            if (( i % 10 == 1 )); then
+              sudo ip link add morphprobe0 type veth peer name morphprobe1
+              sudo ip link del morphprobe0
+            fi
             grep -q 'Deleted [0-9]*: morphprobe0' "$dir/ip-monitor.log" && exit 0
             sleep 0.1
           done
@@ -1647,9 +1655,13 @@ jobs:
           nohup ip -ts -o monitor link address > "$dir/ip-monitor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/ip-monitor.pid"
           sleep 0.2
-          sudo ip link add morphprobe0 type veth peer name morphprobe1
-          sudo ip link del morphprobe0
+          # The monitor may still be subscribing when the first probe fires.
+          # Require an observed deletion before starting any container.
           for i in $(seq 1 50); do
+            if (( i % 10 == 1 )); then
+              sudo ip link add morphprobe0 type veth peer name morphprobe1
+              sudo ip link del morphprobe0
+            fi
             grep -q 'Deleted [0-9]*: morphprobe0' "$dir/ip-monitor.log" && exit 0
             sleep 0.1
           done
@@ -1954,9 +1966,13 @@ jobs:
           nohup ip -ts -o monitor link address > "$dir/ip-monitor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/ip-monitor.pid"
           sleep 0.2
-          sudo ip link add morphprobe0 type veth peer name morphprobe1
-          sudo ip link del morphprobe0
+          # The monitor may still be subscribing when the first probe fires.
+          # Require an observed deletion before starting any container.
           for i in $(seq 1 50); do
+            if (( i % 10 == 1 )); then
+              sudo ip link add morphprobe0 type veth peer name morphprobe1
+              sudo ip link del morphprobe0
+            fi
             grep -q 'Deleted [0-9]*: morphprobe0' "$dir/ip-monitor.log" && exit 0
             sleep 0.1
           done
@@ -2534,9 +2550,13 @@ jobs:
           nohup ip -ts -o monitor link address > "$dir/ip-monitor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/ip-monitor.pid"
           sleep 0.2
-          sudo ip link add morphprobe0 type veth peer name morphprobe1
-          sudo ip link del morphprobe0
+          # The monitor may still be subscribing when the first probe fires.
+          # Require an observed deletion before starting any container.
           for i in $(seq 1 50); do
+            if (( i % 10 == 1 )); then
+              sudo ip link add morphprobe0 type veth peer name morphprobe1
+              sudo ip link del morphprobe0
+            fi
             grep -q 'Deleted [0-9]*: morphprobe0' "$dir/ip-monitor.log" && exit 0
             sleep 0.1
           done
@@ -2997,9 +3017,13 @@ jobs:
           nohup ip -ts -o monitor link address > "$dir/ip-monitor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/ip-monitor.pid"
           sleep 0.2
-          sudo ip link add morphprobe0 type veth peer name morphprobe1
-          sudo ip link del morphprobe0
+          # The monitor may still be subscribing when the first probe fires.
+          # Require an observed deletion before starting any container.
           for i in $(seq 1 50); do
+            if (( i % 10 == 1 )); then
+              sudo ip link add morphprobe0 type veth peer name morphprobe1
+              sudo ip link del morphprobe0
+            fi
             grep -q 'Deleted [0-9]*: morphprobe0' "$dir/ip-monitor.log" && exit 0
             sleep 0.1
           done
@@ -3409,9 +3433,13 @@ jobs:
           nohup ip -ts -o monitor link address > "$dir/ip-monitor.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/ip-monitor.pid"
           sleep 0.2
-          sudo ip link add morphprobe0 type veth peer name morphprobe1
-          sudo ip link del morphprobe0
+          # The monitor may still be subscribing when the first probe fires.
+          # Require an observed deletion before starting any container.
           for i in $(seq 1 50); do
+            if (( i % 10 == 1 )); then
+              sudo ip link add morphprobe0 type veth peer name morphprobe1
+              sudo ip link del morphprobe0
+            fi
             grep -q 'Deleted [0-9]*: morphprobe0' "$dir/ip-monitor.log" && exit 0
             sleep 0.1
           done
