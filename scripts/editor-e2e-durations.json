@@ -1,5 +1,5 @@
 {
-  "source": "50770007258 (PR 651), latest successful editor shard reports, test seconds per file",
+  "source": "CI run 50770007258 (PR 651), latest successful editor shard reports, test seconds per file",
   "seconds": {
     "accessibility.spec.ts": 97,
     "admin-same-site-write.spec.ts": 6.1,

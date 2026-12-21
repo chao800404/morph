@@ -1688,3 +1688,8 @@ test("the validation and Astro phases each fit the 20-runner limit", () => {
   assert.ok(total <= 20);
   assert.ok(total - freed + slots("editor-e2e-container-astro") <= 20);
 });
+
+test("Start report aggregation skips automatic pnpm caching without pnpm installed", () => {
+  const block = withoutComments(jobBlock(workflow, "editor-e2e-full-start-acceptance"));
+  assert.match(block, /uses: actions\/setup-node@v5\s+with:\s+node-version: 22\s+package-manager-cache: false/);
+});
