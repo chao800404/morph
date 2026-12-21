@@ -674,7 +674,7 @@ function deploymentVarValues(plan: ThemeWorkerDeploymentPlan): string[] {
 
 function randomBoundary(): string {
   const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
+  globalThis.crypto.getRandomValues(bytes);
   return (
     "morph-" +
     Array.from(bytes)
@@ -996,11 +996,20 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         method,
         headers,
         body: options.body ?? undefined,
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(maxDurationMs),
         ...(options.duplex ? { duplex: options.duplex } : {}),
       };
       const response = await fetchImpl(`${workersBase}${route}`, init);
+      if (
+        response.type === "opaqueredirect" ||
+        (response.status >= 300 && response.status < 400)
+      ) {
+        throw new DeployFailureError(
+          "UPLOAD_REJECTED",
+          `Cloudflare API ${method} ${route} returned an unexpected HTTP redirect (HTTP ${response.status}).`,
+        );
+      }
       const text = await response.text();
       let parsed: unknown;
       try {
