@@ -150,6 +150,12 @@ type MockWorkerState = {
   domains: unknown[];
   versionSeq: number;
   uploadedHashesHistory: string[][];
+  lastPutMetadata: {
+    main_module: string;
+    bindings: Array<Record<string, unknown>>;
+    assets?: { jwt?: string };
+  } | null;
+  lastPutModules: Map<string, string> | null;
 };
 
 function createStatefulMockCloudflare() {
@@ -164,6 +170,8 @@ function createStatefulMockCloudflare() {
     domains: [],
     versionSeq: 0,
     uploadedHashesHistory: [],
+    lastPutMetadata: null,
+    lastPutModules: null,
   };
   const calls: string[] = [];
 
@@ -266,7 +274,20 @@ function createStatefulMockCloudflare() {
 
     if (method === "PUT" && /^\/scripts\/[^/]+$/.test(rel)) {
       state.serviceCreated = true;
-      const id = await saveVersionFromForm(init?.body as FormData);
+      const form = init?.body as FormData;
+      const meta = JSON.parse(String(form.get("metadata"))) as {
+        main_module: string;
+        bindings: Array<Record<string, unknown>>;
+        assets?: { jwt?: string };
+      };
+      const putModules = new Map<string, string>();
+      for (const [key, val] of form.entries()) {
+        if (key === "metadata") continue;
+        putModules.set(key, await (val as File).text());
+      }
+      state.lastPutMetadata = meta;
+      state.lastPutModules = putModules;
+      const id = await saveVersionFromForm(form);
       state.deployments = [{ versions: [{ version_id: id, percentage: 100 }] }];
       return jsonResponse({ id });
     }
@@ -555,19 +576,48 @@ describe("CloudflareDirectUploadThemeWorkerDeployer stateful lifecycle (all 7 sc
       fetchImpl: cf.fetchImpl as unknown as typeof fetch,
     });
 
-    // 1. First deploy: assets-upload-session created an empty service (deployments: []).
-    const first = await deployer.deploy({
-      plan: planV1,
-      manifest: manifestV1,
-      artifactPrefix: PREFIX,
-      storefrontId: "sf-1",
-      releaseId: "rel-1",
-      themeBuildId: "bld-1",
-    });
-    expect(first.success).toBe(true);
-    expect(cf.calls.some((c) => c === "PUT /scripts/morph-theme-sf-1")).toBe(true);
-    expect(cf.state.subdomainEnabled).toBe(false);
-    expect(cf.state.previewsEnabled).toBe(false);
+    // 1. First deploy: initializes with an inert 404 stub, disables subdomain &
+    // preview URLs, then uploads and activates the real Theme Worker via
+    // /versions -> /deployments.
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const first = await deployer.deploy({
+        plan: planV1,
+        manifest: manifestV1,
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: "rel-1",
+        themeBuildId: "bld-1",
+      });
+      expect(first.success).toBe(true);
+      const putIdx = cf.calls.indexOf("PUT /scripts/morph-theme-sf-1");
+      const disableSubIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/subdomain");
+      const firstVerIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/versions");
+      expect(putIdx).toBeGreaterThan(-1);
+      expect(disableSubIdx).toBeGreaterThan(putIdx);
+      expect(firstVerIdx).toBeGreaterThan(disableSubIdx);
+      expect(cf.state.lastPutMetadata?.bindings).toEqual([]);
+      expect(cf.state.lastPutMetadata?.assets).toBeUndefined();
+      expect([...(cf.state.lastPutModules?.keys() ?? [])]).toEqual(["index.js"]);
+      expect(cf.state.lastPutModules?.get("index.js")).toContain("status: 404");
+      expect(cf.state.lastPutModules?.get("index.js")).not.toContain("return new Response('ok')");
+      expect(cf.state.subdomainEnabled).toBe(false);
+      expect(cf.state.previewsEnabled).toBe(false);
+      const firstLogRaw = infoSpy.mock.calls.at(-1)?.[0];
+      expect(typeof firstLogRaw).toBe("string");
+      expect(firstLogRaw).not.toContain("val-OLD_KEY");
+      expect(firstLogRaw).not.toContain(API_TOKEN);
+      expect(JSON.parse(String(firstLogRaw))).toMatchObject({
+        event: "theme_worker_direct_upload",
+        scriptName: "morph-theme-sf-1",
+        themeBuildId: "bld-1",
+        isFirstDeploy: true,
+        plannedAssets: 4,
+        uploadedAssets: 4,
+      });
+    } finally {
+      infoSpy.mockRestore();
+    }
     // 5. Same bytes with different MIME/extension produced distinct keys (4 uploaded).
     expect(cf.state.uploadedHashesHistory[0]).toHaveLength(4);
     const sharedJsHash = sha256DerivedAssetHasher.deriveAssetHash({
@@ -688,6 +738,7 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     });
 
     const runScenario = async (scenario: "bad-id" | "domain" | "subdomain" | "bad-dep") => {
+      let versionsPostCalled = false;
       let deploymentsPostCalled = false;
       const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
@@ -713,6 +764,7 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
           });
         }
         if (method === "POST" && url.endsWith("/versions")) {
+          versionsPostCalled = true;
           return jsonResponse({ id: "ver-cand" });
         }
         if (method === "GET" && url.endsWith("/versions/ver-cand")) {
@@ -750,22 +802,26 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
         releaseId: "rel-x",
         themeBuildId: "bld-1",
       });
-      return { result, deploymentsPostCalled };
+      return { result, versionsPostCalled, deploymentsPostCalled };
     };
 
     const badId = await runScenario("bad-id");
+    expect(badId.versionsPostCalled).toBe(true);
     expect(badId.deploymentsPostCalled).toBe(false);
     expect(badId.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
 
     const domain = await runScenario("domain");
+    expect(domain.versionsPostCalled).toBe(false);
     expect(domain.deploymentsPostCalled).toBe(false);
     expect(domain.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
 
     const subdomain = await runScenario("subdomain");
+    expect(subdomain.versionsPostCalled).toBe(false);
     expect(subdomain.deploymentsPostCalled).toBe(false);
     expect(subdomain.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
 
     const badDep = await runScenario("bad-dep");
+    expect(badDep.versionsPostCalled).toBe(true);
     expect(badDep.deploymentsPostCalled).toBe(true);
     expect(badDep.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
   });
@@ -890,6 +946,7 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
 
     const cases = ["bad-subdomain-shape", "previews-enabled", "binding-mismatch"] as const;
     for (const mode of cases) {
+      let versionsPostCalled = false;
       let deploymentsPostCalled = false;
       const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
@@ -903,6 +960,7 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
           });
         }
         if (method === "POST" && url.endsWith("/versions")) {
+          versionsPostCalled = true;
           return jsonResponse({ id: "ver-cand" });
         }
         if (method === "GET" && url.endsWith("/versions/ver-cand")) {
@@ -951,8 +1009,82 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
         releaseId: `rel-${mode}`,
         themeBuildId: "bld-1",
       });
+      expect(versionsPostCalled, mode).toBe(mode === "binding-mismatch");
       expect(deploymentsPostCalled, mode).toBe(false);
       expect(result, mode).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+    }
+  });
+
+  it("refuses activation on pre-activation exposure drift after a clean pre-upload check", async () => {
+    const appBytes = toBytes("console.log('x');");
+    const serverBytes = toBytes("export default {};");
+    const manifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+
+    for (const drift of ["subdomain", "previews", "domain"] as const) {
+      let versionUploaded = false;
+      let deploymentsPostCalled = false;
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/assets-upload-session")) {
+          return jsonResponse({ jwt: "jwt-1", buckets: [] });
+        }
+        if (method === "GET" && url.endsWith("/deployments")) {
+          return jsonResponse({
+            deployments: [{ versions: [{ version_id: "ver-prev", percentage: 100 }] }],
+          });
+        }
+        if (method === "POST" && url.endsWith("/versions")) {
+          versionUploaded = true;
+          return jsonResponse({ id: "ver-cand" });
+        }
+        if (method === "GET" && url.endsWith("/versions/ver-cand")) {
+          return jsonResponse({
+            id: "ver-cand",
+            resources: { bindings: [{ name: "ASSETS", type: "assets" }] },
+          });
+        }
+        if (method === "POST" && url.endsWith("/deployments")) {
+          deploymentsPostCalled = true;
+          return jsonResponse({ id: "dep-2" });
+        }
+        if (url.endsWith("/subdomain")) {
+          return jsonResponse({
+            enabled: versionUploaded && drift === "subdomain",
+            previews_enabled: versionUploaded && drift === "previews",
+          });
+        }
+        if (url.includes("/domains?service=")) {
+          return jsonResponse(
+            versionUploaded && drift === "domain" ? [{ hostname: "drift.example.com" }] : [],
+          );
+        }
+        throw new Error(`Unexpected (${drift}): ${method} ${url}`);
+      });
+
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest,
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: `rel-drift-${drift}`,
+        themeBuildId: "bld-1",
+      });
+      expect(versionUploaded, drift).toBe(true);
+      expect(deploymentsPostCalled, drift).toBe(false);
+      expect(result, drift).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
     }
   });
 
@@ -1036,11 +1168,16 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
       });
       expect(activated, regression).toBe(true);
       expect(result, regression).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+      const versionIdx = calls.indexOf("POST /scripts/morph-theme-sf-1/versions");
       const deployIdx = calls.indexOf("POST /scripts/morph-theme-sf-1/deployments");
-      const preCheckIdx = calls.indexOf("GET /scripts/morph-theme-sf-1/subdomain");
+      const preUploadCheckIdx = calls.indexOf("GET /scripts/morph-theme-sf-1/subdomain");
       const postCheckIdx = calls.lastIndexOf("GET /scripts/morph-theme-sf-1/subdomain");
-      expect(preCheckIdx, regression).toBeGreaterThan(-1);
-      expect(preCheckIdx, regression).toBeLessThan(deployIdx);
+      const preDeployCheckIdx = calls.findIndex(
+        (c, idx) => idx > versionIdx && idx < deployIdx && c === "GET /scripts/morph-theme-sf-1/subdomain",
+      );
+      expect(preUploadCheckIdx, regression).toBeGreaterThan(-1);
+      expect(preUploadCheckIdx, regression).toBeLessThan(versionIdx);
+      expect(preDeployCheckIdx, regression).toBeGreaterThan(versionIdx);
       expect(postCheckIdx, regression).toBeGreaterThan(deployIdx);
     }
   });
@@ -1144,17 +1281,21 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
         success: false,
         reason: "ARTIFACT_UNREADABLE",
       });
+      expect(fetchMock, testCase.name).not.toHaveBeenCalled();
       expect(activationCalls, testCase.name).toEqual([]);
     }
   });
 
-  it("initializes first deploys safely for both empty services and 0-asset Workers", async () => {
+  it("initializes first deploys safely with an inert 404 stub for both empty services and 0-asset Workers", async () => {
     const serverBytes = toBytes("export default {};");
     const appBytes = toBytes("console.log('first');");
 
-    // (a) Empty service created by assets-upload-session: enforcePrivateOnly runs BEFORE and AFTER PUT.
+    // (a) Empty service created by assets-upload-session: inert stub PUT,
+    // enforcePrivateOnly disables subdomain/previews BEFORE POST /versions,
+    // then real Worker activates via POST /deployments.
     {
       const cf = createStatefulMockCloudflare();
+      cf.state.serviceCreated = true;
       const { bucket } = makeR2({
         [`${PREFIX}/runtime/server/index.js`]: serverBytes,
         [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
@@ -1177,16 +1318,24 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
       });
       expect(result.success).toBe(true);
       const putIdx = cf.calls.indexOf("PUT /scripts/morph-theme-sf-1");
-      const firstSubIdx = cf.calls.indexOf("GET /scripts/morph-theme-sf-1/subdomain");
+      const disableSubIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/subdomain");
+      const verIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/versions");
+      const depIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/deployments");
       const lastSubIdx = cf.calls.lastIndexOf("GET /scripts/morph-theme-sf-1/subdomain");
-      expect(firstSubIdx).toBeGreaterThan(-1);
-      expect(firstSubIdx).toBeLessThan(putIdx);
-      expect(lastSubIdx).toBeGreaterThan(putIdx);
+      expect(putIdx).toBeGreaterThan(-1);
+      expect(disableSubIdx).toBeGreaterThan(putIdx);
+      expect(verIdx).toBeGreaterThan(disableSubIdx);
+      expect(depIdx).toBeGreaterThan(verIdx);
+      expect(lastSubIdx).toBeGreaterThan(depIdx);
+      expect(cf.state.lastPutMetadata?.bindings).toEqual([]);
+      expect(cf.state.lastPutMetadata?.assets).toBeUndefined();
+      expect(cf.state.lastPutModules?.get("index.js")).toContain("status: 404");
     }
 
     // (b) Empty service with attached domain fails BEFORE PUT /scripts.
     {
       const cf = createStatefulMockCloudflare();
+      cf.state.serviceCreated = true;
       cf.state.domains = [{ hostname: "preexisting.example.com" }];
       const { bucket } = makeR2({
         [`${PREFIX}/runtime/server/index.js`]: serverBytes,
@@ -1210,9 +1359,12 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
       });
       expect(result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
       expect(cf.calls.some((c) => c === "PUT /scripts/morph-theme-sf-1")).toBe(false);
+      expect(cf.calls.some((c) => c === "POST /scripts/morph-theme-sf-1/versions")).toBe(false);
+      expect(cf.calls.some((c) => c === "POST /scripts/morph-theme-sf-1/deployments")).toBe(false);
     }
 
-    // (c) 0-asset Worker (genuine 404 10007): checks GET /domains BEFORE PUT, succeeds when empty.
+    // (c) 0-asset Worker (genuine 404 10007): checks GET /domains BEFORE PUT stub,
+    // disables subdomain/previews BEFORE POST /versions, activates via POST /deployments.
     {
       const cf = createStatefulMockCloudflare();
       const { bucket } = makeR2({
@@ -1236,8 +1388,16 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
       expect(result.success).toBe(true);
       const putIdx = cf.calls.indexOf("PUT /scripts/morph-theme-sf-1");
       const firstDomIdx = cf.calls.indexOf("GET /domains?service=morph-theme-sf-1");
+      const disableSubIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/subdomain");
+      const verIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/versions");
+      const depIdx = cf.calls.indexOf("POST /scripts/morph-theme-sf-1/deployments");
       expect(firstDomIdx).toBeGreaterThan(-1);
       expect(firstDomIdx).toBeLessThan(putIdx);
+      expect(disableSubIdx).toBeGreaterThan(putIdx);
+      expect(verIdx).toBeGreaterThan(disableSubIdx);
+      expect(depIdx).toBeGreaterThan(verIdx);
+      expect(cf.state.lastPutMetadata?.bindings).toEqual([]);
+      expect(cf.state.lastPutModules?.get("index.js")).toContain("status: 404");
     }
 
     // (d) 0-asset Worker with preexisting domain attachment fails BEFORE PUT.
