@@ -5,6 +5,7 @@ import {
   PREVIEW_RELOAD_COMMIT_TIMEOUT_MS,
   previewHeartbeatExpiry,
   recordPreviewPong,
+  recordPreviewNavigation,
 } from "./preview-heartbeat-watchdog";
 
 const KEY = "preview-key-1";
@@ -36,6 +37,28 @@ const current = (
   }) as Parameters<typeof previewHeartbeatExpiry>[2];
 
 describe("recording a pong", () => {
+  it("caps navigation time at one ping interval, even across repeated loads", () => {
+    const hb = heartbeat();
+    ping(hb, 5_000);
+    recordPreviewNavigation(hb, KEY, 14_999);
+    expect(previewHeartbeatExpiry(hb, 15_000, current())).toBeNull();
+    recordPreviewNavigation(hb, KEY, 19_998);
+    expect(hb.lastPongAt).toBe(0);
+    expect(previewHeartbeatExpiry(hb, 19_999, current())?.reason).toBe("unresponsive");
+  });
+
+  it("does not extend an expired, foreign or explicitly reloading document", () => {
+    const hb = heartbeat();
+    ping(hb, 5_000);
+    recordPreviewNavigation(hb, "other", 14_999);
+    recordPreviewNavigation(hb, KEY, 15_000);
+    expect(previewHeartbeatExpiry(hb, 15_000, current())?.reason).toBe("unresponsive");
+    const reload = heartbeat();
+    recordPreviewPong(reload, { heartbeatId: ping(reload, 1_000), reloading: true }, KEY, 1_000);
+    recordPreviewNavigation(reload, KEY, 15_999);
+    expect(previewHeartbeatExpiry(reload, 16_000, current())?.reason).toBe("reload-stalled");
+  });
+
   it("dates the reloading mark from its first pong and keeps that date", () => {
     const hb = heartbeat();
     const id = ping(hb, 1_000);

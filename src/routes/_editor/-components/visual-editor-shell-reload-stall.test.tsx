@@ -453,6 +453,24 @@ describe("a ready frame whose reload never commits", () => {
 });
 
 describe("the heartbeat of a ready round", () => {
+  it("gives a newly loaded document one ping interval without treating load as a pong", async () => {
+    await frameUp(DOC_A);
+    const first = frame()!;
+    silent = true;
+    await live(12_000);
+    act(() => { first.dispatchEvent(new Event("load")); });
+    await live(3_000);
+    expect(frame()).toBe(first);
+    expect(startThemePreviewServer).not.toHaveBeenCalled();
+    // Repeated iframe loads cannot postpone recovery indefinitely.
+    for (let i = 0; i < 6; i++) {
+      act(() => { first.dispatchEvent(new Event("load")); });
+      await tick(1_000);
+    }
+    expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+    expect(frame()).not.toBe(first);
+  });
+
   it("starts again for a new document whose ready and source confirmation land in one render", async () => {
     await frameUp(DOC_A);
     const first = frame();
