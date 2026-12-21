@@ -1459,4 +1459,96 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     expect(result.success).toBe(true);
     expect(cf.state.uploadedAssets.has("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(true);
   });
+
+  it("uses redirect: manual (workerd-safe) and rejects 3xx/opaqueredirect responses without activating", async () => {
+    const serverBytes = toBytes("export default {};");
+    const appBytes = toBytes("console.log('redirect');");
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+    const manifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+
+    const redirectCases: Array<{ name: string; response: () => Response }> = [
+      {
+        name: "301 redirect",
+        response: () =>
+          new Response(null, {
+            status: 301,
+            headers: { Location: "https://evil.example.com/" },
+          }),
+      },
+      {
+        name: "302 redirect",
+        response: () =>
+          new Response(null, {
+            status: 302,
+            headers: { Location: "https://evil.example.com/" },
+          }),
+      },
+      {
+        name: "307 redirect",
+        response: () =>
+          new Response(null, {
+            status: 307,
+            headers: { Location: "https://evil.example.com/" },
+          }),
+      },
+      {
+        name: "opaqueredirect response",
+        response: () =>
+          ({
+            type: "opaqueredirect",
+            status: 0,
+            ok: false,
+            text: async () => "",
+          }) as Response,
+      },
+    ];
+
+    for (const testCase of redirectCases) {
+      const seenRedirects: Array<RequestRedirect | undefined> = [];
+      const activationCalls: string[] = [];
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        seenRedirects.push(init?.redirect);
+        if (
+          (method === "PUT" && /\/scripts\/[^/]+$/.test(url)) ||
+          (method === "POST" && (url.endsWith("/versions") || url.endsWith("/deployments")))
+        ) {
+          activationCalls.push(`${method} ${url}`);
+        }
+        return testCase.response();
+      });
+
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest,
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: `rel-redir-${testCase.name}`,
+        themeBuildId: "bld-1",
+      });
+      expect(seenRedirects.length, testCase.name).toBeGreaterThan(0);
+      expect(
+        seenRedirects.every((r) => r === "manual"),
+        testCase.name,
+      ).toBe(true);
+      expect(result, testCase.name).toMatchObject({
+        success: false,
+        reason: "UPLOAD_REJECTED",
+      });
+      expect(result.success ? "" : result.message, testCase.name).toMatch(/redirect/i);
+      expect(activationCalls, testCase.name).toEqual([]);
+    }
+  });
 });
