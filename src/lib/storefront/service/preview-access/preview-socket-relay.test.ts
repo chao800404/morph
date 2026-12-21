@@ -335,4 +335,48 @@ describe("an idle socket whose revocation notice was lost (M1 1c)", () => {
       PREVIEW_SOCKET_LEASE_MS - PREVIEW_SOCKET_RENEW_MARGIN_MS - 100,
     );
   });
+
+  it("calls onActivity only on forwarded frames and never on idle lease ticks", async () => {
+    let clock = 0;
+    let activity = 0;
+    const answers: Array<(v: PreviewSocketVerification) => Promise<void>> = [];
+    const browser = fakeSocket("browser");
+    const container = fakeSocket("container");
+    const timers: Array<{ cb: () => void }> = [];
+    relayPreviewSocket({
+      browser: browser.socket,
+      container: container.socket,
+      now: () => clock,
+      verify: () =>
+        new Promise((resolve) => {
+          answers.push(async (v) => {
+            resolve(v);
+            await Promise.resolve();
+            await Promise.resolve();
+          });
+        }),
+      onActivity: () => {
+        activity += 1;
+      },
+      leaseMs: 1000,
+      tickMs: 100,
+      setInterval: (cb) => {
+        const t = { cb };
+        timers.push(t);
+        return t;
+      },
+      clearInterval: () => {},
+    });
+
+    await answers[0]!("valid");
+    clock = 900;
+    timers[0]!.cb();
+    await answers[1]!("valid");
+    expect(activity).toBe(0);
+
+    browser.emit("message", { data: "ping" });
+    expect(activity).toBe(1);
+    container.emit("message", { data: "pong" });
+    expect(activity).toBe(2);
+  });
 });

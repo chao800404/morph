@@ -113,6 +113,8 @@ export function relayPreviewSocket(args: {
   onVerified?: PreviewSocketLeaseOptions["onVerified"];
   /** Called once, when the relay has ended. */
   onEnd?: () => void;
+  /** Called only when a real frame is forwarded (never on idle lease ticks). */
+  onActivity?: () => void;
   leaseMs?: number;
   tickMs?: number;
   setInterval?: (callback: () => void, ms: number) => unknown;
@@ -145,6 +147,7 @@ export function relayPreviewSocket(args: {
         direction === "to-container" ? args.container : args.browser;
       try {
         target.send(frame);
+        args.onActivity?.();
       } catch {
         endBoth(1011, "Preview socket could not forward.");
       }
