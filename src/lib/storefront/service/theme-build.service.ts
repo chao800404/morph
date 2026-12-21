@@ -573,6 +573,7 @@ export class ThemeBuildService {
       return build;
     }
 
+    const revisionStartedAt = Date.now();
     // Stage 1b: Materialize the immutable bound revision through the storage
     // abstraction. There is deliberately no fallback to mutable working files.
     let revision;
@@ -606,6 +607,7 @@ export class ThemeBuildService {
       );
     }
 
+    const revisionMs = Date.now() - revisionStartedAt;
     // Stage 2: Pure materialization from build identity + immutable revision DTO.
     let buildInput: StorefrontThemeBuildInput;
     try {
@@ -785,6 +787,7 @@ export class ThemeBuildService {
     // store returns, throws, or is found missing.
     let storeResult: ThemeBuildArtifactStoreResult;
     let artifactMs = 0;
+    let releaseRunnerMs = 0;
     const artifactStartedAt = Date.now();
     try {
       if (!artifactStore) {
@@ -836,17 +839,16 @@ export class ThemeBuildService {
         );
       }
     } finally {
+      const releaseStartedAt = Date.now();
       await releaseRunnerResult(runnerResult, params.buildId);
+      releaseRunnerMs = Date.now() - releaseStartedAt;
     }
 
     // Stage 6: Finalize state.
     //
     // One structured line, emitted where the build's own cost is still known.
-    // Two numbers, two stages: the runner reports what compiling cost, and the
-    // artifact stage is measured here, because `completed_at - started_at`
-    // contains both and cannot be split after the fact. The runner also says
-    // which plane it is, so a duration collected locally is never counted as a
-    // container build when a sample is taken.
+    // Keep revision reads, runner work, artifact storage and runner cleanup
+    // separate. The runner identity distinguishes local from sandbox samples.
     console.log(
       JSON.stringify({
         scope: "storefront.theme.build.timings",
@@ -860,6 +862,8 @@ export class ThemeBuildService {
           durationMs: runnerResult.durationMs ?? null,
         },
         artifactMs,
+        revisionMs,
+        releaseRunnerMs,
         totalMs: Date.now() - orchestrationStartedAt,
       }),
     );

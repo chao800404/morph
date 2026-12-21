@@ -1062,7 +1062,7 @@ async function materializeR2SourceRevision(
   // and its text (asked only for a text file, whose snapshot entry holds
   // that same string anyway). The bytes themselves are let go.
   type BlobInfo = { sizeBytes: number; hashes?: boolean; text?: string | null };
-  const read = new Map<string, BlobInfo>();
+  const read = new Map<string, PromiseSettledResult<BlobInfo>>();
   // Whether each digest is named as a binary file, as a text file, or both.
   const named = new Map<string, { binary: boolean; text: boolean }>();
   for (const file of manifest.files) {
@@ -1094,73 +1094,90 @@ async function materializeR2SourceRevision(
     return blob;
   }
 
-  // Overlap adjacent small reads without buffering a whole revision. Keep
-  // large objects on the single-read path and consume results in file order.
-  const pairLimit = 4 * 1024 * 1024;
-  let ahead: PromiseSettledResult<BlobInfo> | undefined;
-  for (const [index, file] of manifest.files.entries()) {
-    let blob = read.get(file.digest);
-    if (ahead) {
-      if (ahead.status === "rejected") throw ahead.reason;
-      blob = ahead.value;
-      read.set(file.digest, blob);
-      ahead = undefined;
-    } else if (!blob) {
-      const next = manifest.files[index + 1];
-      if (
-        next &&
-        next.digest !== file.digest &&
-        !read.has(next.digest) &&
-        file.sizeBytes + next.sizeBytes <= pairLimit
-      ) {
-        const [first, second] = await Promise.allSettled([
-          readBlob(file),
-          readBlob(next),
-        ]);
-        if (first.status === "rejected") throw first.reason;
-        blob = first.value;
-        ahead = second;
-      } else {
-        blob = await readBlob(file);
+  // Limit concurrent requests separately from the declared byte budget.
+  // Oversized blobs run alone. Only decoded text and validation results survive
+  // a read, so a slow first file need not hold up unrelated small reads.
+  const byteLimit = 4 * 1024 * 1024;
+  const pending = new Map<string, Promise<void>>();
+  let pendingBytes = 0;
+  let cursor = 0;
+  let failed = false;
+  const files = manifest.files;
+  function refill() {
+    while (!failed && pending.size < 4 && cursor < files.length) {
+      const file = files[cursor]!;
+      const { digest, sizeBytes } = file;
+      if (pending.has(digest) || read.has(digest)) {
+        cursor++;
+        continue;
       }
-      read.set(file.digest, blob);
+      if (pending.size && pendingBytes + sizeBytes > byteLimit) break;
+      cursor++;
+      pendingBytes += sizeBytes;
+      const task = readBlob(file).then(
+        (value) => { read.set(digest, { status: "fulfilled", value }); },
+        (reason) => {
+          failed = true;
+          read.set(digest, { status: "rejected", reason });
+        },
+      ).finally(() => {
+        pendingBytes -= sizeBytes;
+        pending.delete(digest);
+      });
+      pending.set(digest, task);
     }
-    if (blob.sizeBytes !== file.sizeBytes) {
-      throw new Error(
-        `SOURCE_BLOB_SIZE_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" has size ${blob.sizeBytes}, expected ${file.sizeBytes}.`,
-      );
-    }
-    if (file.encoding === "binary") {
-      // Carried by reference, as the workspace holds it. The bytes are
-      // checked against the digest here, so a revision can only name bytes
-      // that are actually the file it recorded.
-      if (!blob.hashes) {
+  }
+
+  // Consume in manifest order, including errors, even when reads finish out of order.
+  try {
+    for (const file of manifest.files) {
+      while (!read.has(file.digest)) {
+        refill();
+        await Promise.race(pending.values());
+      }
+      const result = read.get(file.digest)!;
+      if (result.status === "rejected") throw result.reason;
+      const blob = result.value;
+      if (blob.sizeBytes !== file.sizeBytes) {
         throw new Error(
-          `SOURCE_BLOB_DIGEST_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" does not hash to its digest.`,
+          `SOURCE_BLOB_SIZE_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" has size ${blob.sizeBytes}, expected ${file.sizeBytes}.`,
         );
       }
+      if (file.encoding === "binary") {
+        // Carried by reference, as the workspace holds it. The bytes are
+        // checked against the digest here, so a revision can only name bytes
+        // that are actually the file it recorded.
+        if (!blob.hashes) {
+          throw new Error(
+            `SOURCE_BLOB_DIGEST_MISMATCH: Immutable source blob "${file.digest}" for "${file.path}" does not hash to its digest.`,
+          );
+        }
+        snapshot.push({
+          path: file.path,
+          encoding: "binary",
+          blobDigest: file.digest,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+          isEntry: file.isEntry,
+        });
+        continue;
+      }
+      if (typeof blob.text !== "string") {
+        throw new Error(
+          `SOURCE_BLOB_NOT_TEXT: Immutable Theme source blob "${file.digest}" for "${file.path}" is not valid UTF-8 text.`,
+        );
+      }
+      const content = blob.text;
       snapshot.push({
         path: file.path,
-        encoding: "binary",
-        blobDigest: file.digest,
-        sizeBytes: file.sizeBytes,
+        content,
         mimeType: file.mimeType,
         isEntry: file.isEntry,
       });
-      continue;
     }
-    if (typeof blob.text !== "string") {
-      throw new Error(
-        `SOURCE_BLOB_NOT_TEXT: Immutable Theme source blob "${file.digest}" for "${file.path}" is not valid UTF-8 text.`,
-      );
-    }
-    const content = blob.text;
-    snapshot.push({
-      path: file.path,
-      content,
-      mimeType: file.mimeType,
-      isEntry: file.isEntry,
-    });
+
+  } finally {
+    await Promise.all(pending.values());
   }
 
   return { ...revision, snapshot };

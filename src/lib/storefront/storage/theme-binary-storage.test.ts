@@ -715,6 +715,94 @@ describe("revisions of a workspace with binary files", () => {
     ).rejects.toThrow("THEME_SOURCE_BLOB_INTEGRITY_FAILURE");
   });
 
+  it("refills the revision read window while the first digest is still pending", async () => {
+    seedSource();
+    for (let i = 0; i < 6; i++) {
+      await upload(`public/${i}.png`, png(40, i), generation());
+    }
+    await revisionOfWorkspace();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started = 0;
+    let active = 0;
+    let peak = 0;
+    const store = createD1ThemeRevisionStore({
+      blobStore: {
+        putImmutable: async () => {},
+        getImmutable: async (digest) => {
+          peak = Math.max(peak, ++active);
+          if (++started === 1) await gate;
+          await Promise.resolve();
+          active--;
+          return r2.objects.get(`theme-source/${digest}`) ?? null;
+        },
+      },
+    });
+    const pending = store.materializeRevisionByNumber(STORE, THEME, latestRevisionNumber());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const beforeRelease = started;
+    release();
+    const revision = await pending;
+    expect(beforeRelease).toBe(7);
+    expect(peak).toBe(4);
+    expect(revision.snapshot).toEqual(
+      (await revisions().materializeRevisionByNumber(STORE, THEME, latestRevisionNumber())).snapshot,
+    );
+  });
+
+  it("limits concurrent bytes to 4 MiB and reads oversized source blobs alone", async () => {
+    seedSource();
+    const mib = 1024 * 1024;
+    for (const [i, size] of [2, 2, 1, 5, 1].entries()) {
+      await upload(`public/${i}.png`, png(size * mib, i), generation());
+    }
+    await revisionOfWorkspace();
+    let bytes = 0;
+    let active = 0;
+    const store = createD1ThemeRevisionStore({
+      blobStore: {
+        putImmutable: async () => {},
+        getImmutable: async (digest) => {
+          const body = r2.objects.get(`theme-source/${digest}`)!;
+          bytes += body.byteLength;
+          active++;
+          if (bytes > 4 * mib) expect(active).toBe(1);
+          await Promise.resolve();
+          bytes -= body.byteLength;
+          active--;
+          return body;
+        },
+      },
+    });
+    const revision = await store.materializeRevisionByNumber(STORE, THEME, latestRevisionNumber());
+    expect(revision.snapshot).toHaveLength(6);
+  });
+
+  it("drains started reads and reports the first failure in manifest order", async () => {
+    seedSource();
+    for (let i = 0; i < 5; i++) {
+      await upload(`public/${i}.png`, png(40, i), generation());
+    }
+    await revisionOfWorkspace();
+    let started = 0;
+    const finished: number[] = [];
+    const store = createD1ThemeRevisionStore({
+      blobStore: {
+        putImmutable: async () => {},
+        getImmutable: async () => {
+          const n = ++started;
+          if (n !== 2) await new Promise<void>((resolve) => setImmediate(resolve));
+          finished.push(n);
+          throw new Error(`failure-${n}`);
+        },
+      },
+    });
+    await expect(store.materializeRevisionByNumber(STORE, THEME, latestRevisionNumber()))
+      .rejects.toThrow("failure-1");
+    expect(started).toBe(4);
+    expect(finished).toEqual([2, 1, 3, 4]);
+  });
+
   it("reads a blob once per digest when a revision is read back, however many files name it", async () => {
     seedSource();
     const shared = png(40);
@@ -740,7 +828,7 @@ describe("revisions of a workspace with binary files", () => {
       blobStore: counting,
     }).materializeRevisionByNumber(STORE, THEME, latestRevisionNumber());
 
-    expect(peak).toBe(2);
+    expect(peak).toBe(3);
     // Five files, three blobs: a read is a request to the blob store, and an
     // invocation has a bounded number of them.
     expect(revision.snapshot.map((file) => file.path).sort()).toEqual([
