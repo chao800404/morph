@@ -1250,6 +1250,10 @@ export type PreviewServerTimings = Readonly<{
   configureLifecycleMs: number;
   processLookupMs: number;
   viteReadyMs: number;
+  /** Cold restore and workspace staging overlap. Do not add their durations. */
+  dependencyRestoreMs?: number;
+  processLaunchMs?: number;
+  portReadyMs?: number;
   claimMs?: number;
   applyStagedMs?: number;
   reusedProcess: boolean;
@@ -1716,6 +1720,7 @@ export class CloudflareSandboxVitePreviewServer {
   }> {
     const observation: StartObservation = { attemptId: attempt.attemptId };
     const startedAt = new Date().toISOString();
+    let lateReadyTimings: PreviewServerTimings | undefined;
     let result: StartPreviewServerResult | null = null;
     let retry: {
       signal: PreviewStartRetrySignal;
@@ -1789,7 +1794,11 @@ export class CloudflareSandboxVitePreviewServer {
           request,
           attempt.attemptId,
         );
-        if (refused) result = { ok: false, ...refused, logs: result.logs };
+        if (refused) {
+          // Preserve measurements without reporting a late or stale start as ready.
+          if (refused.stage === "preview-start-deadline") lateReadyTimings = result.timings;
+          result = { ok: false, ...refused, logs: result.logs };
+        }
       } else if (attempt.mayRetry && request.guard && observation.thrown) {
         const signal = classifyPreviewStartInterruption(observation.thrown);
         const now = this.now();
@@ -1830,6 +1839,7 @@ export class CloudflareSandboxVitePreviewServer {
         ...(requestTraceStatus !== undefined ? { requestTraceStatus } : {}),
         ...(requestTraceRecord !== undefined ? { requestTraceRecord } : {}),
         ...(result?.ok ? { timings: result.timings } : {}),
+        ...(lateReadyTimings ? { lateReadyTimings } : {}),
       });
     }
   }
@@ -3009,6 +3019,7 @@ export class CloudflareSandboxVitePreviewServer {
       }
       let coldStaged: StagedStart | null = null;
       let coldStageMs = 0;
+      let dependencyRestoreMs: number | undefined;
       if (dependencyInstall) {
         // Present already in a container that served this Theme before;
         // otherwise restored from the build's archive, checked against its
@@ -3032,6 +3043,7 @@ export class CloudflareSandboxVitePreviewServer {
             staged,
             ms: Date.now() - coldStageStartedAt,
           }));
+          const restoreStartedAt = Date.now();
           const restorePromise = installThemeDependencies(
             session as unknown as SandboxDependencySession,
             dependencyInstall,
@@ -3041,7 +3053,9 @@ export class CloudflareSandboxVitePreviewServer {
               addLog: (_level, message) => addLog(message),
               link: false,
             },
-          );
+          ).finally(() => {
+            dependencyRestoreMs = Date.now() - restoreStartedAt;
+          });
           const [restoredSettled, stagedSettled] = await Promise.allSettled([
             restorePromise,
             stagePromise,
@@ -4170,6 +4184,7 @@ export class CloudflareSandboxVitePreviewServer {
         await this.seedOfflineUpdateCheckCache(session);
         updateCheckSeeded = true;
       }
+      const launchStartedAt = Date.now();
       const process = await session.startProcess(
         launchCommand,
         {
@@ -4196,6 +4211,7 @@ export class CloudflareSandboxVitePreviewServer {
       // attaching `onOutput`/`onExit` streaming callbacks. Failure diagnostics
       // read logs on demand via `getProcessLogs`.
       observation.vite.processId = process.id ?? null;
+      const portStartedAt = Date.now();
       const portReady = waitUntilServing(process);
       // A server started because a route check failed has the ready limit
       // less what that check already took of it: the two together stay
@@ -4260,6 +4276,9 @@ export class CloudflareSandboxVitePreviewServer {
           configureLifecycleMs,
           processLookupMs,
           viteReadyMs,
+          ...(dependencyRestoreMs === undefined ? {} : { dependencyRestoreMs }),
+          processLaunchMs: portStartedAt - launchStartedAt,
+          portReadyMs: Date.now() - portStartedAt,
           claimMs,
           applyStagedMs,
           reusedProcess: false,
