@@ -265,6 +265,7 @@ function createStatefulMockCloudflare() {
     }
 
     if (method === "PUT" && /^\/scripts\/[^/]+$/.test(rel)) {
+      state.serviceCreated = true;
       const id = await saveVersionFromForm(init?.body as FormData);
       state.deployments = [{ versions: [{ version_id: id, percentage: 100 }] }];
       return jsonResponse({ id });
@@ -757,13 +758,513 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     expect(badId.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
 
     const domain = await runScenario("domain");
+    expect(domain.deploymentsPostCalled).toBe(false);
     expect(domain.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
 
     const subdomain = await runScenario("subdomain");
+    expect(subdomain.deploymentsPostCalled).toBe(false);
     expect(subdomain.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
 
     const badDep = await runScenario("bad-dep");
+    expect(badDep.deploymentsPostCalled).toBe(true);
     expect(badDep.result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+  });
+
+  it("fails closed on malformed Cloudflare API envelopes and deployments listings without activating", async () => {
+    const appBytes = toBytes("console.log('x');");
+    const serverBytes = toBytes("export default {};");
+    const manifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+
+    const malformedCases: Array<{ name: string; response: () => Response }> = [
+      {
+        name: "non-JSON 200",
+        response: () => new Response("<html>ok</html>", { status: 200 }),
+      },
+      {
+        name: "JSON array envelope",
+        response: () => new Response("[]", { status: 200 }),
+      },
+      {
+        name: "missing success: true",
+        response: () =>
+          new Response(JSON.stringify({ result: { deployments: [] } }), { status: 200 }),
+      },
+      {
+        name: "missing result field",
+        response: () =>
+          new Response(JSON.stringify({ success: true, errors: [] }), { status: 200 }),
+      },
+      {
+        name: "200 result: null",
+        response: () => jsonResponse(null),
+      },
+      {
+        name: "404 non-JSON HTML",
+        response: () => new Response("<html>not found</html>", { status: 404 }),
+      },
+      {
+        name: "404 unexpected error code",
+        response: () => errorResponse(10000, "Authentication error", 404),
+      },
+      {
+        name: "404 success: true with 10007",
+        response: () =>
+          new Response(
+            JSON.stringify({
+              success: true,
+              errors: [{ code: 10007, message: "Not found" }],
+              result: null,
+            }),
+            { status: 404 },
+          ),
+      },
+      {
+        name: "deployments object missing deployments array",
+        response: () => jsonResponse({}),
+      },
+      {
+        name: "deployments field not an array",
+        response: () => jsonResponse({ deployments: "invalid" }),
+      },
+    ];
+
+    for (const testCase of malformedCases) {
+      const activationCalls: string[] = [];
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (
+          (method === "PUT" && /\/scripts\/[^/]+$/.test(url)) ||
+          (method === "POST" && (url.endsWith("/versions") || url.endsWith("/deployments")))
+        ) {
+          activationCalls.push(`${method} ${url}`);
+        }
+        if (method === "POST" && url.endsWith("/assets-upload-session")) {
+          return jsonResponse({ jwt: "jwt-1", buckets: [] });
+        }
+        if (method === "GET" && url.endsWith("/deployments")) {
+          return testCase.response();
+        }
+        throw new Error(`Unexpected (${testCase.name}): ${method} ${url}`);
+      });
+
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest,
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: `rel-malformed-${testCase.name}`,
+        themeBuildId: "bld-1",
+      });
+      expect(result, testCase.name).toMatchObject({
+        success: false,
+        reason: "UPLOAD_REJECTED",
+      });
+      expect(activationCalls, testCase.name).toEqual([]);
+    }
+  });
+
+  it("refuses activation on invalid subdomain response shape, persistent previews_enabled, or binding mismatch", async () => {
+    const appBytes = toBytes("console.log('x');");
+    const serverBytes = toBytes("export default {};");
+    const manifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+
+    const cases = ["bad-subdomain-shape", "previews-enabled", "binding-mismatch"] as const;
+    for (const mode of cases) {
+      let deploymentsPostCalled = false;
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/assets-upload-session")) {
+          return jsonResponse({ jwt: "jwt-1", buckets: [] });
+        }
+        if (method === "GET" && url.endsWith("/deployments")) {
+          return jsonResponse({
+            deployments: [{ versions: [{ version_id: "ver-prev", percentage: 100 }] }],
+          });
+        }
+        if (method === "POST" && url.endsWith("/versions")) {
+          return jsonResponse({ id: "ver-cand" });
+        }
+        if (method === "GET" && url.endsWith("/versions/ver-cand")) {
+          return jsonResponse({
+            id: "ver-cand",
+            resources: {
+              bindings:
+                mode === "binding-mismatch"
+                  ? [
+                      { name: "ASSETS", type: "assets" },
+                      { name: "STALE_SECRET", type: "secret_text" },
+                    ]
+                  : [{ name: "ASSETS", type: "assets" }],
+            },
+          });
+        }
+        if (method === "POST" && url.endsWith("/deployments")) {
+          deploymentsPostCalled = true;
+          return jsonResponse({ id: "dep-2" });
+        }
+        if (url.endsWith("/subdomain")) {
+          if (mode === "bad-subdomain-shape") {
+            return jsonResponse({ enabled: "false", previews_enabled: false });
+          }
+          return jsonResponse({
+            enabled: false,
+            previews_enabled: mode === "previews-enabled",
+          });
+        }
+        if (url.includes("/domains?service=")) {
+          return jsonResponse([]);
+        }
+        throw new Error(`Unexpected (${mode}): ${method} ${url}`);
+      });
+
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest,
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: `rel-${mode}`,
+        themeBuildId: "bld-1",
+      });
+      expect(deploymentsPostCalled, mode).toBe(false);
+      expect(result, mode).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+    }
+  });
+
+  it("rejects post-activation public exposure regression after a clean pre-activation check", async () => {
+    const appBytes = toBytes("console.log('x');");
+    const serverBytes = toBytes("export default {};");
+    const manifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+
+    for (const regression of ["subdomain", "previews", "domain"] as const) {
+      let activated = false;
+      const calls: string[] = [];
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        calls.push(
+          `${method} ${url.replace(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/workers`, "")}`,
+        );
+        if (url.endsWith("/assets-upload-session")) {
+          return jsonResponse({ jwt: "jwt-1", buckets: [] });
+        }
+        if (method === "GET" && url.endsWith("/deployments")) {
+          return jsonResponse({
+            deployments: [
+              {
+                versions: [
+                  {
+                    version_id: activated ? "ver-cand" : "ver-prev",
+                    percentage: 100,
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        if (method === "POST" && url.endsWith("/versions")) {
+          return jsonResponse({ id: "ver-cand" });
+        }
+        if (method === "GET" && url.endsWith("/versions/ver-cand")) {
+          return jsonResponse({
+            id: "ver-cand",
+            resources: { bindings: [{ name: "ASSETS", type: "assets" }] },
+          });
+        }
+        if (method === "POST" && url.endsWith("/deployments")) {
+          activated = true;
+          return jsonResponse({ id: "dep-2" });
+        }
+        if (url.endsWith("/subdomain")) {
+          return jsonResponse({
+            enabled: activated && regression === "subdomain",
+            previews_enabled: activated && regression === "previews",
+          });
+        }
+        if (url.includes("/domains?service=")) {
+          return jsonResponse(
+            activated && regression === "domain" ? [{ hostname: "leak.example.com" }] : [],
+          );
+        }
+        throw new Error(`Unexpected (${regression}): ${method} ${url}`);
+      });
+
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest,
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: `rel-regress-${regression}`,
+        themeBuildId: "bld-1",
+      });
+      expect(activated, regression).toBe(true);
+      expect(result, regression).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+      const deployIdx = calls.indexOf("POST /scripts/morph-theme-sf-1/deployments");
+      const preCheckIdx = calls.indexOf("GET /scripts/morph-theme-sf-1/subdomain");
+      const postCheckIdx = calls.lastIndexOf("GET /scripts/morph-theme-sf-1/subdomain");
+      expect(preCheckIdx, regression).toBeGreaterThan(-1);
+      expect(preCheckIdx, regression).toBeLessThan(deployIdx);
+      expect(postCheckIdx, regression).toBeGreaterThan(deployIdx);
+    }
+  });
+
+  it("verifies Worker module size, SHA-256, R2 checksum, and manifest presence before any upload or activation", async () => {
+    const serverBytes = toBytes("export default {};");
+    const appBytes = toBytes("console.log('x');");
+    const serverKey = `${PREFIX}/runtime/server/index.js`;
+    const appKey = `${PREFIX}/runtime/client/assets/app.js`;
+    const baseManifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+
+    const cases: Array<{
+      name: string;
+      manifest: CanonicalThemeBuildManifest;
+      bucket: R2BucketLike;
+    }> = [
+      {
+        name: "missing module manifest entry",
+        manifest: makeManifest("bld-1", [
+          { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+        ]),
+        bucket: makeR2({ [serverKey]: serverBytes, [appKey]: appBytes }).bucket,
+      },
+      {
+        name: "module SHA-256 mismatch",
+        manifest: baseManifest,
+        bucket: makeR2({
+          [serverKey]: toBytes("export default 1;".padEnd(serverBytes.byteLength, " ")),
+          [appKey]: appBytes,
+        }).bucket,
+      },
+      {
+        name: "module size mismatch",
+        manifest: {
+          ...baseManifest,
+          files: baseManifest.files.map((f) =>
+            f.path === "runtime/server/index.js" ? { ...f, sizeBytes: f.sizeBytes + 5 } : f,
+          ),
+        },
+        bucket: makeR2({ [serverKey]: serverBytes, [appKey]: appBytes }).bucket,
+      },
+      {
+        name: "module R2 stored checksum mismatch",
+        manifest: baseManifest,
+        bucket: {
+          get: vi.fn(async (key: string) => {
+            const bytes = key === serverKey ? serverBytes : appBytes;
+            return {
+              size: bytes.byteLength,
+              body: new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(bytes.slice());
+                  controller.close();
+                },
+              }),
+              text: async () => new TextDecoder().decode(bytes),
+              arrayBuffer: async () => bytes.slice().buffer,
+              checksums: {
+                sha256: key === serverKey ? "0".repeat(64) : sha256Hex(bytes),
+              },
+            };
+          }),
+        } as unknown as R2BucketLike,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const activationCalls: string[] = [];
+      const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (
+          (method === "PUT" && /\/scripts\/[^/]+$/.test(url)) ||
+          (method === "POST" && (url.endsWith("/versions") || url.endsWith("/deployments")))
+        ) {
+          activationCalls.push(`${method} ${url}`);
+        }
+        if (method === "POST" && url.endsWith("/assets-upload-session")) {
+          return jsonResponse({ jwt: "jwt-1", buckets: [] });
+        }
+        throw new Error(`Unexpected (${testCase.name}): ${method} ${url}`);
+      });
+
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: testCase.bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest: testCase.manifest,
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: `rel-mod-${testCase.name}`,
+        themeBuildId: "bld-1",
+      });
+      expect(result, testCase.name).toMatchObject({
+        success: false,
+        reason: "ARTIFACT_UNREADABLE",
+      });
+      expect(activationCalls, testCase.name).toEqual([]);
+    }
+  });
+
+  it("initializes first deploys safely for both empty services and 0-asset Workers", async () => {
+    const serverBytes = toBytes("export default {};");
+    const appBytes = toBytes("console.log('first');");
+
+    // (a) Empty service created by assets-upload-session: enforcePrivateOnly runs BEFORE and AFTER PUT.
+    {
+      const cf = createStatefulMockCloudflare();
+      const { bucket } = makeR2({
+        [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+        [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+      });
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest: makeManifest("bld-1", [
+          { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+          { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+        ]),
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: "rel-first-empty",
+        themeBuildId: "bld-1",
+      });
+      expect(result.success).toBe(true);
+      const putIdx = cf.calls.indexOf("PUT /scripts/morph-theme-sf-1");
+      const firstSubIdx = cf.calls.indexOf("GET /scripts/morph-theme-sf-1/subdomain");
+      const lastSubIdx = cf.calls.lastIndexOf("GET /scripts/morph-theme-sf-1/subdomain");
+      expect(firstSubIdx).toBeGreaterThan(-1);
+      expect(firstSubIdx).toBeLessThan(putIdx);
+      expect(lastSubIdx).toBeGreaterThan(putIdx);
+    }
+
+    // (b) Empty service with attached domain fails BEFORE PUT /scripts.
+    {
+      const cf = createStatefulMockCloudflare();
+      cf.state.domains = [{ hostname: "preexisting.example.com" }];
+      const { bucket } = makeR2({
+        [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+        [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+      });
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan(),
+        manifest: makeManifest("bld-1", [
+          { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+          { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+        ]),
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: "rel-first-empty-domain",
+        themeBuildId: "bld-1",
+      });
+      expect(result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+      expect(cf.calls.some((c) => c === "PUT /scripts/morph-theme-sf-1")).toBe(false);
+    }
+
+    // (c) 0-asset Worker (genuine 404 10007): checks GET /domains BEFORE PUT, succeeds when empty.
+    {
+      const cf = createStatefulMockCloudflare();
+      const { bucket } = makeR2({
+        [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      });
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan({ assets: [], assetsBinding: undefined }),
+        manifest: makeManifest("bld-1", [
+          { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+        ]),
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: "rel-first-no-assets",
+        themeBuildId: "bld-1",
+      });
+      expect(result.success).toBe(true);
+      const putIdx = cf.calls.indexOf("PUT /scripts/morph-theme-sf-1");
+      const firstDomIdx = cf.calls.indexOf("GET /domains?service=morph-theme-sf-1");
+      expect(firstDomIdx).toBeGreaterThan(-1);
+      expect(firstDomIdx).toBeLessThan(putIdx);
+    }
+
+    // (d) 0-asset Worker with preexisting domain attachment fails BEFORE PUT.
+    {
+      const cf = createStatefulMockCloudflare();
+      cf.state.domains = [{ hostname: "taken.example.com" }];
+      const { bucket } = makeR2({
+        [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      });
+      const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+        r2Bucket: bucket,
+        credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+        fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+      });
+      const result = await deployer.deploy({
+        plan: makePlan({ assets: [], assetsBinding: undefined }),
+        manifest: makeManifest("bld-1", [
+          { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+        ]),
+        artifactPrefix: PREFIX,
+        storefrontId: "sf-1",
+        releaseId: "rel-first-no-assets-domain",
+        themeBuildId: "bld-1",
+      });
+      expect(result).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+      expect(cf.calls.some((c) => c === "PUT /scripts/morph-theme-sf-1")).toBe(false);
+    }
   });
 
   it("supports custom pluggable assetHasher without changing deploy flow", async () => {
