@@ -191,6 +191,21 @@ const STAGE3_JOBS = {
 // command line replace Vitest's defaults, so both defaults are named again.
 const SHARD_TEST_COMMAND = `pnpm test --shard=\${{ matrix.shard }}/${VITEST_SHARD_COUNT} --passWithNoTests --reporter=default --reporter=github-actions --reporter=json --outputFile.json=test-results/vitest-shard-\${{ matrix.shard }}.json`;
 
+test("CI uses Node 24 actions and keeps the project runtime on Node 22", () => {
+  const actions = new Set(Array.from(workflow.matchAll(/^ +uses: (\S+)/gm), (m) => m[1]));
+  assert.deepEqual(actions, new Set([
+    "actions/checkout@v5",
+    "actions/setup-node@v5",
+    "pnpm/action-setup@v5",
+    "actions/cache@v5",
+    "actions/upload-artifact@v6",
+    "actions/download-artifact@v7",
+  ]));
+  const setups = workflow.match(/^ +uses: actions\/setup-node@v5$/gm) ?? [];
+  const nodes = workflow.match(/^ +node-version: 22$/gm) ?? [];
+  assert.equal(nodes.length, setups.length);
+});
+
 test("validation runs independently with the complete original commands", () => {
   const runners = [
     ["validate-typecheck", ["Validation typecheck"]],
@@ -264,7 +279,7 @@ test("the Vitest shard matrix runs every planned shard once, without retries or 
   const upload = block.slice(
     block.indexOf("- name: Upload the shard's Vitest report"),
   );
-  assert.match(upload, /uses: actions\/upload-artifact@v4\n/);
+  assert.match(upload, /uses: actions\/upload-artifact@v6\n/);
   assert.match(
     upload,
     /name: vitest-results-\$\{\{ matrix\.shard \}\}-attempt-\$\{\{ github\.run_attempt \}\}\n/,
@@ -315,7 +330,7 @@ test("Validation tests waits for every shard, refuses any other result, and chec
   const download = block.slice(
     block.indexOf("- name: Download all shard reports"),
   );
-  assert.match(download, /uses: actions\/download-artifact@v4\n/);
+  assert.match(download, /uses: actions\/download-artifact@v7\n/);
   assert.match(download, /pattern: vitest-results-\*\n/);
   assert.match(download, /path: vitest-shard-artifacts\n/);
   assert.ok(
@@ -345,7 +360,7 @@ test("the existing aggregate waits for all validation jobs and is always evaluat
     jobs,
   );
   assert.match(block, /^ {4}if: always\(\)$/m);
-  assert.match(block, /- name: Checkout\n\s+uses: actions\/checkout@v4\n/);
+  assert.match(block, /- name: Checkout\n\s+uses: actions\/checkout@v5\n/);
   assert.ok(
     block.indexOf("- name: Checkout") <
       block.indexOf("- name: Require all validation jobs to succeed"),
@@ -912,7 +927,7 @@ test("each E2E job's limit is its setup, Chromium install limit (or image setup 
     assert.equal(jobLimit, SETUP_MINUTES + installLimit + sum + RESERVE_MINUTES, key + ": the job's limit is its budget");
     assert.equal(jobLimit, expected, key + ": the budget changes only on purpose");
     // The evidence is uploaded whatever happened before it.
-    const upload = steps.find((step) => /uses: actions\/upload-artifact@v4/.test(step));
+    const upload = steps.find((step) => /uses: actions\/upload-artifact@v6/.test(step));
     assert.ok(upload && /^ {8}if: always\(\)$/m.test(upload), key + ": the upload runs always");
   }
   // 2 shard/full Start steps + the Stage 3 jobs' 19 container runs + the Astro matrix step.
@@ -950,7 +965,7 @@ test("every containerized E2E step ends itself, reports kept, before its own lim
         `${name}: a ${deadline[1]} min deadline, ${STEP_DEADLINE_ALLOWANCE_MS / 60_000} min after it and the spare must fit the step's ${limitMs / 60_000} min`,
       );
       // The deadline fails the step; the evidence still goes up.
-      const upload = steps.find((other) => /uses: actions\/upload-artifact@v4/.test(other));
+      const upload = steps.find((other) => /uses: actions\/upload-artifact@v6/.test(other));
       assert.ok(upload && /^ {8}if: always\(\)$/m.test(upload), name + ": the upload runs always");
       checked += 1;
     }
@@ -1029,7 +1044,7 @@ test("every job that installs Chromium caches only its download, keyed by the ex
       `${key}'s key must carry the runner OS and the version`,
     );
     const restoreStep = block.slice(restore, block.indexOf("\n      - name:", restore));
-    assert.ok(restoreStep.includes("uses: actions/cache@v4"));
+    assert.ok(restoreStep.includes("uses: actions/cache@v5"));
     assert.ok(restoreStep.includes("path: ~/.cache/ms-playwright"));
     assert.ok(
       restoreStep.includes("key: ${{ steps.playwright.outputs.key }}"),
@@ -1051,7 +1066,7 @@ test("the test job keeps Vitest's file timings without making them a condition o
     block.indexOf("- name: Restore Vitest's file timings"),
     block.indexOf("- name: Record the runner"),
   );
-  assert.match(step, /uses: actions\/cache@v4\n/);
+  assert.match(step, /uses: actions\/cache@v5\n/);
   // Vitest's cache directory for the root config (VitestCache.resolveCacheDir).
   assert.match(step, /path: node_modules\/\.vite\/vitest\n/);
   // A new key per shard and attempt, so each successful shard saves its own
