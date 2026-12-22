@@ -18,6 +18,11 @@ import {
 } from "@/lib/storefront/service/preview-access/preview-socket-relay";
 import { refusePreviewEgress } from "@/lib/storefront/service/preview-egress-policy";
 import {
+  answerPreviewFileTransfer,
+  PreviewFileTransfers,
+  type PreviewTransferFile,
+} from "@/lib/storefront/service/preview-file-transfer";
+import {
   checkPreviewStartAttempt,
   claimPreviewStartAttempt,
   endPreviewStartAttempts,
@@ -32,7 +37,9 @@ import {
  * long as someone is editing, so it starts with no internet
  * (`enableInternet = false`, part of the container's start configuration, so
  * there is no moment it runs with more), and its HTTP and HTTPS requests go
- * to `refusePreviewEgress`, which refuses them all. `interceptHttps` puts a CA
+ * to `refusePreviewEgress`, which refuses them all but one kind: a start
+ * reading its own files before any Theme code runs (preview-file-transfer.ts).
+ * `interceptHttps` puts a CA
  * of the container's own into it, so an HTTPS request reaches the refusal
  * rather than failing its handshake.
  *
@@ -95,6 +102,7 @@ export function parseSleepAfterMs(
 
 export class PreviewSandbox extends Sandbox {
   private lastRealActivityAt = Date.now();
+  private readonly fileTransfers = new PreviewFileTransfers();
 
   constructor(...args: ConstructorParameters<typeof Sandbox>) {
     // Reattaching to a running container does not call onStart.
@@ -109,6 +117,7 @@ export class PreviewSandbox extends Sandbox {
 
   override async onStart() {
     this.markRealActivity();
+    this.fileTransfers.containerStarted();
     // Starting a container invalidates any previous port handles.
     reservePreviewTunnelSlots(this.ctx.container);
     await super.onStart();
@@ -121,6 +130,7 @@ export class PreviewSandbox extends Sandbox {
 
   override onStop(params: Parameters<Sandbox["onStop"]>[0]) {
     (this as unknown as PreviewSandboxLifecycle).inflightRequests = 0;
+    this.fileTransfers.seal();
     return super.onStop(params);
   }
 
@@ -296,6 +306,29 @@ export class PreviewSandbox extends Sandbox {
     return checkPreviewStartAttempt(this.ctx.storage, input, Date.now());
   }
 
+  /**
+   * Lets this container read these files, once, before any Theme code runs in
+   * it. Null where it may not: the start writes them instead. These three
+   * touch no container.
+   */
+  async openPreviewFileTransfer(
+    files: readonly PreviewTransferFile[],
+  ): Promise<string | null> {
+    return this.fileTransfers.open(files, Date.now());
+  }
+
+  async resolvePreviewFileTransfer(
+    token: string,
+    index: number,
+  ): Promise<PreviewTransferFile | null> {
+    return this.fileTransfers.resolve(token, index, Date.now());
+  }
+
+  /** Called before Theme code runs, whether or not a transfer was opened. */
+  async sealPreviewFileTransfers(): Promise<void> {
+    this.fileTransfers.seal();
+  }
+
   /** The preview was stopped: no start in flight may bring it back. */
   async endPreviewStarts(): Promise<void> {
     await endPreviewStartAttempts(this.ctx.storage);
@@ -310,6 +343,11 @@ export class PreviewSandbox extends Sandbox {
   }
 }
 
+type PreviewTransferBindings = Readonly<{
+  PreviewSandbox: DurableObjectNamespace<PreviewSandbox>;
+  R2_BUCKET?: R2Bucket;
+}>;
+
 function refused(status: number): Response {
   return new Response("Preview access required.", {
     status,
@@ -323,5 +361,16 @@ function refused(status: number): Response {
 // Assigned, not declared as `static outbound = …`: the handler is registered
 // by the inherited static setter, which a class field would bypass by
 // defining a property of its own, leaving the container with no handler.
-PreviewSandbox.outbound = (request, _env, ctx) =>
-  refusePreviewEgress(request, ctx.containerId);
+PreviewSandbox.outbound = async (request, env, ctx) => {
+  const { PreviewSandbox: namespace, R2_BUCKET: bucket } =
+    env as unknown as PreviewTransferBindings;
+  const answered = await answerPreviewFileTransfer(request, {
+    // The object of the container that asks, never one the request names.
+    resolve: async (token, index) =>
+      namespace
+        .get(namespace.idFromString(ctx.containerId))
+        .resolvePreviewFileTransfer(token, index),
+    get: async (key) => (await bucket?.get(key)) ?? null,
+  });
+  return answered ?? refusePreviewEgress(request, ctx.containerId);
+};

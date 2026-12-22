@@ -1,3 +1,4 @@
+import type { SandboxPullRequest } from "./sandbox-file-pull";
 import {
   shortToolchainId,
   type ThemeToolchain,
@@ -170,6 +171,8 @@ export type ThemeDependencyArchiveStore = {
     index: number,
     attempt?: string,
   ): Promise<Uint8Array | null>;
+  /** The key `readPart` reads, for a container that reads the part itself. */
+  partKey?(installKey: string, index: number, attempt?: string): string;
   writePart(
     installKey: string,
     attempt: string,
@@ -277,6 +280,13 @@ export type ThemeDependencyInstallOptions = Readonly<{
   addLog: (level: "info" | "warn" | "error", message: string) => void;
   /** False when the caller links the workspace itself (a Live Preview). */
   link?: boolean;
+  /**
+   * Has the container read the archive itself and unpack it into `directory`,
+   * every digest checked. False where it could not: the parts are written.
+   */
+  pullArchive?: (
+    archive: NonNullable<SandboxPullRequest["archive"]>,
+  ) => Promise<boolean>;
   /** Receives the measured source and phases once, including on refusal. */
   onTimings?: (timings: ThemeDependencyInstallTimings) => void;
   /**
@@ -553,6 +563,34 @@ async function installWithinDeadline(
           "THEME_DEPS_RESTORE_FAILED",
           `Could not clear ${root}: ${tail(cleared.stderr || "", 5)}`,
         );
+      }
+      if (options.pullArchive && store.partKey) {
+        const directory = `${root}/.pull-${crypto.randomUUID()}`;
+        const pulled = await options.pullArchive({
+          directory,
+          sha256: manifest.sha256,
+          parts: manifest.parts.map((part, index) => ({
+            key: store.partKey!(installKey, index, manifest.attempt),
+            sizeBytes: part.sizeBytes,
+            sha256: part.sha256,
+          })),
+        });
+        if (pulled) {
+          const placed = await run(
+            inOwnShell(
+              `set -e; rm -rf node_modules .parts; mv ${directory}/node_modules node_modules; rm -rf ${directory}; ${recordCommand(manifest.sha256)}`,
+            ),
+            60_000,
+          );
+          if (succeeded(placed)) {
+            options.addLog(
+              "info",
+              `Theme dependencies ${short} restored from their archive (${manifest.parts.length} parts, ${manifest.sizeBytes} bytes), read by the container.`,
+            );
+            return null;
+          }
+        }
+        await run(`rm -rf ${directory} ${root}/node_modules`, 60_000, "/");
       }
       // A part in flight costs the isolate its bytes, their base64 and the
       // SDK's copy of that (SANDBOX_WRITE_PART_BYTES), and a cold preview

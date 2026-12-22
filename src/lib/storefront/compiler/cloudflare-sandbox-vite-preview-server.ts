@@ -1,3 +1,5 @@
+import type { PreviewTransferFile } from "@/lib/storefront/service/preview-file-transfer";
+import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
   boundRouteRecordRead,
   composeNodeOptions,
@@ -326,6 +328,15 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
       next?: string;
     }): Promise<PreviewStartAttemptStatus>;
     endPreviewStarts?(): Promise<void>;
+    /**
+     * `PreviewSandbox`'s file transfers (preview-file-transfer.ts): the
+     * container reads a cold start's stored files itself, and none once
+     * `seal` was called, before any Theme code runs.
+     */
+    openPreviewFileTransfer?(
+      files: readonly PreviewTransferFile[],
+    ): Promise<string | null>;
+    sealPreviewFileTransfers?(): Promise<void>;
     /**
      * Runs a command to completion. Every write to the workspace — a sync's,
      * and a start's — is applied through it, under the container's lock.
@@ -1270,6 +1281,11 @@ export type CloudflareSandboxVitePreviewServerOptions = Readonly<{
    */
   dependencyArchiveStore?: ThemeDependencyArchiveStore;
   /**
+   * Where a binary file's bytes are stored, by digest, in the bucket
+   * `PreviewSandbox` reads. With it, a cold container reads them itself.
+   */
+  sourceBlobKey?: (digest: string) => string;
+  /**
    * How long to wait for Vite to report itself ready.
    *
    * The container starts lazily on the first filesystem operation, then the
@@ -1400,6 +1416,7 @@ export class CloudflareSandboxVitePreviewServer {
   private readonly sandboxProvider?: PreviewServerProvider;
   private readonly approvedDependencies: ReadonlySet<string>;
   private readonly dependencyArchiveStore?: ThemeDependencyArchiveStore;
+  private readonly sourceBlobKey?: (digest: string) => string;
   private readonly readyTimeoutMs: number;
   private readonly stopTimeoutMs: number;
   private readonly sleepAfter: string | number;
@@ -1421,6 +1438,7 @@ export class CloudflareSandboxVitePreviewServer {
       options.approvedDependencies ?? DEFAULT_APPROVED_DEPENDENCIES,
     );
     this.dependencyArchiveStore = options.dependencyArchiveStore;
+    this.sourceBlobKey = options.sourceBlobKey;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 180_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
     this.sleepAfter = options.sleepAfter ?? "10m";
@@ -2045,7 +2063,23 @@ export class CloudflareSandboxVitePreviewServer {
             workspaceRelative,
           );
         }
-        await materializeThemeSandboxWorkspace(stagingWriter, workspaceFiles, {
+        const binaries = workspaceFiles.filter(isBinaryWorkspaceFile);
+        const sourceBlobKey = this.sourceBlobKey;
+        const pulled =
+          sourceBlobKey !== undefined &&
+          binaries.length > 0 &&
+          (await pullSandboxFiles(session, {
+            files: binaries.map((file) => ({
+              key: sourceBlobKey(file.binary.digest),
+              path: toStaging(file.path),
+              sizeBytes: file.binary.sizeBytes,
+              sha256: file.binary.digest,
+            })),
+          }));
+        const toWrite = pulled
+          ? workspaceFiles.filter((file) => !isBinaryWorkspaceFile(file))
+          : workspaceFiles;
+        await materializeThemeSandboxWorkspace(stagingWriter, toWrite, {
           loadBinary,
           binaryByteBudget: 12 * 1024 * 1024,
           maxBinaryConcurrency: 6,
@@ -3052,6 +3086,7 @@ export class CloudflareSandboxVitePreviewServer {
               store: this.dependencyArchiveStore,
               addLog: (_level, message) => addLog(message),
               link: false,
+              pullArchive: (archive) => pullSandboxFiles(session!, { archive }),
               onTimings: (timings) => {
                 console.info(JSON.stringify({
                   scope: "storefront.theme.preview.dependencies.timings",
@@ -4133,6 +4168,9 @@ export class CloudflareSandboxVitePreviewServer {
         }
       }
       await beforeContainerStep();
+      // Theme code runs from here on, in this container: it reads nothing
+      // more through a transfer. A start that cannot be sure does not go on.
+      await session.sealPreviewFileTransfers?.();
       if (dependencyInstall && dependencyInstall.rootScripts.length > 0) {
         // The Theme's own install scripts, in the workspace they were written
         // for, before the server that reads what they write.

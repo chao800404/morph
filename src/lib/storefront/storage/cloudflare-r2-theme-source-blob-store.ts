@@ -26,7 +26,7 @@ function validateDigest(digest: string): string {
   return digest;
 }
 
-function sourceBlobKey(digest: string): string {
+export function sourceBlobKey(digest: string): string {
   return `${THEME_SOURCE_BLOB_PREFIX}/${validateDigest(digest)}`;
 }
 

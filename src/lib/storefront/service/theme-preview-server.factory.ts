@@ -1,3 +1,4 @@
+import { sourceBlobKey } from "@/lib/storefront/storage/cloudflare-r2-theme-source-blob-store";
 import type { PreviewContentWriteResult } from "@/lib/storefront/compiler/preview-content-write";
 import { env } from "cloudflare:workers";
 import {
@@ -157,6 +158,7 @@ export function createServerThemePreviewServer(
                   typeof r2ThemeDependencyArchiveStore
                 >[0],
               ),
+              sourceBlobKey,
             }
           : {}),
         // Container-side request record for the container acceptance job;

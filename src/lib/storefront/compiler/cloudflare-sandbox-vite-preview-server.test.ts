@@ -429,6 +429,99 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     expect(stagedAs.length).toBeGreaterThan(0);
   });
 
+  describe("where the container may read its own files", () => {
+    const hero = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
+    const digest = createHash("sha256").update(hero).digest("hex");
+    const files = [
+      ...THEME,
+      { path: "public/hero.png", binary: { digest, sizeBytes: hero.byteLength } },
+    ] as never;
+    /** Runs the pull's plan on the harness's disk; `token` null refuses it. */
+    const withTransfers = (harness: Harness, token: string | null) => {
+      const events: string[] = [];
+      const plans: { files: { path: string }[] }[] = [];
+      const base = sandboxPackAware(harness.session, { text: true });
+      const session = {
+        ...base,
+        openPreviewFileTransfer: async (listed: readonly { key: string }[]) => {
+          events.push(`open ${listed.map((file) => file.key).join()}`);
+          return token;
+        },
+        sealPreviewFileTransfers: async () => void events.push("seal"),
+        exec: async (command: string) => {
+          const pull = /^node \/tmp\/morph-pull-\S+ (\S+)$/.exec(command);
+          if (!pull) return base.exec(command);
+          const plan = JSON.parse(harness.written.get(pull[1]!)!);
+          plans.push(plan);
+          for (const file of plan.files) {
+            harness.written.set(file.path, Buffer.from(hero).toString("base64"));
+          }
+          return { success: true, exitCode: 0, stdout: "", stderr: "" };
+        },
+        startProcess: async (...args: Parameters<PreviewServerSession["startProcess"]>) => {
+          events.push("serve");
+          return base.startProcess(...args);
+        },
+      } as PreviewServerSession;
+      return {
+        events,
+        plans,
+        options: {
+          sandboxProvider: { getSandbox: async () => session },
+          sourceBlobKey: (key: string) => `theme-source/${key}`,
+        },
+      };
+    };
+
+    it("has it read the binaries, and closes that before the dev server starts", async () => {
+      const harness = createSession("ready");
+      const { events, plans, options } = withTransfers(harness, "a".repeat(64));
+      const loadBinary = vi.fn(async () => hero);
+      const result = await startWith(harness, { files, loadBinary }, options);
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(events).toEqual([`open theme-source/${digest}`, "seal", "serve"]);
+      expect(plans[0]!.files[0]!.path.startsWith(PREVIEW_START_STAGING_PREFIX)).toBe(true);
+      expect(loadBinary).not.toHaveBeenCalled();
+      expect(harness.written.get("/workspace/public/hero.png")).toBe(
+        Buffer.from(hero).toString("base64"),
+      );
+      expect(harness.written.has("/workspace/src/components/Hero.tsx")).toBe(true);
+    });
+
+    it("writes them as before where no transfer opens", async () => {
+      const harness = createSession("ready");
+      const { events, options } = withTransfers(harness, null);
+      const loadBinary = vi.fn(async () => hero);
+      const result = await startWith(harness, { files, loadBinary }, options);
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(loadBinary).toHaveBeenCalledTimes(1);
+      expect(events.slice(-2)).toEqual(["seal", "serve"]);
+      expect(harness.written.get("/workspace/public/hero.png")).toBe(
+        Buffer.from(hero).toString("base64"),
+      );
+    });
+
+    it("starts no dev server when the transfers could not be closed", async () => {
+      const harness = createSession("ready");
+      const { events, options } = withTransfers(harness, "a".repeat(64));
+      const provider = options.sandboxProvider;
+      const session = await provider.getSandbox();
+      const failing = {
+        ...session,
+        sealPreviewFileTransfers: async () => {
+          throw new Error("object unreachable");
+        },
+      } as PreviewServerSession;
+      const result = await startWith(
+        harness,
+        { files, loadBinary: async () => hero },
+        { ...options, sandboxProvider: { getSandbox: async () => failing } },
+      ).catch(() => ({ ok: false as const }));
+      expect(result.ok).toBe(false);
+      expect(events).not.toContain("serve");
+    });
+  });
+
   it("lays out a Theme of 5000 binary files in a few hundred container calls, not a call a file", async () => {
     // A start is one invocation, with 10,000 requests to make in all; the
     // 5000 fetches of the files' bytes are already half of them.
