@@ -350,6 +350,11 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
       files: readonly ContainerTransferFile[],
     ): Promise<string | null>;
     sealFileTransfers?(): Promise<void>;
+    /**
+     * `PreviewContainer`'s: starts a stopped container with these installed
+     * packages already in it, where a snapshot holds them.
+     */
+    startWithPackages?(installKey: string): Promise<void>;
     /** `PreviewSandbox`'s: keeps this dev server's Vite cache, later. */
     savePreviewViteCacheSoon?(plan: PreviewViteCacheSavePlan): Promise<void>;
     /**
@@ -2941,6 +2946,11 @@ export class CloudflareSandboxVitePreviewServer {
       // The plan names its own dev server when it is not its framework's: a
       // Start Theme previewed with its own configuration (`vite-dev`).
       const launchedDevServer = prepared.devServer ?? devServer;
+      // Before the first step in the container, which is what starts it.
+      if (dependencyInstall && !input.warmRouteDeltaOnly) {
+        await beforeContainerStep();
+        await session.startWithPackages?.(dependencyInstall.installKey);
+      }
       const claimStartedAt = Date.now();
       const claimed = await registerClaim();
       const claimMs = Date.now() - claimStartedAt;

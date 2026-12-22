@@ -17,6 +17,10 @@ test("names each container's role from the local runtime's container name", () =
     role: "preview",
     objectId: "04e7edab6bb8",
   });
+  assert.deepEqual(containerRole(`workerd-morph-PreviewContainer-${OBJECT}`), {
+    role: "preview",
+    objectId: "04e7edab6bb8",
+  });
   assert.deepEqual(
     containerRole(`/workerd-morph-BuildPreviewSandbox-${OBJECT}`),
     { role: "build-preview", objectId: "04e7edab6bb8" },

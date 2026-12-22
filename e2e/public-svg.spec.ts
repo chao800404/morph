@@ -222,8 +222,8 @@ test("a script-carrying SVG runs in no browser when opened directly through the 
   expect(previewId, "the active preview's identity").toBeTruthy();
 
   // This run's own preview container, holding the workspace. The file goes
-  // straight in, outside the product. Previews run under PreviewSandbox, and
-  // wrangler names the local image after the class.
+  // straight in, outside the product. Previews run under PreviewContainer, and
+  // wrangler names the local image after the class and the image's own name.
   const container = execFileSync("docker", [
     "ps",
     "--format",
@@ -232,7 +232,7 @@ test("a script-carrying SVG runs in no browser when opened directly through the 
     .toString()
     .trim()
     .split("\n")
-    .filter((line) => line.includes(" cloudflare-dev/previewsandbox:"))
+    .filter((line) => line.includes(" cloudflare-dev/previewcontainer-sandbox-"))
     .map((line) => line.split(" ")[0]!)
     .filter((id) => {
       try {

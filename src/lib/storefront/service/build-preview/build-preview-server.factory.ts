@@ -1,5 +1,5 @@
 import { isProductionEnvironment } from "../storefront-domain-provider";
-import { previewSandboxBinding } from "../preview-sandbox-binding";
+import { previewContainersBound } from "../preview-session";
 import type { BuildPreviewServer } from "./build-preview-server.types";
 import { LocalBuildPreviewServerClient } from "./local-build-preview-client";
 import { CloudflareSandboxBuildPreviewServer } from "./cloudflare-sandbox-build-preview-server";
@@ -38,7 +38,7 @@ export function createBuildPreviewServer(
       }),
     };
   }
-  if (previewSandboxBinding(bindings) || bindings.Sandbox) {
+  if (previewContainersBound(bindings) || bindings.Sandbox) {
     return {
       enabled: false,
       reason: "BUILD_PREVIEW_SANDBOX_UNBOUND",

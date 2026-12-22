@@ -7,7 +7,6 @@ import type { PreviewContentWriteResult } from "@/lib/storefront/compiler/previe
 import {
   PREVIEW_INSTANCE_PATH,
   runPreviewContentRequestInSandbox,
-  type FenceSandbox,
 } from "@/lib/storefront/compiler/preview-write-fence-sandbox";
 import { storefrontThemeFileDal } from "@/lib/storefront/dal/storefront-theme-file.dal";
 import { previewAddressProbePath } from "@/lib/storefront/service/preview-address-probe";
@@ -26,9 +25,9 @@ import {
   type WarmPreviewContentResult,
 } from "@/lib/storefront/service/preview-content-warm";
 import {
-  previewProxyEnv,
-  previewSandboxBinding,
-} from "@/lib/storefront/service/preview-sandbox-binding";
+  forwardToPreviewContainer,
+  previewSession,
+} from "@/lib/storefront/service/preview-session";
 import { fail } from "@/lib/db/server-result";
 import { storefrontCollectionDraftDal } from "@/lib/storefront/dal/storefront-collection-draft.dal";
 import { storefrontPageDal } from "@/lib/storefront/dal/storefront-page.dal";
@@ -297,30 +296,25 @@ export async function containerContentDeps(
   previewId: string,
   previewHostname: string,
 ): Promise<PreviewContentConfirmDeps> {
-  const { getSandbox, proxyToSandbox } = await import("@cloudflare/sandbox");
-  const sandbox = getSandbox(
-    previewSandboxBinding(env as unknown as Record<string, unknown>) as never,
+  const sandbox = await previewSession(
+    env as unknown as Record<string, unknown>,
     previewId,
-  ) as unknown as FenceSandbox & {
-    getExposedPorts?(
-      hostname: string,
-    ): Promise<Array<{ port: number; status: string; url: string }>>;
-  };
+  );
   return {
     run: (request) => runPreviewContentRequestInSandbox(sandbox, request),
     probe: async () => {
-      const exposed = await sandbox.getExposedPorts?.(previewHostname).catch(() => []);
+      const exposed = await sandbox.getExposedPorts(previewHostname).catch(() => []);
       const address = exposed?.find(
         (entry) =>
           entry.port === THEME_PREVIEW_SERVER_PORT && entry.status === "active",
       )?.url;
       if (!address) return null;
-      const response = await proxyToSandbox(
+      const response = await forwardToPreviewContainer(
         new Request(new URL(previewAddressProbePath(), address), {
           headers: { Accept: "*/*", "cache-control": "no-store" },
           signal: AbortSignal.timeout(5_000),
         }),
-        previewProxyEnv(env as unknown as Record<string, unknown>) as never,
+        env as unknown as Record<string, unknown>,
       );
       if (!response || response.status >= 400) {
         await response?.body?.cancel();

@@ -701,6 +701,39 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       return asked;
     };
 
+    it("asks for a container that has the packages before anything else in the container", async () => {
+      const harness = createSession("ready");
+      withDependencies(harness, true);
+      const base = sandboxPackAware(harness.session, { text: true });
+      const events: string[] = [];
+      const session = new Proxy(base, {
+        get: (target, name) => {
+          if (name === "startWithPackages") {
+            return async (installKey: string) => {
+              events.push(`packages ${installKey}`);
+            };
+          }
+          const value = Reflect.get(target, name);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            events.push(String(name));
+            return value.apply(target, args);
+          };
+        },
+      });
+      const result = await startWith(harness, input, {
+        dependencyArchiveStore: memoryDependencyArchiveStore(),
+        sandboxProvider: { getSandbox: async () => session },
+      });
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      const starts = /^(exec|writeFile|mkdir|readFile|listFiles|listProcesses|startProcess)$/;
+      const first = events.findIndex((event) => starts.test(event));
+      expect(events.filter((event) => event.startsWith("packages "))).toEqual([
+        `packages ${install.installKey}`,
+      ]);
+      expect(events.slice(0, first)).toContain(`packages ${install.installKey}`);
+    });
+
     it("runs the dev server on the installed set already in the container, linked in place of the toolchain, and installs nothing", async () => {
       const harness = createSession("ready");
       const asked = withDependencies(harness, true);

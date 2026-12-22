@@ -1,0 +1,706 @@
+// @vitest-environment node
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// What the runtime does with a container is checked against a real one (the
+// container E2E). Here: what this class asks of it, in which order, and what
+// it answers when the runtime refuses, stops or loses one.
+vi.mock("cloudflare:workers", () => {
+  class Base {
+    constructor(
+      readonly ctx: unknown,
+      readonly env: unknown,
+    ) {}
+  }
+  return { DurableObject: Base, WorkerEntrypoint: Base, env: {} };
+});
+const packages = vi.hoisted(() => ({
+  install: vi.fn(),
+  archive: null as { sha256: string } | null,
+}));
+vi.mock("@/lib/storefront/compiler/sandbox-toolchain", () => ({
+  installThemeDependencies: packages.install,
+  THEME_DEPENDENCY_INSTALLED_MARKER: ".installed",
+}));
+vi.mock("@/lib/storefront/compiler/r2-theme-dependency-archive-store", () => ({
+  r2ThemeDependencyArchiveStore: () => ({
+    readManifest: async () =>
+      packages.archive ? { manifest: packages.archive } : null,
+  }),
+}));
+
+// The repo's own JSONC reader for wrangler.jsonc; a plain .mjs with no types.
+// @ts-expect-error TS7016
+import { parseJsonc } from "../../scripts/theme-runtime-wiring-scan.mjs";
+import { r2PreviewPackageSnapshots } from "@/lib/storefront/compiler/r2-preview-package-snapshots";
+import {
+  PREVIEW_CONTAINER_PORT_HEADER,
+  PREVIEW_CONTAINER_TOKEN_HEADER,
+} from "@/lib/storefront/service/preview-container-address";
+import { PREVIEW_EGRESS_HEADER } from "@/lib/storefront/service/preview-egress-policy";
+import { PreviewContainer, PreviewContainerEgress } from "./preview-container";
+
+const IMAGE = "registry.example/sandbox@sha256:1";
+const KEY = "a".repeat(64);
+const ARCHIVE = "b".repeat(64);
+const PORT = 5173;
+
+type StartOptions = Record<string, unknown> & {
+  image?: string;
+  containerSnapshot?: { id: string };
+};
+type Ran = { exitCode?: number; stdout?: string; stderr?: string };
+
+/** The runtime's container, and everything it was asked, in order. */
+class FakeContainer {
+  running = false;
+  readonly images = { sandbox: IMAGE };
+  readonly asked: string[] = [];
+  readonly starts: StartOptions[] = [];
+  readonly commands: string[][] = [];
+  /** Why a start does not come up, by what it starts from. */
+  refuse: (options: StartOptions) => string | null = () => null;
+  answer: (argv: string[]) => Ran | Promise<Ran> = () => ({});
+  port: (request: Request) => Promise<Response> = async () => new Response("");
+  private end: { resolve(): void; reject(error: Error): void } | null = null;
+  private ended: Promise<void> = Promise.resolve();
+
+  start(options: StartOptions) {
+    if (this.running) throw new Error("already running");
+    this.asked.push("start");
+    this.starts.push(options);
+    this.running = true;
+    this.ended = new Promise((resolve, reject) => {
+      this.end = { resolve, reject };
+    });
+    const reason = this.refuse(options);
+    if (reason) this.stop(new Error(reason));
+  }
+  /** The container goes away: by itself, refused, or destroyed. */
+  stop(error?: Error) {
+    this.running = false;
+    if (error) this.end?.reject(error);
+    else this.end?.resolve();
+    this.ended.catch(() => undefined);
+  }
+  monitor() {
+    return this.ended;
+  }
+  async destroy() {
+    this.asked.push("destroy");
+    this.stop();
+  }
+  async setInactivityTimeout(ms: number) {
+    this.asked.push(`inactivity ${ms}`);
+  }
+  async interceptAllOutboundHttp(target: { props: unknown }) {
+    this.asked.push(`http ${JSON.stringify(target.props)}`);
+  }
+  async interceptOutboundHttps(address: string, target: { props: unknown }) {
+    this.asked.push(`https ${address} ${JSON.stringify(target.props)}`);
+  }
+  async snapshotContainer() {
+    this.asked.push("snapshot");
+    return { id: "snapshot-new", size: 1000 };
+  }
+  getTcpPort(port: number) {
+    return {
+      fetch: (url: string, init: RequestInit) =>
+        this.port(
+          new Request(url, { ...init, duplex: "half" } as RequestInit),
+        ).then((response) => {
+          expect(port).toBe(PORT);
+          return response;
+        }),
+    };
+  }
+  async exec(argv: string[]) {
+    if (!this.running) throw new Error("the container is not running");
+    this.commands.push(argv);
+    const { exitCode = 0, stdout = "", stderr = "" } = await this.answer(argv);
+    const bytes = (value: string) => new TextEncoder().encode(value).buffer;
+    return {
+      output: async () => ({
+        exitCode,
+        stdout: bytes(stdout),
+        stderr: bytes(stderr),
+      }),
+    };
+  }
+}
+
+function memoryBucket() {
+  const values = new Map<string, string>();
+  return {
+    values,
+    async get(key: string) {
+      const value = values.get(key);
+      return value === undefined ? null : { text: async () => value };
+    },
+    async put(key: string, value: string) {
+      values.set(key, value);
+    },
+    async delete(key: string) {
+      values.delete(key);
+    },
+  };
+}
+
+function setUp(options: { running?: boolean; bucket?: boolean } = {}) {
+  const container = new FakeContainer();
+  if (options.running) {
+    container.start({});
+    container.asked.length = 0;
+  }
+  const values = new Map<string, unknown>();
+  const alarms: number[] = [];
+  const waiting: Promise<unknown>[] = [];
+  const bucket = memoryBucket();
+  const keepPackagesSoon = vi.fn(async (_installKey: string) => undefined);
+  const named: string[] = [];
+  const ctx = {
+    id: { toString: () => "object-1" },
+    container,
+    exports: {
+      PreviewContainerEgress: ({ props }: { props: unknown }) => ({ props }),
+    },
+    storage: {
+      get: async (key: string) => structuredClone(values.get(key)),
+      put: async (key: string, value: unknown) =>
+        void values.set(key, structuredClone(value)),
+      delete: async (key: string) => values.delete(key),
+      setAlarm: async (at: number) => void alarms.push(at),
+    },
+    waitUntil: (work: Promise<unknown>) => void waiting.push(work),
+    blockConcurrencyWhile: (work: () => Promise<unknown>) => {
+      const done = work();
+      waiting.push(done);
+      return done;
+    },
+  };
+  const env = {
+    PreviewContainer: {
+      idFromName: (name: string) => name,
+      get: (name: string) => {
+        named.push(name);
+        return { keepPackagesSoon };
+      },
+    },
+    ...(options.bucket === false ? {} : { R2_BUCKET: bucket }),
+  };
+  const make = () => new PreviewContainer(ctx as never, env as never);
+  return {
+    container,
+    values,
+    alarms,
+    waiting,
+    bucket,
+    keepPackagesSoon,
+    named,
+    make,
+    object: make(),
+    records: r2PreviewPackageSnapshots(bucket, IMAGE),
+  };
+}
+
+const record = (id: string, archiveSha256 = ARCHIVE) => ({
+  format: 1 as const,
+  id,
+  sizeBytes: 1,
+  archiveSha256,
+  createdAt: "2026-12-23T00:00:00.000Z",
+});
+
+beforeEach(() => {
+  packages.archive = { sha256: ARCHIVE };
+  packages.install.mockReset();
+  packages.install.mockResolvedValue({ ok: true });
+  vi.spyOn(console, "info").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const GUARD = [
+  'http {"containerId":"object-1"}',
+  'https * {"containerId":"object-1"}',
+];
+
+describe("starting a Live Preview container", () => {
+  it("has every request intercepted before the container starts, and gives it no internet", async () => {
+    const { object, container } = setUp();
+    await object.exec("true");
+    expect(container.asked.slice(0, 3)).toEqual([...GUARD, "start"]);
+    expect(container.starts).toHaveLength(1);
+    expect(container.starts[0]).toMatchObject({
+      image: IMAGE,
+      enableInternet: false,
+      instance: "standard-2",
+    });
+  });
+
+  it("sets the interception again for a container it finds running", async () => {
+    const { container, waiting } = setUp({ running: true });
+    await Promise.all(waiting);
+    expect(container.asked.slice(0, 2)).toEqual(GUARD);
+    expect(container.starts).toHaveLength(1);
+  });
+
+  it("starts one container for calls that overlap", async () => {
+    const { object, container } = setUp();
+    await Promise.all([
+      object.exec("one"),
+      object.mkdir("/workspace/a"),
+      object.startWithPackages(KEY),
+    ]);
+    expect(container.starts).toHaveLength(1);
+  });
+
+  it("passes the platform's admission refusal on in its own words", async () => {
+    const words =
+      "there is no container instance that can be provided to this durable object";
+    const { object, container } = setUp();
+    container.refuse = () => `Error: ${words}, try again later`;
+    await expect(object.exec("true")).rejects.toThrow(new Error(words));
+    expect(container.asked).toContain("destroy");
+  });
+
+  it("says why any other start failed, and the next call tries again", async () => {
+    const { object, container } = setUp();
+    container.refuse = () => "image is gone";
+    await expect(object.exec("true")).rejects.toThrow(
+      "Container failed to start: image is gone",
+    );
+    container.refuse = () => null;
+    expect((await object.exec("true")).success).toBe(true);
+    expect(container.starts).toHaveLength(2);
+  });
+});
+
+describe("starting with the packages in place", () => {
+  it("starts from the snapshot that holds them, and asks for no new one", async () => {
+    const { object, container, records, keepPackagesSoon } = setUp();
+    await records.write(KEY, record("snapshot-1"));
+    await object.startWithPackages(KEY);
+    expect(container.starts).toHaveLength(1);
+    expect(container.starts[0]).toMatchObject({
+      containerSnapshot: { id: "snapshot-1" },
+      enableInternet: false,
+      instance: "standard-2",
+    });
+    // The interception is set before a snapshot's processes run as well.
+    expect(container.asked.slice(0, 3)).toEqual([...GUARD, "start"]);
+    await object.sealFileTransfers();
+    expect(keepPackagesSoon).not.toHaveBeenCalled();
+  });
+
+  it("starts the image where there is none, and has one made once the packages are in", async () => {
+    const { object, container, keepPackagesSoon, named, waiting } = setUp();
+    await object.startWithPackages(KEY);
+    expect(container.starts[0]).toMatchObject({ image: IMAGE });
+    expect(keepPackagesSoon).not.toHaveBeenCalled();
+    await object.sealFileTransfers();
+    await object.sealFileTransfers();
+    await Promise.all(waiting);
+    expect(keepPackagesSoon.mock.calls).toEqual([[KEY]]);
+    // An object of its own: no preview's container is ever kept.
+    expect(named).toEqual([`packages-${KEY}`]);
+  });
+
+  it("leaves a snapshot of another archive's packages alone", async () => {
+    const { object, container, records, keepPackagesSoon } = setUp();
+    await records.write(KEY, record("snapshot-old", "c".repeat(64)));
+    await object.startWithPackages(KEY);
+    expect(container.starts).toHaveLength(1);
+    expect(container.starts[0]).toMatchObject({ image: IMAGE });
+    await object.sealFileTransfers();
+    expect(keepPackagesSoon).toHaveBeenCalledWith(KEY);
+  });
+
+  it("starts the image when the snapshot does not start, and forgets it", async () => {
+    const { object, container, records } = setUp();
+    await records.write(KEY, record("snapshot-gone"));
+    container.refuse = (options) =>
+      options.containerSnapshot ? "snapshot not found" : null;
+    await object.startWithPackages(KEY);
+    expect(container.running).toBe(true);
+    expect(container.starts.map((start) => start.image ?? "snapshot")).toEqual([
+      "snapshot",
+      IMAGE,
+    ]);
+    expect(await records.read(KEY)).toBeNull();
+  });
+
+  it("passes on that the platform had no room, and keeps the record", async () => {
+    const { object, container, records } = setUp();
+    await records.write(KEY, record("snapshot-1"));
+    container.refuse = () =>
+      "Maximum number of running container instances exceeded";
+    await expect(object.startWithPackages(KEY)).rejects.toThrow(
+      "Maximum number of running container instances exceeded",
+    );
+    expect(container.starts).toHaveLength(1);
+    expect(await records.read(KEY)).toMatchObject({ id: "snapshot-1" });
+  });
+
+  it("starts the image when the records cannot be read", async () => {
+    const { object, container, bucket } = setUp();
+    bucket.get = async () => {
+      throw new Error("the store is away");
+    };
+    await object.startWithPackages(KEY);
+    expect(container.starts[0]).toMatchObject({ image: IMAGE });
+  });
+
+  it("leaves a running container as it is", async () => {
+    const { object, container, records } = setUp();
+    await object.exec("true");
+    await records.write(KEY, record("snapshot-1"));
+    await object.startWithPackages(KEY);
+    expect(container.starts).toHaveLength(1);
+    expect(container.running).toBe(true);
+  });
+});
+
+describe("a stop while the container is starting", () => {
+  /** Holds every command until released, as a container still booting does. */
+  const booting = (container: FakeContainer) => {
+    let reached!: () => void;
+    const asked = new Promise<void>((resolve) => (reached = resolve));
+    container.answer = () => {
+      reached();
+      return new Promise<Ran>(() => undefined);
+    };
+    return asked;
+  };
+
+  it("ends a start from a snapshot, starts nothing after it, and keeps the record", async () => {
+    const { object, container, records } = setUp();
+    await records.write(KEY, record("snapshot-1"));
+    const asked = booting(container);
+    const starting = object.startWithPackages(KEY);
+    const ended = expect(starting).rejects.toThrow();
+    await asked;
+    await object.destroy();
+    await ended;
+    expect(container.starts).toHaveLength(1);
+    expect(container.running).toBe(false);
+    expect(await records.read(KEY)).toMatchObject({ id: "snapshot-1" });
+  });
+
+  it("ends a start that has not reached the container yet", async () => {
+    const { object, container, bucket } = setUp();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const get = bucket.get;
+    bucket.get = async (key) => {
+      await held;
+      return get(key);
+    };
+    const ended = expect(object.startWithPackages(KEY)).rejects.toThrow();
+    await object.destroy();
+    release();
+    await ended;
+    expect(container.starts).toHaveLength(0);
+  });
+
+  it("lets a start asked for after the stop begin anew", async () => {
+    const { object, container } = setUp();
+    const asked = booting(container);
+    const ended = expect(object.exec("one")).rejects.toThrow();
+    await asked;
+    await object.destroy();
+    container.answer = () => ({});
+    expect((await object.exec("two")).success).toBe(true);
+    await ended;
+    expect(container.starts).toHaveLength(2);
+    expect(container.running).toBe(true);
+  });
+});
+
+describe("making the packages' snapshot", () => {
+  const settled = (archive: string) => (argv: string[]) =>
+    argv.at(-1)?.includes(".installed") ? { stdout: `${archive}\n` } : {};
+
+  it("restores the packages in the image, keeps that, and stops", async () => {
+    const { object, container, records, alarms } = setUp();
+    container.answer = settled(ARCHIVE);
+    await object.keepPackagesSoon(KEY);
+    expect(container.starts).toHaveLength(0);
+    expect(alarms).toHaveLength(1);
+    await object.alarm();
+    expect(container.starts).toHaveLength(1);
+    expect(container.starts[0]).toMatchObject({ image: IMAGE });
+    expect(packages.install.mock.calls[0]![1]).toMatchObject({
+      installKey: KEY,
+    });
+    // Restored, never installed: no Theme script runs in what is kept.
+    expect(packages.install.mock.calls[0]![2]).toMatchObject({
+      install: false,
+      link: false,
+    });
+    expect(await records.read(KEY)).toMatchObject({
+      id: "snapshot-new",
+      archiveSha256: ARCHIVE,
+    });
+    expect(container.running).toBe(false);
+  });
+
+  it("keeps nothing when the restore failed or left another archive", async () => {
+    const failed = setUp();
+    packages.install.mockResolvedValueOnce({ ok: false, message: "digest" });
+    await failed.object.keepPackagesSoon(KEY);
+    await failed.object.alarm();
+    expect(failed.container.asked).not.toContain("snapshot");
+    expect(failed.container.running).toBe(false);
+
+    const other = setUp();
+    other.container.answer = settled("c".repeat(64));
+    await other.object.keepPackagesSoon(KEY);
+    await other.object.alarm();
+    expect(other.container.asked).not.toContain("snapshot");
+    expect(await other.records.read(KEY)).toBeNull();
+  });
+
+  it("starts nothing when one is there already, or there is no archive", async () => {
+    const present = setUp();
+    await present.records.write(KEY, record("snapshot-1"));
+    await present.object.keepPackagesSoon(KEY);
+    await present.object.alarm();
+    expect(present.container.starts).toHaveLength(0);
+
+    packages.archive = null;
+    const missing = setUp();
+    await missing.object.keepPackagesSoon(KEY);
+    await missing.object.alarm();
+    expect(missing.container.starts).toHaveLength(0);
+  });
+
+  it("starts no container again once the job was given up", async () => {
+    vi.useFakeTimers();
+    const { object, container } = setUp();
+    let late!: () => void;
+    let session!: { exec(command: string): Promise<unknown> };
+    packages.install.mockImplementation(async (given) => {
+      session = given;
+      await new Promise<void>((resolve) => (late = resolve));
+      return { ok: true };
+    });
+    await object.keepPackagesSoon(KEY);
+    const job = object.alarm();
+    await vi.waitFor(() => expect(packages.install).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await job;
+    expect(container.running).toBe(false);
+    await expect(session.exec("true")).rejects.toThrow();
+    late();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(container.starts).toHaveLength(1);
+    expect(container.running).toBe(false);
+  });
+
+  it("runs a failed job once, not again at every alarm", async () => {
+    const { object, container } = setUp();
+    container.refuse = () => "no";
+    await object.keepPackagesSoon(KEY);
+    await object.alarm();
+    await object.alarm();
+    expect(container.starts).toHaveLength(1);
+  });
+});
+
+describe("stopping a container nobody uses", () => {
+  it("stops it once its sleep time passed without use, and not before", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    const { object, container, alarms } = setUp();
+    await object.setSleepAfter("5m");
+    await object.exec("true");
+    vi.setSystemTime(1_000_000 + 299_000);
+    await object.alarm();
+    expect(container.running).toBe(true);
+    expect(alarms.at(-1)).toBe(1_000_000 + 299_000 + 60_000);
+    vi.setSystemTime(1_000_000 + 300_000);
+    await object.alarm();
+    expect(container.running).toBe(false);
+  });
+
+  it("asks the platform for longer than its own limit, never for less", async () => {
+    const { object, container } = setUp();
+    await object.setSleepAfter("5m");
+    await object.exec("true");
+    expect(container.asked.at(-1)).toBe(`inactivity ${10 * 60_000}`);
+  });
+});
+
+describe("a container's exposed port", () => {
+  const request = (token: string, headers: Record<string, string> = {}) =>
+    new Request("https://preview.example/a/b?c=1", {
+      headers: {
+        [PREVIEW_CONTAINER_PORT_HEADER]: String(PORT),
+        [PREVIEW_CONTAINER_TOKEN_HEADER]: token,
+        ...headers,
+      },
+    });
+
+  it("reaches the dev server as localhost, without the token", async () => {
+    const { object, container } = setUp();
+    const { token } = await object.exposePort(PORT);
+    let seen!: Request;
+    container.port = async (forwarded) => {
+      seen = forwarded;
+      return new Response("served");
+    };
+    const response = await object.fetch(request(token));
+    expect(await response.text()).toBe("served");
+    expect(seen.url).toBe("http://localhost:5173/a/b?c=1");
+    expect(seen.headers.get(PREVIEW_CONTAINER_TOKEN_HEADER)).toBeNull();
+    expect(seen.headers.get(PREVIEW_CONTAINER_PORT_HEADER)).toBeNull();
+    expect(seen.headers.get("x-forwarded-host")).toBe("preview.example");
+  });
+
+  it("refuses a wrong token, a missing one and a port nobody exposed", async () => {
+    const { object, container } = setUp();
+    container.port = async () => {
+      throw new Error("must not be reached");
+    };
+    const { token } = await object.exposePort(PORT);
+    const wrong = token.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    for (const asked of [
+      request(wrong),
+      request(""),
+      request(token, { [PREVIEW_CONTAINER_PORT_HEADER]: "5174" }),
+    ]) {
+      const response = await object.fetch(asked);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ code: "INVALID_TOKEN" });
+    }
+  });
+
+  it("answers stale, and starts nothing, for a container that stopped or is another", async () => {
+    const { object, container } = setUp();
+    const { token } = await object.exposePort(PORT);
+    container.stop();
+    const stopped = await object.fetch(request(token));
+    expect(stopped.status).toBe(410);
+    expect(await stopped.json()).toMatchObject({ code: "STALE_PREVIEW_URL" });
+    expect(container.starts).toHaveLength(1);
+    expect(await object.getExposedPorts()).toEqual([]);
+
+    // Started again, but its dev server was not: the port is not this one's.
+    await object.exec("true");
+    expect((await object.fetch(request(token))).status).toBe(410);
+    expect(await object.getExposedPorts()).toEqual([]);
+
+    // Exposed again, the address is the same as before.
+    expect(await object.exposePort(PORT)).toEqual({ port: PORT, token });
+    expect((await object.fetch(request(token))).status).toBe(200);
+  });
+
+  it("answers in the SDK's words where the proxy reads them", async () => {
+    const { object, container } = setUp();
+    const { token } = await object.exposePort(PORT);
+    container.port = async () => {
+      throw new Error("connection refused");
+    };
+    const unreachable = await object.fetch(request(token));
+    expect(unreachable.status).toBe(502);
+    expect(await unreachable.text()).toBe(
+      "Could not reach port 5173 in the container",
+    );
+    container.port = async () => {
+      throw new Error("Network connection lost.");
+    };
+    const lost = await object.fetch(request(token));
+    expect(lost.status).toBe(500);
+    expect(await lost.text()).toBe(
+      "Container suddenly disconnected, try again",
+    );
+  });
+
+  it("answers stale while the next container is still starting", async () => {
+    const { object, container } = setUp();
+    const { token } = await object.exposePort(PORT);
+    container.stop();
+    let release!: (ran: Ran) => void;
+    const reached = new Promise<void>((resolve) => {
+      container.answer = () => {
+        resolve();
+        return new Promise<Ran>((answer) => (release = answer));
+      };
+    });
+    const starting = object.mkdir("/workspace");
+    await reached;
+    expect(container.running).toBe(true);
+    expect((await object.fetch(request(token))).status).toBe(410);
+    expect(await object.getExposedPorts()).toEqual([]);
+    container.answer = () => ({});
+    release({});
+    await starting;
+  });
+
+  it("hands on a redirect instead of following it", async () => {
+    const { object, container } = setUp();
+    const { token } = await object.exposePort(PORT);
+    container.port = async (forwarded) => {
+      expect(forwarded.redirect).toBe("manual");
+      return new Response(null, { status: 302, headers: { location: "/x" } });
+    };
+    expect((await object.fetch(request(token))).status).toBe(302);
+  });
+});
+
+describe("what the container may reach", () => {
+  const PLACE = "http://transfer.invalid";
+  it("refuses a request, named after the container the interception was set for", async () => {
+    const resolveFileTransfer = vi.fn(async () => null);
+    const egress = new PreviewContainerEgress(
+      { props: { containerId: "object-1" } } as never,
+      {
+        PreviewContainer: {
+          idFromString: (id: string) => id,
+          get: () => ({ resolveFileTransfer }),
+        },
+      } as never,
+    );
+    for (const url of [`${PLACE}/`, "https://api.example.com/v1"]) {
+      const response = await egress.fetch(new Request(url));
+      expect(response.status).toBe(403);
+      expect(response.headers.get(PREVIEW_EGRESS_HEADER)).toBeTruthy();
+    }
+  });
+});
+
+describe("the Worker's configuration for it", () => {
+  const config = parseJsonc(readFileSync("wrangler.jsonc", "utf8")).value;
+
+  it("binds it, creates it in a migration of its own, and lets it manage its containers", () => {
+    expect(config.durable_objects.bindings).toContainEqual({
+      name: "PreviewContainer",
+      class_name: "PreviewContainer",
+    });
+    expect(config.migrations.at(-1)).toEqual({
+      tag: "v4",
+      new_sqlite_classes: ["PreviewContainer"],
+    });
+    expect(
+      config.containers.find(
+        (container: { class_name: string }) =>
+          container.class_name === "PreviewContainer",
+      ),
+    ).toEqual({
+      class_name: "PreviewContainer",
+      scheduling_policy: "durable_object",
+      images: { sandbox: { dockerfile: "./Dockerfile.sandbox" } },
+    });
+  });
+
+  it("exports the class and its egress from the Worker entry", () => {
+    const entry = readFileSync("src/server.ts", "utf8");
+    expect(entry).toMatch(
+      /export \{\s*PreviewContainer,\s*PreviewContainerEgress,?\s*\}/,
+    );
+  });
+});

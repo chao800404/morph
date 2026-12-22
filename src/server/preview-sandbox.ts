@@ -1,27 +1,14 @@
 import { reservePreviewTunnelSlots } from "./preview-tunnel";
+import { parseSleepAfterMs } from "./preview-idle";
+import { PreviewSocketGrants } from "./preview-socket-grants";
 import { env } from "cloudflare:workers";
 import { Sandbox } from "@cloudflare/sandbox";
-import { storefrontPreviewAccessDal } from "@/lib/storefront/dal/storefront-preview-access.dal";
-import { reverifyPreviewAccessGrant } from "@/lib/storefront/service/preview-access/preview-access";
-import { PREVIEW_SOCKET_LEASE_MS } from "@/lib/storefront/service/preview-access/preview-socket-lease";
-import {
-  previewLeaseEventsEnabled,
-  previewLeaseVerifiedReporter,
-} from "@/lib/storefront/service/preview-access/preview-socket-lease-events";
-import {
-  PREVIEW_SOCKET_GRANT_HEADER,
-  PREVIEW_SOCKET_HOST_HEADER,
-  type PreviewSocketRelay,
-  type RelaySocket,
-  relayPreviewSocket,
-  withoutPreviewSocketHeaders,
-} from "@/lib/storefront/service/preview-access/preview-socket-relay";
 import { refusePreviewEgress } from "@/lib/storefront/service/preview-egress-policy";
+import type { PreviewViteCacheSavePlan } from "@/lib/storefront/compiler/preview-vite-cache";
 import {
-  savePreviewViteCache,
-  type PreviewViteCacheSavePlan,
-} from "@/lib/storefront/compiler/preview-vite-cache";
-import { r2PreviewViteCacheStore } from "@/lib/storefront/compiler/r2-preview-vite-cache-store";
+  PREVIEW_VITE_CACHE_SAVE_DELAY_MS,
+  PreviewViteCacheSaver,
+} from "./preview-vite-cache-saver";
 import {
   answerContainerFileTransfer,
   ContainerFileTransfers,
@@ -63,8 +50,6 @@ import {
  * storage: `claimPreviewStart`, `checkPreviewStart`, `endPreviewStarts`.
  * These touch no container.
  */
-const DEFAULT_PREVIEW_SLEEP_AFTER_MS = 10 * 60_000;
-
 type PreviewSandboxLifecycle = {
   inflightRequests?: number;
   sleepAfter?: string | number;
@@ -72,47 +57,15 @@ type PreviewSandboxLifecycle = {
   client?: { busy?: boolean } | null;
 };
 
-/**
- * Parses `@cloudflare/containers` `sleepAfter` values into milliseconds.
- * Numeric values are seconds (matching `parseTimeExpression`); invalid or
- * non-positive values fall back to `fallbackMs`.
- */
-export function parseSleepAfterMs(
-  value: string | number | undefined,
-  fallbackMs = DEFAULT_PREVIEW_SLEEP_AFTER_MS,
-): number {
-  if (typeof value === "number") {
-    return Number.isFinite(value) && value > 0 ? value * 1000 : fallbackMs;
-  }
-  if (typeof value === "string") {
-    const match = value.trim().match(/^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/i);
-    if (!match) return fallbackMs;
-    const amount = Number.parseFloat(match[1]!);
-    if (!Number.isFinite(amount) || amount <= 0) return fallbackMs;
-    const unit = match[2]!.toLowerCase();
-    const factor =
-      unit === "ms"
-        ? 1
-        : unit === "s"
-          ? 1_000
-          : unit === "m"
-            ? 60_000
-            : unit === "h"
-              ? 3_600_000
-              : 86_400_000;
-    return amount * factor;
-  }
-  return fallbackMs;
-}
-
-/** After the first page asked for what it needs, and its bundling settled. */
-export const PREVIEW_VITE_CACHE_SAVE_DELAY_MS = 25_000;
+export { parseSleepAfterMs, PREVIEW_VITE_CACHE_SAVE_DELAY_MS };
 
 export class PreviewSandbox extends Sandbox {
   private lastRealActivityAt = Date.now();
   private readonly fileTransfers = new ContainerFileTransfers();
-  /** The cache save that is due or running; a newer start replaces it. */
-  private viteCacheSave: PreviewViteCacheSavePlan | null = null;
+  private readonly viteCache = new PreviewViteCacheSaver(this, {
+    bucket: () => (env as unknown as TransferBindings).R2_BUCKET,
+    running: () => this.ctx.container?.running === true,
+  });
 
   constructor(...args: ConstructorParameters<typeof Sandbox>) {
     // Reattaching to a running container does not call onStart.
@@ -141,7 +94,7 @@ export class PreviewSandbox extends Sandbox {
   override onStop(params: Parameters<Sandbox["onStop"]>[0]) {
     (this as unknown as PreviewSandboxLifecycle).inflightRequests = 0;
     this.fileTransfers.seal();
-    this.viteCacheSave = null;
+    this.viteCache.cancel();
     return super.onStop(params);
   }
 
@@ -166,7 +119,7 @@ export class PreviewSandbox extends Sandbox {
       if (
         this.ctx.container?.running &&
         inflight > 0 &&
-        this.previewSockets.size === 0 &&
+        !this.socketGrants.open &&
         idleMs >= budgetMs
       ) {
         console.warn(
@@ -187,109 +140,26 @@ export class PreviewSandbox extends Sandbox {
   enableInternet = false;
   interceptHttps = true;
 
-  /** The relayed sockets, by the grant each was opened with. */
-  private readonly previewSockets = new Map<string, Set<PreviewSocketRelay>>();
-  /**
-   * Grants revoked by a push, kept 2·L (A6): a socket registered after its
-   * grant's notice is refused, whatever its handshake saw.
-   */
-  private readonly previewRevoked = new Map<string, number>();
+  private readonly socketGrants = new PreviewSocketGrants(() =>
+    this.markRealActivity(),
+  );
 
   override async fetch(request: Request): Promise<Response> {
-    const grantId = request.headers.get(PREVIEW_SOCKET_GRANT_HEADER);
-    const previewHost = request.headers.get(PREVIEW_SOCKET_HOST_HEADER);
-    const forwarded = withoutPreviewSocketHeaders(request);
-    if (
-      request.headers.get("upgrade")?.toLowerCase() !== "websocket" ||
-      grantId === null
-    ) {
-      this.markRealActivity();
-      return super.fetch(forwarded);
-    }
-    if (!previewHost) return refused(403);
-    this.pruneRevoked();
-    if (this.previewRevoked.has(grantId)) return refused(403);
+    return this.socketGrants.fetch(request, (forwarded) =>
+      super.fetch(forwarded),
+    );
+  }
 
-    this.markRealActivity();
-    const response = await super.fetch(forwarded);
-    const container = response.webSocket;
-    if (response.status !== 101 || !container) return response;
-    if (this.previewRevoked.has(grantId)) {
-      container.accept();
-      container.close(1000, "Preview access ended.");
-      return refused(403);
-    }
-    // From compatibility date 2026-03-17 workerd delivers binary frames as
-    // Blob unless a socket asks otherwise before accept(); the relay forwards
-    // strings and ArrayBuffers only, in order, so both sides ask for
-    // ArrayBuffer (the A7 probe met the Blob default on the real path).
-    container.binaryType = "arraybuffer";
-    container.accept();
-    const [client, server] = Object.values(new WebSocketPair()) as [
-      WebSocket,
-      WebSocket,
-    ];
-    server.binaryType = "arraybuffer";
-    server.accept();
-
-    const sockets = this.previewSockets.get(grantId) ?? new Set();
-    this.previewSockets.set(grantId, sockets);
-    // Diagnostics only, off by default (preview-socket-lease-events.ts).
-    const onVerified = previewLeaseEventsEnabled(
-      env as unknown as Record<string, unknown>,
-    )
-      ? previewLeaseVerifiedReporter({
-          connectionId: crypto.randomUUID(),
-          grantId,
-          path: new URL(request.url).pathname,
-        })
-      : undefined;
-    const relay = relayPreviewSocket({
-      browser: server as unknown as RelaySocket,
-      container: container as unknown as RelaySocket,
-      now: () => Date.now(),
-      onActivity: () => this.markRealActivity(),
-      ...(onVerified ? { onVerified } : {}),
-      verify: async () => {
-        // Throws on a D1 error: the lease reads that as "unavailable".
-        const result = await reverifyPreviewAccessGrant({
-          dal: storefrontPreviewAccessDal,
-          grantId,
-          previewHost,
-        });
-        return result.ok ? "valid" : "revoked";
-      },
-      onEnd: () => {
-        sockets.delete(relay);
-        if (sockets.size === 0) this.previewSockets.delete(grantId);
-      },
-    });
-    if (!relay.closed) sockets.add(relay);
-    return new Response(null, {
-      status: 101,
-      headers: response.headers,
-      webSocket: client,
-    });
+  /** A pushed revocation (A6); see `PreviewSocketGrants.close`. */
+  async closePreviewGrants(grantIds: readonly string[]): Promise<number> {
+    return this.socketGrants.close(grantIds);
   }
 
   /**
-   * A pushed revocation (A6): closes every socket relayed for these grants
-   * with 4401 and refuses new ones for 2·L. Best effort by design; the lease
-   * bounds a socket whose notice never arrives. Returns how many closed.
+   * `PreviewContainer`'s. Here because a session is asked for it by name and
+   * an RPC stub has every method until it is called.
    */
-  async closePreviewGrants(grantIds: readonly string[]): Promise<number> {
-    const now = Date.now();
-    let closed = 0;
-    for (const grantId of grantIds) {
-      this.previewRevoked.set(grantId, now);
-      for (const relay of [...(this.previewSockets.get(grantId) ?? [])]) {
-        relay.notice();
-        closed += 1;
-      }
-    }
-    this.pruneRevoked(now);
-    return closed;
-  }
+  async startWithPackages(_installKey: string): Promise<void> {}
 
   /**
    * A start request for this preview claims it (auto-retry v2, §3): from
@@ -342,55 +212,16 @@ export class PreviewSandbox extends Sandbox {
 
   /**
    * Keeps the Vite cache of the dev server that just started, for this
-   * preview's next cold start (preview-vite-cache.ts). Answers at once. Kept
-   * in memory only: a save this object loses is made by a later start.
+   * preview's next cold start. Answers at once.
    */
   async savePreviewViteCacheSoon(plan: PreviewViteCacheSavePlan): Promise<void> {
-    this.viteCacheSave = plan;
-    this.ctx.waitUntil(this.saveViteCache(plan));
-  }
-
-  private async saveViteCache(plan: PreviewViteCacheSavePlan): Promise<void> {
-    await new Promise((resolve) =>
-      setTimeout(resolve, PREVIEW_VITE_CACHE_SAVE_DELAY_MS),
-    );
-    const bucket = (env as unknown as TransferBindings).R2_BUCKET;
-    const wanted = () =>
-      this.viteCacheSave === plan && this.ctx.container?.running === true;
-    if (!bucket || !wanted()) return;
-    const startedAt = Date.now();
-    const result = await savePreviewViteCache(
-      this,
-      r2PreviewViteCacheStore(bucket),
-      plan,
-      { wanted },
-    ).catch((error: unknown) => ({
-      outcome: "failed",
-      reason: String(error).slice(0, 200),
-    }));
-    if (this.viteCacheSave === plan) this.viteCacheSave = null;
-    console.info(
-      JSON.stringify({
-        scope: "storefront.theme.preview.vite-cache",
-        action: "save",
-        ...result,
-        ms: Date.now() - startedAt,
-      }),
-    );
+    this.ctx.waitUntil(this.viteCache.save(plan));
   }
 
   /** The preview was stopped: no start in flight may bring it back. */
   async endPreviewStarts(): Promise<void> {
-    this.viteCacheSave = null;
+    this.viteCache.cancel();
     await endPreviewStartAttempts(this.ctx.storage);
-  }
-
-  private pruneRevoked(now = Date.now()) {
-    for (const [grantId, at] of this.previewRevoked) {
-      if (now - at > 2 * PREVIEW_SOCKET_LEASE_MS) {
-        this.previewRevoked.delete(grantId);
-      }
-    }
   }
 }
 
@@ -398,16 +229,6 @@ type TransferBindings = Readonly<{
   PreviewSandbox: DurableObjectNamespace<PreviewSandbox>;
   R2_BUCKET?: R2Bucket;
 }>;
-
-function refused(status: number): Response {
-  return new Response("Preview access required.", {
-    status,
-    headers: {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "private, no-store",
-    },
-  });
-}
 
 // Assigned, not declared as `static outbound = …`: the handler is registered
 // by the inherited static setter, which a class field would bypass by

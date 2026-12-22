@@ -1,12 +1,11 @@
 import { env } from "cloudflare:workers";
-import { getSandbox } from "@cloudflare/sandbox";
 import { storefrontPreviewAccessDal } from "@/lib/storefront/dal/storefront-preview-access.dal";
 import {
   type PreviewAccessClosePush,
   revokePreviewAccessAndClose,
   userUpdateEndsPreviewAccess,
 } from "@/lib/storefront/service/preview-access/preview-access-revocation";
-import { previewSandboxBinding } from "@/lib/storefront/service/preview-sandbox-binding";
+import { previewSession } from "@/lib/storefront/service/preview-session";
 
 /**
  * What Better Auth's database hooks call once a session or user change has
@@ -26,16 +25,13 @@ export const pushPreviewGrantClosures: PreviewAccessClosePush = (
   previewId,
   grantIds,
 ) => {
-  const preview = getSandbox(
-    previewSandboxBinding(env as unknown as Record<string, unknown>) as never,
+  const preview = previewSession(
+    env as unknown as Record<string, unknown>,
     previewId,
-    { normalizeId: true },
-  ) as unknown as {
-    closePreviewGrants(ids: readonly string[]): Promise<number>;
-  };
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
-    preview.closePreviewGrants([...grantIds]),
+    preview.then((session) => session.closePreviewGrants([...grantIds])),
     new Promise((_, reject) => {
       timer = setTimeout(
         () => reject(new Error("PREVIEW_CLOSE_PUSH_TIMEOUT")),

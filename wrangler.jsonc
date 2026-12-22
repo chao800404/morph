@@ -107,6 +107,14 @@
         "name": "PreviewSandbox",
         "class_name": "PreviewSandbox",
       },
+      // The Live Preview containers in use: the runtime's own container API,
+      // so a start may begin from a snapshot (src/server/preview-container.ts).
+      // `PreviewSandbox` stays as the way back: MORPH_PREVIEW_CONTAINER=sandbox
+      // (src/lib/storefront/service/preview-session.ts).
+      {
+        "name": "PreviewContainer",
+        "class_name": "PreviewContainer",
+      },
       // Build Preview containers: one build's artifact per capability, with
       // their own outbound policy (src/server/build-preview-sandbox.ts).
       {
@@ -127,6 +135,10 @@
     {
       "tag": "v3",
       "new_sqlite_classes": ["BuildPreviewSandbox"],
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": ["PreviewContainer"],
     },
   ],
   // Instance sizes from the local measurements in
@@ -166,6 +178,16 @@
       "class_name": "PreviewSandbox",
       "image": "./Dockerfile.sandbox",
       "instance_type": "standard-2",
+    },
+    // Live Preview on the runtime's own container API. Which instance a
+    // container is, `standard-2` as above, is said where it is started
+    // (preview-container.ts): this policy takes no `instance_type`.
+    {
+      "class_name": "PreviewContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": { "dockerfile": "./Dockerfile.sandbox" },
+      },
     },
     // Build Preview: under 460 MiB.
     {

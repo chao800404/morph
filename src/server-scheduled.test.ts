@@ -14,6 +14,10 @@ const sweepBuilds = vi.hoisted(() => vi.fn(async () => 0));
 vi.mock("cloudflare:workers", () => ({ env: {}, waitUntil: () => {} }));
 vi.mock("@/server/build-sandbox", () => ({ Sandbox: class {} }));
 vi.mock("@/server/preview-sandbox", () => ({ PreviewSandbox: class {} }));
+vi.mock("@/server/preview-container", () => ({
+  PreviewContainer: class {},
+  PreviewContainerEgress: class {},
+}));
 vi.mock("@/server/build-preview-sandbox", () => ({
   BuildPreviewSandbox: class {},
 }));
