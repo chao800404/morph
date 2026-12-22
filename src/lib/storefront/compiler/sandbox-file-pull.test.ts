@@ -159,11 +159,14 @@ describe("the container's own file reads", () => {
   });
 
   // What bsdtar does: the archive's end is in it before its last bytes are.
-  it("checks the whole archive when tar was done before the last part", async () => {
+  it.each([
+    ["has exited", "exit 0"],
+    ["takes no more, and exits later", "exec 0<&-; sleep 0.3; exit 0"],
+  ])("checks the whole archive when tar %s before the last part", async (_name, does) => {
     const plan = archive(60);
     const bin = path.join(root, "bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "tar"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(path.join(bin, "tar"), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
     expect(await run({ archive: plan }, TOKEN, env)).toMatchObject({ code: 0, stderr: "" });
     const whole = { ...plan, sha256: "0".repeat(64) };
