@@ -123,6 +123,11 @@ function logs() {
 /** The command that records a set, and the archive it is, in the container. */
 const MARKED = /> \.morph-installed/;
 
+/** Where a restore writes the archive: a directory of its own. */
+const RESTORE_PARTS = /^\/opt\/morph-deps\/[0-9a-f]{64}\/\.pull-[0-9a-f-]{36}\/\.parts\//;
+const restoredPart = (written: Map<string, Uint8Array>, name: string) =>
+  [...written].find(([path]) => path.replace(RESTORE_PARTS, "") === name)?.[1];
+
 const ran = (calls: Call[], pattern: RegExp) =>
   calls.filter((call) => pattern.test(call.command));
 
@@ -329,14 +334,15 @@ describe("a stored archive that fails its check", () => {
         store,
         addLog: logs().addLog,
       }),
-    ).toEqual({ ok: true, source: "archive" });
+    ).toEqual({ ok: true, source: "installed" });
     expect(writes).toBe(2);
     expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
     const standing = store.manifests.get(INSTALL.installKey)!;
     expect(standing.sha256).toBe(sha(WHOLE));
-    // Its own set went when the bad archive was tried, so it is unpacked
-    // again from the parts it stored.
-    expect(ran(calls, /tar -xzf/).at(-1)!.command).toContain(sha(WHOLE));
+    // Its own set is still there after the bad archive was tried, so it is
+    // recorded as the one it stored, not unpacked again.
+    expect(ran(calls, /tar -xzf/)).toEqual([]);
+    expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(WHOLE));
   });
 });
 
@@ -570,7 +576,7 @@ describe("installing a Theme's packages in a build container", () => {
       addLog: logs().addLog,
     });
     expect(ran(calls, /\bnpm ci\b/).map((call) => call.command)).toEqual([
-      "rm -rf node_modules && npm ci --engine-strict --legacy-peer-deps --no-audit --no-fund 2>&1",
+      "rm -rf .morph-installed node_modules && npm ci --engine-strict --legacy-peer-deps --no-audit --no-fund 2>&1",
     ]);
     // The file itself is never written into the container.
     expect([...written.keys()].some((path) => path.endsWith(".npmrc"))).toBe(false);
@@ -581,7 +587,7 @@ describe("installing a Theme's packages in a build container", () => {
       { install: true, addLog: logs().addLog },
     );
     expect(ran(forged.calls, /\bnpm ci\b/)[0]!.command).toBe(
-      "rm -rf node_modules && npm ci --legacy-peer-deps --no-audit --no-fund 2>&1",
+      "rm -rf .morph-installed node_modules && npm ci --legacy-peer-deps --no-audit --no-fund 2>&1",
     );
   });
 
@@ -765,7 +771,7 @@ describe("installing a Theme's packages in a build container", () => {
       const unpack = ran(calls, /tar -xzf/);
       expect(unpack).toHaveLength(1);
       expect(unpack[0]!.command).toContain(sha(WHOLE));
-      expect(written.get(`${ROOT}/.parts/part-00000`)).toEqual(PART_A);
+      expect(restoredPart(written, "part-00000")).toEqual(PART_A);
     });
 
     // Two builds of one lockfile at once. Their archives are not the same
@@ -820,8 +826,8 @@ describe("installing a Theme's packages in a build container", () => {
       const unpack = ran(first.calls, /tar -xzf/);
       expect(unpack).toHaveLength(1);
       expect(unpack[0]!.command).toContain(sha(OTHER_WHOLE));
-      expect(first.written.get(`${ROOT}/.parts/part-00000`)).toEqual(OTHER_A);
-      expect(first.written.get(`${ROOT}/.parts/part-00001`)).toEqual(OTHER_B);
+      expect(restoredPart(first.written, "part-00000")).toEqual(OTHER_A);
+      expect(restoredPart(first.written, "part-00001")).toEqual(OTHER_B);
       // Each container records the archive its set is.
       for (const calls of [first.calls, second.calls]) {
         expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(OTHER_WHOLE));
@@ -837,7 +843,7 @@ describe("installing a Theme's packages in a build container", () => {
           link: false,
         }),
       ).toEqual({ ok: true, source: "archive" });
-      expect(later.written.get(`${ROOT}/.parts/part-00001`)).toEqual(OTHER_B);
+      expect(restoredPart(later.written, "part-00001")).toEqual(OTHER_B);
     });
   });
 
@@ -863,8 +869,8 @@ describe("a container without a network gets the set the build side produced", (
       link: false,
     });
     expect(result).toEqual({ ok: true, source: "archive" });
-    expect(written.get(`${ROOT}/.parts/part-00000`)).toEqual(PART_A);
-    expect(written.get(`${ROOT}/.parts/part-00001`)).toEqual(PART_B);
+    expect(restoredPart(written, "part-00000")).toEqual(PART_A);
+    expect(restoredPart(written, "part-00001")).toEqual(PART_B);
     const unpack = ran(calls, /tar -xzf/);
     expect(unpack).toHaveLength(1);
     // The whole archive is checked in the container before it is unpacked.
@@ -991,7 +997,7 @@ describe("a dependency archive's parts", () => {
     });
     expect(result).toEqual({ ok: true, source: "archive" });
     const parts = [...written.entries()]
-      .filter(([path]) => path.startsWith(`${ROOT}/.parts/`))
+      .filter(([path]) => RESTORE_PARTS.test(path))
       // Byte order, as the container's join reads them (LC_ALL=C).
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     expect(parts.length).toBe(3);
