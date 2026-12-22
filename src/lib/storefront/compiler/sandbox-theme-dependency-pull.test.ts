@@ -60,6 +60,7 @@ describe("a dependency archive the container reads itself", () => {
     const asked = pullArchive.mock.calls[0]![0] as { directory: string };
     expect(asked).toEqual({
       directory: expect.stringMatching(new RegExp(`^${root}/\\.pull-[0-9a-f-]{36}$`)),
+      compression: "gzip",
       sha256,
       parts: [{ key: `deps/${installKey}/${attempt}/0`, sizeBytes: 4, sha256 }],
     });

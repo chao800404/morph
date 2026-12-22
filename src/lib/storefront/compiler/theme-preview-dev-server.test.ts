@@ -1,8 +1,22 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
-import type { Connect, ViteDevServer } from "vite";
-import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createServer,
+  type Connect,
+  type Plugin,
+  type ViteDevServer,
+} from "vite";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   isPreviewDevInfrastructureSpecifier,
@@ -222,6 +236,85 @@ class Other { warnFailedUpdate(err, path) {} }`,
     expect(
       relayPlugin().transform("warnFailedUpdate(err, path) {}", "/src/x.ts"),
     ).toBeNull();
+  });
+});
+
+describe("the HTTP HMR relay's account of files no page uses", () => {
+  let root = "";
+  let server: ViteDevServer | null = null;
+  afterEach(async () => {
+    await server?.close();
+    server = null;
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("counts a written file that is in no module graph, and only such a file", { timeout: 40_000 }, async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "morph-hmr-relay-")));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, ".gitignore"), "dist/\n");
+    writeFileSync(join(root, "README.md"), "a\n");
+    writeFileSync(join(root, "package-lock.json"), "{}\n");
+    writeFileSync(join(root, "src/used.js"), "export const a = 1;\n");
+    mkdirSync(join(root, "public"));
+    writeFileSync(join(root, "public/logo.txt"), "a\n");
+    writeFileSync(join(root, "src/server-only.js"), "export const b = 1;\n");
+    server = await createServer({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      cacheDir: join(root, ".cache"),
+      server: { port: 0, host: "127.0.0.1", watch: { usePolling: true, interval: 50 } },
+      plugins: [new Function(`return ${previewHttpHmrPluginSource()};`)() as Plugin],
+    });
+    await server.listen();
+    const origin = `http://127.0.0.1:${(server.httpServer!.address() as AddressInfo).port}`;
+    await server.transformRequest("/src/used.js");
+    await server.transformRequest("/src/server-only.js", { ssr: true });
+    const relay = async (query: string) =>
+      (await (await fetch(`${origin}/_morph/hmr?${query}`)).json()) as {
+        sequence: number;
+        unaffected: number;
+        affecting: number;
+        entries: unknown[];
+      };
+    const unaffected = async () => (await relay("cursor=1")).unaffected;
+    expect(await unaffected()).toBe(0);
+
+    writeFileSync(join(root, ".gitignore"), "dist/\n# more\n");
+    await vi.waitFor(async () => expect(await unaffected()).toBe(1), 5_000);
+    writeFileSync(join(root, "README.md"), "a, longer\n");
+    await vi.waitFor(async () => expect(await unaffected()).toBe(2), 5_000);
+    // Told where the wait ends, with nothing to apply.
+    expect(await relay("after=0")).toEqual({
+      sequence: 0,
+      unaffected: 2,
+      affecting: 0,
+      entries: [],
+    });
+
+    // A page's module is an update, not an unused file.
+    writeFileSync(join(root, "src/used.js"), "export const a = 1234;\n");
+    const used = await relay("after=0");
+    expect(used.entries).toHaveLength(1);
+    expect(used.unaffected).toBe(2);
+    // Used by the server alone, or a public file: a page can show either, and
+    // was sent neither. The lockfile names the packages every page runs on.
+    // Each is counted, so that no unused file written with it answers for it.
+    let affecting = used.affecting;
+    expect(affecting).toBe(1);
+    for (const [file, text] of [
+      ["public/logo.txt", "a, longer\n"],
+      ["src/server-only.js", "export const b = 1234;\n"],
+      ["package-lock.json", '{ "a": 1234 }\n'],
+    ] as const) {
+      writeFileSync(join(root, file), text);
+      affecting += 1;
+      await vi.waitFor(
+        async () => expect((await relay("cursor=1")).affecting).toBe(affecting),
+        5_000,
+      );
+    }
+    expect(await unaffected()).toBe(2);
   });
 });
 

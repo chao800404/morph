@@ -1315,6 +1315,123 @@ describe("confirming the Theme source the editor is waiting on", () => {
     });
   });
 
+  describe("a written file the page does not use", () => {
+    /** One plain revision over a relay that has no update for the page. */
+    async function plainApply(
+      answers: ReadonlyArray<Record<string, unknown>>,
+      fixedPage?: { routePath: string; added: boolean },
+      /** Every revision asked for before the first is answered. */
+      together = false,
+    ) {
+      const before = BRIDGE.indexOf("let pendingStyleRevision = null;");
+      const routeTree = BRIDGE.indexOf("async function applyFixedPageRouteTree(");
+      const queue = BRIDGE.indexOf("function fixedPageHmrRefusal(");
+      const end = BRIDGE.indexOf("function acknowledgePendingStyleRevision(");
+      const fetch = vi.fn();
+      for (const answer of answers) {
+        fetch.mockResolvedValueOnce(new Response(JSON.stringify(answer)));
+      }
+      const acknowledge = vi.fn();
+      const applyPayload = vi.fn(async () => {});
+      const posted: Array<Record<string, unknown>> = [];
+      const run = new Function(
+        "fetch",
+        "globalThis",
+        "acknowledgePendingStyleRevision",
+        "console",
+        "channel",
+        "postPreviewToEditorMessage",
+        "fixedPage",
+        "revisions",
+        "together",
+        BRIDGE.slice(before, routeTree) +
+          BRIDGE.slice(queue, end) +
+          `
+return (async () => {
+  for (let revision = 1; revision <= revisions; revision += 1) {
+    pendingStyleRevision = revision;
+    applyWrittenThemeRevision(revision, fixedPage);
+    if (!together) await previewHmrApplyQueue;
+  }
+  await previewHmrApplyQueue;
+})();`,
+      );
+      await run(
+        fetch,
+        { __morphApplyViteHmrPayload: applyPayload },
+        acknowledge,
+        { info: vi.fn() },
+        { previewSession: "s1" },
+        (message: Record<string, unknown>) => posted.push(message),
+        fixedPage,
+        answers.length - 1,
+        together,
+      );
+      return { acknowledge, applyPayload, posted };
+    }
+
+    it("does not answer for a file a page may show, written with it", async () => {
+      const { acknowledge, posted } = await plainApply([
+        { sequence: 0, unaffected: 0, affecting: 0 },
+        { sequence: 0, unaffected: 1, affecting: 1, entries: [] },
+        // Still not shown when only an unused file is saved next.
+        { sequence: 0, unaffected: 2, affecting: 1, entries: [] },
+      ]);
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(posted.map((message) => message.styleRevision)).toEqual([1, 2]);
+    });
+
+    it("is left to the newer revision when saved again before the answer", async () => {
+      const { acknowledge, posted } = await plainApply(
+        [
+          { sequence: 0, unaffected: 0, affecting: 0 },
+          { sequence: 0, unaffected: 2, affecting: 0, entries: [] },
+          { sequence: 0, unaffected: 2, affecting: 0, entries: [] },
+        ],
+        undefined,
+        true,
+      );
+      expect(acknowledge).toHaveBeenCalledOnce();
+      expect(posted).toEqual([]);
+    });
+
+    it("is applied once Vite has handled it and had nothing to update", async () => {
+      const { acknowledge, applyPayload, posted } = await plainApply([
+        { sequence: 3, unaffected: 1, entries: [] },
+        { sequence: 3, unaffected: 2, entries: [] },
+      ]);
+      expect(acknowledge).toHaveBeenCalledOnce();
+      expect(applyPayload).not.toHaveBeenCalled();
+      expect(posted).toEqual([]);
+    });
+
+    it("stays failed when Vite handled nothing since the last revision", async () => {
+      const update = { type: "update", updates: [] };
+      const { acknowledge, posted } = await plainApply([
+        { sequence: 0, unaffected: 0 },
+        // The unused file of this revision came with an update of a used one.
+        { sequence: 1, unaffected: 1, affecting: 1, entries: [{ sequence: 1, payload: update }] },
+        { sequence: 1, unaffected: 1, affecting: 1, entries: [] },
+      ]);
+      expect(acknowledge).toHaveBeenCalledOnce();
+      expect(posted).toEqual([
+        { type: "morph:storefront-preview-theme-files-failed", styleRevision: 2 },
+      ]);
+    });
+
+    it("never stands in for a fixed page's route tree", async () => {
+      const { acknowledge, posted } = await plainApply(
+        [
+          { sequence: 0, unaffected: 0 },
+          { sequence: 0, unaffected: 1, entries: [] },
+        ],
+        { routePath: "/added", added: true },
+      );
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(posted).toHaveLength(1);
+    });
+  });
+
   describe("a fixed-page change answered for its own revision only", () => {
     const RELOAD = { type: "full-reload", path: "*" };
     const css = "/src/styles/global.css";

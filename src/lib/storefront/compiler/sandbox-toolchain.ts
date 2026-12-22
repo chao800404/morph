@@ -12,6 +12,7 @@ import {
   THEME_BUILD_DEADLINE_EXCEEDED,
   THEME_BUILD_DEADLINE_MS,
   ThemeBuildDeadlineError,
+  themeBuildDeadline,
   themeBuildDeadlineMessage,
   type ThemeBuildDeadline,
 } from "./theme-build-deadline";
@@ -124,10 +125,25 @@ export const THEME_ROOT_SCRIPT_TIMEOUT_MS = 300_000;
 const ROOT_SCRIPT_TIMEOUT_MS = THEME_ROOT_SCRIPT_TIMEOUT_MS;
 const INSTALLED_MARKER = ".morph-installed";
 
+/**
+ * What a build must have left to store a restored archive again (packing and
+ * uploading the largest set measured, and the build itself after it).
+ */
+const RESTORE_AS_ZSTD_ROOM_MS = 8 * 60_000;
+/** The whole time storing it again may take, and packing it, of that. */
+const RESTORE_AS_ZSTD_LIMIT_MS = 4 * 60_000;
+const RESTORE_AS_ZSTD_PACK_LIMIT_S = 120;
+
 export type ThemeDependencyArchiveManifest = Readonly<{
-  format: 1;
+  /**
+   * How the tar of `node_modules` is compressed: 1 gzip, 2 zstd. Archives
+   * are stored as zstd, which one CPU unpacks in less than half the time. A
+   * Morph from before format 2 refuses such a manifest as one it cannot use,
+   * and its next build installs and stores its own.
+   */
+  format: 1 | 2;
   installKey: string;
-  /** SHA-256 of the whole archive (a gzip tar of `node_modules`). */
+  /** SHA-256 of the whole archive, compressed. */
   sha256: string;
   sizeBytes: number;
   parts: readonly Readonly<{ sha256: string; sizeBytes: number }>[];
@@ -397,6 +413,16 @@ const discardRestoreCommand = (directory: string) =>
     `if [ -e ${directory} ]; then ${PUBLISH_LOCK} && mv ${directory} ${directory}.gone; exec 9>&-; rm -rf ${directory}.gone; fi`,
   );
 
+/** stdin to stdout through one of Node's zstd streams; the image has no `zstd`. */
+const zstdFilter = (stream: "createZstdCompress" | "createZstdDecompress") =>
+  `node -e 'require("node:stream").pipeline(process.stdin, require("node:zlib").${stream}(), process.stdout, (error) => { if (error) { console.error(error.message); process.exit(1); } })'`;
+
+/** Unpacks `.archive` into the current directory. For a shell with `set -e`. */
+const unpackArchive = (format: ThemeDependencyArchiveManifest["format"]) =>
+  format === 1
+    ? "tar -xzf .archive"
+    : `{ ${zstdFilter("createZstdDecompress")} < .archive || : > .archive-failed; } | { tar -xf - && cat > /dev/null; }; test ! -e .archive-failed`;
+
 /**
  * Packs `node_modules` of the current directory into `.parts/part-NNNNN`,
  * and prints the archive's SHA-256, its size, then each part's SHA-256 and
@@ -416,9 +442,9 @@ export function packThemeDependencyArchiveCommand(
 ): string {
   return inOwnShell([
     "set -e",
-    "rm -rf .parts .archive.tgz .archive-failed",
+    "rm -rf .parts .archive-failed",
     "mkdir .parts",
-    `{ tar -czf - node_modules || : > .archive-failed; } | split -b ${partBytes} -d -a 5 - .parts/part-`,
+    `{ tar -cf - node_modules || : > .archive-failed; } | { ${zstdFilter("createZstdCompress")} || : > .archive-failed; } | split -b ${partBytes} -d -a 5 - .parts/part-`,
     "if [ -e .archive-failed ]; then rm -rf .parts .archive-failed; echo 'tar could not pack node_modules' >&2; exit 1; fi",
     "cat .parts/part-* | sha256sum | cut -d' ' -f1",
     "cat .parts/part-* | wc -c",
@@ -588,7 +614,7 @@ async function installWithinDeadline(
     manifest: ThemeDependencyArchiveManifest,
   ): Promise<ThemeDependencyInstallResult | null> => {
     if (
-      manifest.format !== 1 ||
+      (manifest.format !== 1 && manifest.format !== 2) ||
       manifest.installKey !== installKey ||
       !/^[0-9a-f]{64}$/.test(manifest.sha256) ||
       manifest.parts.length === 0 ||
@@ -633,6 +659,7 @@ async function installWithinDeadline(
         directory = `${root}/.pull-${crypto.randomUUID()}`;
         const pulled = await options.pullArchive({
           directory,
+          compression: manifest.format === 1 ? "gzip" : "zstd",
           sha256: manifest.sha256,
           parts: manifest.parts.map((part, index) => ({
             key: store.partKey!(installKey, index, manifest.attempt),
@@ -771,7 +798,7 @@ async function installWithinDeadline(
       const unpackStartedAt = Date.now();
       const unpacked = await run(
         inOwnShell(
-          `set -e; export LC_ALL=C; cd ${directory}; digest="$(cat .parts/part-* | tee .archive.tgz | sha256sum | cut -d' ' -f1)"; rm -rf .parts; test "$digest" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; cd ${root}; ${publishInstalledSet(directory, record(manifest.sha256))}`,
+          `set -e; export LC_ALL=C; cd ${directory}; digest="$(cat .parts/part-* | tee .archive | sha256sum | cut -d' ' -f1)"; rm -rf .parts; test "$digest" = "${manifest.sha256}" || { rm -f .archive; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; ${unpackArchive(manifest.format)}; rm -f .archive; cd ${root}; ${publishInstalledSet(directory, record(manifest.sha256))}`,
         ),
         ARCHIVE_TIMEOUT_MS,
       );
@@ -919,6 +946,53 @@ async function installWithinDeadline(
   };
 
   /**
+   * Stores the set just restored from a gzip archive again, as zstd: once
+   * per lockfile, before any Theme code ran here. The build goes on with
+   * what it restored when that cannot be done, or another build was first.
+   */
+  const storeAsZstd = async (
+    store: ThemeDependencyArchiveStore,
+    stored: ThemeDependencyStoredManifest,
+  ): Promise<void> => {
+    if (
+      !options.install ||
+      stored.manifest?.format !== 1 ||
+      (deadline && deadline.bound(RESTORE_AS_ZSTD_ROOM_MS) < RESTORE_AS_ZSTD_ROOM_MS)
+    ) {
+      return;
+    }
+    const startedAt = Date.now();
+    // Its own limit, inside the build's: running out of it ends this only.
+    const limit = themeBuildDeadline(startedAt + RESTORE_AS_ZSTD_LIMIT_MS);
+    try {
+      const { own, standing } = await archiveThemeDependencies(
+        session,
+        set,
+        store,
+        (command, timeoutMs) => run(command, limit.bound(timeoutMs)),
+        stored.etag,
+        limit,
+        // Ended in the container, not by the session's timeout: the build
+        // goes on in this session.
+        `timeout -k 5 ${RESTORE_AS_ZSTD_PACK_LIMIT_S} sh -c '${packThemeDependencyArchiveCommand().replaceAll("'", "'\\''")}'`,
+      );
+      if (standing.manifest?.attempt !== own.attempt) return;
+      const sealed = await run(recordCommand(own.sha256), 60_000);
+      if (!succeeded(sealed)) throw new Error(tail(sealed.stderr || "", 5));
+      options.addLog("info", `Theme dependency archive ${short} stored again as zstd.`);
+    } catch (error) {
+      if (deadline?.exceeded()) throw new ThemeBuildDeadlineError();
+      await run("rm -rf .parts .archive-failed", 60_000);
+      options.addLog(
+        "warn",
+        `Theme dependency archive ${short} was not stored again as zstd; the stored one stays in use. Cause: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      metrics.archiveStoreMs += Date.now() - startedAt;
+    }
+  };
+
+  /**
    * A stored archive failed its check. A Live Preview is refused. A build
    * installs again and replaces the manifest it checked.
    */
@@ -972,6 +1046,7 @@ async function installWithinDeadline(
       const refusal = await restoreStored(store, stored);
       if (!refusal) {
         source = "archive";
+        await storeAsZstd(store, stored);
       } else if (!failedItsCheck(refusal)) {
         return refusal;
       } else {
@@ -1131,6 +1206,7 @@ async function archiveThemeDependencies(
   /** The etag of a stored manifest that failed its check, to write over. */
   replaceEtag: string | null = null,
   deadline?: ThemeBuildDeadline,
+  packCommand: string = packThemeDependencyArchiveCommand(),
 ): Promise<
   Readonly<{
     /** The manifest of the archive this call packed and wrote the parts of. */
@@ -1141,7 +1217,7 @@ async function archiveThemeDependencies(
 > {
   const { root, installKey } = set;
   const packed = await run(
-    packThemeDependencyArchiveCommand(),
+    packCommand,
     ARCHIVE_TIMEOUT_MS,
   );
   if (!succeeded(packed)) {
@@ -1184,7 +1260,7 @@ async function archiveThemeDependencies(
       await store.writePart(installKey, attempt, index, bytes);
     }
     const own: ThemeDependencyArchiveManifest = {
-      format: 1,
+      format: 2,
       installKey,
       attempt,
       sha256,

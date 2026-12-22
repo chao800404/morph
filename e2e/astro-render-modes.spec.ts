@@ -19,6 +19,7 @@ import {
   type D3Document,
 } from "./helpers/astro-d3";
 import { execLocalD1 } from "./helpers/editor-writes-paused";
+import { reactIslandHydrated } from "./helpers/react-island";
 import {
   DOMAINS,
   RELEASES,
@@ -302,9 +303,11 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
         waitUntil: "domcontentloaded",
       });
       expect(island?.status(), "/island is served").toBe(200);
-      await expect(
-        shopper.locator("astro-island:not([ssr]) [data-modes-counter]"),
-      ).toBeVisible({ timeout: 60_000 });
+      await expect
+        .poll(() => reactIslandHydrated(shopper, "[data-modes-counter]"), {
+          timeout: 60_000,
+        })
+        .toBe(true);
       await shopper.locator("[data-modes-counter]").click();
       await expect(shopper.locator("[data-modes-counter]")).toHaveText(
         `${MODES_COUNTER_LABEL} 1`,
@@ -494,12 +497,13 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await expect
       .poll(
         async () =>
-          (await liveFrame(page))
-            .locator("astro-island:not([ssr]) [data-modes-counter]")
-            .count(),
+          reactIslandHydrated(
+            await liveFrame(page),
+            "[data-modes-counter]",
+          ).catch(() => false),
         { timeout: 120_000, message: "the Client Island hydrates" },
       )
-      .toBe(1);
+      .toBe(true);
     frame = await liveFrame(page);
     await frame.locator("[data-modes-counter]").click();
     await expect(frame.locator("[data-modes-counter]")).toHaveText(
@@ -536,12 +540,13 @@ test.describe("Astro render modes: static, SSR, dynamic, Client Island and Serve
     await expect
       .poll(
         async () =>
-          (await liveFrame(page))
-            .locator("astro-island:not([ssr]) [data-modes-counter]")
-            .count(),
+          reactIslandHydrated(
+            await liveFrame(page),
+            "[data-modes-counter]",
+          ).catch(() => false),
         { timeout: 120_000, message: "the Client Island hydrates after the edit" },
       )
-      .toBe(1);
+      .toBe(true);
   });
 
   test("Server Island: the heading beside it edits and shows, the island arrives again, and a click on the island says it is edited in Code and writes nothing", async ({

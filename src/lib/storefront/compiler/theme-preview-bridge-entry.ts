@@ -1786,6 +1786,17 @@ let gesture = null;
 let pendingStyleRevision = null;
 let latestBridgeStyleRevision = 0;
 let previewHmrCursor = 0;
+/**
+ * The relay's count of written files, as of the last revision answered: those
+ * no page uses, and those one may show.
+ */
+let previewHmrWrites = { unaffected: 0, affecting: 0 };
+function previewHmrWritesOf(value) {
+  return {
+    unaffected: value?.unaffected ?? 0,
+    affecting: value?.affecting ?? 0,
+  };
+}
 let previewHmrApplyQueue = Promise.resolve();
 /**
  * Set once Vite's client reports a hot update it could not import. The page's
@@ -1803,6 +1814,7 @@ const previewHmrCursorReady = fetch(
     if (Number.isSafeInteger(value?.sequence) && value.sequence >= 0) {
       previewHmrCursor = value.sequence;
     }
+    previewHmrWrites = previewHmrWritesOf(value);
   })
   .catch(() => {});
 
@@ -1970,6 +1982,22 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
     const value = await response.json();
     const hmrFetchMs = Math.round(performance.now() - applyStartedAt);
     const entries = Array.isArray(value?.entries) ? value.entries : [];
+    const writes = previewHmrWritesOf(value);
+    // Vite saw the write and no page uses the file (a README, a migration):
+    // it has nothing to send, and what the page shows is current. Not so when
+    // a file a page may show was written too and nothing came for it.
+    const onlyUnusedFiles =
+      entries.length === 0 &&
+      writes.unaffected > previewHmrWrites.unaffected &&
+      writes.affecting === previewHmrWrites.affecting;
+    if (onlyUnusedFiles && !fixedPage) {
+      // Superseded: its files are left for the newer revision to answer for.
+      if (pendingStyleRevision === styleRevision) {
+        previewHmrWrites = writes;
+        acknowledgePendingStyleRevision();
+      }
+      return;
+    }
     const applyPayload = globalThis.__morphApplyViteHmrPayload;
     if (typeof applyPayload !== "function" || entries.length === 0) {
       throw new Error(
@@ -2041,6 +2069,7 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
         );
         return;
       }
+      previewHmrWrites = writes;
       // After a failed module import nothing was applied: the acknowledgement
       // logs that outcome instead.
       if (!reloadingAfterFailedHotUpdate) {
@@ -2081,6 +2110,7 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
       await applyPayload(entry.payload);
     }
     if (pendingStyleRevision === styleRevision) {
+      previewHmrWrites = writes;
       acknowledgePendingStyleRevision();
     }
   }).catch((err) => {

@@ -229,13 +229,27 @@ export const THEME_PREVIEW_BEFORE_HMR_RELOAD_EVENT =
  * framework's preview config, so each relays the same way.
  */
 export function previewHttpHmrPluginSource(): string {
-  return `{
+  return `(() => {
+  let unaffected = 0;
+  let affecting = 0;
+  let environments = [];
+  let publicDir = "";
+  return {
   name: "morph-preview-http-hmr",
   enforce: "post",
   configureServer(server) {
+    environments = Object.values(server.environments);
+    publicDir = server.config.publicDir;
     let sequence = 0;
     const entries = [];
     const waiters = new Set();
+    // Written files Vite handled that no module graph holds (a README, a
+    // migration, .gitignore). Vite sends the page nothing for one, so the
+    // page is told of it here: a write that needed no update, not one lost.
+    // A file a page may show is counted apart: were nothing sent for one, the
+    // page would still show the old.
+    unaffected = 0;
+    affecting = 0;
     let quietTimer = null;
     const wakeAfterQuiet = () => {
       if (quietTimer !== null) clearTimeout(quietTimer);
@@ -270,6 +284,8 @@ export function previewHttpHmrPluginSource(): string {
         res.setHeader("cache-control", "no-store");
         res.end(JSON.stringify({
           sequence,
+          unaffected,
+          affecting,
           entries: entries.filter((entry) => entry.sequence > after),
         }));
       };
@@ -283,6 +299,21 @@ export function previewHttpHmrPluginSource(): string {
         respond();
       }, 5_000);
     });
+  },
+  hotUpdate({ file }) {
+    // Asked of every environment's graph: a page can show what only the
+    // server read. A public file is in none, and a page can show it too. The
+    // package files name what every module is made of.
+    if (this.environment.name !== "client") return;
+    if (
+      (publicDir && file.startsWith(publicDir.replace(/\\\\/g, "/") + "/")) ||
+      /\\/(?:package\\.json|package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb?)$/.test(file) ||
+      environments.some((environment) => environment.moduleGraph?.getModulesByFile(file)?.size)
+    ) {
+      affecting += 1;
+    } else {
+      unaffected += 1;
+    }
   },
   transform(code, id) {
     if (!id.replace(/\\\\/g, "/").endsWith("/vite/dist/client/client.mjs")) return null;
@@ -317,7 +348,8 @@ export function previewHttpHmrPluginSource(): string {
       map: null,
     };
   },
-}`;
+};
+})()`;
 }
 
 /**

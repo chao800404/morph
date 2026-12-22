@@ -31,6 +31,7 @@ export type SandboxFilePullPlan = Readonly<{
   archive?: Readonly<{
     /** Made by the script, and unpacked into. */
     directory: string;
+    compression: "gzip" | "zstd";
     sha256: string;
     parts: readonly Readonly<{ index: number; sizeBytes: number; sha256: string }>[];
   }>;
@@ -48,6 +49,7 @@ const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { Transform } = require("node:stream");
+const zlib = require("node:zlib");
 const { pipeline } = require("node:stream/promises");
 const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 fs.rmSync(process.argv[2]);
@@ -102,10 +104,18 @@ const pullFiles = async (files) => {
 };
 const pullArchive = async (archive) => {
   fs.mkdirSync(archive.directory, { recursive: true });
-  const tar = spawn("tar", ["-xzf", "-", "-C", archive.directory], { stdio: ["pipe", "ignore", "pipe"] });
+  const zstd = archive.compression === "zstd";
+  const tar = spawn("tar", [zstd ? "-xf" : "-xzf", "-", "-C", archive.directory], { stdio: ["pipe", "ignore", "pipe"] });
   let failure = null;
   tar.on("error", (error) => { failure = error; });
   tar.stdin.on("error", () => {});
+  // The image's tar has no zstd of its own; Node does, several times faster
+  // to unpack than gzip.
+  const input = zstd ? zlib.createZstdDecompress() : tar.stdin;
+  if (zstd) {
+    input.on("error", (error) => { failure = error; tar.stdin.destroy(); });
+    input.pipe(tar.stdin);
+  }
   const closed = once(tar, "close");
   const whole = crypto.createHash("sha256");
   const load = async (part) => {
@@ -134,13 +144,13 @@ const pullArchive = async (archive) => {
     // A tar may be done at the archive's end marker, before its last bytes:
     // those are still read and checked, with nobody left to take them.
     // One that has closed its input is waited for: its exit code decides.
-    if (tar.exitCode === null && !tar.stdin.write(bytes)) {
-      await Promise.race([once(tar.stdin, "drain").catch(() => closed), closed]);
+    if (tar.exitCode === null && !input.write(bytes)) {
+      await Promise.race([once(input, "drain").catch(() => closed), closed]);
     }
     unpackWaitMs += Date.now() - held;
   }
   const last = Date.now();
-  tar.stdin.end();
+  input.end();
   const [code] = await closed;
   unpackWaitMs += Date.now() - last;
   if (failure || code !== 0) throw new Error("MORPH_PULL_TAR_" + code);
@@ -177,6 +187,7 @@ export type SandboxPullRequest = Readonly<{
   files?: readonly (StoredFile & Readonly<{ path: string }>)[];
   archive?: Readonly<{
     directory: string;
+    compression: "gzip" | "zstd";
     sha256: string;
     parts: readonly StoredFile[];
   }>;
@@ -220,6 +231,7 @@ export async function pullSandboxFiles(
       ? {
           archive: {
             directory: request.archive.directory,
+            compression: request.archive.compression,
             sha256: request.archive.sha256,
             parts: parts.map(({ sizeBytes, sha256 }, index) => ({
               index: files.length + index,
