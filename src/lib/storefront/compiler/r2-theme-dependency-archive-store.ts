@@ -82,6 +82,10 @@ export function r2ThemeDependencyArchiveStore(
   };
   return {
     readManifest,
+    partKey(installKey, index, attempt) {
+      assertKey(installKey, attempt);
+      return partKey(installKey, index, attempt);
+    },
     async readPart(installKey, index, attempt) {
       assertKey(installKey, attempt);
       const object = await r2.get(partKey(installKey, index, attempt));

@@ -119,6 +119,7 @@ export const NATIVE_PREVIEW_NODE_OPTIONS = `--import=./${NATIVE_PREVIEW_HOOKS_PA
 export const NATIVE_START_PREVIEW_DEV_SERVER: ThemePreviewDevServer = {
   kind: "vite-dev",
   configPath: NATIVE_PREVIEW_CONFIG_PATH,
+  viteCacheDirectory: `${THEME_WORKSPACE_VITE_CACHE_RELATIVE_DIRECTORY}/node_modules/.vite`,
   env: {
     // Workspace-relative: the dev server runs in the workspace root.
     CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: NATIVE_PREVIEW_WRANGLER_PATH,

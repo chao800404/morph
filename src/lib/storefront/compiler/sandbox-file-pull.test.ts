@@ -1,0 +1,201 @@
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  pullSandboxFiles,
+  SANDBOX_FILE_PULL_SCRIPT,
+  type SandboxFilePullPlan,
+} from "./sandbox-file-pull";
+
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const TOKEN = "a".repeat(64);
+
+describe("the container's own file reads", () => {
+  let root: string;
+  let server: Server;
+  let bodies: Buffer[];
+  let inFlight: number;
+  let most: number;
+
+  beforeEach(async () => {
+    root = mkdtempSync(path.join(tmpdir(), "morph-pull-"));
+    bodies = [];
+    inFlight = most = 0;
+    server = createServer((request, response) => {
+      if (request.headers["x-morph-transfer"] !== TOKEN) {
+        response.writeHead(403).end();
+        return;
+      }
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      setTimeout(() => {
+        inFlight -= 1;
+        const body = bodies[Number(request.url!.slice(1))];
+        if (!body) response.writeHead(404).end();
+        else response.writeHead(200, { "content-length": body.length }).end(body);
+      }, 5);
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  });
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const run = (plan: Omit<SandboxFilePullPlan, "origin" | "token">, token = TOKEN) => {
+    const script = path.join(root, "pull.cjs");
+    const planPath = path.join(root, "plan.json");
+    writeFileSync(script, SANDBOX_FILE_PULL_SCRIPT);
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        token,
+        ...plan,
+      }),
+    );
+    return new Promise<{ code: number; stderr: string; left: boolean }>((done) =>
+      execFile(process.execPath, [script, planPath], (error, _stdout, stderr) =>
+        done({
+          code: error ? Number(error.code) : 0,
+          stderr,
+          left: existsSync(planPath) || existsSync(script),
+        }),
+      ),
+    );
+  };
+  const file = (index: number, target: string, bytes = bodies[index]!) => ({
+    index,
+    path: path.join(root, target),
+    sizeBytes: bytes.length,
+    sha256: sha256(bytes),
+  });
+
+  it("writes every file, a few at a time, and removes itself and its plan", async () => {
+    bodies = Array.from({ length: 40 }, (_, i) => Buffer.alloc(i * 1000, i));
+    const files = bodies.map((_, i) => file(i, `out/d${i % 3}/f ${i}.bin`));
+    expect(await run({ files })).toEqual({ code: 0, stderr: "", left: false });
+    files.forEach((f, i) => expect(readFileSync(f.path).equals(bodies[i]!)).toBe(true));
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(8);
+  });
+
+  it("fails on bytes that are not the file's", async () => {
+    bodies = [Buffer.from("abc")];
+    const wrong = { ...file(0, "out/a"), sha256: sha256(Buffer.from("abd")) };
+    const result = await run({ files: [wrong] });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("MORPH_PULL_DIGEST");
+    const short = { ...file(0, "out/a"), sizeBytes: 2 };
+    expect((await run({ files: [short] })).code).toBe(1);
+  });
+
+  it("fails when a read is refused, without naming the token", async () => {
+    bodies = [Buffer.from("abc")];
+    const result = await run({ files: [file(0, "out/a")] }, "b".repeat(64));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("MORPH_PULL_STATUS_403");
+    expect(result.stderr).not.toContain("b".repeat(64));
+  });
+
+  const archive = () => {
+    const source = path.join(root, "source");
+    mkdirSync(path.join(source, "node_modules/p"), { recursive: true });
+    writeFileSync(path.join(source, "node_modules/p/index.js"), Buffer.alloc(300_000, "x"));
+    const whole = execFileSync("tar", ["-czf", "-", "-C", source, "node_modules"]);
+    const at = Math.ceil(whole.length / 2);
+    bodies = [whole.subarray(0, at), whole.subarray(at)];
+    return {
+      directory: path.join(root, "unpacked"),
+      sha256: sha256(whole),
+      parts: bodies.map((bytes, index) => ({
+        index,
+        sizeBytes: bytes.length,
+        sha256: sha256(bytes),
+      })),
+    };
+  };
+
+  it("unpacks an archive from its parts, in order", async () => {
+    const plan = archive();
+    expect(await run({ archive: plan })).toMatchObject({ code: 0 });
+    expect(
+      readFileSync(path.join(plan.directory, "node_modules/p/index.js")).length,
+    ).toBe(300_000);
+  });
+
+  it("fails an archive whose part or whole is not the recorded one", async () => {
+    const plan = archive();
+    const part = { ...plan, parts: [plan.parts[0]!, { ...plan.parts[1]!, sha256: "0".repeat(64) }] };
+    expect((await run({ archive: part })).stderr).toContain("MORPH_PULL_DIGEST");
+    const whole = { ...plan, sha256: "0".repeat(64) };
+    expect((await run({ archive: whole })).stderr).toContain("MORPH_PULL_ARCHIVE_DIGEST");
+  });
+});
+
+describe("pullSandboxFiles", () => {
+  const wanted = {
+    files: [{ key: "theme-source/k", path: "/tmp/stage/a", sizeBytes: 3, sha256: "1".repeat(64) }],
+    archive: {
+      directory: "/opt/x",
+      sha256: "2".repeat(64),
+      parts: [{ key: "theme-deps/p", sizeBytes: 4, sha256: "3".repeat(64) }],
+    },
+  };
+  const session = (exitCode = 0, token: string | null = TOKEN) => {
+    const written = new Map<string, string>();
+    return {
+      written,
+      writeFile: vi.fn(async (file: string, content: string) => void written.set(file, content)),
+      exec: vi.fn(async (_command: string) => ({
+        success: exitCode === 0,
+        exitCode,
+        stderr: exitCode ? "MORPH_PULL_DIGEST" : "",
+      })),
+      openPreviewFileTransfer: vi.fn(async () => token),
+    };
+  };
+
+  it("opens a transfer of exactly these objects and gives the container no key", async () => {
+    const s = session();
+    expect(await pullSandboxFiles(s, wanted)).toBe(true);
+    expect(s.openPreviewFileTransfer).toHaveBeenCalledWith([
+      { key: "theme-source/k", sizeBytes: 3 },
+      { key: "theme-deps/p", sizeBytes: 4 },
+    ]);
+    const command = /^node (\S+) (\S+)$/.exec(s.exec.mock.calls[0]![0])!;
+    expect(s.written.get(command[1]!)).toBe(SANDBOX_FILE_PULL_SCRIPT);
+    expect(JSON.parse(s.written.get(command[2]!)!)).toEqual({
+      origin: "http://files.morph.internal",
+      token: TOKEN,
+      files: [{ index: 0, path: "/tmp/stage/a", sizeBytes: 3, sha256: "1".repeat(64) }],
+      archive: {
+        directory: "/opt/x",
+        sha256: "2".repeat(64),
+        parts: [{ index: 1, sizeBytes: 4, sha256: "3".repeat(64) }],
+      },
+    });
+    expect([...s.written.values()].join()).not.toContain("theme-source/k");
+  });
+
+  it("answers false, for the caller to write the files, where no transfer opens or the reads fail", async () => {
+    const closed = session(0, null);
+    expect(await pullSandboxFiles(closed, wanted)).toBe(false);
+    expect(closed.exec).not.toHaveBeenCalled();
+    const { openPreviewFileTransfer: _none, ...without } = session();
+    expect(await pullSandboxFiles(without, wanted)).toBe(false);
+    expect(await pullSandboxFiles(session(1), wanted)).toBe(false);
+  });
+
+  it("does not hide a container that failed", async () => {
+    const s = session();
+    s.exec.mockRejectedValue(new Error("container gone"));
+    await expect(pullSandboxFiles(s, wanted)).rejects.toThrow("container gone");
+  });
+});

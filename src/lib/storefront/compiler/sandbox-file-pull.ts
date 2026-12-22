@@ -1,0 +1,218 @@
+/**
+ * The container's side of a file transfer (preview-file-transfer.ts): a
+ * script that reads the listed files from the Worker and checks each one.
+ *
+ * A file is written where the plan says, always in a directory the start owns
+ * alone, so a failed run leaves nothing another start reads. An archive goes
+ * to `tar` as it arrives, each part checked before `tar` sees a byte of it;
+ * the caller publishes the unpacked directory only after exit code 0.
+ */
+
+import {
+  PREVIEW_TRANSFER_ORIGIN,
+  type PreviewTransferFile,
+} from "@/lib/storefront/service/preview-file-transfer";
+import type { SandboxFileWriter } from "./sandbox-file-writer";
+
+export type SandboxFilePullPlan = Readonly<{
+  origin: string;
+  token: string;
+  files?: readonly Readonly<{
+    index: number;
+    path: string;
+    sizeBytes: number;
+    sha256: string;
+  }>[];
+  archive?: Readonly<{
+    /** Made by the script, and unpacked into. */
+    directory: string;
+    sha256: string;
+    parts: readonly Readonly<{ index: number; sizeBytes: number; sha256: string }>[];
+  }>;
+}>;
+
+/**
+ * Run as `node <script> <plan.json>`. Both files are removed before the first
+ * read: the plan holds the token.
+ */
+export const SANDBOX_FILE_PULL_SCRIPT = String.raw`"use strict";
+const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { Transform } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
+const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+fs.rmSync(process.argv[2]);
+fs.rmSync(process.argv[1]);
+const agent = new http.Agent({ keepAlive: true, maxSockets: 8 });
+const read = (index) => new Promise((resolve, reject) => {
+  const request = http.get(plan.origin + "/" + index, {
+    agent, timeout: 60000, headers: { "x-morph-transfer": plan.token },
+  }, (response) => {
+    if (response.statusCode === 200) return resolve(response);
+    response.resume();
+    reject(new Error("MORPH_PULL_STATUS_" + response.statusCode));
+  });
+  request.on("timeout", () => request.destroy(new Error("MORPH_PULL_TIMEOUT")));
+  request.on("error", reject);
+});
+const checked = (expected) => {
+  const hash = crypto.createHash("sha256");
+  let size = 0;
+  return new Transform({
+    transform(chunk, _encoding, done) {
+      size += chunk.length;
+      if (size > expected.sizeBytes) return done(new Error("MORPH_PULL_SIZE"));
+      hash.update(chunk);
+      done(null, chunk);
+    },
+    flush(done) {
+      done(size === expected.sizeBytes && hash.digest("hex") === expected.sha256
+        ? null : new Error("MORPH_PULL_DIGEST"));
+    },
+  });
+};
+const pullFiles = async (files) => {
+  for (const directory of new Set(files.map((file) => path.dirname(file.path)))) {
+    fs.mkdirSync(directory, { recursive: true });
+  }
+  let next = 0;
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    while (next < files.length) {
+      const file = files[next++];
+      await pipeline(await read(file.index), checked(file), fs.createWriteStream(file.path));
+    }
+  }));
+};
+const pullArchive = async (archive) => {
+  fs.mkdirSync(archive.directory, { recursive: true });
+  const tar = spawn("tar", ["-xzf", "-", "-C", archive.directory], { stdio: ["pipe", "ignore", "pipe"] });
+  let failure = null;
+  tar.on("error", (error) => { failure = error; });
+  tar.stdin.on("error", () => {});
+  const closed = once(tar, "close");
+  const whole = crypto.createHash("sha256");
+  const load = async (part) => {
+    const chunks = [];
+    await pipeline(await read(part.index), checked(part), async (source) => {
+      for await (const chunk of source) chunks.push(chunk);
+    });
+    return Buffer.concat(chunks);
+  };
+  const ahead = [];
+  let next = 0;
+  while (next < archive.parts.length || ahead.length > 0) {
+    while (ahead.length < 4 && next < archive.parts.length) {
+      const loading = load(archive.parts[next++]);
+      loading.catch(() => {});
+      ahead.push(loading);
+    }
+    const bytes = await ahead.shift();
+    whole.update(bytes);
+    if (tar.exitCode !== null || failure) break;
+    if (!tar.stdin.write(bytes)) await Promise.race([once(tar.stdin, "drain"), closed]);
+  }
+  tar.stdin.end();
+  const [code] = await closed;
+  if (failure || code !== 0) throw new Error("MORPH_PULL_TAR_" + code);
+  if (whole.digest("hex") !== archive.sha256) throw new Error("MORPH_PULL_ARCHIVE_DIGEST");
+};
+(async () => {
+  if (plan.files) await pullFiles(plan.files);
+  if (plan.archive) await pullArchive(plan.archive);
+})().then(() => process.exit(0), (error) => {
+  process.stderr.write(String((error && error.message) || error) + "\n");
+  process.exit(1);
+});
+`;
+
+export type SandboxPullSession = SandboxFileWriter & {
+  exec(
+    command: string,
+  ): Promise<{ success?: boolean; exitCode?: number; stderr?: string }>;
+  /** `PreviewSandbox`'s; a session without it never pulls. */
+  openPreviewFileTransfer?(
+    files: readonly PreviewTransferFile[],
+  ): Promise<string | null>;
+};
+
+type StoredFile = Readonly<{ key: string; sizeBytes: number; sha256: string }>;
+
+export type SandboxPullRequest = Readonly<{
+  files?: readonly (StoredFile & Readonly<{ path: string }>)[];
+  archive?: Readonly<{
+    directory: string;
+    sha256: string;
+    parts: readonly StoredFile[];
+  }>;
+}>;
+
+/**
+ * Has the container read these stored objects itself. True when every one is
+ * in place with its digest checked. False when it could not, and the caller
+ * writes them as it does anywhere else; what a failed run left is in the
+ * caller's own directory. A container that failed is the caller's to see.
+ */
+export async function pullSandboxFiles(
+  session: SandboxPullSession,
+  request: SandboxPullRequest,
+): Promise<boolean> {
+  if (typeof session.openPreviewFileTransfer !== "function") return false;
+  const files = request.files ?? [];
+  const parts = request.archive?.parts ?? [];
+  const listed = [...files, ...parts];
+  const startedAt = Date.now();
+  const token = await session
+    .openPreviewFileTransfer(
+      listed.map(({ key, sizeBytes }) => ({ key, sizeBytes })),
+    )
+    .catch(() => null);
+  if (!token) return false;
+  const plan: SandboxFilePullPlan = {
+    origin: PREVIEW_TRANSFER_ORIGIN,
+    token,
+    ...(request.files
+      ? {
+          files: files.map(({ path, sizeBytes, sha256 }, index) => ({
+            index,
+            path,
+            sizeBytes,
+            sha256,
+          })),
+        }
+      : {}),
+    ...(request.archive
+      ? {
+          archive: {
+            directory: request.archive.directory,
+            sha256: request.archive.sha256,
+            parts: parts.map(({ sizeBytes, sha256 }, index) => ({
+              index: files.length + index,
+              sizeBytes,
+              sha256,
+            })),
+          },
+        }
+      : {}),
+  };
+  const base = `/tmp/morph-pull-${crypto.randomUUID()}`;
+  await session.writeFile(`${base}.cjs`, SANDBOX_FILE_PULL_SCRIPT);
+  await session.writeFile(`${base}.json`, JSON.stringify(plan));
+  const ran = await session.exec(`node ${base}.cjs ${base}.json`);
+  const ok = ran.success ?? ran.exitCode === 0;
+  console.info(
+    JSON.stringify({
+      scope: "storefront.theme.preview.pull",
+      ok,
+      files: files.length,
+      archiveParts: parts.length,
+      bytes: listed.reduce((sum, file) => sum + file.sizeBytes, 0),
+      ms: Date.now() - startedAt,
+      ...(ok ? {} : { reason: (ran.stderr ?? "").trim().slice(-300) }),
+    }),
+  );
+  return ok;
+}

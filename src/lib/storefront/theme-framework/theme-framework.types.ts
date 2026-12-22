@@ -60,6 +60,8 @@ export const UNRECORDED_THEME_FRAMEWORK: ThemeFrameworkId = "tanstack-start";
 export type ThemePreviewDevServer = Readonly<{
   kind: "astro-dev" | "vite-dev";
   configPath: string;
+  /** Vite's cache directory (`cacheDir`), as that config sets it. */
+  viteCacheDirectory: string;
   env: Readonly<Record<string, string>>;
 }>;
 
