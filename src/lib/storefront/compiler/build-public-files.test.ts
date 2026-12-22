@@ -144,10 +144,41 @@ for (const name of ["img/a.png", "b.bin"]) {
       }
     });
 
+    it("turns access times on where the disk is mounted without them", () => {
+      const tools = join(root, "noatime");
+      const mounted = join(root, "mounted");
+      mkdirSync(tools, { recursive: true });
+      const tool = (name: string, script: string) =>
+        writeFileSync(join(tools, name), `#!/bin/sh\n${script}\n`, {
+          mode: 0o755,
+        });
+      // A read moves nothing until the disk is mounted again.
+      tool("cat", `[ -e ${mounted} ] && exec /bin/cat "$@"; true`);
+      tool("mount", `echo "$@" > ${mounted}`);
+      const other = join(root, "remounted");
+      cpSync(join(site, "public"), join(other, "public"), { recursive: true });
+      const mark = `PATH=${tools}:$PATH; ${markPublicFilesCommand(other, hook)}`;
+      expect(bash(mark).code).toBe(0);
+      const target = bash(`stat -c %m ${other}`).stdout;
+      expect(bash(`cat ${mounted}`).stdout).toBe(
+        `-o remount,bind,atime,relatime ${target}`,
+      );
+      expect([
+        ...parseUnreadFiles(bash(unreadFilesCommand(other)).stdout),
+      ]).toContain("public/b.bin");
+
+      // A disk that has them is left as it is.
+      rmSync(mounted);
+      tool("cat", `exec /bin/cat "$@"`);
+      expect(bash(mark).code).toBe(0);
+      expect(existsSync(mounted)).toBe(false);
+    });
+
     it("answers no where reads leave access times alone", () => {
       const frozen = join(root, "bin");
       mkdirSync(frozen, { recursive: true });
       writeFileSync(join(frozen, "cat"), "#!/bin/sh\n", { mode: 0o755 });
+      writeFileSync(join(frozen, "mount"), "#!/bin/sh\n", { mode: 0o755 });
       cpSync(join(site, "public"), join(root, "other/public"), {
         recursive: true,
       });
