@@ -229,7 +229,7 @@ export function placePreviewViteCacheCommand(input: {
 }): string {
   const beside = `${input.directory}.restore`;
   return inBash(
-    `trap ${quoted(`rm -rf ${quoted(input.parts)} ${quoted(beside)}`)} EXIT; set -e -o pipefail; [ ! -e ${quoted(input.directory)} ]; rm -rf ${quoted(beside)}; mkdir -p ${quoted(beside)}; cat ${quoted(input.parts)}/part-* | tar -xzf - -C ${quoted(beside)}; mv -T ${quoted(beside)}/${quoted(baseName(input.directory))} ${quoted(input.directory)}; ${stateCommand(input.directory)}`,
+    `trap ${quoted(`rm -rf ${quoted(input.parts)} ${quoted(beside)}`)} EXIT; set -e -o pipefail; [ ! -e ${quoted(input.directory)} ]; rm -rf ${quoted(beside)}; mkdir -p ${quoted(beside)}; cat ${quoted(input.parts)}/part-* | tar -xzf - -C ${quoted(beside)}; mv ${quoted(beside)}/${quoted(baseName(input.directory))} ${quoted(input.directory)}; ${stateCommand(input.directory)}`,
   );
 }
 
@@ -285,7 +285,7 @@ function packCommand(
     `[ -z "$(find ${directory} -maxdepth 1 -name '*_temp*' -print -quit)" ] || { echo still-bundling >&2; exit 3; }`,
   ].join("; ");
   return inBash(
-    `set -e -o pipefail; rm -rf ${quoted(scratch)}; mkdir -p ${quoted(scratch)}; [ -d ${directory} ] || { echo no-cache >&2; exit 3; }; ${current}; [ -z "$(find ${directory} ! -type f ! -type d -print -quit)" ] || { echo not-plain-files >&2; exit 3; }; state=$(${stateCommand(plan.directory)}); [ "$state" != ${quoted(plan.restored ?? "")} ] || { echo unchanged; exit 0; }; nice -n 19 tar -C ${quoted(parentOf(plan.directory))} -cf - ${quoted(baseName(plan.directory))} | nice -n 19 gzip -1 | split -b ${partBytes} -d -a 5 - ${quoted(scratch)}/part-; ${current}; [ "$state" = "$(${stateCommand(plan.directory)})" ] || { echo bundled-again >&2; exit 3; }; cd ${quoted(scratch)}; for part in part-*; do echo "$(sha256sum "$part" | cut -d' ' -f1) $(stat -c %s "$part")"; done`,
+    `set -e -o pipefail; rm -rf ${quoted(scratch)}; mkdir -p ${quoted(scratch)}; [ -d ${directory} ] || { echo no-cache >&2; exit 3; }; ${current}; [ -z "$(find ${directory} ! -type f ! -type d -print -quit)" ] || { echo not-plain-files >&2; exit 3; }; state=$(${stateCommand(plan.directory)}); [ "$state" != ${quoted(plan.restored ?? "")} ] || { echo unchanged; exit 0; }; nice -n 19 tar -C ${quoted(parentOf(plan.directory))} -cf - ${quoted(baseName(plan.directory))} | nice -n 19 gzip -1 | split -b ${partBytes} -d -a 5 - ${quoted(scratch)}/part-; ${current}; [ "$state" = "$(${stateCommand(plan.directory)})" ] || { echo bundled-again >&2; exit 3; }; cd ${quoted(scratch)}; for part in part-*; do echo "$(sha256sum "$part" | cut -d' ' -f1) $(($(wc -c < "$part")))"; done`,
   );
 }
 
