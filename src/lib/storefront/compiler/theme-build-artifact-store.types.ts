@@ -21,6 +21,12 @@ export type CanonicalThemeBuildManifestFile = {
   sizeBytes: number;
   sha256: string;
   r2Etag?: string;
+  /**
+   * The build only copied this file from `public/` and read it for nothing
+   * else, so a build that differs in nothing but its bytes needs no compiler
+   * (service/theme-build-public-files.ts). Absent where that is not proven.
+   */
+  publicCopy?: true;
 };
 
 /**

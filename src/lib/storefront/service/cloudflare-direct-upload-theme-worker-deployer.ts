@@ -1141,7 +1141,7 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       }
     };
 
-    const enforcePrivateOnly = async () => {
+    const ensureSubdomainOff = async () => {
       let subdomain = parseSubdomainStatus(
         await apiCall<unknown>(`${scriptPath}/subdomain`),
       );
@@ -1161,7 +1161,11 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           );
         }
       }
-      await ensureNoCustomDomains();
+    };
+
+    // Two independent questions, asked together; both must hold.
+    const enforcePrivateOnly = async () => {
+      await Promise.all([ensureSubdomainOff(), ensureNoCustomDomains()]);
     };
 
     const verifyActiveDeployment = async (
@@ -1567,11 +1571,13 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           "Cloudflare Worker version upload did not return a version id.",
         );
       }
-      await verifyVersion(version.id, expectedBindings, "Candidate");
+      await Promise.all([
+        verifyVersion(version.id, expectedBindings, "Candidate"),
+        enforcePrivateOnly(),
+      ]);
       versionUploadMs = Date.now() - versionStart;
 
       const activateStart = Date.now();
-      await enforcePrivateOnly();
       await apiCall(`${scriptPath}/deployments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1580,8 +1586,10 @@ export class CloudflareDirectUploadThemeWorkerDeployer
           versions: [{ version_id: version.id, percentage: 100 }],
         }),
       });
-      const deploymentId = await verifyActiveDeployment(version.id);
-      await enforcePrivateOnly();
+      const [deploymentId] = await Promise.all([
+        verifyActiveDeployment(version.id),
+        enforcePrivateOnly(),
+      ]);
       activateMs = Date.now() - activateStart;
 
       const durationMs = Date.now() - startedAt;

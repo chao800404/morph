@@ -1,9 +1,14 @@
-import { createHash, randomUUID } from "node:crypto";
-import { request as httpRequest } from "node:http";
+import { randomUUID } from "node:crypto";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 import { EDITOR_PATH } from "./helpers";
+import {
+  publicFilesOnly,
+  sha256,
+  storefrontBytes,
+  uploadThemeFile,
+} from "./helpers/theme-binary-file";
 import {
   BUILD_PREVIEW,
   DOMAINS,
@@ -33,6 +38,10 @@ import { noisyPng } from "../src/lib/storefront/theme-image.test-support";
  * published again, and rolled back — and each release serves the bytes it
  * was built with, the rolled-back one from the original blob.
  *
+ * Beside it, an image in public/ the page only links to: replaced on its own
+ * and published, it reaches the storefront without a compile
+ * (theme-build-public-files.ts).
+ *
  * Container transport only, with the local deployer
  * (`MORPH_ALLOW_LOCAL_DOMAIN_PROVISIONING=true`,
  * `MORPH_LOCAL_THEME_ORIGIN=http://127.0.0.1:8799`): the storefront is the
@@ -54,74 +63,17 @@ const scope = EDITOR_PATH ? themeScopeFromEditorPath(EDITOR_PATH) : null;
 const HOST = "source-asset.localhost";
 const ROUTE = "/e2e-source-asset";
 const IMAGE_PATH = "src/assets/e2e-source-asset.png";
+const PUBLIC_IMAGE_PATH = "public/images/e2e-public-asset.png";
+const PUBLIC_IMAGE_URL = "/images/e2e-public-asset.png";
 const ROUTE_FILE = {
   path: `src/routes${ROUTE}.tsx`,
   content:
     'import { createFileRoute } from "@tanstack/react-router";\n' +
     'import image from "../assets/e2e-source-asset.png";\n' +
     `export const Route = createFileRoute("${ROUTE}")({ component: Page });\n` +
-    'function Page() { return <img data-e2e-source-asset="" src={image} alt="" />; }\n',
+    `function Page() { return <><img data-e2e-source-asset="" src={image} alt="" /><img src="${PUBLIC_IMAGE_URL}" alt="" /></>; }\n`,
 };
-const sha256 = (bytes: Uint8Array) =>
-  createHash("sha256").update(bytes).digest("hex");
-
-/** Bytes from the storefront at `origin`, by Host, as a browser would ask. */
-function storefrontBytes(origin: string, path: string): Promise<{ status: number; sha256: string }> {
-  const url = new URL(path, origin);
-  return new Promise((resolve, reject) => {
-    const outgoing = httpRequest(
-      { host: "127.0.0.1", port: url.port, path: url.pathname + url.search, headers: { host: url.host } },
-      (incoming) => {
-        const chunks: Buffer[] = [];
-        incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
-        incoming.on("end", () =>
-          resolve({ status: incoming.statusCode ?? 0, sha256: sha256(Buffer.concat(chunks)) }),
-        );
-      },
-    );
-    outgoing.on("error", reject);
-    outgoing.end();
-  });
-}
-
-/** Writes the image through the entry Code mode's upload uses. */
-async function upload(
-  page: Page,
-  bytes: Uint8Array,
-  replacing: { id: string; version: number } | null,
-  generation = 0,
-): Promise<{ id: string; version: number; blobDigest: string }> {
-  const send = (expectedSourceGeneration: number) =>
-    page.request.post(
-      `/api/storefront/theme-binary-file?${new URLSearchParams({
-        ...scope!,
-        path: IMAGE_PATH,
-        expectedSourceGeneration: String(expectedSourceGeneration),
-        ...(replacing
-          ? { expectedFileId: replacing.id, expectedVersion: String(replacing.version) }
-          : { expectMissing: "1" }),
-      })}`,
-      {
-        headers: {
-          "content-type": "application/octet-stream",
-          // A write must name the CMS origin; see same-origin-write.ts.
-          origin: new URL(page.url()).origin,
-        },
-        data: Buffer.from(bytes),
-      },
-    );
-  let response = await send(generation);
-  if (response.status() === 409) {
-    const { message } = (await response.json()) as { message: string };
-    const current = /source generation is (\d+)/.exec(message);
-    if (current) response = await send(Number(current[1]));
-  }
-  expect(response.status(), await response.text()).toBe(200);
-  const { data } = (await response.json()) as {
-    data: { id: string; version: number; blobDigest: string };
-  };
-  return data;
-}
+const OWN_PATHS = [ROUTE_FILE.path, IMAGE_PATH, PUBLIC_IMAGE_PATH];
 
 /** The image URL the route's server-rendered page points at. */
 async function imageUrl(get: (path: string) => Promise<{ status: number; body: string }>) {
@@ -150,7 +102,7 @@ test.describe("a src/ image from Code to a rolled-back storefront", () => {
     if (domainId) {
       await serverFn(page, DOMAINS, "deleteStorefrontDomains", { ids: [domainId] });
     }
-    const removed = await removeThemeFiles(page, scope!, [ROUTE_FILE.path, IMAGE_PATH]);
+    const removed = await removeThemeFiles(page, scope!, OWN_PATHS);
     expect(removed.success, JSON.stringify(removed)).toBe(true);
     await page.context().close();
   });
@@ -169,13 +121,14 @@ test.describe("a src/ image from Code to a rolled-back storefront", () => {
 
     // 1. The route, through Code, and the image v1, through the upload entry.
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    const cleared = await removeThemeFiles(page, scope!, [ROUTE_FILE.path, IMAGE_PATH]);
+    const cleared = await removeThemeFiles(page, scope!, OWN_PATHS);
     expect(cleared.success, JSON.stringify(cleared)).toBe(true);
     const saved = await writeThemeFiles(page, scope!, [ROUTE_FILE]);
     expect(saved.success, JSON.stringify(saved)).toBe(true);
     await openEditor(page);
-    const first = await upload(page, v1, null);
+    const first = await uploadThemeFile(page, scope!, IMAGE_PATH, v1, null);
     expect(first.blobDigest).toBe(sha256(v1));
+    const linked = await uploadThemeFile(page, scope!, PUBLIC_IMAGE_PATH, v2, null);
 
     // 2. Published: built in the container from the frozen revision.
     await openEditor(page);
@@ -222,6 +175,25 @@ test.describe("a src/ image from Code to a rolled-back storefront", () => {
     await harness!.serveActiveRelease(marker1, release1, origin);
     const src1 = await imageUrl(storefront);
     expect(await storefrontBytes(origin, src1)).toEqual({ status: 200, sha256: sha256(v1) });
+    expect(await storefrontBytes(origin, PUBLIC_IMAGE_URL)).toEqual({ status: 200, sha256: sha256(v2) });
+    expect(await publicFilesOnly(page, scope!, build1.buildId), "the first build compiled").toBeNull();
+
+    // 2b. Only the linked public image replaced: published as release 1's own
+    //     build with that one file's bytes, compiled by nothing.
+    const v3 = noisyPng(80, 56);
+    await uploadThemeFile(page, scope!, PUBLIC_IMAGE_PATH, v3, linked);
+    await openEditor(page);
+    await (await publishShowingRelease(page)).close();
+    const releaseLinked = await latestRelease(page, scope!);
+    expect(releaseLinked).not.toBe(release1);
+    const linkedBuild = await harness!.serveActiveRelease(marker1, releaseLinked, origin);
+    expect(await publicFilesOnly(page, scope!, linkedBuild.buildId)).toEqual({
+      from: build1.buildId,
+      files: [`public${PUBLIC_IMAGE_URL}`],
+    });
+    expect(await storefrontBytes(origin, PUBLIC_IMAGE_URL)).toEqual({ status: 200, sha256: sha256(v3) });
+    expect(await imageUrl(storefront)).toBe(src1);
+    expect(await storefrontBytes(origin, src1)).toEqual({ status: 200, sha256: sha256(v1) });
 
     // 3. Replaced (OCC on the file's version) and published again: v2.
     //    The second draft is written through the editor's own draft write and
@@ -229,14 +201,15 @@ test.describe("a src/ image from Code to a rolled-back storefront", () => {
     //    native-publish-acceptance.spec.ts does from its step 6: this is about
     //    the build, publish and rollback, and a Live Preview that does not
     //    come back after a source change is its own problem.
-    const second = await upload(page, v2, first);
+    const second = await uploadThemeFile(page, scope!, IMAGE_PATH, v2, first);
     expect(second.version).toBe(first.version + 1);
     await writeDraftField(page, scope!, await savedField(page, scope!, marker1), marker2);
     await openEditor(page);
     await (await publishShowingRelease(page)).close();
     const release2 = await latestRelease(page, scope!);
     expect(release2).not.toBe(release1);
-    await harness!.serveActiveRelease(marker2, release2, origin);
+    const build2 = await harness!.serveActiveRelease(marker2, release2, origin);
+    expect(await publicFilesOnly(page, scope!, build2.buildId), "an imported image is compiled").toBeNull();
     const src2 = await imageUrl(storefront);
     expect(await storefrontBytes(origin, src2)).toEqual({ status: 200, sha256: sha256(v2) });
 
@@ -251,5 +224,6 @@ test.describe("a src/ image from Code to a rolled-back storefront", () => {
     expect(restored.buildId).toBe(build1.buildId);
     const src3 = await imageUrl(storefront);
     expect(await storefrontBytes(origin, src3)).toEqual({ status: 200, sha256: sha256(v1) });
+    expect(await storefrontBytes(origin, PUBLIC_IMAGE_URL)).toEqual({ status: 200, sha256: sha256(v2) });
   });
 });

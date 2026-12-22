@@ -51,6 +51,11 @@ export type ThemeBuildArtifactFile = {
    * the reader's check against `sha256` is what makes that true.
    */
   read(): Promise<Uint8Array>;
+  /**
+   * The build only copied this file from the `public/` file at the same path
+   * and read it for nothing else (build-public-files.ts).
+   */
+  publicCopy?: true;
 };
 
 export type ThemeBuildArtifactManifest = {
@@ -180,7 +185,18 @@ export type ThemeBuildRunnerInput = Readonly<{
    * is retried on that basis.
    */
   stillRunning?: () => Promise<boolean>;
+  /**
+   * The files to build in place of `files`: the same paths, some with their
+   * Hide guards, still being planned. Given only to a runner that
+   * `takesPendingFiles`, which waits for them before it lays out any of the
+   * Theme's files and fails where they cannot be had. Never rejects.
+   */
+  guardedFiles?: Promise<ThemeBuildGuardedFiles>;
 }>;
+
+export type ThemeBuildGuardedFiles =
+  | Readonly<{ ok: true; files: StorefrontThemeBuildInput["files"] }>
+  | Readonly<{ ok: false; message: string }>;
 
 /**
  * Formal contract for theme build runners (e.g. SandboxViteThemeBuildRunner in Phase 4B-5).
@@ -195,5 +211,7 @@ export interface ThemeBuildRunner {
   readonly id: string;
   readonly version: string;
   readonly isolation: "local-in-process" | "sandbox-container" | "fake-mock";
+  /** Its container is prepared while `guardedFiles` are still planned. */
+  readonly takesPendingFiles?: boolean;
   run(input: ThemeBuildRunnerInput): Promise<ThemeBuildRunnerResult>;
 }

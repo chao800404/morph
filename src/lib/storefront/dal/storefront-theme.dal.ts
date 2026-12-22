@@ -3945,10 +3945,13 @@ export const storefrontThemeDal = {
     }
 
     // The revision and its build are settled, and nothing has been written.
+    // Read while the revision is being verified, and used only once it is.
+    const reading = data.readSourceRevisionFiles(sourceRevisionId);
+    reading.catch(() => undefined);
     await data.verifySourceRevision(sourceRevisionId);
     assertNoPlatformRoutes({ routeManifest: build.routeManifestJson });
     assertNoPersistedPlatformRoutes(build.manifestJson);
-    const sealedFiles = await data.readSourceRevisionFiles(sourceRevisionId);
+    const sealedFiles = await reading;
     const staffPaths = sealStaffPaths(sealedFiles, build.manifestJson);
     const releaseMetadata = staffPaths.length
       ? { ...noteMetadata, staffPaths }

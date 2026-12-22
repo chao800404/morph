@@ -1,8 +1,14 @@
 import crypto from "node:crypto";
 import type { R2BucketLike } from "@/lib/storefront/compiler/cloudflare-r2-theme-build-artifact-store";
+import {
+  decodeSourcePack,
+  encodeSourcePack,
+  type SourcePack,
+} from "./theme-source-pack";
 import type {
   ThemeSourceBlob,
   ThemeSourceBlobStore,
+  ThemeSourcePackScope,
 } from "./theme-storage.types";
 
 export const THEME_SOURCE_BLOB_PREFIX = "theme-source";
@@ -29,6 +35,9 @@ function validateDigest(digest: string): string {
 export function sourceBlobKey(digest: string): string {
   return `${THEME_SOURCE_BLOB_PREFIX}/${validateDigest(digest)}`;
 }
+
+export const themeSourcePackKey = (scope: ThemeSourcePackScope) =>
+  `theme-source-packs/${encodeURIComponent(scope.storefrontId)}/${encodeURIComponent(scope.themeId)}`;
 
 /**
  * R2 implementation for immutable Theme source bytes.
@@ -92,6 +101,21 @@ export class CloudflareR2ThemeSourceBlobStore implements ThemeSourceBlobStore {
       );
     }
     return (await this.r2Bucket.head(sourceBlobKey(digest))) !== null;
+  }
+
+  async readPack(scope: ThemeSourcePackScope): Promise<SourcePack> {
+    const object = await this.r2Bucket?.get(themeSourcePackKey(scope));
+    return object
+      ? decodeSourcePack(new Uint8Array(await object.arrayBuffer()))
+      : new Map();
+  }
+
+  async writePack(
+    scope: ThemeSourcePackScope,
+    files: ReadonlyMap<string, Uint8Array>,
+  ): Promise<void> {
+    const pack = encodeSourcePack(files);
+    if (pack) await this.r2Bucket?.put(themeSourcePackKey(scope), pack);
   }
 
   async getImmutable(digest: string): Promise<Uint8Array | null> {

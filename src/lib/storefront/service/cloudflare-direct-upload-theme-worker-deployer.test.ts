@@ -1132,6 +1132,83 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     }
   });
 
+  it("asks what does not depend on another answer together, and activates only after all of them", async () => {
+    const appBytes = toBytes("console.log('x');");
+    const serverBytes = toBytes("export default {};");
+    const manifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+    let stage: "before" | "candidate" | "active" = "before";
+    const open = new Set<string>();
+    const together: Record<string, string[]> = {};
+    const openAtActivation: string[] = [];
+    const answer = (method: string, url: string): Response => {
+      if (url.endsWith("/assets-upload-session")) {
+        return jsonResponse({ jwt: "jwt-1", buckets: [] });
+      }
+      if (method === "GET" && url.endsWith("/deployments")) {
+        const version_id = stage === "active" ? "ver-cand" : "ver-prev";
+        return jsonResponse({
+          deployments: [{ versions: [{ version_id, percentage: 100 }] }],
+        });
+      }
+      if (method === "POST" && url.endsWith("/versions")) {
+        stage = "candidate";
+        return jsonResponse({ id: "ver-cand" });
+      }
+      if (url.endsWith("/versions/ver-cand")) {
+        return jsonResponse({
+          id: "ver-cand",
+          resources: { bindings: [{ name: "ASSETS", type: "assets" }] },
+        });
+      }
+      if (method === "POST" && url.endsWith("/deployments")) {
+        openAtActivation.push(...open);
+        stage = "active";
+        return jsonResponse({ id: "dep-2" });
+      }
+      if (url.endsWith("/subdomain")) {
+        return jsonResponse({ enabled: false, previews_enabled: false });
+      }
+      if (url.includes("/domains?service=")) return jsonResponse([]);
+      throw new Error(`Unexpected: ${method} ${url}`);
+    };
+    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const name = url.split("/").at(-1)!.split("?")[0]!;
+      const response = answer(method, url);
+      if (method !== "GET") return response;
+      open.add(name);
+      const seen = together[stage] ?? [];
+      if (open.size > seen.length) together[stage] = [...open].sort();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      open.delete(name);
+      return response;
+    };
+    const result = await new CloudflareDirectUploadThemeWorkerDeployer({
+      r2Bucket: bucket,
+      credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).deploy({
+      plan: makePlan(),
+      manifest,
+      artifactPrefix: PREFIX,
+      storefrontId: "sf-1",
+      releaseId: "rel-together",
+      themeBuildId: "bld-1",
+    });
+    expect(result).toMatchObject({ success: true });
+    expect(together.candidate).toEqual(["domains", "subdomain", "ver-cand"]);
+    expect(together.active).toEqual(["deployments", "domains", "subdomain"]);
+    expect(openAtActivation).toEqual([]);
+  });
+
   it("rejects post-activation public exposure regression after a clean pre-activation check", async () => {
     const appBytes = toBytes("console.log('x');");
     const serverBytes = toBytes("export default {};");

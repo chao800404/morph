@@ -1,8 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import type { R2BucketLike } from "./cloudflare-r2-theme-build-artifact-store";
 import {
+  listStoredArtifactRecords,
   openStoredArtifact,
   storedArtifactChunks,
+  storedArtifactVerifier,
   storedObjectSha256,
   verifyStoredArtifact,
 } from "./stored-artifact-object";
@@ -186,5 +189,98 @@ describe("a stored artifact file, read without holding it", () => {
     }
     expect(sizes).toEqual([4096, 4096, 1808]);
     expect(new Uint8Array(joined)).toEqual(source);
+  });
+});
+
+/** A bucket that lists as R2 does: by UTF-8 bytes, a page at a time. */
+function listingBucket(keys: readonly string[], pageSize = 1000) {
+  const sha256 = "ab".repeat(32);
+  const ordered = [...keys].sort((a, b) =>
+    Buffer.compare(Buffer.from(a), Buffer.from(b)),
+  );
+  const asked: string[] = [];
+  let waiting = 0;
+  let mostAtOnce = 0;
+  const bucket = {
+    async list(options: { prefix: string; cursor?: string; startAfter?: string }) {
+      asked.push(options.cursor ?? options.startAfter ?? "");
+      waiting += 1;
+      mostAtOnce = Math.max(mostAtOnce, waiting);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      waiting -= 1;
+      const after = options.cursor ?? options.startAfter;
+      const under = ordered.filter(
+        (key) =>
+          key.startsWith(options.prefix) &&
+          (after === undefined ||
+            Buffer.compare(Buffer.from(key), Buffer.from(after)) > 0),
+      );
+      const objects = under.slice(0, pageSize).map((key) => ({
+        key,
+        size: 3,
+        httpEtag: `"${key.length}"`,
+        customMetadata: { sha256 },
+      }));
+      return {
+        objects,
+        truncated: under.length > pageSize,
+        ...(under.length > pageSize ? { cursor: objects.at(-1)!.key } : {}),
+      };
+    },
+  } as unknown as R2BucketLike;
+  return { bucket, asked, sha256, mostAtOnce: () => mostAtOnce };
+}
+
+describe("a build's stored files, listed", () => {
+  const paths = Array.from({ length: 2100 }, (_, index) =>
+    index % 3 === 0
+      ? `client/圖片/${index}.webp`
+      : index % 3 === 1
+        ? `client/_astro/${index}.js`
+        : `client/\u{1f5bc}/${index}.png`,
+  );
+
+  it("reads a long listing as several at the same time, and finds the same files", async () => {
+    const keys = [...paths, "client/not-asked-for.txt"].map((path) => `b/${path}`);
+    const known = listingBucket(keys);
+    const records = await listStoredArtifactRecords(known.bucket, "b", paths);
+    const whole = await listStoredArtifactRecords(listingBucket(keys).bucket, "b");
+    expect(whole!.size).toBe(paths.length + 1);
+    for (const path of paths) expect(records!.get(path)).toEqual(whole!.get(path));
+    expect(known.mostAtOnce()).toBe(3);
+    // As many requests as runs: none of them reads on into the next one's,
+    // and as many as the pages of the listing read in order.
+    expect(known.asked).toHaveLength(3);
+  });
+
+  it("follows a run whose files are more than one page away", async () => {
+    // Short pages, as R2 gives them where the metadata is large.
+    const { bucket } = listingBucket(paths.map((path) => `b/${path}`), 90);
+    const records = await listStoredArtifactRecords(bucket, "b", paths);
+    expect([...records!.keys()].sort()).toEqual([...paths].sort());
+  });
+
+  it("leaves out a file the storage does not hold", async () => {
+    const { bucket } = listingBucket(paths.slice(1).map((path) => `b/${path}`));
+    const records = await listStoredArtifactRecords(bucket, "b", paths);
+    expect(records!.has(paths[0]!)).toBe(false);
+    expect(records!.size).toBe(paths.length - 1);
+  });
+
+  it("asks every build a file is stored under at the same time", async () => {
+    const builds = "storefronts/s/themes/t/builds";
+    const at = (index: number) => `${builds}/${["one", "two", "three"][index % 3]}`;
+    const files = Array.from({ length: 300 }, (_, index) => ({
+      path: `runtime/client/_astro/${index}.js`,
+      storedBuildId: ["one", "two", undefined][index % 3],
+    }));
+    const listing = listingBucket(files.map((file, index) => `${at(index)}/${file.path}`));
+    const verify = await storedArtifactVerifier(listing.bucket, `${builds}/three`, files.length, files);
+    expect(listing.mostAtOnce()).toBe(3);
+    for (const file of files) {
+      expect(
+        await verify(file.path, { sizeBytes: 3, sha256: listing.sha256 }),
+      ).toBe("OK");
+    }
   });
 });

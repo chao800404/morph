@@ -349,6 +349,7 @@ import {
   createStorefrontThemeRevision,
   deleteStorefrontThemePage,
   getStorefrontThemeFile,
+  getStorefrontThemeSourceGeneration,
   initStorefrontStarterTheme,
   listStorefrontThemeFiles,
   saveStorefrontThemeFile,
@@ -13709,6 +13710,21 @@ export function VisualEditorShell({
   );
 
   /**
+   * The generation the server's source is at now, or null where it could not
+   * be read. Only the number: the files themselves are already here, and
+   * reading them all again took longer than the check.
+   */
+  const readServerSourceGeneration = useCallback(async () => {
+    const read = await getStorefrontThemeSourceGeneration({
+      data: {
+        storefrontId: workspaceScope.storefrontId,
+        themeId: workspaceScope.themeId,
+      },
+    }).catch(() => null);
+    return read?.success ? (read.data?.sourceGeneration ?? null) : null;
+  }, [workspaceScope.storefrontId, workspaceScope.themeId]);
+
+  /**
    * The page's own content Document and the shell's, as drafts a build can
    * seal: the route's Document confirmed (a source-only route borrows the
    * homepage until it has one) and each draft prepared by the Document writer
@@ -13992,12 +14008,13 @@ export function VisualEditorShell({
         .getBaseSourceGeneration(workspaceScope);
 
       // Verify with server that no remote changes occurred behind user's back
-      const refreshed = await themeFilesQuery.refetch();
-      const serverGeneration = refreshed.data?.sourceGeneration;
-      if (
-        typeof serverGeneration === "number" &&
-        serverGeneration !== currentGeneration
-      ) {
+      const [serverGeneration, collectionsFingerprint] = await Promise.all([
+        readServerSourceGeneration(),
+        readCollectionsFingerprint(),
+      ]);
+      if (serverGeneration !== null && serverGeneration !== currentGeneration) {
+        // What changed is brought in for the person to review.
+        void refetchThemeFiles();
         toast.error(
           "Cannot publish: remote source changes detected. Please reload/review files before publishing.",
         );
@@ -14071,7 +14088,6 @@ export function VisualEditorShell({
       // A build carrying a content snapshot is the store as it was sealed;
       // it stands in for this publish only while that is the content now.
       const seal = buildContentSealRef.current;
-      const collectionsFingerprint = await readCollectionsFingerprint();
       const buildContentCurrent = isBuildContentCurrentForPublish({
         collectionsFingerprint,
         files: effectiveThemeFiles,
@@ -14175,18 +14191,18 @@ export function VisualEditorShell({
         );
         return;
       }
-      const latestFiles = await themeFilesQuery.refetch();
+      const latestGeneration = await readServerSourceGeneration();
       if (
         !publishMountedRef.current ||
         publishTargetRef.current !== publishTarget ||
         publishDirtyFilesRef.current.length > 0 ||
-        latestFiles.isError ||
-        latestFiles.data?.sourceGeneration !== currentGeneration ||
+        latestGeneration !== currentGeneration ||
         useThemeWorkspaceStore.getState().hasUnsavedEdits(workspaceScope) ||
         useThemeWorkspaceStore
           .getState()
           .hasActiveConflictsOrErrors(workspaceScope)
       ) {
+        void refetchThemeFiles();
         toast.error(
           "Cannot publish: could not confirm the unchanged source after building.",
         );
@@ -14230,7 +14246,8 @@ export function VisualEditorShell({
       publishMutation,
       queryClient,
       readCollectionsFingerprint,
-      themeFilesQuery,
+      readServerSourceGeneration,
+      refetchThemeFiles,
       updatePropsMutation,
       workspaceScope,
     ],

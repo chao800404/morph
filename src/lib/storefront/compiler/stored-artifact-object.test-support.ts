@@ -128,12 +128,24 @@ export function meteredBucket(
   };
 
   const list = async (
-    request: { prefix?: string; cursor?: string; include?: string[] } = {},
+    request: {
+      prefix?: string;
+      cursor?: string;
+      startAfter?: string;
+      include?: string[];
+    } = {},
   ) => {
     const keys = [...files.keys()]
       .filter((key) => key.startsWith(request.prefix ?? ""))
       .sort();
-    const start = request.cursor ? Number(request.cursor) : 0;
+    const after = request.startAfter;
+    const first =
+      after === undefined ? 0 : keys.findIndex((key) => key > after);
+    const start = request.cursor
+      ? Number(request.cursor)
+      : first < 0
+        ? keys.length
+        : first;
     const page = keys.slice(start, start + listPageSize);
     calls.list.push(page.length);
     const end = start + page.length;

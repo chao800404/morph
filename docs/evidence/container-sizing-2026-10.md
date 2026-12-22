@@ -75,6 +75,13 @@ These are inputs for the decision, not the decision.
 
 ## What is configured today
 
+> **2026-12-23: `Sandbox` is now 4 vCPU / 12 GiB / 12 GB.** Measured on staging
+> with the same code and the same one-line change of a 1,950-file Astro Theme
+> (one build each): compile 51.0 → 29.0 s, laying out the files 7.4 → 2.8 s,
+> packages 28.7 → 19.6 s, the whole publish 151.5 → 113.5 s. CPU is billed as
+> used; the extra 9 GiB of memory cost about $0.0016 for a container that lives
+> 70 s. The rest of this section is as it was in October.
+
 - `wrangler.jsonc`: the three `containers` entries have no `instance_type`;
   Cloudflare's documented default is `lite`
   (<https://developers.cloudflare.com/workers/wrangler/configuration/#containers>).

@@ -1,3 +1,4 @@
+import type { SourcePack } from "./theme-source-pack";
 import type { ThemeBinaryCopyRequest } from "./theme-binary-copies";
 import type {
   ThemeBinaryCommitRequest,
@@ -30,7 +31,22 @@ export interface ThemeSourceBlobStore {
    * idempotent anyway.
    */
   hasImmutable?(digest: string): Promise<boolean>;
+  /**
+   * The Theme's source pack (theme-source-pack.ts): bytes by digest, none of
+   * them checked. Absent on a store without one; the caller then reads every
+   * blob by itself, as it does for a file the pack lacks.
+   */
+  readPack?(scope: ThemeSourcePackScope): Promise<SourcePack>;
+  writePack?(
+    scope: ThemeSourcePackScope,
+    files: ReadonlyMap<string, Uint8Array>,
+  ): Promise<void>;
 }
+
+export type ThemeSourcePackScope = Readonly<{
+  storefrontId: string;
+  themeId: string;
+}>;
 
 export type ThemeSourceWriteTiming = Readonly<{
   manifestMs: number;

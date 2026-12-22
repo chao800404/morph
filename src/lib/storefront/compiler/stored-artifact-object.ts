@@ -199,6 +199,13 @@ export type StoredArtifactRecord = Readonly<{
 export const STORED_ARTIFACT_LISTING_MAX_PAGES = 200;
 
 /**
+ * The most known paths one run of a listing is read for. Under a page's 1000
+ * objects, so a run stays one request with a few objects beside the known
+ * ones (the manifest), and a listing costs about what it did read in order.
+ */
+const STORED_ARTIFACT_LISTING_RUN = 900;
+
+/**
  * The sets at most this large are checked one object at a time: a listing of
  * the whole prefix would cost more requests than they do.
  */
@@ -223,45 +230,81 @@ const SHA256_HEX = /^[0-9a-f]{64}$/i;
 export async function listStoredArtifactRecords(
   bucket: R2BucketLike,
   prefix: string,
+  /**
+   * The paths the caller asks for, where it knows them. A long listing is
+   * then read as several shorter ones at the same time, each from one of
+   * these paths to a later one; an object that is none of them may be left
+   * out of the answer.
+   */
+  paths: Iterable<string> = [],
 ): Promise<Map<string, StoredArtifactRecord> | null> {
   if (typeof bucket.list !== "function") return null;
   const base = `${prefix}/`;
   const records = new Map<string, StoredArtifactRecord>();
-  let cursor: string | undefined;
-  for (let page = 0; page < STORED_ARTIFACT_LISTING_MAX_PAGES; page += 1) {
-    const listed = await bucket.list({
-      prefix: base,
-      include: ["customMetadata", "httpMetadata"],
-      ...(cursor ? { cursor } : {}),
-    });
-    for (const object of listed.objects ?? []) {
-      if (typeof object.key !== "string" || !object.key.startsWith(base)) {
-        continue;
-      }
-      const own = storedObjectSha256(object);
-      const written = object.customMetadata?.sha256;
-      const beside =
-        typeof written === "string" && SHA256_HEX.test(written)
-          ? written.toLowerCase()
-          : null;
-      records.set(object.key.slice(base.length), {
-        size: typeof object.size === "number" ? object.size : null,
-        sha256: own !== null && beside !== null && own !== beside
-          ? null
-          : (own ?? beside),
-        contentType: typeof object.httpMetadata?.contentType === "string"
-          ? object.httpMetadata.contentType
-          : null,
-        httpEtag: typeof object.httpEtag === "string" ? object.httpEtag : null,
-      });
-    }
-    if (!listed.truncated) return records;
-    if (!listed.cursor || listed.cursor === cursor) break;
-    cursor = listed.cursor;
-  }
-  throw new Error(
-    `STORED_ARTIFACT_LISTING: The listing of "${prefix}" did not end.`,
+  // The storage lists in the order of the keys' UTF-8 bytes.
+  const bytes = new Map([...paths].map((path) => [path, Buffer.from(path)]));
+  const ordered = [...bytes.keys()].sort((a, b) =>
+    Buffer.compare(bytes.get(a)!, bytes.get(b)!),
   );
+  const ends: string[] = [];
+  for (
+    let at = STORED_ARTIFACT_LISTING_RUN - 1;
+    at < ordered.length - 1;
+    at += STORED_ARTIFACT_LISTING_RUN
+  ) {
+    ends.push(ordered[at]!);
+  }
+
+  /** Everything after `after`, at least up to and including `until`. */
+  const listRun = async (after?: string, until?: string): Promise<void> => {
+    const last = until === undefined ? null : bytes.get(until)!;
+    let cursor: string | undefined;
+    for (let page = 0; page < STORED_ARTIFACT_LISTING_MAX_PAGES; page += 1) {
+      const listed = await bucket.list!({
+        prefix: base,
+        include: ["customMetadata", "httpMetadata"],
+        ...(cursor
+          ? { cursor }
+          : after === undefined
+            ? {}
+            : { startAfter: base + after }),
+      });
+      let reached = false;
+      for (const object of listed.objects ?? []) {
+        if (typeof object.key !== "string" || !object.key.startsWith(base)) {
+          continue;
+        }
+        const path = object.key.slice(base.length);
+        const own = storedObjectSha256(object);
+        const written = object.customMetadata?.sha256;
+        const beside =
+          typeof written === "string" && SHA256_HEX.test(written)
+            ? written.toLowerCase()
+            : null;
+        records.set(path, {
+          size: typeof object.size === "number" ? object.size : null,
+          sha256: own !== null && beside !== null && own !== beside
+            ? null
+            : (own ?? beside),
+          contentType: typeof object.httpMetadata?.contentType === "string"
+            ? object.httpMetadata.contentType
+            : null,
+          httpEtag: typeof object.httpEtag === "string" ? object.httpEtag : null,
+        });
+        reached ||= last !== null && Buffer.compare(Buffer.from(path), last) >= 0;
+      }
+      if (!listed.truncated || reached) return;
+      if (!listed.cursor || listed.cursor === cursor) break;
+      cursor = listed.cursor;
+    }
+    throw new Error(
+      `STORED_ARTIFACT_LISTING: The listing of "${prefix}" did not end.`,
+    );
+  };
+  await Promise.all(
+    [...ends, undefined].map((until, index) => listRun(ends[index - 1], until)),
+  );
+  return records;
 }
 
 export type StoredArtifactSetExpectation = StoredArtifactExpectation &
@@ -298,22 +341,26 @@ export async function storedArtifactVerifier(
   const refs = files.filter(file => file.storedBuildId !== undefined);
   if (refs.length) {
     const paths = new Map<string, string>();
-    const counts = new Map<string, number>();
+    const held = new Map<string, { path: string }[]>();
     for (const file of refs) {
       const key = artifactStorageKey(prefix, file.path, file.storedBuildId);
       const origin = key.slice(0, -file.path.length - 1);
       paths.set(file.path, origin);
-      counts.set(origin, (counts.get(origin) ?? 0) + 1);
+      const there = held.get(origin);
+      if (there) there.push({ path: file.path });
+      else held.set(origin, [{ path: file.path }]);
     }
-    const local = await storedArtifactVerifier(
-      bucket,
-      prefix,
-      Math.max(0, fileCount - refs.length),
-    );
-    const verifiers = new Map<string, StoredArtifactVerifier>();
-    for (const [origin, count] of counts) {
-      verifiers.set(origin, await storedArtifactVerifier(bucket, origin, count));
-    }
+    const [local, ...others] = await Promise.all([
+      storedArtifactVerifier(
+        bucket,
+        prefix,
+        Math.max(0, fileCount - refs.length),
+        files.filter((file) => file.storedBuildId === undefined),
+      ),
+      ...[...held].map(async ([origin, there]) =>
+        [origin, await storedArtifactVerifier(bucket, origin, there.length, there)] as const),
+    ]);
+    const verifiers = new Map(others);
     return (path, expected) => {
       const origin = paths.get(path);
       return (origin ? verifiers.get(origin)! : local)(path, expected);
@@ -322,7 +369,11 @@ export async function storedArtifactVerifier(
   const alone: StoredArtifactVerifier = (path, expected) =>
     verifyStoredArtifact(bucket, `${prefix}/${path}`, expected);
   if (fileCount <= STORED_ARTIFACT_LISTING_MIN_FILES) return alone;
-  const records = await listStoredArtifactRecords(bucket, prefix);
+  const records = await listStoredArtifactRecords(
+    bucket,
+    prefix,
+    files.map((file) => file.path),
+  );
   if (records === null) return alone;
   return async (path, expected) => {
     const record = records.get(path);
