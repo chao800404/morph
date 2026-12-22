@@ -579,8 +579,9 @@ async function installWithinDeadline(
    * checked against the manifest, the whole against its digest in the
    * container, unpacked in a directory of this attempt's own and only then
    * put in place (`publishInstalledSet`). Of two starts restoring one set,
-   * the second keeps the first one's. A restore that fails leaves what was
-   * there. Null when done.
+   * the second keeps the first one's, and one that fails leaves what was
+   * there. A build has its container to itself and a disk too small for two
+   * large sets, so there the old set goes first. Null when done.
    */
   const restore = async (
     store: ThemeDependencyArchiveStore,
@@ -615,6 +616,19 @@ async function installWithinDeadline(
         .catch(() => undefined);
     };
     try {
+      if (options.install) {
+        const cleared = await run(
+          `rm -rf ${root}/${INSTALLED_MARKER} ${root}/node_modules`,
+          60_000,
+          "/",
+        );
+        if (!succeeded(cleared)) {
+          return refuse(
+            "THEME_DEPS_RESTORE_FAILED",
+            `Could not clear ${root}: ${tail(cleared.stderr || "", 5)}`,
+          );
+        }
+      }
       if (options.pullArchive && store.partKey) {
         directory = `${root}/.pull-${crypto.randomUUID()}`;
         const pulled = await options.pullArchive({
@@ -856,9 +870,16 @@ async function installWithinDeadline(
     }
     const { own } = stored;
     let standing = stored.standing;
+    // Whether `node_modules` is still the set `own` was packed from: a
+    // restore that was tried clears it.
+    let ownSetHeld = true;
     let mayReplace = replaceEtag === null;
     for (;;) {
       if (standing.manifest?.attempt === own.attempt) {
+        if (!ownSetHeld) {
+          const refusal = await restore(store, own);
+          return refusal ? { refusal } : { refusal: null, replaced: true };
+        }
         options.addLog("info", `Theme dependency archive ${short} stored.`);
         // Recorded last: a set is this container's own only once its archive
         // is stored, so a build that follows a failed store installs and
@@ -878,7 +899,6 @@ async function installWithinDeadline(
         "info",
         `Another build stored the dependency archive ${short} first; this build uses that archive.`,
       );
-      // One that fails its check leaves the set `own` was packed from.
       const refusal = await restoreStored(store, standing);
       if (!refusal) return { refusal: null, replaced: true };
       if (!failedItsCheck(refusal) || !mayReplace) return { refusal };
@@ -886,6 +906,7 @@ async function installWithinDeadline(
         "warn",
         `That archive failed its check; replacing it with this build's own.`,
       );
+      ownSetHeld = false;
       mayReplace = false;
       try {
         standing = await store.writeManifest(installKey, own, {

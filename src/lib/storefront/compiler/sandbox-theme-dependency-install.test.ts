@@ -334,15 +334,17 @@ describe("a stored archive that fails its check", () => {
         store,
         addLog: logs().addLog,
       }),
-    ).toEqual({ ok: true, source: "installed" });
+    ).toEqual({ ok: true, source: "archive" });
     expect(writes).toBe(2);
     expect(ran(calls, /\bnpm ci\b/)).toHaveLength(1);
     const standing = store.manifests.get(INSTALL.installKey)!;
     expect(standing.sha256).toBe(sha(WHOLE));
-    // Its own set is still there after the bad archive was tried, so it is
-    // recorded as the one it stored, not unpacked again.
-    expect(ran(calls, /tar -xzf/)).toEqual([]);
-    expect(ran(calls, MARKED).at(-1)!.command).toContain(sha(WHOLE));
+    // Its own set went when the bad archive was tried, so it is unpacked
+    // again from the parts it stored. The disk never holds two sets.
+    expect(ran(calls, /tar -xzf/).at(-1)!.command).toContain(sha(WHOLE));
+    const cleared = calls.findIndex(({ command }) => /^rm -rf \S+\/\.morph-installed \S+\/node_modules$/.test(command));
+    expect(cleared).toBeGreaterThan(-1);
+    expect(cleared).toBeLessThan(calls.findIndex(({ command }) => /tar -xzf/.test(command)));
   });
 });
 
