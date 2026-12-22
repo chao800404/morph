@@ -95,6 +95,28 @@ describe("verifyRegisteredStaticPagesArtifact (Start native SSG R2 integrity)", 
     ).resolves.toBeUndefined();
   });
 
+  it("verifies a registered page whose bytes are referenced from an earlier immutable build", async () => {
+    const manifestJson = startSsgManifest();
+    manifestJson.files[1] = Object.assign({}, manifestJson.files[1]!, {
+      storedBuildId: "bld_origin",
+    });
+    const originPrefix = "storefronts/sf_1/themes/th_1/builds/bld_origin";
+    await expect(
+      verifyRegisteredStaticPagesArtifact({
+        bucket: r2({
+          [`${PREFIX}/manifest.json`]: JSON.stringify(manifestJson, null, 2),
+          [`${originPrefix}/runtime/client/about/index.html`]: ABOUT_HTML,
+        }),
+        build: {
+          id: "bld_1", storefrontId: "sf_1", themeId: "th_1",
+          sourceRevisionId: "rev_1", compilerId: "tanstack-start-native",
+          status: "succeeded", contentPublicationId: "pub_1",
+          contentDependency: "dependent", artifactPrefix: PREFIX, manifestJson,
+        },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it.each(["buildId", "storefrontId", "themeId", "sourceRevisionId", "compilerId"])(
     "refuses missing %s even if both copies of the manifest agree", async key => {
       const manifestJson = startSsgManifest({ [key]: undefined });

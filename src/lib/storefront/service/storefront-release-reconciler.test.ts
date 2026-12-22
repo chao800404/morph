@@ -1,12 +1,15 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   activateReleaseWithDeployment,
+  assertProductionCompatibilityFlags,
   DEPLOYMENT_RECORD_ATTEMPTS,
   deployReleaseArtifact,
   deployWithRecovery,
   recordDeploymentOrWarn,
 } from "./storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "./release-deployment-failure";
+import { THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG } from "./theme-worker-deployment-plan";
 import { UnavailableThemeWorkerDeployer } from "./theme-worker-deployer.types";
 import type { ReleaseReconcilerPorts } from "./storefront-release-reconciler";
 
@@ -1604,5 +1607,105 @@ describe("activating a sealed Astro site", () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+});
+
+describe("a Worker config stored by an earlier build", () => {
+  const PREFIX = "storefronts/sf_1/themes/th_1/builds/bld_2";
+  const ORIGIN_KEY =
+    "storefronts/sf_1/themes/th_1/builds/bld_1/runtime/server/wrangler.json";
+
+  /** Build 2 changed nothing in its config, so only build 1 holds the bytes. */
+  function referenced(config: unknown = WORKER_CONFIG, stored = JSON.stringify(config)) {
+    const recorded = JSON.stringify(config);
+    const bucket = {
+      get: vi.fn(async (key: string) => {
+        if (key !== ORIGIN_KEY) return null;
+        const bytes = new TextEncoder().encode(stored);
+        return {
+          size: bytes.byteLength,
+          text: async () => stored,
+          arrayBuffer: async () => bytes.buffer,
+        };
+      }),
+    } as any;
+    const build = {
+      id: "bld_2",
+      storefrontId: "sf_1",
+      status: "succeeded",
+      artifactPrefix: PREFIX,
+      manifestJson: {
+        ...manifest,
+        files: manifest.files.map((file) =>
+          file.path === "runtime/server/wrangler.json"
+            ? {
+                ...file,
+                sizeBytes: new TextEncoder().encode(recorded).byteLength,
+                sha256: createHash("sha256").update(recorded).digest("hex"),
+                storedBuildId: "bld_1",
+              }
+            : file,
+        ),
+      },
+    };
+    return { bucket, build };
+  }
+
+  it("deploys and activates a release whose config is a reference", async () => {
+    const { bucket, build } = referenced();
+    const release = {
+      releaseId: "rel_1",
+      r2Bucket: bucket,
+      ports: ports({ getBuild: async () => build }),
+    };
+    const deployed = await deployReleaseArtifact({ ...release, deployer: okDeployer() });
+    expect(deployed).toMatchObject({ success: true });
+    const activated = await activateReleaseWithDeployment({
+      ...release,
+      deployer: okDeployer(),
+      expectedActiveReleaseId: null,
+    });
+    expect(activated).toMatchObject({ success: true });
+  });
+
+  it("still refuses a forbidden compatibility flag before activation", async () => {
+    const { bucket, build } = referenced({
+      ...WORKER_CONFIG,
+      compatibility_flags: ["nodejs_compat", THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG],
+    });
+    const own = { get: async () => ({ text: async () => JSON.stringify({
+      ...WORKER_CONFIG,
+      compatibility_flags: ["nodejs_compat", THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG],
+    }) }) } as any;
+    // The same config, first as this build's own object, then referenced.
+    const refusal = await assertProductionCompatibilityFlags({
+      r2Bucket: own,
+      artifactPrefix: PREFIX,
+      manifestJson: manifest,
+    }).then(() => null, (error: Error) => error.message);
+    expect(refusal).not.toBeNull();
+    await expect(
+      assertProductionCompatibilityFlags({
+        r2Bucket: bucket,
+        artifactPrefix: PREFIX,
+        manifestJson: build.manifestJson,
+      }),
+    ).rejects.toThrow(refusal!);
+  });
+
+  it("refuses referenced bytes that are not the ones the manifest records", async () => {
+    const { bucket, build } = referenced(
+      WORKER_CONFIG,
+      JSON.stringify({ ...WORKER_CONFIG, main: "other.js" }),
+    );
+    const deployer = okDeployer();
+    const result = await deployReleaseArtifact({
+      releaseId: "rel_1",
+      r2Bucket: bucket,
+      deployer,
+      ports: ports({ getBuild: async () => build }),
+    });
+    expect(result).toMatchObject({ success: false, reason: "WORKER_CONFIG_UNREADABLE" });
+    expect(deployer.deploy).not.toHaveBeenCalled();
   });
 });

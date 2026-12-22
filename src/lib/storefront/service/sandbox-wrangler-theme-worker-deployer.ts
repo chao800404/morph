@@ -662,7 +662,11 @@ export class SandboxWranglerThemeWorkerDeployer implements ThemeWorkerDeployer {
       for (const module of request.plan.modules) {
         const bytes = await openArtifactForDeployment(
           r2Bucket,
-          `${request.artifactPrefix}/${module.artifactPath}`,
+          artifactStorageKey(
+            request.artifactPrefix,
+            module.artifactPath,
+            module.storedBuildId,
+          ),
         );
         if (!bytes) {
           return {

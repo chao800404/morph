@@ -1046,9 +1046,18 @@ function validateManifest(manifest: ThemeSourceRevisionManifest): void {
   }
 }
 
+/**
+ * `binaries: "reference"` carries a binary file as the digest and size the
+ * revision records, without fetching it. A Theme's media can be hundreds of
+ * MB, and no caller of a snapshot gets those bytes from it: whoever writes
+ * them loads them by digest (`readThemeBinaryFile`), where they are hashed,
+ * and holds them to the recorded size. `"verify"` also reads every one, for
+ * a revision about to become the workspace.
+ */
 async function materializeR2SourceRevision(
   revision: StorefrontThemeRevisionDTO,
   blobStore: ThemeSourceBlobStore,
+  binaries: "verify" | "reference" = "verify",
 ): Promise<StorefrontThemeRevisionDTO> {
   const manifest = revision.sourceManifest;
   if (!manifest) return revision;
@@ -1102,7 +1111,9 @@ async function materializeR2SourceRevision(
   let pendingBytes = 0;
   let cursor = 0;
   let failed = false;
-  const files = manifest.files;
+  const files = binaries === "verify"
+    ? manifest.files
+    : manifest.files.filter((file) => file.encoding !== "binary");
   function refill() {
     while (!failed && pending.size < 4 && cursor < files.length) {
       const file = files[cursor]!;
@@ -1131,6 +1142,17 @@ async function materializeR2SourceRevision(
   // Consume in manifest order, including errors, even when reads finish out of order.
   try {
     for (const file of manifest.files) {
+      if (binaries === "reference" && file.encoding === "binary") {
+        snapshot.push({
+          path: file.path,
+          encoding: "binary",
+          blobDigest: file.digest,
+          sizeBytes: file.sizeBytes,
+          mimeType: file.mimeType,
+          isEntry: file.isEntry,
+        });
+        continue;
+      }
       while (!read.has(file.digest)) {
         refill();
         await Promise.race(pending.values());
@@ -1292,7 +1314,7 @@ export function createD1ThemeRevisionStore(
           "R2_BUCKET_UNAVAILABLE: This source revision references immutable R2 blobs, but the source blob storage binding is not configured.",
         );
       }
-      return materializeR2SourceRevision(revision, blobStore);
+      return materializeR2SourceRevision(revision, blobStore, "reference");
     },
     async readRevisionTextFile(storefrontId, themeId, revisionId, path) {
       const revision = await storefrontThemeBuildDal.getRevision(

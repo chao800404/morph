@@ -3052,6 +3052,13 @@ export class CloudflareSandboxVitePreviewServer {
               store: this.dependencyArchiveStore,
               addLog: (_level, message) => addLog(message),
               link: false,
+              onTimings: (timings) => {
+                console.info(JSON.stringify({
+                  scope: "storefront.theme.preview.dependencies.timings",
+                  previewId: input.previewId,
+                  ...timings,
+                }));
+              },
             },
           ).finally(() => {
             dependencyRestoreMs = Date.now() - restoreStartedAt;
@@ -3107,6 +3114,13 @@ export class CloudflareSandboxVitePreviewServer {
               store: this.dependencyArchiveStore,
               addLog: (_level, message) => addLog(message),
               link: false,
+              onTimings: (timings) => {
+                console.info(JSON.stringify({
+                  scope: "storefront.theme.preview.dependencies.timings",
+                  previewId: input.previewId,
+                  ...timings,
+                }));
+              },
             },
           );
           if (!restored.ok) {

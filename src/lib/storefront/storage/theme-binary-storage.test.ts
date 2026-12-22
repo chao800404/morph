@@ -849,6 +849,39 @@ describe("revisions of a workspace with binary files", () => {
     }
   });
 
+  it("reads no binary bytes for a caller that only carries them by reference", async () => {
+    seedSource();
+    const hero = png(40);
+    await upload("public/images/a.png", hero);
+    await upload("public/images/b.png", png(40, 3), generation());
+    await revisionOfWorkspace();
+    const gets: string[] = [];
+    const store = (corruptText = false) =>
+      createD1ThemeRevisionStore({
+        blobStore: {
+          putImmutable: async () => {},
+          getImmutable: async (digest: string) => {
+            gets.push(digest);
+            const bytes = r2.objects.get(`theme-source/${digest}`) ?? null;
+            return corruptText && bytes ? new Uint8Array([0xff]) : bytes;
+          },
+        },
+      });
+    const full = await store().materializeRevisionByNumber(
+      STORE, THEME, latestRevisionNumber(),
+    );
+    expect(gets).toHaveLength(3);
+    gets.length = 0;
+    // The same snapshot. The bytes are checked by whoever loads them.
+    expect((await store().materializeRevision(STORE, THEME, full.id)).snapshot)
+      .toEqual(full.snapshot);
+    expect(gets).toHaveLength(1);
+    expect(gets).not.toContain(sha256(hero));
+    // Text is what the caller is handed, so text is still checked here.
+    await expect(store(true).materializeRevision(STORE, THEME, full.id))
+      .rejects.toThrow(/SOURCE_BLOB_/);
+  });
+
   it("reads a large object on its own and leaves the snapshot in manifest order", async () => {
     seedSource();
     await upload("public/images/a.png", png(4 * 1024 * 1024), generation());

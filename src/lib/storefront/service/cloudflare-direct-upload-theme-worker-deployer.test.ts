@@ -536,6 +536,50 @@ describe("verifyCandidateVersionBindings (identity check)", () => {
   });
 });
 
+it("reads referenced Worker modules and client assets from their immutable origin build", async () => {
+  const cf = createStatefulMockCloudflare();
+  const server = toBytes("export default { fetch() { return new Response('origin'); } };");
+  const client = toBytes("console.log('origin asset');");
+  const files = [
+    { path: "runtime/server/index.js", contentType: "application/javascript", bytes: server },
+    { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: client },
+  ];
+  const manifest = makeManifest("bld-next", files);
+  manifest.files = manifest.files.map((file) => ({ ...file, storedBuildId: "bld-origin" }));
+  const plan = makePlan({
+    modules: [{ modulePath: "index.js", artifactPath: "runtime/server/index.js",
+      contentType: "application/javascript", storedBuildId: "bld-origin" }],
+    assets: [{ servedPath: "/assets/app.js", artifactPath: "runtime/client/assets/app.js",
+      contentType: "application/javascript", storedBuildId: "bld-origin" }],
+  });
+  const originPrefix = "storefronts/sf-1/themes/th-1/builds/bld-origin";
+  const r2 = makeR2({
+    [`${originPrefix}/runtime/server/index.js`]: server,
+    [`${originPrefix}/runtime/client/assets/app.js`]: client,
+  });
+  const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+    r2Bucket: r2.bucket,
+    credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+    fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+  });
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const result = await deployer.deploy({
+      plan, manifest, artifactPrefix: PREFIX,
+      storefrontId: "sf-1", releaseId: "rel-ref", themeBuildId: "bld-next",
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(r2.getCalls).toContain(`${originPrefix}/runtime/server/index.js`);
+    expect(r2.getCalls).toContain(`${originPrefix}/runtime/client/assets/app.js`);
+    expect(r2.getCalls).not.toContain(`${PREFIX}/runtime/server/index.js`);
+    expect(cf.state.versions.get(result.deploymentId!)?.modules.get("index.js"))
+      .toBe(new TextDecoder().decode(server));
+  } finally {
+    info.mockRestore();
+  }
+});
+
 describe("CloudflareDirectUploadThemeWorkerDeployer stateful lifecycle (all 7 scenarios)", () => {
   it("handles first deploy on empty service, repeat (0 R2 reads), single-file edit, delete, same bytes/diff MIME, rollback without retired secret, and cache eviction", async () => {
     const cf = createStatefulMockCloudflare();

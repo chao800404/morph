@@ -53,6 +53,26 @@ describe("readBuildPreviewArtifact", () => {
     ).toBe("body{color:red}");
   });
 
+  it("previews a build whose unchanged files an earlier build stored", async () => {
+    const { build, r2Bucket, objects, prefix } = fixtureBuild();
+    const origin = prefix.replace(/[^/]+$/, "bld_origin");
+    const manifest = build.manifestJson as {
+      files: Array<{ path: string; storedBuildId?: string }>;
+    };
+    for (const file of manifest.files) {
+      const bytes = objects.get(`${prefix}/${file.path}`);
+      if (bytes === undefined) continue;
+      objects.set(`${origin}/${file.path}`, bytes);
+      objects.delete(`${prefix}/${file.path}`);
+      file.storedBuildId = "bld_origin";
+    }
+    const result = await readBuildPreviewArtifact({ build, r2Bucket });
+    if (!result.ok) throw new Error(result.message);
+    expect(
+      text(await readStoredArtifactBody(await result.artifact.assets[0]!.open())),
+    ).toBe("body{color:red}");
+  });
+
   it("drops the author's name and variables, as a deployment does", async () => {
     const { build, r2Bucket } = fixtureBuild();
     const result = await readBuildPreviewArtifact({ build, r2Bucket });

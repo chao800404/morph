@@ -1231,7 +1231,11 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         r2Reads += 1;
         const loaded = await readArtifactBytes(
           r2Bucket,
-          `${request.artifactPrefix}/${module.artifactPath}`,
+          artifactStorageKey(
+            request.artifactPrefix,
+            module.artifactPath,
+            module.storedBuildId,
+          ),
           hint.sizeBytes,
         );
         if (!loaded) {

@@ -4,7 +4,12 @@ import {
   verifyStaticAstroRelease,
   type StaticActivation,
 } from "./astro-static-release";
+import { artifactStorageKey } from "../compiler/artifact-storage-key.mjs";
 import type { R2BucketLike } from "../compiler/cloudflare-r2-theme-build-artifact-store";
+import {
+  openStoredArtifact,
+  readStoredArtifactBody,
+} from "../compiler/stored-artifact-object";
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import { readRegisteredStaticPages } from "../compiler/theme-static-page-reader";
 import {
@@ -271,6 +276,8 @@ export function staticPagesContentMismatch(
 export async function assertProductionCompatibilityFlags(args: {
   r2Bucket: R2BucketLike | undefined;
   artifactPrefix: string;
+  /** The build's manifest, when `build` is not given. */
+  manifestJson?: unknown;
   build?: Parameters<typeof verifyRegisteredStaticPagesArtifact>[0]["build"];
 }): Promise<void> {
   if (args.build) {
@@ -282,6 +289,7 @@ export async function assertProductionCompatibilityFlags(args: {
   const workerConfig = await readGeneratedWorkerConfig(
     args.r2Bucket,
     args.artifactPrefix,
+    args.build?.manifestJson ?? args.manifestJson,
   );
   if (workerConfig === null) return;
   const conflict = productionCompatibilityFlagConflict(workerConfig);
@@ -384,11 +392,37 @@ async function syncMappedRouteStatesOrWarn(
   }
 }
 
+/**
+ * The Worker config a build recorded. An unchanged config is stored by the
+ * earlier build its manifest names, so the manifest is required: without it
+ * such a build would look like one that has no config. Bytes read from
+ * another build's prefix are used only when they are the recorded ones.
+ */
 export async function readGeneratedWorkerConfig(
   r2Bucket: R2BucketLike | undefined,
   artifactPrefix: string,
+  manifestJson: unknown,
 ): Promise<unknown | null> {
   if (!r2Bucket) return null;
+  const files = (manifestJson as Partial<CanonicalThemeBuildManifest> | null | undefined)
+    ?.files;
+  const recorded = Array.isArray(files)
+    ? files.find((file) => file?.path === GENERATED_WORKER_CONFIG_PATH)
+    : undefined;
+  if (recorded?.storedBuildId !== undefined) {
+    try {
+      const opened = await openStoredArtifact(
+        r2Bucket,
+        artifactStorageKey(artifactPrefix, recorded.path, recorded.storedBuildId),
+        recorded,
+      );
+      return opened.ok
+        ? JSON.parse(new TextDecoder().decode(await readStoredArtifactBody(opened.body)))
+        : null;
+    } catch {
+      return null;
+    }
+  }
   const object = await r2Bucket.get(
     `${artifactPrefix}/${GENERATED_WORKER_CONFIG_PATH}`,
   );
@@ -599,6 +633,7 @@ export async function deployReleaseArtifact(args: {
   const workerConfig = await readGeneratedWorkerConfig(
     args.r2Bucket,
     build.artifactPrefix,
+    build.manifestJson,
   );
   if (workerConfig === null) {
     return {
@@ -956,6 +991,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
   const workerConfig = await readGeneratedWorkerConfig(
     args.r2Bucket,
     build.artifactPrefix,
+    build.manifestJson,
   );
   if (workerConfig === null) {
     return {
