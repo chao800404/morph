@@ -27139,6 +27139,15 @@ export function VisualEditorShell({
                   />
                   ) : null,
                 ]}
+                {/* A pointer moved over the page is the page's to hear, not the
+                    editor's. Over a paused one it is the author coming back. */}
+                {heldFrameShown && isPreviewPaused ? (
+                  <div
+                    aria-hidden="true"
+                    data-testid="preview-held-shield"
+                    className="absolute inset-0 z-10"
+                  />
+                ) : null}
                 {previewUrl || heldFrameShown ? null : activeTemplate ? (
                   <div className="size-full bg-muted/20" aria-hidden="true" />
                 ) : (
