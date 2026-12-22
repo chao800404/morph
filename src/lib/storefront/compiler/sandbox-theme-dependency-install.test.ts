@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("cloudflare:workers", () => ({ env: {} }));
@@ -131,12 +132,12 @@ const restoredPart = (written: Map<string, Uint8Array>, name: string) =>
 const ran = (calls: Call[], pattern: RegExp) =>
   calls.filter((call) => pattern.test(call.command));
 
-function storedArchive() {
+function storedArchive(format: 1 | 2 = 2) {
   const store = memoryDependencyArchiveStore();
   store.parts.set(`${INSTALL.installKey}/0`, PART_A);
   store.parts.set(`${INSTALL.installKey}/1`, PART_B);
   store.manifests.set(INSTALL.installKey, {
-    format: 1,
+    format,
     installKey: INSTALL.installKey,
     sha256: sha(WHOLE),
     sizeBytes: WHOLE.byteLength,
@@ -229,7 +230,7 @@ describe("a stored archive that fails its check", () => {
     const store = storedArchive();
     let unpacks = 0;
     const { session, calls } = standIn((command) => {
-      if (!command.includes("tar -xzf")) return null;
+      if (!command.includes("tar -x")) return null;
       unpacks += 1;
       return { exitCode: 41, stderr: "MORPH_ARCHIVE_DIGEST_MISMATCH" };
     });
@@ -341,10 +342,10 @@ describe("a stored archive that fails its check", () => {
     expect(standing.sha256).toBe(sha(WHOLE));
     // Its own set went when the bad archive was tried, so it is unpacked
     // again from the parts it stored. The disk never holds two sets.
-    expect(ran(calls, /tar -xzf/).at(-1)!.command).toContain(sha(WHOLE));
+    expect(ran(calls, /tar -x/).at(-1)!.command).toContain(sha(WHOLE));
     const cleared = calls.findIndex(({ command }) => /^rm -rf \S+\/\.morph-installed \S+\/node_modules$/.test(command));
     expect(cleared).toBeGreaterThan(-1);
-    expect(cleared).toBeLessThan(calls.findIndex(({ command }) => /tar -xzf/.test(command)));
+    expect(cleared).toBeLessThan(calls.findIndex(({ command }) => /tar -x/.test(command)));
   });
 });
 
@@ -476,7 +477,7 @@ describe("installing a Theme's packages in a build container", () => {
       `${INSTALL.installKey}/${attempt}/1`,
     ]);
     expect(store.manifests.get(INSTALL.installKey)).toEqual({
-      format: 1,
+      format: 2,
       installKey: INSTALL.installKey,
       attempt,
       sha256: sha(WHOLE),
@@ -770,7 +771,7 @@ describe("installing a Theme's packages in a build container", () => {
         }),
       ).toEqual({ ok: true, source: "archive" });
       expect(ran(calls, /split -b|\bnpm ci\b/)).toEqual([]);
-      const unpack = ran(calls, /tar -xzf/);
+      const unpack = ran(calls, /tar -x/);
       expect(unpack).toHaveLength(1);
       expect(unpack[0]!.command).toContain(sha(WHOLE));
       expect(restoredPart(written, "part-00000")).toEqual(PART_A);
@@ -825,7 +826,7 @@ describe("installing a Theme's packages in a build container", () => {
       // archive that stands: restored into its container, digest checked.
       expect(secondResult).toEqual({ ok: true, source: "installed" });
       expect(firstResult).toEqual({ ok: true, source: "archive" });
-      const unpack = ran(first.calls, /tar -xzf/);
+      const unpack = ran(first.calls, /tar -x/);
       expect(unpack).toHaveLength(1);
       expect(unpack[0]!.command).toContain(sha(OTHER_WHOLE));
       expect(restoredPart(first.written, "part-00000")).toEqual(OTHER_A);
@@ -846,6 +847,84 @@ describe("installing a Theme's packages in a build container", () => {
         }),
       ).toEqual({ ok: true, source: "archive" });
       expect(restoredPart(later.written, "part-00001")).toEqual(OTHER_B);
+    });
+  });
+
+  describe("a set stored before archives were zstd", () => {
+    const install = (
+      store: ReturnType<typeof storedArchive>,
+      container = standIn(undefined, [NEW_A, NEW_B]),
+      options: Partial<Parameters<typeof installThemeDependencies>[2]> = {},
+    ) =>
+      installThemeDependencies(container.session, INSTALL, {
+        install: true,
+        store,
+        addLog: logs().addLog,
+        ...options,
+      });
+    const NEW_A = new Uint8Array(Buffer.from("zstd-part-a"));
+    const NEW_B = new Uint8Array(Buffer.from("zstd-part-b"));
+    const NEW_WHOLE = new Uint8Array(Buffer.concat([NEW_A, NEW_B]));
+
+    it("is unpacked as gzip, and stored again as zstd by the build that restored it", async () => {
+      const store = storedArchive(1);
+      const container = standIn(undefined, [NEW_A, NEW_B]);
+      expect(await install(store, container)).toEqual({ ok: true, source: "archive" });
+      expect(ran(container.calls, /tar -x/)[0]!.command).toContain("tar -xzf");
+      expect(ran(container.calls, /\bnpm ci\b/)).toEqual([]);
+      const standing = store.manifests.get(INSTALL.installKey)!;
+      expect(standing).toMatchObject({ format: 2, sha256: sha(NEW_WHOLE) });
+      expect(ran(container.calls, MARKED).at(-1)!.command).toContain(sha(NEW_WHOLE));
+      // Once: the next build finds nothing to store again.
+      const later = standIn();
+      expect(await install(store, later)).toEqual({ ok: true, source: "archive" });
+      expect(ran(later.calls, /split -b/)).toEqual([]);
+      expect(ran(later.calls, /tar -x/)[0]!.command).not.toContain("tar -xzf");
+    });
+
+    it("keeps its archive, and the build goes on, when it cannot be stored again", async () => {
+      const store = storedArchive(1);
+      const container = standIn((command) =>
+        command.includes("split -b") ? { exitCode: 1, stderr: "no space" } : null,
+      );
+      expect(await install(store, container)).toEqual({ ok: true, source: "archive" });
+      expect(store.manifests.get(INSTALL.installKey)).toMatchObject({
+        format: 1,
+        sha256: sha(WHOLE),
+      });
+      expect(ran(container.calls, MARKED).at(-1)!.command).toContain(sha(WHOLE));
+    });
+
+    it("leaves what another build stored meanwhile", async () => {
+      const store = storedArchive(1);
+      const writeManifest = store.writeManifest.bind(store);
+      store.writeManifest = async (key, manifest, replace) => {
+        store.manifests.set(key, { ...manifest, attempt: "99999999-9999-4999-8999-999999999999" });
+        store.writeManifest = writeManifest;
+        return writeManifest(key, manifest, replace && { etag: "gone" });
+      };
+      const container = standIn(undefined, [NEW_A, NEW_B]);
+      expect(await install(store, container)).toEqual({ ok: true, source: "archive" });
+      expect(store.manifests.get(INSTALL.installKey)!.attempt).toBe(
+        "99999999-9999-4999-8999-999999999999",
+      );
+      expect(ran(container.calls, MARKED).at(-1)!.command).toContain(sha(WHOLE));
+    });
+
+    it("is not stored again by a Live Preview, nor by a build short of time", async () => {
+      for (const options of [
+        { install: false, link: false },
+        { deadline: themeBuildDeadline(Date.now() + 5 * 60_000) },
+      ]) {
+        const store = storedArchive(1);
+        const container = standIn();
+        expect(await install(store, container, options)).toEqual({
+          ok: true,
+          source: "archive",
+        });
+        expect(ran(container.calls, /split -b/)).toEqual([]);
+        expect(store.manifests.get(INSTALL.installKey)!.format).toBe(1);
+      }
     });
   });
 
@@ -873,12 +952,12 @@ describe("a container without a network gets the set the build side produced", (
     expect(result).toEqual({ ok: true, source: "archive" });
     expect(restoredPart(written, "part-00000")).toEqual(PART_A);
     expect(restoredPart(written, "part-00001")).toEqual(PART_B);
-    const unpack = ran(calls, /tar -xzf/);
+    const unpack = ran(calls, /tar -x/);
     expect(unpack).toHaveLength(1);
     // The whole archive is checked in the container before it is unpacked.
     expect(unpack[0]!.command).toContain(sha(WHOLE));
     expect(unpack[0]!.command.indexOf("sha256sum")).toBeLessThan(
-      unpack[0]!.command.indexOf("tar -xzf"),
+      unpack[0]!.command.indexOf("createZstdDecompress"),
     );
     expect(ran(calls, /\bnpm\b/)).toEqual([]);
     // The caller links the workspace itself.
@@ -913,13 +992,13 @@ describe("a container without a network gets the set the build side produced", (
       ok: false,
       code: "THEME_DEPS_INTEGRITY_MISMATCH",
     });
-    expect(ran(calls, /tar -xzf/)).toEqual([]);
+    expect(ran(calls, /tar -x/)).toEqual([]);
     expect(ran(calls, /ln -s/)).toEqual([]);
   });
 
   it("refuses an archive the container did not receive whole", async () => {
     const { session, calls } = standIn((command) =>
-      command.includes("tar -xzf")
+      command.includes("tar -x")
         ? { exitCode: 41, stderr: "MORPH_ARCHIVE_DIGEST_MISMATCH" }
         : null,
     );
@@ -968,8 +1047,8 @@ describe("a dependency archive's parts", () => {
 
   it("are cut from tar's own output, so the whole archive is never a file beside them", () => {
     const command = packThemeDependencyArchiveCommand();
-    expect(command).toMatch(/\{ tar -czf - node_modules .*\} \| split -b/);
-    expect(command).not.toMatch(/tar -czf \.archive\.tgz|> ?\.archive\.tgz/);
+    expect(command).toMatch(/\{ tar -cf - node_modules .*\} \| \{ node .*\} \| split -b/);
+    expect(command).not.toMatch(/> ?\.archive( |;|$)/);
   });
 
   it("of an archive stored in larger parts are written in pieces no write exceeds, in the part's place", async () => {
@@ -1011,7 +1090,7 @@ describe("a dependency archive's parts", () => {
     expect(
       sha(new Uint8Array(Buffer.concat(parts.map(([, bytes]) => bytes)))),
     ).toBe(sha(whole));
-    const unpack = ran(calls, /tar -xzf/);
+    const unpack = ran(calls, /tar -x/);
     expect(unpack).toHaveLength(1);
     expect(unpack[0]!.command).toContain("LC_ALL=C");
     expect(unpack[0]!.command).toContain(sha(whole));
@@ -1054,7 +1133,7 @@ describe("a dependency archive's parts", () => {
         link: false,
       }),
     ).toMatchObject({ ok: true, source: "archive" });
-    expect(ran(restoring.calls, /tar -xzf/)).toHaveLength(1);
+    expect(ran(restoring.calls, /tar -x/)).toHaveLength(1);
     check(restoring.calls);
   });
 
@@ -1122,7 +1201,9 @@ describe("a dependency archive's parts", () => {
         );
         for (const part of bytes) expect(part.byteLength).toBeLessThanOrEqual(4096);
         mkdirSync(join(dir, "out"));
-        execFileSync("tar", ["-xzf", "-", "-C", join(dir, "out")], { input: whole });
+        execFileSync("tar", ["-xf", "-", "-C", join(dir, "out")], {
+          input: zstdDecompressSync(whole),
+        });
         expect(
           readFileSync(join(dir, "out/node_modules/pkg/index.bin")).equals(body),
         ).toBe(true);
@@ -1599,11 +1680,11 @@ describe("concurrent dependency archive restore", () => {
     expect(maxInFlight).toBeGreaterThan(1);
     expect(maxInFlight).toBeLessThanOrEqual(3);
     expect(written.size).toBe(6);
-    const unpackCall = calls.find((c) => c.command.includes("tar -xzf"));
+    const unpackCall = calls.find((c) => c.command.includes("tar -x"));
     expect(unpackCall).toBeDefined();
-    expect(unpackCall!.command).toContain("tee .archive.tgz | sha256sum");
+    expect(unpackCall!.command).toContain("tee .archive | sha256sum");
     expect(unpackCall!.command.indexOf(sha(whole))).toBeLessThan(
-      unpackCall!.command.indexOf("tar -xzf .archive.tgz"),
+      unpackCall!.command.indexOf("tar -xzf .archive;"),
     );
   });
 
@@ -1644,7 +1725,7 @@ describe("concurrent dependency archive restore", () => {
       ok: false,
       code: "THEME_DEPS_INTEGRITY_MISMATCH",
     });
-    expect(calls.some((c) => c.command.includes("tar -xzf"))).toBe(false);
+    expect(calls.some((c) => c.command.includes("tar -x"))).toBe(false);
   });
 
   it("reports which dependency source was used and where restore time went", async () => {

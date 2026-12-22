@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gzipSync, zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   pullSandboxFiles,
@@ -125,15 +126,17 @@ describe("the container's own file reads", () => {
     expect(result.stderr).not.toContain("b".repeat(64));
   });
 
-  const archive = (count = 2) => {
+  const archive = (count = 2, compression: "gzip" | "zstd" = "gzip") => {
     const source = path.join(root, "source");
     mkdirSync(path.join(source, "node_modules/p"), { recursive: true });
     writeFileSync(path.join(source, "node_modules/p/index.js"), Buffer.alloc(300_000, "x"));
-    const whole = execFileSync("tar", ["-czf", "-", "-C", source, "node_modules"]);
+    const tar = execFileSync("tar", ["-cf", "-", "-C", source, "node_modules"]);
+    const whole = compression === "zstd" ? zstdCompressSync(tar) : gzipSync(tar);
     const at = Math.ceil(whole.length / count);
     bodies = Array.from({ length: count }, (_, i) => whole.subarray(i * at, (i + 1) * at));
     return {
       directory: path.join(root, "unpacked"),
+      compression,
       sha256: sha256(whole),
       parts: bodies.map((bytes, index) => ({
         index,
@@ -143,8 +146,8 @@ describe("the container's own file reads", () => {
     };
   };
 
-  it("unpacks an archive from its parts, in order", async () => {
-    const plan = archive();
+  it.each(["gzip", "zstd"] as const)("unpacks a %s archive from its parts, in order", async (compression) => {
+    const plan = archive(7, compression);
     expect(await run({ archive: plan })).toMatchObject({ code: 0 });
     expect(
       readFileSync(path.join(plan.directory, "node_modules/p/index.js")).length,
@@ -175,6 +178,19 @@ describe("the container's own file reads", () => {
     expect((await run({ archive: plan }, TOKEN, env)).stderr).toContain("MORPH_PULL_TAR_2");
   });
 
+  it("fails a zstd archive that ends early or is not one, with its digests right", async () => {
+    const plan = archive(1, "zstd");
+    for (const bytes of [bodies[0]!.subarray(0, -20), Buffer.from("not an archive")]) {
+      bodies = [bytes];
+      const part = { index: 0, sizeBytes: bytes.length, sha256: sha256(bytes) };
+      const result = await run({
+        archive: { ...plan, sha256: part.sha256, parts: [part] },
+      });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("MORPH_PULL_TAR_");
+    }
+  });
+
   it("says how long it waited for reads and for the unpacking", async () => {
     const result = await run({ archive: archive() });
     expect(JSON.parse(result.stdout)).toEqual({
@@ -199,6 +215,7 @@ describe("pullSandboxFiles", () => {
     files: [{ key: "theme-source/k", path: "/tmp/stage/a", sizeBytes: 3, sha256: "1".repeat(64) }],
     archive: {
       directory: "/opt/x",
+      compression: "zstd" as const,
       sha256: "2".repeat(64),
       parts: [{ key: "theme-deps/p", sizeBytes: 4, sha256: "3".repeat(64) }],
     },
@@ -232,6 +249,7 @@ describe("pullSandboxFiles", () => {
       files: [{ index: 0, path: "/tmp/stage/a", sizeBytes: 3, sha256: "1".repeat(64) }],
       archive: {
         directory: "/opt/x",
+        compression: "zstd",
         sha256: "2".repeat(64),
         parts: [{ index: 1, sizeBytes: 4, sha256: "3".repeat(64) }],
       },
