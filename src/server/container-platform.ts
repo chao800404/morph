@@ -25,6 +25,7 @@ export type ContainerStart = ContainerImageSource &
   }>;
 
 export type ContainerExecProcess = Readonly<{
+  kill?(signal?: number): void;
   output(): Promise<
     Readonly<{ stdout: ArrayBuffer; stderr: ArrayBuffer; exitCode: number }>
   >;

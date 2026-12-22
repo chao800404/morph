@@ -535,6 +535,58 @@ describe("stopping a container nobody uses", () => {
   });
 });
 
+describe("a command that never answers", () => {
+  // Seen in CI on 2026-12-23: `cat` of a 1 MB file stopped half way and ended
+  // only when the request behind it was given up, 48 and 118 seconds later.
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const never = () => new Promise<Ran>(() => {});
+
+  it("is asked once more, and answers", async () => {
+    const { container, object } = setUp({ running: true });
+    let asked = 0;
+    container.answer = () => (++asked === 1 ? never() : { stdout: "held" });
+    const read = object.readFile("/tmp/file");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await expect(read).resolves.toEqual({ content: "held" });
+    expect(container.commands).toHaveLength(2);
+  });
+
+  it("fails the caller when it stalls again, instead of holding it", async () => {
+    const { container, object } = setUp({ running: true });
+    container.answer = never;
+    const written = object.writeFile("/tmp/file", "text").catch(String);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await written).toContain("did not answer");
+    expect(container.commands).toHaveLength(2);
+  });
+
+  it("is never started twice when it starts a process", async () => {
+    const { container, object } = setUp({ running: true });
+    container.answer = never;
+    const started = object.startProcess("vite").catch(String);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await started).toContain("did not answer");
+    expect(container.commands).toHaveLength(1);
+  });
+
+  it("ends soon after the time its caller gave it", async () => {
+    const { container, object } = setUp({ running: true });
+    container.answer = never;
+    const ran = object.exec("true", { timeout: 60_000 }).catch(String);
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(await ran).toContain("did not answer");
+    expect(container.commands).toHaveLength(1);
+  });
+
+  it("is not repeated for a command that failed", async () => {
+    const { container, object } = setUp({ running: true });
+    container.answer = () => ({ exitCode: 1, stderr: "no such file" });
+    await expect(object.readFile("/tmp/file")).rejects.toThrow("no such file");
+    expect(container.commands).toHaveLength(1);
+  });
+});
+
 describe("a container's exposed port", () => {
   const request = (token: string, headers: Record<string, string> = {}) =>
     new Request("https://preview.example/a/b?c=1", {

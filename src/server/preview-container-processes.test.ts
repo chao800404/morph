@@ -77,8 +77,14 @@ describe.runIf(linux)(
       const mark = `31.${process.pid}`;
       const id = start(`sh -c 'true && exec sleep ${mark}'`);
       const named = () =>
-        run(["ps", "-eo", "args="]).stdout.split("\n").filter((line) => line.includes(mark));
-      for (let tries = 0; tries < 50 && !named().includes(`sleep ${mark}`); tries += 1) {
+        run(["ps", "-eo", "args="])
+          .stdout.split("\n")
+          .filter((line) => line.includes(mark));
+      for (
+        let tries = 0;
+        tries < 50 && !named().includes(`sleep ${mark}`);
+        tries += 1
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       expect(named()).toEqual([`sleep ${mark}`]);

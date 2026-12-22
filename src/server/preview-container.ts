@@ -25,7 +25,11 @@ import {
   PREVIEW_CONTAINER_TOKEN_HEADER,
 } from "@/lib/storefront/service/preview-container-address";
 import { refusePreviewEgress } from "@/lib/storefront/service/preview-egress-policy";
-import type { ContainerStart, PlatformContainer } from "./container-platform";
+import type {
+  ContainerExecProcess,
+  ContainerStart,
+  PlatformContainer,
+} from "./container-platform";
 import {
   killProcessCommand,
   listProcessesCommand,
@@ -71,6 +75,12 @@ const IDLE_CHECK_MS = 60_000;
 const INACTIVITY_MARGIN_MS = 5 * 60_000;
 const SNAPSHOT_JOB_LIMIT_MS = 10 * 60_000;
 const PORT_WAIT_LIMIT_S = 600;
+/** Far more than reading, writing or listing files takes. */
+const FILE_COMMAND_LIMIT_MS = 15_000;
+/** `startProcess` waits up to ten seconds for the process's id. */
+const PROCESS_START_LIMIT_MS = 30_000;
+/** What a command's own time limit is given on top to end and answer in. */
+const COMMAND_ANSWER_MARGIN_MS = 15_000;
 
 const RUNTIME = "morph:container-runtime";
 const PORTS = "morph:container-ports";
@@ -116,6 +126,9 @@ function log(action: string, fields: Record<string, unknown>): void {
     }),
   );
 }
+
+/** The runtime has not answered; what the command did is not known. */
+class CommandStalledError extends Error {}
 
 function plain(body: string, status: number): Response {
   return new Response(body, {
@@ -552,33 +565,84 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
 
   // --- commands and files ----------------------------------------------
 
+  /**
+   * One command and all it wrote. The runtime can stop handing its output on
+   * and then answers only once the request is given up, so whoever knows how
+   * long a command may take says so.
+   */
   private async run(
     argv: string[],
     options: Readonly<{
       cwd?: string;
       env?: Record<string, string>;
       input?: Uint8Array;
+      limitMs?: number;
     }> = {},
   ): Promise<{ exitCode: number; stdout: ArrayBuffer; stderr: ArrayBuffer }> {
-    const { input, env, ...rest } = options;
-    const process = await this.container.exec(argv, {
-      ...rest,
-      env: { ...CONTAINER_ENV, ...env },
-      ...(input
-        ? { stdin: new Blob([input as Uint8Array<ArrayBuffer>]).stream() }
-        : {}),
-    });
-    const { exitCode, stdout, stderr } = await process.output();
-    return { exitCode, stdout, stderr };
+    const { input, env, limitMs, ...rest } = options;
+    let process: ContainerExecProcess | undefined;
+    const answered = (async () => {
+      process = await this.container.exec(argv, {
+        ...rest,
+        env: { ...CONTAINER_ENV, ...env },
+        ...(input
+          ? { stdin: new Blob([input as Uint8Array<ArrayBuffer>]).stream() }
+          : {}),
+      });
+      const { exitCode, stdout, stderr } = await process.output();
+      return { exitCode, stdout, stderr };
+    })();
+    if (limitMs === undefined) return answered;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        answered,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            answered.catch(() => undefined);
+            try {
+              process?.kill?.(9);
+            } catch {
+              // It ended after all; its answer is no longer waited for.
+            }
+            // The script only: every value it is given is an argument.
+            const script = (argv[0] === "bash" ? argv[2]! : argv[0]!).slice(
+              0,
+              60,
+            );
+            log("command-stalled", { script, limitMs });
+            reject(
+              new CommandStalledError(
+                `a container command did not answer within ${limitMs / 1000} s`,
+              ),
+            );
+          }, limitMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  /** A command that must succeed. */
+  /**
+   * A command that must succeed. One that stalled is run once more, unless
+   * it is `once`: the others leave the same behind however often they run.
+   */
   private async must(
     argv: string[],
-    options?: Parameters<PreviewContainer["run"]>[1],
+    {
+      once = false,
+      limitMs = FILE_COMMAND_LIMIT_MS,
+      ...options
+    }: Parameters<PreviewContainer["run"]>[1] & { once?: boolean } = {},
   ): Promise<ArrayBuffer> {
     await this.ensureStarted();
-    const ran = await this.run(argv, options);
+    const attempt = () => this.run(argv, { ...options, limitMs });
+    const ran = await attempt().catch((error: unknown) => {
+      if (once || !(error instanceof CommandStalledError)) throw error;
+      return attempt();
+    });
     if (ran.exitCode !== 0) {
       throw new Error(
         text(ran.stderr).trim().slice(0, 500) ||
@@ -603,7 +667,11 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
         "-c",
         command,
       ],
-      { cwd: options.cwd ?? WORKSPACE, env: options.env },
+      {
+        cwd: options.cwd ?? WORKSPACE,
+        env: options.env,
+        ...(limitMs ? { limitMs: limitMs + COMMAND_ANSWER_MARGIN_MS } : {}),
+      },
     );
     this.markActivity();
     return {
@@ -701,6 +769,8 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
     await this.must(startProcessCommand(id, command), {
       cwd: options.cwd ?? WORKSPACE,
       env: options.env,
+      limitMs: PROCESS_START_LIMIT_MS,
+      once: true,
     });
     return id;
   }
@@ -735,6 +805,7 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
         ...options,
         timeoutSeconds: PORT_WAIT_LIMIT_S,
       }),
+      { limitMs: PORT_WAIT_LIMIT_S * 1000 + COMMAND_ANSWER_MARGIN_MS },
     );
     if (exitCode === 0) return;
     throw new Error(
