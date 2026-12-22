@@ -1786,6 +1786,8 @@ let gesture = null;
 let pendingStyleRevision = null;
 let latestBridgeStyleRevision = 0;
 let previewHmrCursor = 0;
+/** How many written files that no page uses the relay had counted when last asked. */
+let previewHmrUnaffected = 0;
 let previewHmrApplyQueue = Promise.resolve();
 /**
  * Set once Vite's client reports a hot update it could not import. The page's
@@ -1803,6 +1805,7 @@ const previewHmrCursorReady = fetch(
     if (Number.isSafeInteger(value?.sequence) && value.sequence >= 0) {
       previewHmrCursor = value.sequence;
     }
+    previewHmrUnaffected = value?.unaffected ?? 0;
   })
   .catch(() => {});
 
@@ -1970,6 +1973,16 @@ function applyWrittenThemeRevision(styleRevision, fixedPage) {
     const value = await response.json();
     const hmrFetchMs = Math.round(performance.now() - applyStartedAt);
     const entries = Array.isArray(value?.entries) ? value.entries : [];
+    const unaffected = value?.unaffected ?? 0;
+    const onlyUnusedFiles =
+      entries.length === 0 && unaffected > previewHmrUnaffected;
+    previewHmrUnaffected = unaffected;
+    // Vite saw the write and no page uses the file (a README, a migration):
+    // it has nothing to send, and what the page shows is current.
+    if (onlyUnusedFiles && !fixedPage) {
+      if (pendingStyleRevision === styleRevision) acknowledgePendingStyleRevision();
+      return;
+    }
     const applyPayload = globalThis.__morphApplyViteHmrPayload;
     if (typeof applyPayload !== "function" || entries.length === 0) {
       throw new Error(

@@ -59,9 +59,18 @@ const DEFAULT_ROOT = "/workspace/site-migrations";
 const DEFAULT_MAX_DURATION_MS = 180_000;
 const COMPATIBILITY_DATE = "2025-01-01";
 
-const APPLIED_QUERY = "SELECT name FROM d1_migrations ORDER BY id";
+export const APPLIED_QUERY = "SELECT name FROM d1_migrations ORDER BY id";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATABASE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** Why a mapped target names no D1 database, or null when it names one. */
+export function siteD1TargetProblem(target: SiteD1Target): string | null {
+  if (!UUID.test(target.databaseId)) return "The mapped database id is not a D1 id.";
+  if (!DATABASE_NAME.test(target.databaseName)) {
+    return "The mapped database name is not a D1 name.";
+  }
+  return null;
+}
 
 /**
  * The Wrangler config the runner writes for one database: a single D1
@@ -332,14 +341,6 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
     }
   }
 
-  private assertTarget(target: SiteD1Target): string | null {
-    if (!UUID.test(target.databaseId)) return "The mapped database id is not a D1 id.";
-    if (!DATABASE_NAME.test(target.databaseName)) {
-      return "The mapped database name is not a D1 name.";
-    }
-    return null;
-  }
-
   async dryRun(input: {
     files: readonly SiteMigrationFile[];
   }): Promise<{ ok: true } | SiteMigrationCommandFailure> {
@@ -385,7 +386,7 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
   async readApplied(
     target: SiteD1Target,
   ): Promise<{ ok: true; names: readonly string[] } | { ok: false; error: string }> {
-    const invalid = this.assertTarget(target);
+    const invalid = siteD1TargetProblem(target);
     if (invalid) return { ok: false, error: invalid };
     const dir = await this.workspace("read", target, []);
     return this.queryApplied(dir, "--remote", this.remoteEnv());
@@ -394,7 +395,7 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
   async bookmark(
     target: SiteD1Target,
   ): Promise<{ ok: true; bookmark: string } | { ok: false; error: string }> {
-    const invalid = this.assertTarget(target);
+    const invalid = siteD1TargetProblem(target);
     if (invalid) return { ok: false, error: invalid };
     const dir = await this.workspace("read", target, []);
     const result = await this.run(
@@ -417,7 +418,7 @@ export class SandboxWranglerSiteMigrationRunner implements SiteMigrationRunner {
     target: SiteD1Target,
     files: readonly SiteMigrationFile[],
   ): Promise<{ ok: true } | SiteMigrationCommandFailure> {
-    const invalid = this.assertTarget(target);
+    const invalid = siteD1TargetProblem(target);
     if (invalid) return { ok: false, file: null, error: invalid };
     // Only the pending files: Wrangler can apply nothing it was not given.
     const dir = await this.workspace("remote", target, files);
