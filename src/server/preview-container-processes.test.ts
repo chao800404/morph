@@ -73,6 +73,18 @@ describe.runIf(linux)(
       });
     });
 
+    it("shows its command only on the process that runs it, not on what waits for that", async () => {
+      const mark = `31.${process.pid}`;
+      const id = start(`sh -c 'true && exec sleep ${mark}'`);
+      const named = () =>
+        run(["ps", "-eo", "args="]).stdout.split("\n").filter((line) => line.includes(mark));
+      for (let tries = 0; tries < 50 && !named().includes(`sleep ${mark}`); tries += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(named()).toEqual([`sleep ${mark}`]);
+      expect(state(id)?.status).toBe("running");
+    });
+
     it("records how it ended and what it wrote", async () => {
       const good = start("echo out; echo err >&2");
       const bad = start("exit 7");

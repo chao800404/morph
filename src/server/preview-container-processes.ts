@@ -5,6 +5,8 @@
  * outlives the request that started it and the Durable Object's memory. So
  * each one runs in a session of its own (`setsid`), and what is known of it
  * is in files: its command, process id, output, and exit code once it ended.
+ * The shell that waits for it reads the command from there, so a look at the
+ * process list finds the command only where it runs.
  *
  * Every value reaches a script as an argument, never as part of its text.
  * Run on a real shell in preview-container-processes.test.ts.
@@ -53,9 +55,9 @@ mkdir -p "$1"
 printf %s "$2" > "$1/command"
 setsid bash -c '
 echo $$ > "$1/pid.new" && mv "$1/pid.new" "$1/pid"
-bash -c "$2" > "$1/stdout" 2> "$1/stderr"
+bash -c "$(cat "$1/command")" > "$1/stdout" 2> "$1/stderr"
 echo $? > "$1/exit.new" && mv "$1/exit.new" "$1/exit"
-' morph "$1" "$2" < /dev/null > /dev/null 2>&1 &
+' morph "$1" < /dev/null > /dev/null 2>&1 &
 for _ in $(seq 500); do [ -s "$1/pid" ] && exit 0; sleep 0.02; done
 echo "the process did not start" >&2
 exit 1`,
