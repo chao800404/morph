@@ -174,6 +174,32 @@ const THEME_FILES_DATA = {
 
 const frame = () => document.querySelector("iframe");
 
+/**
+ * Whether the preview is paused, as the editor's own lifecycle line says it.
+ * The page stays on screen through a pause (visual-editor-shell-preview-
+ * held-frame.test.tsx), so nothing on screen says so.
+ */
+const paused = () =>
+  vi
+    .mocked(console.info)
+    .mock.calls.map(([line]) => String(line))
+    .filter((line) => line.startsWith("[preview-lifecycle] "))
+    .at(-1)
+    ?.startsWith("[preview-lifecycle] paused") === true;
+
+/** The author back at the editor: what a person's own pointer does. */
+const wakeListeners = new Set<(event: Event) => void>();
+async function authorReturns() {
+  act(() => {
+    for (const listener of [...wakeListeners])
+      listener({ isTrusted: true, type: "pointermove" } as Event);
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+  });
+}
+
 function setVisibilityState(state: DocumentVisibilityState) {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -201,7 +227,7 @@ function frameReady(targetFrame = frame()) {
   });
 }
 
-function answerHeartbeat(current = frame()) {
+function answerHeartbeat(current: HTMLIFrameElement | undefined) {
   const pings = vi
     .mocked(postEditorToPreviewMessage)
     .mock.calls.map(
@@ -248,7 +274,8 @@ async function advanceWithHeartbeats(totalMs: number, stepMs = 5_000) {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(delta);
     });
-    if (frame()) answerHeartbeat(frame());
+    // The newest page: one kept on screen through a pause is not asked.
+    answerHeartbeat([...document.querySelectorAll("iframe")].at(-1));
     remaining -= delta;
   }
 }
@@ -357,6 +384,23 @@ beforeEach(() => {
   vi.mocked(saveStorefrontThemeFile).mockReturnValue(
     new Promise(() => {}) as never,
   );
+  vi.spyOn(console, "info").mockImplementation(() => {});
+  wakeListeners.clear();
+  const add = window.addEventListener.bind(window);
+  const remove = window.removeEventListener.bind(window);
+  vi.spyOn(window, "addEventListener").mockImplementation(
+    (type: string, listener: unknown, options?: unknown) => {
+      if (type === "pointermove" && typeof listener === "function")
+        wakeListeners.add(listener as (event: Event) => void);
+      add(type, listener as EventListener, options as AddEventListenerOptions);
+    },
+  );
+  vi.spyOn(window, "removeEventListener").mockImplementation(
+    (type: string, listener: unknown, options?: unknown) => {
+      wakeListeners.delete(listener as (event: Event) => void);
+      remove(type, listener as EventListener, options as EventListenerOptions);
+    },
+  );
   vi.spyOn(toast, "error").mockImplementation(() => "");
   vi.spyOn(toast, "info").mockImplementation(() => "");
   vi.spyOn(toast, "success").mockImplementation(() => "");
@@ -375,17 +419,15 @@ describe("VisualEditorShell Live Preview idle protection", () => {
 
     await advanceWithHeartbeats(PREVIEW_IDLE_FOREGROUND_MS - 15_000);
     expect(frame()).not.toBeNull();
-    expect(screen.queryByTestId("preview-idle-paused")).toBeNull();
+    expect(paused()).toBe(false);
     const renewalsBeforePause = vi.mocked(touchThemePreviewServer).mock.calls.length;
     expect(renewalsBeforePause).toBeGreaterThan(0);
 
     await advanceWithHeartbeats(15_000);
-    expect(screen.getByTestId("preview-idle-paused").textContent).toContain(
-      "預覽已暫停，點擊恢復",
-    );
+    expect(paused()).toBe(true);
     expect(screen.queryAllByText(/Preview syncing\./)).toHaveLength(0);
     expect(screen.getAllByText("預覽已暫停，恢復預覽後即可編輯內容。").length).toBeGreaterThan(0);
-    expect(frame()).toBeNull();
+    expect(document.querySelectorAll("iframe")).toHaveLength(1);
     expect(stopThemePreviewServer).not.toHaveBeenCalled();
 
     // No renewal fires after pause.
@@ -409,14 +451,14 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     await advanceWithHeartbeats(PREVIEW_IDLE_BACKGROUND_MS - 30_000);
     expect(touchThemePreviewServer).not.toHaveBeenCalled();
     expect(frame()).toBe(initialFrame);
-    expect(screen.queryByTestId("preview-idle-paused")).toBeNull();
+    expect(paused()).toBe(false);
 
     setVisibilityState("visible");
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(frame()).toBe(initialFrame);
-    expect(screen.queryByTestId("preview-idle-paused")).toBeNull();
+    expect(paused()).toBe(false);
     expect(stopThemePreviewServer).not.toHaveBeenCalled();
 
     // Renewal resumes cleanly on the next 60s interval.
@@ -444,10 +486,16 @@ describe("VisualEditorShell Live Preview idle protection", () => {
         }
       });
 
-      expect(screen.getByTestId("preview-idle-paused").textContent).toContain(
-        "預覽已暫停，點擊恢復",
-      );
-      expect(frame()).toBeNull();
+      // The pause is only noticed with the author here: it wakes at once.
+      const phases = vi
+        .mocked(console.info)
+        .mock.calls.map(([line]) => String(line))
+        .filter((line) => line.startsWith("[preview-lifecycle] "));
+      expect(phases.at(-1)).toContain("[preview-lifecycle] reconnecting");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
       expect(touchThemePreviewServer).not.toHaveBeenCalled();
       expect(stopThemePreviewServer).not.toHaveBeenCalled();
 
@@ -488,19 +536,17 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     });
 
     await advanceWithHeartbeats(5 * 60_000);
-    expect(screen.getByTestId("preview-idle-paused")).toBeTruthy();
+    expect(paused()).toBe(true);
 
     // Resume and verify trusted editor pointerdown resets the 15m timer.
     pointerDownListeners.length = 0;
-    fireEvent.click(screen.getByRole("button", { name: "恢復預覽" }));
+    await authorReturns();
+    frameReady([...document.querySelectorAll("iframe")].at(-1));
+    // The new page takes the old one's place.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2_000);
     });
-    frameReady(frame());
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    expect(document.querySelectorAll("iframe")).toHaveLength(1);
     expect(pointerDownListeners.length).toBeGreaterThan(0);
 
     await advanceWithHeartbeats(10 * 60_000);
@@ -510,7 +556,7 @@ describe("VisualEditorShell Live Preview idle protection", () => {
       }
     });
     await advanceWithHeartbeats(10 * 60_000);
-    expect(screen.queryByTestId("preview-idle-paused")).toBeNull();
+    expect(paused()).toBe(false);
     expect(frame()).not.toBeNull();
 
     // Verified iframe user-activity also resets the 15m timer.
@@ -519,11 +565,12 @@ describe("VisualEditorShell Live Preview idle protection", () => {
       previewSession: PREVIEW_SESSION,
     });
     await advanceWithHeartbeats(10 * 60_000);
-    expect(screen.queryByTestId("preview-idle-paused")).toBeNull();
+    expect(paused()).toBe(false);
     expect(frame()).not.toBeNull();
 
-    await advanceWithHeartbeats(5 * 60_000);
-    expect(screen.getByTestId("preview-idle-paused")).toBeTruthy();
+    // Noticed at the next check, up to its interval later.
+    await advanceWithHeartbeats(5 * 60_000 + 15_000);
+    expect(paused()).toBe(true);
     addListenerSpy.mockRestore();
   });
 
@@ -540,10 +587,11 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     act(() => { document.dispatchEvent(new Event("visibilitychange")); });
     await advanceWithHeartbeats(PREVIEW_IDLE_BACKGROUND_MS + 30_000);
     expect(frame()).toBe(current);
+    expect(paused()).toBe(false);
     expect(touchThemePreviewServer).not.toHaveBeenCalled();
     editing(false);
     await advanceWithHeartbeats(15_000);
-    expect(frame()).toBeNull();
+    expect(paused()).toBe(true);
     expect(stopThemePreviewServer).not.toHaveBeenCalled();
   });
 
@@ -556,7 +604,7 @@ describe("VisualEditorShell Live Preview idle protection", () => {
       editing: true,
     });
     await advanceWithHeartbeats(PREVIEW_IDLE_FOREGROUND_MS + 60_000);
-    expect(screen.queryByTestId("preview-idle-paused")).toBeNull();
+    expect(paused()).toBe(false);
     expect(frame()).not.toBeNull();
 
     dispatchIframeMessage({
@@ -568,14 +616,13 @@ describe("VisualEditorShell Live Preview idle protection", () => {
       window.dispatchEvent(new Event("compositionstart"));
     });
     await advanceWithHeartbeats(30_000);
-    expect(screen.queryByTestId("preview-idle-paused")).toBeNull();
+    expect(paused()).toBe(false);
 
     act(() => {
       window.dispatchEvent(new Event("compositionend"));
     });
     await advanceWithHeartbeats(15_000);
-    expect(screen.getByTestId("preview-idle-paused")).toBeTruthy();
-    expect(frame()).toBeNull();
+    expect(paused()).toBe(true);
   });
 
   it("ignores stale renewal responses arriving after pause", async () => {
@@ -596,8 +643,7 @@ describe("VisualEditorShell Live Preview idle protection", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await advanceWithHeartbeats(PREVIEW_IDLE_BACKGROUND_MS);
-    expect(screen.getByTestId("preview-idle-paused")).toBeTruthy();
-    expect(frame()).toBeNull();
+    expect(paused()).toBe(true);
 
     await act(async () => {
       resolveTouch?.({
@@ -607,25 +653,20 @@ describe("VisualEditorShell Live Preview idle protection", () => {
       });
       await Promise.resolve();
     });
-    expect(screen.getByTestId("preview-idle-paused")).toBeTruthy();
-    expect(frame()).toBeNull();
+    expect(paused()).toBe(true);
     expect(startThemePreviewServer).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("refuses to wake the preview when signed out", async () => {
-    const mounted = await mountReadyPreview();
+    await mountReadyPreview();
 
     setVisibilityState("hidden");
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    vi.setSystemTime(mounted.baseTime + PREVIEW_IDLE_BACKGROUND_MS + 1_000);
-    setVisibilityState("visible");
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    expect(screen.getByTestId("preview-idle-paused")).toBeTruthy();
+    await advanceWithHeartbeats(PREVIEW_IDLE_BACKGROUND_MS + 30_000);
+    expect(paused()).toBe(true);
 
     act(() => {
       useEditorWriteGateStore
@@ -637,6 +678,10 @@ describe("VisualEditorShell Live Preview idle protection", () => {
         );
     });
 
+    setVisibilityState("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
     fireEvent.click(screen.getByRole("button", { name: "恢復預覽" }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
@@ -686,19 +731,17 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(screen.getByTestId("preview-idle-paused")).toBeTruthy();
-    expect(frame()).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "恢復預覽" }));
+    // Back at the editor: it wakes by itself.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
       await Promise.resolve();
     });
 
     expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+    // The page kept on screen, and the one that will take its place.
     const iframes = document.querySelectorAll("iframe");
-    expect(iframes).toHaveLength(1);
-    expect(iframes[0]?.getAttribute("src") ?? "").toContain(
+    expect(iframes).toHaveLength(2);
+    expect(iframes[1]?.getAttribute("src") ?? "").toContain(
       `${PREVIEW_ORIGIN}/store/1/themes/1/preview`,
     );
     expect(mounted.onSearchChange).not.toHaveBeenCalled();
@@ -718,13 +761,14 @@ describe("VisualEditorShell Live Preview idle protection", () => {
         ?.getAttribute("aria-pressed"),
     ).toBe("true");
 
-    frameReady(iframes[0]);
+    frameReady(iframes[1]);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
       await Promise.resolve();
     });
     vi.mocked(touchThemePreviewServer).mockClear();
     await advanceWithHeartbeats(60_000);
+    expect([...document.querySelectorAll("iframe")]).toEqual([iframes[1]]);
     expect(touchThemePreviewServer).toHaveBeenCalledTimes(1);
     expect(stopThemePreviewServer).not.toHaveBeenCalled();
   });

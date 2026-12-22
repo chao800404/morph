@@ -701,6 +701,14 @@ import {
   type PreviewIdleState,
 } from "./preview-idle-guard";
 import {
+  HELD_FRAME_LAYOUT_WAIT_MS,
+  HELD_FRAME_PAINT_MS,
+  type HeldPreviewFrame,
+  heldFrameStays,
+  PREVIEW_WAKE_EVENTS,
+  readHeldFrameMessage,
+} from "./held-preview-frame";
+import {
   editorPageDocument,
   editorPublishTargetKey,
   editorRoutePathsMatch,
@@ -755,7 +763,11 @@ import {
   saveOptionsForOrigin,
 } from "./pending-design-writes";
 import { createThemeFileSaveQueue } from "./theme-file-save-queue";
-import { useViewportCanvas, useViewportGeometry } from "./use-viewport-canvas";
+import {
+  useViewportCanvas,
+  useViewportGeometry,
+  type ViewportCanvasLayout,
+} from "./use-viewport-canvas";
 import { frameBox, pinTop } from "./preview-canvas-session";
 import { useEditorCanvasTransform } from "./use-editor-canvas-transform";
 import { usePreviewSelection } from "./use-preview-selection";
@@ -905,6 +917,8 @@ export const PREVIEW_OTHER_PAGE_PAUSED_MESSAGE =
 /** Said where the frame cannot acknowledge what it shows. */
 export const PREVIEW_PRESENTATION_UNCONFIRMABLE_MESSAGE =
   "This preview cannot confirm what it shows, so content edits are paused. Your changes are kept; nothing was saved.";
+const PREVIEW_HELD_INLINE_EDIT_MESSAGE =
+  "預覽重新連線中，請先在右側面板修改文字，或等畫面更新後再點文字編輯。";
 /** How long a frame with no acknowledgement capability is waited for. */
 export const PREVIEW_PRESENTATION_UNCONFIRMABLE_AFTER_MS = 5_000;
 /**
@@ -1882,12 +1896,19 @@ export function VisualEditorShell({
   } | null>(null);
   const previewIdleBusyRef = useRef<() => boolean>(() => false);
   const snapshotPreviewScrollRef = useRef<() => void>(() => {});
+  /** The page an idle pause left on screen, until the next one is ready. */
+  const [heldFrame, setHeldFrame] =
+    useState<HeldPreviewFrame<ViewportCanvasLayout> | null>(null);
+  const captureHeldFrameRef = useRef<
+    () => HeldPreviewFrame<ViewportCanvasLayout> | null
+  >(() => null);
   const pausePreviewForIdle = useCallback(
     (reason: PreviewIdlePauseReason) => {
       if (previewLifecycleDispatchedRef.current.state.phase === "paused") {
         return;
       }
       snapshotPreviewScrollRef.current();
+      setHeldFrame(captureHeldFrameRef.current());
       dispatchPreviewLifecycle({ type: "pause", reason });
     },
     [dispatchPreviewLifecycle],
@@ -1909,6 +1930,8 @@ export function VisualEditorShell({
         themeId: context.theme.id,
       })
     ) {
+      // Nothing can wake it: say so where the page was.
+      setHeldFrame(null);
       return;
     }
     const now = Date.now();
@@ -10490,7 +10513,43 @@ export function VisualEditorShell({
     [postEditorToPreviewMessage],
   );
   const viewportCanvas = useViewportCanvas(previewKey, postSelectionMessage);
-  const { session: viewportSession, layout: viewportLayout } = viewportCanvas;
+  const { session: viewportSession } = viewportCanvas;
+  // The page kept through an idle pause, and the canvas as it was shown in:
+  // the canvas follows a new frame only once that frame takes its place.
+  const heldFrameScope = [
+    livePreviewWorkspaceKey,
+    previewTemplateId ?? "",
+    search.routePath ?? "/",
+  ].join("\u0000");
+  const heldFrameShown =
+    heldFrame !== null &&
+    heldFrameStays(heldFrame, {
+      scope: heldFrameScope,
+      phase: previewLifecycle.phase,
+    })
+      ? heldFrame
+      : null;
+  const heldIframeRef = useRef<HTMLIFrameElement>(null);
+  const viewportLayout = heldFrameShown?.layout ?? viewportCanvas.layout;
+  useEffect(() => {
+    if (heldFrame !== null && heldFrameShown === null) setHeldFrame(null);
+  }, [heldFrame, heldFrameShown]);
+  // The swap: the new page is ready, and has said how it scrolls when the old
+  // one had (the scroll position is put back on that). One that never says is
+  // shown all the same.
+  const heldFrameSettled =
+    heldFrameShown !== null &&
+    (!heldFrameShown.layout.active ||
+      viewportCanvas.layout.active ||
+      viewportCanvas.layout.legacy);
+  useEffect(() => {
+    if (!heldFrameShown || previewLifecycle.phase !== "ready") return;
+    const timer = setTimeout(
+      () => setHeldFrame(null),
+      heldFrameSettled ? HELD_FRAME_PAINT_MS : HELD_FRAME_LAYOUT_WAIT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [heldFrameShown, heldFrameSettled, previewLifecycle.phase]);
   const readLatestStyleRevision = useCallback(
     () => latestStyleRevisionRef.current,
     [],
@@ -12093,6 +12152,92 @@ export function VisualEditorShell({
     isPreviewPaused,
     pausePreviewForIdle,
     recordPreviewIdleUserActivity,
+  ]);
+
+  // A paused preview wakes by itself when its author is back: the tab is
+  // shown, or something is done in the editor.
+  useEffect(() => {
+    if (!isPreviewPaused) return;
+    const wakeIfShown = () => {
+      if (document.visibilityState !== "hidden") resumeLivePreview();
+    };
+    const wakeOnActivity = (event: Event) => {
+      if (event.isTrusted) wakeIfShown();
+    };
+    for (const eventName of PREVIEW_WAKE_EVENTS) {
+      window.addEventListener(eventName, wakeOnActivity, {
+        capture: true,
+        passive: true,
+      });
+    }
+    document.addEventListener("visibilitychange", wakeIfShown);
+    window.addEventListener("pageshow", wakeIfShown);
+    // A background tab's timers can be held back until it is shown again;
+    // the pause is then only noticed with the author already here.
+    if (previewIdleRef.current?.pauseReason === "background-idle") wakeIfShown();
+    return () => {
+      for (const eventName of PREVIEW_WAKE_EVENTS) {
+        window.removeEventListener(eventName, wakeOnActivity, {
+          capture: true,
+        });
+      }
+      document.removeEventListener("visibilitychange", wakeIfShown);
+      window.removeEventListener("pageshow", wakeIfShown);
+    };
+  }, [isPreviewPaused, resumeLivePreview]);
+
+  // What is done in the page an idle pause left on screen.
+  const heldFrameOrigin = heldFrameShown?.origin ?? null;
+  useEffect(() => {
+    if (heldFrameOrigin === null) return;
+    const onHeldFrameMessage = (event: MessageEvent<unknown>) => {
+      const frame = heldIframeRef.current?.contentWindow ?? null;
+      const did = readHeldFrameMessage(event, {
+        expectedOrigin: heldFrameOrigin,
+        expectedSource: frame,
+        previewSession: previewSessionRef.current,
+      });
+      if (did === null) return;
+      resumeLivePreview();
+      if (did.kind === "select-section") {
+        const { sectionId } = did;
+        if (
+          sectionId !== search.section &&
+          (activeRouteSections.some(
+            (section) => section.slotId === sectionId,
+          ) ||
+            activeTemplate?.document.sections.some(
+              (section) => section.id === sectionId,
+            ))
+        ) {
+          onSearchChange({ section: sectionId });
+        }
+      } else if (did.kind === "inline-edit-opened") {
+        // Text typed there would go with the page. It is put back at once,
+        // before anything is typed; the Inspector takes the same text.
+        postEditorToPreviewMessage(
+          frame,
+          {
+            type: "morph:storefront-preview-finish-inline-text",
+            commit: false,
+            requestId: ++inlineFinishSequenceRef.current,
+          },
+        );
+        toast.info(PREVIEW_HELD_INLINE_EDIT_MESSAGE, {
+          id: "preview-held-inline-edit",
+        });
+      }
+    };
+    window.addEventListener("message", onHeldFrameMessage);
+    return () => window.removeEventListener("message", onHeldFrameMessage);
+  }, [
+    activeRouteSections,
+    activeTemplate,
+    heldFrameOrigin,
+    onSearchChange,
+    postEditorToPreviewMessage,
+    resumeLivePreview,
+    search.section,
   ]);
 
   const getScopedOpKey = useCallback(
@@ -16314,7 +16459,7 @@ export function VisualEditorShell({
   const canvasMirrorsScroll = viewportLayout.active && viewportCanvas.mode === "canvas";
   const previewFrameHeight = viewportLayout.active
     ? frameBox(viewportCanvas.mode, viewportHeightPx, previewDefaultHeights[search.viewport], canvasTransform.scale)
-    : legacyFrameHeight;
+    : (heldFrameShown?.frameHeight ?? legacyFrameHeight);
   const previewRemeasureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -24830,6 +24975,26 @@ export function VisualEditorShell({
     pausedPreviewScrollRef.current = null;
   };
 
+  captureHeldFrameRef.current = () => {
+    const src = framedPreviewSrc ?? previewUrl;
+    const origin = previewSourceOriginRef.current;
+    // Only a page that was up and showing: anything else has a state of its
+    // own to say, or is not on screen.
+    return previewKey && src && origin && previewLifecycle.phase === "ready"
+      ? {
+          key: previewKey,
+          src,
+          sandbox: livePreviewSecurity.enabled
+            ? livePreviewSecurity.sandbox
+            : undefined,
+          origin,
+          layout: viewportLayout,
+          frameHeight: previewFrameHeight,
+          scope: heldFrameScope,
+        }
+      : null;
+  };
+
   useEffect(() => {
     if (previewLifecycle.phase !== "ready") return;
     const saved = pausedPreviewScrollRef.current;
@@ -26875,7 +27040,7 @@ export function VisualEditorShell({
                 viewportLayout.active ? "top-0" : "top-12",
                 // Hidden while loading, with or without a URL yet: an empty
                 // frame would show as a dark box behind the status text.
-                isPreviewLoading
+                isPreviewLoading && !heldFrameShown
                   ? "pointer-events-none opacity-0"
                   : "opacity-100",
               )}
@@ -26897,7 +27062,25 @@ export function VisualEditorShell({
                   ...(viewportLayout.active ? {borderWidth:0} : {}),
                 }}
               >
-                {previewUrl ? (
+                {/* One list, so a frame an idle pause keeps stays the element
+                    it is: made again or moved, it would load again. */}
+                {[
+                  heldFrameShown ? (
+                    <iframe
+                      ref={heldIframeRef}
+                      key={heldFrameShown.key}
+                      src={heldFrameShown.src}
+                      title={`${activeTemplate?.name ?? context.theme.name} storefront preview (previous)`}
+                      sandbox={heldFrameShown.sandbox}
+                      referrerPolicy="same-origin"
+                      scrolling={viewportLayout.active ? undefined : "no"}
+                      className="block size-full border-0 bg-stone-50"
+                      // It went somewhere by itself: no longer the page the
+                      // author had, and there is no server to answer it.
+                      onLoad={() => setHeldFrame(null)}
+                    />
+                  ) : null,
+                  previewUrl ? (
                   <iframe
                     ref={attachPreviewIframe}
                     key={previewKey}
@@ -26910,7 +27093,12 @@ export function VisualEditorShell({
                     }
                     referrerPolicy="same-origin"
                     scrolling={viewportLayout.active ? undefined : "no"}
-                    className="block size-full border-0 bg-stone-50"
+                    className={cn(
+                      "size-full border-0 bg-stone-50",
+                      heldFrameShown
+                        ? "pointer-events-none absolute inset-0 opacity-0"
+                        : "block",
+                    )}
                     onLoad={(event) => {
                       if (!previewKey) return;
                       if (event.currentTarget === previewIframeRef.current) {
@@ -26949,7 +27137,9 @@ export function VisualEditorShell({
                       requestPreviewSize();
                     }}
                   />
-                ) : activeTemplate ? (
+                  ) : null,
+                ]}
+                {previewUrl || heldFrameShown ? null : activeTemplate ? (
                   <div className="size-full bg-muted/20" aria-hidden="true" />
                 ) : (
                   <div className="flex size-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
@@ -27098,7 +27288,7 @@ export function VisualEditorShell({
                 ) : null}
               </div>
             ) : null}
-            {isPreviewLoading ? (
+            {isPreviewLoading && !heldFrameShown ? (
               <div
                 className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center gap-2 text-sm text-muted-foreground"
                 role="status"
@@ -27305,6 +27495,16 @@ export function VisualEditorShell({
               </div>
             ) : null}
 
+            {heldFrameShown && !isPreviewPaused ? (
+              <div
+                role="status"
+                data-testid="preview-reconnecting"
+                className="pointer-events-none absolute left-3 top-3 z-30 max-w-[min(22rem,calc(100%-1.5rem))] rounded-md border bg-background/90 px-3 py-1.5 text-xs text-muted-foreground shadow-sm"
+              >
+                預覽重新連線中，修改會保留，連上後自動更新畫面
+              </div>
+            ) : null}
+
             {documentNavigationNotice?.kind === "status" ? (
               // A page switch in a preview that navigates as documents (D3):
               // quiet while the other page loads.
@@ -27367,7 +27567,7 @@ export function VisualEditorShell({
                 onBuild={buildToInstallThemePackages}
                 onRestart={retryLivePreview}
               />
-            ) : previewLifecycle.phase === "paused" ? (
+            ) : previewLifecycle.phase === "paused" && !heldFrameShown ? (
               <div
                 role="status"
                 data-testid="preview-idle-paused"
