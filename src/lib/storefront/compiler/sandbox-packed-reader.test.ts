@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SANDBOX_PACK_MAX_FILES } from "./sandbox-file-writer";
 import {
+  sandboxCheckReader,
   sandboxPackedReader,
   type SandboxListedFile,
 } from "./sandbox-packed-reader";
@@ -326,4 +327,51 @@ it("overlaps two requested packs without mixing paths or fetching unrequested pa
   expect(buffers.map(bytes => bytes[0])).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   expect(joins).toBe(4);
   expect(peak).toBe(2);
+});
+
+describe("the reader of the checks before anything is stored", () => {
+  it("gives a Worker's modules, asked for one after another, in one read, and any other file on its own", async () => {
+    const text = (value: string) => new TextEncoder().encode(value);
+    const files: Array<[string, Uint8Array]> = [
+      ...Array.from(
+        { length: 40 },
+        (_, i): [string, Uint8Array] => [
+          `runtime/server/chunks/m${i}.mjs`,
+          text(`export default ${i};`),
+        ],
+      ),
+      ["runtime/server/wrangler.json", text("{}")],
+      ["client/index.html", text("<p>home</p>")],
+    ];
+    const box = shellSession("checks", files);
+    const read = sandboxCheckReader(box.session, {
+      root: box.dist,
+      files: box.listed,
+      packPath: box.pack,
+    });
+    for (const [path, bytes] of files) {
+      expect(await read(path), path).toEqual(bytes);
+    }
+    expect(box.calls.exec).toHaveLength(1);
+    expect(box.calls.readBytes).toEqual([
+      box.pack,
+      join(box.dist, "runtime/server/wrangler.json"),
+      join(box.dist, "client/index.html"),
+    ]);
+  });
+
+  it("still refuses a module that is not the listed one", async () => {
+    const box = shellSession("checks-changed", [
+      ["a.mjs", patternBytes(1, 0, 90)],
+      ["b.mjs", patternBytes(2, 0, 90)],
+    ]);
+    writeFileSync(join(box.dist, "b.mjs"), patternBytes(7, 0, 90));
+    const read = sandboxCheckReader(box.session, {
+      root: box.dist,
+      files: box.listed,
+      packPath: box.pack,
+    });
+    expect(await read("a.mjs")).toEqual(patternBytes(1, 0, 90));
+    await expect(read("b.mjs")).rejects.toThrow(/^ARTIFACT_HASH_MISMATCH/);
+  });
 });

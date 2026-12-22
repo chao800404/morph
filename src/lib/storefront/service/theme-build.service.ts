@@ -18,6 +18,7 @@ import type {
   AstroHidePlanResult,
 } from "@/lib/storefront/theme-framework/astro-hide-plan";
 import type {
+  ThemeBuildGuardedFiles,
   ThemeBuildRunner,
   ThemeBuildRunnerResult,
 } from "@/lib/storefront/compiler/theme-build-runner.types";
@@ -147,10 +148,7 @@ export class ThemeBuildService {
   private async guardAstroBuildFiles(
     files: StorefrontThemeBuildInput["files"],
     toolchainId: string | null | undefined,
-  ): Promise<
-    | Readonly<{ ok: true; files: StorefrontThemeBuildInput["files"] }>
-    | Readonly<{ ok: false; message: string }>
-  > {
+  ): Promise<ThemeBuildGuardedFiles> {
     const unavailable = (detail: string) => ({
       ok: false as const,
       message: `ASTRO_HIDE_PLAN_UNAVAILABLE: Morph could not plan this Theme's hidden sections (${detail}). The source is not at fault: try again.`,
@@ -720,15 +718,23 @@ export class ThemeBuildService {
 
     // Stage 2b (D3): an Astro build carries the Hide guards its identity
     // names. Planned after the input hash, which names the source the plan
-    // is a function of, and before the build starts, so a refusal leaves
-    // nothing running.
+    // is a function of. A refusal is known before anything is compiled.
+    //
+    // A runner that prepares a container first does that meanwhile, and
+    // waits for the plan before any of the Theme's files are laid out.
+    let guarding: Promise<ThemeBuildGuardedFiles> | undefined;
     if (buildInput.framework === "astro" && !fromPublicFiles) {
       const guardStartedAt = Date.now();
-      const guarded = await this.guardAstroBuildFiles(
+      guarding = this.guardAstroBuildFiles(
         buildInput.files,
         buildInput.toolchainId,
-      );
-      guardMs = Date.now() - guardStartedAt;
+      ).finally(() => {
+        guardMs = Date.now() - guardStartedAt;
+      });
+    }
+    if (guarding && !runner.takesPendingFiles) {
+      const guarded = await guarding;
+      guarding = undefined;
       if (!guarded.ok) {
         const current = await this.dal.getBuild(
           params.storefrontId,
@@ -799,6 +805,7 @@ export class ThemeBuildService {
         (await runner.run({
           ...buildInput,
           readBinaryFile: this.readBinaryFile,
+          ...(guarding ? { guardedFiles: guarding } : {}),
           stillRunning: async () =>
             (
               await this.dal.getBuild(
@@ -826,6 +833,20 @@ export class ThemeBuildService {
           },
         },
       );
+    }
+
+    if (runnerResult.success && guarding) {
+      const guarded = await guarding;
+      // A build of anything but the guarded files is not this build.
+      if (guarded.ok) buildInput = { ...buildInput, files: guarded.files };
+      else {
+        await releaseRunnerResult(runnerResult, params.buildId);
+        runnerResult = {
+          success: false,
+          errorMessage: guarded.message,
+          diagnosticsJson: { stage: "astro-hide-plan", error: guarded.message },
+        };
+      }
     }
 
     if (!runnerResult.success) {

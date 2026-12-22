@@ -507,6 +507,34 @@ export const listStorefrontThemeFiles = createServerFn({ method: "POST" })
   });
 
 /**
+ * The Theme's source generation alone: whether anything was written since the
+ * files a client holds, without sending those files again.
+ */
+export const getStorefrontThemeSourceGeneration = createServerFn({
+  method: "POST",
+})
+  .validator((data: unknown) => parseInput(listThemeFilesInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input }) => {
+    if (!input.success) return input;
+    try {
+      return ok("Theme source generation read", {
+        sourceGeneration: await themeSourceStore.getSourceGeneration(
+          input.data.storefrontId,
+          input.data.themeId,
+        ),
+      });
+    } catch (error) {
+      return failure(
+        "Read theme source generation error",
+        error,
+        "SOURCE_GENERATION_READ_FAILED",
+        "Failed to read the theme's source generation",
+      );
+    }
+  });
+
+/**
  * Read-only migration evidence for a Theme that still has morph.theme.json.
  *
  * The server owns both inputs: the workspace files and the stored documents.

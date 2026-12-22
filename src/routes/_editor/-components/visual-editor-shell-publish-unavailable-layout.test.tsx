@@ -48,6 +48,8 @@ const checkPublishScope = vi.hoisted(() => vi.fn());
 const checkPublishMedia = vi.hoisted(() => vi.fn());
 const publishTemplate = vi.hoisted(() => vi.fn());
 const prepareInitialDraft = vi.hoisted(() => vi.fn());
+const readSourceGeneration = vi.hoisted(() => vi.fn());
+const listThemeFiles = vi.hoisted(() => vi.fn());
 
 vi.mock("@/server/storefront/storefront-themes.serverFn", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -56,6 +58,14 @@ vi.mock("@/server/storefront/storefront-themes.serverFn", async (importOriginal)
   publishStorefrontThemeTemplate: publishTemplate,
   prepareInitialStorefrontThemeTemplateDraft: prepareInitialDraft,
 }));
+vi.mock(
+  "@/server/storefront/storefront-theme-files.serverFn",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    getStorefrontThemeSourceGeneration: readSourceGeneration,
+    listStorefrontThemeFiles: listThemeFiles,
+  }),
+);
 vi.mock(
   "@/server/storefront/storefront-publish-check.serverFn",
   async (importOriginal) => ({
@@ -431,7 +441,8 @@ beforeEach(() => {
     message: "ok",
     data: { brokenImages: [] },
   }));
-  for (const step of [publishTemplate, prepareInitialDraft]) {
+  readSourceGeneration.mockReset();
+  for (const step of [publishTemplate, prepareInitialDraft, listThemeFiles]) {
     step.mockReset();
     step.mockImplementation(async () => ({
       success: false,
@@ -449,6 +460,41 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("the source a Publish is confirmed against", () => {
+  const publishWhileServerIsAt = async (sourceGeneration: number) => {
+    readSourceGeneration.mockImplementation(async () => ({
+      success: true,
+      message: "ok",
+      data: { sourceGeneration },
+    }));
+    renderEditor({ templateId: "template-1" });
+    await settle();
+    fireEvent.click(publishButton());
+    await settle();
+    fireEvent.click(
+      document.querySelector("[data-publish-confirm]") as HTMLElement,
+    );
+    await settle();
+  };
+
+  it("is asked for by its generation, not by reading every file again", async () => {
+    await publishWhileServerIsAt(1);
+    expect(readSourceGeneration).toHaveBeenCalledTimes(1);
+    expect(listThemeFiles).not.toHaveBeenCalled();
+    expect(prepareInitialDraft).toHaveBeenCalled();
+  });
+
+  it("refuses when someone else wrote the source, and brings their files in", async () => {
+    await publishWhileServerIsAt(2);
+    expect(toast.error).toHaveBeenCalledWith(
+      "Cannot publish: remote source changes detected. Please reload/review files before publishing.",
+    );
+    expect(listThemeFiles).toHaveBeenCalledTimes(1);
+    expect(prepareInitialDraft).not.toHaveBeenCalled();
+    expect(publishTemplate).not.toHaveBeenCalled();
+  });
 });
 
 describe("a queued shared-layout edit and a Publish that cannot go ahead", () => {

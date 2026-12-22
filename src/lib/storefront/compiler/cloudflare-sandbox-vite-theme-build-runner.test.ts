@@ -188,6 +188,52 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     ...overrides,
   });
 
+  it("lays out the files still being planned, and compiles nothing where they cannot be had", async () => {
+    const entry = (content: string) => [
+      { path: "src/pages/index.tsx", content, isEntry: true },
+    ];
+    const run = async (guardedFiles: ThemeBuildRunnerInput["guardedFiles"]) => {
+      const mock = createMockSandbox();
+      const result = await heldThemeBuildResult(
+        new CloudflareSandboxViteThemeBuildRunner({
+          sandboxProvider: {
+            getSandbox: async () => sandboxPackAware(mock.session, { text: true }),
+          },
+          sandboxBinding: { name: "SANDBOX_DO" },
+        }).run(
+          createInput(entry("export default () => <h1>Plain</h1>;"), {
+            guardedFiles,
+          }),
+        ),
+      );
+      const commands = (
+        mock.session.exec as unknown as { mock: { calls: [string][] } }
+      ).mock.calls.map(([command]) => command);
+      return { result, commands, written: JSON.stringify([...mock.writtenFiles]) };
+    };
+
+    const guarded = await run(
+      Promise.resolve({
+        ok: true,
+        files: entry("export default () => <h1>Guarded</h1>;") as any,
+      }),
+    );
+    expect(guarded.result.success).toBe(true);
+    expect(guarded.written).toContain("Guarded");
+    expect(guarded.written).not.toContain("Plain");
+
+    const refused = await run(
+      Promise.resolve({ ok: false, message: "ASTRO_HIDE_PLAN_UNAVAILABLE: busy" }),
+    );
+    expect(refused.result).toMatchObject({
+      success: false,
+      errorMessage: "ASTRO_HIDE_PLAN_UNAVAILABLE: busy",
+      diagnosticsJson: { stage: "astro-hide-plan" },
+    });
+    expect(refused.written).not.toContain("Plain");
+    expect(refused.commands.some((command) => /vite(\.js)? build/.test(command))).toBe(false);
+  });
+
   it("loads a bounded window of workspace binaries before running the compiler", async () => {
     const mock = createMockSandbox();
     const runner = new CloudflareSandboxViteThemeBuildRunner({

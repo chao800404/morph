@@ -185,7 +185,18 @@ export type ThemeBuildRunnerInput = Readonly<{
    * is retried on that basis.
    */
   stillRunning?: () => Promise<boolean>;
+  /**
+   * The files to build in place of `files`: the same paths, some with their
+   * Hide guards, still being planned. Given only to a runner that
+   * `takesPendingFiles`, which waits for them before it lays out any of the
+   * Theme's files and fails where they cannot be had. Never rejects.
+   */
+  guardedFiles?: Promise<ThemeBuildGuardedFiles>;
 }>;
+
+export type ThemeBuildGuardedFiles =
+  | Readonly<{ ok: true; files: StorefrontThemeBuildInput["files"] }>
+  | Readonly<{ ok: false; message: string }>;
 
 /**
  * Formal contract for theme build runners (e.g. SandboxViteThemeBuildRunner in Phase 4B-5).
@@ -200,5 +211,7 @@ export interface ThemeBuildRunner {
   readonly id: string;
   readonly version: string;
   readonly isolation: "local-in-process" | "sandbox-container" | "fake-mock";
+  /** Its container is prepared while `guardedFiles` are still planned. */
+  readonly takesPendingFiles?: boolean;
   run(input: ThemeBuildRunnerInput): Promise<ThemeBuildRunnerResult>;
 }

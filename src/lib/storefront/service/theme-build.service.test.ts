@@ -1017,6 +1017,72 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
       }
     });
 
+    it("starts a runner that takes pending files while the plan is still made, and keeps what it guarded", async () => {
+      seedAstro();
+      const page = astroThemeFiles().find((file) =>
+        file.path.startsWith("src/pages/"),
+      )!;
+      let plan!: (result: AstroHidePlanResult) => void;
+      const planned = new Promise<AstroHidePlanResult>((resolve) => {
+        plan = resolve;
+      });
+      let ran: readonly { path: string; content: string }[] = [];
+      const fake = new FakeThemeBuildRunner({ shouldSucceed: true });
+      const runner = {
+        id: fake.id,
+        version: fake.version,
+        isolation: fake.isolation,
+        takesPendingFiles: true,
+        run: async (input: Parameters<typeof fake.run>[0]) => {
+          // Only now: a service that waited for the plan never gets here.
+          plan({
+            ok: true,
+            plan: { version: ASTRO_HIDE_GUARD_VERSION, pages: [] },
+            guarded: new Map([[page.path, `${page.content}<!-- guarded -->`]]),
+            refusals: new Map(),
+          });
+          const guarded = await input.guardedFiles!;
+          if (!guarded.ok) throw new Error(guarded.message);
+          ran = guarded.files;
+          return fake.run({ ...input, files: guarded.files });
+        },
+      };
+      const built = await astroService(() => planned).requestPreviewBuild({
+        storefrontId: "storefront-1",
+        themeId: "theme-1",
+        sourceRevisionId: "rev-astro",
+        runner,
+      });
+      expect(built.status).toBe("succeeded");
+      expect(ran.find((file) => file.path === page.path)?.content).toBe(
+        `${page.content}<!-- guarded -->`,
+      );
+    });
+
+    it("never keeps a build whose plan was refused, even from a runner that did not look", async () => {
+      seedAstro();
+      const fake = new FakeThemeBuildRunner({ shouldSucceed: true });
+      const failed = await astroService(async () => ({
+        ok: false,
+        retryable: true,
+        detail: "parser busy",
+      })).requestPreviewBuild({
+        storefrontId: "storefront-1",
+        themeId: "theme-1",
+        sourceRevisionId: "rev-astro",
+        runner: {
+          id: fake.id,
+          version: fake.version,
+          isolation: fake.isolation,
+          takesPendingFiles: true,
+          run: (input) => fake.run(input),
+        },
+      });
+      expect(failed.status).toBe("failed");
+      expect(failed.errorMessage).toMatch(/^ASTRO_HIDE_PLAN_UNAVAILABLE: /);
+      expect(failed.diagnosticsJson).toMatchObject({ stage: "astro-hide-plan" });
+    });
+
     it("refuses, retryably and before the runner, when the plan cannot be made", async () => {
       seedAstro();
       let ran = false;

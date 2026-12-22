@@ -179,6 +179,8 @@ export interface R2BucketLike {
   list?(options?: {
     prefix?: string;
     cursor?: string;
+    /** Only keys after this one. Not given together with a cursor. */
+    startAfter?: string;
     limit?: number;
     include?: ("httpMetadata" | "customMetadata")[];
   }): Promise<{
@@ -640,6 +642,33 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     // correctness never depends on a listing.
     const MAX_REUSABLE_ARTIFACT_ORIGINS = 16;
     const origins = new Map<string, Promise<Map<string, StoredArtifactRecord> | null>>();
+    const reusable = (item: Item) => {
+      const hit = candidates.get(item.relPath);
+      return hit && hit.storedBuildId && hit.file.sha256 === item.sha256 &&
+          hit.file.sizeBytes === item.actualSizeBytes &&
+          hit.file.contentType === item.mimeType
+        ? {
+            hit,
+            origin: artifactStorageKey(artifactPrefix, item.relPath, hit.storedBuildId)
+              .slice(0, -item.relPath.length - 1),
+          }
+        : null;
+    };
+    // Every listing this build needs is asked for at once.
+    const wanted = new Map<string, string[]>();
+    for (const item of validatedFiles) {
+      const origin = reusable(item)?.origin;
+      if (origin === undefined) continue;
+      const paths = wanted.get(origin);
+      if (paths) paths.push(item.relPath);
+      else if (wanted.size < MAX_REUSABLE_ARTIFACT_ORIGINS) wanted.set(origin, [item.relPath]);
+    }
+    for (const [origin, paths] of wanted) {
+      const records = listStoredArtifactRecords(bucket, origin, paths);
+      // A listing that fails is told to the first file that needs it.
+      records.catch(() => undefined);
+      origins.set(origin, records);
+    }
     const transferStart = Date.now();
     let readVerifyCumulativeMs = 0;
     let putCumulativeMs = 0;
@@ -647,17 +676,10 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     let putFiles = 0;
     const reused = new Map<string, string>();
     const upload = async (item: Item) => {
-      const hit = candidates.get(item.relPath);
-      if (hit && hit.storedBuildId && hit.file.sha256 === item.sha256 &&
-          hit.file.sizeBytes === item.actualSizeBytes &&
-          hit.file.contentType === item.mimeType) {
-        const origin = artifactStorageKey(artifactPrefix, item.relPath, hit.storedBuildId)
-          .slice(0, -item.relPath.length - 1);
-        let records = origins.get(origin);
-        if (!records && origins.size < MAX_REUSABLE_ARTIFACT_ORIGINS) {
-          records = listStoredArtifactRecords(bucket, origin);
-          origins.set(origin, records);
-        }
+      const candidate = reusable(item);
+      if (candidate) {
+        const { hit, origin } = candidate;
+        const records = origins.get(origin);
         const record = records ? (await records)?.get(item.relPath) : undefined;
         // Reuse only an object the storage itself still records with exactly
         // the described digest, size, type and immutable ETag. A missing or

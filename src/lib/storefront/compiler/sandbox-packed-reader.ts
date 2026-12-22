@@ -175,3 +175,29 @@ export function sandboxPackedReader(
     return mine;
   };
 }
+
+/** What a built Worker is made of. */
+const MODULE = /\.(?:[cm]?js|wasm)$/;
+
+/**
+ * The reader for the checks that come before anything is stored: they ask
+ * for one file after another, among them every module of the Worker, in
+ * listing order. Those come several to a call; any other file, a config
+ * between hundreds of others, is read on its own.
+ */
+export function sandboxCheckReader(
+  session: SandboxPackedReadSession,
+  args: Readonly<{
+    root: string;
+    files: readonly SandboxListedFile[];
+    packPath: string;
+  }>,
+): (path: string) => Promise<Uint8Array> {
+  const modules = args.files.filter((file) => MODULE.test(file.path));
+  const paths = new Set(modules.map((file) => file.path));
+  const readModule = sandboxPackedReader(session, { ...args, files: modules });
+  return (path) =>
+    paths.has(path)
+      ? readModule(path)
+      : session.readBytes(`${args.root}/${path}`);
+}

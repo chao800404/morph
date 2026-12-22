@@ -113,8 +113,10 @@ import {
   writeSandboxWorkspaceFile,
 } from "./sandbox-file-writer";
 import {
+  sandboxCheckReader,
   sandboxPackedReader,
   type SandboxListedFile,
+  type SandboxPackedReadSession,
 } from "./sandbox-packed-reader";
 import type { ThemeBuildBinaryFile } from "@/lib/storefront/dto/storefront-theme-build.dto";
 import {
@@ -364,6 +366,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   readonly id: string;
   readonly version: string;
   readonly isolation = "sandbox-container" as const;
+  readonly takesPendingFiles = true;
 
   readonly compilerId = "tailwind-v4-build";
   /** Tailwind plus the injected Morph SDK; see theme-morph-sdk.ts. */
@@ -934,6 +937,23 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       // (runNativeBuildPass): Start with the same pre-pass and capture hook
       // as the managed lane below (`beginStartRouteManifestCapture`), Astro
       // from its own astro:routes:resolved hook.
+      if (input.guardedFiles) {
+        const guarded = await input.guardedFiles;
+        if (!guarded.ok) {
+          addLog("error", guarded.message);
+          return {
+            success: false,
+            errorMessage: guarded.message,
+            diagnosticsJson: {
+              stage: "astro-hide-plan",
+              error: guarded.message,
+            },
+            logs,
+            durationMs: Date.now() - startTime,
+          };
+        }
+        input = { ...input, files: guarded.files, guardedFiles: undefined };
+      }
       if (input.buildMode === "native") {
         return keepUntilReleased(
           await this.runNativeBuild(input, {
@@ -1649,8 +1669,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         binaryFiles.reduce((sum, file) => sum + file.sizeBytes, 0) +
         this.maxOutputSizeBytes,
     };
+    let readListed: ((relative: string) => Promise<Uint8Array>) | null = null;
     const read = (relative: string) =>
-      readSandboxFile(sandbox, `${root}/${relative}`);
+      readListed?.(relative) ?? readSandboxFile(sandbox, `${root}/${relative}`);
     let listed: ThemeBuildOutputFile[];
     if (input.framework === "astro" && staticAstroConfig(input.files)) {
       try {
@@ -1731,6 +1752,12 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         `LIMIT_EXCEEDED: The native build left ${oversized.path} (${oversized.size} bytes) in the workspace, over the limit of ${this.maxOutputFileBytes} bytes for one file.`,
       );
     }
+    readListed = sandboxCheckReader(packedReadSession(sandbox), {
+      root,
+      files: listed,
+      packPath: `/tmp/morph-check-pack-${crypto.randomUUID()}`,
+    });
+    const checksStart = Date.now();
     const outputs = themeBuildOutputs(listed, {
       maxReadBytes: this.maxOutputFileBytes,
     });
@@ -1822,11 +1849,14 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       addLog,
       startTime,
     });
+    console.info(JSON.stringify({
+      scope: "storefront.theme.output-checks.timings", buildId: input.buildId,
+      files: listed.length, checksMs: Date.now() - checksStart,
+    }));
     if (!result.success) return result;
-    // The checks above read the few files they scan one at a time. What is
-    // stored is every artifact, in order: those that are listed files are
-    // read several to a call from here on (`outputReader`), each still held
-    // to the listing's size and sha256 by whoever stores it.
+    // What is stored is every artifact, in order: those that are listed files
+    // are read several to a call from here on (`outputReader`), each still
+    // held to the listing's size and sha256 by whoever stores it.
     const listedByRead = new Map(listed.map((file) => [file.read, file]));
     const stored = result.artifacts.flatMap((artifact) => {
       const file = listedByRead.get(artifact.read);
@@ -1905,22 +1935,25 @@ function outputReader(
   root: string,
   files: readonly SandboxListedFile[],
 ): (path: string) => Promise<Uint8Array> {
-  return sandboxPackedReader(
-    {
-      exec: (command) =>
-        sandbox.exec(command, {
-          timeout: OUTPUT_LISTING_TIMEOUT_MS,
-          timeoutMs: OUTPUT_LISTING_TIMEOUT_MS,
-        }),
-      readBytes: (fullPath) => readSandboxFile(sandbox, fullPath),
-    },
-    {
-      root,
-      files,
-      overlapPacks: true,
-      packPath: `/tmp/morph-output-pack-${crypto.randomUUID()}`,
-    },
-  );
+  return sandboxPackedReader(packedReadSession(sandbox), {
+    root,
+    files,
+    overlapPacks: true,
+    packPath: `/tmp/morph-output-pack-${crypto.randomUUID()}`,
+  });
+}
+
+function packedReadSession(
+  sandbox: CloudflareSandboxSession,
+): SandboxPackedReadSession {
+  return {
+    exec: (command) =>
+      sandbox.exec(command, {
+        timeout: OUTPUT_LISTING_TIMEOUT_MS,
+        timeoutMs: OUTPUT_LISTING_TIMEOUT_MS,
+      }),
+    readBytes: (fullPath) => readSandboxFile(sandbox, fullPath),
+  };
 }
 
 /** One file of the container, as its bytes exactly as they lie there. */
