@@ -52,7 +52,12 @@ const { pipeline } = require("node:stream/promises");
 const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 fs.rmSync(process.argv[2]);
 fs.rmSync(process.argv[1]);
-const agent = new http.Agent({ keepAlive: true, maxSockets: 8 });
+// A read waits on a round trip (the transfer's check, then the store), about
+// 0.2 s each on Cloudflare: hundreds of small files need many at once. A file
+// is streamed to disk; an archive's parts are held, 10 of 3 MiB at most.
+const READS = plan.from ? 8 : 24;
+const PARTS_AHEAD = 10;
+const agent = new http.Agent({ keepAlive: true, maxSockets: READS });
 const read = (index) => new Promise((resolve, reject) => {
   const request = http.get(plan.origin + "/" + index, {
     agent, timeout: 60000, headers: { "x-morph-transfer": plan.token },
@@ -88,7 +93,7 @@ const pullFiles = async (files) => {
     fs.mkdirSync(directory, { recursive: true });
   }
   let next = 0;
-  await Promise.all(Array.from({ length: 8 }, async () => {
+  await Promise.all(Array.from({ length: READS }, async () => {
     while (next < files.length) {
       const file = files[next++];
       await pipeline(await open(file), checked(file), fs.createWriteStream(file.path));
@@ -112,21 +117,30 @@ const pullArchive = async (archive) => {
   };
   const ahead = [];
   let next = 0;
+  let readWaitMs = 0;
+  let unpackWaitMs = 0;
   while (next < archive.parts.length || ahead.length > 0) {
-    while (ahead.length < 4 && next < archive.parts.length) {
+    while (ahead.length < PARTS_AHEAD && next < archive.parts.length) {
       const loading = load(archive.parts[next++]);
       loading.catch(() => {});
       ahead.push(loading);
     }
+    const asked = Date.now();
     const bytes = await ahead.shift();
+    const held = Date.now();
+    readWaitMs += held - asked;
     whole.update(bytes);
     if (tar.exitCode !== null || failure) break;
     if (!tar.stdin.write(bytes)) await Promise.race([once(tar.stdin, "drain"), closed]);
+    unpackWaitMs += Date.now() - held;
   }
+  const last = Date.now();
   tar.stdin.end();
   const [code] = await closed;
+  unpackWaitMs += Date.now() - last;
   if (failure || code !== 0) throw new Error("MORPH_PULL_TAR_" + code);
   if (whole.digest("hex") !== archive.sha256) throw new Error("MORPH_PULL_ARCHIVE_DIGEST");
+  process.stdout.write(JSON.stringify({ readWaitMs, unpackWaitMs }));
 };
 (async () => {
   if (plan.files) await pullFiles(plan.files);
@@ -140,7 +154,12 @@ const pullArchive = async (archive) => {
 export type SandboxPullSession = SandboxFileWriter & {
   exec(
     command: string,
-  ): Promise<{ success?: boolean; exitCode?: number; stderr?: string }>;
+  ): Promise<{
+    success?: boolean;
+    exitCode?: number;
+    stdout?: string;
+    stderr?: string;
+  }>;
   /** The container classes'; a session without it never pulls. */
   openFileTransfer?(
     files: readonly ContainerTransferFile[],
@@ -228,6 +247,20 @@ export async function placeSandboxFiles(
   return runPlan(session, plan, files, Date.now());
 }
 
+/** What bounded an archive: its reads or its unpacking. Two numbers only. */
+function archiveWaits(stdout = ""): Record<string, number> {
+  try {
+    const said = JSON.parse(stdout) as Record<string, unknown>;
+    return Object.fromEntries(
+      ["readWaitMs", "unpackWaitMs"].flatMap((name) =>
+        typeof said[name] === "number" ? [[name, said[name]]] : [],
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
 async function runPlan(
   session: SandboxPullSession,
   plan: SandboxFilePullPlan,
@@ -248,6 +281,7 @@ async function runPlan(
       archiveParts: plan.archive?.parts.length ?? 0,
       bytes: listed.reduce((sum, file) => sum + file.sizeBytes, 0),
       ms: Date.now() - startedAt,
+      ...archiveWaits(ran.stdout),
       ...(ok ? {} : { reason: (ran.stderr ?? "").trim().slice(-300) }),
     }),
   );

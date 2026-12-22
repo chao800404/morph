@@ -60,10 +60,11 @@ describe("the container's own file reads", () => {
         ...plan,
       }),
     );
-    return new Promise<{ code: number; stderr: string; left: boolean }>((done) =>
-      execFile(process.execPath, [script, planPath], (error, _stdout, stderr) =>
+    return new Promise<{ code: number; stdout: string; stderr: string; left: boolean }>((done) =>
+      execFile(process.execPath, [script, planPath], (error, stdout, stderr) =>
         done({
           code: error ? Number(error.code) : 0,
+          stdout,
           stderr,
           left: existsSync(planPath) || existsSync(script),
         }),
@@ -77,13 +78,14 @@ describe("the container's own file reads", () => {
     sha256: sha256(bytes),
   });
 
-  it("writes every file, a few at a time, and removes itself and its plan", async () => {
-    bodies = Array.from({ length: 40 }, (_, i) => Buffer.alloc(i * 1000, i));
+  it("writes every file, many at a time, and removes itself and its plan", async () => {
+    bodies = Array.from({ length: 120 }, (_, i) => Buffer.alloc(i * 1000, i));
     const files = bodies.map((_, i) => file(i, `out/d${i % 3}/f ${i}.bin`));
-    expect(await run({ files })).toEqual({ code: 0, stderr: "", left: false });
+    expect(await run({ files })).toMatchObject({ code: 0, stderr: "", left: false });
     files.forEach((f, i) => expect(readFileSync(f.path).equals(bodies[i]!)).toBe(true));
-    expect(most).toBeGreaterThan(1);
-    expect(most).toBeLessThanOrEqual(8);
+    // Each read waits on a round trip, not on bandwidth.
+    expect(most).toBeGreaterThan(8);
+    expect(most).toBeLessThanOrEqual(24);
   });
 
   it("copies files it read earlier, each checked again", async () => {
@@ -119,13 +121,13 @@ describe("the container's own file reads", () => {
     expect(result.stderr).not.toContain("b".repeat(64));
   });
 
-  const archive = () => {
+  const archive = (count = 2) => {
     const source = path.join(root, "source");
     mkdirSync(path.join(source, "node_modules/p"), { recursive: true });
     writeFileSync(path.join(source, "node_modules/p/index.js"), Buffer.alloc(300_000, "x"));
     const whole = execFileSync("tar", ["-czf", "-", "-C", source, "node_modules"]);
-    const at = Math.ceil(whole.length / 2);
-    bodies = [whole.subarray(0, at), whole.subarray(at)];
+    const at = Math.ceil(whole.length / count);
+    bodies = Array.from({ length: count }, (_, i) => whole.subarray(i * at, (i + 1) * at));
     return {
       directory: path.join(root, "unpacked"),
       sha256: sha256(whole),
@@ -143,6 +145,23 @@ describe("the container's own file reads", () => {
     expect(
       readFileSync(path.join(plan.directory, "node_modules/p/index.js")).length,
     ).toBe(300_000);
+  });
+
+  it("reads an archive's parts ahead, no more than a bounded number held", async () => {
+    const plan = archive(60);
+    expect(await run({ archive: plan })).toMatchObject({ code: 0 });
+    expect(most).toBeGreaterThan(4);
+    expect(most).toBeLessThanOrEqual(10);
+  });
+
+  it("says how long it waited for reads and for the unpacking", async () => {
+    const result = await run({ archive: archive() });
+    expect(JSON.parse(result.stdout)).toEqual({
+      readWaitMs: expect.any(Number),
+      unpackWaitMs: expect.any(Number),
+    });
+    bodies = [Buffer.from("abc")];
+    expect((await run({ files: [file(0, "out/a")] })).stdout).toBe("");
   });
 
   it("fails an archive whose part or whole is not the recorded one", async () => {
@@ -206,6 +225,23 @@ describe("pullSandboxFiles", () => {
     const { openFileTransfer: _none, ...without } = session();
     expect(await pullSandboxFiles(without, wanted)).toBe(false);
     expect(await pullSandboxFiles(session(1), wanted)).toBe(false);
+  });
+
+  it("logs the container's own split of the time, and nothing else it printed", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const logged = async (stdout: string) => {
+      const s = session();
+      s.exec.mockResolvedValue({ success: true, exitCode: 0, stderr: "", stdout } as never);
+      expect(await pullSandboxFiles(s, wanted)).toBe(true);
+      return JSON.parse(info.mock.calls.at(-1)![0] as string);
+    };
+    expect(await logged('{"readWaitMs":12,"unpackWaitMs":34,"token":"x"}')).toMatchObject({
+      readWaitMs: 12,
+      unpackWaitMs: 34,
+    });
+    expect(info.mock.calls.at(-1)![0]).not.toContain('"token"');
+    expect(await logged("not json")).not.toHaveProperty("readWaitMs");
+    info.mockRestore();
   });
 
   it("does not hide a container that failed", async () => {
