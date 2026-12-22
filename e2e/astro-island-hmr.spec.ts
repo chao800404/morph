@@ -4,6 +4,7 @@ import { expect, test, type Frame, type Page } from "@playwright/test";
 
 import { EDITOR_PATH } from "./helpers";
 import { editAndSave, nextFileSave, readSource } from "./helpers/editor-writes-paused";
+import { reactIslandHydrated } from "./helpers/react-island";
 import { previewRuntimeSql } from "./helpers/recorded-preview-runtime";
 import { THEMES, serverFn, storefrontHarness } from "./native-acceptance";
 import {
@@ -102,13 +103,7 @@ async function hydratedFrame(page: Page): Promise<Frame> {
       async () => {
         frame = page.frame({ url: (url) => url.hostname === host });
         if (!frame) return false;
-        return frame
-          .evaluate(
-            () =>
-              Boolean(document.querySelector("#island .counter")) &&
-              !document.querySelector("astro-island[ssr]"),
-          )
-          .catch(() => false);
+        return reactIslandHydrated(frame, "#island .counter").catch(() => false);
       },
       { timeout: 240_000 },
     )
