@@ -1,5 +1,9 @@
 // @vitest-environment node
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { PreviewViteCacheSavePlan } from "./preview-vite-cache";
 import {
   countedSandbox,
@@ -29,7 +33,7 @@ import {
   NATIVE_PREVIEW_WRANGLER_PATH,
 } from "../theme-framework/tanstack-start-native-preview";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { isDirtyWorkspaceMarker } from "./theme-workspace-path";
 import { THEME_PREVIEW_BRIDGE_CAPABILITIES } from "./theme-preview-bridge-entry";
 import { planFencedStart, planFencedWrite } from "./preview-write-fence";
@@ -303,6 +307,15 @@ const createSession = (
       destroyed += 1;
     },
     async exec(command) {
+      if (command.includes("morph-preview-request-trace.txt")) {
+        // No Vite of this container has written one.
+        return {
+          success: false,
+          exitCode: 1,
+          stdout: "",
+          stderr: "gzip: the record: No such file or directory",
+        };
+      }
       // The image's answer to the toolchain check (theme-toolchains.ts).
       const toolchainAnswer = answerToolchainCommand(command);
       if (toolchainAnswer) return toolchainAnswer;
@@ -1251,6 +1264,29 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         cookie: "session=hunter2",
       });
     await harness.session.writeFile(recordPath, first);
+    // What the commands that read the record answer in a shell.
+    const answers: number[] = [];
+    const exec = harness.session.exec;
+    (harness.session as { exec: PreviewServerSession["exec"] }).exec = async (
+      command,
+    ) => {
+      if (!command.includes(recordPath)) return exec(command);
+      const { stdout, stderr, status } = spawnSync(
+        "bash",
+        ["-c", command.replaceAll(recordPath, onDisk)],
+        { encoding: "utf8" },
+      );
+      answers.push(stdout.length);
+      return { success: status === 0, exitCode: status ?? -1, stdout, stderr };
+    };
+    const directory = mkdtempSync(join(tmpdir(), "morph-trace-record-"));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const onDisk = join(directory, "record.txt");
+    // Text that hardly compresses: more than one answer may hold.
+    const padding = Array.from({ length: 4_000 }, (_, index) =>
+      line({ t: createHash("sha512").update(String(index)).digest("hex"), pid: 8, n: index + 1 }),
+    ).join("");
+    writeFileSync(onDisk, first);
     const logged: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((value) => {
       logged.push(String(value));
@@ -1263,8 +1299,8 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         { previewId: "trace-record" },
         { requestTrace: true },
       );
-      await harness.session.writeFile(
-        recordPath,
+      writeFileSync(
+        onDisk,
         first +
           line({
             t: "c",
@@ -1280,6 +1316,12 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         { previewId: "trace-record" },
         { requestTrace: true },
       );
+      writeFileSync(onDisk, padding);
+      await startWith(
+        harness,
+        { previewId: "trace-record-long" },
+        { requestTrace: true },
+      );
     } finally {
       spy.mockRestore();
     }
@@ -1287,7 +1329,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       logged
         .filter((value) => value.startsWith(prefix))
         .map((value) => JSON.parse(value.slice(prefix.length)));
-    const traces = parse("[preview-observe] request-trace ");
+    const traces = parse("[preview-observe] request-trace ").filter(
+      (trace) => trace.previewId === "trace-record",
+    );
     expect(traces.map((trace) => trace.records)).toEqual([
       [
         { t: "a", pid: 9, n: 1, ev: "trace-start" },
@@ -1305,7 +1349,11 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     expect(starts.map((start) => start.requestTraceRecord)).toEqual([
       expect.objectContaining({ records: 2, logged: 2, invalid: 0 }),
       expect.objectContaining({ records: 3, logged: 1, invalid: 0 }),
+      expect.objectContaining({ records: 4_000, logged: 4_000, invalid: 0 }),
     ]);
+    // No command answers with much at once, however long the record is.
+    expect(answers.length).toBeGreaterThan(3);
+    expect(Math.max(...answers)).toBeLessThan(100_000);
     const all = logged.join("\n");
     for (const secret of ["previewSession", "hunter2", "cookie"]) {
       expect(all).not.toContain(secret);
