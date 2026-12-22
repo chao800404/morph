@@ -139,6 +139,9 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
               ...(options.include?.includes("customMetadata")
                 ? { customMetadata: item.customMetadata }
                 : {}),
+              ...(options.include?.includes("httpMetadata")
+                ? { httpMetadata: item.httpMetadata }
+                : {}),
             };
           }),
           truncated: end < keys.length,
@@ -248,14 +251,204 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
     expect(storage.has(separate.artifactPrefix + "/" + path)).toBe(true);
   });
 
-  it("rejects references that cross theme boundaries or redirect executable files", () => {
+  it("reuses verified compiled outputs at their existing immutable origin without rewriting them", async () => {
+    const { r2Bucket, storage } = createMockR2();
+    const artifacts = [
+      themeBuildArtifactFromBytes({
+        path: "runtime/server/entry.mjs",
+        content: "export default { fetch() { return new Response('ok'); } };",
+        mimeType: "application/javascript",
+      }),
+      themeBuildArtifactFromBytes({
+        path: "runtime/server/chunks/app.mjs",
+        content: "export const answer = 42;",
+        mimeType: "application/javascript",
+      }),
+      themeBuildArtifactFromBytes({
+        path: "runtime/client/index.html",
+        content: "<!doctype html><main>Home</main>",
+        mimeType: "text/html",
+      }),
+      themeBuildArtifactFromBytes({
+        path: "runtime/client/_astro/app.css",
+        content: "main{color:red}",
+        mimeType: "text/css",
+      }),
+    ];
+    const contents = new Map<string, string>([
+      ["runtime/server/chunks/app.mjs", "export const answer = 42;"],
+      ["runtime/client/index.html", "<!doctype html><main>Home</main>"],
+      ["runtime/client/_astro/app.css", "main{color:red}"],
+    ]);
+    const origin = createDummyBuild({ id: "build-origin" });
+    const originInput: StorefrontThemeBuildInput = {
+      ...createDummyBuildInput(),
+      buildId: origin.id,
+      files: [{ path: "src/pages/index.astro", content: "<main>Home</main>" }],
+    };
+    let previous: StorefrontThemeBuildDTO | null = null;
+    const store = new CloudflareR2ThemeBuildArtifactStore({
+      r2Bucket,
+      previousBuild: async () => previous,
+    });
+    const first = await store.persistBuildArtifacts({
+      build: origin,
+      buildInput: originInput,
+      artifacts,
+      runnerManifest: { artifactEntry: "runtime/server/entry.mjs" },
+    });
+    previous = {
+      ...origin,
+      status: "succeeded",
+      artifactPrefix: first.artifactPrefix,
+      manifestJson: first.manifest,
+    };
+
+    const changed = themeBuildArtifactFromBytes({
+      path: "runtime/server/entry.mjs",
+      content: "export default { fetch() { return new Response('changed'); } };",
+      mimeType: "application/javascript",
+    });
+    const next = createDummyBuild({ id: "build-next" });
+    const putsBefore = vi.mocked(r2Bucket.put).mock.calls.length;
+    const second = await store.persistBuildArtifacts({
+      build: next,
+      buildInput: {
+        ...originInput,
+        buildId: next.id,
+        inputHash: next.inputHash ?? originInput.inputHash,
+        sourceRevisionId: next.sourceRevisionId,
+        revisionNumber: 2,
+      },
+      artifacts: [changed, ...artifacts.slice(1)],
+      runnerManifest: { artifactEntry: "runtime/server/entry.mjs" },
+    });
+    const byPath = new Map(second.manifest.files.map((file) => [file.path, file]));
+    expect(byPath.get("runtime/server/entry.mjs")?.storedBuildId).toBeUndefined();
+    expect(byPath.get("runtime/server/chunks/app.mjs")).toMatchObject({
+      storedBuildId: origin.id,
+      sha256: artifacts[1]!.sha256,
+      contentType: "application/javascript",
+    });
+    expect(byPath.get("runtime/client/index.html")?.storedBuildId).toBe(origin.id);
+    expect(byPath.get("runtime/client/_astro/app.css")?.storedBuildId).toBe(origin.id);
+    expect(storage.has(second.artifactPrefix + "/runtime/server/chunks/app.mjs")).toBe(false);
+    expect(storage.has(second.artifactPrefix + "/runtime/client/index.html")).toBe(false);
+    expect(storage.has(second.artifactPrefix + "/runtime/server/entry.mjs")).toBe(true);
+    const newWrites = vi
+      .mocked(r2Bucket.put)
+      .mock.calls.slice(putsBefore)
+      .map(([key]) => key);
+    expect(newWrites).toEqual([
+      second.artifactPrefix + "/runtime/server/entry.mjs",
+      second.artifactPrefix + "/manifest.json",
+    ]);
+
+    const completed = { ...next, status: "succeeded" as const,
+      artifactPrefix: second.artifactPrefix, manifestJson: second.manifest };
+    expect(await store.verifyBuild(completed)).toBe(true);
+    for (const [path, text] of contents) {
+      const loaded = await store.getArtifact({
+        storefrontId: "store-1", themeId: "theme-1", buildId: next.id, path,
+      });
+      expect(new TextDecoder().decode(await loaded!.read()), path).toBe(text);
+    }
+    const opened = await store.openArtifactStream({
+      storefrontId: "store-1", themeId: "theme-1", buildId: next.id,
+      path: "runtime/server/chunks/app.mjs",
+      expected: { sizeBytes: artifacts[1]!.size, sha256: artifacts[1]!.sha256 },
+    });
+    expect(opened.ok).toBe(true);
+    if (opened.ok) {
+      const bytes = ArrayBuffer.isView(opened.body)
+        ? new Uint8Array(opened.body.buffer, opened.body.byteOffset, opened.body.byteLength)
+        : new Uint8Array(await new Response(opened.body).arrayBuffer());
+      expect(new TextDecoder().decode(bytes)).toBe("export const answer = 42;");
+    }
+    const wrong = await store.openArtifactStream({
+      storefrontId: "store-1", themeId: "theme-1", buildId: next.id,
+      path: "runtime/server/chunks/app.mjs",
+      expected: { sizeBytes: artifacts[1]!.size, sha256: "0".repeat(64) },
+    });
+    expect(wrong).toEqual({ ok: false, reason: "MISMATCH" });
+  });
+
+  it("will not reference a prior compiled output whose storage type, bytes or object no longer match", async () => {
+    const { r2Bucket, storage } = createMockR2();
+    const path = "runtime/server/chunks/app.mjs";
+    const artifact = themeBuildArtifactFromBytes({
+      path,
+      content: "export const value = 1;",
+      mimeType: "application/javascript",
+    });
+    const origin = createDummyBuild({ id: "build-type-origin" });
+    const input: StorefrontThemeBuildInput = {
+      ...createDummyBuildInput(),
+      buildId: origin.id,
+      files: [{ path: "src/pages/index.astro", content: "x" }],
+    };
+    let previous: StorefrontThemeBuildDTO | null = null;
+    const store = new CloudflareR2ThemeBuildArtifactStore({
+      r2Bucket,
+      previousBuild: async () => previous,
+    });
+    const first = await store.persistBuildArtifacts({
+      build: origin, buildInput: input, artifacts: [artifact],
+    });
+    previous = {
+      ...origin, status: "succeeded",
+      artifactPrefix: first.artifactPrefix, manifestJson: first.manifest,
+    };
+    const saveNext = async (id: string) => {
+      const build = createDummyBuild({ id });
+      const result = await store.persistBuildArtifacts({
+        build,
+        buildInput: { ...input, buildId: id },
+        artifacts: [artifact],
+      });
+      previous = {
+        ...build, status: "succeeded",
+        artifactPrefix: result.artifactPrefix, manifestJson: result.manifest,
+      };
+      return result;
+    };
+
+    const originKey = first.artifactPrefix + "/" + path;
+    storage.get(originKey)!.httpMetadata = { contentType: "text/plain" };
+    const wrongType = await saveNext("build-wrong-type");
+    expect(wrongType.manifest.files[0]?.storedBuildId).toBeUndefined();
+    expect(storage.has(wrongType.artifactPrefix + "/" + path)).toBe(true);
+
+    // The new build is the next origin; corrupt its stored checksum while
+    // leaving its canonical manifest and record untouched.
+    storage.get(wrongType.artifactPrefix + "/" + path)!.customMetadata = {
+      ...storage.get(wrongType.artifactPrefix + "/" + path)!.customMetadata,
+      sha256: "0".repeat(64),
+    };
+    const wrongBytes = await saveNext("build-wrong-bytes");
+    expect(wrongBytes.manifest.files[0]?.storedBuildId).toBeUndefined();
+
+    storage.delete(wrongBytes.artifactPrefix + "/" + path);
+    const missing = await saveNext("build-origin-missing");
+    expect(missing.manifest.files[0]?.storedBuildId).toBeUndefined();
+    expect(storage.has(missing.artifactPrefix + "/" + path)).toBe(true);
+  });
+
+  it("accepts canonical compiled paths but rejects references that cross theme boundaries or the manifest", () => {
     const prefix = "storefronts/s/themes/t/builds/b";
+    expect(artifactStorageKey(prefix, "runtime/server/index.js", "prior")).toBe(
+      "storefronts/s/themes/t/builds/prior/runtime/server/index.js",
+    );
+    expect(artifactStorageKey(prefix, "runtime/client/index.html", "prior")).toBe(
+      "storefronts/s/themes/t/builds/prior/runtime/client/index.html",
+    );
     for (const [path, id] of [
       ["runtime/client/image.png", "../other"],
       ["runtime/client/../image.png", "prior"],
       ["runtime/client/%2e%2e/image.png", "prior"],
-      ["runtime/server/index.js", "prior"],
-      ["runtime/client/index.js", "prior"],
+      ["runtime/server/../secret.js", "prior"],
+      ["manifest.json", "prior"],
+      ["", "prior"],
     ] as const) {
       expect(() => artifactStorageKey(prefix, path, id)).toThrow("INVALID_ARTIFACT_REFERENCE");
     }

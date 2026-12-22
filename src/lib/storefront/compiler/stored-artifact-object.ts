@@ -186,6 +186,8 @@ export type StoredArtifactRecord = Readonly<{
    * when the storage's two records of it disagree, which is no record).
    */
   sha256: string | null;
+  /** The MIME type the object itself carries, or null if the storage gave none. */
+  contentType: string | null;
   httpEtag: string | null;
 }>;
 
@@ -229,7 +231,7 @@ export async function listStoredArtifactRecords(
   for (let page = 0; page < STORED_ARTIFACT_LISTING_MAX_PAGES; page += 1) {
     const listed = await bucket.list({
       prefix: base,
-      include: ["customMetadata"],
+      include: ["customMetadata", "httpMetadata"],
       ...(cursor ? { cursor } : {}),
     });
     for (const object of listed.objects ?? []) {
@@ -247,6 +249,9 @@ export async function listStoredArtifactRecords(
         sha256: own !== null && beside !== null && own !== beside
           ? null
           : (own ?? beside),
+        contentType: typeof object.httpMetadata?.contentType === "string"
+          ? object.httpMetadata.contentType
+          : null,
         httpEtag: typeof object.httpEtag === "string" ? object.httpEtag : null,
       });
     }
@@ -300,7 +305,11 @@ export async function storedArtifactVerifier(
       paths.set(file.path, origin);
       counts.set(origin, (counts.get(origin) ?? 0) + 1);
     }
-    const local = await storedArtifactVerifier(bucket, prefix, fileCount - refs.length);
+    const local = await storedArtifactVerifier(
+      bucket,
+      prefix,
+      Math.max(0, fileCount - refs.length),
+    );
     const verifiers = new Map<string, StoredArtifactVerifier>();
     for (const [origin, count] of counts) {
       verifiers.set(origin, await storedArtifactVerifier(bucket, origin, count));

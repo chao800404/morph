@@ -47,6 +47,8 @@ const FORBIDDEN_BINDING_KEYS = [
 ] as const;
 
 export type ThemeWorkerModule = Readonly<{
+  /** Original immutable build owning these bytes. Retain while referenced. */
+  storedBuildId?: string;
   /** Path inside the Worker module graph, e.g. `assets/worker-entry-x.js`. */
   modulePath: string;
   /** Path inside the immutable build artifact. */
@@ -503,6 +505,7 @@ export function planThemeWorkerDeployment(args: {
       // Vite metadata is build bookkeeping, not part of the module graph.
       if (modulePath.startsWith(".vite/")) continue;
       modules.push({
+        ...(file.storedBuildId ? { storedBuildId: file.storedBuildId } : {}),
         modulePath,
         artifactPath: path,
         contentType: file.contentType || "application/javascript",

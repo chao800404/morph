@@ -343,6 +343,8 @@ export interface ThemeSourceStore {
  * `materializeRevision` returns the complete immutable revision snapshot used
  * by the build pipeline. The caller does not need to know whether that
  * snapshot came from a D1 JSON column, R2 objects, Cloudflare Artifacts, etc.
+ * Its binary files are references (digest and size): their bytes are neither
+ * read nor checked here, but by `ThemeSourceStore.readBinaryFile` when loaded.
  */
 export interface ThemeRevisionStore {
   createRevision(

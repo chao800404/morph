@@ -123,16 +123,19 @@ export async function verifyRegisteredStaticPagesArtifact(args: {
     throw invalid("Canonical manifest in storage does not match the build record.");
   }
 
-  const verify = await storedArtifactVerifier(
-    bucket,
-    build.artifactPrefix,
-    registered.pages.length,
-  );
   // The first entry of a path, as a search of the list finds it.
   const recorded = new Map<string, (typeof m.files)[number]>();
   for (const entry of m.files) {
     if (!recorded.has(entry.path)) recorded.set(entry.path, entry);
   }
+  // Only the pages' own entries, each with the build that stores it: the
+  // rest of the build is not checked here, so its origins are not listed.
+  const verify = await storedArtifactVerifier(
+    bucket,
+    build.artifactPrefix,
+    registered.pages.length,
+    registered.pages.flatMap((page) => recorded.get(page.artifactPath) ?? []),
+  );
   for (const page of registered.pages) {
     const file = recorded.get(page.artifactPath);
     if (

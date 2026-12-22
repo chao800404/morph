@@ -390,6 +390,33 @@ describe("planThemeWorkerDeployment", () => {
     expect(result.plan.compatibilityFlags).toEqual(["nodejs_compat"]);
   });
 
+  it("carries existing immutable references for both Worker modules and client assets", () => {
+    const base = manifest();
+    const storedBuildId = "bld-origin";
+    const result = planThemeWorkerDeployment({
+      target: "production",
+      storefrontId: "sf-1",
+      manifest: {
+        ...base,
+        files: base.files.map((file) =>
+          file.path === "runtime/server/index.js" ||
+          file.path === "runtime/client/assets/index-CnFAHZmF.js"
+            ? { ...file, storedBuildId }
+            : file,
+        ),
+      },
+      workerConfig: REAL_WORKER_CONFIG,
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.plan.modules.find((module) => module.modulePath === "index.js")).toMatchObject({
+      storedBuildId,
+    });
+    expect(result.plan.assets.find((asset) => asset.servedPath === "/assets/index-CnFAHZmF.js")).toMatchObject({
+      storedBuildId,
+    });
+  });
+
   it("targets the storefront-stable script name, ignoring the name baked into the artifact", () => {
     const result = planThemeWorkerDeployment({
       target: "production",

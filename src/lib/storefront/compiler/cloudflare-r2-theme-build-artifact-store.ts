@@ -1,4 +1,4 @@
-import { artifactStorageKey, publicMediaPath } from "./artifact-storage-key.mjs";
+import { artifactStorageKey } from "./artifact-storage-key.mjs";
 import { staticAstroConfig } from "../theme-framework/astro-static-output";
 import { NATIVE_ASTRO_COMPILER_ID } from "../theme-framework/astro-native-build";
 import {
@@ -18,9 +18,9 @@ import type {
 } from "./theme-build-artifact-store.types";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 import {
+  checkStoredArtifactObject,
   listStoredArtifactRecords,
   storedArtifactVerifier,
-  openStoredArtifact,
   type OpenedStoredArtifact,
   type StoredArtifactExpectation,
   type StoredArtifactRecord,
@@ -187,6 +187,7 @@ export interface R2BucketLike {
       size?: number;
       httpEtag?: string;
       customMetadata?: Record<string, string>;
+      httpMetadata?: { contentType?: string };
       checksums?: R2ChecksumsLike;
     }>;
     truncated: boolean;
@@ -322,9 +323,18 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     return true;
   }
 
-  private async reusableMedia(bucket: R2BucketLike, input: StorefrontThemeBuildInput) {
-    const hits = new Map<string, CanonicalThemeBuildManifestFile>();
-    if (!this.previousBuild || !bucket.list || !input.binaryFiles?.length) return hits;
+  /**
+   * Candidate prior entries, by path, whose bytes this build may reference.
+   * Nothing is reused on this manifest comparison alone: before a write is
+   * skipped, upload() also checks the object's storage-recorded SHA-256, size,
+   * MIME type and ETag against the listed origin object.
+   */
+  private async reusableArtifacts(bucket: R2BucketLike, input: StorefrontThemeBuildInput) {
+    const hits = new Map<string, Readonly<{
+      storedBuildId: string;
+      file: CanonicalThemeBuildManifestFile;
+    }>>();
+    if (!this.previousBuild || !bucket.list) return hits;
     const { storefrontId, themeId } = input;
     const prior = await this.previousBuild(storefrontId, themeId);
     if (!prior || prior.status !== "succeeded" || prior.id === input.buildId ||
@@ -332,44 +342,41 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     const prefix = buildThemeArtifactPrefix(storefrontId, themeId, prior.id);
     const m: CanonicalThemeBuildManifest = prior.manifestJson;
     if (prior.artifactPrefix !== prefix || m?.buildId !== prior.id ||
-        m.storefrontId !== storefrontId || m.themeId !== themeId || !Array.isArray(m.files)) return hits;
+        m.storefrontId !== storefrontId || m.themeId !== themeId ||
+        !Array.isArray(m.files) || m.filesCount !== m.files.length) return hits;
     const canonical = await bucket.get(prefix + "/manifest.json");
     if (!canonical || await canonical.text() !== JSON.stringify(m, null, 2)) return hits;
 
-    const sources = new Map(input.binaryFiles.map(file => [file.path, file]));
-    const origins = new Map<string, Map<string, StoredArtifactRecord> | null>();
     for (const file of m.files) {
-      if (!publicMediaPath(file.path)) continue;
-      const source = sources.get("public/" + file.path.slice("runtime/client/".length));
-      if (!source || source.digest !== file.sha256 || source.sizeBytes !== file.sizeBytes ||
-          source.mimeType !== file.contentType) continue;
+      if (!file || typeof file.path !== "string" || typeof file.sha256 !== "string" ||
+          !Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 0 ||
+          typeof file.contentType !== "string" || typeof file.r2Etag !== "string" ||
+          file.r2Etag.length === 0) continue;
       const id = file.storedBuildId ?? prior.id;
       if (id === input.buildId) continue;
-      const origin = artifactStorageKey(prefix, file.path, id).slice(0, -file.path.length - 1);
-      if (!origins.has(origin)) {
-        // Bound listings on themes with many generations of changed images.
-        if (origins.size >= 4) continue;
-        origins.set(origin, await listStoredArtifactRecords(bucket, origin));
+      try {
+        artifactStorageKey(prefix, file.path, id);
+      } catch {
+        continue;
       }
-      const record = origins.get(origin)?.get(file.path);
-      if (record?.sha256 === file.sha256 && record.size === file.sizeBytes &&
-          record.httpEtag && record.httpEtag === file.r2Etag) {
-        hits.set(file.path, { ...file, storedBuildId: id });
-      }
+      hits.set(file.path, { storedBuildId: id, file });
     }
     return hits;
   }
 
-  private async readKey(bucket: R2BucketLike, prefix: string, path: string) {
-    if (publicMediaPath(path)) {
-      const object = await bucket.get(prefix + "/manifest.json");
-      if (object) {
-        const manifest: CanonicalThemeBuildManifest = JSON.parse(await object.text());
-        const file = manifest.files.find(entry => entry.path === path);
-        if (file) return artifactStorageKey(prefix, path, file.storedBuildId);
-      }
-    }
-    return prefix + "/" + path;
+  /**
+   * The origin key a build's canonical manifest names for one of its paths.
+   * Only asked when an object is not at this build's own prefix, so ordinary
+   * reads keep their one-request metadata path.
+   */
+  private async referencedKey(bucket: R2BucketLike, prefix: string, path: string) {
+    const object = await bucket.get(prefix + "/manifest.json");
+    if (!object) return null;
+    const manifest: CanonicalThemeBuildManifest = JSON.parse(await object.text());
+    const file = manifest?.files?.find(entry => entry?.path === path);
+    return file && file.storedBuildId !== undefined
+      ? artifactStorageKey(prefix, path, file.storedBuildId)
+      : null;
   }
 
   constructor(options: CloudflareR2ArtifactStoreOptions = {}) {
@@ -626,7 +633,12 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     type Item = (typeof validatedFiles)[number];
     const bucket = this.r2Bucket;
     const lookupStart = Date.now();
-    const media = await this.reusableMedia(bucket, buildInput);
+    const candidates = await this.reusableArtifacts(bucket, buildInput);
+    // Bound the number of origin listings one build may request. A build that
+    // has grown many origins falls back to writing for any beyond this cap;
+    // correctness never depends on a listing.
+    const MAX_REUSABLE_ARTIFACT_ORIGINS = 16;
+    const origins = new Map<string, Promise<Map<string, StoredArtifactRecord> | null>>();
     const transferStart = Date.now();
     let readVerifyCumulativeMs = 0;
     let putCumulativeMs = 0;
@@ -638,12 +650,29 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       const body = await readVerifiedThemeBuildArtifact(item.file);
       readVerifyCumulativeMs += Date.now() - readStart;
 
-      const hit = media.get(item.relPath);
-      if (hit?.storedBuildId && hit.sha256 === item.sha256 && hit.sizeBytes === item.actualSizeBytes &&
-          hit.contentType === item.mimeType) {
-        reused.set(item.relPath, hit.storedBuildId);
-        reusedBytes += body.byteLength;
-        return { httpEtag: hit.r2Etag };
+      const hit = candidates.get(item.relPath);
+      if (hit && hit.storedBuildId && hit.file.sha256 === item.sha256 &&
+          hit.file.sizeBytes === item.actualSizeBytes &&
+          hit.file.contentType === item.mimeType) {
+        const origin = artifactStorageKey(artifactPrefix, item.relPath, hit.storedBuildId)
+          .slice(0, -item.relPath.length - 1);
+        let records = origins.get(origin);
+        if (!records && origins.size < MAX_REUSABLE_ARTIFACT_ORIGINS) {
+          records = listStoredArtifactRecords(bucket, origin);
+          origins.set(origin, records);
+        }
+        const record = records ? (await records)?.get(item.relPath) : undefined;
+        // Reuse only an object the storage itself still records with exactly
+        // the verified bytes' digest, size, type and immutable ETag. A missing
+        // or changed record falls through to this build's own conditional put.
+        if (record && record.sha256 === item.sha256 &&
+            record.size === item.actualSizeBytes &&
+            record.contentType === item.mimeType &&
+            record.httpEtag !== null && record.httpEtag === hit.file.r2Etag) {
+          reused.set(item.relPath, hit.storedBuildId);
+          reusedBytes += body.byteLength;
+          return { httpEtag: record.httpEtag };
+        }
       }
 
       // Atomic conditional write: onlyIf etagDoesNotMatch: "*" prevents TOCTOU concurrent overwrite race
@@ -904,10 +933,14 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
 
     const relPath = validateAndCanonicalizeArtifactPath(params.path);
     const prefix = buildThemeArtifactPrefix(params.storefrontId, params.themeId, params.buildId);
-    const key = await this.readKey(this.r2Bucket, prefix, relPath);
 
     const bucket = this.r2Bucket;
-    const head = await bucket.head(key);
+    let key = `${prefix}/${relPath}`;
+    let head = await bucket.head(key);
+    if (!head) {
+      key = (await this.referencedKey(bucket, prefix, relPath)) ?? key;
+      head = await bucket.head(key);
+    }
     if (!head) {
       return null;
     }
@@ -952,6 +985,17 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     }
     const relPath = validateAndCanonicalizeArtifactPath(params.path);
     const prefix = buildThemeArtifactPrefix(params.storefrontId, params.themeId, params.buildId);
-    return openStoredArtifact(this.r2Bucket, await this.readKey(this.r2Bucket, prefix, relPath), params.expected);
+    let key = `${prefix}/${relPath}`;
+    let object = await this.r2Bucket.get(key);
+    if (!object) {
+      const referenced = await this.referencedKey(this.r2Bucket, prefix, relPath);
+      if (referenced) {
+        key = referenced;
+        object = await this.r2Bucket.get(key);
+      }
+    }
+    if (!object) return { ok: false, reason: "MISSING" };
+    const checked = await checkStoredArtifactObject(object, params.expected);
+    return checked.ok ? checked : { ok: false, reason: "MISMATCH" };
   }
 }

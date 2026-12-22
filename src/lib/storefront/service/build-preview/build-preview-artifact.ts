@@ -180,6 +180,7 @@ export async function readBuildPreviewArtifact(args: {
   const workerConfig = await readGeneratedWorkerConfig(
     args.r2Bucket,
     build.artifactPrefix,
+    manifest,
   );
   if (workerConfig === null) {
     return refuse(
@@ -225,7 +226,7 @@ export async function readBuildPreviewArtifact(args: {
   const verify = await storedArtifactVerifier(
     args.r2Bucket,
     artifactPrefix,
-    planned.plan.modules.length + planned.plan.assets.length,
+    (manifest.files ?? []).length,
     manifest.files,
   );
 

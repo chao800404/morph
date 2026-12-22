@@ -709,6 +709,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     const dependencyInstall = dependencyPlan?.ok ? dependencyPlan.install : null;
 
     let sandbox: CloudflareSandboxSession | null = null;
+    let sandboxAcquireMs = 0;
+    let toolchainMs = 0;
     // A successful build's files are read from the container after this
     // returns, so the session outlives it: the result's `release` destroys
     // it. Every other way out destroys it here.
@@ -764,6 +766,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         acquire = async () => getSandbox(binding, input.buildId) as any;
       }
       if (acquire) {
+        const acquireStartedAt = Date.now();
         // The start phase alone may be retried; see sandbox-build-start.ts.
         // Nothing of the Theme is written before it returns. It has its own
         // budget from the start of the run; the build commands after it keep
@@ -792,6 +795,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           deadline: startDeadline,
           log: addLog,
         });
+        sandboxAcquireMs = Date.now() - acquireStartedAt;
       } else {
         const msg =
           "SANDBOX_UNAVAILABLE: Cloudflare Sandbox binding or provider is not configured in current environment";
@@ -813,6 +817,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
 
       const sandboxSession = sandbox;
+      const toolchainStartedAt = Date.now();
       const toolchainReady = await prepareSandboxToolchain(
         sandboxSession,
         toolchain,
@@ -820,6 +825,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         // A Theme that installs its own packages is linked to those, below.
         dependencyInstall ? { link: false } : {},
       );
+      toolchainMs = Date.now() - toolchainStartedAt;
       if (!toolchainReady.ok) {
         return toolchainRefusal(toolchainReady.code, toolchainReady.message);
       }
@@ -850,6 +856,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             store: this.dependencyArchiveStore,
             addLog,
             deadline: this.deadlineOf(startTime),
+            onTimings: (timings) => {
+              console.info(JSON.stringify({
+                scope: "storefront.theme.dependencies.timings",
+                buildId: input.buildId,
+                ...timings,
+              }));
+            },
           },
         );
         if (!installed.ok) {
@@ -873,6 +886,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       }
       // Each read as it is written, a bounded number at a time.
       const dependencyMs = Date.now() - dependencyStart;
+      console.info(JSON.stringify({
+        scope: "storefront.theme.runner.timings",
+        buildId: input.buildId,
+        sandboxAcquireMs,
+        toolchainMs,
+        dependencyMs,
+      }));
       const loadBinary: ThemeWorkspaceBinaryLoader | undefined = readBinaryFile
         ? (ref) => readBinaryFile(ref.digest)
         : undefined;
@@ -947,6 +967,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       );
       console.info(JSON.stringify({
         scope: "storefront.theme.workspace.timings", buildId: input.buildId,
+        sandboxAcquireMs, toolchainMs,
         dependencyMs, workspaceMs: Date.now() - workspaceStart,
       }));
       const { workspaceRoot, routeRegistry } = prepared;

@@ -619,9 +619,16 @@ export class ThemeBuildService {
     }
 
     const revisionMs = Date.now() - revisionStartedAt;
+    const createdToOrchestrationMs = Number.isFinite(Date.parse(build.createdAt))
+      ? Math.max(0, orchestrationStartedAt - Date.parse(build.createdAt))
+      : null;
+    let contentSnapshotMs = 0;
+    let materializeMs = 0;
+    let guardMs = 0;
     // Stage 2: Pure materialization from build identity + immutable revision DTO.
     let buildInput: StorefrontThemeBuildInput;
     try {
+      const contentSnapshotStartedAt = Date.now();
       const contentSnapshot = build.contentPublicationId
         ? await this.dal.readBuildContentSnapshot({
             storefrontId: build.storefrontId,
@@ -634,12 +641,15 @@ export class ThemeBuildService {
             sealSourceGeneration: revision.sourceGeneration ?? null,
           })
         : undefined;
+      contentSnapshotMs = Date.now() - contentSnapshotStartedAt;
+      const materializeStartedAt = Date.now();
       buildInput = this.materializer({
         build,
         revision,
         compilerIdentity: params.compilerIdentity,
         contentSnapshot,
       });
+      materializeMs = Date.now() - materializeStartedAt;
     } catch (materializerError) {
       const errMessage =
         materializerError instanceof Error
@@ -675,10 +685,12 @@ export class ThemeBuildService {
     // is a function of, and before the build starts, so a refusal leaves
     // nothing running.
     if (buildInput.framework === "astro") {
+      const guardStartedAt = Date.now();
       const guarded = await this.guardAstroBuildFiles(
         buildInput.files,
         buildInput.toolchainId,
       );
+      guardMs = Date.now() - guardStartedAt;
       if (!guarded.ok) {
         const current = await this.dal.getBuild(
           params.storefrontId,
@@ -874,6 +886,10 @@ export class ThemeBuildService {
         },
         artifactMs,
         revisionMs,
+        contentSnapshotMs,
+        materializeMs,
+        guardMs,
+        createdToOrchestrationMs,
         releaseRunnerMs,
         totalMs: Date.now() - orchestrationStartedAt,
       }),

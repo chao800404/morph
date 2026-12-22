@@ -656,6 +656,10 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
       // Kept apart from the artifact stage, and both inside the whole. This is
       // the boundary that makes the two stages unsplittable after the fact.
       expect(timing!.revisionMs).toBeGreaterThanOrEqual(0);
+      expect(timing!.contentSnapshotMs).toBeGreaterThanOrEqual(0);
+      expect(timing!.materializeMs).toBeGreaterThanOrEqual(0);
+      expect(timing!.guardMs).toBeGreaterThanOrEqual(0);
+      expect(timing!.createdToOrchestrationMs).not.toBeUndefined();
       expect(timing!.releaseRunnerMs).toBeGreaterThanOrEqual(0);
       expect(typeof timing!.artifactMs).toBe("number");
       expect(timing!.totalMs).toBeGreaterThanOrEqual(

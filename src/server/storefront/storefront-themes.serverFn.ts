@@ -63,6 +63,7 @@ import {
 import { describeReleaseDeploymentFailure } from "@/lib/storefront/service/release-deployment-failure";
 import { withDeploymentLease } from "@/lib/storefront/service/deployment-lease";
 import { assertPublishPublicFiles } from "@/lib/storefront/service/publish-public-files-check";
+import { withPublishTimings } from "@/lib/storefront/service/publish-timings";
 import {
   themeRevisionStore,
   themeSourceStore,
@@ -708,7 +709,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           release: (leaseArgs) =>
             storefrontReleaseDal.releaseDeploymentLease(leaseArgs),
         },
-        operation: async () => {
+        operation: () => withPublishTimings(data, async (timings) => {
           // Decides what a deployment record means here: a skip needs the
           // current deployment policy unless the deployer is the local
           // operator-managed one, which uploads nothing either way. Every
@@ -717,12 +718,12 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           // publish must not report success by skipping an upload it needed.
           const deployer = createServerThemeWorkerDeployer();
           const deploymentPolicyRequired = deployer.kind !== "operator-managed";
-          const result = await storefrontThemeDal.publishTemplate({
+          const result = await timings.phase("publishTemplate", () => storefrontThemeDal.publishTemplate({
             ...data,
             createdBy: context.user.id,
             deploymentPolicyRequired,
             verifySourceRevision: (sourceRevisionId) =>
-              assertPublishPublicFiles(
+              timings.phase("publicFiles", () => assertPublishPublicFiles(
                 {
                   getRevision: (revisionId) =>
                     themeRevisionStore.getRevision(
@@ -733,7 +734,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                   readBlob: (digest) => themeSourceStore.readBinaryFile(digest),
                 },
                 sourceRevisionId,
-              ),
+              )),
             // Under the lease, before activation: a build the production
             // deployment would refuse never becomes the active release.
             staticPublish: {
@@ -749,7 +750,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 }),
             },
             verifyProductionBuild: (build) =>
-              assertProductionCompatibilityFlags({
+              timings.phase("verifyBuild", () => assertProductionCompatibilityFlags({
                 r2Bucket: (cloudflareEnv as unknown as { R2_BUCKET?: unknown })
                   .R2_BUCKET as never,
                 artifactPrefix: build.artifactPrefix,
@@ -765,7 +766,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                   contentDependency: build.contentDependency,
                   manifestJson: build.manifestJson,
                 },
-              }),
+              })),
             // The page subdomains a release must keep serving; read under
             // the lease, by the domain settings' own query.
             listMappedDomainRoutes: () =>
@@ -781,7 +782,9 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                 path: file.path,
                 content: file.encoding === "binary" ? null : file.content,
               })),
-          });
+          }));
+          timings.themeBuildId = result?.themeBuildId ?? null;
+          timings.releaseId = result?.releaseId ?? null;
           if (!result) {
             return fail("Theme template or draft revision not found", {
               error: "NOT_FOUND",
@@ -841,6 +844,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               // the policy and with the secret versions the previous record
               // names.
               const skippedReleaseId = result.releaseId;
+              timings.skippedDeployment = true;
               const bookkeepingWarning = await recordDeploymentOrWarn(
                 () =>
                   storefrontReleaseDal.recordDeployedThemeBuild({
@@ -879,7 +883,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               );
             }
 
-            const deployed = await deployWithRecovery({
+            const deployed = await timings.phase("deployment", () => deployWithRecovery({
               restore: () =>
                 storefrontThemeDal.restoreFailedPublish({
                   storefrontId: data.storefrontId,
@@ -953,7 +957,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                       : null,
                   }),
                 }),
-            });
+            }));
             const siteMigrationRefusal = deployed.success
               ? undefined
               : (deployed as { siteMigration?: SiteMigrationRefusal })
@@ -1036,7 +1040,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           }
 
           return ok("Theme published", result);
-        },
+        }),
       });
 
       if (!held.acquired) {

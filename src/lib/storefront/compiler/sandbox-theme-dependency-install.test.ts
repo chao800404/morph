@@ -1638,4 +1638,50 @@ describe("concurrent dependency archive restore", () => {
     });
     expect(calls.some((c) => c.command.includes("tar -xzf"))).toBe(false);
   });
+
+  it("reports which dependency source was used and where restore time went", async () => {
+    const parts = [new Uint8Array(Buffer.from("metric-a")), new Uint8Array(Buffer.from("metric-b"))];
+    const whole = new Uint8Array(Buffer.concat(parts));
+    const base = memoryDependencyArchiveStore();
+    base.parts.set(`${INSTALL.installKey}/0`, parts[0]!);
+    base.parts.set(`${INSTALL.installKey}/1`, parts[1]!);
+    const store: ThemeDependencyArchiveStore = {
+      ...base,
+      async readManifest() {
+        return {
+          etag: "etag-metrics",
+          manifest: {
+            format: 1,
+            installKey: INSTALL.installKey,
+            sha256: sha(whole),
+            sizeBytes: whole.byteLength,
+            parts: parts.map((bytes) => ({ sha256: sha(bytes), sizeBytes: bytes.byteLength })),
+          },
+        };
+      },
+    };
+    let captured: any;
+    const { session } = standIn();
+    const result = await installThemeDependencies(session, INSTALL, {
+      install: false,
+      store,
+      addLog: () => {},
+      onTimings: (timings) => { captured = timings; },
+    });
+    expect(result).toEqual({ ok: true, source: "archive" });
+    expect(captured).toMatchObject({
+      installKey: INSTALL.installKey,
+      install: false,
+      ok: true,
+      source: "archive",
+      restoreCalls: 1,
+      restoreParts: parts.length,
+    });
+    expect(captured.totalMs).toBeGreaterThanOrEqual(0);
+    expect(captured.manifestLookupMs).toBeGreaterThanOrEqual(0);
+    expect(captured.restoreReadCumulativeMs).toBeGreaterThanOrEqual(0);
+    expect(captured.restoreWriteCumulativeMs).toBeGreaterThanOrEqual(0);
+    expect(captured.restoreUnpackMs).toBeGreaterThanOrEqual(0);
+    expect(captured.restoreMs).toBeGreaterThanOrEqual(0);
+  });
 });

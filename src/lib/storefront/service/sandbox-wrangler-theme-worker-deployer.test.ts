@@ -206,6 +206,38 @@ describe("SandboxWranglerThemeWorkerDeployer", () => {
     );
   });
 
+  it("reads referenced Worker modules and client assets from their immutable origin build", async () => {
+    const keys: string[] = [];
+    const bucket = {
+      get: vi.fn(async (key: string) => {
+        keys.push(key);
+        return { arrayBuffer: async () => new TextEncoder().encode("origin bytes").buffer };
+      }),
+    };
+    const exec = vi.fn(async () => ({
+      exitCode: 0, success: true,
+      stdout: "Current Version ID: 1a2b3c4d-5e6f", stderr: "",
+    }));
+    const { session } = sandboxStub(exec);
+    const prefix = "storefronts/sf-1/themes/th-1/builds/bld-next";
+    const origin = "storefronts/sf-1/themes/th-1/builds/bld-origin";
+    const result = await deployer(session, { r2Bucket: bucket }).deploy({
+      ...request,
+      artifactPrefix: prefix,
+      plan: {
+        ...request.plan,
+        modules: request.plan.modules.map((module) => ({ ...module, storedBuildId: "bld-origin" })),
+        assets: request.plan.assets.map((asset) => ({ ...asset, storedBuildId: "bld-origin" })),
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(keys).toContain(`${origin}/runtime/server/index.js`);
+    expect(keys).toContain(`${origin}/runtime/server/assets/worker-entry.js`);
+    expect(keys).toContain(`${origin}/runtime/client/assets/app.js`);
+    expect(keys).not.toContain(`${prefix}/runtime/server/index.js`);
+    expect(keys).not.toContain(`${prefix}/runtime/client/assets/app.js`);
+  });
+
   // The SDK stores a string, and serialises anything else into its JSON
   // request as an object of numbered keys. Each artifact therefore has to
   // arrive as base64 that decodes to exactly what the build produced.

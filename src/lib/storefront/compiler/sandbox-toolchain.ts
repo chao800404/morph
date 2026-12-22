@@ -228,6 +228,37 @@ export type ThemeDependencyInstallResult =
   | Readonly<{ ok: true; source: "container" | "archive" | "installed" }>
   | Readonly<{ ok: false; code: string; message: string }>;
 
+/**
+ * A successful or failed dependency preparation's own account of where its
+ * wall time went. Cumulative read/write times may overlap and must not be
+ * added to elapsed phases; `totalMs`, `restoreMs` and the other `*Ms` fields
+ * are elapsed phases.
+ */
+export type ThemeDependencyInstallTimings = Readonly<{
+  installKey: string;
+  install: boolean;
+  ok: boolean;
+  source: "container" | "archive" | "installed" | null;
+  code?: string;
+  totalMs: number;
+  preparedMs: number;
+  manifestLookupMs: number;
+  restoreCalls: number;
+  restoreParts: number;
+  restoreMs: number;
+  restoreClearMs: number;
+  restoreReadCumulativeMs: number;
+  restoreWriteCumulativeMs: number;
+  restoreUnpackMs: number;
+  npmInstallMs: number;
+  archiveStoreMs: number;
+  linkMs: number;
+}>;
+
+type MutableDependencyInstallTimings = {
+  -readonly [K in keyof ThemeDependencyInstallTimings]: ThemeDependencyInstallTimings[K];
+};
+
 type DependencySet = Readonly<{
   installKey: string;
   root: string;
@@ -246,6 +277,8 @@ export type ThemeDependencyInstallOptions = Readonly<{
   addLog: (level: "info" | "warn" | "error", message: string) => void;
   /** False when the caller links the workspace itself (a Live Preview). */
   link?: boolean;
+  /** Receives the measured source and phases once, including on refusal. */
+  onTimings?: (timings: ThemeDependencyInstallTimings) => void;
   /**
    * The deadline of the build this install is part of
    * (theme-build-deadline.ts): each command gets the lesser of its own
@@ -377,13 +410,43 @@ export async function installThemeDependencies(
   set: DependencySet,
   options: ThemeDependencyInstallOptions,
 ): Promise<ThemeDependencyInstallResult> {
+  const metrics: MutableDependencyInstallTimings = {
+    installKey: set.installKey,
+    install: options.install,
+    ok: false,
+    source: null,
+    totalMs: 0,
+    preparedMs: 0,
+    manifestLookupMs: 0,
+    restoreCalls: 0,
+    restoreParts: 0,
+    restoreMs: 0,
+    restoreClearMs: 0,
+    restoreReadCumulativeMs: 0,
+    restoreWriteCumulativeMs: 0,
+    restoreUnpackMs: 0,
+    npmInstallMs: 0,
+    archiveStoreMs: 0,
+    linkMs: 0,
+  };
+  const startedAt = Date.now();
   try {
-    return await installWithinDeadline(session, set, options);
-  } catch (error) {
-    if (!(error instanceof ThemeBuildDeadlineError)) throw error;
-    const message = themeBuildDeadlineMessage(THEME_BUILD_DEADLINE_MS);
-    options.addLog("error", message);
-    return { ok: false, code: THEME_BUILD_DEADLINE_EXCEEDED, message };
+    let result: ThemeDependencyInstallResult;
+    try {
+      result = await installWithinDeadline(session, set, options, metrics);
+    } catch (error) {
+      if (!(error instanceof ThemeBuildDeadlineError)) throw error;
+      const message = themeBuildDeadlineMessage(THEME_BUILD_DEADLINE_MS);
+      options.addLog("error", message);
+      result = { ok: false, code: THEME_BUILD_DEADLINE_EXCEEDED, message };
+    }
+    metrics.ok = result.ok;
+    metrics.source = result.ok ? result.source : null;
+    if (!result.ok) metrics.code = result.code;
+    return result;
+  } finally {
+    metrics.totalMs = Date.now() - startedAt;
+    options.onTimings?.(metrics);
   }
 }
 
@@ -391,6 +454,7 @@ async function installWithinDeadline(
   session: SandboxDependencySession,
   set: DependencySet,
   options: ThemeDependencyInstallOptions,
+  metrics: MutableDependencyInstallTimings,
 ): Promise<ThemeDependencyInstallResult> {
   const { root, installKey } = set;
   if (!/^\/opt\/morph-deps\/[0-9a-f]{64}$/.test(root) || !root.endsWith(installKey)) {
@@ -424,11 +488,13 @@ async function installWithinDeadline(
   };
   const short = installKey.slice(0, 12);
 
+  const preparedStartedAt = Date.now();
   const prepared = await run(
     `mkdir -p ${root}/.home && cat ${root}/${INSTALLED_MARKER} 2>/dev/null || true`,
     30_000,
     "/",
   );
+  metrics.preparedMs += Date.now() - preparedStartedAt;
   if (!succeeded(prepared)) {
     return refuse(
       "THEME_DEPS_INSTALL_FAILED",
@@ -471,115 +537,137 @@ async function installWithinDeadline(
         `The stored dependency archive ${short} has a manifest Morph cannot use.`,
       );
     }
-    const cleared = await run(
-      `rm -rf ${root}/node_modules ${root}/.parts ${root}/${INSTALLED_MARKER} && mkdir -p ${root}/.parts`,
-      60_000,
-      "/",
-    );
-    if (!succeeded(cleared)) {
-      return refuse(
-        "THEME_DEPS_RESTORE_FAILED",
-        `Could not clear ${root}: ${tail(cleared.stderr || "", 5)}`,
+    const restoreStartedAt = Date.now();
+    metrics.restoreCalls += 1;
+    metrics.restoreParts += manifest.parts.length;
+    try {
+      const clearStartedAt = Date.now();
+      const cleared = await run(
+        `rm -rf ${root}/node_modules ${root}/.parts ${root}/${INSTALLED_MARKER} && mkdir -p ${root}/.parts`,
+        60_000,
+        "/",
       );
-    }
-    const restorePartConcurrency = 3;
-    let nextIndex = 0;
-    let refusal: ThemeDependencyInstallResult | null = null;
-    let thrown: { value: unknown } | undefined;
-    const writePart = async (index: number): Promise<void> => {
-      const expected = manifest.parts[index]!;
-      // Between parts too: the store's reads are not commands with a timeout.
-      deadline?.bound(1);
-      let bytes: Uint8Array | null;
-      try {
-        bytes = await store.readPart(installKey, index, manifest.attempt);
-      } catch (error) {
-        // The store did not answer: nothing is known of the archive, so
-        // nothing is replaced.
-        if (!refusal) {
-          refusal = refuse(
-            "THEME_DEPS_ARCHIVE_FAILED",
-            `Could not read part ${index + 1} of ${manifest.parts.length} of the dependency archive ${short} from the store. Nothing is wrong with the Theme; try again. Cause: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        return;
-      }
-      if (
-        !bytes ||
-        bytes.byteLength !== expected.sizeBytes ||
-        (await sha256Hex(bytes)) !== expected.sha256
-      ) {
-        if (!refusal) {
-          refusal = refuse(
-            THEME_DEPS_INTEGRITY_MISMATCH,
-            `Part ${index + 1} of ${manifest.parts.length} of the stored dependency archive ${short} is missing or is not the part its manifest records. Nothing was installed from it.`,
-          );
-        }
-        return;
-      }
-      // A part is one write. An archive stored before parts were held to
-      // the writer's limit has larger ones: each is written as pieces that
-      // sort where the part does, so the join below reads the same bytes.
-      if (bytes.byteLength <= SANDBOX_WRITE_PART_BYTES) {
-        await writeSandboxWorkspaceFile(
-          session,
-          `${root}/.parts/${partName(index)}`,
-          bytes,
-        );
-        return;
-      }
-      for (
-        let offset = 0, piece = 0;
-        offset < bytes.byteLength;
-        offset += SANDBOX_WRITE_PART_BYTES, piece += 1
-      ) {
-        await writeSandboxWorkspaceFile(
-          session,
-          `${root}/.parts/${partName(index)}.${String(piece).padStart(3, "0")}`,
-          bytes.subarray(offset, offset + SANDBOX_WRITE_PART_BYTES),
+      metrics.restoreClearMs += Date.now() - clearStartedAt;
+      if (!succeeded(cleared)) {
+        return refuse(
+          "THEME_DEPS_RESTORE_FAILED",
+          `Could not clear ${root}: ${tail(cleared.stderr || "", 5)}`,
         );
       }
-    };
-    const workers = Array.from(
-      { length: Math.min(restorePartConcurrency, manifest.parts.length) },
-      async () => {
-        while (!refusal && !thrown) {
-          const index = nextIndex;
-          nextIndex += 1;
-          if (index >= manifest.parts.length) break;
-          try {
-            await writePart(index);
-          } catch (error) {
-            if (!thrown) thrown = { value: error };
+      // A part in flight costs the isolate its bytes, their base64 and the
+      // SDK's copy of that (SANDBOX_WRITE_PART_BYTES), and a cold preview
+      // lays out its workspace beside this, all in 128 MB.
+      const restorePartConcurrency = 3;
+      let nextIndex = 0;
+      let refusal: ThemeDependencyInstallResult | null = null;
+      let thrown: { value: unknown } | undefined;
+      const writePart = async (index: number): Promise<void> => {
+        const expected = manifest.parts[index]!;
+        // Between parts too: the store's reads are not commands with a timeout.
+        deadline?.bound(1);
+        let bytes: Uint8Array | null;
+        const readStartedAt = Date.now();
+        try {
+          bytes = await store.readPart(installKey, index, manifest.attempt);
+        } catch (error) {
+          metrics.restoreReadCumulativeMs += Date.now() - readStartedAt;
+          // The store did not answer: nothing is known of the archive, so
+          // nothing is replaced.
+          if (!refusal) {
+            refusal = refuse(
+              "THEME_DEPS_ARCHIVE_FAILED",
+              `Could not read part ${index + 1} of ${manifest.parts.length} of the dependency archive ${short} from the store. Nothing is wrong with the Theme; try again. Cause: ${error instanceof Error ? error.message : String(error)}`,
+            );
           }
+          return;
         }
-      },
-    );
-    await Promise.all(workers);
-    if (thrown) throw thrown.value;
-    if (refusal) return refusal;
-    const unpacked = await run(
-      inOwnShell(
-        `set -e; export LC_ALL=C; digest="$(cat .parts/part-* | tee .archive.tgz | sha256sum | cut -d' ' -f1)"; rm -rf .parts; test "$digest" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; ${recordCommand(manifest.sha256)}`,
-      ),
-      ARCHIVE_TIMEOUT_MS,
-    );
-    if (!succeeded(unpacked)) {
-      return (unpacked.stderr ?? "").includes("MORPH_ARCHIVE_DIGEST_MISMATCH")
-        ? refuse(
-            THEME_DEPS_INTEGRITY_MISMATCH,
-            `The dependency archive ${short}, as written into the container, is not the archive its manifest records. Nothing was installed from it.`,
-          )
-        : refuse(
-            "THEME_DEPS_RESTORE_FAILED",
-            `Could not unpack the dependency archive ${short}: ${tail(unpacked.stderr || unpacked.stdout || "", 10)}`,
-          );
+        metrics.restoreReadCumulativeMs += Date.now() - readStartedAt;
+        if (
+          !bytes ||
+          bytes.byteLength !== expected.sizeBytes ||
+          (await sha256Hex(bytes)) !== expected.sha256
+        ) {
+          if (!refusal) {
+            refusal = refuse(
+              THEME_DEPS_INTEGRITY_MISMATCH,
+              `Part ${index + 1} of ${manifest.parts.length} of the stored dependency archive ${short} is missing or is not the part its manifest records. Nothing was installed from it.`,
+            );
+          }
+          return;
+        }
+        const writeStartedAt = Date.now();
+        try {
+          // A part is one write. An archive stored before parts were held to
+          // the writer's limit has larger ones: each is written as pieces that
+          // sort where the part does, so the join below reads the same bytes.
+          if (bytes.byteLength <= SANDBOX_WRITE_PART_BYTES) {
+            await writeSandboxWorkspaceFile(
+              session,
+              `${root}/.parts/${partName(index)}`,
+              bytes,
+            );
+            return;
+          }
+          for (
+            let offset = 0, piece = 0;
+            offset < bytes.byteLength;
+            offset += SANDBOX_WRITE_PART_BYTES, piece += 1
+          ) {
+            await writeSandboxWorkspaceFile(
+              session,
+              `${root}/.parts/${partName(index)}.${String(piece).padStart(3, "0")}`,
+              bytes.subarray(offset, offset + SANDBOX_WRITE_PART_BYTES),
+            );
+          }
+        } finally {
+          metrics.restoreWriteCumulativeMs += Date.now() - writeStartedAt;
+        }
+      };
+      const workers = Array.from(
+        { length: Math.min(restorePartConcurrency, manifest.parts.length) },
+        async () => {
+          while (!refusal && !thrown) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= manifest.parts.length) break;
+            try {
+              await writePart(index);
+            } catch (error) {
+              if (!thrown) thrown = { value: error };
+            }
+          }
+        },
+      );
+      await Promise.all(workers);
+      if (thrown) throw thrown.value;
+      if (refusal) return refusal;
+      const unpackStartedAt = Date.now();
+      const unpacked = await run(
+        inOwnShell(
+          `set -e; export LC_ALL=C; digest="$(cat .parts/part-* | tee .archive.tgz | sha256sum | cut -d' ' -f1)"; rm -rf .parts; test "$digest" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; ${recordCommand(manifest.sha256)}`,
+        ),
+        ARCHIVE_TIMEOUT_MS,
+      );
+      metrics.restoreUnpackMs += Date.now() - unpackStartedAt;
+      if (!succeeded(unpacked)) {
+        return (unpacked.stderr ?? "").includes("MORPH_ARCHIVE_DIGEST_MISMATCH")
+          ? refuse(
+              THEME_DEPS_INTEGRITY_MISMATCH,
+              `The dependency archive ${short}, as written into the container, is not the archive its manifest records. Nothing was installed from it.`,
+            )
+          : refuse(
+              "THEME_DEPS_RESTORE_FAILED",
+              `Could not unpack the dependency archive ${short}: ${tail(unpacked.stderr || unpacked.stdout || "", 10)}`,
+            );
+      }
+      options.addLog(
+        "info",
+        `Theme dependencies ${short} restored from their archive (${manifest.parts.length} parts, ${manifest.sizeBytes} bytes).`,
+      );
+      return null;
+    } finally {
+      metrics.restoreMs += Date.now() - restoreStartedAt;
     }
-    options.addLog(
-      "info",
-      `Theme dependencies ${short} restored from their archive (${manifest.parts.length} parts, ${manifest.sizeBytes} bytes).`,
-    );
-    return null;
   };
 
   /** A refusal that says the stored archive is bad, not that reading it failed. */
@@ -628,6 +716,7 @@ async function installWithinDeadline(
       ),
     });
     let stored: Awaited<ReturnType<typeof archiveThemeDependencies>>;
+    const archiveStartedAt = Date.now();
     try {
       stored = await archiveThemeDependencies(
         session,
@@ -640,6 +729,8 @@ async function installWithinDeadline(
     } catch (error) {
       if (error instanceof ThemeBuildDeadlineError) throw error;
       return notStored(error);
+    } finally {
+      metrics.archiveStoreMs += Date.now() - archiveStartedAt;
     }
     const { own } = stored;
     let standing = stored.standing;
@@ -716,14 +807,17 @@ async function installWithinDeadline(
   if (options.store && (source === null || options.install)) {
     const store = options.store;
     let stored: ThemeDependencyStoredManifest | null;
+    const lookupStartedAt = Date.now();
     try {
       stored = await store.readManifest(installKey);
     } catch (error) {
+      metrics.manifestLookupMs += Date.now() - lookupStartedAt;
       return refuse(
         "THEME_DEPS_ARCHIVE_FAILED",
         `Could not ask the store for the archive of the Theme's packages (${short}). Nothing is wrong with the Theme; try again. Cause: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    metrics.manifestLookupMs += Date.now() - lookupStartedAt;
     if (source === "container" && !stored) {
       // Held from an earlier build whose archive never reached the store.
       const archived = await storeArchive(store);
@@ -772,10 +866,12 @@ async function installWithinDeadline(
     const flags = (set.npmFlags ?? []).filter((flag) =>
       /^--(?:legacy-peer-deps|strict-peer-deps|engine-strict)$/.test(flag),
     );
+    const npmStartedAt = Date.now();
     const installed = await run(
       `rm -rf node_modules && npm ci ${[...flags, "--no-audit", "--no-fund"].join(" ")} 2>&1`,
       INSTALL_TIMEOUT_MS,
     );
+    metrics.npmInstallMs += Date.now() - npmStartedAt;
     const output = `${installed.stdout ?? ""}\n${installed.stderr ?? ""}`;
     if (!succeeded(installed) && /\bERESOLVE\b/.test(output)) {
       return refuse(
@@ -845,10 +941,12 @@ async function installWithinDeadline(
   }
 
   if (options.link !== false) {
+    const linkStartedAt = Date.now();
     const linked = await session.exec(
       `mkdir -p /workspace && rm -rf /workspace/node_modules && ln -s ${root}/node_modules /workspace/node_modules`,
       { cwd: "/", timeout: 30_000, timeoutMs: 30_000, env },
     );
+    metrics.linkMs += Date.now() - linkStartedAt;
     if (!succeeded(linked)) {
       return refuse(
         "THEME_TOOLCHAIN_LINK_FAILED",
