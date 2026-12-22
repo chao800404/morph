@@ -1262,7 +1262,7 @@ describe("the build container's disk", () => {
 
   it("holds the largest install measured with room to spare, within what its memory allows", () => {
     const { memory_mib, disk_mb } = sandbox.instance_type;
-    // 2026-12-16, 1 vCPU / 3 GiB: image, a 1.1 GB installed set, its
+    // 2026-12-16, at 1 vCPU / 3 GiB: image, a 1.1 GB installed set, its
     // archive and the build peaked at 3.65 GB while the archive was still
     // written whole beside its parts (321 MB more than now).
     const MEASURED_PEAK_MB = 3650;

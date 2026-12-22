@@ -145,26 +145,24 @@
   // docs/evidence/container-sizing-2026-10.md. Without `instance_type` every
   // container is `lite` (256 MiB), where all three workloads were OOM-killed.
   "containers": [
-    // Builds and deployments. Sized by CPU: each build command has a fixed
-    // 120 s budget, and ¼ vCPU timed out. 1 vCPU passed every replay; 3 GiB
-    // (the least Cloudflare allows per vCPU) is 1.6× the largest unconstrained
-    // peak (1.9 GiB).
+    // Builds and deployments. Sized by CPU, the largest a custom type takes:
+    // on staging (2026-12-23, one 1,950-file Astro Theme, same code) 4 vCPU
+    // brought the compile from 51 s to 29 s, laying the files out from 7.4 s
+    // to 2.8 s and the packages from 28.7 s to 19.6 s. CPU is billed as it is
+    // used, memory and disk only until the build's container is destroyed.
+    // 12 GiB is the least Cloudflare allows for 4 vCPU (3 GiB each).
     //
-    // Disk: 6 GB, the most a custom type gets at 3 GiB (2 GB of disk per GiB
-    // of memory; an instance's limit is 20 GB). A Theme that installs its own
-    // packages needs it: the largest measured (2026-12-16, a 1.1 GB installed
-    // set with a 321 MB archive) peaked at 3.65 GB of the 4 GB this had, with
-    // the image, while the archive was still written whole beside its parts;
-    // it is cut straight into parts now (sandbox-toolchain.ts), about 3.3 GB.
-    // If a deploy refuses this size for the memory, the next step up is
-    // `standard-2` (1 vCPU, 6 GiB, 12 GB), not a smaller disk.
+    // Disk: a Theme that installs its own packages needs it. The largest
+    // measured (2026-12-16, a 1.1 GB installed set with a 321 MB archive)
+    // peaked at 3.65 GB with the image. An instance's limit is 20 GB, and
+    // 2 GB per GiB of memory.
     {
       "class_name": "Sandbox",
       "image": "./Dockerfile.sandbox",
       "instance_type": {
-        "vcpu": 1,
-        "memory_mib": 3072,
-        "disk_mb": 6000,
+        "vcpu": 4,
+        "memory_mib": 12288,
+        "disk_mb": 12000,
       },
     },
     // Live Preview: sized by CPU, not memory (peaks under 520 MiB). On
