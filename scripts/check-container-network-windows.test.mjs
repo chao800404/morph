@@ -383,6 +383,37 @@ test("the probe records what it saw, numbers its links, and records a failure in
   }
 });
 
+test("a Docker daemon too busy to answer once is asked again, and its time held to the answering call", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "network-windows-"));
+  try {
+    let clock = Date.parse(utc(10));
+    const now = () => new Date((clock += 10));
+    let asked = 0;
+    /** @param {number} answersAt */
+    const run = (answersAt) => (/** @type {string} */ command) => {
+      if (command !== "docker") return { status: 0, stdout: "", stderr: "" };
+      asked += 1;
+      if (asked < answersAt) {
+        clock += 15_000;
+        return { status: null, stdout: "", stderr: "", error: new Error("spawnSync docker ETIMEDOUT") };
+      }
+      return { status: 0, stdout: `"${new Date(clock).toISOString()}"\n`, stderr: "" };
+    };
+    const answered = recordClockProbe(dir, "lifecycle-start", { now, run: run(3) });
+    assert.equal(asked, 3);
+    assert.equal(answered.dockerError, null);
+    assert.equal(Date.parse(answered.dockerAfter) - Date.parse(answered.dockerBefore), 10);
+
+    asked = 0;
+    const silent = recordClockProbe(dir, "lifecycle-end", { now, run: run(Infinity) });
+    assert.equal(asked, 3);
+    assert.equal(silent.docker, null);
+    assert.match(silent.dockerError, /^docker info: spawnSync docker ETIMEDOUT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the command line passes a good record and fails a missing or bad one with a CI error", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "network-windows-"));
   try {
