@@ -304,8 +304,6 @@ test.describe("a Live Preview frame whose modules an interruption refused", () =
 });
 
 test.describe("a Live Preview paused because nobody was at the editor", () => {
-  test.skip(!EDITOR_PATH, "Set E2E_EDITOR_PATH to run this.");
-
   test("keeps the page on screen and swaps in the new one once it is ready", async ({
     page,
   }) => {
