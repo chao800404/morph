@@ -130,6 +130,11 @@ export type FencedWriteRequest =
        */
       op: "serve";
       claim: PreviewStartClaim;
+      /**
+       * The dev server the owner is about to replace: recorded as
+       * `staleServer` (`fenceLedgerStaleServer`), the one thing this writes.
+       */
+      replaces?: string;
     }>
   | Readonly<{
       /** The route gate `id` passed: dropped from the ledger if still kept. */
@@ -246,6 +251,8 @@ export type FencedWriteRequest =
        * sees node_modules missing.
        */
       link?: Readonly<{ path: string; target: string }>;
+      /** The dev server this start will replace, as for `op: "serve"`. */
+      replaces?: string;
       /**
        * Kept in the ledger with this start's commit, and only if it commits
        * (`PreviewRouteGate`).
@@ -420,6 +427,9 @@ export function applyFencedRequest(
     removed: string[];
     removedIds?: Record<string, string>;
   } | null = null;
+  // The dev server (process id) an owner decided to replace. Process ids are
+  // not used again, so it means nothing once that process is gone.
+  let staleServer: string | null = null;
   // The config identity the workspace was last laid out (or retired) for;
   // null when nothing recorded one.
   let ledgerConfig: string | null = null;
@@ -453,6 +463,9 @@ export function applyFencedRequest(
         }
         if (parsed.routeGate && typeof parsed.routeGate === "object") {
           routeGate = parsed.routeGate;
+        }
+        if (typeof parsed.staleServer === "string") {
+          staleServer = parsed.staleServer;
         }
         if (typeof parsed.config === "string") ledgerConfig = parsed.config;
       } else if (parsed && typeof parsed === "object") {
@@ -500,6 +513,7 @@ export function applyFencedRequest(
       ...(routeGate !== null && routeGate.marker === committedMarker
         ? { routeGate }
         : {}),
+      ...(staleServer !== null ? { staleServer } : {}),
       ...(ledgerConfig !== null ? { config: ledgerConfig } : {}),
     });
 
@@ -527,12 +541,12 @@ export function applyFencedRequest(
     return { refused: [], changed: [], unchanged: [], ownership };
   }
   if (request.op === "serve") {
-    return {
-      refused: [],
-      changed: [],
-      unchanged: [],
-      ownership: standing(request.claim),
-    };
+    const ownership = standing(request.claim);
+    if (ownership === "owner" && request.replaces) {
+      staleServer = request.replaces;
+      io.writeText(ledgerPath, ledgerText(ledger));
+    }
+    return { refused: [], changed: [], unchanged: [], ownership };
   }
   if (request.op === "gate-passed") {
     if (routeGate !== null && routeGate.id === request.id) {
@@ -786,6 +800,7 @@ export function applyFencedRequest(
     // What this workspace is now laid out for; a start naming none leaves
     // it unjudged rather than vouching for an identity it never stated.
     ledgerConfig = typeof request.config === "string" ? request.config : null;
+    if (request.replaces) staleServer = request.replaces;
     // Vouches for the commit below before it is made: a failure between
     // the two leaves a dirty marker the ledger does not name, which proves
     // nothing, so the next start lays out again.
@@ -1283,6 +1298,22 @@ export function gatedServeCommand(gate: string, command: string): string {
     );
   }
   return `sh -c '${gate} && exec ${command}'`;
+}
+
+/**
+ * The dev server a start decided to replace while it owned the workspace. A
+ * later start that finds it running replaces it too: the earlier one may
+ * still be on its way to stop it.
+ */
+export function fenceLedgerStaleServer(ledgerText: string | null): string | null {
+  if (!ledgerText) return null;
+  try {
+    const stale = (JSON.parse(ledgerText) as { staleServer?: unknown } | null)
+      ?.staleServer;
+    return typeof stale === "string" ? stale : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

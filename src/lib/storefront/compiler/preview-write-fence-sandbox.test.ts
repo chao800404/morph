@@ -28,6 +28,7 @@ import {
 } from "vitest";
 import {
   fenceLedgerRouteGate,
+  fenceLedgerStaleServer,
   fencedWriteScriptSource,
   PREVIEW_FENCE_INLINE_EXEC_MAX_BYTES,
   runFencedWriteInSandbox,
@@ -1024,6 +1025,31 @@ describe("the container's start ownership", () => {
     expect(register(claim(2, "b")).ownership).toBe("owner");
     expect(register(claim(1, "a")).ownership).toBe("superseded");
     expect(JSON.parse(ledgerText()).owner).toEqual(claim(2, "b"));
+  });
+
+  it("keeps the dev server its owner is to replace, until an owner names another", () => {
+    const start = (owner: ReturnType<typeof claim>, replaces?: string) =>
+      run({
+        ...ownedStart({ [HERO]: `hero by ${owner.attemptId}` }, owner, {
+          expected: existsSync(MARKER()) ? readFileSync(MARKER(), "utf8") : null,
+        }),
+        ...(replaces ? { replaces } : {}),
+      } as FencedWriteRequest);
+    const stale = () => fenceLedgerStaleServer(ledgerText());
+
+    expect(start(claim(2, "b"), "proc-1").committed).toBe(true);
+    expect(stale()).toBe("proc-1");
+    // Not one that owns nothing, nor the launch gate, which names none.
+    expect(() =>
+      run({ op: "serve", claim: claim(1, "a"), replaces: "proc-0" }),
+    ).toThrow("PREVIEW_SERVE_NOT_OWNER");
+    expect(serve(claim(2, "b"))).toBe(0);
+    register(claim(3, "c"));
+    start(claim(3, "c"));
+    mark(claim(3, "c"));
+    expect(stale()).toBe("proc-1");
+    run({ op: "serve", claim: claim(3, "c"), replaces: "proc-2" });
+    expect(stale()).toBe("proc-2");
   });
 
   it("refuses a start with a lower claim than the one registered, and writes nothing", () => {
