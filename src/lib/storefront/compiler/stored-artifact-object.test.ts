@@ -247,9 +247,10 @@ describe("a build's stored files, listed", () => {
     const whole = await listStoredArtifactRecords(listingBucket(keys).bucket, "b");
     expect(whole!.size).toBe(paths.length + 1);
     for (const path of paths) expect(records!.get(path)).toEqual(whole!.get(path));
-    expect(known.mostAtOnce()).toBe(5);
-    // As many requests as runs: none of them reads on into the next one's.
-    expect(known.asked).toHaveLength(5);
+    expect(known.mostAtOnce()).toBe(3);
+    // As many requests as runs: none of them reads on into the next one's,
+    // and as many as the pages of the listing read in order.
+    expect(known.asked).toHaveLength(3);
   });
 
   it("follows a run whose files are more than one page away", async () => {

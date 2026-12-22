@@ -198,8 +198,12 @@ export type StoredArtifactRecord = Readonly<{
  */
 export const STORED_ARTIFACT_LISTING_MAX_PAGES = 200;
 
-/** The most known paths one run of a listing is read for (half a page). */
-const STORED_ARTIFACT_LISTING_RUN = 500;
+/**
+ * The most known paths one run of a listing is read for. Under a page's 1000
+ * objects, so a run stays one request with a few objects beside the known
+ * ones (the manifest), and a listing costs about what it did read in order.
+ */
+const STORED_ARTIFACT_LISTING_RUN = 900;
 
 /**
  * The sets at most this large are checked one object at a time: a listing of
