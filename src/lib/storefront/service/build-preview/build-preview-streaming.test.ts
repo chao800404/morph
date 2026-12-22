@@ -196,8 +196,8 @@ describe("reading the largest build for a Build Preview", () => {
     await artifactOf(source);
 
     expect(source.calls.head).toEqual([]);
-    // 4999 files and the Worker's config, 1000 to a page.
-    expect(source.calls.list).toHaveLength(5);
+    // 4999 files and the Worker's config, 900 to a run and a page to each.
+    expect(source.calls.list).toHaveLength(6);
     expect(
       source.calls.head.length +
         source.calls.get.length +
