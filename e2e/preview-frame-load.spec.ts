@@ -384,8 +384,11 @@ test.describe("a Live Preview paused because nobody was at the editor", () => {
     expect(await scrolledTo(), "at the place the old one was").toBe(SCROLLED);
     const paint = await page.evaluate(
       () =>
-        (window as Window & { previewPaint?: { painted: number; blank: number } })
-          .previewPaint!,
+        (
+          window as Window & {
+            previewPaint?: { painted: number; blank: number };
+          }
+        ).previewPaint!,
     );
     expect(paint.painted).toBeGreaterThan(0);
     expect(paint.blank, "no moment without a page").toBe(0);

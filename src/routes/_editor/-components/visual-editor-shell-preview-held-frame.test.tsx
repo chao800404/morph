@@ -400,7 +400,10 @@ describe("VisualEditorShell keeps the page on screen through an idle pause", () 
       await pass(PREVIEW_IDLE_FOREGROUND_MS);
       const answer = heldStart();
       const shield = () => screen.queryByTestId("preview-held-shield");
-      expect(shield(), "a pointer over the page reaches the editor").not.toBeNull();
+      expect(
+        shield(),
+        "a pointer over the page reaches the editor",
+      ).not.toBeNull();
 
       person(type);
       await settle();
