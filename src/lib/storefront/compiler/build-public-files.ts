@@ -130,16 +130,28 @@ syncBuiltinESMExports();
 /**
  * Marks every file under the workspace's `public/` and writes the hook, or
  * ends non-zero where a read does not move an access time.
+ *
+ * Cloudflare's containers mount their disk `noatime`. The build has its
+ * container to itself, so access times are turned on there, for the mount the
+ * workspace is on. `atime` is named because mount(8) puts the options a mount
+ * already has first, and `noatime` would win over `relatime` alone.
  */
 export const markPublicFilesCommand = (root: string, hookPath = HOOK_PATH) =>
   inOwnShell(`set -e
 mkdir -p ${root}/public
 printf %s ${btoa(BUILD_PUBLIC_FILES_HOOK)} | base64 -d > ${hookPath}
 probe=$(mktemp ${root}/public/.morph-probe-XXXXXX); trap 'rm -f "$probe"' EXIT
-echo probe > "$probe"; touch -a -d @${UNREAD_SECONDS} "$probe"
-[ "$(stat -c %X "$probe")" = ${UNREAD_SECONDS} ]
-cat "$probe" > /dev/null
-[ "$(stat -c %X "$probe")" != ${UNREAD_SECONDS} ]
+echo probe > "$probe"
+reads_show() {
+  touch -a -d @${UNREAD_SECONDS} "$probe"
+  [ "$(stat -c %X "$probe")" = ${UNREAD_SECONDS} ] || return 1
+  cat "$probe" > /dev/null
+  [ "$(stat -c %X "$probe")" != ${UNREAD_SECONDS} ]
+}
+if ! reads_show; then
+  timeout 5 mount -o remount,bind,atime,relatime "$(stat -c %m ${root})"
+  reads_show
+fi
 rm -f "$probe"
 find ${root}/public -type f -exec touch -a -d @${UNREAD_SECONDS} {} +`);
 
