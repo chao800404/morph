@@ -3,6 +3,13 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Frame, type Page } from "@playwright/test";
 
 import { EDITOR_PATH } from "./helpers";
+import {
+  publicFilesOnly,
+  sha256,
+  storefrontBytes,
+  uploadThemeFile,
+} from "./helpers/theme-binary-file";
+import { noisyPng } from "../src/lib/storefront/theme-image.test-support";
 import { liveFrame } from "./helpers/astro-d3";
 import {
   BUILDS,
@@ -136,6 +143,9 @@ const renderedAt = String(Date.now());
 ---
 <html><body><main data-rendered-at={renderedAt} data-home-content={JSON.stringify(slots)} /></body></html>
 `;
+/** Linked to by nothing the build reads. */
+const IMAGE_PATH = "public/images/astro-check.png";
+const IMAGE_URL = "/images/astro-check.png";
 const OWN_PATHS = [
   "astro.config.mjs",
   "cloudflare.config.ts",
@@ -143,6 +153,7 @@ const OWN_PATHS = [
   "src/morph/astro-acceptance.ts",
   `src/pages${ROUTE}.astro`,
   SSG_FILE,
+  IMAGE_PATH,
 ];
 /**
  * The project's package.json. The site is the Starter's, recorded as Astro
@@ -774,6 +785,8 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     for (const wrangler of ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]) {
       expect(await readThemeFile(page, scope!, wrangler), wrangler).toBeNull();
     }
+    const image = [noisyPng(64, 48), noisyPng(72, 40)] as const;
+    const stored = await uploadThemeFile(page, scope!, IMAGE_PATH, image[0], null);
     await writeDraftFieldRecordedAsStart(
       page,
       scope!,
@@ -848,6 +861,24 @@ test.describe("an Astro site, from Code to a rolled-back storefront", () => {
     expect((await storefront(`/no-such-page-${randomUUID()}`)).status).toBe(
       404,
     );
+
+    expect(await storefrontBytes(origin, IMAGE_URL)).toEqual({ status: 200, sha256: sha256(image[0]) });
+
+    // 3b. Only the image replaced: published as that same build with one
+    //     file's bytes, compiled by nothing. The prerendered page is the very
+    //     one that was built.
+    const prerendered = renderedAt((await storefront(SSG_ROUTE)).body);
+    await uploadThemeFile(page, scope!, IMAGE_PATH, image[1], stored);
+    await openEditor(page);
+    await (await publishShowingRelease(page)).close();
+    const replaced = await serveActiveRelease(content, await latestRelease(page, scope!), origin);
+    expect(await publicFilesOnly(page, scope!, replaced.buildId)).toEqual({
+      from: listed.id,
+      files: [`public${IMAGE_URL}`],
+    });
+    expect(await storefrontBytes(origin, IMAGE_URL)).toEqual({ status: 200, sha256: sha256(image[1]) });
+    await expectServed(storefront, { code, content, absent: [], generator });
+    expect(renderedAt((await storefront(SSG_ROUTE)).body)).toBe(prerendered);
 
     // 4. The Live Preview: astro dev of Astro 7.5 in the container, on the
     //    packages that build installed and stored (a preview container

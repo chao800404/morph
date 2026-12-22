@@ -2,6 +2,13 @@ import type { ContainerTransferFile } from "@/lib/storefront/service/container-f
 import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
 import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
+  BUILD_PUBLIC_FILES_NODE_OPTION,
+  markPublicFiles,
+  publicCopyDirectories,
+  readUnreadFiles,
+  withPublicCopies,
+} from "./build-public-files";
+import {
   listStaticFiles,
   staticCollectionFailure,
   staticScan,
@@ -57,7 +64,6 @@ import {
   THEME_BUILD_OUTPUT_LIMITS,
 } from "./sandbox-vite-theme-build-runner.types";
 import type {
-  ThemeBuildArtifactFile,
   ThemeBuildArtifactManifest,
   ThemeBuildDiagnostic,
   ThemeBuildRunner,
@@ -996,6 +1002,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       const { workspaceRoot, routeRegistry } = prepared;
       /** The same-run route manifest Core accepted, for the build's record. */
       let routeManifest: ThemeBuildRouteManifest | null = null;
+      // Marked before the first of the two builds below and read after the
+      // second: either may have looked at a file.
+      let publicFilesMarked = false;
 
       if (routeRegistry) {
         addLog(
@@ -1027,6 +1036,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             })
           : null;
         const captureRoutes = startRoutes !== null;
+        publicFilesMarked =
+          binaryFiles.length > 0 &&
+          (await markPublicFiles(sandboxSession, workspaceRoot));
         const startExecResult = await sandbox.exec(
           `${toolchain.root}/node_modules/.bin/vite build --config ${workspaceRoot}/vite.config.ts`,
           {
@@ -1044,6 +1056,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
                 ...(captureRoutes
                   ? [routeManifestNodeOption(workspaceRoot)]
                   : []),
+                ...(publicFilesMarked ? [BUILD_PUBLIC_FILES_NODE_OPTION] : []),
               ].join(" "),
             },
           },
@@ -1124,9 +1137,15 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           env: {
             NODE_ENV: "production",
             MORPH_THEME_BUILD_TARGET: "preview",
+            ...(publicFilesMarked
+              ? { NODE_OPTIONS: BUILD_PUBLIC_FILES_NODE_OPTION }
+              : {}),
           },
         },
       );
+      const unreadFiles = publicFilesMarked
+        ? await readUnreadFiles(sandboxSession, workspaceRoot)
+        : new Set<string>();
 
       if (execResult.stdout) {
         addLog("info", execResult.stdout);
@@ -1248,13 +1267,24 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       // the store asks, and held there to the listing's size and sha256.
       // Small files come several to a call (`outputReader`).
       const readOutput = outputReader(sandboxSession, distDir, listed);
-      const artifacts: ThemeBuildArtifactFile[] = listed.map((file) => ({
-        path: file.path,
-        mimeType: getMimeType(file.path),
-        size: file.size,
-        sha256: file.sha256,
-        read: () => readOutput(file.path),
-      }));
+      const metadata = themeFramework(input.framework).build.manifestMetadata(
+        routeRegistry ?? null,
+      );
+      const artifacts = withPublicCopies(
+        listed.map((file) => ({
+          path: file.path,
+          mimeType: getMimeType(file.path),
+          size: file.size,
+          sha256: file.sha256,
+          read: () => readOutput(file.path),
+        })),
+        {
+          unread: unreadFiles,
+          outputPath: (artifact) => `dist/${artifact.path}`,
+          copyDirectories: publicCopyDirectories(metadata),
+          binaryFiles,
+        },
+      );
 
       themeFramework(input.framework).build.verifyArtifact({
         artifactPaths: new Set(artifacts.map((artifact) => artifact.path)),
@@ -1283,9 +1313,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         })),
         cssChunks,
         jsChunks,
-        metadata: themeFramework(input.framework).build.manifestMetadata(
-          routeRegistry ?? null,
-        ),
+        metadata,
       };
 
       addLog(
@@ -1479,6 +1507,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       loadBinary,
     );
 
+    const publicFilesMarked =
+      binaryFiles.length > 0 && (await markPublicFiles(sandbox, root));
     const workspaceMs = Date.now() - workspaceStart;
     // The Theme's own root lifecycle scripts, in the workspace just laid out
     // (each pass lays it out again, so each pass runs them).
@@ -1546,14 +1576,19 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           "--unhandled-rejections=strict",
           plan.env.NODE_OPTIONS,
           ...(startRoutes ? [routeManifestNodeOption(root)] : []),
+          ...(publicFilesMarked ? [BUILD_PUBLIC_FILES_NODE_OPTION] : []),
         ]
           .filter(Boolean)
           .join(" "),
       },
     });
+    const unreadFiles = publicFilesMarked
+      ? await readUnreadFiles(sandbox, root)
+      : new Set<string>();
     console.info(JSON.stringify({
       scope: "storefront.theme.workspace.timings", buildId: input.buildId,
       dependencyMs: context.dependencyMs, workspaceMs, compileMs: Date.now() - compileStart,
+      publicFilesMarked, unreadFiles: unreadFiles.size,
     }));
     if (built.stdout) addLog("info", built.stdout);
     if (!(built.success ?? built.exitCode === 0)) {
@@ -1798,7 +1833,12 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       return file ? [file] : [];
     });
     const readStored = outputReader(sandbox, root, stored);
-    const artifacts = result.artifacts.map((artifact) => {
+    const artifacts = withPublicCopies(result.artifacts, {
+      unread: unreadFiles,
+      outputPath: (artifact) => listedByRead.get(artifact.read)?.path,
+      copyDirectories: publicCopyDirectories(result.manifestJson.metadata),
+      binaryFiles,
+    }).map((artifact) => {
       const file = listedByRead.get(artifact.read);
       return file ? { ...artifact, read: () => readStored(file.path) } : artifact;
     });

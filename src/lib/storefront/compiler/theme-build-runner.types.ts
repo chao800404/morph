@@ -51,6 +51,11 @@ export type ThemeBuildArtifactFile = {
    * the reader's check against `sha256` is what makes that true.
    */
   read(): Promise<Uint8Array>;
+  /**
+   * The build only copied this file from the `public/` file at the same path
+   * and read it for nothing else (build-public-files.ts).
+   */
+  publicCopy?: true;
 };
 
 export type ThemeBuildArtifactManifest = {

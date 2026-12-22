@@ -26,6 +26,10 @@ import {
 } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import { calculateThemeSourceSha256 } from "./cloudflare-r2-theme-source-blob-store";
 import {
+  SOURCE_PACK_MAX_MISSES,
+  SOURCE_PACK_MIN_FILES,
+} from "./theme-source-pack";
+import {
   checkThemeBinaryPath,
   checkThemePublicFiles,
   describeThemePublicProblem,
@@ -1054,7 +1058,7 @@ function validateManifest(manifest: ThemeSourceRevisionManifest): void {
  * and holds them to the recorded size. `"verify"` also reads every one, for
  * a revision about to become the workspace.
  */
-async function materializeR2SourceRevision(
+export async function materializeR2SourceRevision(
   revision: StorefrontThemeRevisionDTO,
   blobStore: ThemeSourceBlobStore,
   binaries: "verify" | "reference" = "verify",
@@ -1085,13 +1089,35 @@ async function materializeR2SourceRevision(
     named.set(file.digest, as);
   }
   type Entry = (typeof manifest.files)[number];
+  const textDigests = new Set(
+    asked.flatMap((file) => (file.encoding === "binary" ? [] : [file.digest])),
+  );
+  const packed =
+    textDigests.size >= SOURCE_PACK_MIN_FILES && blobStore.readPack
+      ? await blobStore.readPack(revision).catch(() => null)
+      : null;
+  // The bytes for the next pack, while this load may still have to make one.
+  const forPack =
+    !needed && blobStore.writePack && textDigests.size >= SOURCE_PACK_MIN_FILES
+      ? new Map<string, Uint8Array>()
+      : null;
+  let missed = 0;
+  function takePacked(digest: string): Uint8Array | null {
+    const bytes = packed?.get(digest);
+    return bytes && calculateThemeSourceSha256(bytes) === digest ? bytes : null;
+  }
   async function readBlob(file: Entry) {
-    const bytes = await blobStore.getImmutable(file.digest);
+    let bytes = takePacked(file.digest);
+    if (!bytes) {
+      bytes = await blobStore.getImmutable(file.digest);
+      if (textDigests.has(file.digest)) missed += 1;
+    }
     if (!bytes) {
       throw new Error(
         `SOURCE_BLOB_NOT_FOUND: Immutable source blob "${file.digest}" for "${file.path}" is missing.`,
       );
     }
+    if (textDigests.has(file.digest)) forPack?.set(file.digest, bytes);
     const as = named.get(file.digest)!;
     const blob: BlobInfo = { sizeBytes: bytes.byteLength };
     if (as.binary) {
@@ -1207,6 +1233,10 @@ async function materializeR2SourceRevision(
     await Promise.all(pending.values());
   }
 
+  if (forPack && missed > SOURCE_PACK_MAX_MISSES) {
+    // Only the next load is slower without it.
+    await blobStore.writePack?.(revision, forPack).catch(() => undefined);
+  }
   return { ...revision, snapshot };
 }
 

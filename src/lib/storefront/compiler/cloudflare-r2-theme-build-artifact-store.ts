@@ -759,6 +759,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
             sha256: item.sha256,
             r2Etag: putResult.httpEtag,
             ...(reused.has(item.relPath) ? { storedBuildId: reused.get(item.relPath) } : {}),
+            ...(item.file.publicCopy ? { publicCopy: true } : {}),
           });
           continue;
         }
@@ -811,6 +812,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
           sizeBytes: existingSize ?? item.actualSizeBytes,
           sha256: item.sha256,
           r2Etag: existingEtag,
+          ...(item.file.publicCopy ? { publicCopy: true } : {}),
         });
       }
     }

@@ -50,6 +50,7 @@ import {
 import { COLLECTIONS_DECLARATION_PATH } from "@/lib/storefront/collections/collection-declaration";
 import { buildTakesAnyContent } from "@/lib/storefront/theme-framework/build-content-independence";
 import type { ThemeRevisionFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
+import { buildFromPublicFiles } from "./theme-build-public-files";
 
 /**
  * The text of a source revision's collection declaration, or null when the
@@ -705,11 +706,23 @@ export class ThemeBuildService {
       );
     }
 
+    // Stage 2a: only static files the last build merely copied have changed.
+    // The build then needs no compiler, and none of what prepares for one.
+    const publicFilesStartedAt = Date.now();
+    const fromPublicFiles = await this.fromPublicFiles({
+      build,
+      buildInput,
+      revision,
+      compilerIdentity: params.compilerIdentity,
+      artifactStore,
+    });
+    const publicFilesMs = Date.now() - publicFilesStartedAt;
+
     // Stage 2b (D3): an Astro build carries the Hide guards its identity
     // names. Planned after the input hash, which names the source the plan
     // is a function of, and before the build starts, so a refusal leaves
     // nothing running.
-    if (buildInput.framework === "astro") {
+    if (buildInput.framework === "astro" && !fromPublicFiles) {
       const guardStartedAt = Date.now();
       const guarded = await this.guardAstroBuildFiles(
         buildInput.files,
@@ -781,18 +794,20 @@ export class ThemeBuildService {
     try {
       assertNoPlatformRoutes({ files: buildInput.files });
       assertNoPlatformRoutes({ files: buildInput.binaryFiles });
-      runnerResult = await runner.run({
-        ...buildInput,
-        readBinaryFile: this.readBinaryFile,
-        stillRunning: async () =>
-          (
-            await this.dal.getBuild(
-              params.storefrontId,
-              params.themeId,
-              params.buildId,
-            )
-          )?.status === "building",
-      });
+      runnerResult =
+        fromPublicFiles ??
+        (await runner.run({
+          ...buildInput,
+          readBinaryFile: this.readBinaryFile,
+          stillRunning: async () =>
+            (
+              await this.dal.getBuild(
+                params.storefrontId,
+                params.themeId,
+                params.buildId,
+              )
+            )?.status === "building",
+        }));
     } catch (runnerException) {
       const exceptionMessage =
         runnerException instanceof Error
@@ -832,10 +847,14 @@ export class ThemeBuildService {
     // The runner lists its outputs where the build wrote them and keeps that
     // place (the container, the workspace) for the artifacts to be read
     // from. It is let go exactly once, when the reading is over: after the
-    // store returns, throws, or is found missing.
+    // store returns, throws, or is found missing. Nobody waiting for the
+    // build waits for that: the outcome is recorded beside it, and only this
+    // call ends after it.
     let storeResult: ThemeBuildArtifactStoreResult;
     let artifactMs = 0;
     let releaseRunnerMs = 0;
+    let released: Promise<void> = Promise.resolve();
+    let stored = false;
     const artifactStartedAt = Date.now();
     try {
       if (!artifactStore) {
@@ -866,6 +885,7 @@ export class ThemeBuildService {
           runnerManifest: runnerResult.manifestJson,
         });
         assertNoPlatformRoutes(storeResult.manifest);
+        stored = true;
         artifactMs = Date.now() - artifactStartedAt;
       } catch (storeException) {
         const exceptionMessage =
@@ -888,8 +908,10 @@ export class ThemeBuildService {
       }
     } finally {
       const releaseStartedAt = Date.now();
-      await releaseRunnerResult(runnerResult, params.buildId);
-      releaseRunnerMs = Date.now() - releaseStartedAt;
+      released = releaseRunnerResult(runnerResult, params.buildId).then(() => {
+        releaseRunnerMs = Date.now() - releaseStartedAt;
+      });
+      if (!stored) await released;
     }
 
     // Stage 6: Finalize state.
@@ -897,31 +919,36 @@ export class ThemeBuildService {
     // One structured line, emitted where the build's own cost is still known.
     // Keep revision reads, runner work, artifact storage and runner cleanup
     // separate. The runner identity distinguishes local from sandbox samples.
-    console.log(
-      JSON.stringify({
-        scope: "storefront.theme.build.timings",
-        storefrontId: params.storefrontId,
-        themeId: params.themeId,
-        buildId: params.buildId,
-        runner: {
-          isolation: runner.isolation,
-          id: runner.id,
-          ran: true,
-          durationMs: runnerResult.durationMs ?? null,
-        },
-        artifactMs,
-        revisionMs,
-        contentSnapshotMs,
-        materializeMs,
-        guardMs,
-        createdToOrchestrationMs,
-        releaseRunnerMs,
-        totalMs: Date.now() - orchestrationStartedAt,
-      }),
+    const totalMs = Date.now() - orchestrationStartedAt;
+    const over = released.then(() =>
+      console.log(
+        JSON.stringify({
+          scope: "storefront.theme.build.timings",
+          storefrontId: params.storefrontId,
+          themeId: params.themeId,
+          buildId: params.buildId,
+          runner: {
+            isolation: runner.isolation,
+            id: runner.id,
+            ran: !fromPublicFiles,
+            durationMs: runnerResult.durationMs ?? null,
+          },
+          artifactMs,
+          revisionMs,
+          contentSnapshotMs,
+          materializeMs,
+          publicFilesMs,
+          guardMs,
+          createdToOrchestrationMs,
+          releaseRunnerMs,
+          totalMs,
+        }),
+      ),
     );
 
+    let outcome: StorefrontThemeBuildDTO;
     try {
-      return await this.dal.markBuildSucceeded(
+      outcome = await this.dal.markBuildSucceeded(
         params.storefrontId,
         params.themeId,
         params.buildId,
@@ -944,7 +971,7 @@ export class ThemeBuildService {
           ? finalizeError.message
           : String(finalizeError);
 
-      return await this.dal.markBuildFailed(
+      outcome = await this.dal.markBuildFailed(
         params.storefrontId,
         params.themeId,
         params.buildId,
@@ -956,6 +983,86 @@ export class ThemeBuildService {
           },
         },
       );
+    }
+    await over;
+    return outcome;
+  }
+
+  /** A failure here only means the build runs in full. */
+  private async fromPublicFiles(params: {
+    build: StorefrontThemeBuildDTO;
+    buildInput: StorefrontThemeBuildInput;
+    revision: Parameters<typeof materializeThemeBuildInput>[0]["revision"];
+    compilerIdentity?: { compilerId?: string; compilerVersion?: string };
+    artifactStore: ThemeBuildArtifactStore | undefined;
+  }) {
+    const { build, buildInput, revision } = params;
+    if (!buildInput.binaryFiles?.length) return null;
+    try {
+      const [previous] = await this.dal.listBuilds(
+        build.storefrontId,
+        build.themeId,
+        { limit: 1, succeededOnly: true },
+      );
+      return await buildFromPublicFiles({
+        input: buildInput,
+        previous: previous ?? null,
+        readContentSnapshot: (contentPublicationId) =>
+          this.dal.readBuildContentSnapshot({
+            storefrontId: build.storefrontId,
+            themeId: build.themeId,
+            contentPublicationId,
+            collectionsDeclarationSource:
+              collectionsDeclarationSourceOf(revision),
+          }),
+        inputHashWith: (binaryFiles, contentSnapshot) => {
+          const byPath = new Map(binaryFiles.map((file) => [file.path, file]));
+          return this.materializer({
+            // This build as the last one was sealed.
+            build: {
+              ...build,
+              contentPublicationId: contentSnapshot?.publicationId ?? null,
+              inputHash: null,
+            },
+            compilerIdentity: params.compilerIdentity,
+            contentSnapshot,
+            revision: {
+              ...revision,
+              snapshot: revision.snapshot.map((file) => {
+                const other =
+                  file.encoding === "binary" ? byPath.get(file.path) : undefined;
+                return other
+                  ? {
+                      ...file,
+                      blobDigest: other.digest,
+                      sizeBytes: other.sizeBytes,
+                    }
+                  : file;
+              }),
+            },
+          }).inputHash;
+        },
+        artifactStore: params.artifactStore,
+        readBinaryFile: this.readBinaryFile,
+        onFullBuild: (reason) =>
+          console.info(
+            JSON.stringify({
+              scope: "storefront.theme.build.public-files",
+              buildId: build.id,
+              previousBuildId: previous?.id ?? null,
+              reason,
+            }),
+          ),
+      });
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          scope: "storefront.theme.build.public-files",
+          buildId: build.id,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return null;
     }
   }
 

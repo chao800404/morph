@@ -1585,6 +1585,30 @@ describe("ThemeBuildService Orchestration (Phase 4B-3)", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it("records the build without waiting for the release, and ends only after it", async () => {
+    seed("rev-release-slow");
+    let released!: () => void;
+    const release = vi.fn(
+      () => new Promise<void>((resolve) => (released = resolve)),
+    );
+    let over = false;
+    const building = request("rev-release-slow", {
+      runner: new FakeThemeBuildRunner({ shouldSucceed: true, release }),
+      artifactStore: new FakeThemeBuildArtifactStore(),
+    }).finally(() => (over = true));
+    await vi.waitFor(async () => {
+      const [build] = await storefrontThemeBuildDal.listBuilds(
+        "storefront-1",
+        "theme-1",
+      );
+      expect(build?.status).toBe("succeeded");
+    });
+    expect(over).toBe(false);
+    released();
+    expect((await building).status).toBe("succeeded");
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the build's outcome when the release itself fails", async () => {
     seed("rev-release-throws");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
