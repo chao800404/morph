@@ -74,8 +74,57 @@ describe("a dependency archive the container reads itself", () => {
     const { commands, store, install } = setup();
     expect(await install(async () => false)).toEqual({ ok: true, source: "archive" });
     expect(store.readPart).toHaveBeenCalledTimes(1);
-    expect(commands.some((command) => /^rm -rf \S+\/\.pull-/.test(command))).toBe(true);
+    // What the pull left is removed, and the parts go to a directory of
+    // their own.
+    const directories = commands.join("\n").match(/\.pull-[0-9a-f-]{36}/g)!;
+    expect(new Set(directories).size).toBe(2);
     expect(commands.at(-1)).toContain("tar -xzf");
+  });
+
+  it("is not read again where another start has put the same set in place meanwhile", async () => {
+    const { session, store, install } = setup();
+    let installed = false;
+    session.exec.mockImplementation(async (command: string) => ({
+      success: true,
+      exitCode: 0,
+      stdout:
+        installed && /\bcat \S+\.morph-installed/.test(command)
+          ? `${installKey}\n${sha256}`
+          : "",
+      stderr: "",
+    }));
+    expect(
+      await install(async () => {
+        installed = true;
+        return false;
+      }),
+    ).toEqual({ ok: true, source: "archive" });
+    expect(store.readPart).not.toHaveBeenCalled();
+  });
+
+  it("makes no more calls to a container that failed to start: one would start another", async () => {
+    const { session, commands, install } = setup();
+    const error = new Error("Container failed to start: gone");
+    await expect(
+      install(async () => {
+        session.exec.mockClear();
+        throw error;
+      }),
+    ).rejects.toBe(error);
+    expect(session.exec).not.toHaveBeenCalled();
+    expect(commands).toHaveLength(1);
+  });
+
+  it("leaves no directory behind when the pull throws anything else", async () => {
+    const { commands, install } = setup();
+    let directory = "";
+    await expect(
+      install(async (archive) => {
+        ({ directory } = archive as { directory: string });
+        throw new Error("the connection closed");
+      }),
+    ).rejects.toThrow("the connection closed");
+    expect(commands.at(-1)).toContain(`rm -rf ${directory}.gone`);
   });
 });
 

@@ -1,3 +1,4 @@
+import { isContainerStartFailure } from "./container-start-failure";
 import type { SandboxPullRequest } from "./sandbox-file-pull";
 import {
   shortToolchainId,
@@ -360,6 +361,43 @@ const partName = (index: number) => `part-${String(index).padStart(5, "0")}`;
 const inOwnShell = (command: string) => `( ${command} )`;
 
 /**
+ * Takes the lock on putting a set in place, in the current directory. The
+ * starts of one preview share a container and this root. It is the kernel's
+ * (`flock`, through perl, as macOS has no command for it), held through the
+ * shell's descriptor 9, so it goes with the shell however that ends and no
+ * age is ever judged. For `inOwnShell`.
+ */
+const PUBLISH_LOCK = `exec 9>>.publish-lock && perl -MFcntl=:flock -e 'flock(STDIN, LOCK_EX) or die "flock: $!"' <&9`;
+
+/**
+ * Puts the complete set at `${directory}/node_modules` in place in the
+ * current directory and records it, unless the set `record` prints is there
+ * already; then removes `directory`. For `inOwnShell`.
+ *
+ * Nothing in place is touched before the new set is seen to be there. The
+ * marker is gone before the old set leaves and is written after the new one
+ * stands, so an interruption leaves at worst no set and no marker. The old
+ * set is moved aside, and deleted once the lock is free.
+ */
+const publishInstalledSet = (directory: string, record: string) =>
+  [
+    `${PUBLISH_LOCK} || exit 1`,
+    `if [ -d node_modules ] && [ "$(cat ${INSTALLED_MARKER} 2>/dev/null)" = "$(${record})" ]; then :; else test -d ${directory}/node_modules && rm -f ${INSTALLED_MARKER} && { [ ! -e node_modules ] || mv node_modules ${directory}/replaced; } && mv ${directory}/node_modules node_modules && ${record} > ${INSTALLED_MARKER} || exit 1; fi`,
+    "exec 9>&-",
+    `rm -rf ${directory} || :`,
+  ].join("; ");
+
+/**
+ * Removes a restore's own directory. Its name goes first, under the lock: a
+ * publish still running after its call timed out then finds no set to move,
+ * never one that is being deleted.
+ */
+const discardRestoreCommand = (directory: string) =>
+  inOwnShell(
+    `if [ -e ${directory} ]; then ${PUBLISH_LOCK} && mv ${directory} ${directory}.gone; exec 9>&-; rm -rf ${directory}.gone; fi`,
+  );
+
+/**
  * Packs `node_modules` of the current directory into `.parts/part-NNNNN`,
  * and prints the archive's SHA-256, its size, then each part's SHA-256 and
  * size.
@@ -506,8 +544,10 @@ async function installWithinDeadline(
   const short = installKey.slice(0, 12);
 
   const preparedStartedAt = Date.now();
+  // A marker is believed only with a set beside it.
+  const readMarkerCommand = `[ ! -d ${root}/node_modules ] || cat ${root}/${INSTALLED_MARKER} 2>/dev/null || true`;
   const prepared = await run(
-    `mkdir -p ${root}/.home && cat ${root}/${INSTALLED_MARKER} 2>/dev/null || true`,
+    `mkdir -p ${root}/.home && { ${readMarkerCommand}; }`,
     30_000,
     "/",
   );
@@ -521,20 +561,27 @@ async function installWithinDeadline(
 
   // The marker: the key, then the digest of the archive this set is (none
   // for a set recorded before archives were, or where there is no store).
-  const marker = (prepared.stdout ?? "").trim().split("\n");
+  const markerLines = (stdout = "") => stdout.trim().split("\n");
+  const marker = markerLines(prepared.stdout);
   const held = marker[0] === installKey;
   const heldArchive =
     held && /^[0-9a-f]{64}$/.test(marker[1] ?? "") ? marker[1]! : null;
   let source: "container" | "archive" | "installed" | null = held
     ? "container"
     : null;
+  const record = (archiveSha256: string | null) =>
+    `printf '%s\n%s' "${installKey}" "${archiveSha256 ?? ""}"`;
   const recordCommand = (archiveSha256: string | null) =>
-    `printf '%s\n%s' "${installKey}" "${archiveSha256 ?? ""}" > ${INSTALLED_MARKER}`;
+    `${record(archiveSha256)} > ${INSTALLED_MARKER}`;
 
   /**
-   * Replaces whatever this container holds with the stored archive: every
-   * part checked against the manifest, the whole against its digest in the
-   * container, then unpacked and recorded. Null when done.
+   * Makes the stored archive the set this container holds: every part
+   * checked against the manifest, the whole against its digest in the
+   * container, unpacked in a directory of this attempt's own and only then
+   * put in place (`publishInstalledSet`). Of two starts restoring one set,
+   * the second keeps the first one's, and one that fails leaves what was
+   * there. A build has its container to itself and a disk too small for two
+   * large sets, so there the old set goes first. Null when done.
    */
   const restore = async (
     store: ThemeDependencyArchiveStore,
@@ -557,22 +604,33 @@ async function installWithinDeadline(
     const restoreStartedAt = Date.now();
     metrics.restoreCalls += 1;
     metrics.restoreParts += manifest.parts.length;
+    // This attempt's own, until it has been removed.
+    let directory: string | null = null;
+    const discard = async () => {
+      if (!directory) return;
+      const command = discardRestoreCommand(directory);
+      directory = null;
+      // Also once a build's deadline has passed, so not through `run`.
+      await session
+        .exec(command, { cwd: root, timeout: 60_000, timeoutMs: 60_000, env })
+        .catch(() => undefined);
+    };
     try {
-      const clearStartedAt = Date.now();
-      const cleared = await run(
-        `rm -rf ${root}/node_modules ${root}/.parts ${root}/${INSTALLED_MARKER} && mkdir -p ${root}/.parts`,
-        60_000,
-        "/",
-      );
-      metrics.restoreClearMs += Date.now() - clearStartedAt;
-      if (!succeeded(cleared)) {
-        return refuse(
-          "THEME_DEPS_RESTORE_FAILED",
-          `Could not clear ${root}: ${tail(cleared.stderr || "", 5)}`,
+      if (options.install) {
+        const cleared = await run(
+          `rm -rf ${root}/${INSTALLED_MARKER} ${root}/node_modules`,
+          60_000,
+          "/",
         );
+        if (!succeeded(cleared)) {
+          return refuse(
+            "THEME_DEPS_RESTORE_FAILED",
+            `Could not clear ${root}: ${tail(cleared.stderr || "", 5)}`,
+          );
+        }
       }
       if (options.pullArchive && store.partKey) {
-        const directory = `${root}/.pull-${crypto.randomUUID()}`;
+        directory = `${root}/.pull-${crypto.randomUUID()}`;
         const pulled = await options.pullArchive({
           directory,
           sha256: manifest.sha256,
@@ -585,11 +643,12 @@ async function installWithinDeadline(
         if (pulled) {
           const placed = await run(
             inOwnShell(
-              `set -e; rm -rf node_modules .parts; mv ${directory}/node_modules node_modules; rm -rf ${directory}; ${recordCommand(manifest.sha256)}`,
+              `set -e; ${publishInstalledSet(directory, record(manifest.sha256))}`,
             ),
             60_000,
           );
           if (succeeded(placed)) {
+            directory = null;
             options.addLog(
               "info",
               `Theme dependencies ${short} restored from their archive (${manifest.parts.length} parts, ${manifest.sizeBytes} bytes), read by the container.`,
@@ -597,7 +656,30 @@ async function installWithinDeadline(
             return null;
           }
         }
-        await run(`rm -rf ${directory} ${root}/node_modules`, 60_000, "/");
+        await discard();
+        // Another start's launch refuses this one's reads, and by then that
+        // start has the set in place.
+        const [heldKey, heldDigest] = markerLines(
+          (await run(readMarkerCommand, 30_000, "/")).stdout,
+        );
+        if (heldKey === installKey && heldDigest === manifest.sha256) {
+          options.addLog(
+            "info",
+            `Theme dependencies ${short} were restored by another start of this preview.`,
+          );
+          return null;
+        }
+      }
+      directory = `${root}/.pull-${crypto.randomUUID()}`;
+      const partsDirectory = `${directory}/.parts`;
+      const clearStartedAt = Date.now();
+      const cleared = await run(`mkdir -p ${partsDirectory}`, 60_000, "/");
+      metrics.restoreClearMs += Date.now() - clearStartedAt;
+      if (!succeeded(cleared)) {
+        return refuse(
+          "THEME_DEPS_RESTORE_FAILED",
+          `Could not write to ${root}: ${tail(cleared.stderr || "", 5)}`,
+        );
       }
       // A part in flight costs the isolate its bytes, their base64 and the
       // SDK's copy of that (SANDBOX_WRITE_PART_BYTES), and a cold preview
@@ -648,7 +730,7 @@ async function installWithinDeadline(
           if (bytes.byteLength <= SANDBOX_WRITE_PART_BYTES) {
             await writeSandboxWorkspaceFile(
               session,
-              `${root}/.parts/${partName(index)}`,
+              `${partsDirectory}/${partName(index)}`,
               bytes,
             );
             return;
@@ -660,7 +742,7 @@ async function installWithinDeadline(
           ) {
             await writeSandboxWorkspaceFile(
               session,
-              `${root}/.parts/${partName(index)}.${String(piece).padStart(3, "0")}`,
+              `${partsDirectory}/${partName(index)}.${String(piece).padStart(3, "0")}`,
               bytes.subarray(offset, offset + SANDBOX_WRITE_PART_BYTES),
             );
           }
@@ -689,13 +771,16 @@ async function installWithinDeadline(
       const unpackStartedAt = Date.now();
       const unpacked = await run(
         inOwnShell(
-          `set -e; export LC_ALL=C; digest="$(cat .parts/part-* | tee .archive.tgz | sha256sum | cut -d' ' -f1)"; rm -rf .parts; test "$digest" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; ${recordCommand(manifest.sha256)}`,
+          `set -e; export LC_ALL=C; cd ${directory}; digest="$(cat .parts/part-* | tee .archive.tgz | sha256sum | cut -d' ' -f1)"; rm -rf .parts; test "$digest" = "${manifest.sha256}" || { rm -f .archive.tgz; echo MORPH_ARCHIVE_DIGEST_MISMATCH >&2; exit 41; }; tar -xzf .archive.tgz; rm -f .archive.tgz; cd ${root}; ${publishInstalledSet(directory, record(manifest.sha256))}`,
         ),
         ARCHIVE_TIMEOUT_MS,
       );
       metrics.restoreUnpackMs += Date.now() - unpackStartedAt;
       if (!succeeded(unpacked)) {
-        return (unpacked.stderr ?? "").includes("MORPH_ARCHIVE_DIGEST_MISMATCH")
+        // By its status too: a shell that was killed has its text, and so
+        // these words, printed by the one that ran it.
+        return unpacked.exitCode === 41 &&
+          (unpacked.stderr ?? "").includes("MORPH_ARCHIVE_DIGEST_MISMATCH")
           ? refuse(
               THEME_DEPS_INTEGRITY_MISMATCH,
               `The dependency archive ${short}, as written into the container, is not the archive its manifest records. Nothing was installed from it.`,
@@ -705,12 +790,18 @@ async function installWithinDeadline(
               `Could not unpack the dependency archive ${short}: ${tail(unpacked.stderr || unpacked.stdout || "", 10)}`,
             );
       }
+      directory = null;
       options.addLog(
         "info",
         `Theme dependencies ${short} restored from their archive (${manifest.parts.length} parts, ${manifest.sizeBytes} bytes).`,
       );
       return null;
+    } catch (error) {
+      // The disk went with the container, and a call would start another.
+      if (isContainerStartFailure(error)) directory = null;
+      throw error;
     } finally {
+      await discard();
       metrics.restoreMs += Date.now() - restoreStartedAt;
     }
   };
@@ -913,8 +1004,9 @@ async function installWithinDeadline(
     );
     await options.beforeInstall?.();
     const npmStartedAt = Date.now();
+    // The marker first: it must not vouch for a set npm is still writing.
     const installed = await run(
-      `rm -rf node_modules && npm ci ${[...flags, "--no-audit", "--no-fund"].join(" ")} 2>&1`,
+      `rm -rf ${INSTALLED_MARKER} node_modules && npm ci ${[...flags, "--no-audit", "--no-fund"].join(" ")} 2>&1`,
       INSTALL_TIMEOUT_MS,
     );
     metrics.npmInstallMs += Date.now() - npmStartedAt;

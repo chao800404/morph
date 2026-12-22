@@ -63,6 +63,10 @@ import {
   writeSandboxWorkspaceFile,
   type SandboxFileWriter,
 } from "./sandbox-file-writer";
+import {
+  containerStartFailure,
+  isContainerStartFailure,
+} from "./container-start-failure";
 import { THEME_PREVIEW_SERVER_BASE_PATH } from "./theme-preview-dev-server";
 import { PREVIEW_CONFIG_RETIRED } from "./preview-config-identity";
 import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
@@ -84,6 +88,7 @@ import { verifyWorkspaceOnDisk } from "./theme-workspace-verification";
 import { parseThemeRouteSourcePath } from "./theme-route-registry";
 import {
   fenceLedgerRouteGate,
+  fenceLedgerStaleServer,
   fenceLedgerVouchesFor,
   gatedServeCommand,
   PREVIEW_FENCE_LEDGER_PATH,
@@ -1078,62 +1083,6 @@ function refusalLeavesWorkspace(refusal: { stage: string }): boolean {
     refusal.stage === NOT_CURRENT_START.superseded.stage ||
     refusal.stage === NOT_CURRENT_START.stopped.stage
   );
-}
-
-/**
- * "Container failed to start", as it reaches the transport over Durable
- * Object RPC: the message only, with at most the SDK's class name folded in
- * front ("SandboxError: Container failed to start: ..."; round 3, formal 1c).
- *
- * The containers library reaches its start only for a container that is
- * not running (`startContainerIfNotRunning`), and this failure leaves it
- * stopped with the call's connection destroyed. The SDK's next call opens
- * a new connection, and that starts a container again: one that would hold
- * nothing of this start, not its staging in /tmp nor a workspace. So after
- * it the start makes no container call at all (not its own staging
- * clean-up, not the fail-closed marker): the fence ledger already refuses
- * to trust a workspace without a proven commit (`fenceLedgerVouchesFor`).
- *
- * Only for what to skip afterwards. It is not a retry signal: this failure
- * stays off the allow-list (user, 2026-11-24; preview-start-retry.ts).
- */
-const CONTAINER_FAILED_TO_START =
-  /^(?:[A-Za-z]*Error: )?Container failed to start\b/;
-
-/**
- * The platform's two admission refusals, as SDK 0.12.7-0.12.14 pass them on
- * verbatim in a ContainerUnavailableError (CONTAINER_UNAVAILABLE_SIGNATURES),
- * with at most that class name folded in front over Durable Object RPC.
- * The whole message, anchored at both ends, case-insensitive (the SDK
- * lowercases before it matches). Same hazard as above: the failed
- * connection is destroyed, and the next call's connection starts a
- * container (handoff/2026-11-24/container-unavailable-classification.md).
- *
- * Only these two (user, 2026-11-24): not the error's code, which the SDK
- * also uses after a container ran, not the HTTP path's "available at this
- * time", not a start timeout. Only for what to skip afterwards, never a
- * retry signal: the allow-list (preview-start-retry.ts) is unchanged. A
- * future SDK that rewords them misses here, which is today's behaviour.
- */
-const CONTAINER_ADMISSION_REFUSED =
-  /^(?:ContainerUnavailableError: )?(?:there is no container instance that can be provided to this durable object|maximum number of running container instances exceeded)$/i;
-
-/** Why the container is gone after `error`, or null: calls may go on. */
-function containerStartFailure(
-  error: unknown,
-): "container-failed-to-start" | "container-admission-refused" | null {
-  if (!(error instanceof Error)) return null;
-  if (CONTAINER_FAILED_TO_START.test(error.message)) {
-    return "container-failed-to-start";
-  }
-  if (CONTAINER_ADMISSION_REFUSED.test(error.message)) {
-    return "container-admission-refused";
-  }
-  return null;
-}
-
-function isContainerStartFailure(error: unknown): boolean {
-  return containerStartFailure(error) !== null;
 }
 
 /**
@@ -2346,6 +2295,7 @@ export class CloudflareSandboxVitePreviewServer {
       }
       const ledger = await readText(PREVIEW_FENCE_LEDGER_PATH);
       if (!fenceLedgerVouchesFor(ledger, fingerprint)) return null;
+      if (fenceLedgerStaleServer(ledger) === processId) return null;
       const gate = fenceLedgerRouteGate(ledger, fingerprint);
       if (gate !== null && gate.processId !== processId) return null;
       const running = (await session.listProcesses?.()) ?? [];
@@ -3318,6 +3268,12 @@ export class CloudflareSandboxVitePreviewServer {
           isPreviewViteCommand(process.command) &&
           (process.status === "running" || process.status === "starting"),
       );
+      // Another start was to replace it and may be about to stop it, so it is
+      // not one to answer with, whatever the marker says of the files.
+      const servingIsStale =
+        Boolean(claim && alreadyServing?.id) &&
+        fenceLedgerStaleServer(preloadedLedgerText ?? null) ===
+          alreadyServing?.id;
 
       let workspaceMaterializeMs = 0;
       let recoveredFromLostResponse = false;
@@ -3522,6 +3478,7 @@ export class CloudflareSandboxVitePreviewServer {
             !launchedDevServer &&
             alreadyServing?.status === "running" &&
             Boolean(alreadyServing.id) &&
+            !servingIsStale &&
             diskIsKnown &&
             Boolean(knownDisk) &&
             workspaceUpdate === "route-delta" &&
@@ -3621,6 +3578,11 @@ export class CloudflareSandboxVitePreviewServer {
           },
           commit: startCommit,
           ...(gate ? { gate } : {}),
+          // With the commit, so whoever finds this plan laid out also finds
+          // that the server running is not the one for it.
+          ...(workspaceUpdate === "full" && alreadyServing?.id
+            ? { replaces: alreadyServing.id }
+            : {}),
           // Registered as the owner in the same locked step that lays the
           // files out; refused whole, writing nothing, once a higher claim
           // is registered.
@@ -3798,8 +3760,9 @@ export class CloudflareSandboxVitePreviewServer {
         : null;
       const workspaceMs = Date.now() - workspaceStartedAt;
 
-      const pendingGate =
-        workspaceUpdate === "route-delta"
+      const pendingGate = servingIsStale
+        ? null
+        : workspaceUpdate === "route-delta"
           ? routeGate
           : workspaceReused &&
               vouchedRouteGate !== null &&
@@ -4004,7 +3967,11 @@ export class CloudflareSandboxVitePreviewServer {
           if (claim) {
             const standing = await runFencedWriteInSandbox(
               session as unknown as FenceSandbox,
-              { op: "serve", claim },
+              {
+                op: "serve",
+                claim,
+                ...(alreadyServing.id ? { replaces: alreadyServing.id } : {}),
+              },
             );
             if (standing.ownership !== "owner") {
               return {
@@ -4021,7 +3988,12 @@ export class CloudflareSandboxVitePreviewServer {
           restartAfterGate = true;
         }
       }
-      if (alreadyServing && workspaceUpdate !== "full" && !restartAfterGate) {
+      if (
+        alreadyServing &&
+        workspaceUpdate !== "full" &&
+        !restartAfterGate &&
+        !servingIsStale
+      ) {
         observation.vite = {
           action: "reused",
           runningProcessId: alreadyServing.id ?? null,
@@ -4174,7 +4146,15 @@ export class CloudflareSandboxVitePreviewServer {
           : true;
         if (stillRunning) {
           await beforeContainerStep();
-          await session.killProcess(alreadyServing.id);
+          let killError: unknown;
+          try {
+            await session.killProcess(alreadyServing.id);
+          } catch (error) {
+            if (isContainerStartFailure(error)) throw error;
+            // Another start may have stopped it first: what counts is
+            // whether it is gone.
+            killError = error;
+          }
           // `killProcess()` requests termination, but a completed RPC does
           // not guarantee that the OS has released Vite's listening socket.
           // Starting the replacement immediately can make `--strictPort` exit
@@ -4187,6 +4167,7 @@ export class CloudflareSandboxVitePreviewServer {
               this.stopTimeoutMs,
             ))
           ) {
+            if (killError !== undefined) throw killError;
             if (
               (await failClosed("stale-vite-did-not-stop")) === "another-owner"
             ) {
