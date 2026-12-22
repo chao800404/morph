@@ -4,10 +4,11 @@ import {
   activateReleaseWithDeployment,
   assertProductionCompatibilityFlags,
   DEPLOYMENT_RECORD_ATTEMPTS,
-  deployReleaseArtifact,
   deployWithRecovery,
   recordDeploymentOrWarn,
+  stageReleaseArtifact,
 } from "./storefront-release-reconciler";
+import { deployReleaseArtifact } from "./storefront-release-reconciler.test-support";
 import { describeReleaseDeploymentFailure } from "./release-deployment-failure";
 import { THEME_WORKER_CONFLICTING_COMPATIBILITY_FLAG } from "./theme-worker-deployment-plan";
 import { UnavailableThemeWorkerDeployer } from "./theme-worker-deployer.types";
@@ -299,6 +300,187 @@ describe("activateReleaseWithDeployment", () => {
     expect(bucket.get).toHaveBeenCalledWith(
       "themes/th_1/builds/bld_1/runtime/server/wrangler.json",
     );
+  });
+});
+
+/** A deployer that can upload a version and activate it later. */
+function stagingDeployer(
+  order: string[],
+  outcome: { prepare?: "refused"; activate?: "refused" } = {},
+) {
+  const refused = {
+    success: false as const,
+    reason: "UPLOAD_REJECTED" as const,
+    message: "rejected",
+  };
+  return {
+    kind: "cloudflare-api" as const,
+    deploy: vi.fn(async () => {
+      throw new Error("deploy() must not be used where prepare() is");
+    }),
+    prepare: vi.fn(async () => {
+      order.push("prepare");
+      if (outcome.prepare === "refused") return refused;
+      return {
+        success: true as const,
+        activate: async () => {
+          order.push("activate");
+          return outcome.activate === "refused"
+            ? refused
+            : {
+                success: true as const,
+                scriptName: "morph-theme-sf-1",
+                deploymentId: "dep_1",
+                durationMs: 10,
+              };
+        },
+      };
+    }),
+  };
+}
+
+describe("a deployer that uploads before it activates", () => {
+  const RELEASE = {
+    id: "rel_new",
+    storefrontId: "sf_1",
+    themeId: "th_1",
+    themeBuildId: "bld_1",
+    contentPublicationId: "pub_1",
+  };
+  const claiming = (order: string[]) =>
+    ports({
+      activateRelease: async (args: { releaseId: string }) => {
+        order.push(`claim:${args.releaseId}`);
+        return {};
+      },
+    });
+
+  it("rolls back by uploading, then claiming, then activating", async () => {
+    const order: string[] = [];
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_OLD",
+      deployer: stagingDeployer(order),
+      r2Bucket: r2(),
+      ports: claiming(order),
+    });
+    expect(result).toMatchObject({ success: true, deploymentId: "dep_1" });
+    expect(order).toEqual(["prepare", "claim:rel_1", "activate"]);
+  });
+
+  it("never claims the release when the upload is refused", async () => {
+    const order: string[] = [];
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: null,
+      deployer: stagingDeployer(order, { prepare: "refused" }),
+      r2Bucket: r2(),
+      ports: claiming(order),
+    });
+    expect(result).toMatchObject({
+      success: false,
+      reason: "DEPLOY_FAILED",
+      detail: "UPLOAD_REJECTED",
+    });
+    expect((result as { deploymentDrift?: boolean }).deploymentDrift).toBeUndefined();
+    expect(order).toEqual(["prepare"]);
+  });
+
+  it("never activates a version whose claim was lost", async () => {
+    const order: string[] = [];
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_OLD",
+      deployer: stagingDeployer(order),
+      r2Bucket: r2(),
+      ports: ports({
+        activateRelease: async () => {
+          throw new Error("RELEASE_ACTIVATION_CONFLICT");
+        },
+      }),
+    });
+    expect(result).toMatchObject({ success: false, reason: "ACTIVATION_CONFLICT" });
+    expect(order).toEqual(["prepare"]);
+  });
+
+  it("gives the claim back when the activation is refused", async () => {
+    const order: string[] = [];
+    const result = await activateReleaseWithDeployment({
+      releaseId: "rel_1",
+      expectedActiveReleaseId: "rel_OLD",
+      deployer: stagingDeployer(order, { activate: "refused" }),
+      r2Bucket: r2(),
+      ports: claiming(order),
+    });
+    expect(result).toMatchObject({ success: false, detail: "UPLOAD_REJECTED" });
+    expect(order).toEqual(["prepare", "claim:rel_1", "activate", "claim:rel_OLD"]);
+  });
+
+  it("stages a release D1 does not hold: uploaded, then migrated, and active only when asked", async () => {
+    const order: string[] = [];
+    const getRelease = vi.fn(async () => null);
+    const staged = await stageReleaseArtifact({
+      release: RELEASE,
+      deployer: stagingDeployer(order),
+      r2Bucket: r2(),
+      ports: ports({ getRelease }),
+      siteMigrations: async (context) => {
+        order.push(`migrate:${context.releaseId}`);
+        return { ok: true } as never;
+      },
+    });
+    expect(staged.success).toBe(true);
+    expect(order).toEqual(["prepare", "migrate:rel_new"]);
+    expect(getRelease).not.toHaveBeenCalled();
+    if (!staged.success) return;
+    expect(await staged.activate()).toMatchObject({ success: true, deploymentId: "dep_1" });
+    expect(order).toEqual(["prepare", "migrate:rel_new", "activate"]);
+  });
+
+  it("does not touch the site's database when the upload is refused", async () => {
+    const order: string[] = [];
+    const staged = await stageReleaseArtifact({
+      release: RELEASE,
+      deployer: stagingDeployer(order, { prepare: "refused" }),
+      r2Bucket: r2(),
+      ports: ports(),
+      siteMigrations: async () => {
+        order.push("migrate");
+        return { ok: true } as never;
+      },
+    });
+    expect(staged).toMatchObject({ success: false, detail: "UPLOAD_REJECTED" });
+    expect(order).toEqual(["prepare"]);
+  });
+
+  it("reports an upload that throws as a failed deployment", async () => {
+    const deployer = stagingDeployer([]);
+    deployer.prepare.mockRejectedValueOnce(new Error("secret-ish detail"));
+    const staged = await stageReleaseArtifact({
+      release: RELEASE,
+      deployer,
+      r2Bucket: r2(),
+      ports: ports(),
+    });
+    expect(staged).toEqual({
+      success: false,
+      reason: "DEPLOY_FAILED",
+      message: "Deployment failed unexpectedly.",
+    });
+  });
+
+  it("lets a deployer that cannot upload ahead do all of it at the activation", async () => {
+    const deployer = okDeployer();
+    const staged = await stageReleaseArtifact({
+      release: RELEASE,
+      deployer,
+      r2Bucket: r2(),
+      ports: ports(),
+    });
+    expect(staged.success).toBe(true);
+    expect(deployer.deploy).not.toHaveBeenCalled();
+    if (staged.success) await staged.activate();
+    expect(deployer.deploy).toHaveBeenCalledTimes(1);
   });
 });
 

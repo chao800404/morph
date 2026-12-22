@@ -248,12 +248,25 @@ function addRelease(release: Release): string {
 }
 
 /** A content-only publish on the live build, as the DAL answers it. */
-async function fakePublishTemplate() {
+async function fakePublishTemplate(data: {
+  stage: (target: unknown) => Promise<void>;
+}) {
   const active = state.active ? state.releases.get(state.active)! : null;
   if (active && active.content === state.content) {
     return { unchanged: true, releaseId: state.active, themeBuildId: BUILD };
   }
   const previousActiveReleaseId = state.active;
+  await data.stage({
+    releaseId: releaseId(state.seq + 1),
+    themeBuildId: BUILD,
+    sourceRevisionId: "src",
+    contentPublicationId: null,
+    previousDeployed: {
+      themeBuildId: readDeployedThemeBuildId(active?.metadata),
+      policyVersion: readDeployedThemeWorkerPolicyVersion(active?.metadata),
+      siteSecretVersions: readDeployedSiteSecretVersions(active?.metadata),
+    },
+  });
   const id = addRelease({ themeBuildId: BUILD, content: state.content, metadata: null });
   state.active = id;
   return {

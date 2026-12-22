@@ -1732,3 +1732,105 @@ it("cancels a module with a conflicting R2 size before allocating its bytes", as
   expect(result).toMatchObject({ success: false, reason: "ARTIFACT_UNREADABLE" });
   expect(cf.fetchImpl).not.toHaveBeenCalled();
 });
+
+describe("prepare: a version uploaded now and activated later", () => {
+  function world() {
+    const appBytes = toBytes("console.log('x');");
+    const serverBytes = toBytes("export default {};");
+    const manifest = makeManifest("bld-1", [
+      { path: "runtime/server/index.js", contentType: "application/javascript", bytes: serverBytes },
+      { path: "runtime/client/assets/app.js", contentType: "application/javascript", bytes: appBytes },
+    ]);
+    const { bucket } = makeR2({
+      [`${PREFIX}/runtime/server/index.js`]: serverBytes,
+      [`${PREFIX}/runtime/client/assets/app.js`]: appBytes,
+    });
+    const site = { active: "ver-prev", exposed: false, uploadRefused: false };
+    const calls: string[] = [];
+    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const route = url.slice(url.indexOf("/scripts/morph-theme-sf-1") + "/scripts/morph-theme-sf-1".length);
+      calls.push(`${method} ${url.includes("/domains?") ? "/domains" : route}`);
+      if (url.endsWith("/assets-upload-session")) return jsonResponse({ jwt: "jwt-1", buckets: [] });
+      if (method === "GET" && url.endsWith("/deployments")) {
+        return jsonResponse({
+          deployments: [{ versions: [{ version_id: site.active, percentage: 100 }] }],
+        });
+      }
+      if (method === "POST" && url.endsWith("/versions")) {
+        return site.uploadRefused ? new Response("{}", { status: 500 }) : jsonResponse({ id: "ver-cand" });
+      }
+      if (url.endsWith("/versions/ver-cand")) {
+        return jsonResponse({
+          id: "ver-cand",
+          resources: { bindings: [{ name: "ASSETS", type: "assets" }] },
+        });
+      }
+      if (method === "POST" && url.endsWith("/deployments")) {
+        site.active = "ver-cand";
+        return jsonResponse({ id: "dep-2" });
+      }
+      if (url.endsWith("/subdomain")) return jsonResponse({ enabled: false, previews_enabled: false });
+      if (url.includes("/domains?service=")) {
+        return jsonResponse(site.exposed ? [{ hostname: "leak.example.com" }] : []);
+      }
+      throw new Error(`Unexpected: ${method} ${url}`);
+    };
+    const deployer = new CloudflareDirectUploadThemeWorkerDeployer({
+      r2Bucket: bucket,
+      credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const request = {
+      plan: makePlan(),
+      manifest,
+      artifactPrefix: PREFIX,
+      storefrontId: "sf-1",
+      releaseId: "rel-staged",
+      themeBuildId: "bld-1",
+    };
+    return { site, calls, deployer, request };
+  }
+
+  it("leaves the live version serving until it is activated", async () => {
+    const { site, calls, deployer, request } = world();
+    const prepared = await deployer.prepare(request);
+    expect(prepared.success).toBe(true);
+    expect(site.active).toBe("ver-prev");
+    expect(calls).toContain("POST /versions");
+    expect(calls).not.toContain("POST /deployments");
+    if (!prepared.success) return;
+    const from = calls.length;
+    expect(await prepared.activate()).toMatchObject({
+      success: true,
+      scriptName: "morph-theme-sf-1",
+      deploymentId: "ver-cand",
+    });
+    expect(site.active).toBe("ver-cand");
+    // Asked again: what was private at the upload may not be any more.
+    const activation = calls.slice(from);
+    const post = activation.indexOf("POST /deployments");
+    expect(activation.slice(0, post).sort()).toEqual(["/domains", "/subdomain"].map((route) => `GET ${route}`));
+    expect(activation.slice(post + 1).sort()).toEqual(["GET /deployments", "GET /domains", "GET /subdomain"]);
+  });
+
+  it("does not activate a Worker that was exposed after the upload", async () => {
+    const { site, calls, deployer, request } = world();
+    const prepared = await deployer.prepare(request);
+    site.exposed = true;
+    if (!prepared.success) throw new Error("prepare failed");
+    expect(await prepared.activate()).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+    expect(site.active).toBe("ver-prev");
+    expect(calls).not.toContain("POST /deployments");
+  });
+
+  it("reports a refused upload, with nothing to activate", async () => {
+    const { site, deployer, request } = world();
+    site.uploadRefused = true;
+    const prepared = await deployer.prepare(request);
+    expect(prepared).toMatchObject({ success: false, reason: "UPLOAD_REJECTED" });
+    expect(prepared).not.toHaveProperty("activate");
+    expect(site.active).toBe("ver-prev");
+  });
+});

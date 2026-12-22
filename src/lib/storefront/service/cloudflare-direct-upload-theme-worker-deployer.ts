@@ -32,6 +32,7 @@ import type {
   ThemeWorkerDeployer,
   ThemeWorkerDeploymentFailureReason,
   ThemeWorkerDeploymentRequest,
+  PreparedThemeWorkerDeployment,
   ThemeWorkerDeploymentResult,
 } from "./theme-worker-deployer.types";
 import type {
@@ -857,6 +858,8 @@ async function openAssetBody(
  * - Enforces private-only status before `POST /versions`, before
  *   `POST /deployments`, and after activation, and verifies candidate version
  *   ID, binding identity, and active deployment before returning success.
+ * - `prepare` stops once the version is uploaded and verified; it serves
+ *   nobody until its `activate`, which asks for private-only status again.
  */
 export class CloudflareDirectUploadThemeWorkerDeployer
   implements ThemeWorkerDeployer
@@ -868,6 +871,29 @@ export class CloudflareDirectUploadThemeWorkerDeployer
   async deploy(
     request: ThemeWorkerDeploymentRequest,
   ): Promise<ThemeWorkerDeploymentResult> {
+    const uploaded = await this.upload(request);
+    return uploaded.success ? uploaded.activate({ justChecked: true }) : uploaded;
+  }
+
+  async prepare(
+    request: ThemeWorkerDeploymentRequest,
+  ): Promise<PreparedThemeWorkerDeployment> {
+    const uploaded = await this.upload(request);
+    return uploaded.success
+      ? { success: true, activate: () => uploaded.activate({ justChecked: false }) }
+      : uploaded;
+  }
+
+  private async upload(request: ThemeWorkerDeploymentRequest): Promise<
+    | {
+        success: true;
+        activate(options: {
+          /** The upload's own private-only check has only just passed. */
+          justChecked: boolean;
+        }): Promise<ThemeWorkerDeploymentResult>;
+      }
+    | Extract<ThemeWorkerDeploymentResult, { success: false }>
+  > {
     const startedAt = Date.now();
     const apiToken = this.options.credentials?.apiToken;
     const accountId = this.options.credentials?.accountId;
@@ -1201,6 +1227,32 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       return activeVersionId;
     };
 
+    const failed = (
+      error: unknown,
+    ): Extract<ThemeWorkerDeploymentResult, { success: false }> => {
+      if (error instanceof DeployFailureError) {
+        const message = scrub(error.message).slice(0, 500);
+        return {
+          success: false,
+          reason: error.reason,
+          message,
+          ...(error.diagnostics
+            ? { diagnostics: error.diagnostics.map((d) => scrub(d).slice(0, 2000)) }
+            : {}),
+        };
+      }
+      const message = scrub(
+        error instanceof Error ? error.message : String(error),
+      );
+      return {
+        success: false,
+        reason: /timed? ?out|abort/i.test(message)
+          ? "DEPLOY_TIMEOUT"
+          : "DEPLOY_ERROR",
+        message: `Theme Worker direct upload error: ${message.slice(0, 500)}`,
+      };
+    };
+
     try {
       let r2Reads = 0;
       let uploadedAssets = 0;
@@ -1209,7 +1261,6 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       let assetsSessionMs = 0;
       let assetsUploadMs = 0;
       let versionUploadMs = 0;
-      let activateMs = 0;
 
       const resolvedManifest = await resolveManifestHints(request, r2Bucket);
       const manifestHints = resolvedManifest.hints;
@@ -1577,71 +1628,65 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       ]);
       versionUploadMs = Date.now() - versionStart;
 
-      const activateStart = Date.now();
-      await apiCall(`${scriptPath}/deployments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          strategy: "percentage",
-          versions: [{ version_id: version.id, percentage: 100 }],
-        }),
-      });
-      const [deploymentId] = await Promise.all([
-        verifyActiveDeployment(version.id),
-        enforcePrivateOnly(),
-      ]);
-      activateMs = Date.now() - activateStart;
-
-      const durationMs = Date.now() - startedAt;
-      console.info(
-        JSON.stringify({
-          event: "theme_worker_direct_upload",
-          scriptName,
-          themeBuildId: request.themeBuildId,
-          isFirstDeploy,
-          plannedAssets: request.plan.assets.length,
-          uploadedAssets,
-          uploadedBytes,
-          r2Reads,
-          moduleVerifyMs,
-          initMs,
-          assetsSessionMs,
-          assetsUploadMs,
-          versionUploadMs,
-          activateMs,
-          durationMs,
-        }),
-      );
+      const versionId = version.id;
+      const uploadMs = Date.now() - startedAt;
 
       return {
         success: true,
-        scriptName,
-        deploymentId,
-        durationMs,
-        ...(request.plan.site ? { siteSecretVersions: secretVersions } : {}),
+        activate: async ({ justChecked }) => {
+          const activateStart = Date.now();
+          try {
+            // Time has passed since the upload checked it: a site migration
+            // and the release's own switch may lie between.
+            if (!justChecked) await enforcePrivateOnly();
+            await apiCall(`${scriptPath}/deployments`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                strategy: "percentage",
+                versions: [{ version_id: versionId, percentage: 100 }],
+              }),
+            });
+            const [deploymentId] = await Promise.all([
+              verifyActiveDeployment(versionId),
+              enforcePrivateOnly(),
+            ]);
+            const activateMs = Date.now() - activateStart;
+            // The deployer's own work, not what its caller did in between.
+            const durationMs = uploadMs + activateMs;
+            console.info(
+              JSON.stringify({
+                event: "theme_worker_direct_upload",
+                scriptName,
+                themeBuildId: request.themeBuildId,
+                isFirstDeploy,
+                plannedAssets: request.plan.assets.length,
+                uploadedAssets,
+                uploadedBytes,
+                r2Reads,
+                moduleVerifyMs,
+                initMs,
+                assetsSessionMs,
+                assetsUploadMs,
+                versionUploadMs,
+                activateMs,
+                durationMs,
+              }),
+            );
+            return {
+              success: true,
+              scriptName,
+              deploymentId,
+              durationMs,
+              ...(request.plan.site ? { siteSecretVersions: secretVersions } : {}),
+            };
+          } catch (error) {
+            return failed(error);
+          }
+        },
       };
     } catch (error) {
-      if (error instanceof DeployFailureError) {
-        const message = scrub(error.message).slice(0, 500);
-        return {
-          success: false,
-          reason: error.reason,
-          message,
-          ...(error.diagnostics
-            ? { diagnostics: error.diagnostics.map((d) => scrub(d).slice(0, 2000)) }
-            : {}),
-        };
-      }
-      const message = scrub(
-        error instanceof Error ? error.message : String(error),
-      );
-      return {
-        success: false,
-        reason: /timed? ?out|abort/i.test(message)
-          ? "DEPLOY_TIMEOUT"
-          : "DEPLOY_ERROR",
-        message: `Theme Worker direct upload error: ${message.slice(0, 500)}`,
-      };
+      return failed(error);
     }
   }
 }

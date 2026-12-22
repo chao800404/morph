@@ -1785,6 +1785,21 @@ async function astroRouteHideView(args: {
   return { status: "planned", sections };
 }
 
+/** The release a publish is about to switch to, as `stage` is given it. */
+export type PublishStageTarget = Readonly<{
+  /** Not in D1 yet. */
+  releaseId: string;
+  themeBuildId: string;
+  sourceRevisionId: string;
+  contentPublicationId: string | null;
+  /** What the live release records of its own deployment. */
+  previousDeployed: Readonly<{
+    themeBuildId: string | null;
+    policyVersion: number | null;
+    siteSecretVersions: Readonly<Record<string, number>> | null;
+  }>;
+}>;
+
 export const storefrontThemeDal = {
   /**
    * What a publish of this page would seal besides the page: the shared
@@ -3784,6 +3799,15 @@ export const storefrontThemeDal = {
     readSourceRevisionFiles: (
       sourceRevisionId: string,
     ) => Promise<readonly { path: string; content: string | null }[]>;
+    /**
+     * Makes ready everything outside D1 that the new release needs, before D1
+     * names it: called once, after every check, and only for a release a
+     * Worker serves. Throwing refuses the publish with nothing written. The
+     * batch below holds its preconditions again afterwards, so an edit made
+     * meanwhile still refuses the publish; what was made ready must be
+     * harmless unused.
+     */
+    stage?: (target: PublishStageTarget) => Promise<void>;
   }) {
     const noteMetadata = withReleaseNote(null, data.note);
     const db = await getDb();
@@ -4661,7 +4685,9 @@ export const storefrontThemeDal = {
           ).bind(JSON.stringify(sealedTemplatePaths), data.themeId)
         : null;
 
-    const statements = [
+    // What must hold for this publish, asked alone before anything outside D1
+    // is touched, and again in the batch that writes.
+    const guards = [
       env.DATABASE.prepare(
         `
         SELECT CASE WHEN EXISTS (
@@ -4710,7 +4736,7 @@ export const storefrontThemeDal = {
     // document nothing checked. The same precondition `sealForThemeBuild`
     // puts on the layout: still that draft, at the generation read.
     if (pendingShell) {
-      statements.push(
+      guards.push(
         env.DATABASE.prepare(
           `SELECT CASE WHEN EXISTS (
             SELECT 1 FROM storefront_theme_templates
@@ -4726,12 +4752,14 @@ export const storefrontThemeDal = {
       );
     }
 
-    if (sealedRoutePathsGuard) statements.push(sealedRoutePathsGuard);
+    if (sealedRoutePathsGuard) guards.push(sealedRoutePathsGuard);
+
+    const statements: typeof guards = [];
 
     if (staticSite) {
       // The build's sealed publication was compared with every target
       // document above. Keep that exact id for activation and rollback.
-      statements.unshift(
+      guards.unshift(
         env.DATABASE.prepare(
           `
         SELECT CASE WHEN EXISTS (
@@ -4760,7 +4788,7 @@ export const storefrontThemeDal = {
     } else if (nativePages) {
       // The Worker still needs deployment. Bind only the publication to
       // the build, without recording an Astro static activation.
-      statements.unshift(
+      guards.unshift(
         env.DATABASE.prepare(
           `
           SELECT CASE WHEN EXISTS (
@@ -4932,57 +4960,82 @@ export const storefrontThemeDal = {
       }
     }
 
-    try {
-      await env.DATABASE.batch(statements);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (
-        message.includes("malformed JSON") ||
-        message.includes("constraint")
-      ) {
-        const latestContext = await this.findEditorContext(
-          data.storefrontId,
-          data.themeId,
-        );
-        const latestTemplate = latestContext?.templates.find(
-          (t) => t.id === data.templateId,
-        );
+    const runBatch = async (batch: typeof guards) => {
+      try {
+        await env.DATABASE.batch(batch);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
         if (
-          latestContext &&
-          (latestContext.theme.releaseGeneration ?? 1) !==
-            data.expectedReleaseGeneration
+          message.includes("malformed JSON") ||
+          message.includes("constraint")
         ) {
+          const latestContext = await this.findEditorContext(
+            data.storefrontId,
+            data.themeId,
+          );
+          const latestTemplate = latestContext?.templates.find(
+            (t) => t.id === data.templateId,
+          );
+          if (
+            latestContext &&
+            (latestContext.theme.releaseGeneration ?? 1) !==
+              data.expectedReleaseGeneration
+          ) {
+            throw new Error(
+              "RELEASE_GENERATION_CONFLICT: Another release was published. Refresh the latest release before publishing again.",
+            );
+          }
+          if (
+            latestTemplate &&
+            latestTemplate.draftGeneration !== data.expectedDraftGeneration
+          ) {
+            throw new Error(
+              `${TEMPLATE_DRAFT_CONFLICT}: Template draft was modified concurrently.`,
+            );
+          }
+          const latestShell = pendingShell
+            ? latestContext?.templates.find((t) => t.id === pendingShell.id)
+            : undefined;
+          if (
+            pendingShell &&
+            (!latestShell ||
+              latestShell.draftRevisionId !== pendingShell.revisionId ||
+              latestShell.draftGeneration !== pendingShell.draftGeneration)
+          ) {
+            throw new Error(
+              `${PUBLISH_SCOPE_CHANGED}: The shared layout changed while this publish was running.`,
+            );
+          }
           throw new Error(
-            "RELEASE_GENERATION_CONFLICT: Another release was published. Refresh the latest release before publishing again.",
+            "CONFLICT_PUBLISH_GUARD_FAILED: Template, Source revision, or Release generation mismatch or concurrently modified.",
           );
         }
-        if (
-          latestTemplate &&
-          latestTemplate.draftGeneration !== data.expectedDraftGeneration
-        ) {
-          throw new Error(
-            `${TEMPLATE_DRAFT_CONFLICT}: Template draft was modified concurrently.`,
-          );
-        }
-        const latestShell = pendingShell
-          ? latestContext?.templates.find((t) => t.id === pendingShell.id)
-          : undefined;
-        if (
-          pendingShell &&
-          (!latestShell ||
-            latestShell.draftRevisionId !== pendingShell.revisionId ||
-            latestShell.draftGeneration !== pendingShell.draftGeneration)
-        ) {
-          throw new Error(
-            `${PUBLISH_SCOPE_CHANGED}: The shared layout changed while this publish was running.`,
-          );
-        }
-        throw new Error(
-          "CONFLICT_PUBLISH_GUARD_FAILED: Template, Source revision, or Release generation mismatch or concurrently modified.",
-        );
+        throw error;
       }
-      throw error;
+    };
+
+    const previousDeployed = {
+      themeBuildId: readDeployedThemeBuildId(activeRelease?.metadata ?? null),
+      policyVersion: readDeployedThemeWorkerPolicyVersion(
+        activeRelease?.metadata ?? null,
+      ),
+      siteSecretVersions: readDeployedSiteSecretVersions(
+        activeRelease?.metadata ?? null,
+      ),
+    };
+    if (data.stage && releaseId && !unchanged && !staticSite) {
+      await runBatch(guards);
+      await data.stage({
+        releaseId,
+        themeBuildId,
+        sourceRevisionId,
+        contentPublicationId: nativePages
+          ? (sealedId ?? null)
+          : (contentPublication?.id ?? null),
+        previousDeployed,
+      });
     }
+    await runBatch([...guards, ...statements]);
 
     return {
       revisionId: data.expectedDraftRevisionId,
@@ -5027,24 +5080,18 @@ export const storefrontThemeDal = {
        * redeploy when only content changed, without trusting activation alone
        * as evidence that a deployment landed.
        */
-      previousDeployedThemeBuildId: readDeployedThemeBuildId(
-        activeRelease?.metadata ?? null,
-      ),
+      previousDeployedThemeBuildId: previousDeployed.themeBuildId,
       /**
        * The deployment policy that build went out under; a skip needs the
        * current one (THEME_WORKER_DEPLOYMENT_POLICY_VERSION).
        */
-      previousDeployedPolicyVersion: readDeployedThemeWorkerPolicyVersion(
-        activeRelease?.metadata ?? null,
-      ),
+      previousDeployedPolicyVersion: previousDeployed.policyVersion,
       /**
        * The site secret versions that Worker was deployed with; a skip also
        * needs them to match the vault (`siteSecretsAllowSkip`), and a skip
        * carries them forward.
        */
-      previousDeployedSiteSecretVersions: readDeployedSiteSecretVersions(
-        activeRelease?.metadata ?? null,
-      ),
+      previousDeployedSiteSecretVersions: previousDeployed.siteSecretVersions,
     };
   },
   /**
