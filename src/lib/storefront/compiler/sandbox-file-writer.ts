@@ -234,6 +234,8 @@ export type SandboxPackedWriter = Readonly<{
     sizeBytes: number;
     sha256?: string;
   }): Promise<void>;
+  /** Wait for started writes without sending the unfinished pack. */
+  drain(): Promise<void>;
   /** Writes whatever is waiting. Nothing is in the sandbox for sure before. */
   flush(): Promise<void>;
 }>;
@@ -253,7 +255,7 @@ export type SandboxPackedWriter = Readonly<{
  * SHA-256 is checked against the one of the bytes sent. A pack of one file
  * is that file, written as it always was.
  *
- * This holds a pack's bytes, about one part, whatever the build's size.
+ * At most flushConcurrency packs (one part each) are in flight or waiting.
  */
 export function sandboxPackedWriter(
   session: SandboxPartsWriter,
@@ -363,6 +365,9 @@ export function sandboxPackedWriter(
 
   return {
     flush,
+    async drain() {
+      await Promise.allSettled([...inFlight]);
+    },
     async write(file) {
       if (file.sha256 !== undefined && !SHA256_HEX.test(file.sha256)) {
         await discardStoredArtifactBody(file.body);
@@ -527,6 +532,8 @@ export function sandboxBulkWriter(
     flush: () => packed.flush(),
     async close() {
       if (!ready) return;
+      // On abort, preserve the original failure and never race a late unpack.
+      await packed.drain();
       await session
         .exec(`rm -rf ${shellSingleQuote(options.partsDirectory)}`)
         .catch(() => undefined);

@@ -1552,3 +1552,62 @@ describe("CloudflareDirectUploadThemeWorkerDeployer fail-closed security guards"
     }
   });
 });
+
+it("checks Worker modules in bounded parallel reads and drains on corruption before upload", async () => {
+  const modules = makePlan().modules;
+  const files = Array.from({ length: 9 }, (_, i) => ({
+    path: i ? "runtime/server/" + i + ".js" : modules[0]!.artifactPath,
+    bytes: toBytes("export default " + i),
+    contentType: "application/javascript",
+  }));
+  const plan = makePlan({ assets: [], modules: files.map(file => ({
+    modulePath: file.path.slice("runtime/server/".length),
+    artifactPath: file.path, contentType: file.contentType,
+  })) });
+  const source = makeR2(Object.fromEntries(files.map(file => [PREFIX + "/" + file.path, file.bytes])));
+  const cf = createStatefulMockCloudflare();
+  let active = 0;
+  let peak = 0;
+  const get = async (key: string) => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, key.endsWith("1.js") ? 1 : 12));
+    active--;
+    return key.endsWith("1.js") ? null : source.bucket.get(key);
+  };
+  const result = await new CloudflareDirectUploadThemeWorkerDeployer({
+    r2Bucket: { get } as unknown as R2BucketLike,
+    credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+    releaseWorkerMatch: true,
+    fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+  }).deploy({ plan, manifest: makeManifest("bld-1", files), artifactPrefix: PREFIX,
+    storefrontId: "sf-1", releaseId: "rel-1", themeBuildId: "bld-1" });
+  expect(result.success).toBe(false);
+  expect(active).toBe(0);
+  expect(peak).toBe(4);
+  expect(source.getCalls).toHaveLength(3);
+  expect(cf.fetchImpl).not.toHaveBeenCalled();
+});
+
+it("cancels a module with a conflicting R2 size before allocating its bytes", async () => {
+  const cf = createStatefulMockCloudflare();
+  const plan = makePlan({ assets: [] });
+  const file = plan.modules[0]!;
+  const bytes = toBytes("export default {};");
+  const cancel = vi.fn();
+  const arrayBuffer = vi.fn(async () => bytes.buffer);
+  const result = await new CloudflareDirectUploadThemeWorkerDeployer({
+    r2Bucket: { get: async () => ({
+      size: bytes.length + 1, arrayBuffer, body: new ReadableStream({ cancel }),
+    }) } as unknown as R2BucketLike,
+    credentials: { apiToken: API_TOKEN, accountId: ACCOUNT_ID },
+    releaseWorkerMatch: true,
+    fetchImpl: cf.fetchImpl as unknown as typeof fetch,
+  }).deploy({
+    plan, artifactPrefix: PREFIX, storefrontId: "sf-1", releaseId: "rel-1", themeBuildId: "bld-1",
+    manifest: makeManifest("bld-1", [{ path: file.artifactPath, contentType: file.contentType, bytes }]),
+  });
+  expect(arrayBuffer).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({ success: false, reason: "ARTIFACT_UNREADABLE" });
+  expect(cf.fetchImpl).not.toHaveBeenCalled();
+});

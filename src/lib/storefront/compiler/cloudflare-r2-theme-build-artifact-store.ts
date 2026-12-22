@@ -625,20 +625,30 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
 
     type Item = (typeof validatedFiles)[number];
     const bucket = this.r2Bucket;
+    const lookupStart = Date.now();
     const media = await this.reusableMedia(bucket, buildInput);
+    const transferStart = Date.now();
+    let readVerifyCumulativeMs = 0;
+    let putCumulativeMs = 0;
+    let reusedBytes = 0;
+    let putFiles = 0;
     const reused = new Map<string, string>();
     const upload = async (item: Item) => {
+      const readStart = Date.now();
       const body = await readVerifiedThemeBuildArtifact(item.file);
+      readVerifyCumulativeMs += Date.now() - readStart;
 
       const hit = media.get(item.relPath);
       if (hit?.storedBuildId && hit.sha256 === item.sha256 && hit.sizeBytes === item.actualSizeBytes &&
           hit.contentType === item.mimeType) {
         reused.set(item.relPath, hit.storedBuildId);
+        reusedBytes += body.byteLength;
         return { httpEtag: hit.r2Etag };
       }
 
       // Atomic conditional write: onlyIf etagDoesNotMatch: "*" prevents TOCTOU concurrent overwrite race
-      return bucket.put(item.fullKey, body, {
+      const putStart = Date.now();
+      const result = await bucket.put(item.fullKey, body, {
         onlyIf: { etagDoesNotMatch: "*" },
         sha256: item.sha256,
         httpMetadata: {
@@ -651,6 +661,9 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
           themeId: buildInput.themeId,
         },
       });
+      putCumulativeMs += Date.now() - putStart;
+      putFiles++;
+      return result;
     };
 
     // Stay within the previous peak (one largest file). A large object
@@ -660,7 +673,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       4 * 1024 * 1024,
       validatedFiles.reduce((max, item) => Math.max(max, item.actualSizeBytes), 0),
     );
-    // Keep the same request and memory limits, but let a completed put
+    // Four slots share this byte cap. Let a completed put
     // release its slot immediately. Pause on a conflict so readback has
     // exclusive use of the byte budget. Preserve input order for the manifest.
     type PutResult = Awaited<ReturnType<typeof upload>>;
@@ -690,7 +703,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       const start = cursor;
       paused = false;
       do {
-        while (!paused && cursor < validatedFiles.length && running.size < 3) {
+        while (!paused && cursor < validatedFiles.length && running.size < 4) {
           const item = validatedFiles[cursor]!;
           if (running.size && pendingBytes + item.actualSizeBytes > batchLimit) break;
           schedule(cursor++, item);
@@ -767,6 +780,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       }
     }
 
+    const transferEnd = Date.now();
     // Stage 3: Verify all files were uploaded successfully
     if (uploadedManifestFiles.length !== validatedFiles.length) {
       throw new Error(
@@ -854,6 +868,21 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       }
     }
 
+    // Cumulative values overlap. Only the phase boundaries measure elapsed time.
+    console.info(JSON.stringify({
+      scope: "storefront.theme.artifact.timings",
+      buildId: buildInput.buildId,
+      files: validatedFiles.length,
+      verifiedBytes: totalSizeBytes,
+      reusedFiles: reused.size,
+      reusedBytes,
+      putFiles,
+      lookupMs: transferStart - lookupStart,
+      transferMs: transferEnd - transferStart,
+      commitMs: Date.now() - transferEnd,
+      readVerifyCumulativeMs,
+      putCumulativeMs,
+    }));
     return {
       artifactPrefix,
       manifest: canonicalManifest,

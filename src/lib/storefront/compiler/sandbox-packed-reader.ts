@@ -26,7 +26,7 @@ import {
  * every read against the listing (`readVerifiedThemeBuildArtifact`), as it
  * did when each file had its own read.
  *
- * One pack is held at a time, so reads in the listing's order (how the
+ * Each lane holds at most one pack. Reads in listing order (how the
  * store takes them) cost two calls a pack; a read elsewhere fetches the
  * pack that starts at its file.
  */
@@ -60,6 +60,8 @@ export function sandboxPackedReader(
     files: readonly SandboxListedFile[];
     /** Where a joined run waits to be read: outside `root`, this reader's own. */
     packPath: string;
+    /** Two independent temporary files, used only for concurrent demand. */
+    overlapPacks?: boolean;
     partBytes?: number;
     maxPackFiles?: number;
   }>,
@@ -84,41 +86,54 @@ export function sandboxPackedReader(
     return bytes;
   };
 
-  /** The pack held: files `[start, end)` of the listing, joined. */
-  let held: { start: number; end: number; bytes: Uint8Array } | null = null;
-  let turn: Promise<unknown> = Promise.resolve();
+  // Assign whole runs, never individual files, to alternating lanes. This
+  // keeps adjacent reads coalesced even when the second pack finishes first.
+  // Planning does no I/O. Only a requested file can start a read.
+  type Lane = {
+    path: string;
+    turn: Promise<void>;
+    held?: { start: number; end: number; bytes: Uint8Array };
+  };
+  const lane = (path: string): Lane => ({ path, turn: Promise.resolve() });
+  const lanes = [lane(args.packPath)];
+  if (args.overlapPacks) lanes.push(lane(args.packPath + "-1"));
 
-  const read = async (path: string): Promise<Uint8Array> => {
-    const index = indexOf.get(path);
-    if (index === undefined) {
-      throw new Error(`ARTIFACT_UNREADABLE: "${path}" is not a listed file.`);
+  function plan(index: number, limit: number) {
+    let end = index;
+    let bytes = 0;
+    let chars = 0;
+    while (end < limit && end - index < maxPackFiles &&
+      bytes + args.files[end]!.size <= partBytes) {
+      const next = 2 + full(args.files[end]!).length + 4;
+      if (end > index && chars + next > JOIN_COMMAND_CHARS) break;
+      bytes += args.files[end]!.size;
+      chars += next;
+      end++;
     }
+    return { end: Math.max(index + 1, end), bytes };
+  }
+
+  const runs: Array<{ lane: Lane; end: number }> = [];
+  if (args.overlapPacks) {
+    let next = 0;
+    while (runs.length < args.files.length) {
+      const { end } = plan(runs.length, args.files.length);
+      const run = { lane: lanes[next++ % lanes.length]!, end };
+      while (runs.length < end) runs.push(run);
+    }
+  }
+
+  const read = async (index: number, slot: Lane, limit: number): Promise<Uint8Array> => {
     const file = args.files[index]!;
+    let held = slot.held;
     if (!held || index < held.start || index >= held.end) {
-      held = null;
-      let end = index;
-      let bytes = 0;
-      let chars = 0;
-      while (
-        end < args.files.length &&
-        end - index < maxPackFiles &&
-        bytes + args.files[end]!.size <= partBytes
-      ) {
-        const next = 2 + full(args.files[end]!).length + 4;
-        if (end > index && chars + next > JOIN_COMMAND_CHARS) break;
-        bytes += args.files[end]!.size;
-        chars += next;
-        end += 1;
-      }
-      if (end - index < 2) {
-        // Larger than a part, or with no neighbour to travel with: the
-        // file's own read, as it always was. Whoever asked holds it to the
-        // listing, as it always did.
-        return session.readBytes(full(file));
-      }
+      slot.held = undefined;
+      held = undefined;
+      const { end, bytes } = plan(index, limit);
+      if (end - index < 2) return session.readBytes(full(file));
       const run = args.files.slice(index, end);
       const joined = await session.exec(
-        `cat ${run.map((entry) => shellSingleQuote(full(entry))).join(" ")} > ${shellSingleQuote(args.packPath)}`,
+        `cat ${run.map((entry) => shellSingleQuote(full(entry))).join(" ")} > ${shellSingleQuote(slot.path)}`,
       );
       if (!(joined.success ?? joined.exitCode === 0)) {
         throw new Error(
@@ -127,7 +142,7 @@ export function sandboxPackedReader(
           }`,
         );
       }
-      const pack = await session.readBytes(args.packPath);
+      const pack = await session.readBytes(slot.path);
       if (pack.byteLength !== bytes) {
         // Some file of the run is no longer the size it was listed as, and
         // the joined bytes cannot say which. Nothing of this pack is used:
@@ -137,6 +152,7 @@ export function sandboxPackedReader(
         return session.readBytes(full(file));
       }
       held = { start: index, end, bytes: pack };
+      slot.held = held;
     }
     let offset = 0;
     for (let at = held.start; at < index; at += 1) {
@@ -146,13 +162,16 @@ export function sandboxPackedReader(
     return checked(file, held.bytes.slice(offset, offset + file.size));
   };
 
-  // One read at a time: there is one pack, here and in the sandbox.
   return (path) => {
-    const mine = turn.then(
-      () => read(path),
-      () => read(path),
-    );
-    turn = mine.catch(() => undefined);
+    const index = indexOf.get(path);
+    if (index === undefined) {
+      return Promise.reject(new Error(`ARTIFACT_UNREADABLE: "${path}" is not a listed file.`));
+    }
+    const run = runs[index];
+    const slot = run?.lane ?? lanes[0]!;
+    const mine = slot.turn.then(() => read(index, slot, run?.end ?? args.files.length));
+    // Do not retain the previous caller's bytes or poison a lane on failure.
+    slot.turn = mine.then(() => undefined, () => undefined);
     return mine;
   };
 }
