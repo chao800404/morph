@@ -932,6 +932,19 @@ test.describe("Start preview content sync on the container transport", () => {
       const phase = /^\[preview-lifecycle\] (\S+)/.exec(message.text())?.[1];
       if (phase) phases.push(phase);
     });
+    // Each navigation below loads a document with no channel, which loads
+    // itself once more to get one. At most three of those may be left
+    // unfinished in thirty seconds (preview-channel-bootstrap.ts); a fourth
+    // stays without a channel and the editor reconnects. So the page is let
+    // reach the editor before it is sent on, as an author would.
+    let connected = 0;
+    page.on("console", (message) => {
+      if (message.text().startsWith("[preview-frame] ready accepted")) connected += 1;
+    });
+    const reachesEditor = (since: number, what: string) =>
+      expect
+        .poll(() => connected, { timeout: 60_000, message: `${what} reaches the editor` })
+        .toBeGreaterThan(since);
 
     await openEditor(page);
     const frame = await previewDocument(page);
@@ -1024,7 +1037,12 @@ test.describe("Start preview content sync on the container transport", () => {
         );
         const addShown = await routeDeltaShownInFrame(await previewDocument(page), routeUrl, slug);
         const addToShownMs = addShown.shown ? Date.now() - addedAt : null;
+        const beforeHome = connected;
         const homeAfterAdd = await homeNow(addPhases);
+        // A frame the editor replaced has already reached it (recoveredReady).
+        if (!homeAfterAdd.frameReplaced) {
+          await reachesEditor(beforeHome, `${routeCase.label}: home after the add`);
+        }
 
         // ---- delete ----
         const deletedAt = Date.now();

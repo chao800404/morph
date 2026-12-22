@@ -55,10 +55,11 @@ import { env as cloudflareEnv } from "cloudflare:workers";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
 import { storefrontReleaseDal } from "@/lib/storefront/dal/storefront-release.dal";
 import {
-  deployReleaseArtifact,
   deployWithRecovery,
   assertProductionCompatibilityFlags,
   recordDeploymentOrWarn,
+  stageReleaseArtifact,
+  type ReleaseDeploymentOutcome,
 } from "@/lib/storefront/service/storefront-release-reconciler";
 import { describeReleaseDeploymentFailure } from "@/lib/storefront/service/release-deployment-failure";
 import { withDeploymentLease } from "@/lib/storefront/service/deployment-lease";
@@ -679,6 +680,63 @@ export const prepareInitialStorefrontThemeTemplateDraft = createServerFn({
     }
   });
 
+type FailedPublishDeployment = Readonly<{
+  success: false;
+  message?: string;
+  reason?: unknown;
+  detail?: unknown;
+  siteMigration?: SiteMigrationRefusal;
+  deploymentDrift?: boolean;
+  nothingSwitched?: boolean;
+}>;
+
+/** Thrown out of a publish's `stage`: nothing was written to D1. */
+class PublishStageRefused extends Error {
+  constructor(readonly outcome: FailedPublishDeployment) {
+    super(outcome.message ?? "The Theme Worker could not be made ready.");
+    this.name = "PublishStageRefused";
+  }
+}
+
+/**
+ * What the author is told when the release's Worker could not be made ready
+ * (`nothingSwitched`) or could not be activated after the switch.
+ */
+function publishDeploymentFailure(deployed: FailedPublishDeployment) {
+  const siteMigrationRefusal = deployed.siteMigration;
+  if (siteMigrationRefusal) {
+    // Said with the file and D1 error, or with the statements that need the
+    // owner's confirmation. The live release is as it was.
+    console.error(
+      `Publish site migration refused: ${siteMigrationRefusal.code}`,
+      siteMigrationRefusal.file ?? "",
+    );
+    return fail(siteMigrationRefusal.message, {
+      error: siteMigrationRefusal.code,
+      reason: siteMigrationRefusal.code,
+      details: siteMigrationFailureDetails(siteMigrationRefusal),
+    });
+  }
+  // The specific reason (a plan rule or the deployer's) travels with the
+  // failure, so the editor can say why rather than "retry", and it is
+  // logged: the response used to be the only trace, and it carried no reason.
+  const described = describeReleaseDeploymentFailure(deployed);
+  console.error(
+    `Publish deployment failed: ${described.error}/${described.reason}:`,
+    deployed.message,
+  );
+  return fail(described.message, {
+    error: described.error,
+    reason: described.reason,
+    // A plan rule's own sentence names the file and setting to change (the
+    // planner's messages carry no secret values).
+    ...(deployed.reason === "PLAN_REJECTED" &&
+    typeof deployed.message === "string"
+      ? { detail: deployed.message }
+      : {}),
+  });
+}
+
 export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
     parseInput(publishStorefrontThemeTemplateInputSchema, data),
@@ -718,8 +776,99 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           // publish must not report success by skipping an upload it needed.
           const deployer = createServerThemeWorkerDeployer();
           const deploymentPolicyRequired = deployer.kind !== "operator-managed";
+          // Set by `stage` below, for a release a Worker serves.
+          const staged: {
+            skipped?: true;
+            activate?: () => Promise<ReleaseDeploymentOutcome>;
+          } = {};
           const result = await timings.phase("publishTemplate", () => storefrontThemeDal.publishTemplate({
             ...data,
+            // The Worker is uploaded, and the site's own migrations applied,
+            // while D1 still names the release that is live: the switch and
+            // the activation then follow each other at once, and a refusal
+            // here has nothing to undo.
+            stage: (target) => timings.phase("stage", async () => {
+              // A publish that only changed content reuses the build that is already
+              // live, so redeploying uploads bytes the Worker already serves — a
+              // container start and a wrangler run for a text edit. Skipped only when
+              // a previous deployment of exactly this build is recorded as having
+              // succeeded; every uncertain case still deploys.
+              //
+              // Site secrets are part of what the Worker runs: a value set,
+              // replaced or cleared since the live deploy reaches the Worker
+              // only through a deploy, so a publish while one the build
+              // declares is stale deploys instead of skipping. Only an
+              // uploading deployer injects secrets, so only it is asked.
+              if (
+                canSkipThemeWorkerDeployment({
+                  deployedThemeBuildId: target.previousDeployed.themeBuildId,
+                  deployedPolicyVersion: target.previousDeployed.policyVersion,
+                  releaseThemeBuildId: target.themeBuildId,
+                  deploymentPolicyRequired,
+                }) &&
+                (!deploymentPolicyRequired ||
+                  (await siteSecretsAllowSkip({
+                    storefrontId: data.storefrontId,
+                    themeBuildId: target.themeBuildId,
+                    deployed: target.previousDeployed.siteSecretVersions,
+                  })))
+              ) {
+                staged.skipped = true;
+                return;
+              }
+              const outcome = await stageReleaseArtifact({
+                release: {
+                  id: target.releaseId,
+                  storefrontId: data.storefrontId,
+                  themeId: data.themeId,
+                  sourceRevisionId: target.sourceRevisionId,
+                  themeBuildId: target.themeBuildId,
+                  contentPublicationId: target.contentPublicationId,
+                },
+                deployer,
+                r2Bucket: (cloudflareEnv as unknown as { R2_BUCKET?: unknown })
+                  .R2_BUCKET as never,
+                ports: {
+                  getBuild: (buildId) =>
+                    storefrontThemeBuildDal.getBuildById(buildId),
+                  // The site's own resources: resolved (and provisioned
+                  // the first time) before planning, then held against
+                  // Morph's own resources by the plan.
+                  ...serverReleaseSiteBindingPorts(),
+                },
+                // The site's own D1 migrations, before the switch. Only
+                // publish runs them; a rollback never does.
+                siteMigrations: createPublishSiteMigrationStep({
+                  // The D1 target is the one the approved plan binds
+                  // (resolved above, before planning).
+                  readRevisionFiles: async (sourceRevisionId, needed) =>
+                    (
+                      await themeRevisionStore.materializeRevision(
+                        data.storefrontId,
+                        data.themeId,
+                        sourceRevisionId,
+                        needed,
+                      )
+                    ).snapshot.map((file) => ({
+                      path: file.path,
+                      content:
+                        file.encoding === "binary" ? null : file.content,
+                    })),
+                  createRunner: createSiteMigrationRunnerFactory(
+                    cloudflareEnv as unknown as Record<string, unknown>,
+                  ),
+                  ledger: storefrontSiteMigrationRunDal,
+                  confirmation: confirmDestructiveSiteMigrations
+                    ? {
+                        token: confirmDestructiveSiteMigrations,
+                        confirmedBy: context.user.id,
+                      }
+                    : null,
+                }),
+              });
+              if (!outcome.success) throw new PublishStageRefused(outcome);
+              staged.activate = outcome.activate;
+            }),
             createdBy: context.user.id,
             deploymentPolicyRequired,
             verifySourceRevision: (sourceRevisionId) =>
@@ -805,7 +954,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           }
 
           // D1 activation is written atomically by publishTemplate, but the Theme
-          // Worker is separate state. Deploy the release that was just activated,
+          // Worker is separate state. Let the version staged above serve now,
           // and report a failure explicitly: silently returning success would leave
           // the storefront serving the previous build while the dashboard reports
           // the new release as live.
@@ -813,33 +962,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
           // Concurrent publishes cannot race here — `expectedReleaseGeneration`
           // already rejects the second one before it reaches this point.
           if (result.releaseId) {
-            // A publish that only changed content reuses the build that is already
-            // live, so redeploying uploads bytes the Worker already serves — a
-            // container start and a wrangler run for a text edit. Skipped only when
-            // a previous deployment of exactly this build is recorded as having
-            // succeeded; every uncertain case still deploys.
-            //
-            // Site secrets are part of what the Worker runs: a value set,
-            // replaced or cleared since the live deploy reaches the Worker
-            // only through a deploy, so a publish while one the build
-            // declares is stale deploys instead of skipping. Only an
-            // uploading deployer injects secrets, so only it is asked.
-            const previousSiteSecretVersions =
-              result.previousDeployedSiteSecretVersions ?? null;
-            if (
-              canSkipThemeWorkerDeployment({
-                deployedThemeBuildId: result.previousDeployedThemeBuildId,
-                deployedPolicyVersion: result.previousDeployedPolicyVersion,
-                releaseThemeBuildId: result.themeBuildId,
-                deploymentPolicyRequired,
-              }) &&
-              (!deploymentPolicyRequired ||
-                (await siteSecretsAllowSkip({
-                  storefrontId: data.storefrontId,
-                  themeBuildId: result.themeBuildId,
-                  deployed: previousSiteSecretVersions,
-                })))
-            ) {
+            if (staged.skipped) {
               // Carried forward: the Worker already runs this build, under
               // the policy and with the secret versions the previous record
               // names.
@@ -854,7 +977,8 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                     deploymentPolicyApplied:
                       result.previousDeployedPolicyVersion ===
                       THEME_WORKER_DEPLOYMENT_POLICY_VERSION,
-                    siteSecretVersions: previousSiteSecretVersions,
+                    siteSecretVersions:
+                      result.previousDeployedSiteSecretVersions ?? null,
                   }),
                 {
                   storefrontId: data.storefrontId,
@@ -872,17 +996,7 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
               });
             }
 
-            // Narrowed once, here: `releaseId` is nullable, and a deploy without
-            // one has nothing to send. Reading it inside the lease callback below
-            // loses the narrowing, and defaulting it would deploy the wrong thing.
             const releaseId = result.releaseId;
-            if (!releaseId) {
-              return fail(
-                "Theme published, but no release was created to deploy.",
-                { error: "RELEASE_DEPLOYMENT_FAILED", ...result },
-              );
-            }
-
             const deployed = await timings.phase("deployment", () => deployWithRecovery({
               restore: () =>
                 storefrontThemeDal.restoreFailedPublish({
@@ -898,117 +1012,16 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                     result.previousPublishedSourceRevisionId,
                   previousShell: result.previousShell,
                 }),
-              deploy: () =>
-                deployReleaseArtifact({
-                  releaseId,
-                  deployer,
-                  r2Bucket: (
-                    cloudflareEnv as unknown as { R2_BUCKET?: unknown }
-                  ).R2_BUCKET as never,
-                  ports: {
-                    getRelease: async (releaseId) => {
-                      const release = await storefrontReleaseDal.getById(
-                        data.storefrontId,
-                        releaseId,
-                      );
-                      return release
-                        ? {
-                            id: release.id,
-                            storefrontId: data.storefrontId,
-                            themeId: release.themeId,
-                            themeBuildId: release.themeBuildId,
-                            contentPublicationId: release.contentPublicationId ?? null,
-                          }
-                        : null;
+              deploy: async (): Promise<ReleaseDeploymentOutcome> =>
+                staged.activate
+                  ? staged.activate()
+                  : {
+                      success: false,
+                      reason: "DEPLOY_FAILED",
+                      message: "No Theme Worker was made ready for this release.",
                     },
-                    getBuild: (buildId) =>
-                      storefrontThemeBuildDal.getBuildById(buildId),
-                    // The site's own resources: resolved (and provisioned
-                    // the first time) before planning, then held against
-                    // Morph's own resources by the plan.
-                    ...serverReleaseSiteBindingPorts(),
-                  },
-                  // The site's own D1 migrations, before the upload. Only
-                  // publish runs them; a rollback never does.
-                  siteMigrations: createPublishSiteMigrationStep({
-                    // The D1 target is the one the approved plan binds
-                    // (resolved above, before planning).
-                    readRevisionFiles: async (sourceRevisionId, needed) =>
-                      (
-                        await themeRevisionStore.materializeRevision(
-                          data.storefrontId,
-                          data.themeId,
-                          sourceRevisionId,
-                          needed,
-                        )
-                      ).snapshot.map((file) => ({
-                        path: file.path,
-                        content:
-                          file.encoding === "binary" ? null : file.content,
-                      })),
-                    createRunner: createSiteMigrationRunnerFactory(
-                      cloudflareEnv as unknown as Record<string, unknown>,
-                    ),
-                    ledger: storefrontSiteMigrationRunDal,
-                    confirmation: confirmDestructiveSiteMigrations
-                      ? {
-                          token: confirmDestructiveSiteMigrations,
-                          confirmedBy: context.user.id,
-                        }
-                      : null,
-                  }),
-                }),
             }));
-            const siteMigrationRefusal = deployed.success
-              ? undefined
-              : (deployed as { siteMigration?: SiteMigrationRefusal })
-                  .siteMigration;
-            if (siteMigrationRefusal) {
-              // Said with the file and D1 error, or with the statements
-              // that need the owner's confirmation; the previous release
-              // was restored either way (unless that restore failed).
-              const drift =
-                (deployed as { deploymentDrift?: boolean }).deploymentDrift ===
-                true;
-              console.error(
-                `Publish site migration refused: ${siteMigrationRefusal.code}`,
-                siteMigrationRefusal.file ?? "",
-              );
-              return fail(
-                drift
-                  ? `${siteMigrationRefusal.message} The previous activation could not be restored. The storefront requires reconciliation.`
-                  : siteMigrationRefusal.message,
-                {
-                  error: drift
-                    ? "RELEASE_DEPLOYMENT_DRIFT"
-                    : siteMigrationRefusal.code,
-                  reason: siteMigrationRefusal.code,
-                  details: siteMigrationFailureDetails(siteMigrationRefusal),
-                },
-              );
-            }
-            if (!deployed.success) {
-              // The specific reason (a plan rule or the deployer's) travels
-              // with the failure, so the editor can say why rather than
-              // "retry", and it is logged: the response used to be the only
-              // trace, and it carried no reason.
-              const described = describeReleaseDeploymentFailure(deployed);
-              console.error(
-                `Publish deployment failed: ${described.error}/${described.reason}:`,
-                deployed.message,
-              );
-              return fail(described.message, {
-                error: described.error,
-                reason: described.reason,
-                // A plan rule's own sentence names the file and setting to
-                // change (the planner's messages carry no secret values).
-                ...("reason" in deployed &&
-                deployed.reason === "PLAN_REJECTED" &&
-                typeof deployed.message === "string"
-                  ? { detail: deployed.message }
-                  : {}),
-              });
-            }
+            if (!deployed.success) return publishDeploymentFailure(deployed);
 
             // Recorded only now, so a failed deploy above leaves no trace that
             // would let the next publish skip a deployment that never landed.
@@ -1053,6 +1066,9 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
       }
       return held.value;
     } catch (error) {
+      if (error instanceof PublishStageRefused) {
+        return publishDeploymentFailure({ ...error.outcome, nothingSwitched: true });
+      }
       const message =
         error instanceof Error ? error.message : "Failed to publish theme";
       if (message.includes("RELEASE_GENERATION_CONFLICT")) {

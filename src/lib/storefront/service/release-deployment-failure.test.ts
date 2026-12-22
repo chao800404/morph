@@ -46,6 +46,13 @@ describe("describeReleaseDeploymentFailure", () => {
     expect(described.message).toContain("no client output");
     expect(described.message).toContain("(MISSING_CLIENT_ASSETS)");
     expect(described.message).toContain("previous activation was restored");
+    expect(
+      describeReleaseDeploymentFailure({
+        reason: "DEPLOY_FAILED",
+        detail: "UPLOAD_REJECTED",
+        nothingSwitched: true,
+      }).message,
+    ).toContain("The live site was not changed");
     // A retry cannot fix the build's shape.
     expect(described.message).toContain("change the Theme");
   });

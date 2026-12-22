@@ -35,8 +35,13 @@ const state = vi.hoisted(() => ({
   content: "c1",
   workerFlags: ["nodejs_compat"] as string[],
   deployOutcome: "ok" as "ok" | "fail",
+  /** A deployer that uploads ahead: how its upload answers. */
+  prepareOutcome: "ok" as "ok" | "fail",
+  /** What happened outside and inside D1, in order. */
+  order: [] as string[],
   deployerKind: "sandbox-wrangler" as
     | "sandbox-wrangler"
+    | "cloudflare-api"
     | "operator-managed"
     | "unavailable",
   /** The R2 read of the build's Worker config throws. */
@@ -129,6 +134,33 @@ vi.mock("@/lib/storefront/dal/storefront-theme-build.dal", () => ({
 vi.mock("@/lib/storefront/service/theme-worker-deployer.factory", () => ({
   createServerThemeWorkerDeployer: () => ({
     kind: state.deployerKind,
+    ...(state.deployerKind === "cloudflare-api"
+      ? {
+          prepare: async () => {
+            state.order.push(`upload while ${state.active} is live`);
+            const refused = {
+              success: false,
+              reason: "UPLOAD_REJECTED",
+              message: "rejected",
+            };
+            if (state.prepareOutcome === "fail") return refused;
+            return {
+              success: true,
+              activate: async () => {
+                state.order.push(`activate for ${state.active}`);
+                return state.deployOutcome === "ok"
+                  ? {
+                      success: true,
+                      scriptName: "morph-theme-x",
+                      deploymentId: null,
+                      durationMs: 1,
+                    }
+                  : refused;
+              },
+            };
+          },
+        }
+      : {}),
     deploy: async (request: {
       releaseId: string;
       plan: Record<string, unknown>;
@@ -220,6 +252,7 @@ async function fakePublishTemplate(data: {
     artifactPrefix: string;
   }) => Promise<void>;
   deploymentPolicyRequired: boolean;
+  stage: (target: unknown) => Promise<void>;
 }) {
   const active = state.active ? state.releases.get(state.active)! : null;
   const record = {
@@ -257,6 +290,18 @@ async function fakePublishTemplate(data: {
     });
   }
   const previousActiveReleaseId = state.active;
+  // As the DAL asks: once, before anything is written.
+  await data.stage({
+    releaseId: releaseId(state.seq + 1),
+    themeBuildId: BUILD,
+    sourceRevisionId: "src",
+    contentPublicationId: null,
+    previousDeployed: {
+      themeBuildId: record.deployedThemeBuildId,
+      policyVersion: record.deployedPolicyVersion,
+      siteSecretVersions: null,
+    },
+  });
   const id = addRelease({
     themeBuildId: BUILD,
     content: state.content,
@@ -283,6 +328,8 @@ beforeEach(() => {
   state.content = "c1";
   state.workerFlags = ["nodejs_compat"];
   state.deployOutcome = "ok";
+  state.prepareOutcome = "ok";
+  state.order.length = 0;
   state.deployerKind = "sandbox-wrangler";
   state.r2Throws = false;
   state.uploads.length = 0;
@@ -429,6 +476,70 @@ describe("publishing over a Worker deployed before the deployment policy", () =>
     expect(state.releases.get(target)!.metadata).toBeNull();
     expect(state.releases.get(prior)!.metadata).toEqual(LEGACY);
     expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe("a deployer that uploads ahead of the switch", () => {
+  const live = () => {
+    state.deployerKind = "cloudflare-api";
+    state.active = addRelease({ themeBuildId: BUILD, content: "c1", metadata: { ...LEGACY } });
+    state.content = "c2";
+    return state.active;
+  };
+
+  it("uploads while the previous release is live, and activates right after the switch", async () => {
+    const prior = live();
+    const result = await publish();
+    expect(result).toMatchObject({ success: true, message: "Theme published" });
+    expect(state.order).toEqual([
+      `upload while ${prior} is live`,
+      `activate for ${state.active}`,
+    ]);
+    expect(state.active).not.toBe(prior);
+    // The whole-deploy path is not used beside it.
+    expect(state.uploads).toEqual([]);
+    expect(state.releases.get(state.active!)!.metadata).toMatchObject({
+      deployedThemeBuildId: BUILD,
+    });
+  });
+
+  it("changes nothing in D1 when the upload is refused, and says so", async () => {
+    const prior = live();
+    state.prepareOutcome = "fail";
+    const result = await publish();
+    expect(result).toMatchObject({
+      success: false,
+      error: "RELEASE_DEPLOYMENT_FAILED",
+      reason: "UPLOAD_REJECTED",
+      message: expect.stringContaining("The live site was not changed"),
+    });
+    expect(state.active).toBe(prior);
+    expect(state.releases.size).toBe(1);
+    expect(dal.restoreFailedPublish).not.toHaveBeenCalled();
+    expect(releaseDal.releaseDeploymentLease).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores the previous release when the activation is refused", async () => {
+    const prior = live();
+    state.deployOutcome = "fail";
+    const result = await publish();
+    expect(result).toMatchObject({
+      success: false,
+      error: "RELEASE_DEPLOYMENT_FAILED",
+      message: expect.stringContaining("The previous activation was restored"),
+    });
+    expect(state.active).toBe(prior);
+    expect(dal.restoreFailedPublish).toHaveBeenCalledTimes(1);
+    expect(releaseDal.recordDeployedThemeBuild).not.toHaveBeenCalled();
+  });
+
+  it("uploads nothing for a publish the live Worker already serves", async () => {
+    live();
+    await publish();
+    state.order.length = 0;
+    state.content = "c3";
+    expect(await publish()).toMatchObject({ success: true });
+    expect(state.order).toEqual([]);
   });
 });
 

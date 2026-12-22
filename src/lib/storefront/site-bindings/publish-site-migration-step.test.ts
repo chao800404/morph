@@ -2,10 +2,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   activateReleaseWithDeployment,
-  deployReleaseArtifact,
   deployWithRecovery,
   type ReleaseReconcilerPorts,
 } from "../service/storefront-release-reconciler";
+import { deployReleaseArtifact } from "../service/storefront-release-reconciler.test-support";
 import { describeReleaseDeploymentFailure } from "../service/release-deployment-failure";
 import { createPublishSiteMigrationStep } from "./publish-site-migration-step";
 import type { SiteMigrationLedger, SiteMigrationRunner } from "./site-d1-migrations";

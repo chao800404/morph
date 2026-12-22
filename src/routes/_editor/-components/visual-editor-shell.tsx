@@ -2619,6 +2619,9 @@ export function VisualEditorShell({
         });
         return;
       }
+      // The site is live by now: said before the editor reads its own data
+      // again, which the button still waits for.
+      toast.success(result.message);
       // The publish moved the sealed drafts' generations on; the next edit
       // must be sent at those, not at this session's last write's.
       observeGenerationsAfterPublish(templateDraftGenerationRef.current, {
@@ -2652,7 +2655,6 @@ export function VisualEditorShell({
       if (context.theme.framework === "astro") {
         previewContentSyncRef.current?.requestSync();
       }
-      toast.success(result.message);
       // What went live, as a visitor gets it. Opened on the publish's own
       // success, and for the release it names, which a content-only publish
       // made from a build sealed with other content.
@@ -14191,7 +14193,13 @@ export function VisualEditorShell({
         );
         return;
       }
-      const latestGeneration = await readServerSourceGeneration();
+      // Asked again after a build, which takes long enough for someone else to
+      // write. With none, the answer above is as fresh as this one would be,
+      // and a draft prepared since was checked against it by the server.
+      const latestGeneration =
+        plan.action === "build" || serverGeneration === null
+          ? await readServerSourceGeneration()
+          : serverGeneration;
       if (
         !publishMountedRef.current ||
         publishTargetRef.current !== publishTarget ||

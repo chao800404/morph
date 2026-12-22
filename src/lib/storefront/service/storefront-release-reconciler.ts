@@ -18,8 +18,10 @@ import {
   type ThemeWorkerDeploymentPlanFailureReason,
 } from "./theme-worker-deployment-plan";
 import type {
+  PreparedThemeWorkerDeployment,
   ThemeWorkerDeployer,
   ThemeWorkerDeploymentFailureReason,
+  ThemeWorkerDeploymentRequest,
 } from "./theme-worker-deployer.types";
 import { deployerUploadsPlan } from "./theme-worker-deployer.types";
 import { readManifestSiteBindings } from "../site-bindings/site-binding-admission";
@@ -534,7 +536,7 @@ function siteBindingResolutionFailureCode(
 
 /**
  * The site's own D1 migrations for one release (`runSiteD1Migrations`), run
- * after the deployment plan is approved and before the Worker upload.
+ * after the deployment plan is approved and before the new Worker serves.
  */
 export type ReleaseSiteMigrationStep = (context: {
   storefrontId: string;
@@ -550,39 +552,34 @@ export type ReleaseSiteMigrationStep = (context: {
   siteBindings: readonly ResolvedSiteBinding[];
 }) => Promise<SiteMigrationOutcome>;
 
-/**
- * Deploys one release's immutable artifact as the storefront's Theme Worker.
- *
- * It only transports bytes: activation state is never read or written here, so
- * the same routine serves both the publish path (where D1 was already updated
- * atomically) and the rollback path (where activation is claimed first).
- *
- * `siteMigrations` is publish's alone: it applies the site's own D1
- * migrations before the upload, and a refusal returns before the deployer is
- * called, so the caller's restore leaves `active_release_id` and the live
- * Worker as they were. A rollback never passes it — it rolls back Worker
- * code only, never a site's schema.
- */
-export async function deployReleaseArtifact(args: {
-  releaseId: string;
-  deployer: ThemeWorkerDeployer;
-  ports: Pick<
-    ReleaseReconcilerPorts,
-    "getRelease" | "getBuild" | "resolveSiteBindings" | "morphSelfResources"
-  >;
-  r2Bucket?: R2BucketLike;
-  siteMigrations?: ReleaseSiteMigrationStep;
-}): Promise<ReleaseDeploymentOutcome> {
-  const release = await args.ports.getRelease(args.releaseId);
-  if (!release) {
-    return {
-      success: false,
-      reason: "RELEASE_NOT_FOUND",
-      message: `Release "${args.releaseId}" was not found.`,
-    };
-  }
+type DeployableRelease = NonNullable<
+  Awaited<ReturnType<ReleaseReconcilerPorts["getRelease"]>>
+>;
+type DeployableBuild = NonNullable<
+  Awaited<ReturnType<ReleaseReconcilerPorts["getBuild"]>>
+>;
 
-  const build = await args.ports.getBuild(release.themeBuildId);
+/**
+ * A release whose Worker is ready and serves nobody yet, or why it cannot be.
+ * `activate` is the only step a visitor sees.
+ */
+export type StagedReleaseDeployment =
+  | Readonly<{ success: true; activate(): Promise<ReleaseDeploymentOutcome> }>
+  | Extract<ReleaseDeploymentOutcome, { success: false }>;
+
+const DEPLOYMENT_THREW = {
+  success: false,
+  reason: "DEPLOY_FAILED",
+  message: "Deployment failed unexpectedly.",
+} as const;
+
+/** The build a release names, when it is one that can be deployed for it. */
+function deployableBuild(
+  release: DeployableRelease,
+  build: DeployableBuild | null,
+):
+  | { build: DeployableBuild & { artifactPrefix: string } }
+  | Extract<ReleaseDeploymentOutcome, { success: false }> {
   if (
     !build ||
     build.status !== "succeeded" ||
@@ -592,18 +589,16 @@ export async function deployReleaseArtifact(args: {
     return {
       success: false,
       reason: "BUILD_NOT_DEPLOYABLE",
-      message: `Release "${args.releaseId}" has no succeeded build artifact to deploy.`,
+      message: `Release "${release.id}" has no succeeded build artifact to deploy.`,
     };
   }
-
   if (build.storefrontId !== release.storefrontId) {
     return {
       success: false,
       reason: "BUILD_NOT_DEPLOYABLE",
-      message: `Release "${args.releaseId}" references a build outside its storefront.`,
+      message: `Release "${release.id}" references a build outside its storefront.`,
     };
   }
-
   // Before anything is read, claimed or deployed.
   const contentMismatch = staticPagesContentMismatch(build, release);
   if (contentMismatch) {
@@ -613,7 +608,56 @@ export async function deployReleaseArtifact(args: {
       message: contentMismatch,
     };
   }
+  return { build: { ...build, artifactPrefix: build.artifactPrefix } };
+}
 
+/**
+ * Makes one release's Worker ready without letting it serve: its artifact is
+ * checked and planned, uploaded by a deployer that can upload ahead
+ * (`ThemeWorkerDeployer.prepare`), and the site's own D1 migrations are
+ * applied. Release state is never read or written here: the release may be
+ * one D1 does not hold yet, so a refusal leaves nothing to undo.
+ *
+ * `siteMigrations` is publish's alone. It runs after the upload, so a refused
+ * upload has not touched the site's database, and before the activation, so
+ * the Worker that needs the new tables serves only once they exist. The
+ * previous Worker keeps serving meanwhile, which is why site migrations must
+ * stay backward compatible (plan §3e). A rollback never passes it: it rolls
+ * back Worker code only, never a site's schema.
+ */
+export async function stageReleaseArtifact(args: {
+  release: DeployableRelease;
+  deployer: ThemeWorkerDeployer;
+  ports: Pick<
+    ReleaseReconcilerPorts,
+    "getBuild" | "resolveSiteBindings" | "morphSelfResources"
+  >;
+  r2Bucket?: R2BucketLike;
+  siteMigrations?: ReleaseSiteMigrationStep;
+}): Promise<StagedReleaseDeployment> {
+  const { release } = args;
+  const deployable = deployableBuild(
+    release,
+    await args.ports.getBuild(release.themeBuildId),
+  );
+  if ("success" in deployable) return deployable;
+  // Publish: a declared binding with no resource yet is provisioned.
+  return stageDeployableRelease({ ...args, ...deployable, provision: true });
+}
+
+async function stageDeployableRelease(args: {
+  release: DeployableRelease;
+  build: DeployableBuild & { artifactPrefix: string };
+  deployer: ThemeWorkerDeployer;
+  ports: Pick<
+    ReleaseReconcilerPorts,
+    "resolveSiteBindings" | "morphSelfResources"
+  >;
+  r2Bucket?: R2BucketLike;
+  siteMigrations?: ReleaseSiteMigrationStep;
+  provision: boolean;
+}): Promise<StagedReleaseDeployment> {
+  const { release, build } = args;
   try {
     await verifyRegisteredStaticPagesArtifact({
       bucket: args.r2Bucket,
@@ -647,8 +691,7 @@ export async function deployReleaseArtifact(args: {
     args.ports,
     release.storefrontId,
     build.manifestJson,
-    // Publish: a declared binding with no resource yet is provisioned.
-    true,
+    args.provision,
   );
   if (siteBindings && "failure" in siteBindings) {
     return {
@@ -675,10 +718,33 @@ export async function deployReleaseArtifact(args: {
     };
   }
 
-  // The site's schema first, then its code: the Worker that needs the new
-  // tables is uploaded only once they exist. The previous Worker keeps
-  // running during the apply, which is why site migrations must stay
-  // backward compatible (plan §3e).
+  const request: ThemeWorkerDeploymentRequest = {
+    plan: planned.plan,
+    artifactPrefix: build.artifactPrefix,
+    storefrontId: release.storefrontId,
+    releaseId: release.id,
+    themeBuildId: build.id,
+    manifest: build.manifestJson as CanonicalThemeBuildManifest,
+  };
+  let activate = () => args.deployer.deploy(request);
+  if (args.deployer.prepare) {
+    let prepared: PreparedThemeWorkerDeployment;
+    try {
+      prepared = await args.deployer.prepare(request);
+    } catch {
+      return DEPLOYMENT_THREW;
+    }
+    if (!prepared.success) {
+      return {
+        success: false,
+        reason: "DEPLOY_FAILED",
+        detail: prepared.reason,
+        message: prepared.message,
+      };
+    }
+    activate = prepared.activate;
+  }
+
   if (args.siteMigrations) {
     let migrated: SiteMigrationOutcome;
     try {
@@ -710,32 +776,26 @@ export async function deployReleaseArtifact(args: {
     }
   }
 
-  const deployed = await args.deployer.deploy({
-    plan: planned.plan,
-    artifactPrefix: build.artifactPrefix,
-    storefrontId: release.storefrontId,
-    releaseId: release.id,
-    themeBuildId: build.id,
-    ...(build.manifestJson
-      ? { manifest: build.manifestJson as CanonicalThemeBuildManifest }
-      : {}),
-  });
-  if (!deployed.success) {
-    return {
-      success: false,
-      reason: "DEPLOY_FAILED",
-      detail: deployed.reason,
-      message: deployed.message,
-    };
-  }
-
   return {
     success: true,
-    scriptName: planned.plan.scriptName,
-    deploymentId: deployed.deploymentId,
-    ...(deployed.siteSecretVersions
-      ? { siteSecretVersions: deployed.siteSecretVersions }
-      : {}),
+    activate: async () => {
+      const deployed = await activate();
+      return deployed.success
+        ? {
+            success: true,
+            scriptName: planned.plan.scriptName,
+            deploymentId: deployed.deploymentId,
+            ...(deployed.siteSecretVersions
+              ? { siteSecretVersions: deployed.siteSecretVersions }
+              : {}),
+          }
+        : {
+            success: false,
+            reason: "DEPLOY_FAILED",
+            detail: deployed.reason,
+            message: deployed.message,
+          };
+    },
   };
 }
 
@@ -747,18 +807,21 @@ export async function deployReleaseArtifact(args: {
  * it. That makes concurrent activations dangerous, and the CAS on
  * `active_release_id` is used as the lock that prevents them:
  *
- *  1. Claim the slot with the CAS. A second activation loses here and never
- *     reaches the deployer, so two deployments can never race for one script.
- *  2. Deploy the artifact.
- *  3. If the deploy fails, release the claim by pointing `active_release_id`
- *     back at the previous release.
+ *  1. Upload the artifact as a version that serves nobody, where the deployer
+ *     can (`prepare`). A refusal here has changed nothing.
+ *  2. Claim the slot with the CAS. A second activation loses here and never
+ *     replaces the script, so two deployments can never race for it.
+ *  3. Let the version serve (or, for a deployer that cannot upload ahead,
+ *     deploy the artifact).
+ *  4. If that fails, release the claim by pointing `active_release_id` back at
+ *     the previous release.
  *
- * Claiming first is deliberate. Deploying first would let two activations both
- * replace the script while only one CAS could win, leaving the loser's bytes
- * live under the winner's release id — divergence that nothing could detect.
- * The cost is a short window where `active_release_id` names a release whose
- * bytes are not deployed yet; during that window production still serves the
- * previous script, which is what a deployment looks like anyway.
+ * Claiming before the script is replaced is deliberate. Replacing it first
+ * would let two activations both do so while only one CAS could win, leaving
+ * the loser's bytes live under the winner's release id — divergence that
+ * nothing could detect. The cost is a short window where `active_release_id`
+ * names a release whose bytes do not serve yet; uploading before the claim
+ * keeps the bytes' transport out of it.
  */
 /**
  * Activates a release and deploys it, holding the storefront's deployment
@@ -883,37 +946,12 @@ async function activateReleaseWithDeploymentUnsynchronised(
     };
   }
 
-  const build = await args.ports.getBuild(release.themeBuildId);
-  if (
-    !build ||
-    build.status !== "succeeded" ||
-    !build.artifactPrefix ||
-    !build.manifestJson
-  ) {
-    return {
-      success: false,
-      reason: "BUILD_NOT_DEPLOYABLE",
-      message: `Release "${args.releaseId}" has no succeeded build artifact to deploy.`,
-    };
-  }
-
-  if (build.storefrontId !== release.storefrontId) {
-    return {
-      success: false,
-      reason: "BUILD_NOT_DEPLOYABLE",
-      message: `Release "${args.releaseId}" references a build outside its storefront.`,
-    };
-  }
-
-  // Before anything is read, claimed or deployed.
-  const contentMismatch = staticPagesContentMismatch(build, release);
-  if (contentMismatch) {
-    return {
-      success: false,
-      reason: "BUILD_NOT_DEPLOYABLE",
-      message: contentMismatch,
-    };
-  }
+  const deployable = deployableBuild(
+    release,
+    await args.ports.getBuild(release.themeBuildId),
+  );
+  if ("success" in deployable) return deployable;
+  const { build } = deployable;
 
   if (requiresStaticAstroVerification(build)) {
     if (!owner || !release.contentPublicationId || !release.sourceRevisionId) {
@@ -972,68 +1010,19 @@ async function activateReleaseWithDeploymentUnsynchronised(
     };
   }
 
-  try {
-    await verifyRegisteredStaticPagesArtifact({
-      bucket: args.r2Bucket,
-      build,
-    });
-  } catch (error) {
-    return {
-      success: false,
-      reason: "BUILD_NOT_DEPLOYABLE",
-      message:
-        error instanceof Error
-          ? error.message
-          : "Cannot verify the sealed static pages.",
-    };
-  }
-
-  const workerConfig = await readGeneratedWorkerConfig(
-    args.r2Bucket,
-    build.artifactPrefix,
-    build.manifestJson,
-  );
-  if (workerConfig === null) {
-    return {
-      success: false,
-      reason: "WORKER_CONFIG_UNREADABLE",
-      message: `Build artifact is missing a readable "${GENERATED_WORKER_CONFIG_PATH}".`,
-    };
-  }
-
-  const siteBindings = await resolveSiteBindingsForRelease(
-    args.ports,
-    release.storefrontId,
-    build.manifestJson,
+  // 1. Upload, where the deployer can do that without serving.
+  const staged = await stageDeployableRelease({
+    release,
+    build,
+    deployer: args.deployer,
+    ports: args.ports,
+    r2Bucket: args.r2Bucket,
     // A rollback binds what is mapped; it never creates a resource.
-    false,
-  );
-  if (siteBindings && "failure" in siteBindings) {
-    return {
-      success: false,
-      reason: "PLAN_REJECTED",
-      detail: siteBindings.code,
-      message: siteBindings.failure,
-    };
-  }
-  const planned = planThemeWorkerDeployment({
-    target: "production",
-    storefrontId: release.storefrontId,
-    manifest: build.manifestJson as CanonicalThemeBuildManifest,
-    workerConfig,
-    selfResources: args.ports.morphSelfResources,
-    ...(siteBindings ? { siteBindings: siteBindings.resolved } : {}),
+    provision: false,
   });
-  if (!planned.success) {
-    return {
-      success: false,
-      reason: "PLAN_REJECTED",
-      detail: planned.reason,
-      message: planned.message,
-    };
-  }
+  if (!staged.success) return staged;
 
-  // 1. Claim the slot. Losing here means another activation is already in
+  // 2. Claim the slot. Losing here means another activation is already in
   //    flight, and this one must not touch the deployed script.
   try {
     await args.ports.activateRelease({
@@ -1053,17 +1042,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
   }
 
   const deployed = await deployWithRecovery({
-    deploy: () =>
-      args.deployer.deploy({
-        plan: planned.plan,
-        artifactPrefix: build.artifactPrefix!,
-        storefrontId: release.storefrontId,
-        releaseId: release.id,
-        themeBuildId: build.id,
-        ...(build.manifestJson
-          ? { manifest: build.manifestJson as CanonicalThemeBuildManifest }
-          : {}),
-      }),
+    deploy: staged.activate,
     restore: () => restorePriorActivation(args, release, owner),
   });
 
@@ -1072,7 +1051,9 @@ async function activateReleaseWithDeploymentUnsynchronised(
       success: false,
       reason: "DEPLOY_FAILED",
       // Absent when the deployer threw rather than reporting a reason.
-      ...("reason" in deployed ? { detail: deployed.reason } : {}),
+      ...("detail" in deployed && deployed.detail
+        ? { detail: deployed.detail }
+        : {}),
       message: deployed.message ?? "Deployment failed.",
       ...("deploymentDrift" in deployed && deployed.deploymentDrift
         ? { deploymentDrift: true }
@@ -1120,7 +1101,7 @@ async function activateReleaseWithDeploymentUnsynchronised(
   return {
     success: true,
     releaseId: release.id,
-    scriptName: planned.plan.scriptName,
+    scriptName: deployed.scriptName,
     deploymentId: deployed.deploymentId,
     ...(combinedWarning ? { bookkeepingWarning: combinedWarning } : {}),
   };

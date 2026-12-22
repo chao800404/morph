@@ -122,12 +122,14 @@ export function releaseDeploymentFailureCode(outcome: {
 
 /**
  * What a failed publish deployment tells the author. The previous activation
- * is restored either way, unless `deploymentDrift` says it could not be.
+ * is restored either way, unless `deploymentDrift` says it could not be, or
+ * was never replaced (`nothingSwitched`).
  */
 export function describeReleaseDeploymentFailure(outcome: {
   reason?: unknown;
   detail?: unknown;
   deploymentDrift?: boolean;
+  nothingSwitched?: boolean;
 }): {
   error: "RELEASE_DEPLOYMENT_FAILED" | "RELEASE_DEPLOYMENT_DRIFT";
   reason: ReleaseDeploymentFailureCode;
@@ -142,11 +144,14 @@ export function describeReleaseDeploymentFailure(outcome: {
       message: `${because} The previous activation could not be restored. The storefront requires reconciliation.`,
     };
   }
+  const live = outcome.nothingSwitched
+    ? "The live site was not changed"
+    : "The previous activation was restored";
   return {
     error: "RELEASE_DEPLOYMENT_FAILED",
     reason,
     message: BUILD_SHAPE_CODES.has(reason)
-      ? `${because} The previous activation was restored; change the Theme and publish again.`
-      : `${because} The previous activation was restored; reload and retry publishing.`,
+      ? `${because} ${live}; change the Theme and publish again.`
+      : `${because} ${live}; reload and retry publishing.`,
   };
 }

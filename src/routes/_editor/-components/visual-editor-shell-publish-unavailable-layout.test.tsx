@@ -119,6 +119,8 @@ type HeroProps = { heading: string; subheading: string };
 let server: { props: HeroProps; generation: number };
 /** The Theme's page documents, besides the layout's: set per test. */
 let pageTemplates: Array<Record<string, unknown>>;
+/** What the live release was built from; none unless a test sets it. */
+let activeRelease: Record<string, unknown> | null;
 
 const HOME_TEMPLATE = {
   id: "template-1",
@@ -153,7 +155,12 @@ const contextNow = (): StorefrontThemeEditorDTO =>
   ({
     previewChannel: { editorOrigin: EDITOR_ORIGIN, sessionId: PREVIEW_SESSION },
     storefront: { id: "storefront-1", name: "Store", domain: null, status: "active" },
-    theme: { id: "theme-1", name: "Theme", sourceGeneration: 1 },
+    theme: {
+      id: "theme-1",
+      name: "Theme",
+      sourceGeneration: 1,
+      ...(activeRelease ? { activeRelease } : {}),
+    },
     templates: [
       {
         id: "template-layout",
@@ -164,6 +171,7 @@ const contextNow = (): StorefrontThemeEditorDTO =>
           sections: [{ id: "hero", type: "hero", enabled: true, props: { ...server.props } }],
         },
         draftGeneration: server.generation,
+        ...(activeRelease ? { draftRevisionId: "layout-draft-1" } : {}),
         version: 1,
       },
       ...pageTemplates,
@@ -399,6 +407,7 @@ beforeEach(() => {
   useThemeWorkspaceStore.getState().setBaseSourceGeneration(1, scope);
   server = { props: { heading: ORIGINAL, subheading: "Summary" }, generation: 1 };
   pageTemplates = [HOME_TEMPLATE];
+  activeRelease = null;
   updateSectionProps.mockReset();
   updateSectionProps.mockImplementation(
     async ({
@@ -486,6 +495,37 @@ describe("the source a Publish is confirmed against", () => {
     expect(prepareInitialDraft).toHaveBeenCalled();
   });
 
+  it("is asked for once when nothing is built: no time passes for it to change in", async () => {
+    // The live release was built from this very source: a content publish.
+    activeRelease = { id: "release-1", sourceGeneration: 1 };
+    pageTemplates = [{ ...HOME_TEMPLATE, draftRevisionId: "home-draft-2" }];
+    await publishWhileServerIsAt(1);
+    expect(publishTemplate).toHaveBeenCalledTimes(1);
+    expect(prepareInitialDraft).not.toHaveBeenCalled();
+    expect(readSourceGeneration).toHaveBeenCalledTimes(1);
+  });
+
+  it("is asked for again when the first answer never came, and refuses without one", async () => {
+    activeRelease = { id: "release-1", sourceGeneration: 1 };
+    pageTemplates = [{ ...HOME_TEMPLATE, draftRevisionId: "home-draft-2" }];
+    readSourceGeneration.mockImplementation(async () => {
+      throw new Error("offline");
+    });
+    renderEditor({ templateId: "template-1" });
+    await settle();
+    fireEvent.click(publishButton());
+    await settle();
+    fireEvent.click(
+      document.querySelector("[data-publish-confirm]") as HTMLElement,
+    );
+    await settle();
+    expect(readSourceGeneration).toHaveBeenCalledTimes(2);
+    expect(publishTemplate).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "Cannot publish: could not confirm the unchanged source after building.",
+    );
+  });
+
   it("refuses when someone else wrote the source, and brings their files in", async () => {
     await publishWhileServerIsAt(2);
     expect(toast.error).toHaveBeenCalledWith(
@@ -494,6 +534,42 @@ describe("the source a Publish is confirmed against", () => {
     expect(listThemeFiles).toHaveBeenCalledTimes(1);
     expect(prepareInitialDraft).not.toHaveBeenCalled();
     expect(publishTemplate).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Publish that succeeded", () => {
+  it("says so at once, while the editor's own data is still being read again", async () => {
+    activeRelease = { id: "release-1", sourceGeneration: 1 };
+    pageTemplates = [{ ...HOME_TEMPLATE, draftRevisionId: "home-draft-2" }];
+    readSourceGeneration.mockImplementation(async () => ({
+      success: true,
+      message: "ok",
+      data: { sourceGeneration: 1 },
+    }));
+    publishTemplate.mockImplementation(async () => {
+      getThemeEditor.mockImplementation(() => new Promise(() => {}));
+      return {
+        success: true,
+        message: "Theme published",
+        data: { draftGeneration: 2 },
+      };
+    });
+    const said = vi.spyOn(toast, "success").mockImplementation(() => "");
+    renderEditor({ templateId: "template-1" });
+    await settle();
+    fireEvent.click(publishButton());
+    await settle();
+    fireEvent.click(
+      document.querySelector("[data-publish-confirm]") as HTMLElement,
+    );
+    await settle();
+    expect(publishTemplate).toHaveBeenCalledTimes(1);
+    expect(said).toHaveBeenCalledWith("Theme published");
+    // Not ready for the next publish until that data is here.
+    expect(document.querySelector("button[aria-busy=\"true\"]")).toHaveProperty(
+      "disabled",
+      true,
+    );
   });
 });
 

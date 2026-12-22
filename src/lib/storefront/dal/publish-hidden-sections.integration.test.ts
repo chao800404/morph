@@ -205,7 +205,11 @@ async function templateDraft(templateId: string) {
   ))!;
 }
 
-async function publish(seeded: Seeded, extra: {path:string;content:string}[] = []) {
+async function publish(
+  seeded: Seeded,
+  extra: {path:string;content:string}[] = [],
+  stage?: Parameters<typeof storefrontThemeDal.publishTemplate>[0]["stage"],
+) {
   const draft = await templateDraft(seeded.templateId);
   const { generation } = (await first<{ generation: number }>(
     "SELECT release_generation AS generation FROM storefront_themes WHERE id = ?1",
@@ -226,6 +230,7 @@ async function publish(seeded: Seeded, extra: {path:string;content:string}[] = [
     verifySourceRevision: async () => {},
     readSourceRevisionFiles: async () => [...sourceFiles,...extra],
     listMappedDomainRoutes: async () => [],
+    stage,
   });
 }
 
@@ -492,5 +497,118 @@ describe("publish refused for a hidden section: the refusal as data and what mus
       seeded.templateId,
     );
     expect(newsletterOf(sealed)).toEqual(documentWith(true).sections[1]);
+  });
+});
+
+describe("what a publish stages before it switches the release", () => {
+  it("is asked once, with the release D1 does not hold yet, and that release then goes live", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    const before = await liveState(seeded.storefrontId);
+    const asked: unknown[] = [];
+    let duringStage: unknown;
+    const published = await publish(seeded, [], async (target) => {
+      asked.push(target);
+      duringStage = await liveState(seeded.storefrontId);
+    });
+    expect(duringStage).toEqual(before);
+    const release = await first<Record<string, unknown>>(
+      "SELECT content_publication_id AS p, source_revision_id AS s, theme_build_id AS b FROM storefront_releases WHERE id = ?1",
+      published!.releaseId!,
+    );
+    expect(asked).toEqual([
+      {
+        releaseId: published!.releaseId,
+        themeBuildId: release!.b,
+        sourceRevisionId: release!.s,
+        contentPublicationId: release!.p,
+        previousDeployed: {
+          themeBuildId: null,
+          policyVersion: null,
+          siteSecretVersions: null,
+        },
+      },
+    ]);
+    expect(
+      await first("SELECT active_release_id AS id FROM storefronts WHERE id = ?1", seeded.storefrontId),
+    ).toEqual({ id: published!.releaseId });
+  });
+
+  it("refused there, writes nothing", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    const before = await liveState(seeded.storefrontId);
+    const draft = await templateDraft(seeded.templateId);
+    await expect(
+      publish(seeded, [], async () => {
+        throw new Error("UPLOAD_REJECTED");
+      }),
+    ).rejects.toThrow("UPLOAD_REJECTED");
+    expect(await liveState(seeded.storefrontId)).toEqual(before);
+    expect(await templateDraft(seeded.templateId)).toEqual(draft);
+  });
+
+  it("is not asked for a publish that already lost its precondition", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    const draft = await templateDraft(seeded.templateId);
+    let asked = 0;
+    // The draft moves on after the publish read it: the last check before
+    // the batch is this one's to lose.
+    await expect(
+      storefrontThemeDal.publishTemplate({
+        storefrontId: seeded.storefrontId,
+        themeId: seeded.themeId,
+        templateId: seeded.templateId,
+        sourceRevisionId: seeded.sourceRevisionId,
+        themeBuildId: seeded.buildId,
+        expectedDraftRevisionId: draft.id,
+        expectedDraftGeneration: draft.generation,
+        expectedReleaseGeneration: 1,
+        createdBy: "merchant",
+        verifyProductionBuild: async () => {
+          await run(
+            "UPDATE storefront_theme_templates SET draft_generation = draft_generation + 1 WHERE id = ?1",
+            seeded.templateId,
+          );
+        },
+        deploymentPolicyRequired: true,
+        verifySourceRevision: async () => {},
+        readSourceRevisionFiles: async () => sourceFiles,
+        listMappedDomainRoutes: async () => [],
+        stage: async () => {
+          asked += 1;
+        },
+      }),
+    ).rejects.toThrow(/TEMPLATE_DRAFT_CONFLICT/);
+    expect(asked).toBe(0);
+  });
+
+  it("still refuses an edit made while it was staging, with nothing written", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    const before = await liveState(seeded.storefrontId);
+    await expect(
+      publish(seeded, [], async () => {
+        await run(
+          "UPDATE storefront_theme_templates SET draft_generation = draft_generation + 1 WHERE id = ?1",
+          seeded.templateId,
+        );
+      }),
+    ).rejects.toThrow(/TEMPLATE_DRAFT_CONFLICT/);
+    expect(await liveState(seeded.storefrontId)).toEqual(before);
+  });
+
+  it("is not asked when the release is already live", async () => {
+    const seeded = await seedTheme({ templateNewsletterShown: true });
+    const published = await publish(seeded);
+    await storefrontReleaseDal.recordDeployedThemeBuild({
+      storefrontId: seeded.storefrontId,
+      releaseId: published!.releaseId!,
+      themeBuildId: seeded.buildId,
+      deploymentPolicyApplied: true,
+    });
+    let asked = 0;
+    const again = await publish(seeded, [], async () => {
+      asked += 1;
+    });
+    expect(again).toMatchObject({ unchanged: true });
+    expect(asked).toBe(0);
   });
 });

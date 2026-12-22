@@ -51,6 +51,18 @@ export type ThemeWorkerDeploymentResult =
     };
 
 /**
+ * A build uploaded as a version of the Theme Worker that serves nobody yet.
+ * `activate` makes it the live one; without it the upload changes nothing a
+ * visitor sees, and needs no undoing.
+ */
+export type PreparedThemeWorkerDeployment =
+  | Readonly<{
+      success: true;
+      activate(): Promise<ThemeWorkerDeploymentResult>;
+    }>
+  | Extract<ThemeWorkerDeploymentResult, { success: false }>;
+
+/**
  * Uploads one immutable build artifact as the storefront's Theme Worker.
  *
  * A deployer only ever transports bytes that a build produced and a plan
@@ -70,6 +82,14 @@ export interface ThemeWorkerDeployer {
   deploy(
     request: ThemeWorkerDeploymentRequest,
   ): Promise<ThemeWorkerDeploymentResult>;
+  /**
+   * The first half of `deploy`, for a deployer that can upload without
+   * activating: `deploy` is this and then `activate`. Absent, the whole
+   * deploy happens at the activation.
+   */
+  prepare?(
+    request: ThemeWorkerDeploymentRequest,
+  ): Promise<PreparedThemeWorkerDeployment>;
 }
 
 /**

@@ -12,7 +12,7 @@ import {
 } from "./site-d1-migrations";
 
 /**
- * Publish's site-migration step (`deployReleaseArtifact`'s `siteMigrations`),
+ * Publish's site-migration step (`stageReleaseArtifact`'s `siteMigrations`),
  * assembled from its ports. The composition root (the publish server
  * function) supplies the real ones; tests supply fakes.
  */
