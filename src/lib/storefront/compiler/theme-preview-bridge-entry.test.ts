@@ -1320,6 +1320,8 @@ describe("confirming the Theme source the editor is waiting on", () => {
     async function plainApply(
       answers: ReadonlyArray<Record<string, unknown>>,
       fixedPage?: { routePath: string; added: boolean },
+      /** Every revision asked for before the first is answered. */
+      together = false,
     ) {
       const before = BRIDGE.indexOf("let pendingStyleRevision = null;");
       const routeTree = BRIDGE.indexOf("async function applyFixedPageRouteTree(");
@@ -1341,6 +1343,7 @@ describe("confirming the Theme source the editor is waiting on", () => {
         "postPreviewToEditorMessage",
         "fixedPage",
         "revisions",
+        "together",
         BRIDGE.slice(before, routeTree) +
           BRIDGE.slice(queue, end) +
           `
@@ -1348,8 +1351,9 @@ return (async () => {
   for (let revision = 1; revision <= revisions; revision += 1) {
     pendingStyleRevision = revision;
     applyWrittenThemeRevision(revision, fixedPage);
-    await previewHmrApplyQueue;
+    if (!together) await previewHmrApplyQueue;
   }
+  await previewHmrApplyQueue;
 })();`,
       );
       await run(
@@ -1361,9 +1365,35 @@ return (async () => {
         (message: Record<string, unknown>) => posted.push(message),
         fixedPage,
         answers.length - 1,
+        together,
       );
       return { acknowledge, applyPayload, posted };
     }
+
+    it("does not answer for a file a page may show, written with it", async () => {
+      const { acknowledge, posted } = await plainApply([
+        { sequence: 0, unaffected: 0, affecting: 0 },
+        { sequence: 0, unaffected: 1, affecting: 1, entries: [] },
+        // Still not shown when only an unused file is saved next.
+        { sequence: 0, unaffected: 2, affecting: 1, entries: [] },
+      ]);
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(posted.map((message) => message.styleRevision)).toEqual([1, 2]);
+    });
+
+    it("is left to the newer revision when saved again before the answer", async () => {
+      const { acknowledge, posted } = await plainApply(
+        [
+          { sequence: 0, unaffected: 0, affecting: 0 },
+          { sequence: 0, unaffected: 2, affecting: 0, entries: [] },
+          { sequence: 0, unaffected: 2, affecting: 0, entries: [] },
+        ],
+        undefined,
+        true,
+      );
+      expect(acknowledge).toHaveBeenCalledOnce();
+      expect(posted).toEqual([]);
+    });
 
     it("is applied once Vite has handled it and had nothing to update", async () => {
       const { acknowledge, applyPayload, posted } = await plainApply([
@@ -1380,8 +1410,8 @@ return (async () => {
       const { acknowledge, posted } = await plainApply([
         { sequence: 0, unaffected: 0 },
         // The unused file of this revision came with an update of a used one.
-        { sequence: 1, unaffected: 1, entries: [{ sequence: 1, payload: update }] },
-        { sequence: 1, unaffected: 1, entries: [] },
+        { sequence: 1, unaffected: 1, affecting: 1, entries: [{ sequence: 1, payload: update }] },
+        { sequence: 1, unaffected: 1, affecting: 1, entries: [] },
       ]);
       expect(acknowledge).toHaveBeenCalledOnce();
       expect(posted).toEqual([

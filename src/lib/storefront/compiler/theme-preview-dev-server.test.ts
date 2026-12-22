@@ -253,6 +253,7 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, ".gitignore"), "dist/\n");
     writeFileSync(join(root, "README.md"), "a\n");
+    writeFileSync(join(root, "package-lock.json"), "{}\n");
     writeFileSync(join(root, "src/used.js"), "export const a = 1;\n");
     mkdirSync(join(root, "public"));
     writeFileSync(join(root, "public/logo.txt"), "a\n");
@@ -273,6 +274,7 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
       (await (await fetch(`${origin}/_morph/hmr?${query}`)).json()) as {
         sequence: number;
         unaffected: number;
+        affecting: number;
         entries: unknown[];
       };
     const unaffected = async () => (await relay("cursor=1")).unaffected;
@@ -283,7 +285,12 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
     writeFileSync(join(root, "README.md"), "a, longer\n");
     await vi.waitFor(async () => expect(await unaffected()).toBe(2), 5_000);
     // Told where the wait ends, with nothing to apply.
-    expect(await relay("after=0")).toEqual({ sequence: 0, unaffected: 2, entries: [] });
+    expect(await relay("after=0")).toEqual({
+      sequence: 0,
+      unaffected: 2,
+      affecting: 0,
+      entries: [],
+    });
 
     // A page's module is an update, not an unused file.
     writeFileSync(join(root, "src/used.js"), "export const a = 1234;\n");
@@ -291,10 +298,22 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
     expect(used.entries).toHaveLength(1);
     expect(used.unaffected).toBe(2);
     // Used by the server alone, or a public file: a page can show either, and
-    // was sent neither.
-    writeFileSync(join(root, "public/logo.txt"), "a, longer\n");
-    writeFileSync(join(root, "src/server-only.js"), "export const b = 1234;\n");
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    // was sent neither. The lockfile names the packages every page runs on.
+    // Each is counted, so that no unused file written with it answers for it.
+    let affecting = used.affecting;
+    expect(affecting).toBe(1);
+    for (const [file, text] of [
+      ["public/logo.txt", "a, longer\n"],
+      ["src/server-only.js", "export const b = 1234;\n"],
+      ["package-lock.json", '{ "a": 1234 }\n'],
+    ] as const) {
+      writeFileSync(join(root, file), text);
+      affecting += 1;
+      await vi.waitFor(
+        async () => expect((await relay("cursor=1")).affecting).toBe(affecting),
+        5_000,
+      );
+    }
     expect(await unaffected()).toBe(2);
   });
 });

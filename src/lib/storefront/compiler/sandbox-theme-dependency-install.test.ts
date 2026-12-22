@@ -895,6 +895,29 @@ describe("installing a Theme's packages in a build container", () => {
       expect(ran(container.calls, MARKED).at(-1)!.command).toContain(sha(WHOLE));
     });
 
+    it("stops at its own limit when storing is slow, and the build goes on", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const store = storedArchive(1);
+        const writePart = store.writePart.bind(store);
+        store.writePart = async (...part) => {
+          vi.setSystemTime(Date.now() + 5 * 60_000);
+          return writePart(...part);
+        };
+        const container = standIn(undefined, [NEW_A, NEW_B]);
+        const deadline = themeBuildDeadline(Date.now() + 12 * 60_000);
+        expect(await install(store, container, { deadline })).toEqual({
+          ok: true,
+          source: "archive",
+        });
+        expect(store.manifests.get(INSTALL.installKey)!.format).toBe(1);
+        expect(ran(container.calls, /split -b/)[0]!.command).toMatch(/^timeout -k 5 \d+ sh -c '/);
+        expect(ran(container.calls, /^rm -rf \.parts/)).not.toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("leaves what another build stored meanwhile", async () => {
       const store = storedArchive(1);
       const writeManifest = store.writeManifest.bind(store);

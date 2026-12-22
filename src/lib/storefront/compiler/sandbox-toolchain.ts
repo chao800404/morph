@@ -12,6 +12,7 @@ import {
   THEME_BUILD_DEADLINE_EXCEEDED,
   THEME_BUILD_DEADLINE_MS,
   ThemeBuildDeadlineError,
+  themeBuildDeadline,
   themeBuildDeadlineMessage,
   type ThemeBuildDeadline,
 } from "./theme-build-deadline";
@@ -129,6 +130,9 @@ const INSTALLED_MARKER = ".morph-installed";
  * uploading the largest set measured, and the build itself after it).
  */
 const RESTORE_AS_ZSTD_ROOM_MS = 8 * 60_000;
+/** The whole time storing it again may take, and packing it, of that. */
+const RESTORE_AS_ZSTD_LIMIT_MS = 4 * 60_000;
+const RESTORE_AS_ZSTD_PACK_LIMIT_S = 120;
 
 export type ThemeDependencyArchiveManifest = Readonly<{
   /**
@@ -958,21 +962,27 @@ async function installWithinDeadline(
       return;
     }
     const startedAt = Date.now();
+    // Its own limit, inside the build's: running out of it ends this only.
+    const limit = themeBuildDeadline(startedAt + RESTORE_AS_ZSTD_LIMIT_MS);
     try {
       const { own, standing } = await archiveThemeDependencies(
         session,
         set,
         store,
-        run,
+        (command, timeoutMs) => run(command, limit.bound(timeoutMs)),
         stored.etag,
-        deadline,
+        limit,
+        // Ended in the container, not by the session's timeout: the build
+        // goes on in this session.
+        `timeout -k 5 ${RESTORE_AS_ZSTD_PACK_LIMIT_S} sh -c '${packThemeDependencyArchiveCommand().replaceAll("'", "'\\''")}'`,
       );
       if (standing.manifest?.attempt !== own.attempt) return;
       const sealed = await run(recordCommand(own.sha256), 60_000);
       if (!succeeded(sealed)) throw new Error(tail(sealed.stderr || "", 5));
       options.addLog("info", `Theme dependency archive ${short} stored again as zstd.`);
     } catch (error) {
-      if (error instanceof ThemeBuildDeadlineError) throw error;
+      if (deadline?.exceeded()) throw new ThemeBuildDeadlineError();
+      await run("rm -rf .parts .archive-failed", 60_000);
       options.addLog(
         "warn",
         `Theme dependency archive ${short} was not stored again as zstd; the stored one stays in use. Cause: ${error instanceof Error ? error.message : String(error)}`,
@@ -1196,6 +1206,7 @@ async function archiveThemeDependencies(
   /** The etag of a stored manifest that failed its check, to write over. */
   replaceEtag: string | null = null,
   deadline?: ThemeBuildDeadline,
+  packCommand: string = packThemeDependencyArchiveCommand(),
 ): Promise<
   Readonly<{
     /** The manifest of the archive this call packed and wrote the parts of. */
@@ -1206,7 +1217,7 @@ async function archiveThemeDependencies(
 > {
   const { root, installKey } = set;
   const packed = await run(
-    packThemeDependencyArchiveCommand(),
+    packCommand,
     ARCHIVE_TIMEOUT_MS,
   );
   if (!succeeded(packed)) {
