@@ -1,4 +1,5 @@
 import { sourceBlobKey } from "@/lib/storefront/storage/cloudflare-r2-theme-source-blob-store";
+import { r2PreviewViteCacheStore } from "@/lib/storefront/compiler/r2-preview-vite-cache-store";
 import type { PreviewContentWriteResult } from "@/lib/storefront/compiler/preview-content-write";
 import { env } from "cloudflare:workers";
 import {
@@ -159,6 +160,7 @@ export function createServerThemePreviewServer(
                 >[0],
               ),
               sourceBlobKey,
+              viteCacheStore: r2PreviewViteCacheStore(bindings.R2_BUCKET),
             }
           : {}),
         // Container-side request record for the container acceptance job;

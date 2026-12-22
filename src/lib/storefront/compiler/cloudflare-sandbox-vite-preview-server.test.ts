@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
+import type { PreviewViteCacheSavePlan } from "./preview-vite-cache";
 import {
   countedSandbox,
   sandboxPackAware,
@@ -754,6 +755,108 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       );
       expect(workspaceWrites(harness)).toEqual([]);
       expect(harness.commands.some((command) => command.includes("astro dev"))).toBe(false);
+    });
+
+    describe("Vite's bundled dependencies, kept for a cold start", () => {
+      const part = { sha256: "d".repeat(64), sizeBytes: 5 };
+      const start = async (given: {
+        stored: boolean;
+        pulls?: boolean;
+        placed?: { success: boolean; stdout: string };
+        leftover?: boolean;
+      }) => {
+        const harness = createSession("ready");
+        withDependencies(harness, false);
+        const dependencyArchiveStore = memoryDependencyArchiveStore();
+        const attempt = "11111111-1111-4111-8111-111111111111";
+        const bytes = new TextEncoder().encode("archive");
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        dependencyArchiveStore.manifests.set(install.installKey, {
+          format: 1, installKey: install.installKey, attempt, sha256,
+          sizeBytes: bytes.byteLength, parts: [{ sha256, sizeBytes: bytes.byteLength }],
+        });
+        dependencyArchiveStore.parts.set(`${install.installKey}/${attempt}/0`, bytes);
+        const events: string[] = [];
+        const saves: PreviewViteCacheSavePlan[] = [];
+        const base = sandboxPackAware(harness.session, { text: true });
+        const session = {
+          ...base,
+          openPreviewFileTransfer: async (listed: readonly { key: string }[]) =>
+            given.pulls !== false && listed[0]?.key.startsWith("cache/") ? "a".repeat(64) : null,
+          sealPreviewFileTransfers: async () => void events.push("seal"),
+          savePreviewViteCacheSoon: async (plan: PreviewViteCacheSavePlan) => void saves.push(plan),
+          exec: async (command: string, ...rest: []) => {
+            if (command.startsWith("node /tmp/morph-pull-")) {
+              events.push("pull");
+              return { success: true, exitCode: 0, stdout: "", stderr: "" };
+            }
+            if (command.includes("/workspace/.vite")) {
+              events.push(command.includes("tar -xzf") ? "place" : "look");
+              const answer = command.includes("tar -xzf")
+                ? (given.placed ?? { success: true, stdout: "state-1\n" })
+                : { success: !given.leftover, stdout: "" };
+              return { ...answer, exitCode: answer.success ? 0 : 1, stderr: "" };
+            }
+            if (command.startsWith("npm run ")) events.push("root-script");
+            if (command.includes("MORPH_ARCHIVE_DIGEST_MISMATCH")) {
+              return { success: true, exitCode: 0, stdout: "", stderr: "" };
+            }
+            return base.exec(command, ...rest);
+          },
+          startProcess: async (...args: Parameters<PreviewServerSession["startProcess"]>) => {
+            events.push("serve");
+            return base.startProcess(...args);
+          },
+        } as PreviewServerSession;
+        const read = vi.fn(async () =>
+          given.stored ? { format: 1 as const, attempt, sizeBytes: 5, parts: [part] } : null,
+        );
+        const result = await startWith(harness, input, {
+          dependencyArchiveStore,
+          sandboxProvider: { getSandbox: async () => session },
+          viteCacheStore: {
+            read,
+            partKey: (scope, key, _manifest, index) => `cache/${scope}/${key}/${index}`,
+          },
+        });
+        expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+        return { events, saves, read };
+      };
+
+      it("are read before transfers close, and unpacked only after", async () => {
+        const { events, saves, read } = await start({ stored: true });
+        expect(events).toEqual(["pull", "seal", "place", "root-script", "serve"]);
+        expect(read).toHaveBeenCalledWith("preview-1", expect.stringMatching(/^[0-9a-f]{64}$/));
+        expect(saves).toEqual([
+          {
+            scope: "preview-1",
+            key: expect.stringMatching(/^[0-9a-f]{64}$/),
+            directory: "/workspace/.vite",
+            fingerprintPath: expect.stringMatching(/^\/workspace\//),
+            fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+            restored: "state-1",
+          },
+        ]);
+      });
+
+      it("are made and kept where none is stored", async () => {
+        const { events, saves } = await start({ stored: false });
+        expect(events).toEqual(["seal", "look", "root-script", "serve"]);
+        expect(saves).toMatchObject([{ restored: null }]);
+      });
+
+      it("are made again where the stored ones cannot be read or unpacked", async () => {
+        expect((await start({ stored: true, pulls: false })).events).toEqual([
+          "seal", "look", "root-script", "serve",
+        ]);
+        const broken = await start({ stored: true, placed: { success: false, stdout: "" } });
+        expect(broken.events).toEqual(["pull", "seal", "place", "look", "root-script", "serve"]);
+        expect(broken.saves).toMatchObject([{ restored: null }]);
+      });
+
+      it("are never kept from a directory an earlier start left", async () => {
+        expect((await start({ stored: false, leftover: true })).saves).toEqual([]);
+      });
     });
 
     it("overlaps dependency restore with cold workspace staging and cleans up staging if restore fails", async () => {

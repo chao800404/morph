@@ -18,6 +18,11 @@ import {
 } from "@/lib/storefront/service/preview-access/preview-socket-relay";
 import { refusePreviewEgress } from "@/lib/storefront/service/preview-egress-policy";
 import {
+  savePreviewViteCache,
+  type PreviewViteCacheSavePlan,
+} from "@/lib/storefront/compiler/preview-vite-cache";
+import { r2PreviewViteCacheStore } from "@/lib/storefront/compiler/r2-preview-vite-cache-store";
+import {
   answerPreviewFileTransfer,
   PreviewFileTransfers,
   type PreviewTransferFile,
@@ -100,9 +105,14 @@ export function parseSleepAfterMs(
   return fallbackMs;
 }
 
+/** After the first page asked for what it needs, and its bundling settled. */
+export const PREVIEW_VITE_CACHE_SAVE_DELAY_MS = 25_000;
+
 export class PreviewSandbox extends Sandbox {
   private lastRealActivityAt = Date.now();
   private readonly fileTransfers = new PreviewFileTransfers();
+  /** The cache save that is due or running; a newer start replaces it. */
+  private viteCacheSave: PreviewViteCacheSavePlan | null = null;
 
   constructor(...args: ConstructorParameters<typeof Sandbox>) {
     // Reattaching to a running container does not call onStart.
@@ -131,6 +141,7 @@ export class PreviewSandbox extends Sandbox {
   override onStop(params: Parameters<Sandbox["onStop"]>[0]) {
     (this as unknown as PreviewSandboxLifecycle).inflightRequests = 0;
     this.fileTransfers.seal();
+    this.viteCacheSave = null;
     return super.onStop(params);
   }
 
@@ -329,8 +340,48 @@ export class PreviewSandbox extends Sandbox {
     this.fileTransfers.seal();
   }
 
+  /**
+   * Keeps the Vite cache of the dev server that just started, for this
+   * preview's next cold start (preview-vite-cache.ts). Answers at once. Kept
+   * in memory only: a save this object loses is made by a later start.
+   */
+  async savePreviewViteCacheSoon(plan: PreviewViteCacheSavePlan): Promise<void> {
+    this.viteCacheSave = plan;
+    this.ctx.waitUntil(this.saveViteCache(plan));
+  }
+
+  private async saveViteCache(plan: PreviewViteCacheSavePlan): Promise<void> {
+    await new Promise((resolve) =>
+      setTimeout(resolve, PREVIEW_VITE_CACHE_SAVE_DELAY_MS),
+    );
+    const bucket = (env as unknown as PreviewTransferBindings).R2_BUCKET;
+    const wanted = () =>
+      this.viteCacheSave === plan && this.ctx.container?.running === true;
+    if (!bucket || !wanted()) return;
+    const startedAt = Date.now();
+    const result = await savePreviewViteCache(
+      this,
+      r2PreviewViteCacheStore(bucket),
+      plan,
+      { wanted },
+    ).catch((error: unknown) => ({
+      outcome: "failed",
+      reason: String(error).slice(0, 200),
+    }));
+    if (this.viteCacheSave === plan) this.viteCacheSave = null;
+    console.info(
+      JSON.stringify({
+        scope: "storefront.theme.preview.vite-cache",
+        action: "save",
+        ...result,
+        ms: Date.now() - startedAt,
+      }),
+    );
+  }
+
   /** The preview was stopped: no start in flight may bring it back. */
   async endPreviewStarts(): Promise<void> {
+    this.viteCacheSave = null;
     await endPreviewStartAttempts(this.ctx.storage);
   }
 

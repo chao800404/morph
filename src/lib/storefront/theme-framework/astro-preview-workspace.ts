@@ -156,6 +156,7 @@ const ADAPTER_OPTIONS_NOT_CARRIED = [
 export const ASTRO_PREVIEW_DEV_SERVER = {
   kind: "astro-dev",
   configPath: ASTRO_PREVIEW_CONFIG_PATH,
+  viteCacheDirectory: ".vite",
   env: {
     // Workspace-relative: the dev server runs in the workspace root.
     CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH: ASTRO_PREVIEW_WRANGLER_PATH,

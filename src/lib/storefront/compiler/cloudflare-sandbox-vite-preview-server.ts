@@ -1,6 +1,14 @@
 import type { PreviewTransferFile } from "@/lib/storefront/service/preview-file-transfer";
 import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
+  noPreviewViteCacheCommand,
+  placePreviewViteCacheCommand,
+  previewViteCacheKey,
+  type PreviewViteCacheKeyInput,
+  type PreviewViteCacheSavePlan,
+} from "./preview-vite-cache";
+import type { PreviewViteCacheReader } from "./r2-preview-vite-cache-store";
+import {
   boundRouteRecordRead,
   composeNodeOptions,
   judgeRouteRecordRead,
@@ -337,6 +345,8 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
       files: readonly PreviewTransferFile[],
     ): Promise<string | null>;
     sealPreviewFileTransfers?(): Promise<void>;
+    /** `PreviewSandbox`'s: keeps this dev server's Vite cache, later. */
+    savePreviewViteCacheSoon?(plan: PreviewViteCacheSavePlan): Promise<void>;
     /**
      * Runs a command to completion. Every write to the workspace — a sync's,
      * and a start's — is applied through it, under the container's lock.
@@ -1285,6 +1295,8 @@ export type CloudflareSandboxVitePreviewServerOptions = Readonly<{
    * `PreviewSandbox` reads. With it, a cold container reads them itself.
    */
   sourceBlobKey?: (digest: string) => string;
+  /** Where Vite caches are kept for cold starts (preview-vite-cache.ts). */
+  viteCacheStore?: PreviewViteCacheReader;
   /**
    * How long to wait for Vite to report itself ready.
    *
@@ -1417,6 +1429,7 @@ export class CloudflareSandboxVitePreviewServer {
   private readonly approvedDependencies: ReadonlySet<string>;
   private readonly dependencyArchiveStore?: ThemeDependencyArchiveStore;
   private readonly sourceBlobKey?: (digest: string) => string;
+  private readonly viteCacheStore?: PreviewViteCacheReader;
   private readonly readyTimeoutMs: number;
   private readonly stopTimeoutMs: number;
   private readonly sleepAfter: string | number;
@@ -1439,6 +1452,7 @@ export class CloudflareSandboxVitePreviewServer {
     );
     this.dependencyArchiveStore = options.dependencyArchiveStore;
     this.sourceBlobKey = options.sourceBlobKey;
+    this.viteCacheStore = options.viteCacheStore;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 180_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
     this.sleepAfter = options.sleepAfter ?? "10m";
@@ -2216,6 +2230,45 @@ export class CloudflareSandboxVitePreviewServer {
         await this.discardStaging(session, staging);
       }
       throw error;
+    }
+  }
+
+
+  /**
+   * The key of the Vite cache a cold start makes, and the stored one read
+   * into the container, still packed: it is unpacked only once transfers are
+   * sealed (`placePreviewViteCacheCommand`). Null where no key can be made;
+   * no cache is never a failed start.
+   */
+  private async pullViteCache(
+    session: PreviewServerSession,
+    scope: string,
+    installKey: string,
+    input: Omit<PreviewViteCacheKeyInput, "packages">,
+  ): Promise<{ key: string; parts: string | null } | null> {
+    const store = this.viteCacheStore;
+    if (!store) return null;
+    try {
+      const packages = await this.dependencyArchiveStore?.readManifest(installKey);
+      if (!packages?.manifest) return null;
+      const key = await previewViteCacheKey({
+        ...input,
+        packages: `${installKey}:${packages.manifest.sha256}`,
+      });
+      const stored = await store.read(scope, key).catch(() => null);
+      if (!stored) return { key, parts: null };
+      const parts = `/tmp/morph-vite-cache-${crypto.randomUUID()}`;
+      const pulled = await pullSandboxFiles(session, {
+        files: stored.parts.map((part, index) => ({
+          key: store.partKey(scope, key, stored, index),
+          path: `${parts}/part-${String(index).padStart(5, "0")}`,
+          sizeBytes: part.sizeBytes,
+          sha256: part.sha256,
+        })),
+      });
+      return { key, parts: pulled ? parts : null };
+    } catch {
+      return null;
     }
   }
 
@@ -3052,6 +3105,9 @@ export class CloudflareSandboxVitePreviewServer {
         };
       }
       let coldStaged: StagedStart | null = null;
+      // Of a cold start only: the key of the Vite cache it makes, and where
+      // the container put the one stored under it.
+      let viteCache: { key: string; parts: string | null } | null = null;
       let coldStageMs = 0;
       let dependencyRestoreMs: number | undefined;
       if (dependencyInstall) {
@@ -3098,10 +3154,24 @@ export class CloudflareSandboxVitePreviewServer {
           ).finally(() => {
             dependencyRestoreMs = Date.now() - restoreStartedAt;
           });
-          const [restoredSettled, stagedSettled] = await Promise.allSettled([
-            restorePromise,
-            stagePromise,
-          ]);
+          const viteCachePromise = launchedDevServer
+            ? this.pullViteCache(session, input.previewId, dependencyInstall.installKey, {
+                files: prepared.workspaceFiles,
+                workspaceRoot: prepared.workspaceRoot,
+                configPath: launchedDevServer.configPath,
+                cacheDirectory: launchedDevServer.viteCacheDirectory,
+                rootScripts: dependencyInstall.rootScripts,
+              })
+            : null;
+          const [restoredSettled, stagedSettled, viteCacheSettled] =
+            await Promise.allSettled([
+              restorePromise,
+              stagePromise,
+              viteCachePromise,
+            ]);
+          if (viteCacheSettled.status === "fulfilled") {
+            viteCache = viteCacheSettled.value;
+          }
           if (stagedSettled.status === "fulfilled") {
             coldStaged = stagedSettled.value.staged;
             coldStageMs = stagedSettled.value.ms;
@@ -4171,6 +4241,38 @@ export class CloudflareSandboxVitePreviewServer {
       // Theme code runs from here on, in this container: it reads nothing
       // more through a transfer. A start that cannot be sure does not go on.
       await session.sealPreviewFileTransfers?.();
+      const viteCacheDirectory = `${prepared.workspaceRoot}/${launchedDevServer?.viteCacheDirectory}`;
+      let restoredViteCache: string | null = null;
+      if (viteCache?.parts) {
+        const placeStartedAt = Date.now();
+        const placed = await session.exec(
+          placePreviewViteCacheCommand({
+            parts: viteCache.parts,
+            directory: viteCacheDirectory,
+          }),
+        );
+        const ok = placed.success ?? placed.exitCode === 0;
+        if (ok) restoredViteCache = (placed.stdout ?? "").trim() || null;
+        console.info(
+          JSON.stringify({
+            scope: "storefront.theme.preview.vite-cache",
+            action: ok ? "placed" : "not-placed",
+            ms: Date.now() - placeStartedAt,
+            ...(ok ? {} : { reason: (placed.stderr ?? "").trim().slice(-200) }),
+          }),
+        );
+        await beforeContainerStep();
+      }
+      if (viteCache && restoredViteCache === null) {
+        // A failed start can leave a cache of another config in a container
+        // without a workspace marker. Vite judges that one, as before; it is
+        // never stored under this key.
+        const looked = await session.exec(
+          noPreviewViteCacheCommand(viteCacheDirectory),
+        );
+        if (!(looked.success ?? looked.exitCode === 0)) viteCache = null;
+        await beforeContainerStep();
+      }
       if (dependencyInstall && dependencyInstall.rootScripts.length > 0) {
         // The Theme's own install scripts, in the workspace they were written
         // for, before the server that reads what they write.
@@ -4304,6 +4406,19 @@ export class CloudflareSandboxVitePreviewServer {
       }
 
       const viteReadyMs = Date.now() - startedAt;
+      if (viteCache) {
+        // For the next cold start; this one is served whatever comes of it.
+        await session
+          .savePreviewViteCacheSoon?.({
+            scope: input.previewId,
+            key: viteCache.key,
+            directory: viteCacheDirectory,
+            fingerprintPath: THEME_PREVIEW_WORKSPACE_FINGERPRINT_PATH,
+            fingerprint: prepared.workspaceFingerprint,
+            restored: restoredViteCache,
+          })
+          .catch(() => undefined);
+      }
       return {
         ok: true,
         url: previewUrl,

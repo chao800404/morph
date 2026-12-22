@@ -99,7 +99,11 @@ import {
   PREVIEW_LEASE_EVENTS_VAR,
   PREVIEW_LEASE_VERIFIED_PREFIX,
 } from "@/lib/storefront/service/preview-access/preview-socket-lease-events";
-import { parseSleepAfterMs, PreviewSandbox } from "./preview-sandbox";
+import {
+  parseSleepAfterMs,
+  PREVIEW_VITE_CACHE_SAVE_DELAY_MS,
+  PreviewSandbox,
+} from "./preview-sandbox";
 
 describe("the Live Preview container class", () => {
   it("registers its refusal as the class's outbound handler", async () => {
@@ -660,6 +664,76 @@ it("reserves fresh preview tunnels on attachment and after restart", async () =>
   getTcpPort.mockClear();
   await sandbox.onStart();
   expect(getTcpPort.mock.calls).toEqual([[1], [2], [3], [4]]);
+});
+
+describe("keeping a started dev server's Vite cache", () => {
+  const plan = {
+    scope: "preview-1", key: "a".repeat(64), directory: "/workspace/.vite",
+    fingerprintPath: "/workspace/.f", fingerprint: "f", restored: null,
+  };
+  const make = () => {
+    const work: Promise<unknown>[] = [];
+    const container = { running: true, getTcpPort: vi.fn() };
+    const sandbox = new (PreviewSandbox as unknown as new (ctx: unknown) => PreviewSandbox)({
+      storage: { get: async () => undefined, put: async () => {}, delete: async () => {} },
+      container,
+      waitUntil: (promise: Promise<unknown>) => void work.push(promise),
+    });
+    const exec = vi.fn(async () => ({ success: false, exitCode: 3, stdout: "", stderr: "no-cache" }));
+    (sandbox as unknown as { exec: unknown }).exec = exec;
+    const later = async () => {
+      await vi.advanceTimersByTimeAsync(PREVIEW_VITE_CACHE_SAVE_DELAY_MS);
+      await Promise.all(work);
+    };
+    return { sandbox, container, exec, later };
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    (env as unknown as Record<string, unknown>).R2_BUCKET = {};
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    delete (env as unknown as Record<string, unknown>).R2_BUCKET;
+  });
+
+  it("answers at once and reaches the container only later", async () => {
+    const { sandbox, exec, later } = make();
+    await sandbox.savePreviewViteCacheSoon(plan);
+    expect(exec).not.toHaveBeenCalled();
+    await later();
+    expect(exec).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the container stopped", (sandbox: PreviewSandbox) => sandbox.onStop({ exitCode: 0, reason: "exit" })],
+    ["the preview was stopped", (sandbox: PreviewSandbox) => sandbox.endPreviewStarts()],
+  ])("reaches no container once %s", async (_name, stop) => {
+    const { sandbox, exec, later } = make();
+    await sandbox.savePreviewViteCacheSoon(plan);
+    await stop(sandbox);
+    await later();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("reaches no container that is not running", async () => {
+    const { sandbox, container, exec, later } = make();
+    await sandbox.savePreviewViteCacheSoon(plan);
+    container.running = false;
+    await later();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("keeps only the newest start's", async () => {
+    const { sandbox, exec, later } = make();
+    await sandbox.savePreviewViteCacheSoon({ ...plan, fingerprint: "older-start" });
+    await sandbox.savePreviewViteCacheSoon({ ...plan, fingerprint: "newer-start" });
+    await later();
+    const commands = (exec.mock.calls as unknown as [string][]).map(([command]) => command).join();
+    expect(commands).toContain("newer-start");
+    expect(commands).not.toContain("older-start");
+  });
 });
 
 describe("PreviewSandbox idle sleep recovery for leaked inflightRequests (P0)", () => {

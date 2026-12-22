@@ -317,8 +317,10 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
     .join("");
 }
 
-async function readBytes(
-  session: SandboxDependencySession,
+export async function readSandboxBytes(
+  session: {
+    readFile(path: string, options?: { encoding?: "none" }): Promise<unknown>;
+  },
   path: string,
 ): Promise<Uint8Array> {
   const read = await session.readFile(path, { encoding: "none" });
@@ -1074,7 +1076,7 @@ async function archiveThemeDependencies(
     for (let index = 0; index < parts.length; index += 1) {
       // Between parts too: the store's writes are not commands with a timeout.
       deadline?.bound(1);
-      const bytes = await readBytes(session, `${root}/.parts/${partName(index)}`);
+      const bytes = await readSandboxBytes(session, `${root}/.parts/${partName(index)}`);
       if (
         bytes.byteLength !== parts[index]!.sizeBytes ||
         (await sha256Hex(bytes)) !== parts[index]!.sha256
