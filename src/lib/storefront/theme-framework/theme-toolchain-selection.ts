@@ -35,6 +35,15 @@ type SelectionFile = Readonly<{ path: string; content?: unknown }>;
 export const ASTRO_CLOUDFLARE_CONFIG_PATH = "cloudflare.config.ts";
 const WRANGLER_CONFIG_PATHS = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
 
+/** The one file that decides alone, where it names an Astro version. */
+export const THEME_LOCKFILE_PATH = "package-lock.json";
+/** Every other file `selectThemeToolchain` looks at. */
+export const THEME_TOOLCHAIN_HINT_PATHS: readonly string[] = [
+  "package.json",
+  ASTRO_CLOUDFLARE_CONFIG_PATH,
+  ...WRANGLER_CONFIG_PATHS,
+];
+
 const minorOf = (version: string): string | null => {
   const match = /(\d+)\.(\d+)/.exec(version);
   return match ? `${match[1]}.${match[2]}` : null;
@@ -89,7 +98,7 @@ export function lockedAstroVersion(
   files: readonly SelectionFile[],
 ): string | null {
   const lock = parseObject(
-    files.find((file) => file.path === "package-lock.json")?.content,
+    files.find((file) => file.path === THEME_LOCKFILE_PATH)?.content,
   );
   const locked = record(record(lock?.packages)["node_modules/astro"]).version;
   return typeof locked === "string" ? locked : null;
@@ -115,7 +124,7 @@ function selectAstroToolchain(
             minorOf(toolchain.directDependencies.astro ?? "") === minor,
         ) ?? null);
 
-  const lock = parseObject(byPath.get("package-lock.json"));
+  const lock = parseObject(byPath.get(THEME_LOCKFILE_PATH));
   const locked = record(record(lock?.packages)["node_modules/astro"]).version;
   if (typeof locked === "string") {
     const lockedMinor = minorOf(locked);

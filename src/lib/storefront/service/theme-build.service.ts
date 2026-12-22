@@ -41,7 +41,12 @@ import {
   themeToolchainForFramework,
   themeToolchainsForFramework,
 } from "@/lib/storefront/theme-framework/theme-toolchains";
-import { selectThemeToolchain } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
+import {
+  lockedAstroVersion,
+  selectThemeToolchain,
+  THEME_LOCKFILE_PATH,
+  THEME_TOOLCHAIN_HINT_PATHS,
+} from "@/lib/storefront/theme-framework/theme-toolchain-selection";
 import { COLLECTIONS_DECLARATION_PATH } from "@/lib/storefront/collections/collection-declaration";
 import type { ThemeRevisionFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
 
@@ -189,26 +194,39 @@ export class ThemeBuildService {
    * its package.json, its Cloudflare config. Decided once, here; every later
    * step reads the record.
    *
+   * Only those files are read: the whole source is read once, by the build.
+   *
    * A revision that cannot be read chooses nothing, so the baseline is
    * recorded; the build then fails where it always did, when its revision is
    * materialized.
    */
   private async toolchainForNewBuild(
     framework: Parameters<typeof themeToolchainForFramework>[0],
-    loadRevision: () => ReturnType<ThemeRevisionStore["materializeRevision"]>,
+    revision: Readonly<{
+      storefrontId: string;
+      themeId: string;
+      sourceRevisionId: string;
+    }>,
   ) {
     const baseline = themeToolchainForFramework(framework);
     if (themeToolchainsForFramework(framework).length < 2) return baseline;
     try {
-      const revision = await loadRevision();
-      return selectThemeToolchain(
-        framework,
-        revision.snapshot.flatMap((file) =>
-          "content" in file && typeof file.content === "string"
-            ? [{ path: file.path, content: file.content }]
-            : [],
-        ),
-      );
+      const read = async (path: string) => {
+        const content = await this.revisionStore.readRevisionTextFile(
+          revision.storefrontId,
+          revision.themeId,
+          revision.sourceRevisionId,
+          path,
+        );
+        return content === null ? [] : [{ path, content }];
+      };
+      const files = await read(THEME_LOCKFILE_PATH);
+      if (lockedAstroVersion(files) === null) {
+        files.push(
+          ...(await Promise.all(THEME_TOOLCHAIN_HINT_PATHS.map(read))).flat(),
+        );
+      }
+      return selectThemeToolchain(framework, files);
     } catch {
       return baseline;
     }
@@ -236,15 +254,10 @@ export class ThemeBuildService {
     const framework = recordedThemeFramework(
       await this.dal.readThemeFramework(options.storefrontId, options.themeId),
     );
-    // Toolchain choice and publish retry hash the same immutable revision.
-    let loaded: ReturnType<ThemeRevisionStore["materializeRevision"]> | undefined;
-    const loadRevision = () => loaded ??= this.revisionStore.materializeRevision(
-      options.storefrontId, options.themeId, options.sourceRevisionId,
-    );
     const recordedIdentity = {
       framework,
       inputHashFormat: 2 as const,
-      toolchainId: (await this.toolchainForNewBuild(framework, loadRevision)).id,
+      toolchainId: (await this.toolchainForNewBuild(framework, options)).id,
     };
 
     // 1. Identity-based reuse check. Revision bytes are obtained through the
@@ -278,9 +291,9 @@ export class ThemeBuildService {
         const retry = options.publishRetry === true;
         // Metadata can rule out reuse, never authorize it. Avoid fetching every
         // blob twice when the queued build must read a new generation anyway.
-        const current = retry && loaded
-          ? await loaded
-          : await this.revisionStore.getRevision(storefrontId, themeId, sourceRevisionId);
+        const current = await this.revisionStore.getRevision(
+          storefrontId, themeId, sourceRevisionId,
+        );
         let candidate: StorefrontThemeBuildDTO | undefined;
         if (retry) {
           [candidate] = await this.dal.listBuilds(storefrontId, themeId, {
@@ -300,7 +313,11 @@ export class ThemeBuildService {
             throw new Error("Different source generation");
           }
         }
-        const revision = retry ? await loadRevision() : current;
+        const revision = retry
+          ? await this.revisionStore.materializeRevision(
+              storefrontId, themeId, sourceRevisionId,
+            )
+          : current;
 
         if (revision) {
           const scope = { storefrontId, themeId };

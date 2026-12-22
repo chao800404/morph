@@ -359,10 +359,15 @@ export interface ThemeRevisionStore {
     revisionId: string,
   ): Promise<StorefrontThemeRevisionDTO | null>;
 
+  /**
+   * With `needed`, the snapshot holds only the files whose path it accepts,
+   * and only those are read.
+   */
   materializeRevision(
     storefrontId: string,
     themeId: string,
     revisionId: string,
+    needed?: (path: string) => boolean,
   ): Promise<StorefrontThemeRevisionDTO>;
 
   /**

@@ -449,10 +449,10 @@ function createAnalysisSourceParser(
   files: readonly Readonly<{ path: string; content: string }>[],
   parsedModules?: B1ParsedModules,
 ): (path: string, content: string) => ThemeSourceAstResult {
-  const byPath = new Map(files.map((file) => [file.path, file.content]));
+  const byPath = new Map(files.map((file) => [file.path, file]));
   const cache = new Map<string, { content: string; result: ThemeSourceAstResult }>();
   for (const [path, ast] of parsedModules ?? []) {
-    const content = byPath.get(normalizeThemeSourcePath(path));
+    const content = byPath.get(normalizeThemeSourcePath(path))?.content;
     if (content !== undefined) {
       cache.set(normalizeThemeSourcePath(path), {
         content,
@@ -464,7 +464,13 @@ function createAnalysisSourceParser(
     const path = normalizeThemeSourcePath(sourcePath);
     const cached = cache.get(path);
     if (cached?.content === content) return cached.result;
-    const result = parseThemeSourceAst({ path, content });
+    // The caller's own file object: `parseThemeSourceAst` keeps the parse of
+    // a file with its object, so the next analysis of the same snapshot
+    // (another page of the Theme) does not parse it again.
+    const file = byPath.get(path);
+    const result = parseThemeSourceAst(
+      file?.content === content ? file : { path, content },
+    );
     cache.set(path, { content, result });
     return result;
   };
@@ -2401,7 +2407,10 @@ export function analyzeB1AstroRoute(args: {
       ? null
       : normalizePagePath(args.route.path);
   const fallback = createAnalysisSourceParser(
-    [...contentByPath].map(([path, content]) => ({ path, content })),
+    args.files.map((file) => {
+      const path = normalizeThemeSourcePath(file.path);
+      return path === file.path ? file : { path, content: file.content };
+    }),
     parsedModules,
   );
   const parser = (path: string, content: string): ThemeSourceAstResult => {

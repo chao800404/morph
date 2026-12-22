@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as babel from "@babel/parser";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   startCoreAstroParser,
@@ -22,6 +23,11 @@ import {
   planAstroHideGuards,
   planAstroHidePreviewGuards,
 } from "./astro-hide-plan";
+
+vi.mock("@babel/parser", async (original) => {
+  const actual = await original<typeof babel>();
+  return { ...actual, parse: vi.fn(actual.parse) };
+});
 
 /**
  * D3 (M3b): the one Hide plan a build, the publish check and the Live
@@ -119,6 +125,22 @@ describe("planAstroHideGuards (D3 design §2.2-2.4)", () => {
       ok: false,
       reason: "no-call-site",
     });
+  });
+
+  it("parses a module of the snapshot once, however many pages it plans", async () => {
+    const helper = "export const unrelated = { to: \"every page\" };\n";
+    vi.mocked(babel.parse).mockClear();
+    const result = await planAstroHideGuards({
+      binding: parser.bound,
+      files: files([{ path: "src/lib/helper.ts", content: helper }]),
+    });
+    if (!result.ok) throw new Error(result.detail);
+    expect(result.plan.pages).toHaveLength(2);
+    const parsesOf = (content: string) =>
+      vi.mocked(babel.parse).mock.calls.filter(([source]) => source === content)
+        .length;
+    expect(parsesOf(helper)).toBe(1);
+    expect(parsesOf(d3HeroFields())).toBe(1);
   });
 
   it("keeps no site on a page whose guard cannot be applied exactly", async () => {

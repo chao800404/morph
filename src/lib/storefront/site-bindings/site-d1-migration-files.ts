@@ -86,6 +86,14 @@ export async function sha256Hex(text: string): Promise<string> {
 }
 
 /**
+ * Whether a source file can be a migration of any binding, by its name
+ * alone: the only files of a revision a publish has to read for them.
+ */
+export function canBeSiteMigrationFile(path: string): boolean {
+  return path.toLowerCase().endsWith(".sql");
+}
+
+/**
  * The `.sql` files directly inside `directory`, as Wrangler's default
  * `migrations_pattern` (`<dir>/*.sql`) picks them: files in subdirectories are
  * not migrations. Refuses, naming the file, anything Morph cannot pass on
@@ -100,7 +108,7 @@ export async function collectSiteMigrationFiles(
   const selected = sourceFiles.filter((file) => {
     if (!file.path.startsWith(prefix)) return false;
     const rest = file.path.slice(prefix.length);
-    return !rest.includes("/") && rest.toLowerCase().endsWith(".sql");
+    return !rest.includes("/") && canBeSiteMigrationFile(rest);
   });
   if (selected.length > SITE_MIGRATION_LIMITS.maxFiles) {
     return {

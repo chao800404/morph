@@ -1,4 +1,14 @@
 // @vitest-environment node
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { calculateArtifactSha256 } from "./theme-build-artifact-file";
 import { THEME_PUBLIC_LIMITS } from "../theme-public-files";
@@ -104,15 +114,76 @@ describe("a build's outputs as a listing", () => {
 });
 
 describe("the container's listing", () => {
+  // The command itself, run on a real directory.
+  const run = (root: string, prune?: string) =>
+    spawnSync("sh", ["-c", sandboxListingCommand(root, prune)], {
+      encoding: "utf8",
+    });
+
   it("asks for each file's size and sha256 where it lies, without following links", () => {
-    expect(sandboxListingCommand("/workspace/dist")).toBe(
-      `find /workspace/dist -type f -exec sh -c 'for f; do printf "%s %s %s\\n" "$(stat -c %s "$f")" "$(sha256sum < "$f" | cut -c1-64)" "$f"; done' sh {} +`,
+    const root = mkdtempSync(join(tmpdir(), "listing-"));
+    try {
+      const files: Array<[string, Uint8Array]> = [
+        ["index.html", bytes("<html>")],
+        ["assets/my file's \"photo\" $(x).png", new Uint8Array([0, 255, 10])],
+        ["empty.txt", new Uint8Array()],
+        // Longer than one read of the file.
+        ["large.bin", new Uint8Array(2_500_001).fill(7)],
+      ];
+      for (const [path, content] of files) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+      }
+      mkdirSync(join(root, "node_modules"));
+      writeFileSync(join(root, "node_modules/left-out.js"), "x");
+      symlinkSync("index.html", join(root, "link.html"));
+
+      const answered = run(root, `${root}/node_modules`);
+      expect(answered.status).toBe(0);
+      const byPath = (x: { path: string }, y: { path: string }) =>
+        x.path < y.path ? -1 : 1;
+      expect(parseSandboxListing(answered.stdout, root).sort(byPath)).toEqual(
+        files
+          .map(([path, content]) => ({
+            path,
+            size: content.byteLength,
+            sha256: calculateArtifactSha256(content),
+          }))
+          .sort(byPath),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("starts one program for many files, not some for each", () => {
+    const command = sandboxListingCommand("/workspace/dist");
+    expect(command).toMatch(
+      /^find \/workspace\/dist -type f -exec node -e '[^']+' \{\} \+$/,
     );
     expect(
       sandboxListingCommand("/workspace", "/workspace/node_modules"),
     ).toContain(
-      "find /workspace -path /workspace/node_modules -prune -o -type f -exec sh -c",
+      "find /workspace -path /workspace/node_modules -prune -o -type f -exec node -e ",
     );
+  });
+
+  // Root reads every file, whatever its mode.
+  it.skipIf(process.getuid?.() === 0)(
+    "fails when a file cannot be read",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "listing-"));
+      try {
+        writeFileSync(join(root, "a.js"), "a", { mode: 0o000 });
+        expect(run(root).status).not.toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("fails when there is no such directory", () => {
+    expect(run(join(tmpdir(), "listing-that-is-not-there")).status).not.toBe(0);
   });
 
   it("reads sizes, hashes and relative paths, spaces in names included", () => {

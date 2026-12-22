@@ -124,12 +124,17 @@ function world() {
   };
   const step = (failOn?: string) =>
     createPublishSiteMigrationStep({
-      readRevisionFiles: async (revision) => {
+      readRevisionFiles: async (revision, needed) => {
         expect(revision).toBe("rev_1");
+        // Every file a migrations directory of any name could hold, and
+        // nothing else of the site's source.
+        expect(needed("db/sql/0001_auth.SQL")).toBe(true);
+        expect(needed("src/pages/index.astro")).toBe(false);
         return [
+          { path: "src/pages/index.astro", content: "<h1>Home</h1>" },
           { path: "migrations/0001_auth.sql", content: "CREATE TABLE users (id TEXT);" },
           { path: "migrations/0002_inquiry.sql", content: "INSERT INTO users VALUES ('x');" },
-        ];
+        ].filter((file) => needed(file.path));
       },
       createRunner: async () => runner(failOn),
       ledger,
