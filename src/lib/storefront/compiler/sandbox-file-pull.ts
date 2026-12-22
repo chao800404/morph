@@ -130,8 +130,10 @@ const pullArchive = async (archive) => {
     const held = Date.now();
     readWaitMs += held - asked;
     whole.update(bytes);
-    if (tar.exitCode !== null || failure) break;
-    if (!tar.stdin.write(bytes)) await Promise.race([once(tar.stdin, "drain"), closed]);
+    if (tar.exitCode || tar.signalCode || failure) break;
+    // A tar may be done at the archive's end marker, before its last bytes:
+    // those are still read and checked, with nobody left to take them.
+    if (tar.exitCode === null && !tar.stdin.write(bytes)) await Promise.race([once(tar.stdin, "drain"), closed]);
     unpackWaitMs += Date.now() - held;
   }
   const last = Date.now();

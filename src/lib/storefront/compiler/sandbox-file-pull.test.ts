@@ -48,7 +48,11 @@ describe("the container's own file reads", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const run = (plan: Omit<SandboxFilePullPlan, "origin" | "token">, token = TOKEN) => {
+  const run = (
+    plan: Omit<SandboxFilePullPlan, "origin" | "token">,
+    token = TOKEN,
+    env = process.env,
+  ) => {
     const script = path.join(root, "pull.cjs");
     const planPath = path.join(root, "plan.json");
     writeFileSync(script, SANDBOX_FILE_PULL_SCRIPT);
@@ -61,7 +65,7 @@ describe("the container's own file reads", () => {
       }),
     );
     return new Promise<{ code: number; stdout: string; stderr: string; left: boolean }>((done) =>
-      execFile(process.execPath, [script, planPath], (error, stdout, stderr) =>
+      execFile(process.execPath, [script, planPath], { env }, (error, stdout, stderr) =>
         done({
           code: error ? Number(error.code) : 0,
           stdout,
@@ -149,9 +153,23 @@ describe("the container's own file reads", () => {
 
   it("reads an archive's parts ahead, no more than a bounded number held", async () => {
     const plan = archive(60);
-    expect(await run({ archive: plan })).toMatchObject({ code: 0 });
+    expect(await run({ archive: plan })).toMatchObject({ code: 0, stderr: "" });
     expect(most).toBeGreaterThan(4);
     expect(most).toBeLessThanOrEqual(10);
+  });
+
+  // What bsdtar does: the archive's end is in it before its last bytes are.
+  it("checks the whole archive when tar was done before the last part", async () => {
+    const plan = archive(60);
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "tar"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+    expect(await run({ archive: plan }, TOKEN, env)).toMatchObject({ code: 0, stderr: "" });
+    const whole = { ...plan, sha256: "0".repeat(64) };
+    expect((await run({ archive: whole }, TOKEN, env)).stderr).toContain("MORPH_PULL_ARCHIVE_DIGEST");
+    writeFileSync(path.join(bin, "tar"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+    expect((await run({ archive: plan }, TOKEN, env)).stderr).toContain("MORPH_PULL_TAR_2");
   });
 
   it("says how long it waited for reads and for the unpacking", async () => {
