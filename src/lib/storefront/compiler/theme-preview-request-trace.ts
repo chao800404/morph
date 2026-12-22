@@ -62,6 +62,50 @@ export const PREVIEW_REQUEST_TRACE_RECORD_PATH =
  */
 export const PREVIEW_REQUEST_TRACE_MAX_BYTES = 4 * 1024 * 1024;
 
+/** The most one command answers with of the record it reads. */
+const RECORD_PIECE_CHARS = 96 * 1024;
+
+/**
+ * The record as it is now, read in small answers. Reading its 1 MB in one
+ * left a local container's runtime (workerd 1.20261001) deaf several times in
+ * CI: the command stopped half way, and no later command or request reached
+ * the container either (2026-12-23, chao800404/morph#661).
+ * `reader` names this read's own copy.
+ */
+export async function readPreviewRequestTraceRecord(
+  exec: (command: string) => Promise<{
+    success: boolean;
+    stdout?: string;
+    stderr?: string;
+  }>,
+  reader: string,
+): Promise<string> {
+  const run = async (command: string) => {
+    const { success, stdout, stderr } = await exec(command);
+    if (!success) throw new Error(stderr?.slice(0, 200) || "the read failed");
+    return stdout ?? "";
+  };
+  const packed = `${PREVIEW_REQUEST_TRACE_RECORD_PATH}.${reader.replace(/[^\w-]/g, "")}`;
+  const length = Number(
+    await run(
+      `(set -o pipefail; gzip -c ${PREVIEW_REQUEST_TRACE_RECORD_PATH} | base64 -w0 > ${packed} && wc -c < ${packed})`,
+    ),
+  );
+  let encoded = "";
+  while (encoded.length < length) {
+    const piece = await run(
+      `tail -c +${encoded.length + 1} ${packed} | head -c ${RECORD_PIECE_CHARS}`,
+    );
+    if (!piece) throw new Error("the record ended early");
+    encoded += piece;
+  }
+  await run(`rm -f ${packed}`);
+  const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+  return new Response(
+    new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")),
+  ).text();
+}
+
 /**
  * The record's own state, for when the container's log has none of it: one
  * small file the Worker reads back through the sandbox's file API, only when

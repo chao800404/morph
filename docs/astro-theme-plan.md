@@ -1699,7 +1699,7 @@ A6 分三個 PR：A6a 本機啟動、A6b bridge 的整頁模式與編輯器、A6
 
 | 層                     | Live Preview                                                                                                 | 建置（含預先渲染）                                                | Build Preview                                                       |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------- |
-| **邊界：容器網路政策** | 【事實】`PreviewSandbox`：`enableInternet = false`、`interceptHttps`，對外請求一律交給 `refusePreviewEgress` | 【事實，2026-10-08 更正】**建置容器目前可以外連**：建置用的 `Sandbox` 類別（`src/server/build-sandbox.ts`）沒有設定 `enableInternet`，SDK（`@cloudflare/containers` 0.3.7）預設為 `true`。「建置沙箱不能外連」是 start-native-import-plan 的政策目標，尚未落實；見下方說明與 `TODO.md` 的部署前阻擋項 | 【事實】`BuildPreviewSandbox`：同上，只回答自己的 `/_morph/content` |
+| **邊界：容器網路政策** | 【事實】`PreviewContainer`（2026-12-23 起；退路 `PreviewSandbox` 相同）：`enableInternet = false`、HTTP 與 HTTPS 全攔截，對外請求一律交給 `refusePreviewEgress` | 【事實，2026-10-08 更正】**建置容器目前可以外連**：建置用的 `Sandbox` 類別（`src/server/build-sandbox.ts`）沒有設定 `enableInternet`，SDK（`@cloudflare/containers` 0.3.7）預設為 `true`。「建置沙箱不能外連」是 start-native-import-plan 的政策目標，尚未落實；見下方說明與 `TODO.md` 的部署前阻擋項 | 【事實】`BuildPreviewSandbox`：同上，只回答自己的 `/_morph/content` |
 | 輔助：Worker 內的檢查  | 預覽 Worker entry 的 `previewOutboundRefusal`（2.5），只負責給 Theme 作者明確的錯誤訊息                      | `prerender` 環境的包裝拒絕非內容讀取，只負責明確的錯誤訊息（4.3） | 無（產物原樣執行，不注入）                                          |
 
 - 不論 2.5 最後採用 Worker entry 還是 `injectScript`，上表的邊界都不變。所以橋接方案的選擇不影響安全性；

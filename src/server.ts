@@ -52,6 +52,10 @@ if (import.meta.hot) {
 
 export { Sandbox } from "@/server/build-sandbox";
 export { PreviewSandbox } from "@/server/preview-sandbox";
+export {
+  PreviewContainer,
+  PreviewContainerEgress,
+} from "@/server/preview-container";
 export { BuildPreviewSandbox } from "@/server/build-preview-sandbox";
 // Carries a container's outbound requests to its class's outbound policy.
 // Without this export the SDK cannot intercept them at all.
@@ -314,12 +318,11 @@ const loadStorefrontRouting = keepImport(
 const loadPreviewCredentials = keepImport(
   () => import("@/lib/storefront/service/preview-proxy-credentials"),
 );
-const loadSandboxSdk = keepImport(() => import("@cloudflare/sandbox"));
 const loadPreviewAccessRequest = keepImport(
   () => import("@/server/preview-access-request"),
 );
-const loadPreviewSandboxBinding = keepImport(
-  () => import("@/lib/storefront/service/preview-sandbox-binding"),
+const loadPreviewSession = keepImport(
+  () => import("@/lib/storefront/service/preview-session"),
 );
 const loadPreviewObservation = keepImport(
   () => import("@/lib/storefront/service/preview-proxy-observation"),
@@ -382,9 +385,8 @@ async function forwardToPreviewSandbox(
 ): Promise<Response | null> {
   try {
     const { env, waitUntil } = await loadWorkersRuntime();
-    const { proxyToSandbox, getSandbox } = await loadSandboxSdk();
-    const { previewProxyEnv, previewSandboxBinding } =
-      await loadPreviewSandboxBinding();
+    const { forwardToPreviewContainer, previewSession } =
+      await loadPreviewSession();
     const bindings = env as unknown as Record<string, unknown>;
     const startedAt = Date.now();
     // Platform credentials are removed before the SDK sees the request, so
@@ -395,7 +397,7 @@ async function forwardToPreviewSandbox(
     const response = await proxyPreviewModuleRequest(
       request,
       (moduleRequest) =>
-        proxyToSandbox(moduleRequest, previewProxyEnv(bindings) as never),
+        forwardToPreviewContainer(moduleRequest, bindings),
       undefined,
       (moduleRetry) => {
         retries.push(moduleRetry);
@@ -425,12 +427,8 @@ async function forwardToPreviewSandbox(
             status: response.status,
             durationMs,
             readContainerState: async (sandboxId) => {
-              const sandbox = getSandbox(
-                previewSandboxBinding(bindings) as never,
-                sandboxId,
-                { normalizeId: true },
-              ) as unknown as { getState?: () => Promise<{ status?: string }> };
-              const state = await sandbox.getState?.();
+              const session = await previewSession(bindings, sandboxId);
+              const state = await session.getState();
               return state?.status ?? null;
             },
           }).catch(() => {}),

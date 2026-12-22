@@ -33,6 +33,29 @@ describe("e2eWorkerConfig", () => {
     ]);
   });
 
+  it("gives each image of a container that has several the run's id, and refuses one not built here", () => {
+    const managed = (images: Record<string, { dockerfile?: string; image?: string; build_vars?: Record<string, string> }>) => ({
+      containers: [{ class_name: "PreviewContainer", images }],
+    });
+    const config = managed({
+      sandbox: { dockerfile: "./Dockerfile.sandbox" },
+      other: { dockerfile: "./Dockerfile.sandbox", build_vars: { KEEP: "1" } },
+    });
+    e2eWorkerConfig(RUN)!(config);
+    expect(config.containers).toEqual([
+      {
+        class_name: "PreviewContainer",
+        images: {
+          sandbox: { dockerfile: "./Dockerfile.sandbox", build_vars: { [DEV_IMAGE_RUN_ARG]: RUN } },
+          other: { dockerfile: "./Dockerfile.sandbox", build_vars: { KEEP: "1", [DEV_IMAGE_RUN_ARG]: RUN } },
+        },
+      },
+    ]);
+    expect(() => e2eWorkerConfig(RUN)!(managed({ sandbox: { image: "docker.io/cloudflare/sandbox:1" } }))).toThrow(
+      /E2E_CONTAINER_IMAGE_NOT_BUILT/,
+    );
+  });
+
   it("covers every container this repository configures", () => {
     // Read the real config's classes, so one added later cannot be missed.
     const wrangler = readFileSync(path.join(process.cwd(), "wrangler.jsonc"), "utf8");
@@ -40,8 +63,9 @@ describe("e2eWorkerConfig", () => {
     const configured = [...block.slice(0, block.indexOf("\n  ],")).matchAll(/"class_name": "(\w+)"/g)].map(
       (match) => match[1],
     );
-    expect(configured).toEqual(["Sandbox", "PreviewSandbox", "BuildPreviewSandbox"]);
-    expect([...block.matchAll(/"image": "([^"]+)"/g)].slice(0, 3).map((m) => m[1])).toEqual([
+    expect(configured).toEqual(["Sandbox", "PreviewSandbox", "PreviewContainer", "BuildPreviewSandbox"]);
+    expect([...block.matchAll(/"(?:image|dockerfile)": "([^"]+)"/g)].slice(0, 4).map((m) => m[1])).toEqual([
+      "./Dockerfile.sandbox",
       "./Dockerfile.sandbox",
       "./Dockerfile.sandbox",
       "./Dockerfile.sandbox",

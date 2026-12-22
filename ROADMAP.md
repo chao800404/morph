@@ -1291,7 +1291,7 @@ Starter bootstrap 與 workspace upgrade 契約：
 完整 Start 預覽開放給一般使用者前必須完成（任一未完成都不開放；文件記載不等於解決）：
 
 - ✅ 預覽網域須為不同的可註冊網域（PSL，含私有區段；僅 loopback 名稱為開發例外）；代理在呼叫 Sandbox SDK 前移除平台憑證 Cookie（名稱由 Better Auth 設定推導）與 `x-morph-*` 標頭，並擋下容器設定平台保留名稱的 `Set-Cookie`；預覽啟動日誌在接收時即限制行數、單行與總量
-- 預覽預設拒絕外連（第一步已做，不是完整網路隔離）：預覽容器改用獨立的 `PreviewSandbox`（`enableInternet = false`、`interceptHttps`，Worker 端拒絕 handler），HTTP／HTTPS 一律得到平台的 `PREVIEW_EGRESS_DENIED` 回應，拒絕日誌只記方法與目的主機並限頻限量；建置與部署的 `Sandbox` 不變。仍待：
+- 預覽預設拒絕外連（第一步已做，不是完整網路隔離）：預覽容器改用獨立的類別（原為 `PreviewSandbox`；2026-12-23 起為 `PreviewContainer`，同一套政策：`enableInternet = false`、HTTP 與 HTTPS 全攔截，Worker 端拒絕 handler），HTTP／HTTPS 一律得到平台的 `PREVIEW_EGRESS_DENIED` 回應，拒絕日誌只記方法與目的主機並限頻限量；建置與部署的 `Sandbox` 不變。仍待：
   - **部署環境驗收**：本地只證明接線與 HTTP／HTTPS 行為。本地實測非 80／443 埠（1.1.1.1:8443）TCP 仍能建立連線，官方文件說正式環境會拒絕，必須在 Cloudflare 上實測；休眠喚醒、重啟後政策也須在部署環境再驗
   - DNS 仍經 Cloudflare 解析器送出，查詢名稱可夾帶少量資料外傳，不宣稱已封住
   - 允許清單（限制目的地、協定、埠、方法、重新導向、回應大小與頻率），與商店資料改走有範圍的平台 API

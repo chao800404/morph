@@ -47,6 +47,10 @@ vi.mock("cloudflare:workers", () => ({
 }));
 vi.mock("@/server/build-sandbox", () => ({ Sandbox: class {} }));
 vi.mock("@/server/preview-sandbox", () => ({ PreviewSandbox: class {} }));
+vi.mock("@/server/preview-container", () => ({
+  PreviewContainer: class {},
+  PreviewContainerEgress: class {},
+}));
 vi.mock("@/server/build-preview-sandbox", () => ({
   BuildPreviewSandbox: class {},
 }));

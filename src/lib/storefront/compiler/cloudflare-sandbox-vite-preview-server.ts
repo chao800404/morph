@@ -32,7 +32,7 @@ import type { PreviewServing } from "../editor/preview-serving";
 import {
   parsePreviewRequestTraceRecords,
   PREVIEW_REQUEST_TRACE_ENV,
-  PREVIEW_REQUEST_TRACE_RECORD_PATH,
+  readPreviewRequestTraceRecord,
   PREVIEW_REQUEST_TRACE_STATUS_PATH,
 } from "./theme-preview-request-trace";
 import { registeredThemeToolchains } from "../theme-framework/theme-toolchains";
@@ -350,6 +350,11 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
       files: readonly ContainerTransferFile[],
     ): Promise<string | null>;
     sealFileTransfers?(): Promise<void>;
+    /**
+     * `PreviewContainer`'s: starts a stopped container with these installed
+     * packages already in it, where a snapshot holds them.
+     */
+    startWithPackages?(installKey: string): Promise<void>;
     /** `PreviewSandbox`'s: keeps this dev server's Vite cache, later. */
     savePreviewViteCacheSoon?(plan: PreviewViteCacheSavePlan): Promise<void>;
     /**
@@ -1894,23 +1899,16 @@ export class CloudflareSandboxVitePreviewServer {
     | "unreadable"
   > {
     const readStarted = Date.now();
-    let text: string | null;
+    let text: string;
     try {
       const session = await this.acquire(previewId);
-      if (!session.readFile) return "unreadable";
-      const value = await session.readFile(PREVIEW_REQUEST_TRACE_RECORD_PATH, {
-        encoding: "utf-8",
-      });
-      text =
-        typeof value === "string"
-          ? value
-          : typeof value.content === "string"
-            ? value.content
-            : null;
+      text = await readPreviewRequestTraceRecord(
+        (command) => session.exec(command),
+        attemptId,
+      );
     } catch (error) {
       return readFailure(error);
     }
-    if (text === null) return "unreadable";
     const readMs = Date.now() - readStarted;
     const { records, invalid } = parsePreviewRequestTraceRecords(text);
     const fresh = records.filter((record) => {
@@ -2941,6 +2939,11 @@ export class CloudflareSandboxVitePreviewServer {
       // The plan names its own dev server when it is not its framework's: a
       // Start Theme previewed with its own configuration (`vite-dev`).
       const launchedDevServer = prepared.devServer ?? devServer;
+      // Before the first step in the container, which is what starts it.
+      if (dependencyInstall && !input.warmRouteDeltaOnly) {
+        await beforeContainerStep();
+        await session.startWithPackages?.(dependencyInstall.installKey);
+      }
       const claimStartedAt = Date.now();
       const claimed = await registerClaim();
       const claimMs = Date.now() - claimStartedAt;

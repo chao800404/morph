@@ -43,6 +43,7 @@ import { pathToFileURL } from "node:url";
 export const TRACE_MARKER = "MORPH_PREVIEW_REQUEST_TRACE";
 
 const CLASS_ROLES = new Map([
+  ["PreviewContainer", "preview"],
   ["PreviewSandbox", "preview"],
   ["BuildPreviewSandbox", "build-preview"],
   ["Sandbox", "theme-build"],
@@ -56,7 +57,7 @@ const CLASS_ROLES = new Map([
 export function containerRole(name) {
   const match =
     typeof name === "string"
-      ? /-(PreviewSandbox|BuildPreviewSandbox|Sandbox)-([0-9a-f]{64})(-proxy)?$/.exec(
+      ? /-(PreviewContainer|PreviewSandbox|BuildPreviewSandbox|Sandbox)-([0-9a-f]{64})(-proxy)?$/.exec(
           name.replace(/^\//, ""),
         )
       : null;

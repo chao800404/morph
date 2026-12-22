@@ -123,7 +123,8 @@ const ARCHIVE_TIMEOUT_MS = THEME_DEPENDENCY_ARCHIVE_TIMEOUT_MS;
  */
 export const THEME_ROOT_SCRIPT_TIMEOUT_MS = 300_000;
 const ROOT_SCRIPT_TIMEOUT_MS = THEME_ROOT_SCRIPT_TIMEOUT_MS;
-const INSTALLED_MARKER = ".morph-installed";
+export const THEME_DEPENDENCY_INSTALLED_MARKER = ".morph-installed";
+const INSTALLED_MARKER = THEME_DEPENDENCY_INSTALLED_MARKER;
 
 /**
  * What a build must have left to store a restored archive again (packing and

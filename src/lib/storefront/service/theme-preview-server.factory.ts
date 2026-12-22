@@ -12,7 +12,7 @@ import type { ThemePreviewServer } from "@/lib/storefront/compiler/theme-preview
 import type { PreviewServedInstance } from "@/lib/storefront/editor/preview-protocol";
 import { isProductionEnvironment } from "./storefront-domain-provider";
 import { LocalPreviewSidecarClient } from "./local-preview-sidecar-client";
-import { previewSandboxBinding } from "./preview-sandbox-binding";
+import { previewContainersBound, previewSession } from "./preview-session";
 import type {
   LocalPreviewSidecarApplyFilesRequest,
   LocalPreviewSidecarWriteContentRequest,
@@ -119,20 +119,20 @@ export function createServerThemePreviewServer(
 ): ThemePreviewServerSelection {
   // Previews run under their own class, with the preview's outbound policy;
   // never under the build and deploy `Sandbox`, which has none.
-  const sandboxBinding = previewSandboxBinding(bindings);
+  const bound = previewContainersBound(bindings);
 
-  if (!sandboxBinding && bindings.Sandbox) {
+  if (!bound && bindings.Sandbox) {
     // Containers exist here but the preview's class is not bound. Refused
     // rather than run on `Sandbox` or handed to the local transport.
     return {
       enabled: false,
       reason: "PREVIEW_SANDBOX_UNBOUND",
       message:
-        "The Live Preview needs the PreviewSandbox binding, which runs previews under their own outbound policy.",
+        "The Live Preview needs the PreviewContainer or PreviewSandbox binding, which runs previews under their own outbound policy.",
     };
   }
 
-  if (sandboxBinding) {
+  if (bound) {
     const host = resolveThemePreviewServerHost({
       configuredPreviewHostname: readString(bindings.THEME_PREVIEW_HOSTNAME) ?? undefined,
       env: bindings,
@@ -149,7 +149,10 @@ export function createServerThemePreviewServer(
       enabled: true,
       kind: "cloudflare-sandbox",
       server: new CloudflareSandboxVitePreviewServer({
-        sandboxBinding,
+        sandboxProvider: {
+          getSandbox: (_binding, previewId) =>
+            previewSession(bindings, previewId),
+        },
         // A Theme's own packages are restored from the archive its build
         // stored; a preview container has no network to install from.
         ...(bindings.R2_BUCKET

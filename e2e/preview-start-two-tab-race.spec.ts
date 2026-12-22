@@ -27,7 +27,7 @@ import { themeScopeFromEditorPath } from "./native-compat";
  *
  * Two tabs of the same author start the same Theme's Live Preview, so both
  * starts carry the same previewId (theme-preview-session-id.ts) and meet in
- * one PreviewSandbox Durable Object and one container. Tab A's start is on
+ * one PreviewContainer Durable Object and one container. Tab A's start is on
  * the server, its claim registered in the container's fence ledger and its
  * workspace not yet served, when tab B starts. Expected (A/B/A):
  * - B's preview comes up serving B's content;
@@ -133,7 +133,7 @@ async function previewContainers(): Promise<string[]> {
   return listed
     .split("\n")
     .map((line) => line.trim())
-    .filter((row) => row.includes("-PreviewSandbox-") && !row.endsWith("-proxy"))
+    .filter((row) => row.includes("-PreviewContainer-") && !row.endsWith("-proxy"))
     .map((row) => row.split(" ")[0]!);
 }
 

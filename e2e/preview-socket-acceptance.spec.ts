@@ -241,7 +241,7 @@ function ownPreviewContainer(): string {
     .split("\n")
     .map((line) => line.trim())
     .filter(
-      (row) => row.includes("-PreviewSandbox-") && !row.endsWith("-proxy"),
+      (row) => row.includes("-PreviewContainer-") && !row.endsWith("-proxy"),
     );
   expect(own, "exactly one preview container of this run").toHaveLength(1);
   return own[0]!.split(" ")[0]!;
