@@ -64,6 +64,16 @@ type StartResult = Awaited<
 type Call = { who: string; name: string; detail: string };
 type Hold = { reached: Promise<void>; release(): void };
 
+const deferred = () => {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((settle, fail) => {
+    resolve = settle;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+};
+
 const temporary: string[] = [];
 const temporaryDirectory = () => {
   const directory = mkdtempSync(path.join(tmpdir(), "morph-overlap-"));
@@ -112,8 +122,8 @@ class Container {
 
   /** Stops the first call `when` names, before it takes effect. */
   hold(when: (call: Call) => boolean): Hold {
-    const arrived = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
+    const arrived = deferred();
+    const released = deferred();
     this.holds.push({
       when,
       arrived: arrived.resolve,
@@ -336,7 +346,7 @@ class Container {
       // then the dev server run after that.
       startProcess: async (command: string) => {
         const gate = /^sh -c 'node (\S+) (\S+) && exec .+'$/.exec(command);
-        const settled = Promise.withResolvers<void>();
+        const settled = deferred();
         const entry = {
           id: `proc-${this.processes.length + 1}`,
           command,
@@ -684,7 +694,7 @@ describe("two restores of one install key", () => {
     const paused = path.join(directory, "paused");
     const go = path.join(directory, "go");
     execFileSync("mkfifo", [paused, go]);
-    const reached = Promise.withResolvers<void>();
+    const reached = deferred();
     const wait = spawn("cat", [paused], { stdio: "ignore" });
     wait.on("error", reached.reject);
     wait.on("close", () => reached.resolve());
