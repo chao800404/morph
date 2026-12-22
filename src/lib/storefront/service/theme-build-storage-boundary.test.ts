@@ -299,6 +299,25 @@ it("reuses a verified publish across fresh seals only for the same generation an
   }));
   changed = true;
   expect(await run()).toBe("new");
+  // Proven to hold no content, the artifact goes with any: publish holds it
+  // to the same rule. The fresh content is still read, for its own checks.
+  Object.assign(prior, {
+    compilerId: "astro-native", contentDependency: "independent",
+    manifestJson: { compilerId: "astro-native", runtime: { kind: "cloudflare-worker" } },
+  });
+  dal.readBuildContentSnapshot.mockClear();
+  expect(await run()).toBe(prior.id);
+  expect(dal.readBuildContentSnapshot).toHaveBeenCalledWith(expect.objectContaining({
+    contentPublicationId: "fresh", sealSourceGeneration: 7,
+  }));
+  expect(materialize).toHaveBeenLastCalledWith(expect.objectContaining({
+    contentSnapshot: expect.objectContaining({ publicationId: "old-seal" }),
+  }));
+  dal.readBuildContentSnapshot.mockRejectedValueOnce(new Error("COLLECTION_SCHEMA_BREAKING"));
+  expect(await run()).toBe("new");
+  Object.assign(prior, { manifestJson: { compilerId: "astro-native", runtime: { kind: "static" } } });
+  expect(await run()).toBe("new");
+  Object.assign(prior, { compilerId: "compiler", contentDependency: null, manifestJson: null });
   changed = false;
   old.sourceGeneration++;
   vi.mocked(store.materializeRevision).mockClear();

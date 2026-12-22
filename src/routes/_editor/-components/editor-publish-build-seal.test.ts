@@ -126,6 +126,46 @@ describe("isBuildContentCurrentForPublish (W8 content seal for Start SSG)", () =
   });
 });
 
+describe("an Astro build and a content-only publish", () => {
+  const publish = (build: { contentDependency: string | null; manifestJson: unknown }, moved = true) =>
+    isBuildContentCurrentForPublish({
+      files: [],
+      activeBuildPreview: {
+        id: "bld_1", compilerId: "astro-native", contentPublicationId: "pub_1", ...build,
+      },
+      seal: {
+        buildId: "bld_1", templateId: "tpl", draftRevisionId: "rev_1",
+        layoutDraftRevisionId: null, releaseGeneration: 3,
+      },
+      publishTemplateId: "tpl",
+      publishDraftRevisionId: moved ? "rev_2" : "rev_1",
+      layoutDraftRevisionId: null,
+      currentReleaseGeneration: moved ? 4 : 3,
+    });
+  const worker = { compilerId: "astro-native", runtime: { kind: "cloudflare-worker" } };
+
+  it("reuses a Worker build that was proven to hold no content", () => {
+    expect(publish({ contentDependency: "independent", manifestJson: worker })).toBe(true);
+    expect(publish({ contentDependency: "independent", manifestJson: worker }, false)).toBe(true);
+  });
+
+  it("builds again when the build holds content, or nobody recorded that it does not", () => {
+    expect(publish({ contentDependency: "dependent", manifestJson: worker })).toBe(false);
+    expect(publish({ contentDependency: "dependent", manifestJson: worker }, false)).toBe(true);
+    expect(publish({ contentDependency: null, manifestJson: worker })).toBe(false);
+  });
+
+  it("builds a static site again, whatever its record says, and one with registered pages", () => {
+    for (const manifestJson of [
+      null,
+      { compilerId: "astro-native", runtime: { kind: "static" } },
+      { ...sealedManifest("astro-native"), runtime: { ...sealedManifest("astro-native").runtime, kind: "cloudflare-worker" } },
+    ]) {
+      expect(publish({ contentDependency: "independent", manifestJson })).toBe(false);
+    }
+  });
+});
+
 it("requires a sealed build for an SPA even without fixed page registrations", () => {
   const content = SSR_VITE_CONFIG.replace("tanstackStart()", "tanstackStart({spa:{}})");
   expect(requiresSealedContentBuild([{path:"vite.config.ts", content}], {

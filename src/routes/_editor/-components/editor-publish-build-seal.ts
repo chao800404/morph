@@ -1,4 +1,5 @@
 import { readRegisteredStaticPages } from "@/lib/storefront/compiler/theme-static-page-reader";
+import { buildTakesAnyContent } from "@/lib/storefront/theme-framework/build-content-independence";
 import { startBuildNeedsSeal } from "@/lib/storefront/theme-framework/native-start-ssg";
 
 export type PublishBuildSeal = Readonly<{
@@ -62,7 +63,7 @@ export function isBuildContentCurrentForPublish(args: {
   if (!activeBuildPreview.contentPublicationId && !requiresSeal) {
     return true;
   }
-  if (activeBuildPreview.contentDependency === "independent" && !requiresSeal) {
+  if (buildTakesAnyContent(args.files, activeBuildPreview)) {
     return true;
   }
   if (seal === null) return false;

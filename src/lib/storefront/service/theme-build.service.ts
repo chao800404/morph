@@ -48,6 +48,7 @@ import {
   THEME_TOOLCHAIN_HINT_PATHS,
 } from "@/lib/storefront/theme-framework/theme-toolchain-selection";
 import { COLLECTIONS_DECLARATION_PATH } from "@/lib/storefront/collections/collection-declaration";
+import { buildTakesAnyContent } from "@/lib/storefront/theme-framework/build-content-independence";
 import type { ThemeRevisionFile } from "@/lib/storefront/dto/storefront-theme-file.dto";
 
 /**
@@ -343,17 +344,24 @@ export class ThemeBuildService {
               throw new Error("Unverified publish source or content");
             }
             // A seal has its own ID even when nothing changed. Compare the
-            // content as publish does before hashing today's source against
-            // the original immutable seal. Never rewrite a build's binding.
+            // content as publish does (an artifact proven to hold none goes
+            // with any) before hashing today's source against the original
+            // immutable seal. Never rewrite a build's binding.
             const bound = await this.dal.readBuildContentSnapshot({
               ...scope, contentPublicationId: candidate.contentPublicationId,
               collectionsDeclarationSource: declaration,
             });
-            if (!bound ||
+            const anyContent = buildTakesAnyContent(
+              revision.snapshot.flatMap((file) =>
+                file.encoding === "binary" ? [] : [{ path: file.path, content: file.content }],
+              ),
+              candidate,
+            );
+            if (!bound || (!anyContent && (
                 serializeThemeBuildContentDocuments(bound.documents) !==
                   serializeThemeBuildContentDocuments(contentSnapshot.documents) ||
                 serializeThemeBuildCollections(bound.collections) !==
-                  serializeThemeBuildCollections(contentSnapshot.collections)) {
+                  serializeThemeBuildCollections(contentSnapshot.collections)))) {
               throw new Error("Different publication content");
             }
             candidateId = candidate.id;
