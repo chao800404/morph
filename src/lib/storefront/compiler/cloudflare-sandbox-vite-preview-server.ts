@@ -1,4 +1,4 @@
-import type { PreviewTransferFile } from "@/lib/storefront/service/preview-file-transfer";
+import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
 import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
   noPreviewViteCacheCommand,
@@ -337,14 +337,14 @@ export type PreviewServerSession = Omit<ThemeWorkspaceWriter, "writeFile"> &
     }): Promise<PreviewStartAttemptStatus>;
     endPreviewStarts?(): Promise<void>;
     /**
-     * `PreviewSandbox`'s file transfers (preview-file-transfer.ts): the
+     * `PreviewSandbox`'s file transfers (container-file-transfer.ts): the
      * container reads a cold start's stored files itself, and none once
      * `seal` was called, before any Theme code runs.
      */
-    openPreviewFileTransfer?(
-      files: readonly PreviewTransferFile[],
+    openFileTransfer?(
+      files: readonly ContainerTransferFile[],
     ): Promise<string | null>;
-    sealPreviewFileTransfers?(): Promise<void>;
+    sealFileTransfers?(): Promise<void>;
     /** `PreviewSandbox`'s: keeps this dev server's Vite cache, later. */
     savePreviewViteCacheSoon?(plan: PreviewViteCacheSavePlan): Promise<void>;
     /**
@@ -4240,7 +4240,7 @@ export class CloudflareSandboxVitePreviewServer {
       await beforeContainerStep();
       // Theme code runs from here on, in this container: it reads nothing
       // more through a transfer. A start that cannot be sure does not go on.
-      await session.sealPreviewFileTransfers?.();
+      await session.sealFileTransfers?.();
       const viteCacheDirectory = `${prepared.workspaceRoot}/${launchedDevServer?.viteCacheDirectory}`;
       let restoredViteCache: string | null = null;
       if (viteCache?.parts) {

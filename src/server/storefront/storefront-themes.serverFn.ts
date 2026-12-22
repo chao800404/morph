@@ -933,12 +933,13 @@ export const publishStorefrontThemeTemplate = createServerFn({ method: "POST" })
                   siteMigrations: createPublishSiteMigrationStep({
                     // The D1 target is the one the approved plan binds
                     // (resolved above, before planning).
-                    readRevisionFiles: async (sourceRevisionId) =>
+                    readRevisionFiles: async (sourceRevisionId, needed) =>
                       (
                         await themeRevisionStore.materializeRevision(
                           data.storefrontId,
                           data.themeId,
                           sourceRevisionId,
+                          needed,
                         )
                       ).snapshot.map((file) => ({
                         path: file.path,

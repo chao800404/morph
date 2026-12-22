@@ -1,6 +1,9 @@
 import type { ReleaseSiteMigrationStep } from "../service/storefront-release-reconciler";
 import type { ResolvedSiteBinding, SiteEnvironment } from "./site-binding-types";
-import type { SourceFileForMigrations } from "./site-d1-migration-files";
+import {
+  canBeSiteMigrationFile,
+  type SourceFileForMigrations,
+} from "./site-d1-migration-files";
 import {
   readSiteBindingDeclaration,
   runSiteD1Migrations,
@@ -24,9 +27,10 @@ export function createPublishSiteMigrationStep(ports: {
     storefrontId: string;
     environment: SiteEnvironment;
   }): Promise<readonly ResolvedSiteBinding[]>;
-  /** Files of one immutable source revision. */
+  /** The files of one immutable source revision whose path is `needed`. */
   readRevisionFiles(
     sourceRevisionId: string,
+    needed: (path: string) => boolean,
   ): Promise<readonly SourceFileForMigrations[]>;
   createRunner(ids: {
     storefrontId: string;
@@ -61,7 +65,10 @@ export function createPublishSiteMigrationStep(ports: {
         if (!context.sourceRevisionId) {
           throw new Error("The build names no source revision.");
         }
-        return ports.readRevisionFiles(context.sourceRevisionId);
+        return ports.readRevisionFiles(
+          context.sourceRevisionId,
+          canBeSiteMigrationFile,
+        );
       },
       createRunner: () =>
         ports.createRunner({

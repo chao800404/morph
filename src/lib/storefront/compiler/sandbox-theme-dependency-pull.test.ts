@@ -78,3 +78,38 @@ describe("a dependency archive the container reads itself", () => {
     expect(commands.at(-1)).toContain("tar -xzf");
   });
 });
+
+describe("what runs before a package's own code", () => {
+  const install = (beforeInstall: () => Promise<void>) => {
+    const { commands, session, store } = setup();
+    store.readManifest.mockResolvedValue(null as never);
+    return {
+      commands,
+      done: installThemeDependencies(
+        session as unknown as SandboxDependencySession,
+        { installKey, root, installManifest: "{}", lockfile: "{}" },
+        { install: true, link: false, addLog: () => undefined, beforeInstall },
+      ),
+    };
+  };
+  const npm = (commands: string[]) =>
+    commands.filter((command) => command.includes("npm ci"));
+
+  it("is awaited before npm ci", async () => {
+    let before = -1;
+    const run = install(async () => {
+      before = npm(run.commands).length;
+    });
+    await run.done;
+    expect(before).toBe(0);
+    expect(npm(run.commands)).toHaveLength(1);
+  });
+
+  it("stops the install where it fails", async () => {
+    const run = install(async () => {
+      throw new Error("not sealed");
+    });
+    await expect(run.done).rejects.toThrow("not sealed");
+    expect(npm(run.commands)).toHaveLength(0);
+  });
+});

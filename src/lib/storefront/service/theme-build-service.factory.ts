@@ -10,6 +10,7 @@ import type { ThemeBuildArtifactStore } from "@/lib/storefront/compiler/theme-bu
 import { materializeThemeBuildInput } from "@/lib/storefront/compiler/theme-build-materializer";
 import type { ThemeBuildRunner } from "@/lib/storefront/compiler/theme-build-runner.types";
 import { storefrontThemeBuildDal } from "@/lib/storefront/dal/storefront-theme-build.dal";
+import { sourceBlobKey } from "@/lib/storefront/storage/cloudflare-r2-theme-source-blob-store";
 import { themeRevisionStore } from "@/lib/storefront/storage/theme-storage.server";
 import type { ThemeRevisionStore } from "@/lib/storefront/storage/theme-storage.types";
 import { astroParserForToolchainId } from "@/lib/storefront/source-language/astro-parser-client";
@@ -71,6 +72,7 @@ export function createServerThemeBuildService(options?: {
       dependencyArchiveStore: r2ThemeDependencyArchiveStore(
         (env as any).R2_BUCKET,
       ),
+      sourceBlobKey,
     });
     artifactStore = new CloudflareR2ThemeBuildArtifactStore({
       previousBuild: async (storefrontId, themeId) => {

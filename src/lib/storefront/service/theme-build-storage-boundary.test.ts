@@ -2,6 +2,11 @@ import type { StorefrontThemeBuildDTO } from "@/lib/storefront/dto/storefront-th
 import type { StorefrontThemeRevisionDTO } from "@/lib/storefront/dto/storefront-theme-file.dto";
 import type { ThemeRevisionStore } from "@/lib/storefront/storage/theme-storage.types";
 import { describe, expect, it, vi } from "vitest";
+import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
+import {
+  themeToolchainForFramework,
+  themeToolchainsForFramework,
+} from "../theme-framework/theme-toolchains";
 import { ThemeBuildService } from "./theme-build.service";
 
 function makeBuild(
@@ -260,7 +265,6 @@ it("reuses a verified publish across fresh seals only for the same generation an
   const store = makeRevisionStore(revision);
   const scope = { storefrontId: "store-1", themeId: "theme-1" };
   const { UNRECORDED_THEME_FRAMEWORK: framework } = await import("../theme-framework");
-  const { themeToolchainForFramework } = await import("../theme-framework/theme-toolchains");
   const prior = makeBuild({
     sourceRevisionId: "old", contentPublicationId: "old-seal", status: "succeeded",
     framework, toolchainId: themeToolchainForFramework(framework).id, inputHashFormat: 2,
@@ -309,4 +313,62 @@ it("reuses a verified publish across fresh seals only for the same generation an
   expect(await run()).toBe("new");
   artifacts.verifyBuild.mockResolvedValue(true);
   expect((await service.requestPreviewBuild({ ...request, publishRetry: false })).id).toBe("new");
+});
+
+describe("the toolchain a new Astro build records", () => {
+  const scope = { storefrontId: "store-1", themeId: "theme-1", sourceRevisionId: "rev-1" };
+  const request = async (files: Record<string, string | Error>) => {
+    const store = makeRevisionStore(makeRevision());
+    vi.mocked(store.readRevisionTextFile).mockImplementation(async (_s, _t, _r, path) => {
+      const content = files[path];
+      if (content instanceof Error) throw content;
+      return content ?? null;
+    });
+    const createBuild = vi.fn(async (_s: string, _t: string, input: object) =>
+      makeBuild(input));
+    const dal = { readThemeFramework: vi.fn(async () => "astro"), createBuild };
+    await new ThemeBuildService(
+      dal as never, undefined, undefined, undefined, store,
+    ).requestPreviewBuild({ ...scope, deferExecution: true });
+    // The revision's whole source is the build's to read, not the request's.
+    expect(store.materializeRevision).not.toHaveBeenCalled();
+    return {
+      id: createBuild.mock.calls[0]![2] as { toolchainId?: string },
+      read: vi.mocked(store.readRevisionTextFile).mock.calls.map((call) => call[3]),
+    };
+  };
+  const lock = (version: string) =>
+    JSON.stringify({ packages: { "node_modules/astro": { version } } });
+
+  it("is chosen from the lockfile alone when that names an Astro", async () => {
+    for (const toolchain of themeToolchainsForFramework("astro")) {
+      const chosen = await request({
+        "package-lock.json": lock(toolchain.directDependencies.astro!),
+      });
+      expect(chosen.id.toolchainId).toBe(toolchain.id);
+      expect(chosen.read).toEqual(["package-lock.json"]);
+    }
+  });
+
+  it("is chosen from the other files that decide it, as from the whole source", async () => {
+    const cases: Record<string, string>[] = [
+      { "package.json": JSON.stringify({ dependencies: { astro: "^7.5.0" } }) },
+      { "cloudflare.config.ts": "export default {}" },
+      { "wrangler.toml": "" },
+      {},
+    ];
+    for (const files of cases) {
+      expect((await request(files)).id.toolchainId).toBe(
+        selectThemeToolchain(
+          "astro",
+          Object.entries(files).map(([path, content]) => ({ path, content })),
+        ).id,
+      );
+    }
+  });
+
+  it("is the baseline where the revision cannot be read", async () => {
+    const chosen = await request({ "package-lock.json": new Error("store down") });
+    expect(chosen.id.toolchainId).toBe(themeToolchainForFramework("astro").id);
+  });
 });

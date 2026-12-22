@@ -219,6 +219,83 @@ describe("CloudflareSandboxViteThemeBuildRunner (Phase 4B-5)", () => {
     expect(active).toBe(0);
   });
 
+  describe("a container that reads its own binaries", () => {
+    const bytes = Uint8Array.of(1, 2, 3);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const start = (options: { pull?: boolean; place?: boolean; seal?: () => Promise<void> } = {}) => {
+      const events: string[] = [];
+      const plans: Record<string, any>[] = [];
+      const mock = createMockSandbox();
+      const own = mock.session.exec;
+      const session = sandboxPackAware(
+        Object.assign(mock.session, {
+          exec: async (command: string, execOptions?: any) => {
+            if (command.startsWith("node /tmp/morph-pull-")) {
+              const plan = JSON.parse(
+                String(mock.writtenFiles.get(command.split(" ")[2]!)),
+              );
+              plans.push(plan);
+              events.push(plan.from ? "place" : "pull");
+              const ok = (plan.from ? options.place : options.pull) ?? true;
+              return { success: ok, exitCode: ok ? 0 : 1, stdout: "", stderr: "" };
+            }
+            if (command.includes("vite build")) events.push("build");
+            return own(command, execOptions);
+          },
+          openFileTransfer: async () => (events.push("open"), "a".repeat(64)),
+          sealFileTransfers: async () => {
+            events.push("seal");
+            await options.seal?.();
+          },
+        }),
+        { text: true },
+      );
+      const runner = new CloudflareSandboxViteThemeBuildRunner({
+        sandboxProvider: { getSandbox: async () => session },
+        sandboxBinding: { name: "SANDBOX_DO" },
+        sourceBlobKey: (sha256) => `theme-source/${sha256}`,
+      });
+      const readBinaryFile = vi.fn(async () => bytes);
+      const result = heldThemeBuildResult(runner.run(createInput([
+        { path: "src/pages/index.tsx", content: "export default () => <h1>Home</h1>;", isEntry: true },
+      ], {
+        binaryFiles: ["a", "b"].map((name) => (
+          { path: `public/${name}.png`, sizeBytes: 3, digest, mimeType: "image/png" }
+        )),
+        readBinaryFile,
+      })));
+      return { events, plans, readBinaryFile, result };
+    };
+
+    it("reads each stored file once, and none after the seal", async () => {
+      const run = start();
+      expect((await run.result).success).toBe(true);
+      expect(run.events).toEqual(["open", "pull", "seal", "place", "build"]);
+      expect(run.readBinaryFile).not.toHaveBeenCalled();
+      expect(run.plans[0]!.files).toHaveLength(1);
+      expect(run.plans[1]!.files.map((file: any) => file.path)).toEqual([
+        "/workspace/public/a.png",
+        "/workspace/public/b.png",
+      ]);
+    });
+
+    it.each([{ pull: false }, { place: false }])(
+      "is written to where it could not (%o)",
+      async (options) => {
+        const run = start(options);
+        expect((await run.result).success).toBe(true);
+        expect(run.readBinaryFile).toHaveBeenCalled();
+        expect(run.events).toContain("seal");
+      },
+    );
+
+    it("does not build where transfers could not be sealed", async () => {
+      const run = start({ seal: async () => { throw new Error("gone"); } });
+      expect((await run.result).success).toBe(false);
+      expect(run.events).not.toContain("build");
+    });
+  });
+
   it("orchestrates build inside isolated Cloudflare Sandbox container with pinned toolchain, official readFile contract, and /workspace containment", async () => {
     const mock = createMockSandbox();
     const provider: CloudflareSandboxProvider = {

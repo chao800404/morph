@@ -48,7 +48,11 @@ describe("the container's own file reads", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const run = (plan: Omit<SandboxFilePullPlan, "origin" | "token">, token = TOKEN) => {
+  const run = (
+    plan: Omit<SandboxFilePullPlan, "origin" | "token">,
+    token = TOKEN,
+    env = process.env,
+  ) => {
     const script = path.join(root, "pull.cjs");
     const planPath = path.join(root, "plan.json");
     writeFileSync(script, SANDBOX_FILE_PULL_SCRIPT);
@@ -60,10 +64,11 @@ describe("the container's own file reads", () => {
         ...plan,
       }),
     );
-    return new Promise<{ code: number; stderr: string; left: boolean }>((done) =>
-      execFile(process.execPath, [script, planPath], (error, _stdout, stderr) =>
+    return new Promise<{ code: number; stdout: string; stderr: string; left: boolean }>((done) =>
+      execFile(process.execPath, [script, planPath], { env }, (error, stdout, stderr) =>
         done({
           code: error ? Number(error.code) : 0,
+          stdout,
           stderr,
           left: existsSync(planPath) || existsSync(script),
         }),
@@ -77,13 +82,29 @@ describe("the container's own file reads", () => {
     sha256: sha256(bytes),
   });
 
-  it("writes every file, a few at a time, and removes itself and its plan", async () => {
-    bodies = Array.from({ length: 40 }, (_, i) => Buffer.alloc(i * 1000, i));
+  it("writes every file, many at a time, and removes itself and its plan", async () => {
+    bodies = Array.from({ length: 120 }, (_, i) => Buffer.alloc(i * 1000, i));
     const files = bodies.map((_, i) => file(i, `out/d${i % 3}/f ${i}.bin`));
-    expect(await run({ files })).toEqual({ code: 0, stderr: "", left: false });
+    expect(await run({ files })).toMatchObject({ code: 0, stderr: "", left: false });
     files.forEach((f, i) => expect(readFileSync(f.path).equals(bodies[i]!)).toBe(true));
-    expect(most).toBeGreaterThan(1);
-    expect(most).toBeLessThanOrEqual(8);
+    // Each read waits on a round trip, not on bandwidth.
+    expect(most).toBeGreaterThan(8);
+    expect(most).toBeLessThanOrEqual(24);
+  });
+
+  it("copies files it read earlier, each checked again", async () => {
+    const bytes = Buffer.from("abc");
+    const held = path.join(root, "held");
+    mkdirSync(held);
+    writeFileSync(path.join(held, sha256(bytes)), bytes);
+    const files = [file(0, "out/a.png", bytes), file(0, "out/deep/b.png", bytes)];
+    expect((await run({ from: held, files })).code).toBe(0);
+    files.forEach((f) => expect(readFileSync(f.path).equals(bytes)).toBe(true));
+    expect(readFileSync(path.join(held, sha256(bytes))).equals(bytes)).toBe(true);
+    writeFileSync(path.join(held, sha256(bytes)), "abd");
+    expect((await run({ from: held, files })).stderr).toContain("MORPH_PULL_DIGEST");
+    rmSync(path.join(held, sha256(bytes)));
+    expect((await run({ from: held, files })).code).toBe(1);
   });
 
   it("fails on bytes that are not the file's", async () => {
@@ -104,13 +125,13 @@ describe("the container's own file reads", () => {
     expect(result.stderr).not.toContain("b".repeat(64));
   });
 
-  const archive = () => {
+  const archive = (count = 2) => {
     const source = path.join(root, "source");
     mkdirSync(path.join(source, "node_modules/p"), { recursive: true });
     writeFileSync(path.join(source, "node_modules/p/index.js"), Buffer.alloc(300_000, "x"));
     const whole = execFileSync("tar", ["-czf", "-", "-C", source, "node_modules"]);
-    const at = Math.ceil(whole.length / 2);
-    bodies = [whole.subarray(0, at), whole.subarray(at)];
+    const at = Math.ceil(whole.length / count);
+    bodies = Array.from({ length: count }, (_, i) => whole.subarray(i * at, (i + 1) * at));
     return {
       directory: path.join(root, "unpacked"),
       sha256: sha256(whole),
@@ -128,6 +149,40 @@ describe("the container's own file reads", () => {
     expect(
       readFileSync(path.join(plan.directory, "node_modules/p/index.js")).length,
     ).toBe(300_000);
+  });
+
+  it("reads an archive's parts ahead, no more than a bounded number held", async () => {
+    const plan = archive(60);
+    expect(await run({ archive: plan })).toMatchObject({ code: 0, stderr: "" });
+    expect(most).toBeGreaterThan(4);
+    expect(most).toBeLessThanOrEqual(10);
+  });
+
+  // What bsdtar does: the archive's end is in it before its last bytes are.
+  it.each([
+    ["has exited", "exit 0"],
+    ["takes no more, and exits later", "exec 0<&-; sleep 0.3; exit 0"],
+  ])("checks the whole archive when tar %s before the last part", async (_name, does) => {
+    const plan = archive(60);
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "tar"), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+    expect(await run({ archive: plan }, TOKEN, env)).toMatchObject({ code: 0, stderr: "" });
+    const whole = { ...plan, sha256: "0".repeat(64) };
+    expect((await run({ archive: whole }, TOKEN, env)).stderr).toContain("MORPH_PULL_ARCHIVE_DIGEST");
+    writeFileSync(path.join(bin, "tar"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+    expect((await run({ archive: plan }, TOKEN, env)).stderr).toContain("MORPH_PULL_TAR_2");
+  });
+
+  it("says how long it waited for reads and for the unpacking", async () => {
+    const result = await run({ archive: archive() });
+    expect(JSON.parse(result.stdout)).toEqual({
+      readWaitMs: expect.any(Number),
+      unpackWaitMs: expect.any(Number),
+    });
+    bodies = [Buffer.from("abc")];
+    expect((await run({ files: [file(0, "out/a")] })).stdout).toBe("");
   });
 
   it("fails an archive whose part or whole is not the recorded one", async () => {
@@ -158,14 +213,14 @@ describe("pullSandboxFiles", () => {
         exitCode,
         stderr: exitCode ? "MORPH_PULL_DIGEST" : "",
       })),
-      openPreviewFileTransfer: vi.fn(async () => token),
+      openFileTransfer: vi.fn(async () => token),
     };
   };
 
   it("opens a transfer of exactly these objects and gives the container no key", async () => {
     const s = session();
     expect(await pullSandboxFiles(s, wanted)).toBe(true);
-    expect(s.openPreviewFileTransfer).toHaveBeenCalledWith([
+    expect(s.openFileTransfer).toHaveBeenCalledWith([
       { key: "theme-source/k", sizeBytes: 3 },
       { key: "theme-deps/p", sizeBytes: 4 },
     ]);
@@ -188,9 +243,26 @@ describe("pullSandboxFiles", () => {
     const closed = session(0, null);
     expect(await pullSandboxFiles(closed, wanted)).toBe(false);
     expect(closed.exec).not.toHaveBeenCalled();
-    const { openPreviewFileTransfer: _none, ...without } = session();
+    const { openFileTransfer: _none, ...without } = session();
     expect(await pullSandboxFiles(without, wanted)).toBe(false);
     expect(await pullSandboxFiles(session(1), wanted)).toBe(false);
+  });
+
+  it("logs the container's own split of the time, and nothing else it printed", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const logged = async (stdout: string) => {
+      const s = session();
+      s.exec.mockResolvedValue({ success: true, exitCode: 0, stderr: "", stdout } as never);
+      expect(await pullSandboxFiles(s, wanted)).toBe(true);
+      return JSON.parse(info.mock.calls.at(-1)![0] as string);
+    };
+    expect(await logged('{"readWaitMs":12,"unpackWaitMs":34,"token":"x"}')).toMatchObject({
+      readWaitMs: 12,
+      unpackWaitMs: 34,
+    });
+    expect(info.mock.calls.at(-1)![0]).not.toContain('"token"');
+    expect(await logged("not json")).not.toHaveProperty("readWaitMs");
+    info.mockRestore();
   });
 
   it("does not hide a container that failed", async () => {

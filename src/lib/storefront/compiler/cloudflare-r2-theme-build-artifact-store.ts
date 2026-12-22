@@ -569,9 +569,10 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     // Static pages are registered from the build's own immutable input and
     // the files' declared hashes, before anything is written: an ineligible
     // SSG claim leaves no objects behind. The runner's manifest is not
-    // consulted. A declared hash is only a claim until Stage 2 reads the
-    // file: bytes that do not hash to it are refused there, and the manifest
-    // that would carry this registration is then never written.
+    // consulted. A declared hash is only a claim until Stage 2 finds the
+    // storage's own object of that hash, or reads the file: bytes that do not
+    // hash to it are refused there, and the manifest that would carry this
+    // registration is then never written.
     const nativeHtml = readNativeBuildProof(runtimeMetadata?.nativeProof)?.html;
     const staticPages = registerThemeStaticPages({
       nativeAstroStatic,
@@ -646,10 +647,6 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
     let putFiles = 0;
     const reused = new Map<string, string>();
     const upload = async (item: Item) => {
-      const readStart = Date.now();
-      const body = await readVerifiedThemeBuildArtifact(item.file);
-      readVerifyCumulativeMs += Date.now() - readStart;
-
       const hit = candidates.get(item.relPath);
       if (hit && hit.storedBuildId && hit.file.sha256 === item.sha256 &&
           hit.file.sizeBytes === item.actualSizeBytes &&
@@ -663,17 +660,26 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
         }
         const record = records ? (await records)?.get(item.relPath) : undefined;
         // Reuse only an object the storage itself still records with exactly
-        // the verified bytes' digest, size, type and immutable ETag. A missing
-        // or changed record falls through to this build's own conditional put.
+        // the described digest, size, type and immutable ETag. A missing or
+        // changed record falls through to this build's own conditional put.
+        //
+        // The file is not read out of the container for this: what is
+        // published is the stored object, whose bytes were checked when they
+        // were put, and the manifest names that object's own digest. A runner
+        // that describes a file as such an object gets that object.
         if (record && record.sha256 === item.sha256 &&
             record.size === item.actualSizeBytes &&
             record.contentType === item.mimeType &&
             record.httpEtag !== null && record.httpEtag === hit.file.r2Etag) {
           reused.set(item.relPath, hit.storedBuildId);
-          reusedBytes += body.byteLength;
+          reusedBytes += item.actualSizeBytes;
           return { httpEtag: record.httpEtag };
         }
       }
+
+      const readStart = Date.now();
+      const body = await readVerifiedThemeBuildArtifact(item.file);
+      readVerifyCumulativeMs += Date.now() - readStart;
 
       // Atomic conditional write: onlyIf etagDoesNotMatch: "*" prevents TOCTOU concurrent overwrite race
       const putStart = Date.now();
@@ -902,7 +908,7 @@ export class CloudflareR2ThemeBuildArtifactStore implements ThemeBuildArtifactSt
       scope: "storefront.theme.artifact.timings",
       buildId: buildInput.buildId,
       files: validatedFiles.length,
-      verifiedBytes: totalSizeBytes,
+      totalBytes: totalSizeBytes,
       reusedFiles: reused.size,
       reusedBytes,
       putFiles,

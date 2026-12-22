@@ -448,21 +448,30 @@ export function recordClockProbe(dir, marker, adapters = {}) {
   const ipAfter = now().toISOString();
   const ipError = problem(add, "ip link add") ?? (del ? problem(del, "ip link del") : null);
 
-  const dockerBefore = now().toISOString();
-  const info = run("docker", ["info", "--format", "{{json .SystemTime}}"]);
-  const dockerAfter = now().toISOString();
-  let docker = null;
-  let dockerError = problem(info, "docker info");
-  if (!dockerError) {
-    try {
-      docker = JSON.parse(info.stdout.trim());
-      if (typeof docker !== "string") throw new Error("not a string");
-    } catch {
-      docker = null;
-      dockerError = `docker info printed ${info.stdout.trim().slice(0, 80)}`;
+  const askDocker = () => {
+    const dockerBefore = now().toISOString();
+    const info = run("docker", ["info", "--format", "{{json .SystemTime}}"]);
+    const dockerAfter = now().toISOString();
+    let docker = null;
+    let dockerError = problem(info, "docker info");
+    if (!dockerError) {
+      try {
+        docker = JSON.parse(info.stdout.trim());
+        if (typeof docker !== "string") throw new Error("not a string");
+      } catch {
+        docker = null;
+        dockerError = `docker info printed ${info.stdout.trim().slice(0, 80)}`;
+      }
     }
-  }
-  const entry = { marker, link, ipBefore, ipAfter, ipError, dockerBefore, dockerAfter, docker, dockerError };
+    return { dockerBefore, dockerAfter, docker, dockerError };
+  };
+  // A daemon still busy with the images just loaded may not answer in time
+  // (run 51034319114: every test passed, then the check failed on that). It
+  // is asked again; the time it gives is held to the readings around the
+  // call that gave it, so the clock check is as strict as before.
+  let clock = askDocker();
+  for (let again = 0; clock.dockerError && again < 2; again += 1) clock = askDocker();
+  const entry = { marker, link, ipBefore, ipAfter, ipError, ...clock };
   appendFileSync(file, `${JSON.stringify(entry)}\n`);
   return entry;
 }

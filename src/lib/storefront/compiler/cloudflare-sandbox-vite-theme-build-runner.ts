@@ -1,3 +1,6 @@
+import type { ContainerTransferFile } from "@/lib/storefront/service/container-file-transfer";
+import { readBuildBinaries, type SandboxBuildBinaries } from "./sandbox-build-binaries";
+import { pullSandboxFiles } from "./sandbox-file-pull";
 import {
   listStaticFiles,
   staticCollectionFailure,
@@ -93,7 +96,9 @@ import {
   type ThemeDependencyInstall,
 } from "./theme-dependency-install";
 import {
+  isBinaryWorkspaceFile,
   materializeThemeSandboxWorkspace,
+  type ThemeWorkspacePlanFile,
   PINNED_SANDBOX_DEPENDENCIES,
   type ThemeWorkspaceBinaryLoader,
 } from "./theme-sandbox-workspace";
@@ -189,6 +194,11 @@ export interface CloudflareSandboxSession {
    * fields. A session without it is probed with `exec`.
    */
   probeStart?(timeoutMs: number): Promise<SandboxStartProbeResult>;
+  /** The build container's own file reads (sandbox-build-binaries.ts). */
+  openFileTransfer?(
+    files: readonly ContainerTransferFile[],
+  ): Promise<string | null>;
+  sealFileTransfers?(): Promise<void>;
 }
 
 export interface CloudflareSandboxProvider {
@@ -208,6 +218,11 @@ export type CloudflareSandboxViteRunnerOptions =
      * Preview then has no set to restore.
      */
     dependencyArchiveStore?: ThemeDependencyArchiveStore;
+    /**
+     * Where a binary file's bytes are stored, by digest, in the bucket the
+     * build container class reads. With it, the container reads them itself.
+     */
+    sourceBlobKey?: (digest: string) => string;
   };
 
 function getMimeType(filePath: string): string {
@@ -360,6 +375,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
   private readonly sandboxBinding?: unknown;
   private readonly sandboxProvider?: CloudflareSandboxProvider;
   private readonly dependencyArchiveStore?: ThemeDependencyArchiveStore;
+  private readonly sourceBlobKey?: (digest: string) => string;
   private readonly frameworks: ThemeFrameworkOptions;
 
   constructor(options: CloudflareSandboxViteRunnerOptions = {}) {
@@ -409,6 +425,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     this.sandboxBinding = options.sandboxBinding;
     this.sandboxProvider = options.sandboxProvider;
     this.dependencyArchiveStore = options.dependencyArchiveStore;
+    this.sourceBlobKey = options.sourceBlobKey;
     this.frameworks = { astroThemes: options.astroThemes === true };
   }
 
@@ -830,6 +847,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         return toolchainRefusal(toolchainReady.code, toolchainReady.message);
       }
       const dependencyStart = Date.now();
+      const binaries = readBuildBinaries(
+        sandboxSession,
+        binaryFiles,
+        this.sourceBlobKey,
+      );
       if (dependencyInstall) {
         if (dependencyInstall.npmFlags.length > 0) {
           addLog(
@@ -856,6 +878,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             store: this.dependencyArchiveStore,
             addLog,
             deadline: this.deadlineOf(startTime),
+            pullArchive: (archive) =>
+              pullSandboxFiles(sandboxSession, { archive }),
+            beforeInstall: () => binaries.seal(),
             onTimings: (timings) => {
               console.info(JSON.stringify({
                 scope: "storefront.theme.dependencies.timings",
@@ -864,7 +889,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
               }));
             },
           },
-        );
+        ).finally(() => binaries.settled());
         if (!installed.ok) {
           return {
             success: false,
@@ -884,7 +909,9 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           };
         }
       }
-      // Each read as it is written, a bounded number at a time.
+      // Packages are in place and the Theme's own code runs next: this
+      // container reads nothing more through a transfer.
+      await binaries.seal();
       const dependencyMs = Date.now() - dependencyStart;
       console.info(JSON.stringify({
         scope: "storefront.theme.runner.timings",
@@ -893,6 +920,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         toolchainMs,
         dependencyMs,
       }));
+      // Each read as it is written, a bounded number at a time.
       const loadBinary: ThemeWorkspaceBinaryLoader | undefined = readBinaryFile
         ? (ref) => readBinaryFile(ref.digest)
         : undefined;
@@ -907,6 +935,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             dependencyInstall,
             sandbox: sandboxSession,
             dependencyMs,
+            binaries,
             loadBinary,
             binaryFiles,
             addLog,
@@ -953,17 +982,11 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         };
       }
       const workspaceStart = Date.now();
-      await materializeThemeSandboxWorkspace(
-        {
-          writeFile: (filePath, content) =>
-            writeSandboxWorkspaceFile(sandboxSession, filePath, content),
-          mkdir: async (dirPath, options) => {
-            await sandboxSession.mkdir(dirPath, options);
-          },
-          openBulk: () => workspaceBulkWriter(sandboxSession),
-        },
+      await layOutBuildWorkspace(
+        sandboxSession,
         prepared.workspaceFiles,
-        { loadBinary, ...BUILD_BINARY_WINDOW },
+        binaries,
+        loadBinary,
       );
       console.info(JSON.stringify({
         scope: "storefront.theme.workspace.timings", buildId: input.buildId,
@@ -1324,6 +1347,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       dependencyInstall: ThemeDependencyInstall | null;
       sandbox: CloudflareSandboxSession;
       dependencyMs: number;
+      binaries: SandboxBuildBinaries;
       loadBinary: ThemeWorkspaceBinaryLoader | undefined;
       binaryFiles: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
       addLog: (level: "info" | "warn" | "error", message: string) => void;
@@ -1374,6 +1398,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       dependencyInstall: ThemeDependencyInstall | null;
       sandbox: CloudflareSandboxSession;
       dependencyMs: number;
+      binaries: SandboxBuildBinaries;
       loadBinary: ThemeWorkspaceBinaryLoader | undefined;
       binaryFiles: ReadonlyArray<Readonly<ThemeBuildBinaryFile>>;
       addLog: (level: "info" | "warn" | "error", message: string) => void;
@@ -1438,15 +1463,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
     }
 
     const workspaceStart = Date.now();
-    await materializeThemeSandboxWorkspace(
-      {
-        writeFile: (filePath, content) =>
-          writeSandboxWorkspaceFile(sandbox, filePath, content),
-        mkdir: async (dirPath, options) => {
-          await sandbox.mkdir(dirPath, options);
-        },
-        openBulk: () => workspaceBulkWriter(sandbox),
-      },
+    await layOutBuildWorkspace(
+      sandbox,
       [
         ...plan.workspaceFiles.map((file) => ({
           path: `${root}/${file.path}`,
@@ -1457,7 +1475,8 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
           binary: { digest: file.digest, sizeBytes: file.sizeBytes },
         })),
       ],
-      { loadBinary, ...BUILD_BINARY_WINDOW },
+      context.binaries,
+      loadBinary,
     );
 
     const workspaceMs = Date.now() - workspaceStart;
@@ -1805,6 +1824,28 @@ const BUILD_BINARY_WINDOW = {
   binaryByteBudget: 4 * 1024 * 1024,
   maxBinaryConcurrency: 4,
 };
+
+/** Writes a pass's workspace; the container copies the binaries it holds. */
+async function layOutBuildWorkspace(
+  sandbox: CloudflareSandboxSession,
+  files: readonly ThemeWorkspacePlanFile[],
+  binaries: SandboxBuildBinaries,
+  loadBinary: ThemeWorkspaceBinaryLoader | undefined,
+): Promise<void> {
+  const placed = await binaries.place(files.filter(isBinaryWorkspaceFile));
+  await materializeThemeSandboxWorkspace(
+    {
+      writeFile: (filePath, content) =>
+        writeSandboxWorkspaceFile(sandbox, filePath, content),
+      mkdir: async (dirPath, options) => {
+        await sandbox.mkdir(dirPath, options);
+      },
+      openBulk: () => workspaceBulkWriter(sandbox),
+    },
+    placed ? files.filter((file) => !isBinaryWorkspaceFile(file)) : files,
+    { loadBinary, ...BUILD_BINARY_WINDOW },
+  );
+}
 
 /** Where a workspace's packs and parts wait: this layout's own, outside it. */
 function workspaceBulkWriter(sandbox: CloudflareSandboxSession) {

@@ -10,6 +10,8 @@ const execImpl = vi.hoisted(() => ({
 }));
 vi.mock("@cloudflare/sandbox", () => {
   class Sandbox {
+    async onStart() {}
+    onStop(_params: unknown) {}
     exec(command: string, options?: unknown) {
       return execImpl.current(command, options);
     }
@@ -53,5 +55,72 @@ describe("the build container class", () => {
     expect(classifySandboxStartError(new SandboxStartProbeError(answer))).toBe(
       "startup",
     );
+  });
+});
+
+describe("the build container's own file reads", () => {
+  type Handler = (
+    request: Request,
+    env: unknown,
+    ctx: { containerId: string },
+  ) => Promise<Response>;
+  type Lifecycle = { onStart(): Promise<void>; onStop(params: unknown): unknown };
+  const make = () => {
+    const sandbox = new (Sandbox as unknown as new () => Sandbox & Lifecycle)();
+    const names: string[] = [];
+    const env = {
+      Sandbox: {
+        idFromString: (id: string) => (names.push(id), id),
+        get: () => sandbox,
+      },
+      R2_BUCKET: {
+        get: async (key: string) =>
+          key === "blob" ? { size: 3, body: new Blob(["abc"]).stream() } : null,
+      },
+    };
+    const handlers = (
+      Sandbox as unknown as { outboundByHost: Record<string, Handler> }
+    ).outboundByHost;
+    const read = (token: string, path = "/0") =>
+      handlers["files.morph.internal"]!(
+        new Request(`http://files.morph.internal${path}`, {
+          headers: { "x-morph-transfer": token },
+        }),
+        env,
+        { containerId: "own-container" },
+      );
+    return { sandbox, read, names, handlers };
+  };
+  const files = [{ key: "blob", sizeBytes: 3 }];
+
+  it("answers only its own host, so the build keeps its network", () => {
+    const { handlers } = make();
+    expect(Object.keys(handlers)).toEqual(["files.morph.internal"]);
+    expect((Sandbox as unknown as { outbound?: unknown }).outbound).toBeUndefined();
+  });
+
+  it("reads a listed file of the container that asks", async () => {
+    const { sandbox, read, names } = make();
+    await sandbox.onStart();
+    const token = await sandbox.openFileTransfer(files);
+    const response = await read(token!);
+    expect(await response.text()).toBe("abc");
+    expect(names).toEqual(["own-container"]);
+    expect((await read(token!, "/1")).status).toBe(403);
+    expect((await read("a".repeat(64))).status).toBe(403);
+  });
+
+  it("opens nothing before a start it saw, after the seal, or after a stop", async () => {
+    const { sandbox, read } = make();
+    expect(await sandbox.openFileTransfer(files)).toBeNull();
+    await sandbox.onStart();
+    const token = await sandbox.openFileTransfer(files);
+    await sandbox.sealFileTransfers();
+    expect((await read(token!)).status).toBe(403);
+    expect(await sandbox.openFileTransfer(files)).toBeNull();
+    await sandbox.onStart();
+    expect(await sandbox.openFileTransfer(files)).not.toBeNull();
+    sandbox.onStop({});
+    expect(await sandbox.openFileTransfer(files)).toBeNull();
   });
 });

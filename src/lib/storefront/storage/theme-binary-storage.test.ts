@@ -717,7 +717,7 @@ describe("revisions of a workspace with binary files", () => {
 
   it("refills the revision read window while the first digest is still pending", async () => {
     seedSource();
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       await upload(`public/${i}.png`, png(40, i), generation());
     }
     await revisionOfWorkspace();
@@ -743,8 +743,9 @@ describe("revisions of a workspace with binary files", () => {
     const beforeRelease = started;
     release();
     const revision = await pending;
-    expect(beforeRelease).toBe(7);
-    expect(peak).toBe(4);
+    expect(beforeRelease).toBe(9);
+    // As many as one Worker invocation has open at once.
+    expect(peak).toBe(6);
     expect(revision.snapshot).toEqual(
       (await revisions().materializeRevisionByNumber(STORE, THEME, latestRevisionNumber())).snapshot,
     );
@@ -780,7 +781,7 @@ describe("revisions of a workspace with binary files", () => {
 
   it("drains started reads and reports the first failure in manifest order", async () => {
     seedSource();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 7; i++) {
       await upload(`public/${i}.png`, png(40, i), generation());
     }
     await revisionOfWorkspace();
@@ -799,8 +800,8 @@ describe("revisions of a workspace with binary files", () => {
     });
     await expect(store.materializeRevisionByNumber(STORE, THEME, latestRevisionNumber()))
       .rejects.toThrow("failure-1");
-    expect(started).toBe(4);
-    expect(finished).toEqual([2, 1, 3, 4]);
+    expect(started).toBe(6);
+    expect(finished).toEqual([2, 1, 3, 4, 5, 6]);
   });
 
   it("reads a blob once per digest when a revision is read back, however many files name it", async () => {
@@ -880,6 +881,37 @@ describe("revisions of a workspace with binary files", () => {
     // Text is what the caller is handed, so text is still checked here.
     await expect(store(true).materializeRevision(STORE, THEME, full.id))
       .rejects.toThrow(/SOURCE_BLOB_/);
+  });
+
+  it("reads only the files a caller asks for", async () => {
+    seedSource();
+    await upload("public/images/a.png", png(40));
+    await revisionOfWorkspace();
+    const gets: string[] = [];
+    const store = createD1ThemeRevisionStore({
+      blobStore: {
+        putImmutable: async () => {},
+        getImmutable: async (digest: string) => {
+          gets.push(digest);
+          return r2.objects.get(`theme-source/${digest}`) ?? null;
+        },
+      },
+    });
+    const full = await store.materializeRevisionByNumber(
+      STORE, THEME, latestRevisionNumber(),
+    );
+    const text = full.snapshot.find((file) => file.encoding !== "binary")!;
+    gets.length = 0;
+    const none = await store.materializeRevision(
+      STORE, THEME, full.id, (path) => path.endsWith(".sql"),
+    );
+    expect(none.snapshot).toEqual([]);
+    expect(gets).toEqual([]);
+    const one = await store.materializeRevision(
+      STORE, THEME, full.id, (path) => path === text.path,
+    );
+    expect(one.snapshot).toEqual([text]);
+    expect(gets).toHaveLength(1);
   });
 
   it("reads a large object on its own and leaves the snapshot in manifest order", async () => {

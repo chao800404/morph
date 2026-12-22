@@ -23,10 +23,10 @@ import {
 } from "@/lib/storefront/compiler/preview-vite-cache";
 import { r2PreviewViteCacheStore } from "@/lib/storefront/compiler/r2-preview-vite-cache-store";
 import {
-  answerPreviewFileTransfer,
-  PreviewFileTransfers,
-  type PreviewTransferFile,
-} from "@/lib/storefront/service/preview-file-transfer";
+  answerContainerFileTransfer,
+  ContainerFileTransfers,
+  type ContainerTransferFile,
+} from "@/lib/storefront/service/container-file-transfer";
 import {
   checkPreviewStartAttempt,
   claimPreviewStartAttempt,
@@ -43,7 +43,7 @@ import {
  * (`enableInternet = false`, part of the container's start configuration, so
  * there is no moment it runs with more), and its HTTP and HTTPS requests go
  * to `refusePreviewEgress`, which refuses them all but one kind: a start
- * reading its own files before any Theme code runs (preview-file-transfer.ts).
+ * reading its own files before any Theme code runs (container-file-transfer.ts).
  * `interceptHttps` puts a CA
  * of the container's own into it, so an HTTPS request reaches the refusal
  * rather than failing its handshake.
@@ -110,7 +110,7 @@ export const PREVIEW_VITE_CACHE_SAVE_DELAY_MS = 25_000;
 
 export class PreviewSandbox extends Sandbox {
   private lastRealActivityAt = Date.now();
-  private readonly fileTransfers = new PreviewFileTransfers();
+  private readonly fileTransfers = new ContainerFileTransfers();
   /** The cache save that is due or running; a newer start replaces it. */
   private viteCacheSave: PreviewViteCacheSavePlan | null = null;
 
@@ -322,21 +322,21 @@ export class PreviewSandbox extends Sandbox {
    * it. Null where it may not: the start writes them instead. These three
    * touch no container.
    */
-  async openPreviewFileTransfer(
-    files: readonly PreviewTransferFile[],
+  async openFileTransfer(
+    files: readonly ContainerTransferFile[],
   ): Promise<string | null> {
     return this.fileTransfers.open(files, Date.now());
   }
 
-  async resolvePreviewFileTransfer(
+  async resolveFileTransfer(
     token: string,
     index: number,
-  ): Promise<PreviewTransferFile | null> {
+  ): Promise<ContainerTransferFile | null> {
     return this.fileTransfers.resolve(token, index, Date.now());
   }
 
   /** Called before Theme code runs, whether or not a transfer was opened. */
-  async sealPreviewFileTransfers(): Promise<void> {
+  async sealFileTransfers(): Promise<void> {
     this.fileTransfers.seal();
   }
 
@@ -354,7 +354,7 @@ export class PreviewSandbox extends Sandbox {
     await new Promise((resolve) =>
       setTimeout(resolve, PREVIEW_VITE_CACHE_SAVE_DELAY_MS),
     );
-    const bucket = (env as unknown as PreviewTransferBindings).R2_BUCKET;
+    const bucket = (env as unknown as TransferBindings).R2_BUCKET;
     const wanted = () =>
       this.viteCacheSave === plan && this.ctx.container?.running === true;
     if (!bucket || !wanted()) return;
@@ -394,7 +394,7 @@ export class PreviewSandbox extends Sandbox {
   }
 }
 
-type PreviewTransferBindings = Readonly<{
+type TransferBindings = Readonly<{
   PreviewSandbox: DurableObjectNamespace<PreviewSandbox>;
   R2_BUCKET?: R2Bucket;
 }>;
@@ -414,13 +414,13 @@ function refused(status: number): Response {
 // defining a property of its own, leaving the container with no handler.
 PreviewSandbox.outbound = async (request, env, ctx) => {
   const { PreviewSandbox: namespace, R2_BUCKET: bucket } =
-    env as unknown as PreviewTransferBindings;
-  const answered = await answerPreviewFileTransfer(request, {
+    env as unknown as TransferBindings;
+  const answered = await answerContainerFileTransfer(request, {
     // The object of the container that asks, never one the request names.
     resolve: async (token, index) =>
       namespace
         .get(namespace.idFromString(ctx.containerId))
-        .resolvePreviewFileTransfer(token, index),
+        .resolveFileTransfer(token, index),
     get: async (key) => (await bucket?.get(key)) ?? null,
   });
   return answered ?? refusePreviewEgress(request, ctx.containerId);

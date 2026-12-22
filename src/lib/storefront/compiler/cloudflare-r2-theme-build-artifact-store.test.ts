@@ -222,7 +222,7 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
     expect(JSON.parse(timings.at(-1)!)).toMatchObject({
       scope: "storefront.theme.artifact.timings",
       buildId: "build-reuse",
-      files: 1, verifiedBytes: 5, reusedFiles: 1, reusedBytes: 5, putFiles: 0,
+      files: 1, totalBytes: 5, reusedFiles: 1, reusedBytes: 5, putFiles: 0,
     });
     expect(timings.join("")).not.toContain(path);
     previous = null;
@@ -371,6 +371,54 @@ describe("CloudflareR2ThemeBuildArtifactStore (Phase 4B-6)", () => {
       expected: { sizeBytes: artifacts[1]!.size, sha256: "0".repeat(64) },
     });
     expect(wrong).toEqual({ ok: false, reason: "MISMATCH" });
+  });
+
+  it("does not read a file the storage already records with its digest, and reads every other one", async () => {
+    const { r2Bucket, storage } = createMockR2();
+    const file = (path: string, content: string) => {
+      const described = themeBuildArtifactFromBytes({
+        path, content, mimeType: "application/javascript",
+      });
+      return { ...described, read: vi.fn(described.read) };
+    };
+    const kept = file("runtime/server/chunks/kept.mjs", "export const a = 1;");
+    const lost = file("runtime/server/chunks/lost.mjs", "export const b = 1;");
+    const before = file("runtime/server/entry.mjs", "export default 1;");
+    let previous: StorefrontThemeBuildDTO | null = null;
+    const store = new CloudflareR2ThemeBuildArtifactStore({
+      r2Bucket,
+      previousBuild: async () => previous,
+    });
+    const save = async (id: string, artifacts: ReturnType<typeof file>[]) => {
+      const build = createDummyBuild({ id });
+      return {
+        build,
+        result: await store.persistBuildArtifacts({
+          build,
+          buildInput: { ...createDummyBuildInput(), buildId: id },
+          artifacts,
+        }),
+      };
+    };
+    const first = await save("build-first", [kept, lost, before]);
+    previous = { ...first.build, status: "succeeded",
+      artifactPrefix: first.result.artifactPrefix, manifestJson: first.result.manifest };
+    storage.delete(first.result.artifactPrefix + "/" + lost.path);
+    for (const { read } of [kept, lost, before]) read.mockClear();
+
+    const after = file(before.path, "export default 2;");
+    const second = await save("build-second", [kept, lost, after]);
+    expect(kept.read).not.toHaveBeenCalled();
+    expect(lost.read).toHaveBeenCalledTimes(1);
+    expect(after.read).toHaveBeenCalledTimes(1);
+    expect(second.result.manifest.files.map((f) => f.storedBuildId)).toEqual([
+      "build-first", undefined, undefined,
+    ]);
+    expect(await store.verifyBuild({ ...second.build, status: "succeeded",
+      artifactPrefix: second.result.artifactPrefix, manifestJson: second.result.manifest })).toBe(true);
+    // A digest nothing stored has is still only a claim until it is read.
+    const claimed = { ...after, sha256: "0".repeat(64) };
+    await expect(save("build-claimed", [claimed])).rejects.toThrow("ARTIFACT_HASH_MISMATCH");
   });
 
   it("will not reference a prior compiled output whose storage type, bytes or object no longer match", async () => {

@@ -444,11 +444,11 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       const base = sandboxPackAware(harness.session, { text: true });
       const session = {
         ...base,
-        openPreviewFileTransfer: async (listed: readonly { key: string }[]) => {
+        openFileTransfer: async (listed: readonly { key: string }[]) => {
           events.push(`open ${listed.map((file) => file.key).join()}`);
           return token;
         },
-        sealPreviewFileTransfers: async () => void events.push("seal"),
+        sealFileTransfers: async () => void events.push("seal"),
         exec: async (command: string) => {
           const pull = /^node \/tmp\/morph-pull-\S+ (\S+)$/.exec(command);
           if (!pull) return base.exec(command);
@@ -509,7 +509,7 @@ describe("CloudflareSandboxVitePreviewServer", () => {
       const session = await provider.getSandbox();
       const failing = {
         ...session,
-        sealPreviewFileTransfers: async () => {
+        sealFileTransfers: async () => {
           throw new Error("object unreachable");
         },
       } as PreviewServerSession;
@@ -781,9 +781,9 @@ describe("CloudflareSandboxVitePreviewServer", () => {
         const base = sandboxPackAware(harness.session, { text: true });
         const session = {
           ...base,
-          openPreviewFileTransfer: async (listed: readonly { key: string }[]) =>
+          openFileTransfer: async (listed: readonly { key: string }[]) =>
             given.pulls !== false && listed[0]?.key.startsWith("cache/") ? "a".repeat(64) : null,
-          sealPreviewFileTransfers: async () => void events.push("seal"),
+          sealFileTransfers: async () => void events.push("seal"),
           savePreviewViteCacheSoon: async (plan: PreviewViteCacheSavePlan) => void saves.push(plan),
           exec: async (command: string, ...rest: []) => {
             if (command.startsWith("node /tmp/morph-pull-")) {

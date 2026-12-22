@@ -1058,11 +1058,15 @@ async function materializeR2SourceRevision(
   revision: StorefrontThemeRevisionDTO,
   blobStore: ThemeSourceBlobStore,
   binaries: "verify" | "reference" = "verify",
+  needed?: (path: string) => boolean,
 ): Promise<StorefrontThemeRevisionDTO> {
   const manifest = revision.sourceManifest;
   if (!manifest) return revision;
 
   validateManifest(manifest);
+  const asked = needed
+    ? manifest.files.filter((file) => needed(file.path))
+    : manifest.files;
   const snapshot: StorefrontThemeRevisionDTO["snapshot"] = [];
   // Each blob is read once, however many files name it: a read is a request
   // to the blob store, and an invocation has a bounded number of them. What
@@ -1074,7 +1078,7 @@ async function materializeR2SourceRevision(
   const read = new Map<string, PromiseSettledResult<BlobInfo>>();
   // Whether each digest is named as a binary file, as a text file, or both.
   const named = new Map<string, { binary: boolean; text: boolean }>();
-  for (const file of manifest.files) {
+  for (const file of asked) {
     const as = named.get(file.digest) ?? { binary: false, text: false };
     if (file.encoding === "binary") as.binary = true;
     else as.text = true;
@@ -1103,7 +1107,8 @@ async function materializeR2SourceRevision(
     return blob;
   }
 
-  // Limit concurrent requests separately from the declared byte budget.
+  // Limit concurrent requests separately from the declared byte budget: six
+  // are all one Worker invocation has open at once.
   // Oversized blobs run alone. Only decoded text and validation results survive
   // a read, so a slow first file need not hold up unrelated small reads.
   const byteLimit = 4 * 1024 * 1024;
@@ -1112,10 +1117,10 @@ async function materializeR2SourceRevision(
   let cursor = 0;
   let failed = false;
   const files = binaries === "verify"
-    ? manifest.files
-    : manifest.files.filter((file) => file.encoding !== "binary");
+    ? asked
+    : asked.filter((file) => file.encoding !== "binary");
   function refill() {
-    while (!failed && pending.size < 4 && cursor < files.length) {
+    while (!failed && pending.size < 6 && cursor < files.length) {
       const file = files[cursor]!;
       const { digest, sizeBytes } = file;
       if (pending.has(digest) || read.has(digest)) {
@@ -1141,7 +1146,7 @@ async function materializeR2SourceRevision(
 
   // Consume in manifest order, including errors, even when reads finish out of order.
   try {
-    for (const file of manifest.files) {
+    for (const file of asked) {
       if (binaries === "reference" && file.encoding === "binary") {
         snapshot.push({
           path: file.path,
@@ -1293,7 +1298,7 @@ export function createD1ThemeRevisionStore(
       });
     },
     getRevision: (...args) => storefrontThemeBuildDal.getRevision(...args),
-    async materializeRevision(storefrontId, themeId, revisionId) {
+    async materializeRevision(storefrontId, themeId, revisionId, needed) {
       const revision = await storefrontThemeBuildDal.getRevision(
         storefrontId,
         themeId,
@@ -1307,14 +1312,24 @@ export function createD1ThemeRevisionStore(
       if (!revision.sourceManifest) {
         // Explicit compatibility path for revisions created before R2 source
         // blobs were introduced. Never read mutable workspace files here.
-        return revision;
+        return needed
+          ? {
+              ...revision,
+              snapshot: revision.snapshot.filter((file) => needed(file.path)),
+            }
+          : revision;
       }
       if (!blobStore) {
         throw new Error(
           "R2_BUCKET_UNAVAILABLE: This source revision references immutable R2 blobs, but the source blob storage binding is not configured.",
         );
       }
-      return materializeR2SourceRevision(revision, blobStore, "reference");
+      return materializeR2SourceRevision(
+        revision,
+        blobStore,
+        "reference",
+        needed,
+      );
     },
     async readRevisionTextFile(storefrontId, themeId, revisionId, path) {
       const revision = await storefrontThemeBuildDal.getRevision(
