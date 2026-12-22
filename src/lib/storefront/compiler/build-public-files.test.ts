@@ -132,6 +132,18 @@ for (const name of ["img/a.png", "b.bin"]) {
       expect(build(timestamps)).toEqual([]);
     });
 
+    it("leaves the shell it is written into as it was", () => {
+      // The Sandbox SDK runs every command of a build in one shell.
+      const after = "false; trap; pwd; echo alive";
+      for (const command of [
+        markPublicFilesCommand(site, hook),
+        unreadFilesCommand(site),
+      ]) {
+        const ran = bash(`cd /; ${command} > /dev/null; ${after}`);
+        expect(ran.stdout).toBe("/\nalive\n");
+      }
+    });
+
     it("answers no where reads leave access times alone", () => {
       const frozen = join(root, "bin");
       mkdirSync(frozen, { recursive: true });

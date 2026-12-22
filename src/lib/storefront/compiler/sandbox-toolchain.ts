@@ -375,7 +375,7 @@ const partName = (index: number) => `part-${String(index).padStart(5, "0")}`;
  * content failed with "shell exited" (2026-12-16). In a subshell all of it
  * ends with the command, whose status is the subshell's.
  */
-const inOwnShell = (command: string) => `( ${command} )`;
+export const inOwnShell = (command: string) => `( ${command} )`;
 
 /**
  * Takes the lock on putting a set in place, in the current directory. The

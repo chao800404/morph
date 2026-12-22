@@ -20,6 +20,7 @@
  * file is then an ordinary input: the next build runs in full.
  */
 import type { CloudflareSandboxSession } from "./cloudflare-sandbox-vite-theme-build-runner";
+import { inOwnShell } from "./sandbox-toolchain";
 import type { ThemeBuildArtifactFile } from "./theme-build-runner.types";
 
 const UNREAD_SECONDS = 1;
@@ -131,7 +132,7 @@ syncBuiltinESMExports();
  * ends non-zero where a read does not move an access time.
  */
 export const markPublicFilesCommand = (root: string, hookPath = HOOK_PATH) =>
-  `set -e
+  inOwnShell(`set -e
 mkdir -p ${root}/public
 printf %s ${btoa(BUILD_PUBLIC_FILES_HOOK)} | base64 -d > ${hookPath}
 probe=$(mktemp ${root}/public/.morph-probe-XXXXXX); trap 'rm -f "$probe"' EXIT
@@ -140,11 +141,13 @@ echo probe > "$probe"; touch -a -d @${UNREAD_SECONDS} "$probe"
 cat "$probe" > /dev/null
 [ "$(stat -c %X "$probe")" != ${UNREAD_SECONDS} ]
 rm -f "$probe"
-find ${root}/public -type f -exec touch -a -d @${UNREAD_SECONDS} {} +`;
+find ${root}/public -type f -exec touch -a -d @${UNREAD_SECONDS} {} +`);
 
 /** The workspace files that still carry the mark, NUL between paths. */
 export const unreadFilesCommand = (root: string) =>
-  `cd ${root} && find . -name node_modules -prune -o -type f ! -newerat @${UNREAD_SECONDS} -newerat @0 -printf '%P\\0' | base64 -w0`;
+  inOwnShell(
+    `cd ${root} && find . -name node_modules -prune -o -type f ! -newerat @${UNREAD_SECONDS} -newerat @0 -printf '%P\\0' | base64 -w0`,
+  );
 
 export function parseUnreadFiles(stdout: string): ReadonlySet<string> {
   const bytes = Uint8Array.from(atob(stdout.trim()), (char) =>
