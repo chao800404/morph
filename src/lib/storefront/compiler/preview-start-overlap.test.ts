@@ -48,7 +48,7 @@ import {
 
 /**
  * Two Live Preview starts of one preview that overlap (review of 2026-12-22,
- * point 6).
+ * points 6 and 7).
  *
  * Both starts run the product's own start against one stand-in container.
  * The current-start record, the write fence and the dependency commands are
@@ -325,6 +325,9 @@ class Container {
       },
       killProcess: async (id?: string) => {
         await this.arrive(who, "killProcess", id);
+        if (id !== undefined && !this.running().includes(id)) {
+          throw new Error(`Process not found: ${id}`);
+        }
         for (const entry of this.processes) {
           if (id === undefined || entry.id === id) entry.running = false;
         }
@@ -776,5 +779,60 @@ describe("two restores of one install key", () => {
     });
     expect(await restore("B")).toEqual({ ok: true, source: "archive" });
     expect(present()).toEqual([...PACKAGES]);
+  });
+});
+
+describe("what a superseded start still does to the shared container", () => {
+  it("a start answered ready keeps its dev server: an older start does not stop it afterwards", async () => {
+    quiet();
+    const container = new Container();
+    expect(answerOf(await container.server("first").start(themeStart()))).toBe(
+      "ready",
+    );
+    const changed = themeStart({ files: theme("h2") });
+    // A has laid the change out and is about to replace the dev server.
+    const aKill = container.hold(
+      (call) => call.who === "A" && call.name === "killProcess",
+    );
+    const a = container.server("A").start(changed);
+    await reach(aKill, a);
+    const b = await container.server("B").start(changed);
+    expect(answerOf(b)).toBe("ready");
+    aKill.release();
+    expect(answerOf(await a)).toContain("preview-start-superseded");
+    // B's answer named a dev server; some dev server must be serving it.
+    expect({
+      answeredReady: b.ok && b.processId,
+      running: container.running(),
+    }).toEqual({
+      answeredReady: expect.any(String),
+      running: [expect.any(String)],
+    });
+  });
+
+  it("the later start is ready also when the older one stops the former dev server just before it", async () => {
+    quiet();
+    const container = new Container();
+    expect(answerOf(await container.server("first").start(themeStart()))).toBe(
+      "ready",
+    );
+    const changed = themeStart({ files: theme("h2") });
+    const aKill = container.hold(
+      (call) => call.who === "A" && call.name === "killProcess",
+    );
+    const bKill = container.hold(
+      (call) => call.who === "B" && call.name === "killProcess",
+    );
+    const a = container.server("A").start(changed);
+    await reach(aKill, a);
+    // B finds its own plan laid out, and the former server still running.
+    const b = container.server("B").start(changed);
+    await reach(bKill, b);
+    aKill.release();
+    expect(answerOf(await a)).toContain("preview-start-superseded");
+    bKill.release();
+    const later = await b;
+    expect(answerOf(later)).toBe("ready");
+    expect(container.running()).toEqual([later.ok && later.processId]);
   });
 });

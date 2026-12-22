@@ -5787,6 +5787,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
     const serving = (
       harness: Harness,
       status: "running" | "starting" = "running",
+      id = "already-running",
     ) => {
       let running = true;
       (harness.session as { listProcesses?: unknown }).listProcesses =
@@ -5794,7 +5795,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
           running
             ? [
                 {
-                  id: "already-running",
+                  id,
                   command: `${START_TOOLCHAIN.root}/node_modules/.bin/vite --config /workspace/vite.config.ts`,
                   status,
                 },
@@ -5803,9 +5804,9 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
       const kill = harness.session.killProcess!.bind(harness.session);
       (
         harness.session as { killProcess: PreviewServerSession["killProcess"] }
-      ).killProcess = async (id) => {
-        await kill(id);
-        if (id === "already-running") running = false;
+      ).killProcess = async (asked) => {
+        await kill(asked);
+        if (asked === id) running = false;
       };
     };
 
@@ -7243,7 +7244,7 @@ describe("the route manifest of a Start preview (design-route-manifest.md C1)", 
         expect(harness.written.has(EVIDENCE_ON_DISK)).toBe(true);
 
         // The server that start launched is the one the next start finds.
-        serving(harness);
+        serving(harness, "running", "relaunched");
         const second = await startPages(harness, [ABOUT, CONTACT], LONG_GATE);
         const two = startsOf(log.events()).at(-1)!;
         log.restore();

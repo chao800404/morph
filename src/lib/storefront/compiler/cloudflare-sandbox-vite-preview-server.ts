@@ -88,6 +88,7 @@ import { verifyWorkspaceOnDisk } from "./theme-workspace-verification";
 import { parseThemeRouteSourcePath } from "./theme-route-registry";
 import {
   fenceLedgerRouteGate,
+  fenceLedgerStaleServer,
   fenceLedgerVouchesFor,
   gatedServeCommand,
   PREVIEW_FENCE_LEDGER_PATH,
@@ -2294,6 +2295,7 @@ export class CloudflareSandboxVitePreviewServer {
       }
       const ledger = await readText(PREVIEW_FENCE_LEDGER_PATH);
       if (!fenceLedgerVouchesFor(ledger, fingerprint)) return null;
+      if (fenceLedgerStaleServer(ledger) === processId) return null;
       const gate = fenceLedgerRouteGate(ledger, fingerprint);
       if (gate !== null && gate.processId !== processId) return null;
       const running = (await session.listProcesses?.()) ?? [];
@@ -3266,6 +3268,12 @@ export class CloudflareSandboxVitePreviewServer {
           isPreviewViteCommand(process.command) &&
           (process.status === "running" || process.status === "starting"),
       );
+      // Another start was to replace it and may be about to stop it, so it is
+      // not one to answer with, whatever the marker says of the files.
+      const servingIsStale =
+        Boolean(claim && alreadyServing?.id) &&
+        fenceLedgerStaleServer(preloadedLedgerText ?? null) ===
+          alreadyServing?.id;
 
       let workspaceMaterializeMs = 0;
       let recoveredFromLostResponse = false;
@@ -3470,6 +3478,7 @@ export class CloudflareSandboxVitePreviewServer {
             !launchedDevServer &&
             alreadyServing?.status === "running" &&
             Boolean(alreadyServing.id) &&
+            !servingIsStale &&
             diskIsKnown &&
             Boolean(knownDisk) &&
             workspaceUpdate === "route-delta" &&
@@ -3569,6 +3578,11 @@ export class CloudflareSandboxVitePreviewServer {
           },
           commit: startCommit,
           ...(gate ? { gate } : {}),
+          // With the commit, so whoever finds this plan laid out also finds
+          // that the server running is not the one for it.
+          ...(workspaceUpdate === "full" && alreadyServing?.id
+            ? { replaces: alreadyServing.id }
+            : {}),
           // Registered as the owner in the same locked step that lays the
           // files out; refused whole, writing nothing, once a higher claim
           // is registered.
@@ -3746,8 +3760,9 @@ export class CloudflareSandboxVitePreviewServer {
         : null;
       const workspaceMs = Date.now() - workspaceStartedAt;
 
-      const pendingGate =
-        workspaceUpdate === "route-delta"
+      const pendingGate = servingIsStale
+        ? null
+        : workspaceUpdate === "route-delta"
           ? routeGate
           : workspaceReused &&
               vouchedRouteGate !== null &&
@@ -3952,7 +3967,11 @@ export class CloudflareSandboxVitePreviewServer {
           if (claim) {
             const standing = await runFencedWriteInSandbox(
               session as unknown as FenceSandbox,
-              { op: "serve", claim },
+              {
+                op: "serve",
+                claim,
+                ...(alreadyServing.id ? { replaces: alreadyServing.id } : {}),
+              },
             );
             if (standing.ownership !== "owner") {
               return {
@@ -3969,7 +3988,12 @@ export class CloudflareSandboxVitePreviewServer {
           restartAfterGate = true;
         }
       }
-      if (alreadyServing && workspaceUpdate !== "full" && !restartAfterGate) {
+      if (
+        alreadyServing &&
+        workspaceUpdate !== "full" &&
+        !restartAfterGate &&
+        !servingIsStale
+      ) {
         observation.vite = {
           action: "reused",
           runningProcessId: alreadyServing.id ?? null,
@@ -4122,7 +4146,15 @@ export class CloudflareSandboxVitePreviewServer {
           : true;
         if (stillRunning) {
           await beforeContainerStep();
-          await session.killProcess(alreadyServing.id);
+          let killError: unknown;
+          try {
+            await session.killProcess(alreadyServing.id);
+          } catch (error) {
+            if (isContainerStartFailure(error)) throw error;
+            // Another start may have stopped it first: what counts is
+            // whether it is gone.
+            killError = error;
+          }
           // `killProcess()` requests termination, but a completed RPC does
           // not guarantee that the OS has released Vite's listening socket.
           // Starting the replacement immediately can make `--strictPort` exit
@@ -4135,6 +4167,7 @@ export class CloudflareSandboxVitePreviewServer {
               this.stopTimeoutMs,
             ))
           ) {
+            if (killError !== undefined) throw killError;
             if (
               (await failClosed("stale-vite-did-not-stop")) === "another-owner"
             ) {
