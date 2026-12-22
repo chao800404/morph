@@ -1,5 +1,5 @@
 /**
- * The container's side of a file transfer (preview-file-transfer.ts): a
+ * The container's side of a file transfer (container-file-transfer.ts): a
  * script that reads the listed files from the Worker and checks each one.
  *
  * A file is written where the plan says, always in a directory the start owns
@@ -9,14 +9,19 @@
  */
 
 import {
-  PREVIEW_TRANSFER_ORIGIN,
-  type PreviewTransferFile,
-} from "@/lib/storefront/service/preview-file-transfer";
+  CONTAINER_TRANSFER_ORIGIN,
+  type ContainerTransferFile,
+} from "@/lib/storefront/service/container-file-transfer";
 import type { SandboxFileWriter } from "./sandbox-file-writer";
 
 export type SandboxFilePullPlan = Readonly<{
   origin: string;
   token: string;
+  /**
+   * Set where the files were read earlier: this directory holds each under
+   * its digest, and they are copied from it, not asked for.
+   */
+  from?: string;
   files?: readonly Readonly<{
     index: number;
     path: string;
@@ -59,6 +64,9 @@ const read = (index) => new Promise((resolve, reject) => {
   request.on("timeout", () => request.destroy(new Error("MORPH_PULL_TIMEOUT")));
   request.on("error", reject);
 });
+const open = (file) => plan.from
+  ? fs.createReadStream(path.join(plan.from, file.sha256))
+  : read(file.index);
 const checked = (expected) => {
   const hash = crypto.createHash("sha256");
   let size = 0;
@@ -83,7 +91,7 @@ const pullFiles = async (files) => {
   await Promise.all(Array.from({ length: 8 }, async () => {
     while (next < files.length) {
       const file = files[next++];
-      await pipeline(await read(file.index), checked(file), fs.createWriteStream(file.path));
+      await pipeline(await open(file), checked(file), fs.createWriteStream(file.path));
     }
   }));
 };
@@ -133,9 +141,9 @@ export type SandboxPullSession = SandboxFileWriter & {
   exec(
     command: string,
   ): Promise<{ success?: boolean; exitCode?: number; stderr?: string }>;
-  /** `PreviewSandbox`'s; a session without it never pulls. */
-  openPreviewFileTransfer?(
-    files: readonly PreviewTransferFile[],
+  /** The container classes'; a session without it never pulls. */
+  openFileTransfer?(
+    files: readonly ContainerTransferFile[],
   ): Promise<string | null>;
 };
 
@@ -160,19 +168,19 @@ export async function pullSandboxFiles(
   session: SandboxPullSession,
   request: SandboxPullRequest,
 ): Promise<boolean> {
-  if (typeof session.openPreviewFileTransfer !== "function") return false;
+  if (typeof session.openFileTransfer !== "function") return false;
   const files = request.files ?? [];
   const parts = request.archive?.parts ?? [];
   const listed = [...files, ...parts];
   const startedAt = Date.now();
   const token = await session
-    .openPreviewFileTransfer(
+    .openFileTransfer(
       listed.map(({ key, sizeBytes }) => ({ key, sizeBytes })),
     )
     .catch(() => null);
   if (!token) return false;
   const plan: SandboxFilePullPlan = {
-    origin: PREVIEW_TRANSFER_ORIGIN,
+    origin: CONTAINER_TRANSFER_ORIGIN,
     token,
     ...(request.files
       ? {
@@ -198,6 +206,34 @@ export async function pullSandboxFiles(
         }
       : {}),
   };
+  return runPlan(session, plan, listed, startedAt);
+}
+
+/**
+ * Copies files the container read earlier (`from`, each under its digest) to
+ * where they are used, each checked again: code ran since. False when it
+ * could not, and the caller writes them.
+ */
+export async function placeSandboxFiles(
+  session: SandboxPullSession,
+  from: string,
+  files: readonly Readonly<{ path: string; sizeBytes: number; sha256: string }>[],
+): Promise<boolean> {
+  const plan: SandboxFilePullPlan = {
+    origin: "",
+    token: "",
+    from,
+    files: files.map((file) => ({ index: 0, ...file })),
+  };
+  return runPlan(session, plan, files, Date.now());
+}
+
+async function runPlan(
+  session: SandboxPullSession,
+  plan: SandboxFilePullPlan,
+  listed: readonly Readonly<{ sizeBytes: number }>[],
+  startedAt: number,
+): Promise<boolean> {
   const base = `/tmp/morph-pull-${crypto.randomUUID()}`;
   await session.writeFile(`${base}.cjs`, SANDBOX_FILE_PULL_SCRIPT);
   await session.writeFile(`${base}.json`, JSON.stringify(plan));
@@ -205,10 +241,11 @@ export async function pullSandboxFiles(
   const ok = ran.success ?? ran.exitCode === 0;
   console.info(
     JSON.stringify({
-      scope: "storefront.theme.preview.pull",
+      scope: "storefront.theme.container.pull",
+      action: plan.from ? "place" : "read",
       ok,
-      files: files.length,
-      archiveParts: parts.length,
+      files: plan.files?.length ?? 0,
+      archiveParts: plan.archive?.parts.length ?? 0,
       bytes: listed.reduce((sum, file) => sum + file.sizeBytes, 0),
       ms: Date.now() - startedAt,
       ...(ok ? {} : { reason: (ran.stderr ?? "").trim().slice(-300) }),

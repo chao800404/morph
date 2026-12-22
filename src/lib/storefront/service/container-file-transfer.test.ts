@@ -1,26 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerPreviewFileTransfer,
-  PREVIEW_TRANSFER_ORIGIN,
-  PREVIEW_TRANSFER_TOKEN_HEADER,
-  PREVIEW_TRANSFER_TTL_MS,
-  PreviewFileTransfers,
-} from "./preview-file-transfer";
+  answerContainerFileTransfer,
+  CONTAINER_TRANSFER_ORIGIN,
+  CONTAINER_TRANSFER_TOKEN_HEADER,
+  CONTAINER_TRANSFER_TTL_MS,
+  ContainerFileTransfers,
+} from "./container-file-transfer";
 
 const files = [
   { key: "theme-source/aa", sizeBytes: 3 },
   { key: "theme-source/bb", sizeBytes: 5 },
 ];
 
-describe("PreviewFileTransfers", () => {
+describe("ContainerFileTransfers", () => {
   it("opens nothing until a container start was seen", () => {
     // A Durable Object that reattached to a running container cannot know
     // what has run in it.
-    expect(new PreviewFileTransfers().open(files, 0)).toBeNull();
+    expect(new ContainerFileTransfers().open(files, 0)).toBeNull();
   });
 
   it("resolves only the listed files, by index", () => {
-    const transfers = new PreviewFileTransfers();
+    const transfers = new ContainerFileTransfers();
     transfers.containerStarted();
     const token = transfers.open(files, 0)!;
     expect(token).toMatch(/^[0-9a-f]{64}$/);
@@ -32,7 +32,7 @@ describe("PreviewFileTransfers", () => {
   });
 
   it("keeps each transfer to its own files, and none past a new container", () => {
-    const transfers = new PreviewFileTransfers();
+    const transfers = new ContainerFileTransfers();
     transfers.containerStarted();
     const first = transfers.open([files[0]!], 0)!;
     const second = transfers.open([files[1]!], 0)!;
@@ -46,7 +46,7 @@ describe("PreviewFileTransfers", () => {
   });
 
   it("stays sealed for the rest of the container's life", () => {
-    const transfers = new PreviewFileTransfers();
+    const transfers = new ContainerFileTransfers();
     transfers.containerStarted();
     const token = transfers.open(files, 0)!;
     transfers.seal();
@@ -55,25 +55,25 @@ describe("PreviewFileTransfers", () => {
   });
 
   it("is sealed before it was ever opened, when Theme code ran first", () => {
-    const transfers = new PreviewFileTransfers();
+    const transfers = new ContainerFileTransfers();
     transfers.containerStarted();
     transfers.seal();
     expect(transfers.open(files, 0)).toBeNull();
   });
 
   it("expires", () => {
-    const transfers = new PreviewFileTransfers();
+    const transfers = new ContainerFileTransfers();
     transfers.containerStarted();
     const token = transfers.open(files, 0)!;
-    expect(transfers.resolve(token, 0, PREVIEW_TRANSFER_TTL_MS)).toBeNull();
+    expect(transfers.resolve(token, 0, CONTAINER_TRANSFER_TTL_MS)).toBeNull();
   });
 });
 
-describe("answerPreviewFileTransfer", () => {
+describe("answerContainerFileTransfer", () => {
   const token = "a".repeat(64);
   const request = (path: string, init: RequestInit = {}) =>
-    new Request(`${PREVIEW_TRANSFER_ORIGIN}${path}`, {
-      headers: { [PREVIEW_TRANSFER_TOKEN_HEADER]: token },
+    new Request(`${CONTAINER_TRANSFER_ORIGIN}${path}`, {
+      headers: { [CONTAINER_TRANSFER_TOKEN_HEADER]: token },
       ...init,
     });
   const deps = (sizeBytes = 3) => ({
@@ -92,14 +92,14 @@ describe("answerPreviewFileTransfer", () => {
       "http://files.morph.internal:8080/0",
       "http://files.morph.internal.example.com/0",
     ]) {
-      expect(await answerPreviewFileTransfer(new Request(url), d)).toBeNull();
+      expect(await answerContainerFileTransfer(new Request(url), d)).toBeNull();
     }
     expect(d.resolve).not.toHaveBeenCalled();
   });
 
   it("streams the file the token's transfer lists", async () => {
     const d = deps();
-    const answer = await answerPreviewFileTransfer(request("/12"), d);
+    const answer = await answerContainerFileTransfer(request("/12"), d);
     expect(answer!.status).toBe(200);
     expect(answer!.headers.get("content-length")).toBe("3");
     expect(await answer!.text()).toBe("abc");
@@ -116,9 +116,9 @@ describe("answerPreviewFileTransfer", () => {
       request("/01"),
       request("/"),
       request("/0", { headers: {} }),
-      request("/0", { headers: { [PREVIEW_TRANSFER_TOKEN_HEADER]: "short" } }),
+      request("/0", { headers: { [CONTAINER_TRANSFER_TOKEN_HEADER]: "short" } }),
     ]) {
-      expect((await answerPreviewFileTransfer(bad, d))!.status).toBe(403);
+      expect((await answerContainerFileTransfer(bad, d))!.status).toBe(403);
     }
     expect(d.resolve).not.toHaveBeenCalled();
     expect(d.get).not.toHaveBeenCalled();
@@ -126,13 +126,13 @@ describe("answerPreviewFileTransfer", () => {
 
   it("refuses what the container's own transfer does not list", async () => {
     const d = { ...deps(), resolve: vi.fn(async () => null) };
-    expect((await answerPreviewFileTransfer(request("/0"), d))!.status).toBe(403);
+    expect((await answerContainerFileTransfer(request("/0"), d))!.status).toBe(403);
     expect(d.get).not.toHaveBeenCalled();
   });
 
   it("answers no body for an object that is gone or another size", async () => {
     const gone = { ...deps(), get: vi.fn(async () => null) };
-    expect((await answerPreviewFileTransfer(request("/0"), gone))!.status).toBe(404);
-    expect((await answerPreviewFileTransfer(request("/0"), deps(4)))!.status).toBe(404);
+    expect((await answerContainerFileTransfer(request("/0"), gone))!.status).toBe(404);
+    expect((await answerContainerFileTransfer(request("/0"), deps(4)))!.status).toBe(404);
   });
 });

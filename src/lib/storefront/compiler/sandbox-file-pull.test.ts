@@ -86,6 +86,21 @@ describe("the container's own file reads", () => {
     expect(most).toBeLessThanOrEqual(8);
   });
 
+  it("copies files it read earlier, each checked again", async () => {
+    const bytes = Buffer.from("abc");
+    const held = path.join(root, "held");
+    mkdirSync(held);
+    writeFileSync(path.join(held, sha256(bytes)), bytes);
+    const files = [file(0, "out/a.png", bytes), file(0, "out/deep/b.png", bytes)];
+    expect((await run({ from: held, files })).code).toBe(0);
+    files.forEach((f) => expect(readFileSync(f.path).equals(bytes)).toBe(true));
+    expect(readFileSync(path.join(held, sha256(bytes))).equals(bytes)).toBe(true);
+    writeFileSync(path.join(held, sha256(bytes)), "abd");
+    expect((await run({ from: held, files })).stderr).toContain("MORPH_PULL_DIGEST");
+    rmSync(path.join(held, sha256(bytes)));
+    expect((await run({ from: held, files })).code).toBe(1);
+  });
+
   it("fails on bytes that are not the file's", async () => {
     bodies = [Buffer.from("abc")];
     const wrong = { ...file(0, "out/a"), sha256: sha256(Buffer.from("abd")) };
@@ -158,14 +173,14 @@ describe("pullSandboxFiles", () => {
         exitCode,
         stderr: exitCode ? "MORPH_PULL_DIGEST" : "",
       })),
-      openPreviewFileTransfer: vi.fn(async () => token),
+      openFileTransfer: vi.fn(async () => token),
     };
   };
 
   it("opens a transfer of exactly these objects and gives the container no key", async () => {
     const s = session();
     expect(await pullSandboxFiles(s, wanted)).toBe(true);
-    expect(s.openPreviewFileTransfer).toHaveBeenCalledWith([
+    expect(s.openFileTransfer).toHaveBeenCalledWith([
       { key: "theme-source/k", sizeBytes: 3 },
       { key: "theme-deps/p", sizeBytes: 4 },
     ]);
@@ -188,7 +203,7 @@ describe("pullSandboxFiles", () => {
     const closed = session(0, null);
     expect(await pullSandboxFiles(closed, wanted)).toBe(false);
     expect(closed.exec).not.toHaveBeenCalled();
-    const { openPreviewFileTransfer: _none, ...without } = session();
+    const { openFileTransfer: _none, ...without } = session();
     expect(await pullSandboxFiles(without, wanted)).toBe(false);
     expect(await pullSandboxFiles(session(1), wanted)).toBe(false);
   });

@@ -287,6 +287,11 @@ export type ThemeDependencyInstallOptions = Readonly<{
   pullArchive?: (
     archive: NonNullable<SandboxPullRequest["archive"]>,
   ) => Promise<boolean>;
+  /**
+   * Awaited before `npm ci`, the first point where packages' own scripts run.
+   * Throwing stops the install.
+   */
+  beforeInstall?: () => Promise<void>;
   /** Receives the measured source and phases once, including on refusal. */
   onTimings?: (timings: ThemeDependencyInstallTimings) => void;
   /**
@@ -906,6 +911,7 @@ async function installWithinDeadline(
     const flags = (set.npmFlags ?? []).filter((flag) =>
       /^--(?:legacy-peer-deps|strict-peer-deps|engine-strict)$/.test(flag),
     );
+    await options.beforeInstall?.();
     const npmStartedAt = Date.now();
     const installed = await run(
       `rm -rf node_modules && npm ci ${[...flags, "--no-audit", "--no-fund"].join(" ")} 2>&1`,
