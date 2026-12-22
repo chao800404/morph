@@ -40,6 +40,10 @@ const state = vi.hoisted(() => ({
 vi.mock("cloudflare:workers", () => ({ env: state.env, waitUntil: () => {} }));
 vi.mock("@/server/build-sandbox", () => ({ Sandbox: class {} }));
 vi.mock("@/server/preview-sandbox", () => ({ PreviewSandbox: class {} }));
+vi.mock("@/server/preview-container", () => ({
+  PreviewContainer: class {},
+  PreviewContainerEgress: class {},
+}));
 vi.mock("@/server/build-preview-sandbox", () => ({ BuildPreviewSandbox: class {} }));
 vi.mock("@cloudflare/sandbox", () => ({
   ContainerProxy: class {},

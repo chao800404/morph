@@ -140,6 +140,27 @@ describe("the Live Preview container class", () => {
   });
 });
 
+describe("the session PreviewSandbox offers", () => {
+  it("answers every optional method a start asks for", () => {
+    // Its session is an RPC stub, which has every method until one is called:
+    // `session.method?.()` does not skip what this class does not have.
+    for (const method of [
+      "startWithPackages",
+      "openFileTransfer",
+      "sealFileTransfers",
+      "savePreviewViteCacheSoon",
+      "claimPreviewStart",
+      "checkPreviewStart",
+      "endPreviewStarts",
+    ]) {
+      expect(
+        (PreviewSandbox.prototype as unknown as Record<string, unknown>)[method],
+        method,
+      ).toBeTypeOf("function");
+    }
+  });
+});
+
 describe("the Worker's container configuration", () => {
   const config = parseJsonc(readFileSync("wrangler.jsonc", "utf8")).value;
 

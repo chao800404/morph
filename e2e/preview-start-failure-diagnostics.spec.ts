@@ -98,7 +98,7 @@ async function previewContainers(): Promise<string[]> {
   return listed
     .split("\n")
     .map((line) => line.trim())
-    .filter((row) => row.includes("-PreviewSandbox-") && !row.endsWith("-proxy"))
+    .filter((row) => row.includes("-PreviewContainer-") && !row.endsWith("-proxy"))
     .map((row) => row.split(" ")[0]!);
 }
 

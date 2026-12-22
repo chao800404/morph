@@ -4,7 +4,7 @@ import {
   previewAccessHostname,
 } from "@/lib/storefront/service/preview-access/preview-access-request";
 import { PreviewSdkUrlCache } from "@/lib/storefront/service/preview-access/preview-sdk-url-cache";
-import { previewSandboxBinding } from "@/lib/storefront/service/preview-sandbox-binding";
+import { previewSession } from "@/lib/storefront/service/preview-session";
 
 /**
  * The one place a `pv-` preview host and the Sandbox SDK's own address for
@@ -39,20 +39,8 @@ export async function currentPreviewSdkUrl(
   previewId: string,
   previewParentHostname: string,
 ): Promise<string | null> {
-  // Loaded here, as every other caller does: the server functions that import
-  // this module are imported by editor modules and their tests, and the SDK
-  // imports `cloudflare:workers`, which exists only in the Workers runtime.
-  const { getSandbox } = await import("@cloudflare/sandbox");
-  const sandbox = getSandbox(
-    previewSandboxBinding(bindings) as never,
-    previewId,
-    { normalizeId: true },
-  ) as unknown as {
-    getExposedPorts(
-      hostname: string,
-    ): Promise<Array<{ port: number; url: string }>>;
-  };
-  const exposed = (await sandbox.getExposedPorts(previewParentHostname)).find(
+  const session = await previewSession(bindings, previewId);
+  const exposed = (await session.getExposedPorts(previewParentHostname)).find(
     (entry) => entry.port === THEME_PREVIEW_SERVER_PORT,
   );
   return exposed?.url ?? null;

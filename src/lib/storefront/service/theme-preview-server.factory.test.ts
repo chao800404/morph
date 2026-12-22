@@ -1,8 +1,13 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const sdk = vi.hoisted(() => ({ getSandbox: vi.fn(() => ({ sdk: true })) }));
+vi.mock("@cloudflare/sandbox", () => sdk);
+
 import { createServerThemePreviewServer } from "./theme-preview-server.factory";
 import { validateLoopbackPreviewUrl } from "./theme-preview-server-origin";
 import { observedPreviewNamespace } from "./preview-sandbox-cause-observation";
+import type { PreviewServerProvider } from "@/lib/storefront/compiler/cloudflare-sandbox-vite-preview-server";
 
 /**
  * Which Live Preview transport an environment gets.
@@ -15,10 +20,24 @@ import { observedPreviewNamespace } from "./preview-sandbox-cause-observation";
  * depends on knowing it.
  */
 
-// Both classes are bound wherever containers are, as in wrangler.jsonc.
+// Every class is bound wherever containers are, as in wrangler.jsonc.
+const previewObject = { exec: vi.fn(async () => ({ success: true })) };
+const never = (name: string) =>
+  new Proxy(
+    {},
+    {
+      get: () => {
+        throw new Error(`a Live Preview reached ${name}`);
+      },
+    },
+  );
 const SANDBOX = {
-  Sandbox: { fake: "build-and-deploy" },
+  Sandbox: never("the build and deploy Sandbox"),
   PreviewSandbox: { fake: "preview" },
+  PreviewContainer: {
+    idFromName: (name: string) => name,
+    get: () => previewObject,
+  },
 };
 const PREVIEW_HOST = { THEME_PREVIEW_HOSTNAME: "preview.localhost" };
 const LOCAL = {
@@ -40,19 +59,39 @@ describe("choosing the Live Preview transport", () => {
     expect(selection.applyFiles).toBeUndefined();
   });
 
-  it("runs previews under PreviewSandbox, never the build and deploy Sandbox", () => {
+  /** The session the selected server asks for, under these bindings. */
+  const sessionUnder = async (bindings: Record<string, unknown>) => {
     const selection = createServerThemePreviewServer({
-      ...SANDBOX,
+      ...bindings,
       ...PREVIEW_HOST,
     });
-    expect(selection.enabled).toBe(true);
-    if (!selection.enabled) return;
-    const binding = (selection.server as unknown as { sandboxBinding: unknown })
-      .sandboxBinding;
+    if (!selection.enabled) throw new Error(selection.reason);
+    const { sandboxProvider, sandboxBinding } =
+      selection.server as unknown as {
+        sandboxProvider: PreviewServerProvider;
+        sandboxBinding: unknown;
+      };
+    return sandboxProvider.getSandbox(sandboxBinding, "0".repeat(32));
+  };
+
+  it("runs previews under PreviewContainer, never the build and deploy Sandbox", async () => {
+    const session = await sessionUnder(SANDBOX);
+    await session.exec("true");
+    expect(previewObject.exec).toHaveBeenCalled();
+    expect(sdk.getSandbox).not.toHaveBeenCalled();
+  });
+
+  it("runs them under PreviewSandbox where the deployment asks for it", async () => {
+    const session = await sessionUnder({
+      ...SANDBOX,
+      MORPH_PREVIEW_CONTAINER: "sandbox",
+    });
+    expect(session).toEqual({ sdk: true });
     // The preview's namespace, as every preview caller holds it: observed,
     // and one object for all of them.
-    expect(binding).toBe(observedPreviewNamespace(SANDBOX.PreviewSandbox));
-    expect(binding).not.toBe(observedPreviewNamespace(SANDBOX.Sandbox));
+    expect((sdk.getSandbox.mock.calls as unknown[][])[0]![0]).toBe(
+      observedPreviewNamespace(SANDBOX.PreviewSandbox),
+    );
   });
 
   it("turns the container-side request record on only for a non-production binding", () => {

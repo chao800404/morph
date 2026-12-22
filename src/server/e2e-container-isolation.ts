@@ -36,6 +36,11 @@ interface ContainerConfig {
   class_name?: string;
   image?: string;
   image_vars?: Record<string, string>;
+  /** A Durable Object-managed container's images, by name. */
+  images?: Record<
+    string,
+    { dockerfile?: string; image?: string; build_vars?: Record<string, string> }
+  >;
 }
 
 /** A local Dockerfile path, as Wrangler resolves `image` against the config. */
@@ -106,12 +111,25 @@ export function e2eWorkerConfig(
       );
     }
     for (const container of containers) {
-      if (!isLocalDockerfile(container.image)) {
-        throw new Error(
-          `E2E_CONTAINER_IMAGE_NOT_BUILT: ${container.class_name ?? "a container"} uses "${container.image}", which is not built here and cannot be given an image of its own.`,
-        );
+      const named = Object.values(container.images ?? {});
+      const sources = container.images
+        ? named.map((image) => image.dockerfile ?? image.image)
+        : [container.image];
+      for (const source of sources) {
+        if (!isLocalDockerfile(source)) {
+          throw new Error(
+            `E2E_CONTAINER_IMAGE_NOT_BUILT: ${container.class_name ?? "a container"} uses "${source}", which is not built here and cannot be given an image of its own.`,
+          );
+        }
       }
-      container.image_vars = { ...container.image_vars, [DEV_IMAGE_RUN_ARG]: workerName };
+      // Wrangler's own names for the same thing: `image_vars` beside one
+      // `image`, `build_vars` on each of `images`.
+      if (!container.images) {
+        container.image_vars = { ...container.image_vars, [DEV_IMAGE_RUN_ARG]: workerName };
+      }
+      for (const image of named) {
+        image.build_vars = { ...image.build_vars, [DEV_IMAGE_RUN_ARG]: workerName };
+      }
     }
     if (options.astroParser === true) {
       const services = (config.services ??= []);

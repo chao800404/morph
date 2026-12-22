@@ -68,11 +68,12 @@ function realShapeCheckout(): { root: string; artifactPath: string; artifactText
     d1_databases: [{ binding: "DATABASE", database_name: "db", database_id: "2f492a71-a681-4c5d-adfa-a3429f3f4e59", migrations_dir: "../../drizzle" }],
     durable_objects: source.durable_objects,
     migrations: source.migrations,
-    containers: (source.containers as Array<Record<string, unknown>>).map((container) => ({
-      ...container,
-      image: path.join(root, String(container.image)),
-      image_build_context: root,
-    })),
+    // A named image keeps a path relative to dist/server; the plugin makes only `image` absolute.
+    containers: (source.containers as Array<Record<string, unknown>>).map((container) =>
+      container.images
+        ? { ...container, images: { sandbox: { dockerfile: "../../Dockerfile.sandbox" } } }
+        : { ...container, image: path.join(root, String(container.image)), image_build_context: root },
+    ),
   };
   const artifactPath = path.join(root, "dist", "server", "wrangler.json");
   const artifactText = JSON.stringify(artifact);
@@ -97,10 +98,11 @@ describe("the deploy snapshot holds every path the built config references", () 
     expect(snapshot.configText).toBe(expectedSnapshotConfig(artifactText, root, artifactPath, snapshot.dir));
 
     const seen = unstable_readConfig({ config: snapshot.configPath }, { hideWarnings: true });
-    const containers = seen.containers as Array<{ image: string; image_build_context?: string }>;
-    expect(containers.length).toBe(3);
+    const containers = seen.containers as Array<{ class_name: string; image?: string; images?: Record<string, { dockerfile: string }> }>;
+    expect(containers.map((container) => container.class_name)).toEqual(["Sandbox", "PreviewSandbox", "PreviewContainer", "BuildPreviewSandbox"]);
     for (const container of containers) {
-      expect(path.resolve(path.dirname(snapshot.configPath), container.image).startsWith(`${snapshot.dir}${path.sep}`)).toBe(true);
+      const dockerfile = container.image ?? container.images!.sandbox!.dockerfile;
+      expect(path.resolve(path.dirname(snapshot.configPath), dockerfile).startsWith(`${snapshot.dir}${path.sep}`)).toBe(true);
     }
     expect(pathsOutsideSnapshot(seen, snapshot.dir, snapshot.configPath)).toEqual([]);
     expect(
@@ -124,6 +126,27 @@ describe("the deploy snapshot holds every path the built config references", () 
     expect(pathsOutsideSnapshot(seen, snapshot.dir, snapshot.configPath).some((p) => p.startsWith("containers[0].image"))).toBe(true);
   });
 
+  it("finds a named image that points at the checkout, its Dockerfile and its context", () => {
+    const { root, artifactPath, artifactText } = realShapeCheckout();
+    const snapshot = createSnapshot({ root, artifactPath, artifactText, parent: tempDir("morph-snapshot-parent-") });
+    const named = { dockerfile: path.join(root, "Dockerfile.sandbox"), build_context: root };
+    const seen = { containers: [{ class_name: "X", images: { sandbox: named } }] };
+    expect(pathsOutsideSnapshot(seen, snapshot.dir, snapshot.configPath).map((p) => p.split(" ")[0])).toEqual([
+      "containers[0].images.sandbox.dockerfile",
+      "containers[0].images.sandbox.build_context",
+    ]);
+  });
+
+  it("copies what a named image's Dockerfile needs when no other container uses it", () => {
+    const { root, artifactPath, artifactText } = realShapeCheckout();
+    const config = JSON.parse(artifactText);
+    config.containers = config.containers.filter((container: { images?: unknown }) => container.images);
+    const snapshot = createSnapshot({ root, artifactPath, artifactText: JSON.stringify(config), parent: tempDir("morph-snapshot-parent-") });
+    for (const file of ["Dockerfile.sandbox", ...dockerfileSources(readFileSync(path.join(REPO, "Dockerfile.sandbox"), "utf8"))]) {
+      expect(existsSync(path.join(snapshot.dir, file)), file).toBe(true);
+    }
+  });
+
   it.each([
     ["a wildcard COPY source", "FROM x\nCOPY sandbox/*.json /opt/\n", /wildcard/],
     ["a remote ADD", "FROM x\nADD https://example.com/a.tgz /opt/\n", /remote URL/],
@@ -140,6 +163,7 @@ describe("the deploy snapshot holds every path the built config references", () 
 
   it.each([
     ["a container image outside the checkout", (a: Record<string, unknown>) => ({ ...a, containers: [{ class_name: "X", image: "/etc/Dockerfile", image_build_context: "/etc" }] })],
+    ["a named image outside the checkout", (a: Record<string, unknown>) => ({ ...a, containers: [{ class_name: "X", images: { sandbox: { dockerfile: "/etc/Dockerfile" } } }] })],
     ["a migrations_dir outside the checkout", (a: Record<string, unknown>) => ({ ...a, d1_databases: [{ binding: "DATABASE", database_id: "x", migrations_dir: "../../../outside" }] })],
     ["an assets directory outside dist", (a: Record<string, unknown>) => ({ ...a, assets: { directory: "../../public" } })],
   ])("refuses %s", (_label, change) => {

@@ -74,9 +74,9 @@ import { deriveThemePreviewSessionId } from "@/lib/storefront/service/theme-prev
 import { createServerThemePreviewServer } from "@/lib/storefront/service/theme-preview-server.factory";
 import { validateFramedPreviewOrigin } from "@/lib/storefront/service/theme-preview-server-origin";
 import {
-  previewProxyEnv,
-  previewSandboxBinding,
-} from "@/lib/storefront/service/preview-sandbox-binding";
+  forwardToPreviewContainer,
+  previewSession,
+} from "@/lib/storefront/service/preview-session";
 import {
   containerContentDeps,
   readPreviewContent,
@@ -118,7 +118,6 @@ import {
 import {
   PREVIEW_INSTANCE_PATH,
   runFencedWriteInSandbox,
-  type FenceSandbox,
 } from "@/lib/storefront/compiler/preview-write-fence-sandbox";
 import type { PreviewContentWriteResult } from "@/lib/storefront/compiler/preview-content-write";
 import {
@@ -1149,13 +1148,12 @@ export const probeThemePreviewAddress = createServerFn({ method: "POST" })
     if (!address) return answer("unknown", null);
 
     try {
-      const { proxyToSandbox } = await import("@cloudflare/sandbox");
-      const response = await proxyToSandbox(
+      const response = await forwardToPreviewContainer(
         new Request(new URL(previewAddressProbePath(), address), {
           headers: { Accept: "*/*" },
           signal: AbortSignal.timeout(10_000),
         }),
-        previewProxyEnv(env as unknown as Record<string, unknown>) as never,
+        env as unknown as Record<string, unknown>,
       );
       if (!response) return answer("unknown", null);
       const code =
@@ -1294,21 +1292,10 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
         };
       }
 
-      const { getSandbox } = await import("@cloudflare/sandbox");
-      const sandbox = getSandbox(
-        previewSandboxBinding(
-          env as unknown as Record<string, unknown>,
-        ) as never,
+      const sandbox = await previewSession(
+        env as unknown as Record<string, unknown>,
         previewId,
-      ) as unknown as FenceSandbox & {
-        getExposedPorts?(
-          hostname: string,
-        ): Promise<Array<{ port: number; status: string; url: string }>>;
-        exposePort?(
-          port: number,
-          options: { hostname: string; name?: string },
-        ): Promise<unknown>;
-      };
+      );
       let reexposedAddress: string | null = null;
       // One step in the container: compare each file's version with the
       // newest written, write only what differs, record the versions. Done as
@@ -1532,15 +1519,12 @@ export const applyThemePreviewFiles = createServerFn({ method: "POST" })
       )
     ) {
       const sandboxRecord = async (file: string) => {
-        const { getSandbox } = await import("@cloudflare/sandbox");
         // Bounded like a start's read: one step in the container, and timed.
         return readSandboxRouteRecord(
-          getSandbox(
-            previewSandboxBinding(
-              env as unknown as Record<string, unknown>,
-            ) as never,
+          await previewSession(
+            env as unknown as Record<string, unknown>,
             previewId,
-          ) as never,
+          ),
           file,
         );
       };

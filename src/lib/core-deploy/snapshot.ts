@@ -15,8 +15,9 @@ import path from "node:path";
  *   take from the build context.
  *
  * The config written into the snapshot is the checked artifact with exactly
- * one change: container `image` and `image_build_context` paths, which the
- * Vite plugin writes as absolute checkout paths, are moved to the same
+ * one change: the paths of container image builds (`image` and
+ * `image_build_context`, or `dockerfile` and `build_context` of each entry
+ * of `images`), which can be absolute checkout paths, are moved to the same
  * root-relative place in the snapshot. Anything the snapshot cannot hold
  * faithfully — a referenced path outside the checkout, a Dockerfile source
  * with a wildcard, a remote `ADD`, a source outside the build context — is a
@@ -50,6 +51,46 @@ function inside(root: string, file: string, what: string): string {
 /** A container `image` that is a Dockerfile path, not a registry reference. */
 function isDockerfilePath(image: string): boolean {
   return image.startsWith("/") || image.startsWith("./") || image.startsWith("../") || /dockerfile/i.test(path.basename(image));
+}
+
+/** One Dockerfile build the config asks for, and the fields that name its paths. */
+type ImageBuild = Readonly<{ holder: Json; label: string; file: "image" | "dockerfile"; context: "image_build_context" | "build_context" }>;
+
+/**
+ * Every Dockerfile build of the config's containers: a container's own
+ * `image`, or for a container its Durable Object schedules, each named entry
+ * of `images`. A registry image has no paths, so it is not listed.
+ */
+function imageBuilds(config: Json): ImageBuild[] {
+  const builds: ImageBuild[] = [];
+  for (const [index, container] of ((config.containers as Json[] | undefined) ?? []).entries()) {
+    if (typeof container.image === "string" && isDockerfilePath(container.image)) {
+      builds.push({ holder: container, label: `containers[${index}].image`, file: "image", context: "image_build_context" });
+    }
+    for (const [name, image] of Object.entries((container.images as Record<string, Json> | undefined) ?? {})) {
+      if (typeof image.dockerfile !== "string") continue;
+      builds.push({ holder: image, label: `containers[${index}].images.${name}.dockerfile`, file: "dockerfile", context: "build_context" });
+    }
+  }
+  return builds;
+}
+
+/** Where a build's Dockerfile and context are; the context defaults to the Dockerfile's directory, as Wrangler's does. */
+function buildPaths({ holder, file, context }: ImageBuild, configDir: string): { dockerfile: string; context: string } {
+  const dockerfile = path.resolve(configDir, holder[file] as string);
+  const named = holder[context];
+  return { dockerfile, context: typeof named === "string" ? path.resolve(configDir, named) : path.dirname(dockerfile) };
+}
+
+/** Points every image build at the same root-relative place in `dir`; false when there is none. */
+function moveImageBuilds(config: Json, root: string, configDir: string, dir: string): boolean {
+  const builds = imageBuilds(config);
+  for (const build of builds) {
+    const from = buildPaths(build, configDir);
+    build.holder[build.file] = path.join(dir, path.relative(root, from.dockerfile));
+    build.holder[build.context] = path.join(dir, path.relative(root, from.context));
+  }
+  return builds.length > 0;
 }
 
 /**
@@ -129,20 +170,14 @@ export function createSnapshot(input: {
     }
   }
 
-  const containers = (config.containers as Json[] | undefined) ?? [];
-  const moved: Array<{ index: number; image?: string; context?: string }> = [];
-  containers.forEach((container, index) => {
-    const image = container.image;
-    if (typeof image !== "string" || !isDockerfilePath(image)) return; // a registry image: nothing to copy
-    const dockerfile = path.resolve(artifactDir, image);
-    const dockerfileRel = inside(root, dockerfile, `containers[${index}].image`);
-    const contextRaw = typeof container.image_build_context === "string" ? container.image_build_context : path.dirname(image);
-    const context = path.resolve(artifactDir, contextRaw);
+  for (const build of imageBuilds(config)) {
+    const { dockerfile, context } = buildPaths(build, artifactDir);
+    const dockerfileRel = inside(root, dockerfile, build.label);
     const contextRel = path.relative(root, context);
     if (contextRel.startsWith("..") || path.isAbsolute(contextRel)) {
-      throw new SnapshotRefusal(`containers[${index}].image_build_context (${context}) is not inside the checkout.`);
+      throw new SnapshotRefusal(`${build.label}: its ${build.context} (${context}) is not inside the checkout.`);
     }
-    if (!existsSync(dockerfile)) throw new SnapshotRefusal(`containers[${index}].image: ${dockerfile} does not exist.`);
+    if (!existsSync(dockerfile)) throw new SnapshotRefusal(`${build.label}: ${dockerfile} does not exist.`);
     copies.add(dockerfileRel);
     for (const source of dockerfileSources(readFileSync(dockerfile, "utf8"))) {
       const file = path.join(context, source);
@@ -150,8 +185,7 @@ export function createSnapshot(input: {
       if (!existsSync(file)) throw new SnapshotRefusal(`${dockerfileRel} copies ${source}, which does not exist.`);
       copies.add(rel);
     }
-    moved.push({ index, image: dockerfileRel, context: contextRel });
-  });
+  }
 
   const dir = mkdtempSync(path.join(input.parent ?? tmpdir(), "morph-core-deploy-"));
   chmodSync(dir, 0o700);
@@ -164,12 +198,7 @@ export function createSnapshot(input: {
     cpSync(from, to, { recursive: true, dereference: true, force: false, errorOnExist: false });
   }
 
-  for (const { index, image, context } of moved) {
-    const container = containers[index]!;
-    container.image = path.join(dir, image!);
-    container.image_build_context = context ? path.join(dir, context) : dir;
-  }
-  const configText = moved.length > 0 ? JSON.stringify(config) : input.artifactText;
+  const configText = moveImageBuilds(config, root, artifactDir, dir) ? JSON.stringify(config) : input.artifactText;
   const configPath = path.join(dir, artifactRel);
   writeFileSync(configPath, configText);
   return { dir, configPath, configText, copied: [...copies].sort() };
@@ -182,20 +211,7 @@ export function createSnapshot(input: {
  */
 export function expectedSnapshotConfig(artifactText: string, root: string, artifactPath: string, dir: string): string {
   const config = JSON.parse(artifactText) as Json;
-  const containers = (config.containers as Json[] | undefined) ?? [];
-  let moved = false;
-  for (const container of containers) {
-    if (typeof container.image !== "string" || !isDockerfilePath(container.image)) continue;
-    const artifactDir = path.dirname(artifactPath);
-    const image = path.resolve(artifactDir, container.image);
-    const contextRaw = typeof container.image_build_context === "string" ? container.image_build_context : path.dirname(container.image);
-    const context = path.resolve(artifactDir, contextRaw);
-    container.image = path.join(dir, path.relative(root, image));
-    const contextRel = path.relative(root, context);
-    container.image_build_context = contextRel ? path.join(dir, contextRel) : dir;
-    moved = true;
-  }
-  return moved ? JSON.stringify(config) : artifactText;
+  return moveImageBuilds(config, root, path.dirname(artifactPath), dir) ? JSON.stringify(config) : artifactText;
 }
 
 /** Every path Wrangler's normalized config resolves must be inside the snapshot. */
@@ -214,11 +230,9 @@ export function pathsOutsideSnapshot(normalized: unknown, dir: string, configPat
   for (const [index, database] of ((config.d1_databases as Json[] | undefined) ?? []).entries()) {
     check(`d1_databases[${index}].migrations_dir`, database.migrations_dir);
   }
-  for (const [index, container] of ((config.containers as Json[] | undefined) ?? []).entries()) {
-    if (typeof container.image === "string" && isDockerfilePath(container.image)) {
-      check(`containers[${index}].image`, container.image);
-      check(`containers[${index}].image_build_context`, container.image_build_context);
-    }
+  for (const { holder, label, file, context } of imageBuilds(config)) {
+    check(label, holder[file]);
+    check(`${label.slice(0, -file.length)}${context}`, holder[context]);
   }
   return out;
 }

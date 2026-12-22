@@ -974,8 +974,17 @@ followed by a JSON object:
 - A start that cannot finish never destroys the shared sandbox: it stops only
   the Vite process it launched and marks the workspace `dirty`
   (`fail-closed`), so the next start rebuilds it.
-- The Sandbox SDK's own `Stale preview URL blocked` warnings carry the same
-  sandbox id as `previewId`; line the two up by time.
+- `storefront.preview.container` lines are the preview container's own:
+  `start` says whether it began from a snapshot that already holds the
+  Theme's packages or from the image, and why (`miss`); `package-snapshot`
+  is the making of one; `idle` and `stopped` are its end. A snapshot is
+  only a shortcut: one that expired, or does not start, is forgotten and the
+  start uses the image and the stored package archive, as before.
+- Live Previews run under the `PreviewContainer` Durable Object. To go back
+  to the Sandbox SDK's `PreviewSandbox`, set the Worker variable
+  `MORPH_PREVIEW_CONTAINER` to `sandbox` and deploy; open previews start
+  again under it. Under that class, the Sandbox SDK's own `Stale preview URL
+  blocked` warnings carry the same sandbox id as `previewId`.
 - The browser console adds `[preview-lifecycle]` lines for each Live Preview
   phase change, including automatic reconnects and why they happened.
 - `[preview-observe] proxy` lines record every preview response with an error

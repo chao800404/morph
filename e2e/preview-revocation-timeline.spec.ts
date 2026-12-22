@@ -537,7 +537,7 @@ function e2ePreviewContainers(): string[] {
     .split("\n")
     .map((line) => line.trim())
     .filter(
-      (row) => row.includes("-PreviewSandbox-") && !row.endsWith("-proxy"),
+      (row) => row.includes("-PreviewContainer-") && !row.endsWith("-proxy"),
     );
   expect(own, "a preview container of an e2e run is up").not.toHaveLength(0);
   return own.map((row) => row.split(" ")[0]!);
