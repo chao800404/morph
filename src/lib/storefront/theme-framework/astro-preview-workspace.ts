@@ -509,6 +509,17 @@ const previewLocatePlugin = ${astroPreviewLocatePluginSource(options.locateNonce
 `
     : ""
 }
+// The module behind astro:i18n, which @astrojs/cloudflare leaves out of the
+// server modules it bundles before the first request. Found only when a page
+// imports it, it makes Vite start its server modules again, and that page's
+// first request answers 500.
+const i18nPrebundlePlugin = {
+  name: "morph:astro-i18n-prebundle",
+  configEnvironment(name) {
+    if (name !== "ssr" && name !== "prerender") return;
+    return { optimizeDeps: { include: ["astro/virtual-modules/i18n.js"] } };
+  },
+};
 export function morphAstroPreview() {
   return {
     name: "morph:astro-preview",
@@ -527,7 +538,8 @@ export function morphAstroPreview() {
               previewServerSourcePlugin,
               previewSvgIsolationPlugin,
               previewContentPlugin,
-              previewHttpHmrPlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
+              previewHttpHmrPlugin,
+              i18nPrebundlePlugin,${options.resolvesWorkerEntry ? "\n              previewWorkerEntryPlugin," : ""}${options.siteD1Migrations ? "\n              siteD1MigrationsPlugin," : ""}
               importGuard,
             ],
             server: {
