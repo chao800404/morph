@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { StorefrontReleaseDTO } from "@/lib/storefront/dto/storefront-release.dto";
 import {
   describeReleaseHistory,
-  expectedActiveReleaseId,
 } from "@/lib/storefront/editor/release-history-view";
 
 function release(
@@ -68,30 +67,6 @@ describe("describeReleaseHistory", () => {
     const rows = describeReleaseHistory([releases[0], releases[1]], null);
 
     expect(rows.every((row) => row.canActivate)).toBe(true);
-  });
-});
-
-describe("expectedActiveReleaseId", () => {
-  it("passes the pointer this view was built from", () => {
-    const rows = describeReleaseHistory(
-      [release({ id: "11111111-1111-4111-8111-111111111111" })],
-      "11111111-1111-4111-8111-111111111111",
-    );
-
-    expect(expectedActiveReleaseId(rows, "11111111-1111-4111-8111-111111111111")).toBe(
-      "11111111-1111-4111-8111-111111111111",
-    );
-  });
-
-  it("sends null when the live release is not in the page being shown", () => {
-    // Claiming to replace a release this view never listed would let a stale
-    // page win a compare-and-set it should lose.
-    const rows = describeReleaseHistory(
-      [release({ id: "11111111-1111-4111-8111-111111111111" })],
-      "99999999-9999-4999-8999-999999999999",
-    );
-
-    expect(expectedActiveReleaseId(rows, "99999999-9999-4999-8999-999999999999")).toBeNull();
   });
 });
 

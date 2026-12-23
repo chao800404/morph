@@ -152,6 +152,30 @@ describe("EditorReleaseHistoryDialog", () => {
     );
   });
 
+  it("activates a release from a page the live one is not on", async () => {
+    searchState = { releasePage: 2 };
+    listStorefrontReleaseHistory.mockResolvedValue({
+      success: true,
+      data: {
+        releases: [releases[1]],
+        pagination: { page: 2, limit: 25, total: 26, totalPages: 2 },
+      },
+    });
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Activate/ }));
+
+    await waitFor(() =>
+      expect(activateStorefrontRelease).toHaveBeenCalledWith({
+        data: {
+          storefrontId: "store-1",
+          releaseId: releases[1].id,
+          expectedActiveReleaseId: releases[0].id,
+        },
+      }),
+    );
+  });
+
   it("surfaces a rejected activation instead of reporting success", async () => {
     activateStorefrontRelease.mockResolvedValue({
       success: false,

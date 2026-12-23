@@ -11,7 +11,6 @@ import { Input } from "@/components/ui/input";
 import { StatusBadge } from "@/components/ui/status-badge";
 import {
   describeReleaseHistory,
-  expectedActiveReleaseId,
   type ReleaseHistoryRow,
 } from "@/lib/storefront/editor/release-history-view";
 import { resolveInlineRename } from "@/lib/storefront/editor/inline-rename";
@@ -209,10 +208,10 @@ function ReleaseHistorySurface({
             data: {
               storefrontId,
               releaseId,
-              expectedActiveReleaseId: expectedActiveReleaseId(
-                rows,
-                activeReleaseId,
-              ),
+              // The live release this view shows, also when it is on another
+              // page of the list: a second person's activation then loses
+              // instead of silently overwriting the first.
+              expectedActiveReleaseId: activeReleaseId,
             },
           }),
       );
