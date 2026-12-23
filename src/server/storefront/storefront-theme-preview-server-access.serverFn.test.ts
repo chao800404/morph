@@ -32,6 +32,7 @@ import { classifyAuthFailure } from "@/lib/auth/auth-failure";
 const state = vi.hoisted(() => ({
   session: null as { user: { id: string; role: string } } | null,
   env: {} as Record<string, unknown>,
+  kind: "local-sidecar",
 }));
 
 const spies = vi.hoisted(() => ({
@@ -47,6 +48,8 @@ const spies = vi.hoisted(() => ({
   confirmContent: vi.fn(),
   stop: vi.fn(),
   forgetEditorSync: vi.fn(),
+  previewSession: vi.fn(),
+  wake: vi.fn(),
   order: [] as string[],
 }));
 
@@ -104,7 +107,14 @@ vi.mock("../auth/helpers", () => ({
     api: { getSession: async () => state.session },
   }),
 }));
-vi.mock("cloudflare:workers", () => ({ env: state.env }));
+vi.mock("cloudflare:workers", () => ({
+  env: state.env,
+  waitUntil: () => undefined,
+}));
+vi.mock("@/lib/storefront/service/preview-session", () => ({
+  previewSession: spies.previewSession,
+  forwardToPreviewContainer: vi.fn(),
+}));
 
 vi.mock("@/lib/storefront/dal/storefront-theme.dal", () => ({
   storefrontThemeDal: { findEditorContext: spies.findEditorContext },
@@ -159,7 +169,7 @@ vi.mock("@/lib/storefront/service/theme-build-service.factory", () => ({
 vi.mock("@/lib/storefront/service/theme-preview-server.factory", () => ({
   createServerThemePreviewServer: () => ({
     enabled: true,
-    kind: "local-sidecar",
+    kind: state.kind,
     previewHostname: "127.0.0.1",
     server: { start: spies.start, stop: spies.stop },
     writeContent: spies.writeContent,
@@ -177,6 +187,7 @@ const {
   stopThemePreviewServer,
   syncThemePreviewContent,
   confirmThemePreviewContent,
+  wakeThemePreviewServer,
 } = await import("./storefront-theme-preview-server.serverFn");
 
 const STOREFRONT = "11111111-1111-4111-8111-111111111111";
@@ -212,6 +223,9 @@ function expectNoSideEffects() {
 beforeEach(() => {
   vi.clearAllMocks();
   state.session = { user: { id: "admin-1", role: "admin" } };
+  state.kind = "local-sidecar";
+  spies.previewSession.mockReturnValue({ wake: spies.wake });
+  spies.wake.mockResolvedValue(undefined);
   for (const key of Object.keys(state.env)) delete state.env[key];
   spies.verifyThemeOwnership.mockResolvedValue(true);
   spies.nextTicket.mockResolvedValue(1);
@@ -374,5 +388,62 @@ describe("stopping a Live Preview", () => {
     );
     expect(spies.forgetEditorSync).not.toHaveBeenCalled();
     expect(spies.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe("waking a Live Preview's container for an editor that is opening", () => {
+  beforeEach(() => {
+    state.kind = "cloudflare-sandbox";
+  });
+
+  it("wakes the caller's own preview, and does nothing else", async () => {
+    expect(await call(wakeThemePreviewServer, INPUT)).toMatchObject({
+      success: true,
+    });
+    await vi.waitFor(() => expect(spies.wake).toHaveBeenCalledTimes(1));
+    const stopped = (await call(stopThemePreviewServer, INPUT)) as Result & {
+      data: { previewId: string };
+    };
+    expect(spies.previewSession).toHaveBeenCalledWith(
+      state.env,
+      stopped.data.previewId,
+    );
+    expectNoSideEffects();
+  });
+
+  it("answers the same when the container cannot be woken", async () => {
+    spies.wake.mockRejectedValue(new Error("no room"));
+    expect(await call(wakeThemePreviewServer, INPUT)).toMatchObject({
+      success: true,
+    });
+  });
+
+  it("wakes nothing for a caller who is not signed in, or is not an administrator", async () => {
+    state.session = null;
+    expect(await refusalOf(wakeThemePreviewServer, INPUT)).toBe(
+      "AUTH_REQUIRED",
+    );
+    state.session = { user: { id: "user-1", role: "user" } };
+    expect(await refusalOf(wakeThemePreviewServer, INPUT)).toBe(
+      "ACCESS_DENIED",
+    );
+    expect(spies.previewSession).not.toHaveBeenCalled();
+  });
+
+  it("wakes nothing for a Theme the storefront does not have", async () => {
+    spies.verifyThemeOwnership.mockResolvedValue(false);
+    expect(await call(wakeThemePreviewServer, INPUT)).toMatchObject({
+      success: false,
+      error: "NOT_FOUND",
+    });
+    expect(spies.previewSession).not.toHaveBeenCalled();
+  });
+
+  it("has nothing to wake where previews run without containers", async () => {
+    state.kind = "local-sidecar";
+    expect(await call(wakeThemePreviewServer, INPUT)).toMatchObject({
+      success: true,
+    });
+    expect(spies.previewSession).not.toHaveBeenCalled();
   });
 });

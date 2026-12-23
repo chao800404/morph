@@ -36,6 +36,8 @@ export type PreviewSession = PreviewServerSession &
   Readonly<{
     closePreviewGrants(grantIds: readonly string[]): Promise<number>;
     getState(): Promise<{ status?: string }>;
+    /** Starts a stopped preview's container ahead of the start that follows. */
+    wake(): Promise<void>;
   }>;
 
 type ContainerNamespace = DurableObjectNamespace<PreviewContainer>;
@@ -81,6 +83,7 @@ function containerSession(
   });
   return {
     startWithPackages: (installKey) => stub.startWithPackages(installKey),
+    wake: () => stub.wake(),
     exec: (command: string, options?: object) => stub.exec(command, options),
     mkdir: (path, options) => stub.mkdir(path, options),
     writeFile: (path, content, options) =>

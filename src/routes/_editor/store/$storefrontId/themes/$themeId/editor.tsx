@@ -24,6 +24,7 @@ import {
 } from "../../../../-components/editor-route-search";
 import { storefrontThemeFileQueries } from "../../../../-queries/storefront-theme-files.queries";
 import { storefrontThemeQueries } from "../../../../-queries/storefront-theme.queries";
+import { wakeThemePreviewServer } from "@/server/storefront/storefront-theme-preview-server.serverFn";
 
 export const Route = createFileRoute(
   "/_editor/store/$storefrontId/themes/$themeId/editor",
@@ -33,7 +34,12 @@ export const Route = createFileRoute(
   // Keep the parent session guard on the server. On direct navigation send
   // VisualEditorPending immediately, then run the ordered reads in the browser.
   ssr: false,
-  loader: async ({ context, params }) => {
+  loader: async ({ context, params, cause }) => {
+    // Its container takes longest to come up, so it does not wait for the
+    // reads below. Not for a preload, nor when an open editor loads again.
+    if (cause === "enter") {
+      void wakeThemePreviewServer({ data: params }).catch(() => undefined);
+    }
     const detailQuery = storefrontThemeQueries.detail(
       params.storefrontId,
       params.themeId,

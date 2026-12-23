@@ -688,6 +688,7 @@ import {
   PREVIEW_HEARTBEAT_INTERVAL_MS,
   recordPreviewNavigation,
   previewHeartbeatExpiry,
+  recordPreviewHeartbeatCheck,
   recordPreviewPong,
   type PreviewHeartbeat,
 } from "./preview-heartbeat-watchdog";
@@ -11777,6 +11778,7 @@ export function VisualEditorShell({
       // so far rather than as last rendered: a new document's confirmed
       // ready (which also drops the ref at once, in the ready handler) or a
       // recovery may not have been rendered yet.
+      recordPreviewHeartbeatCheck(heartbeat, Date.now());
       const expiry = previewHeartbeatExpiry(heartbeat, Date.now(), {
         lifecycle: previewLifecycleDispatchedRef.current.state,
         frameKey: mountedPreviewFrameKeyRef.current,

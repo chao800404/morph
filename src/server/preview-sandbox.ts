@@ -160,6 +160,7 @@ export class PreviewSandbox extends Sandbox {
    * an RPC stub has every method until it is called.
    */
   async startWithPackages(_installKey: string): Promise<void> {}
+  async wake(): Promise<void> {}
 
   /**
    * A start request for this preview claims it (auto-retry v2, §3): from

@@ -364,6 +364,79 @@ describe("starting with the packages in place", () => {
   });
 });
 
+describe("waking a preview before its start is asked", () => {
+  /** A preview started before, whose container has since stopped. */
+  async function startedBefore() {
+    const made = setUp();
+    await made.records.write(KEY, record("snapshot-1"));
+    await made.object.startWithPackages(KEY);
+    await made.object.destroy();
+    made.container.starts.length = 0;
+    // The object itself may have been let go meanwhile.
+    return { ...made, object: made.make() };
+  }
+
+  it("starts the container with the packages its last start had, and does not wait for it", async () => {
+    const { object, container, waiting } = await startedBefore();
+    container.answer = () => new Promise<Ran>(() => undefined);
+    await object.wake();
+    await vi.waitFor(() => expect(container.starts).toHaveLength(1));
+    expect(container.starts[0]).toMatchObject({
+      containerSnapshot: { id: "snapshot-1" },
+    });
+    expect(waiting.length).toBeGreaterThan(0);
+  });
+
+  it("starts nothing for a preview that never started, or whose container runs", async () => {
+    const fresh = setUp();
+    await fresh.object.wake();
+    await Promise.all(fresh.waiting);
+    expect(fresh.container.starts).toHaveLength(0);
+
+    const { object, container, waiting } = await startedBefore();
+    await object.exec("true");
+    await object.wake();
+    await Promise.all(waiting);
+    expect(container.starts).toHaveLength(1);
+  });
+
+  it("is the start that follows, not one beside it", async () => {
+    const { object, container } = await startedBefore();
+    await object.wake();
+    await object.startWithPackages(KEY);
+    await object.wake();
+    expect(container.starts).toHaveLength(1);
+    expect(container.running).toBe(true);
+  });
+
+  it("gives way to a start with other packages", async () => {
+    const other = "c".repeat(64);
+    const { object, container, records } = await startedBefore();
+    await records.write(other, record("snapshot-2"));
+    await object.wake();
+    await object.startWithPackages(other);
+    expect(container.starts.at(-1)).toMatchObject({
+      containerSnapshot: { id: "snapshot-2" },
+    });
+    expect(container.running).toBe(true);
+    // Once a start has it, the container is that start's.
+    const starts = container.starts.length;
+    await object.startWithPackages(KEY);
+    expect(container.starts).toHaveLength(starts);
+  });
+
+  it("fails nobody when it cannot start, and the start asks again", async () => {
+    const { object, container, waiting } = await startedBefore();
+    container.refuse = () =>
+      "maximum number of running container instances exceeded";
+    await object.wake();
+    await Promise.all(waiting);
+    container.refuse = () => null;
+    await object.startWithPackages(KEY);
+    expect(container.running).toBe(true);
+  });
+});
+
 describe("a stop while the container is starting", () => {
   /** Holds every command until released, as a container still booting does. */
   const booting = (container: FakeContainer) => {
