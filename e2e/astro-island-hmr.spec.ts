@@ -101,7 +101,12 @@ async function hydratedFrame(page: Page): Promise<Frame> {
   await expect
     .poll(
       async () => {
-        frame = page.frame({ url: (url) => url.hostname === host });
+        frame = page.frame({
+          // Not the hidden frame the editor signs in through, on this host too.
+          url: (url) =>
+            url.hostname === host &&
+            !url.pathname.startsWith("/__morph/preview-auth/"),
+        });
         if (!frame) return false;
         return reactIslandHydrated(frame, "#island .counter").catch(() => false);
       },
