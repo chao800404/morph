@@ -260,17 +260,35 @@ describe("the Cloudflare Build Output of an Astro 7.5 build", () => {
   it("names Astro's own settings for the adapter's default bindings, before the generic refusal", async () => {
     await expect(
       collectNativeAstroArtifact(
-        built({ env: { ASSETS: { type: "assets" }, SESSION: { type: "kv" } } }),
-      ),
-    ).rejects.toThrow(/^ASTRO_SESSION_BINDING_UNSUPPORTED: .*session: false/);
-    await expect(
-      collectNativeAstroArtifact(
         built({ env: { ASSETS: { type: "assets" }, IMAGES: { type: "images" } } }),
       ),
     ).rejects.toThrow(/^ASTRO_IMAGES_BINDING_UNSUPPORTED: /);
+  });
+
+  it("declares the store Astro sessions need as the site's own KV, by the name the project gave it", async () => {
+    for (const name of ["SESSION", "VISITORS"]) {
+      const artifact = await collectNativeAstroArtifact(
+        built({ env: { ASSETS: { type: "assets" }, [name]: { type: "kv" } } }),
+      );
+      expect(artifact).toMatchObject({
+        metadata: { siteBindings: { bindings: [{ name, type: "kv" }] } },
+      });
+    }
+  });
+
+  it("keeps the Worker's own cache when the project turns it on, and no other cache setting", async () => {
+    const config = async (cache?: unknown) =>
+      JSON.parse(
+        await text(
+          await collectNativeAstroArtifact(built(cache ? { cache } : {})),
+          "runtime/server/wrangler.json",
+        ),
+      ) as Record<string, unknown>;
+    expect((await config({ enabled: true })).cache).toEqual({ enabled: true });
+    expect(await config({ enabled: false })).toEqual(await config());
     await expect(
-      collectNativeAstroArtifact(built({ cache: { enabled: true } })),
-    ).rejects.toThrow(/^ASTRO_WORKER_CACHE_UNSUPPORTED: /);
+      config({ enabled: true, crossVersionCache: true }),
+    ).rejects.toThrow(/^NATIVE_WRANGLER_SETTING_UNKNOWN: /);
   });
 
   it("refuses a second Worker, an entry the build did not write, and an output with both records", async () => {

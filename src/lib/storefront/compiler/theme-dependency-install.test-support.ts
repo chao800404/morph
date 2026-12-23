@@ -275,7 +275,8 @@ const START_WRANGLER = `{
   "name": "morph-theme-deps-start",
   "main": "@tanstack/react-start/server-entry",
   "compatibility_date": "2025-09-02",
-  "compatibility_flags": ["nodejs_compat"]
+  "compatibility_flags": ["nodejs_compat"],
+  "cache": { "enabled": true }
 }
 `;
 
@@ -300,6 +301,9 @@ const makeId = createServerFn().handler(async () => nanoid());
 
 export const Route = createFileRoute("/")({
   loader: () => makeId(),
+  headers: () => ({
+    "Cache-Control": "public, max-age=60, stale-while-revalidate=600",
+  }),
   component: Home,
 });
 

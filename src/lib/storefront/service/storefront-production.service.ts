@@ -358,15 +358,15 @@ function privateSameOriginResponse(response: Response): Response {
 }
 
 /**
- * What every Theme Worker response on a storefront host is sent with until
- * ISR ships: no shared cache, and no browser copy, may keep it.
+ * What every Theme Worker response on a storefront host is sent with: no
+ * shared cache, and no browser copy, may keep it.
  *
  * Core cannot tell from a Theme's answer whether it was personalised (a
  * session, a cart, a `Set-Cookie`) or which release it was rendered from, so
  * a Theme's own `Cache-Control` or CDN header could put one shopper's page,
- * or an old release's, in Cloudflare's edge for everyone. ISR will allow an
- * author's TTL again only for public GET and HEAD responses Core has
- * verified, keyed by storefront and release.
+ * or an old release's, in Cloudflare's edge for everyone. An author's TTL is
+ * honoured one step earlier, in the Theme Worker's own cache, which Core keys
+ * by release and content (theme-worker-page-cache.ts).
  */
 export const THEME_RESPONSE_CACHE_CONTROL = "private, no-store";
 
@@ -829,7 +829,7 @@ export class StorefrontProductionService {
     // any other the storefront sends. Its Set-Cookie may not carry a platform
     // credential's name, and Clear-Site-Data is stripped as in Live and Build
     // Preview so a Theme on the shared site cannot wipe CMS host-only cookies.
-    // Whatever the Theme said about caching, nothing may store it (until ISR).
+    // Whatever the Theme said about caching, nothing may store it past Core.
     return withThemeResponseCachePolicy(
       withoutClearSiteData(
         withoutPlatformCookies(isolateSvgResponse(runtimeResult.response)),

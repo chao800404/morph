@@ -107,6 +107,8 @@ export type CloudflareBuildOutputWorker = Readonly<{
   assetsBinding: string | null;
   /** `manifest.mainModule`, or null for a Worker with assets only. */
   mainModule: string | null;
+  /** Whether the Worker's own cache is on (`cache.enabled`). */
+  cachePages: boolean;
   /**
    * The Theme's own bindings and secrets, reduced (no resource id), and the
    * routing settings that were ignored.
@@ -200,12 +202,8 @@ export function checkCloudflareBuildOutputWorker(
         continue;
       }
       case "cache":
-        if (isRecord(value) && value.enabled === true) {
-          throw refusal(
-            "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
-            `${EMITTED_LABEL} turns on the Worker's own cache, which is not keyed by release, so a rollback could serve another release's pages. Remove "cache" from ${AUTHOR_CONFIG}.`,
-          );
-        }
+        // Kept: Core keys it by release and content
+        // (service/theme-worker-page-cache.ts).
         if (
           value !== undefined &&
           !(
@@ -403,6 +401,7 @@ export function checkCloudflareBuildOutputWorker(
     compatibilityFlags: flags as string[],
     assetsBinding,
     mainModule,
+    cachePages: isRecord(config.cache) && config.cache.enabled === true,
     siteBindings: declaration,
     notices:
       declaration.ignoredRoutingKeys.length > 0
@@ -616,7 +615,12 @@ export async function collectCloudflareBuildOutputArtifact(
 export function cloudflareBuildOutputWranglerConfig(
   worker: Pick<
     CloudflareBuildOutputWorker,
-    "name" | "mainModule" | "compatibilityDate" | "compatibilityFlags" | "assetsBinding"
+    | "name"
+    | "mainModule"
+    | "compatibilityDate"
+    | "compatibilityFlags"
+    | "assetsBinding"
+    | "cachePages"
   >,
 ): Record<string, unknown> {
   return {
@@ -628,5 +632,6 @@ export function cloudflareBuildOutputWranglerConfig(
       directory: "../client",
       ...(worker.assetsBinding ? { binding: worker.assetsBinding } : {}),
     },
+    ...(worker.cachePages ? { cache: { enabled: true } } : {}),
   };
 }

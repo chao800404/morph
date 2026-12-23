@@ -18,7 +18,7 @@
 |---|---|---|---|
 | 0 架構統一 | 已完成 | 規則、原始碼與內容的分工 | — |
 | 1 編輯功能 | 大部分完成 | 畫布選取、Inspector、Code 模式、版本歷史與還原、原始碼 ZIP 匯入、預覽畫布、閒置後自動重連 | 部分樣式還沒有對應控制；動態網址的頁面沒有各自的內容；預覽畫布 Overview 待核准 |
-| 2 建置與預覽 | 大部分完成 | 容器建置、固定版本的建置預覽、套件快照、增量上傳；速度見下表 | 更換套件與冷啟動待 staging 重測 |
+| 2 建置與預覽 | 大部分完成 | 容器建置、固定版本的建置預覽、套件快照、增量上傳；速度見下表 | 更換套件待 staging 重測 |
 | 3 發布與回滾 | 核心完成 | 不可變版本、一次切換、版本紀錄、回滾 | 顯示誰發布、改了什麼；清理舊的發布欄位 |
 | 4 正式網站運行 | 進行中 | 自訂網域、網站自帶資料庫／儲存／寄信／金鑰、商品與購物車 API | 正式環境上線；真實金流（目前只有手動付款；已決定最後做，金流商未定）；ISR；網域憑證的完整生命週期 |
 | 5 AI 寫程式助理 | 尚未開始 | 只有程式修改與建置的底層流程可沿用 | 對話介面、助理後端、修正流程、人工核准 |
@@ -36,23 +36,24 @@
 | 改一行程式碼 | 1–2 分鐘 | 88.9 秒 | 達標 |
 | 整站重新編譯，套件沒變 | 3 分鐘內 | 84.1 秒 | 達標 |
 | 更換套件 | 3 分鐘內 | 418 秒 | 未達標；#667 已合併，待重測 |
-| 冷啟動 | 60 秒內，新目標 30 秒 | 35.2–54.7 秒 | 60 秒達標；30 秒待 #668 部署後重測 |
+| 冷啟動 | 60 秒內，新目標 30 秒 | 24.8、26.9 秒 | 達標（#670） |
 
-冷啟動量五次，其餘各一次。
+冷啟動量兩次（2026-12-23），其餘各一次。預覽容器規格更新後的第一次開啟要重做快照，量到 45.9 秒。
 
 ### 框架支援
 
 Astro 與 TanStack Start 官方寫法在預覽與發布大多可用；編輯器的驗證最少。主要缺口：
 
-- Astro 圖片處理與 Session 的預設設定。
+- Astro 圖片處理的預設設定。
+- Astro Sessions：程式完成，staging 實測待做。
 - 靜態輸出加上 Cloudflare 套件與其他選項，且所有頁面都是靜態時。
-- ISR 與作者自訂的快取設定。
+- ISR（頁面快取）：程式完成，staging 實測待做。
 
 ### 接下來的順序
 
-1. staging 重測：更換套件、冷啟動、4 GiB 預覽容器。
+1. staging 重測：更換套件。
 2. 以守拙的詢價流程驗收通用能力。
-3. 頁面快取（ISR）與 Astro Session（設計已核准）。
+3. 頁面快取（ISR）與 Astro Session 的 staging 實測（程式已完成）。
 4. 圖片最佳化（先設計；Astro 與 CMS 圖片可以先做）。
 5. 通用頁面與區塊模板，第一個是表單（先設計）。
 
@@ -436,7 +437,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
     | SSR | 【已驗收（本機）】完整 Start 預覽與本機容器的公開店面跑過首頁、站內切頁、發布讀回與回滾（M1）。Cloudflare 實際環境未驗。 |
     | 選擇性 SSR（路由 `ssr: false`／`'data-only'`） | 【有實測】初次回應與瀏覽器接手後的行為已驗。尚未接到頁面設定與發布。 |
     | SSG | 【部分】原生建置能用封存的 CMS 內容產出指定頁面的 HTML（本機）。Theme 自帶建置設定的建置路徑在正式環境關閉（`MORPH_NATIVE_START_BUILD`，發布驗收通過前不開），所以商家把頁面設成 SSG 後的正式發布仍被擋。 |
-    | ISR | 【未打通】有設定與驗證規則，正式發布與定期更新未接。 |
+    | ISR | 【程式完成，staging 待驗】2026-12-23：作者照 Cloudflare 官方設定開啟，Core 以 release 與內容為鍵（`service/theme-worker-page-cache.ts`）。 |
     | CSR／全站 SPA | 【未驗收】個別路由的 `ssr: false` 有證據；全站 SPA 是另一條發布流程，未驗收。 |
 
   - **交付順序：**
@@ -742,7 +743,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 **使用者 2026-11-27 的決定：**
 
 - `crawlLinks: true` 照寫的用（選項 B）：平台驗證每一個產出的 HTML 頁面，若個人化路由（購物車、帳號、即時價格或庫存、session）被預先渲染，建置失敗，並指出頁面與改法。
-- ISR 完成之前，Core 預設把 Theme 的回應設為 `private, no-store`，並移除 CDN 快取標頭。
+- Core 送給訪客的 Theme 回應一律是 `private, no-store`，並移除 CDN 快取標頭；作者設定的頁面快取在 Theme Worker 前面生效（2026-12-23）。
 - SPA 模式暫緩；React Server Components 暫緩。
 
 **目標（使用者 2026-11-27）。** 在預覽、發布與編輯器中完整支援 TanStack Start 的所有渲染模式（SSR、streaming、selective SSR、SPA、SSG、ISR）；SPA 與 RSC 依上面暫緩。
@@ -945,7 +946,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 | `ssr` 函式、`defaultSsr` | `ssr()` 兩個分支皆 S（#511）；`defaultSsr` 未驗證 | `ssr()` S（#511）；`defaultSsr` 未驗證 | `ssr()` S（#511）；`defaultSsr` 或根路由 `ssr: false` 會停用 Hide（`theme-hide-capability.ts:1417`） |
 | SPA | R（`theme-sandbox-workspace.ts:1073`） | R | R |
 | SSG／預先渲染 | 未驗證 | R（`assertRenderingModeReady`，`storefront-theme.dal.ts:1367`）；Core 送出已就緒（本檔 SSG PR1、PR2） | 未驗證 |
-| ISR | 未驗證 | 未接線；Core 送出 `private, no-store`（#487） | 未驗證 |
+| ISR（`wrangler.jsonc` 的 `cache.enabled` 加上路由 `headers`） | 預覽不使用快取 | 本機建置與 Worker 執行；staging 待驗 | 不適用：快取的是發布後的頁面 |
 
 **Astro 渲染模式。** 2026-12-13 更新。下表以 #587 的 `d07f744` 在 Mac 本機容器的驗收為準。「發布」指本機公開店面。正式環境仍關閉，跨模式 Build Preview 尚未驗證。
 
@@ -957,7 +958,7 @@ GraphQL 保留為未來可選的讀取入口，不是統一 SDK 的前置條件�
 | 動態路由 `[slug]` | S | S | 依設計不可編輯（沒有 Document）：頁面清單顯示停用的「Pattern」列，可開原始碼 |
 | Client Islands | S：hydrate 並回應點擊 | S | S：island 旁的標題可編輯，編輯後 island 仍正常；island 的 HMR 未重跑 |
 | Server Islands | S：island 的請求取代 fallback | S：頁面 HTML 帶 fallback，`/_server-islands/*` 回 200 | P：旁邊的區塊可編輯；island 本身只能在 Code 修改（點擊會說明原因並開原始碼，不寫入） |
-| ISR 等效（快取標頭／route 快取規則） | 未驗證 | 未驗證 | 未驗證 |
+| ISR（`cacheCloudflare()`、`routeRules`、`Astro.cache`） | 預覽不使用快取 | S（Astro 7.4、7.5 本機建置與 Worker 執行，`theme-page-cache.build.test.ts`）；staging 待驗 | 不適用：快取的是發布後的頁面 |
 | Layout 預設 slot | — | — | 唯讀（W5 執行期記錄延後） |
 
 **驗收案例：部分降級。** 頁面含 Server Island 時，來源能獨立確認的區塊仍然可以編輯：本機容器已驗證（`d2-render-modes-d07f744`）。island 模組超過 Core 解析上限時仍整頁拒絕，尚未縮小到只影響 island。

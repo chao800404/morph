@@ -153,7 +153,7 @@ describe("official Astro fixtures, imported unchanged", () => {
 
   describe("KNOWN GAP: the adapter's own fixtures", () => {
     it.skipIf(!astroToolchainInstalled)(
-      "adapter-with-react builds with no Wrangler config, and is refused for the adapter's default SESSION",
+      "adapter-with-react builds with no Wrangler config, and is refused for the adapter's default image service",
       { timeout: 300_000 },
       async () => {
         const result = await new LocalViteThemeBuildRunner({
@@ -164,7 +164,7 @@ describe("official Astro fixtures, imported unchanged", () => {
           success: false,
           diagnosticsJson: { stage: "output-collection" },
           errorMessage: expect.stringMatching(
-            /^ASTRO_SESSION_BINDING_UNSUPPORTED: /,
+            /^ASTRO_IMAGES_BINDING_UNSUPPORTED: /,
           ),
         });
       },
@@ -183,7 +183,7 @@ describe("official Astro fixtures, imported unchanged", () => {
     });
 
     it.skipIf(!astroToolchainInstalled)(
-      "adapter-sessions builds, and is refused for its SESSION binding",
+      "adapter-sessions builds, and is refused for the adapter's default image service, not its sessions",
       { timeout: 300_000 },
       async () => {
         const result = await new LocalViteThemeBuildRunner({
@@ -194,7 +194,7 @@ describe("official Astro fixtures, imported unchanged", () => {
           success: false,
           diagnosticsJson: { stage: "output-collection" },
           errorMessage: expect.stringMatching(
-            /^ASTRO_SESSION_BINDING_UNSUPPORTED: /,
+            /^ASTRO_IMAGES_BINDING_UNSUPPORTED: /,
           ),
         });
       },

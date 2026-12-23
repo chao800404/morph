@@ -28,6 +28,11 @@ import {
   THEME_BUILD_MATCH_MODULE,
   themeBuildMatchModuleSource,
 } from "./theme-worker-build-match";
+import {
+  THEME_PAGE_CACHE_MODULE,
+  themePageCacheModuleSource,
+  themeWorkerEntryModule,
+} from "./theme-worker-page-cache";
 import type {
   ThemeWorkerDeployer,
   ThemeWorkerDeploymentFailureReason,
@@ -91,6 +96,8 @@ export type DirectUploadWorkerMetadata = Readonly<{
   keep_bindings: [];
   bindings: DirectUploadWorkerBinding[];
   observability?: { enabled: boolean };
+  /** Wrangler's `cache`, by the name the upload API gives it. */
+  cache_options?: { enabled: true };
   assets?: {
     jwt?: string;
     config: {
@@ -560,7 +567,9 @@ export function buildDirectUploadWorkerMetadata(
   );
 
   const metadata: DirectUploadWorkerMetadata = {
-    main_module: options.buildMatch ? THEME_BUILD_MATCH_MODULE : plan.mainModule,
+    main_module: options.buildMatch
+      ? THEME_BUILD_MATCH_MODULE
+      : themeWorkerEntryModule(plan),
     compatibility_date: plan.compatibilityDate,
     compatibility_flags: compatibilityFlags,
     keep_bindings: [],
@@ -568,6 +577,7 @@ export function buildDirectUploadWorkerMetadata(
     ...(plan.native
       ? { observability: { enabled: plan.native.observabilityEnabled } }
       : {}),
+    ...(plan.cachePages ? { cache_options: { enabled: true as const } } : {}),
     ...(includeAssets
       ? {
           assets: {
@@ -1000,6 +1010,19 @@ export class CloudflareDirectUploadThemeWorkerDeployer
         };
       }
       buildMatch = { themeBuildId: request.themeBuildId };
+    }
+
+    if (
+      request.plan.cachePages &&
+      request.plan.modules.some(
+        (module) => module.modulePath === THEME_PAGE_CACHE_MODULE,
+      )
+    ) {
+      return {
+        success: false,
+        reason: "DEPLOY_ERROR",
+        message: `The build wrote "${THEME_PAGE_CACHE_MODULE}", a path Morph reserves for its own Worker entry.`,
+      };
     }
 
     const secretNames = request.plan.site?.secretNames ?? [];
@@ -1645,10 +1668,20 @@ export class CloudflareDirectUploadThemeWorkerDeployer
       if (buildMatch) {
         form.set(
           THEME_BUILD_MATCH_MODULE,
-          new Blob([themeBuildMatchModuleSource(request.plan.mainModule)], {
+          new Blob(
+            [themeBuildMatchModuleSource(themeWorkerEntryModule(request.plan))],
+            { type: "application/javascript+module" },
+          ),
+          THEME_BUILD_MATCH_MODULE,
+        );
+      }
+      if (request.plan.cachePages) {
+        form.set(
+          THEME_PAGE_CACHE_MODULE,
+          new Blob([themePageCacheModuleSource(request.plan.mainModule)], {
             type: "application/javascript+module",
           }),
-          THEME_BUILD_MATCH_MODULE,
+          THEME_PAGE_CACHE_MODULE,
         );
       }
 

@@ -6,7 +6,9 @@ import {
   type ThemeWorkerDeploymentPlan,
   type ThemeWorkerDeploymentTarget,
 } from "./theme-worker-deployment-plan";
+import { buildDirectUploadWorkerMetadata } from "./cloudflare-direct-upload-theme-worker-deployer";
 import { wranglerDeployConfig } from "./sandbox-wrangler-theme-worker-deployer";
+import { THEME_PAGE_CACHE_MODULE } from "./theme-worker-page-cache";
 import { NATIVE_START_COMPILER_ID } from "../theme-framework/tanstack-start-native-build";
 import type { CanonicalThemeBuildManifest } from "../compiler/theme-build-artifact-store.types";
 import {
@@ -1435,5 +1437,47 @@ describe("the Wrangler key contract's admission boundary", () => {
         }
       }
     });
+  });
+});
+
+describe("a build that turns the Worker's own cache on", () => {
+  const planned = (target: ThemeWorkerDeploymentTarget, cache?: unknown) => {
+    const result = planThemeWorkerDeployment({
+      target,
+      storefrontId: "sf_1",
+      manifest: manifest(),
+      workerConfig: { ...REAL_WORKER_CONFIG, ...(cache ? { cache } : {}) },
+    });
+    if (!result.success) throw new Error(result.message);
+    return result.plan;
+  };
+
+  it("is deployed with it behind Morph's module, in production only", () => {
+    const plan = planned("production", { enabled: true });
+    expect(wranglerDeployConfig(plan)).toMatchObject({
+      main: THEME_PAGE_CACHE_MODULE,
+      cache: { enabled: true },
+    });
+    expect(
+      wranglerDeployConfig(plan, { themeBuildId: "bld_1" }).main,
+    ).toBe(THEME_BUILD_MATCH_MODULE);
+    expect(buildDirectUploadWorkerMetadata(plan).metadata).toMatchObject({
+      main_module: THEME_PAGE_CACHE_MODULE,
+      cache_options: { enabled: true },
+    });
+    expect(planned("build-preview", { enabled: true })).toEqual(
+      planned("build-preview"),
+    );
+  });
+
+  it("changes nothing for a build that does not", () => {
+    for (const cache of [undefined, { enabled: false }]) {
+      const plan = planned("production", cache);
+      expect(plan).not.toHaveProperty("cachePages");
+      expect(wranglerDeployConfig(plan)).not.toHaveProperty("cache");
+      expect(buildDirectUploadWorkerMetadata(plan).metadata).not.toHaveProperty(
+        "cache_options",
+      );
+    }
   });
 });

@@ -118,7 +118,7 @@ A2b（2026-10-09）把工具鏈的 `@astrojs/cloudflare` 升到 14.3.4（7.2.1�
 
 ### 0.3 【待決】產品選擇
 
-- 第一版不提供 Sessions：要求作者設定 `session: false`，還是等基礎設施對應提供每個商店自己的 KV（9.2）。
+- 【已解決 2026-12-23】第一版不提供 Sessions：要求作者設定 `session: false`，還是等基礎設施對應提供每個商店自己的 KV（9.2）。
 - 圖片：第一版要求 `imageService: "passthrough"` 或 `"compile"`，還是對應 Cloudflare Images。
 - ~~解析器在哪裡執行（3.1）~~ **已決定（2026-10-08，使用者）**，M1 量出放不進 Morph 主 Worker 之後：
   1. **首選：專用的解析器 Worker，經 service binding 呼叫。** 它是新的部署單位，部署需要使用者另外核准。
@@ -403,16 +403,15 @@ Morph 的產物格式、Build Preview、發布與回滾不分工具鏈。
 | `NATIVE_SECRET_UNMAPPED`／`NATIVE_VARS_UNMAPPED` | `env` 宣告了 secret／變數 |
 | `NATIVE_BINDING_NAME_CLASH` | assets 綁定的名稱以 `MORPH_` 開頭 |
 | `NATIVE_WRANGLER_ASSET_ROUTING` | `assets` 下的任何設定 |
-| `NATIVE_WRANGLER_SETTING_UNSUPPORTED` | 排程與佇列觸發、log 目的地（`observability` 只接受 `enabled`）、limits／placement／exports、`cache.enabled: true` |
+| `NATIVE_WRANGLER_SETTING_UNSUPPORTED` | 排程與佇列觸發、log 目的地（`observability` 只接受 `enabled`）、limits／placement／exports、`cache` 下 `enabled` 以外的欄位 |
 | `NATIVE_WRANGLER_SETTING_UNKNOWN` | Morph 沒有檢查過的 Worker 設定或 `settings`（fail closed） |
 | `NATIVE_DEPLOY_TARGET` | `accountId` |
 | `NATIVE_BUILD_OUTPUT_UNSUPPORTED` | 輸出的形狀 Morph 沒有檢查過（`manifest`、其他 Worker、preview 建置、未知的頂層鍵） |
 | `NATIVE_ARTIFACT_INCOMPLETE`／`NATIVE_ARTIFACT_AMBIGUOUS` | 輸出缺檔或不是預期的型別；或同時寫出 Build Output 與 `.wrangler/deploy/config.json` |
 
 7.5 工具鏈的專案若同時留著 `wrangler.jsonc`／`wrangler.json` 與 `cloudflare.config.ts`，不拒絕，建置附上
-`NATIVE_WRANGLER_CONFIG_IGNORED` 提示：那份 Wrangler 檔沒有人讀。`SESSION`、Images 綁定與 Worker 快取的
-既有拒絕（`ASTRO_SESSION_BINDING_UNSUPPORTED`、`ASTRO_IMAGES_BINDING_UNSUPPORTED`、
-`ASTRO_WORKER_CACHE_UNSUPPORTED`）兩套工具鏈都適用。
+`NATIVE_WRANGLER_CONFIG_IGNORED` 提示：那份 Wrangler 檔沒有人讀。Images 綁定的既有拒絕
+（`ASTRO_IMAGES_BINDING_UNSUPPORTED`）兩套工具鏈都適用。
 
 **驗收**：`e2e/astro-publish-acceptance.spec.ts` 的第二個案例以真實容器跑 7.5（自己的 `package.json`、
 `package-lock.json`、`cloudflare.config.ts`，沒有 Wrangler 檔）：建置、Build Preview、發布、本機 storefront 的
@@ -1109,7 +1108,7 @@ A3 的測試直接執行 `astro build` 與上面的函式，沒有經過 runner�
 | 產物          | `.wrangler/deploy/config.json` → Worker 設定 → `runtime/server`、`runtime/client`；manifest 與雜湊 | 只整理成功的建置；排除 `prerenderWorkerConfigPath` 指向的目錄；adapter 自動加入的綁定（5.2）；不能只看 `astro build` 的 exit code（4.3） |
 | Build Preview | 每個權杖一個隔離實例、只載入該 build 的產物、外連政策只回答自己的 `/_morph/content`                | 無                                                                                                                                       |
 | 發布          | 重用預覽過的 build、`buildContentCurrent`、`PUBLISH_BUILD_CONTENT_MISMATCH`、只有 Certified 能發布 | 無                                                                                                                                       |
-| 回滾          | release 指回舊 build，部署該 build 的產物                                                          | 拒絕產物 Worker 設定中的 `cache.enabled`（5.2）；Theme 程式自行使用的快取不在偵測範圍內                                                  |
+| 回滾          | release 指回舊 build，部署該 build 的產物                                                          | 頁面快取以 release 為鍵（5.2）；Theme 程式自行使用的 Cache API 不在範圍內                                                  |
 
 ### 5.1 包裝設定檔
 
@@ -1145,18 +1144,22 @@ Theme 程式碼中的行為不在這個範圍內。
 
 | 產物 Worker 設定中的欄位                                                              | 來源                                                                                                                                                                     | 現有部署規則的結果                                                                         | 設計（偵測方式：讀 `.wrangler/deploy/config.json` 指向的 Worker 設定）                                                                                                                                    |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kv_namespaces` 或 `previews.kv_namespaces` 含 `SESSION`（或 `sessionKVBindingName`） | Theme 沒有設定 `session: false`，也沒有指定其他 driver 時，adapter 自動加入                                                                                              | `planThemeWorkerDeployment` 以 `FORBIDDEN_BINDING` 拒絕，但要到 Build Preview 或發布才發現 | 建置時以 `ASTRO_SESSION_BINDING_UNSUPPORTED` 拒絕，訊息說明可在 `astro.config` 設定 `session: false`                                                                                                      |
+| `kv_namespaces` 或 `previews.kv_namespaces` 含 `SESSION`（或 `sessionKVBindingName`） | Theme 沒有設定 `session: false`，也沒有指定其他 driver 時，adapter 自動加入                                                                                              | `planThemeWorkerDeployment` 以 `FORBIDDEN_BINDING` 拒絕，但要到 Build Preview 或發布才發現 | **2026-12-23 起支援**：當成網站自己宣告的 KV，寫進建置的宣告，發布時由 Morph 建立並記住（見下方「Sessions」） |
 | `images` 或 `previews.images`（Images 綁定）                                          | adapter 的 `imageService` 為預設的 `"cloudflare-binding"`                                                                                                                | 不在禁止清單中，部署時被默默丟掉；之後執行期的圖片端點會失敗                               | 建置時以 `ASTRO_IMAGES_BINDING_UNSUPPORTED` 拒絕，訊息說明可改用 `imageService: "passthrough"` 或 `"compile"`。另外建議把 `images` 加入部署的禁止清單（部署規則的修改，另開 PR）                          |
-| `cache.enabled === true`                                                              | Astro 設定 `cache.provider: cacheCloudflare()`                                                                                                                           | 部署時被丟掉，`Astro.cache` 的實際效果未知                                                 | 建置時以 `ASTRO_WORKER_CACHE_UNSUPPORTED` 拒絕。ISR 快取由 Core 以 storefront 與 release 為鍵；這個設定開啟的是 Theme Worker 自己的 Workers Cache，鍵中沒有 release                                       |
+| `cache.enabled === true`                                                              | Astro 設定 `cache.provider: cacheCloudflare()`                                                                                                                           | 部署時被丟掉，`Astro.cache` 的實際效果未知                                                 | **2026-12-23 起支援**：設定保留，正式部署時開啟 Theme Worker 的快取，由 Core 以 release、build、內容發布與完整網址為鍵（見下方「頁面快取」） |
 | `prerenderWorkerConfigPath` 指向的目錄（`dist/server/.prerender/`）                   | adapter 的 workerd 預先渲染。Astro core 在預先渲染成功後自行刪除（`astro/dist/core/build/static-build.js:120`）；預先渲染失敗時會留下，內含包裝與完整的 prerender bundle | 共用的產物整理會把 server 目錄下的所有檔案都帶入                                           | 產物整理**不在失敗的建置上執行**。成功的建置在整理時仍然排除這個目錄，並主動驗證：任何檔案出現在 `runtime/server/.prerender/`、任何包裝標記、任何 `.morph/` 診斷檔，都讓驗證失敗；不依賴 Astro 自己的清理 |
 | `main: "entry.mjs"`、`no_bundle: true`、`rules`                                       | adapter                                                                                                                                                                  | 部署規劃把 server 目錄的每個檔案當作 module 上傳                                           | A5 在本機真實容器中確認：Build Preview 以部署用的同一份設定（`no_bundle`、`rules`）執行 `entry.mjs`，店面也能服務。另外補上 `ASSETS` 綁定（5.2.6）                                                                                                                                               |
 | `_headers`（client 資產）                                                             | Astro                                                                                                                                                                    | 在 `ASSET_EXCLUSIONS` 中，不會送出                                                         | 不拒絕；Theme 寫的回應標頭不生效。與 Start 相同，但 Astro 專案較常使用，所以在 Code 模式顯示診斷                                                                                                          |
 
-**快取規則的範圍。** `ASTRO_WORKER_CACHE_UNSUPPORTED` 只拒絕上表那一個設定欄位，**不代表 Morph 能找出 Theme
-所有自行使用快取的程式碼**。例如 Theme 程式直接呼叫 Cache API（`caches.default`、`caches.open`），或其他
-Astro 快取 provider，都不會被這條規則發現。這些情況下，回滾是否仍然只等於「換 build」，要由執行期的隔離
-（例如 Theme Worker 的快取範圍是否以 release 區分）來保證，列為 9.2 的待決事項。Start 也有同樣的問題，
-不是 Astro 特有的。
+**頁面快取（2026-12-23）。** Astro 官方的 `cacheCloudflare()`、`routeRules` 與 `Astro.cache.set()` 可以直接使用，
+Start 專案則在 `wrangler.jsonc` 寫 `cache.enabled`；`service/theme-worker-page-cache.ts` 說明 Morph 補上的三件事：
+
+- 快取鍵含 release、build、內容發布與完整網址，所以只發布內容會看到新內容，回滾也不會送出較新版本的頁面。
+- 帶有 cookie、`Authorization` 或 `Range` 的請求不使用快取，也不寫入。
+- 沒有寫快取標頭的回應標成 `no-store`（Cloudflare 預設會保留兩小時）。
+
+建置預覽與 Live Preview 不使用快取。訪客瀏覽器收到的仍是 `private, no-store`。Theme 程式直接呼叫 Cache API
+（`caches.default`、`caches.open`）不在此範圍：那份快取的鍵由 Theme 自己決定，回滾時不會隨 release 分開。
 
 **官方停用方式（【事實】R2 報告 §2.4）**：Astro 的設定 schema 接受 `session: false`，adapter 這時不加入
 `SESSION`；`imageService` 為 `"passthrough"` 或 `"compile"` 時，adapter 不要求正式環境的 `IMAGES`（`"compile"`
@@ -1165,8 +1168,17 @@ Astro 快取 provider，都不會被這條規則發現。這些情況下，回�
 仍然【待驗】的是 `"compile"` 的建置期圖片處理：R2 的 Theme 沒有使用 `<Image>` 或 `astro:assets`，這段沒有被執行到，
 A4 要用一個實際使用圖片的 fixture 確認。
 
-這兩項設定是作者要寫進自己 `astro.config` 的官方寫法，Morph 不在包裝檔中替作者覆寫。因此官方範例**原樣**
-匯入時會被拒絕，fixture 驗收（A4）把它記為 `KNOWN GAP`，直到 Sessions 有對應。
+這兩項設定是作者要寫進自己 `astro.config` 的官方寫法，Morph 不在包裝檔中替作者覆寫。沒有設定 `imageService`
+的官方範例**原樣**匯入時仍會因為圖片綁定被拒絕，fixture 驗收（A4）把它記為 `KNOWN GAP`。
+
+**Sessions（2026-12-23）。** Astro 的 `Astro.session` 可以直接使用，不需要設定。adapter 要求的 KV（`SESSION`，或
+`sessionKVBindingName` 指定的名稱）成為網站自己的資源，與作者在設定檔宣告的 KV 走同一條路：
+
+- 每個網站一個，發布時建立，之後的發布與回滾都使用同一個，所以 session 會留著。回滾只換網站程式，不還原訪客資料。
+- Live Preview 與建置預覽使用本機的暫存 KV，看不到正式訪客的資料。
+- 所有頁面都是靜態檔，或設定了 `session: false` 的網站，不會建立。其他網站即使沒用到 session 也會有一個空的 KV，
+  這是官方 adapter 的行為。
+- KV 在不同地區更新可能延遲約 60 秒或更久：適合表單進度與偏好，不適合庫存、付款或權限判斷。
 
 `native.verifyArtifact`：Worker 入口、client 資產、內容要求的預先渲染頁（沿用 `assertThemePrerenderArtifacts`；
 Astro 的輸出格式是 `about/index.html`，路徑對應依 4.3「路徑與內容鍵的對應」，在 A4 確認），加上上表的拒絕與
@@ -1201,7 +1213,7 @@ clientAssetsDirectory, routes }`，沒有 `previewEntry`。
   - 包裝設定檔與 A3 的 integration；
   - 匯入防護：Start 的 `nativeImportGuardPluginSource`，放行的套件是 Astro 工具鏈的直接依賴；
   - Start 的 module hook，見下方 inspector port；
-  - 產物整理前的 5.2 規則，頂層與 `previews` 都讀：`ASTRO_SESSION_BINDING_UNSUPPORTED`、`ASTRO_IMAGES_BINDING_UNSUPPORTED`、`ASTRO_WORKER_CACHE_UNSUPPORTED`；
+  - 產物整理前的 5.2 規則，頂層與 `previews` 都讀：`ASTRO_IMAGES_BINDING_UNSUPPORTED`；
   - 產物中出現 `.prerender/`、包裝標記或 `.morph/` 紀錄，以 `NATIVE_PRERENDER_SHIM_LEAKED` 拒絕。
 - materializer：
   - Astro 一律是原生建置，Start 的路由與 `morph.theme.json` 規則不套用；
@@ -1241,7 +1253,7 @@ clientAssetsDirectory, routes }`，沒有 `previewEntry`。
   - 封存內容與 `dependent`；
   - 不讀內容時是 `independent`；
   - 沒有封存內容時以 `NATIVE_PRERENDER_CONTENT_UNAVAILABLE` 失敗；
-  - adapter 預設設定以 `ASTRO_SESSION_BINDING_UNSUPPORTED` 拒絕；
+  - adapter 預設設定以 `ASTRO_IMAGES_BINDING_UNSUPPORTED` 拒絕（2026-12-23 前是 `ASTRO_SESSION_BINDING_UNSUPPORTED`）；
   - 未核准的套件（`zod`，工具鏈中裝了但不是直接依賴）以 `UNAPPROVED_DEPENDENCY` 拒絕；
   - 沒有開關時在任何工作區之前拒絕；
   - `trailingSlash: "always"`。
@@ -1310,8 +1322,8 @@ clientAssetsDirectory, routes }`，沒有 `previewEntry`。
 | fixture                         | 第一個拒絕它的關卡                                                                 | 拿掉這一關之後（只在探測中，fixture 不改；不是測試）                                                                                                                                            |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cloudflare 範本                 | materializer：`PUBLIC_FILE_REFUSED`，`public/.assetsignore` 是點開頭的檔案         | 建置時找不到 `@astrojs/mdx`：不在工具鏈中，`@astrojs/sitemap`、`@astrojs/rss` 也是。另外它固定 Astro 5.16.9 與 adapter 12.6.12，`wrangler.json` 的 `main` 是舊版的 `./dist/_worker.js/index.js` |
-| `adapter-sessions`              | 真實建置成功，產物以 `ASTRO_SESSION_BINDING_UNSUPPORTED` 拒絕                      | —                                                                                                                                                                                               |
-| `adapter-with-react`            | materializer：`NATIVE_WRANGLER_CONFIG`，沒有 Wrangler 設定，Morph 目前要求一定要有 | 補一份最小的 `wrangler.jsonc` 後，以 `ASTRO_SESSION_BINDING_UNSUPPORTED` 拒絕（adapter 的預設值）                                                                                               |
+| `adapter-sessions`              | 真實建置成功，產物以 `ASTRO_IMAGES_BINDING_UNSUPPORTED` 拒絕                      | —                                                                                                                                                                                               |
+| `adapter-with-react`            | materializer：`NATIVE_WRANGLER_CONFIG`，沒有 Wrangler 設定，Morph 目前要求一定要有 | 補一份最小的 `wrangler.jsonc` 後，以 `ASTRO_IMAGES_BINDING_UNSUPPORTED` 拒絕（adapter 的預設值）                                                                                               |
 | `adapter-compile-image-service` | materializer：`NATIVE_WRANGLER_CONFIG`                                             | 補 `wrangler.jsonc` 後仍然失敗，Astro 回報 `no-image-metadata`                                                                                                                                  |
 
 最後一列的原因：圖片放在 `src/content/blog/post/`，Morph 的原始碼版本只在 `public/` 存二進位檔，這張圖存不進去。探測中把它當文字傳入就損壞了；工具鏈中有 sharp。所以 `imageService: "compile"` 的建置期圖片處理仍然未驗。這不是 adapter 的問題，是 Morph 的檔案模型還不能存放 `src/` 下的圖片。
@@ -1322,7 +1334,7 @@ clientAssetsDirectory, routes }`，沒有 `previewEntry`。
 2. `src/` 下的二進位檔（Astro 的圖片管線）存不進原始碼版本；**已處理，入口已開，真實容器驗收通過（5.2.5）**
 3. Cloudflare 官方範本附的 `public/.assetsignore` 被 `public/` 規則拒絕；
 4. 常見的官方 integration（mdx、sitemap、rss）不在 Astro 工具鏈中；
-5. adapter 預設的 `SESSION`（已知，5.2）；**已決定（2026-10-09，使用者）：維持建置時拒絕，以 `session: false` 作為明確的替代方案（5.2.6）**。
+5. adapter 預設的 `SESSION`（已知，5.2）；**已決定（2026-10-09，使用者）：維持建置時拒絕，以 `session: false` 作為明確的替代方案（5.2.6）**。**2026-12-23 起已支援（5.2「Sessions」）。**
 
 ### 5.2.4 缺口 1：Wrangler 設定可省略（2026-10-09，使用者審閱過邊界）
 
@@ -1464,7 +1476,7 @@ clientAssetsDirectory, routes }`，沒有 `previewEntry`。
 - 建置：`ThemeBuildService.requestPreviewBuild` 從網站紀錄讀框架，凍結進 build 紀錄（`framework`、工具鏈、hash 格式 2），之後每一步都讀 build 紀錄。原本可由呼叫端傳入的 `framework` 選項已移除，網站紀錄是唯一來源。不認得的值在建立 build 之前就以 `THEME_FRAMEWORK_UNKNOWN` 拒絕。`astro` 是否能建置，仍由 materializer 與 runner 依 `MORPH_ASTRO_THEMES` 判斷，關閉時以 `THEME_FRAMEWORK_UNAVAILABLE` 失敗、不執行。
 - Live Preview：編輯器 context 帶出網站的 `framework`，Live Preview 依它啟動。這是修正：原本沒有呼叫端傳入框架，Astro 網站的 Live Preview 會被當成 Start 啟動。現在在任何工作區或容器之前就以 `THEME_FRAMEWORK_UNAVAILABLE` 拒絕，直到 A6。
 
-**`SESSION`**（使用者決定：維持建置時拒絕，並給出改法）：adapter 預設的 `SESSION` KV 綁定仍以 `ASTRO_SESSION_BINDING_UNSUPPORTED` 在建置時拒絕，訊息說明在 `astro.config` 設定 `session: false`。這就是 A5 閘門所說的「明確的替代方案」。基礎設施對應（每個網站一個 KV namespace）是之後的工作，需要另外核准建立 Cloudflare 資源。
+**`SESSION`**（**已於 2026-12-23 支援，見 5.2「Sessions」**；以下是當時的決定：維持建置時拒絕，並給出改法）：adapter 預設的 `SESSION` KV 綁定仍以 `ASTRO_SESSION_BINDING_UNSUPPORTED` 在建置時拒絕，訊息說明在 `astro.config` 設定 `session: false`。這就是 A5 閘門所說的「明確的替代方案」。基礎設施對應（每個網站一個 KV namespace）是之後的工作，需要另外核准建立 Cloudflare 資源。
 
 **驗收中發現並修正：`ASSETS` 綁定。** Morph 為 Theme Worker 組出的設定（`wranglerDeployConfig`，Build Preview 與正式部署共用）沒有靜態資產綁定。Start 的 entry 不用它，但 Astro 的 entry 對所有它不處理的路徑都呼叫 `env.ASSETS.fetch`，所以不存在的頁面回 500 而不是 404，正式部署後也會一樣。修正：
 
@@ -1506,8 +1518,8 @@ G0 的五項：
 - 發布：工具列建置，以及發布時必須先建置所觸發的建置，都封存它所服務的那份草稿；發布重用 build 的條件
   （`resolvePublishBuildPlan` 的 `buildContentCurrent`）與伺服器端的 `PUBLISH_BUILD_CONTENT_MISMATCH` 都不改。
   Astro 不會有另一條發布路徑。
-- 回滾不改。拒絕 `cache.enabled`（5.2）是為了讓回滾仍然只等於「換 build」；Theme 程式自行使用的快取不在
-  這條規則的範圍內（見 5.2「快取規則的範圍」）。
+- 回滾不改，仍然只等於「換 build」：頁面快取的鍵含 release（見 5.2「頁面快取」），Theme 程式自行使用的
+  Cache API 不在範圍內。
 - 建置來源紀錄包含工具鏈快照與當時的認證狀態。Unverified 組合產生的 build 不能升格為 release。
 
 ## 6. Live Preview 行為
@@ -1694,7 +1706,7 @@ A6 分三個 PR：A6a 本機啟動、A6b bridge 的整頁模式與編輯器、A6
 | inspector（除錯 port）              | 開啟（Run A 為 9230）；建置時預先渲染的 preview server 也開（R2 報告 §4） | 預覽：`inspectorPort: false`；建置：不覆寫作者設定，依 7.2 處理          | 預覽 Run B 通過（沒有警告）；容器中實際的監聽 socket 未列出；建置見 7.2      |
 | 遠端綁定                            | 綁定設定 `remote: true` 時連到 Cloudflare                                 | 預覽：`remoteBindings: false`；建置：沙箱沒有網路，也沒有憑證            | **未驗證**實際效果                                                           |
 | `SESSION` KV、`IMAGES` 綁定自動加入 | 預設啟用，log 印出「Enabling … binding」                                  | 預覽：Worker 不給任何綁定（與 Start 相同）；建置：產物規則拒絕（5.2）    | 預覽中綁定是否仍出現在 `env`，**未驗證**；建置產物中確實存在（已讀產物確認） |
-| Workers Cache（`cache.enabled`）    | `cacheCloudflare()` 時開啟                                                | 建置拒絕這個設定欄位（5.2）；Theme 程式自行使用的快取不在範圍內          | 只讀了產物，沒有執行                                                         |
+| Workers Cache（`cache.enabled`）    | `cacheCloudflare()` 時開啟                                                | 正式部署開啟，由 Core 以 release 為鍵（5.2）          | 只讀了產物，沒有執行                                                         |
 | 開發工具列                          | dev 預設開啟                                                              | 預覽：`devToolbar: { enabled: false }`                                   | spike 設定為關閉；開啟時的網路行為未調查                                     |
 | 遙測                                | Astro CLI 會傳送匿名遙測                                                  | 預覽與建置設定 `ASTRO_TELEMETRY_DISABLED=1`                              | 沒有網路時是否會拖慢啟動，未驗證                                             |
 | `.env`／`.dev.vars`                 | `loadWranglerEnv` 從專案根目錄讀取                                        | 工作區不放這些檔案（2.3）                                                | 讀取的確切檔案清單**未驗證**                                                 |
@@ -1953,7 +1965,7 @@ Live Preview，可能做完才發現 Astro 的預先渲染沒辦法安全地讀�
 
 ### 9.2 未決事項（需要決定）
 
-- 第一版的 Sessions：不提供，要求作者設定 `session: false`（R2 已確認這樣能建置）；或等基礎設施對應，或先為每個商店
+- 【已解決 2026-12-23，見 5.2「Sessions」】第一版的 Sessions：不提供，要求作者設定 `session: false`（R2 已確認這樣能建置）；或等基礎設施對應，或先為每個商店
   提供一個 Morph 擁有的 KV namespace。在提供之前，官方範例原樣匯入無法建置。
 - 第一版的圖片：要求 `imageService: "passthrough"` 或 `"compile"`，或對應 Cloudflare Images。
 - Theme 程式自行使用的快取（Cache API 等）在回滾後的行為：要不要在執行期以 release 隔離 Theme Worker 的快取

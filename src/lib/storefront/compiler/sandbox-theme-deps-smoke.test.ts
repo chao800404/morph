@@ -169,7 +169,7 @@ async function serveBuiltWorker(
       `for i in $(seq 1 90); do curl -fsS -m 2 -o /dev/null ${origin}${paths[0]} 2>/dev/null && break; sleep 1; done`,
       ...paths.map(
         (path) =>
-          `echo "status=$(curl -sS -m 10 -o ${root}/body -w "%{http_code}" ${origin}${path}) path=${path}"; cat ${root}/body; echo`,
+          `echo "status=$(curl -sS -m 10 -o ${root}/body -w "%{http_code}" -D ${root}/head ${origin}${path}) path=${path}"; grep -i "^cache-control" ${root}/head; cat ${root}/body; echo`,
       ),
       `echo ---; tail -n 30 ${root}/dev.log`,
     ].join("\n"),
@@ -527,6 +527,17 @@ describe.skipIf(!IMAGE)("a TanStack Start Theme's own packages in the Sandbox im
     });
     expect(served.stdout, served.stderr).toContain("status=200 path=/");
     expect(served.stdout).toContain(START_DEPS_MARKER);
+    // The page's own caching, and the switch for it in the project's
+    // wrangler.jsonc, both as TanStack Start and Cloudflare document them.
+    expect(served.stdout).toMatch(
+      /cache-control: public, max-age=60, stale-while-revalidate=600/i,
+    );
+    const config = result.artifacts.find(
+      (file) => file.path === "runtime/server/wrangler.json",
+    )!;
+    expect(JSON.parse(text(await config.read())).cache).toEqual({
+      enabled: true,
+    });
   }, 600_000);
 
   it("previews on the archived set, in a container without a network", async () => {

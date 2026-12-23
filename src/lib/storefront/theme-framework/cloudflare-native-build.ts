@@ -476,6 +476,9 @@ const WRANGLER_KEY_TABLE: Readonly<
   assets: { author: KEEP, emitted: KEEP },
   vars: { author: KEEP, emitted: KEEP },
   observability: { author: KEEP, emitted: KEEP },
+  // The Worker's own cache, which Morph keys by release and content
+  // (service/theme-worker-page-cache.ts).
+  cache: { author: KEEP, emitted: KEEP },
   workers_dev: { author: OVERRIDE, emitted: OVERRIDE },
   preview_urls: { author: OVERRIDE, emitted: OVERRIDE },
   no_bundle: { author: UNSUPPORTED_MODULE_RULES, emitted: DEFAULT },
@@ -1009,6 +1012,25 @@ function checkKeptKey(
           `observability.${field}`,
           "Morph deploys only the Wrangler settings it has checked, so a new or misspelled setting is refused rather than dropped",
           `Remove "observability.${field}"`,
+        );
+      }
+      return null;
+    }
+    case "cache": {
+      if (!isPlainObject(value)) return invalidType(file, key, "an object");
+      for (const [field, inner] of Object.entries(value)) {
+        if (field === "enabled") {
+          if (typeof inner !== "boolean") {
+            return invalidType(file, "cache.enabled", "true or false");
+          }
+          continue;
+        }
+        return contractRefusal(
+          "NATIVE_WRANGLER_SETTING_UNSUPPORTED",
+          file,
+          `cache.${field}`,
+          "Morph keeps a release's cached pages apart from every other release's, so only turning the cache on or off is the project's",
+          `Remove "cache.${field}"; only cache.enabled is kept`,
         );
       }
       return null;
