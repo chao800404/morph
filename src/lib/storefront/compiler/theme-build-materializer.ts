@@ -322,7 +322,21 @@ export function normalizeRevisionSnapshot(
         "MISSING_START_ROUTER: TanStack Start Theme requires src/router.tsx exporting getRouter().",
       );
     }
-    const packageDiagnostics = validateThemeStartPackageContract(sortedFiles);
+    // A project that installs its own packages is held to its lockfile, which
+    // the plan has judged; the pins below are the toolchain's, for a Theme
+    // that is linked to it.
+    const ownPackages = native
+      ? planThemeDependencyInstall(
+          sortedFiles,
+          options.toolchain?.framework === framework.id
+            ? options.toolchain
+            : selectThemeToolchain(framework.id, sortedFiles),
+        )
+      : null;
+    const packageDiagnostics =
+      ownPackages?.ok && ownPackages.install
+        ? []
+        : validateThemeStartPackageContract(sortedFiles);
     if (packageDiagnostics.length > 0) {
       // Pins an earlier Starter wrote are moved by the Starter upgrade, not
       // by hand: say so after the mismatches themselves.
@@ -330,7 +344,7 @@ export function normalizeRevisionSnapshot(
         ? ` Apply the Starter upgrade (Starter ${STOREFRONT_STARTER_TEMPLATE_VERSION}) in the editor before building again: package.json still has toolchain versions an earlier Starter wrote.`
         : "";
       throw new Error(
-        `INVALID_START_PACKAGE: ${packageDiagnostics.join("; ")}${upgrade}`,
+        `INVALID_START_PACKAGE: ${packageDiagnostics.join("; ")}${upgrade}${ownPackages?.ok && ownPackages.install === null && ownPackages.notUsed ? ` To build with this project's own packages instead: ${ownPackages.notUsed.message}` : ""}`,
       );
     }
   }

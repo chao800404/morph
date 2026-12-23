@@ -76,6 +76,7 @@ import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
   editedLockfile,
   memoryDependencyArchiveStore,
+  startDependencyFixtureFiles,
   themeDependencyFixtureFiles,
 } from "./theme-dependency-install.test-support";
 
@@ -673,6 +674,83 @@ describe("CloudflareSandboxVitePreviewServer", () => {
     expect(
       JSON.parse(harness.written.get("/workspace/.morph-preview-content.json")!),
     ).toMatchObject({ contentTicket: 3, previewInstance: instance });
+  });
+
+  describe("a TanStack Start Theme that brings its own packages (theme-dependency-install.ts)", () => {
+    const start = themeToolchainForFramework("tanstack-start");
+    const files = startDependencyFixtureFiles();
+    const planned = planThemeDependencyInstall(files, start);
+    if (!planned.ok || !planned.install) throw new Error("fixture does not install");
+    const install = planned.install;
+    const input = {
+      files,
+      entry: "src/routes/index.tsx",
+      nativeStartBuild: true,
+      previewRuntime: "start" as const,
+      previewContent: { templates: {}, pages: {}, contentTicket: 1 },
+    };
+    const holdingPackages = (harness: Harness) => {
+      const ownExec = harness.session.exec.bind(harness.session);
+      (harness.session as { exec: typeof ownExec }).exec = async (command) =>
+        command.includes(install.root)
+          ? {
+              success: true,
+              exitCode: 0,
+              stdout: command.includes(".morph-installed") ? install.installKey : "",
+              stderr: "",
+            }
+          : ownExec(command);
+    };
+    const written = (harness: Harness, suffix: string) =>
+      [...harness.written.entries()].find(([file]) => file.endsWith(suffix))?.[1] ?? "";
+    const viteCommand = (root: string) =>
+      `${root}/node_modules/.bin/vite --config .morph/vite.preview.config.ts --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`;
+
+    it("runs its own Vite on the installed set, which its imports are admitted from", async () => {
+      const harness = createSession("ready");
+      holdingPackages(harness);
+      const result = await startWith(harness, input, {
+        dependencyArchiveStore: memoryDependencyArchiveStore(),
+      });
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(harness.commands).toContain(viteCommand(install.root));
+      expect(harness.links.get("/workspace/node_modules")).toBe(
+        `${install.root}/node_modules`,
+      );
+      const config = written(harness, ".morph/vite.preview.config.ts");
+      expect(config).toContain('"zustand"');
+      expect(config).toContain('"nanoid"');
+      // Vite may serve the packages it runs on, and no other set's.
+      expect(config).toContain(`${install.root}/node_modules`);
+      expect(config).not.toContain(start.root);
+    });
+
+    it("runs on the toolchain, as before, and says why, where the lockfile cannot be used", async () => {
+      const harness = createSession("ready");
+      const result = await startWith(harness, {
+        ...input,
+        files: startDependencyFixtureFiles({ lockfile: null }),
+      });
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(harness.commands).toContain(viteCommand(start.root));
+      expect(result.logs.join("\n")).toContain("THEME_DEPS_LOCKFILE_MISSING");
+    });
+
+    it("runs on the toolchain without its own Vite config: Morph's build installs nothing", async () => {
+      const harness = createSession("ready");
+      const result = await startWith(harness, {
+        ...input,
+        files: files.filter(
+          (file) => file.path !== "vite.config.ts" && file.path !== "wrangler.jsonc",
+        ),
+      });
+      expect(result.ok, !result.ok ? result.errorMessage : "").toBe(true);
+      expect(
+        harness.commands.some((command) =>
+          command.startsWith(`${start.root}/node_modules/.bin/vite `),
+        ),
+      ).toBe(true);
+    });
   });
 
   describe("an Astro Theme that brings its own packages (theme-dependency-install.ts)", () => {

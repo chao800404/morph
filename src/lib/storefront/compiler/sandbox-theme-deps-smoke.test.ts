@@ -35,6 +35,7 @@ import {
   VALUE_DEFAULT,
   astroThemeFiles,
 } from "../theme-framework/astro-native-prerender.fixtures";
+import { planStartThemeWorkspace } from "../theme-framework/tanstack-start-native-preview";
 import { selectThemeToolchain } from "../theme-framework/theme-toolchain-selection";
 import {
   SANDBOX_PLATFORM_WRANGLER_BIN,
@@ -50,15 +51,19 @@ import {
   installThemeDependencies,
   prepareSandboxToolchain,
 } from "./sandbox-toolchain";
+import { DEFAULT_APPROVED_DEPENDENCIES } from "./sandbox-vite-theme-build-runner.types";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
 import type { ThemeBuildRunnerResult } from "./theme-build-runner.types";
 import { planThemeDependencyInstall } from "./theme-dependency-install";
 import {
+  START_DEPS_MARKER,
   THEME_DEPS_MARKER,
   THEME_DEPS_PROBE_PATH,
   memoryDependencyArchiveStore,
+  startDependencyFixtureFiles,
   themeDependencyFixtureFiles,
 } from "./theme-dependency-install.test-support";
+import { isBinaryWorkspaceFile } from "./theme-sandbox-workspace";
 
 const IMAGE = process.env.MORPH_SANDBOX_SMOKE_IMAGE ?? "";
 const NAME_PREFIX =
@@ -106,6 +111,71 @@ const text = (value: unknown) =>
       : new TextDecoder().decode(
           (value as { content: Uint8Array | string }).content as Uint8Array,
         );
+
+/**
+ * Starts a build's Worker in `session`, on the platform's own Wrangler with
+ * the config a Build Preview generates, and prints each path's status and
+ * body, then the end of the server's log.
+ */
+async function serveBuiltWorker(
+  session: CloudflareSandboxSession,
+  result: Extract<ThemeBuildRunnerResult, { success: true }>,
+  options: Readonly<{ root: string; port: number; paths: readonly string[] }>,
+) {
+  const { root, port, paths } = options;
+  const config = result.artifacts.find(
+    (file) => file.path === "runtime/server/wrangler.json",
+  )!;
+  const workerConfig = JSON.parse(text(await config.read()));
+  const planned = planThemeWorkerDeployment({
+    target: "build-preview",
+    storefrontId: "store",
+    manifest: {
+      runtime: {
+        workerEntry: `runtime/server/${workerConfig.main}`,
+        clientAssetsDirectory: "runtime/client",
+      },
+      files: result.artifacts.map((file) => ({
+        path: file.path,
+        size: 1,
+        sha256: "0".repeat(64),
+      })),
+    },
+    workerConfig,
+  } as unknown as Parameters<typeof planThemeWorkerDeployment>[0]);
+  if (!planned.success) throw new Error(JSON.stringify(planned));
+  for (const [files, directory] of [
+    [planned.plan.modules.map((m) => [m.artifactPath, m.modulePath] as const), "server"],
+    [planned.plan.assets.map((a) => [a.artifactPath, a.servedPath] as const), "client"],
+  ] as const) {
+    for (const [artifactPath, relative] of files) {
+      const file = result.artifacts.find((entry) => entry.path === artifactPath)!;
+      const target = `${root}/${directory}/${relative.replace(/^\/+/, "")}`;
+      await session.mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true });
+      const body = await file.read();
+      const bytes =
+        typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body as Uint8Array);
+      await session.writeFile(target, bytes.toString("base64"), { encoding: "base64" });
+    }
+  }
+  await session.writeFile(
+    `${root}/server/wrangler.json`,
+    `${JSON.stringify(wranglerDeployConfig(planned.plan), null, 2)}\n`,
+  );
+  const origin = `http://127.0.0.1:${port}`;
+  return session.exec(
+    [
+      `(${SANDBOX_PLATFORM_WRANGLER_BIN} dev --config ${root}/server/wrangler.json --ip 127.0.0.1 --port ${port} --show-interactive-dev-session=false > ${root}/dev.log 2>&1 &)`,
+      `for i in $(seq 1 90); do curl -fsS -m 2 -o /dev/null ${origin}${paths[0]} 2>/dev/null && break; sleep 1; done`,
+      ...paths.map(
+        (path) =>
+          `echo "status=$(curl -sS -m 10 -o ${root}/body -w "%{http_code}" ${origin}${path}) path=${path}"; cat ${root}/body; echo`,
+      ),
+      `echo ---; tail -n 30 ${root}/dev.log`,
+    ].join("\n"),
+    { cwd: "/", env: { WRANGLER_SEND_METRICS: "false", HOME: "/tmp" }, timeoutMs: 180_000 },
+  );
+}
 
 describe.skipIf(!IMAGE)("a Theme's own packages in the Sandbox image", () => {
   let result: ThemeBuildRunnerResult;
@@ -364,60 +434,158 @@ export default defineConfig({
 
   it("runs that Worker on the platform's Wrangler, from the config a Build Preview generates", async () => {
     if (!result?.success) throw new Error("no build to run");
-    const config = result.artifacts.find(
-      (file) => file.path === "runtime/server/wrangler.json",
-    )!;
-    const planned = planThemeWorkerDeployment({
-      target: "build-preview",
-      storefrontId: "store",
-      manifest: {
-        runtime: {
-          workerEntry: "runtime/server/entry.mjs",
-          clientAssetsDirectory: "runtime/client",
-        },
-        files: result.artifacts.map((file) => ({
-          path: file.path,
-          size: 1,
-          sha256: "0".repeat(64),
-        })),
-      },
-      workerConfig: JSON.parse(text(await config.read())),
-    } as unknown as Parameters<typeof planThemeWorkerDeployment>[0]);
-    if (!planned.success) throw new Error(JSON.stringify(planned));
-
-    const session = owned[0]!;
-    const root = "/tmp/morph-a75-worker";
-    for (const [files, directory] of [
-      [planned.plan.modules.map((m) => [m.artifactPath, m.modulePath] as const), "server"],
-      [planned.plan.assets.map((a) => [a.artifactPath, a.servedPath] as const), "client"],
-    ] as const) {
-      for (const [artifactPath, relative] of files) {
-        const file = result.artifacts.find((entry) => entry.path === artifactPath)!;
-        const target = `${root}/${directory}/${relative.replace(/^\/+/, "")}`;
-        await session.mkdir(target.slice(0, target.lastIndexOf("/")), { recursive: true });
-        const body = await file.read();
-        const bytes =
-          typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body as Uint8Array);
-        await session.writeFile(target, bytes.toString("base64"), { encoding: "base64" });
-      }
-    }
-    await session.writeFile(
-      `${root}/server/wrangler.json`,
-      `${JSON.stringify(wranglerDeployConfig(planned.plan), null, 2)}\n`,
-    );
-    const served = await session.exec(
-      [
-        `(${SANDBOX_PLATFORM_WRANGLER_BIN} dev --config ${root}/server/wrangler.json --ip 127.0.0.1 --port 8791 --show-interactive-dev-session=false > ${root}/dev.log 2>&1 &)`,
-        "for i in $(seq 1 90); do curl -fsS -m 2 -o /dev/null http://127.0.0.1:8791/plain/ 2>/dev/null && break; sleep 1; done",
-        'echo "ssr=$(curl -sS -m 10 -o /tmp/morph-a75-ssr.html -w "%{http_code}" http://127.0.0.1:8791/ssr)"',
-        'echo "plain=$(curl -sS -m 10 http://127.0.0.1:8791/plain/)"',
-        "echo ssr-body=$(cat /tmp/morph-a75-ssr.html)",
-        `echo ---; tail -n 30 ${root}/dev.log`,
-      ].join("\n"),
-      { cwd: "/", env: { WRANGLER_SEND_METRICS: "false", HOME: "/tmp" }, timeoutMs: 180_000 },
-    );
-    expect(served.stdout, served.stderr).toContain("ssr=200");
+    const served = await serveBuiltWorker(owned[0]!, result, {
+      root: "/tmp/morph-a75-worker",
+      port: 8791,
+      paths: ["/plain/", "/ssr"],
+    });
+    expect(served.stdout, served.stderr).toContain("status=200 path=/ssr");
     expect(served.stdout).toContain("A3-PLAIN-PAGE");
     expect(served.stdout).toContain(VALUE_DEFAULT);
   }, 300_000);
+});
+
+/**
+ * A TanStack Start project with its own Vite config and its own packages, in
+ * the same image: the runner's `npm ci` and `vite build`, the built Worker on
+ * the platform's Wrangler, and its Live Preview workspace in a container
+ * without a network, on the set the build archived. The page renders with a
+ * hook of a package the toolchain does not hold and with an id a server
+ * function makes with another, so a second React, a package left out of the
+ * server bundle, or one the import guard refuses all fail here.
+ */
+describe.skipIf(!IMAGE)("a TanStack Start Theme's own packages in the Sandbox image", () => {
+  const START = themeToolchainForFramework("tanstack-start");
+  const files = startDependencyFixtureFiles();
+  const archive = memoryDependencyArchiveStore();
+  const owned: CloudflareSandboxSession[] = [];
+  let result: ThemeBuildRunnerResult;
+  const planned = planThemeDependencyInstall(files, START);
+  if (!planned.ok || !planned.install) throw new Error("fixture does not install");
+  const install = planned.install;
+
+  afterAll(async () => {
+    for (const session of owned) await session.destroy().catch(() => {});
+  });
+
+  it("builds with the lockfile's packages", async () => {
+    const docker = dockerSandboxProvider({ image: IMAGE, namePrefix: `${NAME_PREFIX}-start` });
+    const runner = new CloudflareSandboxViteThemeBuildRunner({
+      sandboxBinding: {},
+      maxDurationMs: 600_000,
+      dependencyArchiveStore: archive,
+      sandboxProvider: {
+        async getSandbox(binding, id) {
+          const session = await docker.getSandbox(binding, id);
+          owned.push(session);
+          return { ...session, destroy: async () => {} };
+        },
+      },
+    });
+    result = await runner.run(
+      materializeThemeBuildInput({
+        build: {
+          id: "0b1c2d3e-0000-4000-8000-0000005747a7",
+          storefrontId: "store",
+          themeId: "theme",
+          sourceRevisionId: "rev",
+          status: "queued",
+          inputHash: null,
+          compilerId: null,
+          compilerVersion: null,
+          contentPublicationId: null,
+          framework: "tanstack-start",
+          inputHashFormat: 2,
+          toolchainId: START.id,
+        } as StorefrontThemeBuildDTO,
+        revision: {
+          id: "rev",
+          storefrontId: "store",
+          themeId: "theme",
+          revisionNumber: 1,
+          snapshot: files,
+        } as unknown as StorefrontThemeRevisionDTO,
+        nativeStartBuild: true,
+      }),
+    );
+    if (!result.success) {
+      throw new Error(
+        `${result.errorMessage}\n${(result.logs ?? []).map((line) => line.message).join("\n").slice(-4000)}`,
+      );
+    }
+    expect((result.logs ?? []).map((line) => line.message).join("\n")).toContain(
+      "Theme packages installed",
+    );
+  }, 1_200_000);
+
+  it("serves a page that renders with them, on the platform's Wrangler", async () => {
+    if (!result?.success) throw new Error("no build to run");
+    const served = await serveBuiltWorker(owned[0]!, result, {
+      root: "/tmp/morph-start-worker",
+      port: 8792,
+      paths: ["/"],
+    });
+    expect(served.stdout, served.stderr).toContain("status=200 path=/");
+    expect(served.stdout).toContain(START_DEPS_MARKER);
+  }, 600_000);
+
+  it("previews on the archived set, in a container without a network", async () => {
+    const offline = dockerSandboxProvider({
+      image: IMAGE,
+      namePrefix: `${NAME_PREFIX}-start-offline`,
+      runArgs: ["--network", "none"],
+    });
+    const session = await offline.getSandbox({}, "preview");
+    owned.push(session);
+    const lines: string[] = [];
+    const addLog = (_level: string, message: string) => void lines.push(message);
+    expect(
+      await prepareSandboxToolchain(session, START, addLog, { link: false }),
+    ).toEqual({ ok: true });
+    expect(
+      await installThemeDependencies(session, install, {
+        install: false,
+        store: archive,
+        addLog,
+      }),
+    ).toEqual({ ok: true, source: "archive" });
+
+    const plan = planStartThemeWorkspace({
+      files,
+      entry: "src/routes/index.tsx",
+      buildId: "start-deps-preview",
+      approvedDependencies: new Set(DEFAULT_APPROVED_DEPENDENCIES),
+      allowedPackages: install.packageNames,
+      mode: "preview-server",
+      previewRuntime: "start",
+      previewContent: { templates: {}, pages: {} } as never,
+      toolchainRoot: install.root,
+      nativeStartBuild: true,
+    });
+    if (!plan.ok || !plan.devServer) throw new Error(JSON.stringify(plan));
+    for (const file of plan.workspaceFiles) {
+      if (isBinaryWorkspaceFile(file)) continue;
+      await session.mkdir(file.path.slice(0, file.path.lastIndexOf("/")), { recursive: true });
+      await session.writeFile(file.path, file.content);
+    }
+    const served = await session.exec(
+      [
+        `(${install.root}/node_modules/.bin/vite --config ${plan.devServer.configPath} --host 127.0.0.1 --port 5173 --strictPort > /tmp/preview.log 2>&1 &)`,
+        "for i in $(seq 1 90); do curl -fsS -m 20 -o /tmp/page.html http://127.0.0.1:5173/ 2>/dev/null && break; sleep 1; done",
+        "cat /tmp/page.html",
+        // The browser's half: the page's component, which Start serves as a
+        // module split off the route's, and the package it names as Vite
+        // serves it.
+        "curl -sS -m 30 http://127.0.0.1:5173/src/routes/index.tsx > /tmp/route.js",
+        `split=$(grep -oE '/src/routes/index[.]tsx[?]tsr-split=[^"]*' /tmp/route.js | head -1)`,
+        'curl -sS -m 30 "http://127.0.0.1:5173$split" > /tmp/split.js',
+        `dep=$(grep -oE '"/[^"]*zustand[^"]*"' /tmp/split.js | head -1 | tr -d '"')`,
+        `echo "split=$split dep=$dep status=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' "http://127.0.0.1:5173$dep")"`,
+        "echo ---; tail -n 40 /tmp/preview.log",
+      ].join("\n"),
+      { cwd: "/workspace", env: { ...plan.devServer.env, HOME: "/tmp", WRANGLER_SEND_METRICS: "false" }, timeoutMs: 300_000 },
+    );
+    expect(served.stdout, served.stderr).toContain(START_DEPS_MARKER);
+    expect(served.stdout).toMatch(/dep=\/\S*zustand\S* status=200/);
+  }, 900_000);
 });

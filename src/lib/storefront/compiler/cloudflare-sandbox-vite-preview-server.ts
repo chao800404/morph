@@ -52,7 +52,9 @@ import {
   planThemeDependencyInstall,
   THEME_DEPENDENCY_PREVIEW_STAGE,
   THEME_DEPENDENCY_ROOT,
+  type ThemeDependencyPlan,
 } from "./theme-dependency-install";
+import { previewsWithOwnStartConfig } from "../theme-framework/tanstack-start-native-preview";
 import {
   materializeThemeSandboxWorkspace,
   unplannedWorkspaceFiles,
@@ -2592,13 +2594,19 @@ export class CloudflareSandboxVitePreviewServer {
     // A Theme that brings its lockfile runs on the packages it installs, the
     // set its build made (theme-dependency-install.ts). Decided from the
     // source alone, before any container is asked for.
-    const dependencyPlan = planThemeDependencyInstall(
-      input.files.filter(
-        (file): file is Extract<typeof file, { content: string }> =>
-          !isBinaryWorkspaceFile(file),
-      ),
-      toolchain,
-    );
+    // A Start Theme previewed with Morph's configuration runs on Morph's
+    // packages, as its build does.
+    const dependencyPlan: ThemeDependencyPlan =
+      framework.id === "tanstack-start" &&
+      !previewsWithOwnStartConfig(input.files, input.nativeStartBuild === true)
+        ? { ok: true, install: null }
+        : planThemeDependencyInstall(
+            input.files.filter(
+              (file): file is Extract<typeof file, { content: string }> =>
+                !isBinaryWorkspaceFile(file),
+            ),
+            toolchain,
+          );
     if (!dependencyPlan.ok) {
       return {
         ok: false,
@@ -2608,6 +2616,11 @@ export class CloudflareSandboxVitePreviewServer {
       };
     }
     const dependencyInstall = dependencyPlan.install;
+    if (!dependencyInstall && dependencyPlan.notUsed) {
+      addLog(
+        `The Theme's own packages are not installed; it runs on Morph's. ${dependencyPlan.notUsed.message}`,
+      );
+    }
     // Where the workspace's packages are: the Theme's own set, or the
     // toolchain.
     const packagesRoot = dependencyInstall?.root ?? toolchain.root;
@@ -4313,7 +4326,7 @@ export class CloudflareSandboxVitePreviewServer {
         launchedDevServer?.kind === "astro-dev"
           ? `${packagesRoot}/node_modules/.bin/astro dev --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT}`
           : launchedDevServer?.kind === "vite-dev"
-            ? `${toolchain.root}/node_modules/.bin/vite --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`
+            ? `${packagesRoot}/node_modules/.bin/vite --config ${launchedDevServer.configPath} --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`
             : `${toolchain.root}/node_modules/.bin/vite --config ${prepared.workspaceRoot}/vite.config.ts --host 0.0.0.0 --port ${THEME_PREVIEW_SERVER_PORT} --strictPort`;
       // The route manifest's capture hook, for a launch whose Vite runs
       // Start's route generator and whose plan laid the hook out

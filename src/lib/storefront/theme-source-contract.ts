@@ -8,7 +8,10 @@ import {
   deriveThemeRouteSections,
   type ThemeRouteSection,
 } from "./compiler/theme-route-sections";
-import { validateThemeStartPackageContract } from "./compiler/theme-start-toolchain";
+import {
+  isThemeStartConfigPath,
+  validateThemeStartPackageContract,
+} from "./compiler/theme-start-toolchain";
 import { listThemeSectionEntries } from "./theme-section-convention";
 
 /** Bump when the source contract derivation rules change. */
@@ -165,13 +168,21 @@ function deriveRouter(
     return null;
   }
 
-  const packageDiagnostics = validateThemeStartPackageContract(
-    files.flatMap((file) =>
-      typeof file.content === "string"
-        ? [{ path: normalizePath(file.path), content: file.content }]
-        : [],
-    ),
-  );
+  // A project with its own Vite config and lockfile is held to that lockfile,
+  // which its build judges (compiler/theme-dependency-install.ts), not to the
+  // toolchain's pins.
+  const paths = files.map((file) => normalizePath(file.path));
+  const ownPackages =
+    paths.includes("package-lock.json") && paths.some(isThemeStartConfigPath);
+  const packageDiagnostics = ownPackages
+    ? []
+    : validateThemeStartPackageContract(
+        files.flatMap((file) =>
+          typeof file.content === "string"
+            ? [{ path: normalizePath(file.path), content: file.content }]
+            : [],
+        ),
+      );
   diagnostics.push(...packageDiagnostics.map((message) => `package.json: ${message}`));
   return {
     framework: "tanstack-start",

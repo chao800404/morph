@@ -39,6 +39,7 @@ import {
 import {
   editedLockfile,
   memoryDependencyArchiveStore,
+  startDependencyFixtureFiles,
   themeDependencyFixtureFiles,
 } from "./theme-dependency-install.test-support";
 
@@ -1583,7 +1584,10 @@ describe("the Theme's own root scripts", () => {
 describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
   const BUILD_ID = "0b1c2d3e-0000-4000-8000-00000000d3e5";
 
-  function input(files = themeDependencyFixtureFiles()) {
+  function input(
+    files = themeDependencyFixtureFiles(),
+    framework: "astro" | "tanstack-start" = "astro",
+  ) {
     return materializeThemeBuildInput({
       build: {
         id: BUILD_ID,
@@ -1595,9 +1599,9 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
         compilerId: null,
         compilerVersion: null,
         contentPublicationId: null,
-        framework: "astro",
+        framework,
         inputHashFormat: 2,
-        toolchainId: ASTRO.id,
+        toolchainId: themeToolchainForFramework(framework).id,
       } as StorefrontThemeBuildDTO,
       revision: {
         id: "rev",
@@ -1607,11 +1611,13 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
         snapshot: files,
       } as unknown as StorefrontThemeRevisionDTO,
       astroThemes: true,
+      nativeStartBuild: true,
     });
   }
 
   async function run(
     options: {
+      framework?: "astro" | "tanstack-start";
       files?: { path: string; content: string }[];
       dependencyArchiveStore?: ThemeDependencyArchiveStore;
       deadlineMs?: number;
@@ -1634,7 +1640,7 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
         const toolchain = answerToolchainCommand(command);
         if (toolchain) return toolchain;
         // The build itself: stop there, the commands before it are the test.
-        if (command.includes("/node_modules/.bin/astro ")) {
+        if (/\/node_modules\/\.bin\/(astro|vite) /.test(command)) {
           return { success: false, exitCode: 1, stdout: "", stderr: "stopped by the test" };
         }
         return { success: true, exitCode: 0, stdout: "", stderr: "" };
@@ -1664,7 +1670,7 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
         ? { deadlineMs: options.deadlineMs }
         : {}),
     });
-    const result = await runner.run(input(options.files));
+    const result = await runner.run(input(options.files, options.framework));
     return { result, calls, ids, destroyed };
   }
 
@@ -1756,6 +1762,42 @@ describe("the Sandbox runner's build of a Theme with its own lockfile", () => {
     // Never linked to the image's toolchain, and never built with its binary.
     expect(order.some((command) => command.includes(`ln -s ${ASTRO.root}/node_modules`))).toBe(false);
     expect(order.some((command) => command.startsWith(`${ASTRO.root}/node_modules/.bin/astro`))).toBe(false);
+  });
+
+  it("builds a TanStack Start Theme with its own packages and their Vite", async () => {
+    const start = themeToolchainForFramework("tanstack-start");
+    const { calls } = await run({
+      files: startDependencyFixtureFiles(),
+      framework: "tanstack-start",
+    });
+    const order = calls.map((call) => call.command);
+    const at = (pattern: RegExp) => order.findIndex((command) => pattern.test(command));
+    const installed = at(/\bnpm ci\b/);
+    const linked = at(new RegExp(`ln -s ${THEME_BUILD_DEPENDENCY_ROOT}/node_modules /workspace/node_modules`));
+    const built = at(new RegExp(`${THEME_BUILD_DEPENDENCY_ROOT}/node_modules/\\.bin/vite build `));
+    expect(installed).toBeGreaterThanOrEqual(0);
+    expect(linked).toBeGreaterThan(installed);
+    expect(built).toBeGreaterThan(linked);
+    expect(order.some((command) => command.includes(`${start.root}/node_modules/.bin/vite`))).toBe(false);
+  });
+
+  it("builds a Start Theme whose lockfile cannot be used on the toolchain, as before, and says why when that fails", async () => {
+    const start = themeToolchainForFramework("tanstack-start");
+    const { result, calls } = await run({
+      files: startDependencyFixtureFiles({ lockfile: null }),
+      framework: "tanstack-start",
+    });
+    const order = calls.map((call) => call.command);
+    expect(order.some((command) => /\bnpm ci\b/.test(command))).toBe(false);
+    expect(order.some((command) => command.includes(`${start.root}/node_modules/.bin/vite build `))).toBe(true);
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.errorMessage).toContain("stopped by the test");
+    expect(result.errorMessage).toContain("THEME_DEPS_LOCKFILE_MISSING");
+    expect(result.errorMessage).toContain("nanoid, zustand");
+    expect((result.logs ?? []).map((line) => line.message).join("\n")).toContain(
+      "THEME_DEPS_LOCKFILE_MISSING",
+    );
   });
 
   it("hands no command of the build a credential", async () => {

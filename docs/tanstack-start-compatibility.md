@@ -191,9 +191,10 @@ Cross-site editor iframe Lax cookies remain different from standalone preview.
    route-level selective SSR passes HTTP acceptance. Browser client-entry and
    selective-SSR acceptance are recorded separately below. Untested options
    do not automatically mean unsupported.
-5. **Package/config capability.** Packages are approved/fixed; build settings
-   platform-owned. Arbitrary npm installs, custom Vite config or Cloudflare
-   bindings are not a current native project-import promise.
+5. **Package/config capability.** A project with its own Vite config builds
+   with it, and with its own npm packages when it carries a
+   `package-lock.json` (see "A project's own npm packages"). A project without
+   a Vite config keeps the approved, fixed package set.
 6. **Preview data / external APIs.** HTTP/HTTPS egress is denied. Scoped APIs,
    allowlists and diagnostics remain work; do not remove this security policy.
 7. **Default switch.** Keep runtime opt-in until roadmap opening gates pass.
@@ -727,3 +728,34 @@ Installed Start 1.168.32, Router 1.170.18, Vite 7.3.5, Wrangler 4.146.0.
 - [Workers Streams API](https://developers.cloudflare.com/workers/runtime-apis/streams/): runtime streaming mechanism, not deployment acceptance evidence.
 
 See ROADMAP for cloud security/capacity gates. No deployment is part of this work.
+
+## A project's own npm packages (2026-12-23)
+
+A Start project installs its own packages when it has its own Vite config, a
+`package.json` and an npm `package-lock.json`, and its lockfile holds at least
+one package that the platform's toolchain does not. The mechanism is the one
+Astro Themes use (`docs/astro-theme-plan.md` 2.2.3): the build container runs
+`npm ci`, the result is archived, and Live Preview, which has no network,
+restores that archive. `theme-dependency-install.ts` decides, from the files
+alone.
+
+What the lockfile must satisfy:
+
+| Packages | Rule |
+| --- | --- |
+| `@tanstack/react-start`, `@tanstack/react-router`, `@tanstack/router-core`, `@tanstack/router-plugin`, `@cloudflare/vite-plugin`, `vite`, and `wrangler` when installed | Exactly the toolchain's version at the top level. Morph's build and preview wrap these |
+| `react`, `react-dom` | One copy each, of the same version. Any version: a second React breaks hooks |
+| Everything else | The author's choice, from the npm registry and with integrity |
+
+`package.json` may use ranges; the lockfile is what is installed. A project
+that installs its packages is not held to the exact versions the package
+contract otherwise asks for.
+
+When the lockfile cannot be used, the project is built on the toolchain's
+packages as before, and the build log says why. If that build then fails, the
+reason is part of its error, because an import of a missing package is the
+likely cause. A project whose lockfile adds nothing to the toolchain is linked
+to the toolchain and installs nothing.
+
+After a lockfile change, Live Preview answers `THEME_DEPS_NOT_INSTALLED` until
+one build has archived the new set; the editor offers that build.

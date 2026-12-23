@@ -231,3 +231,124 @@ export function memoryDependencyArchiveStore(): ThemeDependencyArchiveStore & {
     },
   };
 }
+
+/**
+ * A TanStack Start project that installs its own packages: the Start
+ * toolchain's set plus two packages the toolchain does not hold, one with
+ * React hooks a page renders with (`zustand`) and one only the server uses
+ * (`nanoid` 5; the toolchain has 3, inside another package). Its lockfile is
+ * committed beside this file, written by `npm install --package-lock-only`
+ * from the toolchain's own lockfile.
+ */
+const START_FIXTURE = join(
+  import.meta.dirname,
+  "__fixtures__/theme-deps-start",
+);
+
+export const START_DEPS_MANIFEST = readFileSync(
+  join(START_FIXTURE, "package.json"),
+  "utf8",
+);
+export const START_DEPS_LOCKFILE = readFileSync(
+  join(START_FIXTURE, "package-lock.json"),
+  "utf8",
+);
+
+/** What a rendered page holds when both packages resolved. */
+export const START_DEPS_MARKER = "start-deps-count-7-id-21";
+
+const START_VITE_CONFIG = `import { defineConfig } from "vite";
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [
+    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    tanstackStart(),
+    viteReact(),
+  ],
+});
+`;
+
+const START_WRANGLER = `{
+  "name": "morph-theme-deps-start",
+  "main": "@tanstack/react-start/server-entry",
+  "compatibility_date": "2025-09-02",
+  "compatibility_flags": ["nodejs_compat"]
+}
+`;
+
+const START_ROOT = `import type { ReactNode } from "react";
+import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
+
+export const Route = createRootRoute({
+  component: () => <Outlet />,
+  shellComponent: ({ children }: { children: ReactNode }) => (
+    <html lang="en"><head><HeadContent /></head><body>{children}<Scripts /></body></html>
+  ),
+});
+`;
+
+const START_PAGE = `import { createFileRoute } from "@tanstack/react-router";
+import { createServerFn } from "@tanstack/react-start";
+import { nanoid } from "nanoid";
+import { create } from "zustand";
+
+const useCount = create<{ count: number }>(() => ({ count: 7 }));
+const makeId = createServerFn().handler(async () => nanoid());
+
+export const Route = createFileRoute("/")({
+  loader: () => makeId(),
+  component: Home,
+});
+
+function Home() {
+  const id = Route.useLoaderData();
+  const count = useCount((state) => state.count);
+  return <p data-deps>{\`start-deps-count-\${count}-id-\${id.length}\`}</p>;
+}
+`;
+
+const START_ROUTER = `import { createRouter } from "@tanstack/react-router";
+import { routeTree } from "./routeTree.gen";
+
+export const getRouter = () => createRouter({ routeTree });
+`;
+
+export function startDependencyFixtureFiles(
+  overrides: Readonly<{ manifest?: string; lockfile?: string | null }> = {},
+): { path: string; content: string }[] {
+  return [
+    { path: "vite.config.ts", content: START_VITE_CONFIG },
+    { path: "wrangler.jsonc", content: START_WRANGLER },
+    { path: "package.json", content: overrides.manifest ?? START_DEPS_MANIFEST },
+    ...(overrides.lockfile === null
+      ? []
+      : [
+          {
+            path: "package-lock.json",
+            content: overrides.lockfile ?? START_DEPS_LOCKFILE,
+          },
+        ]),
+    { path: "src/router.tsx", content: START_ROUTER },
+    { path: "src/routes/__root.tsx", content: START_ROOT },
+    { path: "src/routes/index.tsx", content: START_PAGE },
+  ];
+}
+
+/** The Start fixture's two package files, each with one change made. */
+export function editedStartPackages(
+  edit: (
+    lock: { packages: Record<string, Record<string, any>> },
+    manifest: Record<string, any>,
+  ) => void,
+): { path: string; content: string }[] {
+  const lock = JSON.parse(START_DEPS_LOCKFILE);
+  const manifest = JSON.parse(START_DEPS_MANIFEST);
+  edit(lock, manifest);
+  return startDependencyFixtureFiles({
+    lockfile: `${JSON.stringify(lock, null, 2)}\n`,
+    manifest: `${JSON.stringify(manifest, null, 2)}\n`,
+  });
+}
