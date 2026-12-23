@@ -76,8 +76,8 @@ export function BorderRadiusInspectorModule({
   onRadiusPreview,
   onRadiusCommit,
 }: BorderRadiusInspectorModuleProps) {
-  const [borderWidthExpanded, setBorderWidthExpanded] = useState(false);
-  const [radiusExpanded, setRadiusExpanded] = useState(false);
+  const [borderWidthExpanded, setBorderWidthExpanded] = useState(true);
+  const [radiusExpanded, setRadiusExpanded] = useState(true);
 
   return (
     <InspectorModuleCard

@@ -111,9 +111,9 @@ it("restores only a reachable position on a verified same-page replacement", () 
   s.dispose();
 });
 it("uses committed zoom and page geometry for a stable device and a bounded visible frame", () => {
-  expect(frameBox("canvas", 848, 900, 0.5)).toBe(1600);
-  expect(frameBox("canvas", 848, 900, 2)).toBe(400);
-  expect(frameBox("device", 848, 900, 2)).toBe(900);
+  expect(frameBox("canvas", 816, 900, 0.5)).toBe(1600);
+  expect(frameBox("canvas", 816, 900, 2)).toBe(400);
+  expect(frameBox("device", 816, 900, 2)).toBe(900);
   expect(pinTop(pinAnchor(400, 3000), 30, 6000)).toBe(400);
   expect(pinTop(null, 30, 6000)).toBe(1800);
 });

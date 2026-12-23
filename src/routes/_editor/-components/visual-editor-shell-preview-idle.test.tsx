@@ -426,7 +426,7 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     await advanceWithHeartbeats(15_000);
     expect(paused()).toBe(true);
     expect(screen.queryAllByText(/Preview syncing\./)).toHaveLength(0);
-    expect(screen.getAllByText("預覽已暫停，恢復預覽後即可編輯內容。").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("The preview is paused. Resume it to edit content.").length).toBeGreaterThan(0);
     expect(document.querySelectorAll("iframe")).toHaveLength(1);
     expect(stopThemePreviewServer).not.toHaveBeenCalled();
 
@@ -682,7 +682,7 @@ describe("VisualEditorShell Live Preview idle protection", () => {
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    fireEvent.click(screen.getByRole("button", { name: "恢復預覽" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume preview" }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });

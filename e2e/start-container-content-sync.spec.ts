@@ -726,7 +726,7 @@ test.describe("Start preview content sync on the container transport", () => {
 
     const scope = themeScopeFromEditorPath(EDITOR_PATH!);
     const edited = `After route changes ${randomUUID().slice(0, 8)}`;
-    const sections = page.getByRole("button", { name: "區塊", exact: true });
+    const sections = page.getByRole("button", { name: "Sections", exact: true });
     if ((await sections.getAttribute("aria-pressed")) !== "true") await sections.click();
     await expect(page.getByRole("button", { name: "hero", exact: true }))
       .toBeEnabled({ timeout: 15_000 });

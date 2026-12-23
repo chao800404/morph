@@ -30,13 +30,13 @@ function clientLaneEditorPath(): string {
 test.describe("visual editor", () => {
   test("rail shortcuts preserve the Inspector and ignore page-search composition", async ({ page, browserName }) => {
     await openEditor(page);
-    const sections = page.getByRole("button", { name: "區塊", exact: true });
+    const sections = page.getByRole("button", { name: "Sections", exact: true });
     await expect(sections).toHaveAttribute("aria-pressed", "true");
     const inspector = page.locator("[data-editor-inspector-panel]");
     const original = await inspector.elementHandle();
     await sections.focus();
     await page.keyboard.press("Alt+a");
-    await expect(page.getByText("未連線", { exact: true })).toBeVisible();
+    await expect(page.getByText("Not connected", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Send prompt" })).toBeDisabled();
     await page.keyboard.press("Control+k");
     const input = page.getByRole("dialog").getByRole("combobox");
@@ -50,7 +50,7 @@ test.describe("visual editor", () => {
       await expect(input).toHaveValue("首頁");
       await page.keyboard.press("Alt+1");
       await page.keyboard.press("Control+b");
-      await expect(page.getByRole("button", { name: "AI 助理" , includeHidden: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("button", { name: "AI assistant" , includeHidden: true })).toHaveAttribute("aria-pressed", "true");
       await session?.send("Input.insertText", { text: "首頁" });
     } finally {
       await session?.detach();
@@ -60,7 +60,7 @@ test.describe("visual editor", () => {
     await page.keyboard.press("Alt+2");
     await expect(sections).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Control+b");
-    await expect(page.getByRole("button", { name: "展開左側面板" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Expand left panel" })).toBeVisible();
     await page.keyboard.press("Control+b");
     await expect(sections).toHaveAttribute("aria-pressed", "true");
     expect(await inspector.evaluate((node, previous) => node === previous, original)).toBe(true);
@@ -195,7 +195,7 @@ test.describe("visual editor", () => {
         .locator("[data-storefront-section-id]")
         .count();
 
-      await page.getByRole("button", { name: "區塊", exact: true }).click();
+      await page.getByRole("button", { name: "Sections", exact: true }).click();
       const addSection = page.getByRole("button", {
         name: "Add section",
         exact: true,

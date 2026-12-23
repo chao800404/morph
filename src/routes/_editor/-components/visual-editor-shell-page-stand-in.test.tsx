@@ -418,7 +418,7 @@ async function openContent() {
 const panel = () =>
   document.querySelector<HTMLElement>("[data-editor-inspector-panel]")!;
 const selectionShown = () =>
-  !panel().textContent?.includes("Select a component");
+  !panel().textContent?.includes("Select an element on the canvas");
 const inputWithValue = (value: string) =>
   Array.from(
     panel().querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(

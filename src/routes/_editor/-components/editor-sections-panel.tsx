@@ -1,7 +1,10 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
-import type { AstroPanelSection } from "@/lib/storefront/editor/astro-section-visibility";
+import {
+  ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
+  type AstroPanelSection,
+} from "@/lib/storefront/editor/astro-section-visibility";
 import { missingSectionComponentPath } from "@/lib/storefront/editor/preview-compile-failure";
 import {
   Collapsible,
@@ -313,6 +316,8 @@ type EditorSection =
 
 /** Shared empty tree; a new literal would defeat the identity checks below. */
 const NO_SECTIONS: EditorSection[] = [];
+const ASTRO_SECTIONS_NOT_ON_PAGE_HINT =
+  "Stored, but nothing on this page renders them. Add one to the page to show or hide it.";
 const NO_UNBOUND: readonly EditorUnboundSection[] = [];
 const NO_EDITABLE_NODES: readonly PreviewEditableNode[] = [];
 const NO_PENDING_PAGE_MUTATIONS: readonly PendingPageMutation[] = [];
@@ -968,6 +973,14 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
   onDeleteEditableNode,
 }: EditorSectionsPanelProps) {
   const structureOff = sectionsUnavailableForFramework;
+  // A section the page never renders has no working control: said once for
+  // all of them instead of a refused eye and the same reason on every row.
+  const astroSectionsOnPage = (astroSections ?? []).filter(
+    (section) => section.toggleUnavailable !== ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
+  );
+  const astroSectionsNotOnPage = (astroSections ?? []).filter(
+    (section) => section.toggleUnavailable === ASTRO_SECTION_NOT_ON_PAGE_MESSAGE,
+  );
   const onAddPage = structureOff ? undefined : onAddPageProp;
   const onDeletePage = structureOff ? undefined : onDeletePageProp;
   const onAddSection = structureOff ? undefined : onAddSectionProp;
@@ -1535,7 +1548,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
           <SidebarHeader className="h-[3.25rem] flex-row items-center gap-2 border-b px-3 py-0">
             <Layers3 className="size-4 shrink-0 text-muted-foreground" />
             <div className="flex min-w-0 flex-1 flex-col justify-center">
-              <h2 className="text-sm font-medium">{railPanel ? (railPanel === "pages" ? "頁面" : "區塊") : "Pages & Sections"}</h2>
+              <h2 className="text-sm font-medium">{railPanel ? (railPanel === "pages" ? "Pages" : "Sections") : "Pages & Sections"}</h2>
               {/*
                * Routine preview-sync status lives here, in a slot that is
                * always present at a fixed height, so a status appearing,
@@ -1574,7 +1587,9 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
             />
           ) : null}
 
-          <SidebarContent className="min-h-0 w-full">
+          {/* The scroll viewport sizes its content as a table, so one long row
+              pushed every row's badge past the panel's edge. */}
+          <SidebarContent className="min-h-0 w-full [&_[data-slot=scroll-area-viewport]>div]:block!">
           {railPanel !== "sections" && themeRoutes.length > 0 ? (
             <Collapsible open={pagesExpanded} onOpenChange={setPagesExpanded}>
               <SidebarGroup className="border-b border-solid p-2">
@@ -1749,7 +1764,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
               >
                 <CollapsibleTrigger asChild>
                   <Button variant="ghost" size="sm" className="w-full justify-start">
-                    <Code2 /> API 端點（{endpointRoutes.length}）· 僅限 Code
+                    <Code2 /> API endpoints ({endpointRoutes.length}) · Code only
                   </Button>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
@@ -1854,7 +1869,7 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                   </div>
                   {astroSections && astroSections.length > 0 ? (
                     <SidebarMenu aria-label="Page sections">
-                      {astroSections.map((section) => {
+                      {astroSectionsOnPage.map((section) => {
                         const reasonId = `astro-section-eye-reason-${section.id}`;
                         const unavailable = section.toggleUnavailable;
                         const label = section.enabled
@@ -1925,6 +1940,32 @@ export const EditorSectionsPanel = memo(function EditorSectionsPanel({
                           </SidebarMenuItem>
                         );
                       })}
+                      {astroSectionsNotOnPage.length > 0 ? (
+                        <SidebarMenuItem>
+                          <div
+                            data-astro-sections-not-on-page
+                            className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground"
+                            title={ASTRO_SECTIONS_NOT_ON_PAGE_HINT}
+                          >
+                            <EyeOff
+                              className="size-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 truncate">
+                              Not on this page:{" "}
+                              {astroSectionsNotOnPage
+                                .map((section) => section.label)
+                                .join(", ")}
+                            </span>
+                            <span className="sr-only">
+                              {ASTRO_SECTIONS_NOT_ON_PAGE_HINT}
+                            </span>
+                            <Badge variant="neutral" className="ml-auto">
+                              {astroSectionsNotOnPage.length}
+                            </Badge>
+                          </div>
+                        </SidebarMenuItem>
+                      ) : null}
                     </SidebarMenu>
                   ) : null}
                   {astroSectionNotice?.sectionId ? (

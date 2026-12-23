@@ -211,7 +211,7 @@ test("catalog routes render public products in the editor", async ({
   });
 
   await page.goto(editorAt("/products"), { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("heading", { name: "區塊", exact: true })).toBeVisible(
+  await expect(page.getByRole("heading", { name: "Sections", exact: true })).toBeVisible(
     { timeout: 45000 },
   );
   const preview = page.frameLocator("iframe").first();
@@ -258,7 +258,7 @@ test("catalog routes render public products in the editor", async ({
   await page.goto(editorAt(`/products/${handle}`), {
     waitUntil: "domcontentloaded",
   });
-  await expect(page.getByRole("heading", { name: "區塊", exact: true })).toBeVisible(
+  await expect(page.getByRole("heading", { name: "Sections", exact: true })).toBeVisible(
     { timeout: 45000 },
   );
   const detail = page.frameLocator("iframe").first();

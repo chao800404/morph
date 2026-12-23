@@ -11,12 +11,16 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import type { ThemeRouteRecord } from "@/lib/storefront/compiler/theme-route-registry";
-import { FileCode2, Search as SearchIcon } from "lucide-react";
+import {
+  ChevronDown,
+  FileCode2,
+  FileText,
+  Search as SearchIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 type EditorPagesSearchProps = {
   currentPath?: string;
-  siteName?: string;
   routes: readonly ThemeRouteRecord[];
   onPrefetchRoute?: (route: ThemeRouteRecord) => void;
   onOpenRoute?: (route: ThemeRouteRecord) => void;
@@ -25,7 +29,6 @@ type EditorPagesSearchProps = {
 export function EditorPagesSearch({
   routes,
   currentPath,
-  siteName,
   onPrefetchRoute,
   onOpenRoute,
 }: EditorPagesSearchProps) {
@@ -55,15 +58,17 @@ export function EditorPagesSearch({
         <Button
           variant="ghost"
           size="sm"
-          aria-label={"切換頁面 " + currentPath}
-          title="切換頁面 (Ctrl/⌘+K)"
+          aria-label={"Switch page " + currentPath}
+          title="Switch page (Ctrl/⌘+K)"
           onClick={() => setOpen(true)}
           className="min-w-0 max-w-full"
         >
-          <span className="truncate">
-            {siteName} › 頁面 › {currentPath}
-          </span>
-          ⌄
+          <FileText aria-hidden="true" />
+          <span className="truncate">{currentPath}</span>
+          <ChevronDown
+            className="size-3 text-muted-foreground"
+            aria-hidden="true"
+          />
         </Button>
       ) : (
         <div className="border-b border-dashed p-2">
@@ -87,10 +92,10 @@ export function EditorPagesSearch({
       <CommandDialog
         open={open}
         onOpenChange={setOpen}
-        title={currentPath ? "切換頁面" : "Search pages"}
+        title={currentPath ? "Switch page" : "Search pages"}
         description={
           currentPath
-            ? "依路徑或原始檔搜尋"
+            ? "Search by route or source file"
             : "Search Theme pages by route or source file"
         }
         showCloseButton={false}
@@ -99,15 +104,15 @@ export function EditorPagesSearch({
         <CommandInput
           placeholder={
             currentPath
-              ? "搜尋路徑或原始檔…"
+              ? "Search by route or source file…"
               : "Search pages by route or source file…"
           }
         />
         <CommandList className="max-h-[min(28rem,65vh)]">
           <CommandEmpty>
-            {currentPath ? "找不到符合的頁面" : "No matching pages"}
+            No matching pages
           </CommandEmpty>
-          <CommandGroup heading={currentPath ? "網站頁面" : "Theme pages"}>
+          <CommandGroup heading={currentPath ? "Site pages" : "Theme pages"}>
             {routes.map((route) => {
               const label = route.path === "/" ? "Home /" : route.path;
               return (

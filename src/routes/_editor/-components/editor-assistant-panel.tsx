@@ -5,7 +5,6 @@ import type { StorefrontThemeFileDTO } from "@/lib/storefront/dto/storefront-the
 import type { StorefrontThemeEditorDTO } from "@/lib/storefront/dto/storefront-theme.dto";
 import type { StorefrontThemeEditorSearch } from "@/lib/validations/storefront-theme";
 import { cn } from "@/lib/utils";
-import { Layers3 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { AstroDesignNotice } from "@/lib/storefront/editor/astro-design-focus";
 import { EditorAstroDesignNotice } from "./editor-astro-design-notice";
@@ -22,7 +21,9 @@ import {
   type InspectorListWriteStatus,
   type InspectorPropsChangeOptions,
 } from "./editor-style-inspector";
+import { EditorPageContentOverview } from "./editor-page-content-overview";
 import { resolveEditorTemplate } from "./editor-template";
+import { pageContentOverview } from "@/lib/storefront/editor/page-content-overview";
 import type { EditorSelectionDescriptor } from "@/lib/storefront/editor/selection-taxonomy";
 import type {
   TextPromotionOutcome,
@@ -35,6 +36,15 @@ import {
 } from "@/lib/storefront/editor/source-default-control";
 
 type EditorAssistantPanelProps = {
+  /**
+   * Stored sections nothing on the page renders, left out of the page's
+   * content list; null while which sections the page has is not known.
+   */
+  sectionsNotOnPage?: ReadonlySet<string> | null;
+  /** Sections the layout supplies to every page. */
+  sharedSectionIds?: ReadonlySet<string>;
+  /** Selects a section from that list; absent where only the canvas can. */
+  onSelectPageSection?: (sectionId: string) => void;
   /**
    * Raised when the editor discards unsaved content on the author's say-so.
    * The Inspector holds its own copy of what is being typed; a new value
@@ -300,6 +310,9 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   onJumpToCode,
   onTabChange,
   contentResetEpoch = 0,
+  sectionsNotOnPage,
+  sharedSectionIds,
+  onSelectPageSection,
   documentPresentationReady = true,
   documentPresentationEstablished,
   unpresentedSelection = false,
@@ -316,6 +329,13 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
   );
   const activeTemplate = resolveEditorTemplate(context, search);
   const sections = activeTemplate?.document.sections ?? [];
+  const pageOverview = useMemo(
+    () =>
+      sectionsNotOnPage === null
+        ? []
+        : pageContentOverview(sections, sectionsNotOnPage, sharedSectionIds),
+    [sections, sectionsNotOnPage, sharedSectionIds],
+  );
   const documentSection = sections.find(
     (section) => section.id === search.section,
   );
@@ -736,16 +756,10 @@ export const EditorAssistantPanel = memo(function EditorAssistantPanel({
         ) : astroDesignNotice ||
           astroContent ||
           (tab === "content" && collectionEntry) ? null : (
-          <div className="flex min-h-64 flex-col items-center justify-center px-6 py-10 text-center">
-            <div className="flex size-10 items-center justify-center rounded-lg border bg-background shadow-xs">
-              <Layers3 className="size-4 text-muted-foreground" />
-            </div>
-            <h3 className="mt-4 text-sm font-medium">Select a component</h3>
-            <p className="mt-1.5 max-w-64 text-xs leading-relaxed text-muted-foreground">
-              Click any component or section on the canvas to inspect and edit
-              its design properties.
-            </p>
-          </div>
+          <EditorPageContentOverview
+            sections={pageOverview}
+            onSelectSection={onSelectPageSection}
+          />
         )}
       </ScrollArea>
     </aside>

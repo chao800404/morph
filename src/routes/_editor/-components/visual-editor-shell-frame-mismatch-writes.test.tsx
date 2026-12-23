@@ -713,7 +713,7 @@ async function frameAheadOfEditor() {
 async function editorAheadOfFrame() {
   const harness = await settled(pageSearch("/b"));
   enableSelection();
-  openRailPanel("頁面");
+  openRailPanel("Pages");
   const row = await screen.findByTitle("Preview /c");
   act(() => row.click());
   await tick(0);
@@ -1565,7 +1565,7 @@ describe("undo and redo after a page switch", () => {
   }
   /** The page list's switch to /c, answered by the frame from /c. */
   async function switchToC() {
-    openRailPanel("頁面");
+    openRailPanel("Pages");
     const row = await screen.findByTitle("Preview /c");
     act(() => row.click());
     await tick(0);
@@ -1639,7 +1639,7 @@ describe("undo and redo after a page switch", () => {
       await switchToC();
       press("undo");
       await tick(400);
-      openRailPanel("頁面");
+      openRailPanel("Pages");
       const row = await screen.findByTitle("Preview /b");
       act(() => row.click());
       await tick(0);

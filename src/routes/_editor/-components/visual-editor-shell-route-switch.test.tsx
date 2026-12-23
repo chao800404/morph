@@ -176,7 +176,7 @@ const routePathsAsked = (harness: Harness) =>
   harness.asked.filter((next) => "routePath" in next).map((next) => next.routePath);
 
 async function clickPage(label: string) {
-  openRailPanel("頁面");
+  openRailPanel("Pages");
   const row = await screen.findByTitle(`Preview ${label}`);
   act(() => row.click());
 }

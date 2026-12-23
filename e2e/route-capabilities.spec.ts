@@ -34,7 +34,7 @@ export const Route = createFileRoute('/e2e-mixed')({ component: () => <main>Mixe
     // SidebarGroup is a div: use its explicit accessible label, not assumptions
     // about a native role that the shared primitive does not promise.
     await openPagesPanel(page);
-    await page.getByRole("button", { name: /API 端點/ }).click();
+    await page.getByRole("button", { name: /API endpoints/ }).click();
     const endpointList = page.locator('[aria-label="Theme endpoints"]');
     await expect(
       endpointList.getByRole("button", { name: "/e2e-endpoint", exact: true }),

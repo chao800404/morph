@@ -28,11 +28,11 @@ export function EditorAgentSidebar({
   ]);
   return (
     <aside
-      aria-label="AI 助理"
+      aria-label="AI assistant"
       className="flex h-full min-w-0 flex-col border-r bg-component"
     >
       <header className="flex items-center border-b p-2">
-        <h2 className="mr-auto text-sm font-medium">AI 助理</h2>
+        <h2 className="mr-auto text-sm font-medium">AI assistant</h2>
         <Button
           variant="ghost"
           size="icon"
@@ -54,9 +54,9 @@ export function EditorAgentSidebar({
         </Button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        <p>未連線</p>
+        <p>Not connected</p>
         <p className="break-all text-sm">
-          {path} › {selection?.sectionId || "整頁"}
+          {path} › {selection?.sectionId || "Whole page"}
         </p>
         <ConfirmTarget key={target} />
       </div>
@@ -104,7 +104,7 @@ function ConfirmTarget() {
       disabled={confirmed}
       onClick={() => setConfirmed(true)}
     >
-      {confirmed ? "已確認目標" : "確認目標"}
+      {confirmed ? "Target confirmed" : "Confirm target"}
     </Button>
   );
 }

@@ -337,7 +337,7 @@ async function rendered(
     </QueryClientProvider>,
   );
   await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "頁面" }));
+  fireEvent.click(screen.getByRole("button", { name: "Pages" }));
   beforeReady?.();
   fromPreview({
     type: "morph:storefront-preview-ready",
@@ -524,7 +524,7 @@ describe("the page list of an Astro Theme", () => {
     expect(pattern.textContent).toContain("Pattern");
     // The endpoint is not a page; its source still opens.
     expect(pages.queryByRole("button", { name: "/feed.xml" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /API 端點/ }));
+    fireEvent.click(screen.getByRole("button", { name: /API endpoints/ }));
     const endpoints = within(screen.getByLabelText("Theme endpoints"));
     expect(endpoints.getByRole("button", { name: "/feed.xml" })).toBeTruthy();
   });
@@ -706,7 +706,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "頁面" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pages" }));
     documentReady();
     await tick();
     frameAnswers(routePath);
@@ -1082,7 +1082,7 @@ describe("following a link the author clicks inside an Astro preview", () => {
             ?.textContent ?? ""
         );
       };
-      const selectionShown = () => !inspector().includes("Select a component");
+      const selectionShown = () => !inspector().includes("Select an element on the canvas");
       const selectionNamed = () =>
         modeMessages().at(-1)?.restoreTarget?.sectionId;
 
