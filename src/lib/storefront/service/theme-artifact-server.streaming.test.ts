@@ -205,7 +205,7 @@ describe("serving a verified artifact file", () => {
       `"etag-${asset.sha256.slice(0, 8)}"`,
     );
     expect(result.response.headers.get("cache-control")).toBe(
-      "public, max-age=31536000, immutable",
+      "public, max-age=0, must-revalidate",
     );
     expect(await drain(result.response, meter)).toBe(LARGEST);
     expect(meter.readWhole).toEqual([]);

@@ -52,7 +52,7 @@ const HOST = "shop.example.com";
 const bound = (binding: ThemeServiceBinding) => () =>
   ({ ok: true, binding }) as const;
 
-const ASSET_PATH = "runtime/client/assets/app-abc123.js";
+const ASSET_PATH = "runtime/client/assets/app-Bc12_3xY.js";
 
 // Canonical manifest shape as persisted to D1: the artifact store maps the
 // runner's `metadata` onto `runtime` before storing.
@@ -351,7 +351,7 @@ describe("StorefrontProductionService", () => {
       resolverDeps: resolverDeps(),
     });
 
-    const res = await service.handleRequest(req("/assets/app-abc123.js"));
+    const res = await service.handleRequest(req("/assets/app-Bc12_3xY.js"));
 
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe(
@@ -359,7 +359,7 @@ describe("StorefrontProductionService", () => {
     );
     expect(res.headers.get("Content-Security-Policy")).toBeNull();
     expect(bucket.get).toHaveBeenCalledWith(
-      "themes/th_1/builds/bld_1/runtime/client/assets/app-abc123.js",
+      "themes/th_1/builds/bld_1/runtime/client/assets/app-Bc12_3xY.js",
     );
     expect(runtime.handle).not.toHaveBeenCalled();
   });
@@ -2027,7 +2027,7 @@ describe("a storefront with no render-context secret", () => {
     expect(content.status).toBe(200);
     const catalog = await service.handleRequest(req("/api/store/products"));
     expect(await catalog.text()).toBe("catalog");
-    const asset = await service.handleRequest(req("/assets/app-abc123.js"));
+    const asset = await service.handleRequest(req("/assets/app-Bc12_3xY.js"));
     expect(asset.status).toBe(200);
     // A read naming a render context still cannot be checked, so it is 409.
     const pinned = await service.handleRequest(
@@ -2422,7 +2422,7 @@ describe("Theme Worker responses on the public storefront", () => {
         () => new Response("theme", { headers: themeCaching }),
       );
 
-      const res = await service.handleRequest(req("/assets/app-abc123.js"));
+      const res = await service.handleRequest(req("/assets/app-Bc12_3xY.js"));
 
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe(
