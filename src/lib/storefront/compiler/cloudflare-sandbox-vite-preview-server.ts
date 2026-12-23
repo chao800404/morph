@@ -1409,7 +1409,10 @@ export class CloudflareSandboxVitePreviewServer {
     this.viteCacheStore = options.viteCacheStore;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 180_000;
     this.stopTimeoutMs = options.stopTimeoutMs ?? 5_000;
-    this.sleepAfter = options.sleepAfter ?? "10m";
+    // An editor in a background tab stops renewing and lets go of its preview
+    // after 5 minutes (preview-idle-guard.ts). Until then the preview has to be
+    // there when the author returns: longer than that and one renewal.
+    this.sleepAfter = options.sleepAfter ?? "7m";
     this.maxLogLines = options.maxLogLines ?? 200;
     this.requestTrace = options.requestTrace === true;
     this.failureDiagnosticsTimeoutMs =
@@ -2026,25 +2029,32 @@ export class CloudflareSandboxVitePreviewServer {
         }
         const binaries = workspaceFiles.filter(isBinaryWorkspaceFile);
         const sourceBlobKey = this.sourceBlobKey;
-        const pulled =
-          sourceBlobKey !== undefined &&
-          binaries.length > 0 &&
-          (await pullSandboxFiles(session, {
-            files: binaries.map((file) => ({
-              key: sourceBlobKey(file.binary.digest),
-              path: toStaging(file.path),
-              sizeBytes: file.binary.sizeBytes,
-              sha256: file.binary.digest,
-            })),
-          }));
-        const toWrite = pulled
-          ? workspaceFiles.filter((file) => !isBinaryWorkspaceFile(file))
-          : workspaceFiles;
-        await materializeThemeSandboxWorkspace(stagingWriter, toWrite, {
-          loadBinary,
-          binaryByteBudget: 12 * 1024 * 1024,
-          maxBinaryConcurrency: 6,
-        });
+        const write = (files: readonly ThemeWorkspaceFile[]) =>
+          materializeThemeSandboxWorkspace(stagingWriter, files, {
+            loadBinary,
+            binaryByteBudget: 12 * 1024 * 1024,
+            maxBinaryConcurrency: 6,
+          });
+        if (sourceBlobKey === undefined || binaries.length === 0) {
+          await write(workspaceFiles);
+        } else {
+          // The container reads its binaries while the text is written.
+          let pulled = false;
+          await settleStagingBatch([
+            pullSandboxFiles(session, {
+              files: binaries.map((file) => ({
+                key: sourceBlobKey(file.binary.digest),
+                path: toStaging(file.path),
+                sizeBytes: file.binary.sizeBytes,
+                sha256: file.binary.digest,
+              })),
+            }).then((done) => {
+              pulled = done;
+            }),
+            write(workspaceFiles.filter((file) => !isBinaryWorkspaceFile(file))),
+          ]);
+          if (!pulled) await write(binaries);
+        }
         return {
           staging,
           files: workspaceFiles.map((file) => workspaceRelative(file.path)),
@@ -2192,7 +2202,7 @@ export class CloudflareSandboxVitePreviewServer {
     scope: string,
     installKey: string,
     input: Omit<PreviewViteCacheKeyInput, "packages">,
-  ): Promise<{ key: string; parts: string | null } | null> {
+  ): Promise<{ key: string; unpacked: string | null } | null> {
     const store = this.viteCacheStore;
     if (!store) return null;
     try {
@@ -2203,17 +2213,23 @@ export class CloudflareSandboxVitePreviewServer {
         packages: `${installKey}:${packages.manifest.sha256}`,
       });
       const stored = await store.read(scope, key).catch(() => null);
-      if (!stored) return { key, parts: null };
-      const parts = `/tmp/morph-vite-cache-${crypto.randomUUID()}`;
+      if (!stored) return { key, unpacked: null };
+      // Unpacked as it arrives, beside the workspace's files: only a move is
+      // left for when they are in place.
+      const unpacked = `/tmp/morph-vite-cache-${crypto.randomUUID()}`;
       const pulled = await pullSandboxFiles(session, {
-        files: stored.parts.map((part, index) => ({
-          key: store.partKey(scope, key, stored, index),
-          path: `${parts}/part-${String(index).padStart(5, "0")}`,
-          sizeBytes: part.sizeBytes,
-          sha256: part.sha256,
-        })),
+        archive: {
+          directory: unpacked,
+          compression: "gzip",
+          parts: stored.parts.map((part, index) => ({
+            key: store.partKey(scope, key, stored, index),
+            sizeBytes: part.sizeBytes,
+            sha256: part.sha256,
+          })),
+        },
       });
-      return { key, parts: pulled ? parts : null };
+      if (!pulled) await session.exec(`rm -rf ${unpacked}`).catch(() => undefined);
+      return { key, unpacked: pulled ? unpacked : null };
     } catch {
       return null;
     }
@@ -3060,7 +3076,7 @@ export class CloudflareSandboxVitePreviewServer {
       let coldStaged: StagedStart | null = null;
       // Of a cold start only: the key of the Vite cache it makes, and where
       // the container put the one stored under it.
-      let viteCache: { key: string; parts: string | null } | null = null;
+      let viteCache: { key: string; unpacked: string | null } | null = null;
       let coldStageMs = 0;
       let dependencyRestoreMs: number | undefined;
       if (dependencyInstall) {
@@ -4227,11 +4243,11 @@ export class CloudflareSandboxVitePreviewServer {
       await session.sealFileTransfers?.();
       const viteCacheDirectory = `${prepared.workspaceRoot}/${launchedDevServer?.viteCacheDirectory}`;
       let restoredViteCache: string | null = null;
-      if (viteCache?.parts) {
+      if (viteCache?.unpacked) {
         const placeStartedAt = Date.now();
         const placed = await session.exec(
           placePreviewViteCacheCommand({
-            parts: viteCache.parts,
+            unpacked: viteCache.unpacked,
             directory: viteCacheDirectory,
           }),
         );

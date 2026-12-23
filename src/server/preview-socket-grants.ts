@@ -33,7 +33,12 @@ export class PreviewSocketGrants {
    */
   private readonly revoked = new Map<string, number>();
 
-  constructor(private readonly onActivity: () => void) {}
+  constructor(
+    /** A request, or a socket being opened. */
+    private readonly onActivity: () => void,
+    /** A frame relayed on an open socket. */
+    private readonly onFrame: () => void = onActivity,
+  ) {}
 
   /** Whether any relayed socket is open. */
   get open(): boolean {
@@ -96,7 +101,7 @@ export class PreviewSocketGrants {
       browser: server as unknown as RelaySocket,
       container: container as unknown as RelaySocket,
       now: () => Date.now(),
-      onActivity: this.onActivity,
+      onActivity: this.onFrame,
       ...(onVerified ? { onVerified } : {}),
       verify: async () => {
         // Throws on a D1 error: the lease reads that as "unavailable".

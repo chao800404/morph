@@ -22,21 +22,26 @@ describe("the container's own file reads", () => {
   let bodies: Buffer[];
   let inFlight: number;
   let most: number;
+  let asked: string[];
 
   beforeEach(async () => {
     root = mkdtempSync(path.join(tmpdir(), "morph-pull-"));
     bodies = [];
     inFlight = most = 0;
+    asked = [];
     server = createServer((request, response) => {
       if (request.headers["x-morph-transfer"] !== TOKEN) {
         response.writeHead(403).end();
         return;
       }
+      asked.push(request.url!);
       inFlight += 1;
       most = Math.max(most, inFlight);
       setTimeout(() => {
         inFlight -= 1;
-        const body = bodies[Number(request.url!.slice(1))];
+        const [first, last = first] = request.url!.slice(1).split("-").map(Number);
+        const named = bodies.slice(first!, last! + 1);
+        const body = named.length > 0 ? Buffer.concat(named) : undefined;
         if (!body) response.writeHead(404).end();
         else response.writeHead(200, { "content-length": body.length }).end(body);
       }, 5);
@@ -85,12 +90,35 @@ describe("the container's own file reads", () => {
 
   it("writes every file, many at a time, and removes itself and its plan", async () => {
     bodies = Array.from({ length: 120 }, (_, i) => Buffer.alloc(i * 1000, i));
-    const files = bodies.map((_, i) => file(i, `out/d${i % 3}/f ${i}.bin`));
+    // None beside the one listed before it, so each is its own request.
+    const files = bodies.map((_, i) => file(i, `out/d${i % 3}/f ${i}.bin`)).reverse();
     expect(await run({ files })).toMatchObject({ code: 0, stderr: "", left: false });
+    files.reverse();
     files.forEach((f, i) => expect(readFileSync(f.path).equals(bodies[i]!)).toBe(true));
     // Each read waits on a round trip, not on bandwidth.
     expect(most).toBeGreaterThan(8);
     expect(most).toBeLessThanOrEqual(24);
+  });
+
+  // One answer takes about 0.2 s on Cloudflare: 737 of a site's 971 files
+  // were under 100 kB and took most of the time (2026-12-23).
+  it("asks for small files that follow each other together, each checked", async () => {
+    bodies = [
+      ...Array.from({ length: 70 }, (_, i) => Buffer.alloc(i, i)),
+      Buffer.alloc(1_500_000, 1),
+      Buffer.alloc(1_500_000, 2),
+    ];
+    const files = bodies.map((_, i) => file(i, `out/f${i}`));
+    expect(await run({ files })).toMatchObject({ code: 0, stderr: "" });
+    files.forEach((f, i) => expect(readFileSync(f.path).equals(bodies[i]!)).toBe(true));
+    expect([...asked].sort()).toEqual(["/0-31", "/32-63", "/64-69", "/70", "/71"]);
+
+    const wrong = files.slice(0, 5).map((f) => ({ ...f }));
+    wrong[3]!.sha256 = sha256(Buffer.from("other"));
+    expect((await run({ files: wrong })).stderr).toContain("MORPH_PULL_DIGEST");
+    const short = files.slice(0, 5).map((f) => ({ ...f }));
+    short[4]!.sizeBytes += 1;
+    expect((await run({ files: short })).stderr).toContain("MORPH_PULL_SIZE");
   });
 
   it("copies files it read earlier, each checked again", async () => {
@@ -207,6 +235,11 @@ describe("the container's own file reads", () => {
     expect((await run({ archive: part })).stderr).toContain("MORPH_PULL_DIGEST");
     const whole = { ...plan, sha256: "0".repeat(64) };
     expect((await run({ archive: whole })).stderr).toContain("MORPH_PULL_ARCHIVE_DIGEST");
+    // One recorded by its parts alone is checked by those.
+    const { sha256: _whole, ...byParts } = plan;
+    expect(await run({ archive: byParts })).toMatchObject({ code: 0, stderr: "" });
+    const { sha256: _other, ...badPart } = part;
+    expect((await run({ archive: badPart })).stderr).toContain("MORPH_PULL_DIGEST");
   });
 });
 
@@ -255,6 +288,23 @@ describe("pullSandboxFiles", () => {
       },
     });
     expect([...s.written.values()].join()).not.toContain("theme-source/k");
+  });
+
+  it("lists files by size, so the small ones follow each other", async () => {
+    const s = session();
+    const at = (key: string, sizeBytes: number) => ({ key, path: `/tmp/${key}`, sizeBytes, sha256: "1".repeat(64) });
+    await pullSandboxFiles(s, { files: [at("big", 9), at("small", 1), at("middle", 5)] });
+    expect(s.openFileTransfer).toHaveBeenCalledWith([
+      { key: "small", sizeBytes: 1 },
+      { key: "middle", sizeBytes: 5 },
+      { key: "big", sizeBytes: 9 },
+    ]);
+    const plan = JSON.parse([...s.written.values()].find((text) => text.startsWith("{"))!);
+    expect(plan.files.map((f: { index: number; path: string }) => [f.index, f.path])).toEqual([
+      [0, "/tmp/small"],
+      [1, "/tmp/middle"],
+      [2, "/tmp/big"],
+    ]);
   });
 
   it("answers false, for the caller to write the files, where no transfer opens or the reads fail", async () => {

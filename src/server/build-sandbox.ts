@@ -46,9 +46,10 @@ export class Sandbox extends SdkSandbox {
 
   async resolveFileTransfer(
     token: string,
-    index: number,
-  ): Promise<ContainerTransferFile | null> {
-    return this.fileTransfers.resolve(token, index, Date.now());
+    first: number,
+    last: number,
+  ): Promise<readonly ContainerTransferFile[] | null> {
+    return this.fileTransfers.resolve(token, first, last, Date.now());
   }
 
   async sealFileTransfers(): Promise<void> {
@@ -84,10 +85,10 @@ Sandbox.outboundByHost = {
       env as unknown as TransferBindings;
     const answered = await answerContainerFileTransfer(request, {
       // The object of the container that asks, never one the request names.
-      resolve: async (token, index) =>
+      resolve: async (token, first, last) =>
         namespace
           .get(namespace.idFromString(ctx.containerId))
-          .resolveFileTransfer(token, index),
+          .resolveFileTransfer(token, first, last),
       get: async (key) => (await bucket?.get(key)) ?? null,
     });
     return answered ?? new Response(null, { status: 403 });

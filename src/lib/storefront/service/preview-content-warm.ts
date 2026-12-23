@@ -30,10 +30,10 @@
 /**
  * How recently the editor must have taken a content ticket for an admin
  * save to write into the preview. Below the container preview's
- * `sleepAfter` (10 minutes, cloudflare-sandbox-vite-preview-server.ts), so
+ * `sleepAfter` (7 minutes, cloudflare-sandbox-vite-preview-server.ts), so
  * the preview the editor synced last is still awake.
  */
-export const WARM_PREVIEW_CONTENT_RECENT_MS = 8 * 60_000;
+export const WARM_PREVIEW_CONTENT_RECENT_MS = 5 * 60_000;
 
 export type WarmPreviewContentResult =
   | Readonly<{ status: "applied"; previewId: string; ticket: number }>

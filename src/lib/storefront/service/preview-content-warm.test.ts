@@ -86,8 +86,8 @@ describe("warming a running Live Preview after an admin save", () => {
     },
   );
 
-  it("stays inside the container preview's sleepAfter (10 minutes)", () => {
-    expect(WARM_PREVIEW_CONTENT_RECENT_MS).toBe(8 * 60_000);
+  it("stays inside the container preview's sleepAfter (7 minutes)", () => {
+    expect(WARM_PREVIEW_CONTENT_RECENT_MS).toBe(5 * 60_000);
   });
 
   it("writes into a preview the editor synced just inside the window", async () => {

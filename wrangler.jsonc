@@ -178,7 +178,7 @@
       "instance_type": "standard-2",
     },
     // Live Preview on the runtime's own container API. Which instance a
-    // container is, `standard-2` as above, is said where it is started
+    // container is (`standard-2` with 2 vCPU) is said where it is started
     // (preview-container.ts): this policy takes no `instance_type`.
     {
       "class_name": "PreviewContainer",

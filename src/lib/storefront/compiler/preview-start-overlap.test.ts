@@ -257,7 +257,7 @@ class Container {
     const parts: Uint8Array[] = [];
     for (const { index } of archive.parts) {
       await this.arrive(who, "pull-part", String(index));
-      const file = this.transfers.resolve(token, index, Date.now());
+      const file = this.transfers.resolve(token, index, index, Date.now())?.[0];
       const bytes = file && this.storedPart!(file.key);
       if (!bytes) return failed("MORPH_PULL_STATUS_403");
       parts.push(bytes);
