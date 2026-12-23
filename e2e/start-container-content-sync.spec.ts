@@ -73,7 +73,13 @@ async function previewDocument(page: Page): Promise<Frame> {
       () => {
         found = page.frames().find((frame) => {
           const url = frame.url();
-          return url.startsWith("http") && new URL(url).origin !== editorOrigin;
+          if (!url.startsWith("http")) return false;
+          // The editor signs in through a hidden frame first, which goes away.
+          const { origin, pathname } = new URL(url);
+          return (
+            origin !== editorOrigin &&
+            !pathname.startsWith("/__morph/preview-auth/")
+          );
         });
         return Boolean(found);
       },
