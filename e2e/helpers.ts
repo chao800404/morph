@@ -62,7 +62,13 @@ export function previewFrameOf(page: Page): Frame | undefined {
   const editorOrigin = new URL(page.url()).origin;
   return page.frames().find((frame) => {
     const url = frame.url();
-    return url.startsWith("http") && new URL(url).origin !== editorOrigin;
+    if (!url.startsWith("http")) return false;
+    // The editor signs in through a hidden frame first, which goes away.
+    const { origin, pathname } = new URL(url);
+    return (
+      origin !== editorOrigin &&
+      !pathname.startsWith("/__morph/preview-auth/")
+    );
   });
 }
 
