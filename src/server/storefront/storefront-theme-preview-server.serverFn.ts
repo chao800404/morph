@@ -806,6 +806,43 @@ export const confirmThemePreviewContent = createServerFn({ method: "POST" })
     });
   });
 
+/**
+ * An editor is opening: its preview's container is started now, while the
+ * page reads what `startThemePreviewServer` needs. Only a preview this
+ * account started before is; nothing of the Theme is read or written.
+ */
+export const wakeThemePreviewServer = createServerFn({ method: "POST" })
+  .validator((data: unknown) => parseInput(themePreviewServerInputSchema, data))
+  .middleware([commerceAdminMiddleware])
+  .handler(async ({ data: input, context }) => {
+    if (!input.success) return input;
+    const { storefrontId, themeId } = input.data;
+    const bindings = env as unknown as Record<string, unknown>;
+    const selection = createServerThemePreviewServer(bindings);
+    if (selection.enabled && selection.kind === "cloudflare-sandbox") {
+      if (
+        !(await storefrontThemeBuildDal.verifyThemeOwnership(
+          storefrontId,
+          themeId,
+        ))
+      ) {
+        return fail("Storefront theme not found", { error: "NOT_FOUND" });
+      }
+      const previewId = await deriveThemePreviewSessionId({
+        storefrontId,
+        themeId,
+        userId: context.user.id,
+      });
+      // The start that follows says what is wrong, if anything is.
+      waitUntil(
+        Promise.resolve(previewSession(bindings, previewId))
+          .then((session) => session.wake())
+          .catch(() => undefined),
+      );
+    }
+    return ok("Live Preview is being prepared", null);
+  });
+
 export const stopThemePreviewServer = createServerFn({ method: "POST" })
   .validator((data: unknown) => parseInput(themePreviewServerInputSchema, data))
   .middleware([commerceAdminMiddleware])

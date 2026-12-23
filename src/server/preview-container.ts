@@ -86,6 +86,8 @@ const RUNTIME = "morph:container-runtime";
 const PORTS = "morph:container-ports";
 const SLEEP_AFTER = "morph:container-sleep-after";
 const SNAPSHOT_JOB = "morph:package-snapshot-job";
+/** The packages this preview's last start asked for. */
+const PACKAGES = "morph:container-packages";
 
 /** The platform's admission refusals, passed on as container-start-failure.ts reads them. */
 const ADMISSION_REFUSED =
@@ -197,6 +199,8 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
   private readonly fileTransfers = new ContainerFileTransfers();
   /** Packages this container had to be given, and no snapshot holds yet. */
   private packagesToKeep: string | null = null;
+  /** The packages `wake` started the container for, until a start has it. */
+  private wokenFor: string | null = null;
   private readonly socketGrants = new PreviewSocketGrants(() =>
     this.markActivity(),
   );
@@ -394,7 +398,37 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
    * and the start restores the packages as it always did. Asked before the
    * start's first step in the container; a running container is left alone.
    */
-  startWithPackages(installKey: string): Promise<void> {
+  async startWithPackages(installKey: string): Promise<void> {
+    const wokenFor = this.wokenFor;
+    this.wokenFor = null;
+    // Nothing has used the container it was woken in: other packages start
+    // from their own snapshot instead of being restored into this one.
+    if (wokenFor !== null && wokenFor !== installKey) await this.destroy();
+    await Promise.all([
+      this.beginWithPackages(installKey),
+      this.ctx.storage.put(PACKAGES, installKey),
+    ]);
+  }
+
+  /**
+   * Starts the container for a start that is on its way: an editor that is
+   * opening. With the packages of this preview's last start; one that never
+   * started is left alone. Answers at once, and `startWithPackages` joins it.
+   */
+  async wake(): Promise<void> {
+    if (this.container.running || this.starting) return;
+    const installKey = await this.ctx.storage.get<string>(PACKAGES);
+    if (!installKey || this.container.running || this.starting) return;
+    this.wokenFor = installKey;
+    this.ctx.waitUntil(
+      this.beginWithPackages(installKey).catch((error: unknown) => {
+        this.wokenFor = null;
+        log("wake-failed", { reason: message(error).slice(0, 200) });
+      }),
+    );
+  }
+
+  private beginWithPackages(installKey: string): Promise<void> {
     return this.begin(async (stops) => {
       const startedAt = Date.now();
       const bucket = this.env.R2_BUCKET;
@@ -443,6 +477,7 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
 
   async destroy(): Promise<void> {
     this.stops += 1;
+    this.wokenFor = null;
     this.viteCache.cancel();
     this.fileTransfers.seal();
     await this.ctx.storage.delete(RUNTIME);
