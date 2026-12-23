@@ -934,6 +934,8 @@ describe("a ready the editor has not confirmed", () => {
     expect(droppedLines()).toEqual([]);
   });
 
+  // 66 documents: about 5 s alone, past the 20 s default on a machine busy
+  // with the whole suite.
   it("test 3, an old id back after the memory cap does not end the open edit or take over the frame", async () => {
     await frameUp(idOf(0));
     for (let index = 1; index <= 65; index += 1) {
@@ -958,7 +960,7 @@ describe("a ready the editor has not confirmed", () => {
       TYPED,
     ]);
     expect(replayedLines()).toHaveLength(replays);
-  });
+  }, 60_000);
 
   it("does not take a candidate's own messages before it is confirmed", async () => {
     await frameUp(DOC_A);
