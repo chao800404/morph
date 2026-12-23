@@ -98,6 +98,7 @@ import {
   type ThemeBuildDeadline,
 } from "./theme-build-deadline";
 import {
+  THEME_BUILD_DEPENDENCY_ROOT,
   planThemeDependencyInstall,
   type ThemeDependencyInstall,
 } from "./theme-dependency-install";
@@ -732,7 +733,10 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         durationMs: Date.now() - startTime,
       };
     }
-    const dependencyInstall = dependencyPlan?.ok ? dependencyPlan.install : null;
+    const dependencyInstall =
+      dependencyPlan?.ok && dependencyPlan.install
+        ? { ...dependencyPlan.install, root: THEME_BUILD_DEPENDENCY_ROOT }
+        : null;
 
     let sandbox: CloudflareSandboxSession | null = null;
     let sandboxAcquireMs = 0;
