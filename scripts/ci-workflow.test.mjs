@@ -413,7 +413,7 @@ test("the workflow's actual shell gate rejects failures, cancellations, skips an
 test("architecture CI executes these workflow gate tests", () => {
   assert.match(
     withoutComments(jobBlock(workflow, "architecture-guards")),
-    /^\s+node --test scripts\/ci-workflow\.test\.mjs$/m,
+    /^\s+node --test scripts\/ci-workflow\.test\.mjs scripts\/ci-tested-tree\.test\.mjs$/m,
   );
 });
 
@@ -1621,13 +1621,8 @@ test("Astro container matrix runs every exact target with its own report and han
     jobCheckNames(workflow, "editor-e2e-container-astro"),
     shards.map((shard) => "Editor E2E container " + shard),
   );
-  assert.match(job, /^    needs: validate$/m);
+  assert.match(job, /^    needs: validate-typecheck$/m);
   assert.match(job, /^      fail-fast: false$/m);
-  assert.match(job, /^      max-parallel: 5$/m);
-  assert.match(
-    jobBlock(workflow, "editor-e2e-local-preview"),
-    /^      max-parallel: 4$/m,
-  );
   assert.doesNotMatch(job, /continue-on-error|--grep|--retries/);
   assert.ok(job.includes("run: pnpm toolchain:astro"));
   assert.ok(job.includes("MORPH_ASTRO_THEMES=1"));
@@ -1667,26 +1662,30 @@ test("Astro container matrix runs every exact target with its own report and han
   }
 });
 
-test("the validation and Astro phases each fit the 20-runner limit", () => {
-  const slots = (key) => {
-    const job = withoutComments(jobBlock(workflow, key));
-    const limit = /^ {6}max-parallel: (\d+)$/m.exec(job);
-    const checks = jobCheckNames(workflow, key).length;
-    return limit ? Math.min(Number(limit[1]), checks) : checks;
-  };
-  const independent = jobKeys(workflow).filter(
-    (key) => !/^ {4}needs:/m.test(withoutComments(jobBlock(workflow, key))),
+test("the jobs that start at once fit the 20 runners, and only short ones wait", () => {
+  const needs = (key) =>
+    /^ {4}needs: (.+)$/m.exec(withoutComments(jobBlock(workflow, key)))?.[1];
+  const first = jobKeys(workflow).filter((key) => needs(key) === undefined);
+  const started = first.reduce(
+    (sum, key) => sum + jobCheckNames(workflow, key).length,
+    0,
   );
-  const total = independent.reduce((sum, key) => sum + slots(key), 0);
-  // Each acceptance job replaces its matrix. The validation aggregate
-  // replaces its predecessors before the Astro jobs can be scheduled.
-  const freed = [
-    "validate-test-shard",
-    "validate-typecheck",
-    "validate-build",
-  ].reduce((sum, key) => sum + slots(key), 0);
-  assert.ok(total <= 20);
-  assert.ok(total - freed + slots("editor-e2e-container-astro") <= 20);
+  // One more, and a 20 minute job could be the one left waiting for a runner.
+  assert.ok(started <= 20, `${started} jobs start at once`);
+  // A cap of its own would keep a job waiting beside idle runners.
+  assert.doesNotMatch(withoutComments(workflow), /max-parallel/);
+  const waiting = jobKeys(workflow).filter(
+    (key) => needs(key) === "validate-typecheck",
+  );
+  assert.deepEqual(waiting, [
+    "editor-e2e-container-presentation-ack",
+    "editor-e2e-container-astro",
+    "sandbox-prerender-smoke",
+  ]);
+  // ship waits for them while the typecheck is green and they are absent.
+  for (const key of waiting)
+    for (const name of jobCheckNames(workflow, key))
+      assert.deepEqual(CHECK_DEPENDENCIES[name], ["Validation typecheck"]);
 });
 
 test("Start report aggregation skips automatic pnpm caching without pnpm installed", () => {

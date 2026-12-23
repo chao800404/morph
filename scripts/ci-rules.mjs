@@ -31,6 +31,8 @@ export const CI_RULES_FINGERPRINT_VERSION = 2;
  */
 export const CI_RULE_PATHS = Object.freeze([
   ".github/workflows/ci.yml",
+  // Whether a push to main runs ci.yml at all.
+  ".github/workflows/main.yml",
   "playwright.config.ts",
   "scripts/check-container-acceptance.mjs",
   "scripts/check-container-acceptance.test.mjs",
@@ -45,6 +47,9 @@ export const CI_RULE_PATHS = Object.freeze([
   "scripts/check-vitest-shards.test.mjs",
   "scripts/ci-required-checks.mjs",
   "scripts/ci-rules.mjs",
+  // Decides that main's files were already tested, so main.yml skips the suite.
+  "scripts/ci-tested-tree.mjs",
+  "scripts/ci-tested-tree.test.mjs",
   "scripts/ci-workflow.mjs",
   "scripts/ci-workflow.test.mjs",
   "scripts/container-acceptance-targets/",

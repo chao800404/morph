@@ -51,6 +51,8 @@ test("the list covers the checker, its targets and itself", () => {
     "scripts/ci-required-checks.mjs",
     "scripts/ci-workflow.test.mjs",
     ".github/workflows/ci.yml",
+    ".github/workflows/main.yml",
+    "scripts/ci-tested-tree.mjs",
     "scripts/run-editor-e2e.test.mjs",
     "scripts/run-container-e2e-isolated.mjs",
     "scripts/run-container-e2e-isolated.test.mjs",
