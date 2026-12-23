@@ -10,6 +10,7 @@ import {
   enableSelection,
   openEditor,
   previewFrame,
+  previewFrameOf,
 } from "./helpers";
 
 /**
@@ -299,5 +300,100 @@ test.describe("a Live Preview frame whose modules an interruption refused", () =
       .toBeGreaterThan(2);
     await enableSelection(page);
     await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+});
+
+test.describe("a Live Preview paused because nobody was at the editor", () => {
+  test("keeps the page on screen and swaps in the new one once it is ready", async ({
+    page,
+  }) => {
+    test.setTimeout(300_000);
+    const documents = countFrameDocuments(page);
+    const lifecycle: string[] = [];
+    page.on("console", (message) => {
+      if (message.text().startsWith("[preview-lifecycle] "))
+        lifecycle.push(message.text());
+    });
+    await openEditor(page);
+    const shown = previewFrameOf(page)!;
+    const element = (await page.locator("iframe").elementHandle())!;
+    const SCROLLED = 300;
+    await shown.evaluate((y) => {
+      Object.assign(window, { heldPageMark: true });
+      document.scrollingElement!.scrollTop = y;
+    }, SCROLLED);
+    const scrolledTo = () =>
+      previewFrameOf(page)!.evaluate(() =>
+        Math.round(document.scrollingElement!.scrollTop),
+      );
+    await expect.poll(scrolledTo).toBe(SCROLLED);
+    // The editor has read the new position before it is asked to pause.
+    await page.waitForTimeout(500);
+    const loaded = documents.length;
+
+    // Sixteen minutes later: the clock moves and the editor checks at once,
+    // before any other timer can read the jump as a page gone silent.
+    await page.evaluate((ms) => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() + ms;
+      window.dispatchEvent(new Event("focus"));
+    }, 16 * 60_000);
+    await expect.poll(() => lifecycle.at(-1)).toContain("paused");
+    await page.waitForTimeout(3_000);
+    const isSamePage = () =>
+      shown.evaluate(() => "heldPageMark" in window).catch(() => false);
+    expect(await element.evaluate((node) => node.isConnected)).toBe(true);
+    expect(await isSamePage(), "the page was not loaded again").toBe(true);
+    expect(documents).toHaveLength(loaded);
+    await expect(page.getByTestId("preview-idle-paused")).toHaveCount(0);
+
+    // Every frame painted from here on shows a page, never a gap.
+    await page.evaluate(() => {
+      const record = { painted: 0, blank: 0 };
+      Object.assign(window, { previewPaint: record });
+      const visible = (node: Element | null): boolean =>
+        node === null ||
+        (getComputedStyle(node).opacity !== "0" && visible(node.parentElement));
+      const look = () => {
+        record.painted += 1;
+        if (![...document.querySelectorAll("iframe")].some(visible))
+          record.blank += 1;
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    await page.mouse.move(400, 300);
+    await page.mouse.move(420, 320);
+    await expect(page.getByTestId("preview-reconnecting")).toBeVisible();
+    expect(await isSamePage()).toBe(true);
+
+    await expect
+      .poll(() => element.evaluate((node) => node.isConnected), {
+        timeout: 200_000,
+      })
+      .toBe(false);
+    await expect(page.locator("iframe")).toHaveCount(1);
+    await expect(page.getByTestId("preview-reconnecting")).toHaveCount(0);
+    expect(
+      await previewFrameOf(page)!.evaluate(() => "heldPageMark" in window),
+      "the page on screen is the new one",
+    ).toBe(false);
+    await expect(
+      previewFrame(page).locator("[data-storefront-section-id]").first(),
+    ).toBeAttached();
+    expect(await scrolledTo(), "at the place the old one was").toBe(SCROLLED);
+    const paint = await page.evaluate(
+      () =>
+        (
+          window as Window & {
+            previewPaint?: { painted: number; blank: number };
+          }
+        ).previewPaint!,
+    );
+    expect(paint.painted).toBeGreaterThan(0);
+    expect(paint.blank, "no moment without a page").toBe(0);
+    expect(lifecycle.filter((line) => line.includes("failed"))).toEqual([]);
+    // The new page takes the author's clicks.
+    await enableSelection(page);
   });
 });
