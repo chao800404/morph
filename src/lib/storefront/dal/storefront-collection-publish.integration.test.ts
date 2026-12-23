@@ -1300,6 +1300,12 @@ describe("rollback and collection items", () => {
       // Whether the reading differs from the one before it.
       const moved = async () => {
         const { draftFingerprint } = await state(site);
+        // What a preview's start reads by itself is the same reading.
+        expect(
+          await publicationDal.readCollectionDraftFingerprint(
+            site.storefrontId,
+          ),
+        ).toBe(draftFingerprint);
         const differs = draftFingerprint !== last;
         last = draftFingerprint;
         return differs;

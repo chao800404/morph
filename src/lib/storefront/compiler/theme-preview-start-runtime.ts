@@ -4,6 +4,7 @@ import {
   THEME_PREVIEW_MODULE_FAILED_EVENT,
   themePreviewDiagnosticScriptSource,
 } from "./theme-preview-diagnostic-script";
+import { previewBridgePreloadLinks } from "./preview-bridge-preload";
 import { THEME_PREVIEW_BRIDGE_PATH } from "./theme-preview-bridge-entry";
 import {
   PREVIEW_ADDRESS_PROBE_BODY,
@@ -311,7 +312,11 @@ export type ThemePreviewWorkerOptions = Readonly<{
    * Start preview leaves it off.
    */
   stampServedContent?: boolean;
-  /** Start can download its bridge before hydration without executing it. */
+  /**
+   * The page's head names every module of the bridge, so the browser fetches
+   * them together and ahead of the scripts that run them
+   * (preview-bridge-preload.ts).
+   */
   preloadBridge?: boolean;
   /**
    * Hand a start's route-evidence probe to Start's own handler
@@ -680,7 +685,7 @@ const HEAD_SCRIPTS =
   "<script>" + ${JSON.stringify(themePreviewDiagnosticScriptSource())} + "</script>" +
 ${
   options.preloadBridge
-    ? `  '<link rel="modulepreload" href="/${THEME_PREVIEW_BRIDGE_PATH}">' +
+    ? `  ${JSON.stringify(previewBridgePreloadLinks())} +
 `
     : ""
 }  '<script type="module" async src="/${THEME_PREVIEW_START_CLIENT_PATH}"></script>';

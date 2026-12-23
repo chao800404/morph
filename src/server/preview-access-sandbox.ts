@@ -5,6 +5,7 @@ import {
 } from "@/lib/storefront/service/preview-access/preview-access-request";
 import { PreviewSdkUrlCache } from "@/lib/storefront/service/preview-access/preview-sdk-url-cache";
 import { previewSession } from "@/lib/storefront/service/preview-session";
+import type { ThemePreviewServerSelection } from "@/lib/storefront/service/theme-preview-server.factory";
 
 /**
  * The one place a `pv-` preview host and the Sandbox SDK's own address for
@@ -55,6 +56,21 @@ export function previewAccessOriginFor(
   const url = new URL(sdkUrl);
   url.hostname = previewAccessHostname(previewId, previewParentHostname);
   return url.origin;
+}
+
+/**
+ * The `pv-` origin an editor on this address will frame its preview on,
+ * before that preview runs: the host is the preview's own, the scheme and
+ * port the editor's. Null where no container serves previews here.
+ */
+export function expectedPreviewAccessOrigin(
+  editorUrl: string,
+  previewId: string,
+  selection: ThemePreviewServerSelection,
+): string | null {
+  return selection.enabled && selection.kind === "cloudflare-sandbox"
+    ? previewAccessOriginFor(editorUrl, previewId, selection.previewHostname)
+    : null;
 }
 
 /**

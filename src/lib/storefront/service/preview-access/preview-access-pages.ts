@@ -30,6 +30,11 @@ import {
  * window and origin, so a Theme document later loaded on the same host can
  * never obtain a code.
  *
+ * The editor may run a frame's flow before its preview answers, with
+ * `hold=1`: every step and check is the same, but begin then reports that
+ * the grant is in place instead of opening the preview. Only a grant that
+ * was also activated is reported, or it could lapse before it is used.
+ *
  * A separate tab (#214 P3, design §4b) runs the same flow with `mode=tab`:
  * its peer is the editor that opened it (`window.opener`) instead of a
  * parent frame, its grant has kind "tab", and the page may not be framed.
@@ -46,6 +51,7 @@ export const PREVIEW_ACCESS_ACTIVATE_PATH = "/__morph/preview-auth/activate";
 export const PREVIEW_ACCESS_BEGIN_MESSAGE = "morph:preview-auth-begin";
 export const PREVIEW_ACCESS_CODE_MESSAGE = "morph:preview-auth-code";
 export const PREVIEW_ACCESS_FAILED_MESSAGE = "morph:preview-auth-failed";
+export const PREVIEW_ACCESS_READY_MESSAGE = "morph:preview-auth-ready";
 
 /** How long a binder cookie lives: two exchange lifetimes. */
 const BINDER_MAX_AGE_S = 120;
@@ -172,7 +178,8 @@ function appOriginFrom(
 }
 
 /**
- * GET begin: `?flow=<flowId>&return=<path>&editorOrigin=<origin>[&mode=tab]`.
+ * GET begin:
+ * `?flow=<flowId>&return=<path>&editorOrigin=<origin>[&mode=tab|&hold=1]`.
  * Sets this flow's binder and reports its hash to the editor.
  */
 export async function previewAccessBegin(
@@ -185,7 +192,15 @@ export async function previewAccessBegin(
   const returnPath = previewAccessReturnPath(url.searchParams.get("return"));
   const appOrigin = appOriginFrom(url.searchParams.get("editorOrigin"), deps);
   const mode = previewAccessMode(url.searchParams.get("mode"));
-  if (!flowId || !FLOW_ID.test(flowId) || !returnPath || !appOrigin || !mode) {
+  const hold = url.searchParams.get("hold") === "1";
+  if (
+    !flowId ||
+    !FLOW_ID.test(flowId) ||
+    !returnPath ||
+    !appOrigin ||
+    !mode ||
+    (hold && mode === "tab")
+  ) {
     return plain(400, PREVIEW_ACCESS_NO_OPENER_TEXT);
   }
   const binder = createPreviewAccessSecret();
@@ -196,6 +211,7 @@ export async function previewAccessBegin(
     appOrigin,
     returnPath,
     tab: mode === "tab",
+    hold,
     noOpener: PREVIEW_ACCESS_NO_OPENER_TEXT,
     expired: PREVIEW_ACCESS_TAB_FAILED_TEXT,
     redeem: PREVIEW_ACCESS_REDEEM_PATH,
@@ -203,6 +219,7 @@ export async function previewAccessBegin(
     begin: PREVIEW_ACCESS_BEGIN_MESSAGE,
     code: PREVIEW_ACCESS_CODE_MESSAGE,
     failed: PREVIEW_ACCESS_FAILED_MESSAGE,
+    ready: PREVIEW_ACCESS_READY_MESSAGE,
   });
   return page(200, {
     appOrigin,
@@ -237,10 +254,12 @@ export async function previewAccessBegin(
       // holds, and this one's window would run out unused. Best effort, and
       // bounded: a request that never answers must not strand the sign-in.
       `let left=false;const ac=new AbortController();` +
-      `const go=()=>{if(left)return;left=true;clearTimeout(t);if(s.tab)window.opener=null;location.replace(s.returnPath);};` +
+      `const go=(a)=>{if(left)return;left=true;clearTimeout(t);` +
+      `if(s.hold){if(a&&a.ok)peer.postMessage({type:s.ready,flowId:s.flowId},s.appOrigin);return;}` +
+      `if(s.tab)window.opener=null;location.replace(s.returnPath);};` +
       `const t=setTimeout(()=>{ac.abort();go();},3000);` +
       `fetch(s.activate,{method:"POST",credentials:"same-origin",cache:"no-store",signal:ac.signal,` +
-      `headers:{"content-type":"application/json"},body:JSON.stringify({flowId:s.flowId})}).then(go,go);` +
+      `headers:{"content-type":"application/json"},body:JSON.stringify({flowId:s.flowId})}).then(go,()=>go());` +
       `}else failed(a&&typeof a.reason==="string"?a.reason:"REDEEM_FAILED");}))` +
       `.catch(()=>failed("REDEEM_UNAVAILABLE"));});` +
       `peer.postMessage({type:s.begin,flowId:s.flowId,binderHash:s.binderHash},s.appOrigin);` +

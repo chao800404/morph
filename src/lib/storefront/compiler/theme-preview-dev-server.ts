@@ -315,8 +315,25 @@ export function previewHttpHmrPluginSource(): string {
       unaffected += 1;
     }
   },
-  transform(code, id) {
-    if (!id.replace(/\\\\/g, "/").endsWith("/vite/dist/client/client.mjs")) return null;
+  // After Vite has given every import its address, so the edits below are to
+  // what the browser is sent.
+  transform: { order: "post", handler(code, id) {
+    if (!id.replace(/\\\\/g, "/").endsWith("/vite/dist/client/client.mjs")) {
+      if (!code.includes("__vite_react_currentExports")) return null;
+      // React Refresh has each module import itself, at the address Vite
+      // gives it now. Written to since its importer was served, that is not
+      // the address the browser asked for, and the browser runs the file
+      // twice: a Theme's own client entry then hydrates the page twice and
+      // breaks it (vitejs/vite#24142). A module's own address is always the
+      // one it was loaded from.
+      const own = code
+        .replace(/^import \\* as __vite_react_currentExports from "[^"\\n]+";$/m, "")
+        .replace(
+          "const currentExports = __vite_react_currentExports;\\n  queueMicrotask(() => {",
+          "\\n  import(import.meta.url).then((currentExports) => {",
+        );
+      return own.includes("__vite_react_currentExports") ? null : { code: own, map: null };
+    }
     const connect = "transport.connect(createHMRHandler(handleMessage));";
     const failedUpdate = "warnFailedUpdate(err, path) {";
     const reload = "timer = setTimeout(() => {\\n\\t\\t\\tlocation.reload();";
@@ -347,7 +364,7 @@ export function previewHttpHmrPluginSource(): string {
         ),
       map: null,
     };
-  },
+  } },
 };
 })()`;
 }

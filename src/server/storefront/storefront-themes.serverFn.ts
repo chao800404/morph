@@ -6,6 +6,9 @@ import {
   COLLECTION_SEALED_DATA_TOO_LARGE,
 } from "@/lib/storefront/collections/collection-projection";
 import { astroThemesEnabled } from "@/lib/storefront/service/astro-themes-enabled";
+import { createServerThemePreviewServer } from "@/lib/storefront/service/theme-preview-server.factory";
+import { deriveThemePreviewSessionId } from "@/lib/storefront/service/theme-preview-session-id";
+import { expectedPreviewAccessOrigin } from "@/server/preview-access-sandbox";
 import { verifyStaticAstroRelease } from "@/lib/storefront/service/astro-static-release";
 import { fail, failure, ok, parseInput } from "@/lib/db/server-result";
 import {
@@ -129,29 +132,44 @@ export const getStorefrontThemeEditor = createServerFn({ method: "POST" })
           themeId: data.themeId,
         }),
       ]);
-      return context
-        ? ok("Storefront theme editor fetched", {
-            ...context,
-            starterUpgrade,
-            panelWidths,
-            panelTab,
-            // What a Theme recording no runtime is previewed with, read as
-            // startThemePreviewServer reads it.
-            previewRuntimeDefault: deploymentThemePreviewRuntime(
-              (cloudflareEnv as unknown as Record<string, unknown>)
-                .MORPH_THEME_PREVIEW_RUNTIME,
-            ),
-            // Whether this deployment lets a site be recorded as Astro, for
-            // the editor to offer it; `setThemeFramework` decides again.
-            astroThemesAvailable: astroThemesEnabled(
-              cloudflareEnv as unknown as Record<string, unknown>,
-            ),
-            previewChannel: {
-              editorOrigin,
-              sessionId: crypto.randomUUID(),
-            },
-          })
-        : fail("Storefront theme not found", { error: "NOT_FOUND" });
+      if (!context) {
+        return fail("Storefront theme not found", { error: "NOT_FOUND" });
+      }
+      // Where this author's preview will be framed, so its frame can sign in
+      // while the preview starts (early-preview-sign-in.ts).
+      const previewOrigin = expectedPreviewAccessOrigin(
+        editorOrigin,
+        await deriveThemePreviewSessionId({
+          storefrontId: data.storefrontId,
+          themeId: data.themeId,
+          userId: authContext.user.id,
+        }),
+        createServerThemePreviewServer(
+          cloudflareEnv as unknown as Record<string, unknown>,
+        ),
+      );
+      return ok("Storefront theme editor fetched", {
+        ...context,
+        starterUpgrade,
+        panelWidths,
+        panelTab,
+        // What a Theme recording no runtime is previewed with, read as
+        // startThemePreviewServer reads it.
+        previewRuntimeDefault: deploymentThemePreviewRuntime(
+          (cloudflareEnv as unknown as Record<string, unknown>)
+            .MORPH_THEME_PREVIEW_RUNTIME,
+        ),
+        // Whether this deployment lets a site be recorded as Astro, for
+        // the editor to offer it; `setThemeFramework` decides again.
+        astroThemesAvailable: astroThemesEnabled(
+          cloudflareEnv as unknown as Record<string, unknown>,
+        ),
+        previewChannel: {
+          editorOrigin,
+          sessionId: crypto.randomUUID(),
+          ...(previewOrigin ? { previewOrigin } : {}),
+        },
+      });
     } catch (error) {
       return failure(
         "Get storefront theme editor error",

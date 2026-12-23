@@ -254,9 +254,16 @@ async function liveFrame(page: Page): Promise<Frame> {
   const host = new URL((await iframe.getAttribute("src"))!).hostname;
   let frame: Frame | null = null;
   await expect
-    .poll(() => (frame = page.frame({ url: (url) => url.hostname === host })), {
-      timeout: 180_000,
-    })
+    .poll(
+      () =>
+        (frame = page.frame({
+          // Not the hidden frame the editor signs in through, on this host too.
+          url: (url) =>
+            url.hostname === host &&
+            !url.pathname.startsWith("/__morph/preview-auth/"),
+        })),
+      { timeout: 180_000 },
+    )
     .toBeTruthy();
   return frame!;
 }

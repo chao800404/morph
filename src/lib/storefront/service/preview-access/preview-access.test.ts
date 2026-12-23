@@ -1895,7 +1895,12 @@ describe("a separate preview tab (#214 P3, design §4b)", () => {
    */
   function runBegin(
     html: string,
-    env: { opener?: object | null; framed?: boolean; fetchOk?: boolean },
+    env: {
+      opener?: object | null;
+      framed?: boolean;
+      fetchOk?: boolean;
+      activateOk?: boolean;
+    },
   ) {
     const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(html)![1]!;
     const win: { opener: unknown } = { opener: env.opener ?? null };
@@ -1908,13 +1913,14 @@ describe("a separate preview tab (#214 P3, design §4b)", () => {
     const fetchCalls: Array<{ url: string; body: string }> = [];
     const fakeFetch = async (url: string, init: { body: string }) => {
       fetchCalls.push({ url, body: init.body });
+      const refused =
+        env.fetchOk === false ||
+        (env.activateOk === false && url.endsWith("/activate"));
       return new Response(
         JSON.stringify(
-          env.fetchOk === false
-            ? { ok: false, reason: "EXCHANGE_INVALID" }
-            : { ok: true },
+          refused ? { ok: false, reason: "EXCHANGE_INVALID" } : { ok: true },
         ),
-        { status: env.fetchOk === false ? 403 : 200 },
+        { status: refused ? 403 : 200 },
       );
     };
     new Function(
@@ -2050,6 +2056,66 @@ describe("a separate preview tab (#214 P3, design §4b)", () => {
     );
     expect(page.location.replaced).toBeNull();
     expect(page.win.opener).toBe(opener);
+  });
+
+  describe("a frame signed in ahead of its preview (hold)", () => {
+    const heldRequest = (flowId: string, mode: string | null = null) => {
+      const url = new URL(beginRequest(flowId, mode).url);
+      url.searchParams.set("hold", "1");
+      return new Request(url);
+    };
+    const signIn = async (
+      flowId: string,
+      env: { fetchOk?: boolean; activateOk?: boolean } = {},
+    ) => {
+      const res = (await handlePreviewAccessRequest(
+        heldRequest(flowId),
+        deps(),
+      ))!;
+      expect(res.headers.get("content-security-policy")).toContain(
+        `frame-ancestors ${APP_ORIGIN}`,
+      );
+      const page = runBegin(await res.text(), { framed: true, ...env });
+      page.dispatch({
+        source: page.parentFrame,
+        origin: APP_ORIGIN,
+        data: { type: "morph:preview-auth-code", flowId, code: "d".repeat(64) },
+      });
+      return page;
+    };
+
+    it("redeems and activates as any frame does, says so, and opens nothing", async () => {
+      const flowId = newFlowId();
+      const page = await signIn(flowId);
+      await vi.waitFor(() =>
+        expect(page.parentFrame.postMessage).toHaveBeenLastCalledWith(
+          { type: "morph:preview-auth-ready", flowId },
+          APP_ORIGIN,
+        ),
+      );
+      expect(page.fetchCalls.map(({ url }) => url)).toEqual([
+        "/__morph/preview-auth/redeem",
+        "/__morph/preview-auth/activate",
+      ]);
+      expect(page.location.replaced).toBeNull();
+    });
+
+    it("never says it is signed in when the grant was not activated", async () => {
+      const page = await signIn(newFlowId(), { activateOk: false });
+      await vi.waitFor(() => expect(page.fetchCalls).toHaveLength(2));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(page.parentFrame.postMessage).toHaveBeenCalledTimes(1);
+      expect(page.location.replaced).toBeNull();
+    });
+
+    it("is for the editor's frame only, never a tab", async () => {
+      const res = (await handlePreviewAccessRequest(
+        heldRequest(newFlowId(), "tab"),
+        deps(),
+      ))!;
+      expect(res.status).toBe(400);
+      expect(res.headers.getSetCookie()).toEqual([]);
+    });
   });
 
   it("a framed begin still reports to its parent, never to an opener", async () => {

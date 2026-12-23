@@ -140,6 +140,7 @@ describe("an Astro Live Preview workspace", () => {
     expect(worker?.content).toBe(
       themePreviewStartWorkerSource("preview-1", ASTRO_PRERENDER_ENTRY, {
         pinRequestSnapshot: true,
+        preloadBridge: true,
       }),
     );
     expect(worker?.content).not.toBe(

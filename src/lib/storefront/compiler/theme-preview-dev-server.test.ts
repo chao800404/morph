@@ -34,6 +34,10 @@ import {
   themePreviewSsrRouteDeletePluginSource,
 } from "./theme-preview-dev-server";
 import { START_TOOLCHAIN } from "./sandbox-toolchain.test-support";
+import {
+  importToolchainModule,
+  localThemeToolchainModules,
+} from "./local-theme-toolchain";
 
 describe("server source HTTP boundary", () => {
   it("uses the same refusal in generated configs without blocking ordinary client modules", () => {
@@ -186,10 +190,14 @@ describe("preview dev infrastructure allowance", () => {
 });
 
 describe("the HTTP HMR relay's edit to Vite's client", () => {
-  const relayPlugin = () =>
-    new Function(`return ${previewHttpHmrPluginSource()};`)() as {
-      transform(code: string, id: string): { code: string } | null;
+  const relayPlugin = () => {
+    const plugin = new Function(`return ${previewHttpHmrPluginSource()};`)() as {
+      transform: {
+        handler(code: string, id: string): { code: string } | null;
+      };
     };
+    return { transform: plugin.transform.handler };
+  };
   const viteClient = () => {
     const require = createRequire(import.meta.url);
     const root = dirname(require.resolve("vite/package.json"));
@@ -316,6 +324,73 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
       );
     }
     expect(await unaffected()).toBe(2);
+  });
+});
+
+describe("a module written to while the page loads", () => {
+  it("is loaded once, whatever address its importer was given", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "morph-self-import-")));
+    const modules = localThemeToolchainModules("tanstack-start");
+    mkdirSync(join(root, "src"));
+    writeFileSync(
+      join(root, "src/client.tsx"),
+      "export function App() { return null; }\n",
+    );
+    writeFileSync(join(root, "src/entry.ts"), 'import "./client";\n');
+    const vite = await importToolchainModule<typeof import("vite")>(
+      modules,
+      "vite",
+    );
+    const react = await importToolchainModule<{ default: () => Plugin[] }>(
+      modules,
+      "@vitejs/plugin-react",
+    );
+    const relay = new Function(
+      `return ${previewHttpHmrPluginSource()};`,
+    )() as Plugin;
+    // The relay stands before the React plugin in some of the configs.
+    for (const plugins of [
+      [relay, react.default()],
+      [react.default(), relay],
+    ]) {
+      const server = await vite.createServer({
+        root,
+        configFile: false,
+        logLevel: "silent",
+        server: { middlewareMode: true, ws: false },
+        optimizeDeps: { noDiscovery: true },
+        plugins,
+      });
+      try {
+        const { client } = server.environments;
+        const graph = client.moduleGraph;
+        await client.transformRequest("/src/client.tsx");
+        const written = async (at: number) =>
+          graph.invalidateModule(
+            (await graph.getModuleByUrl("/src/client.tsx"))!,
+            new Set(),
+            at,
+            true,
+          );
+        await written(111);
+        const entry = (await client.transformRequest("/src/entry.ts"))!.code;
+        expect(entry).toContain("/src/client.tsx?t=111");
+        // A second write, after the page was told ?t=111 and before it asked.
+        await written(222);
+        const code = (await client.transformRequest("/src/client.tsx"))!.code;
+        // Its own address, not the one Vite would give it now: a second
+        // address is a second instance, and a client entry hydrates twice.
+        expect(code).not.toContain("?t=222");
+        expect(code).not.toContain("__vite_react_currentExports");
+        expect(code).toContain(
+          "import(import.meta.url).then((currentExports) => {",
+        );
+        expect(code).toContain("import.meta.hot.accept((nextExports) => {");
+      } finally {
+        await server.close();
+      }
+    }
+    rmSync(root, { recursive: true, force: true });
   });
 });
 

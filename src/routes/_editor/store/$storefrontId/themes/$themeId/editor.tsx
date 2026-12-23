@@ -24,6 +24,7 @@ import {
 } from "../../../../-components/editor-route-search";
 import { storefrontThemeFileQueries } from "../../../../-queries/storefront-theme-files.queries";
 import { storefrontThemeQueries } from "../../../../-queries/storefront-theme.queries";
+import { themePreviewServerQueries } from "../../../../-queries/theme-preview-server.queries";
 import { wakeThemePreviewServer } from "@/server/storefront/storefront-theme-preview-server.serverFn";
 
 export const Route = createFileRoute(
@@ -52,6 +53,13 @@ export const Route = createFileRoute(
     // Context may provision missing catalog routes with OCC. Source must be
     // read after that write, never raced against it or hydrated from old cache.
     const detail = await context.queryClient.ensureQueryData(detailQuery);
+    // The preview reads the source itself, so once provisioning has settled
+    // it starts beside the reads left here; the editor joins the same query.
+    if (cause === "enter" && detail?.success) {
+      void context.queryClient.prefetchQuery(
+        themePreviewServerQueries.forTheme(params.storefrontId, params.themeId),
+      );
+    }
     await context.queryClient.fetchQuery(filesQuery).catch(() => undefined);
     return detail;
   },
