@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   PREVIEW_ARTIFACT_POLICY,
+  isContentHashedArtifactPath,
   PRODUCTION_ARTIFACT_POLICY,
   resolveMimeFallback,
   sanitizeArtifactPath,
@@ -19,6 +20,8 @@ const manifest = {
     file("preview/index.html", "text/html"),
     file("preview/assets/index-abc.js", "application/javascript"),
     file("preview/assets/index-abc.css", "text/css"),
+    file("preview/assets/index-B7xk_2Qa.js", "application/javascript"),
+    file("preview/favicon.ico", "image/x-icon"),
     file("runtime/server/index.js", "application/javascript"),
   ],
 } as unknown as CanonicalThemeBuildManifest;
@@ -119,7 +122,7 @@ describe("serving policies", () => {
       request: new Request("https://shop.example.com/"),
       artifactPrefix: "builds/b1",
       manifest,
-      artifactPath: "preview/assets/index-abc.js",
+      artifactPath: "preview/assets/index-B7xk_2Qa.js",
       r2Bucket: r2(),
       policy: PRODUCTION_ARTIFACT_POLICY,
     });
@@ -129,6 +132,49 @@ describe("serving policies", () => {
       "public, max-age=31536000, immutable",
     );
     expect(result.response.headers.get("Content-Security-Policy")).toBeNull();
+  });
+
+  it("asks again about a production file whose name stays when its bytes change", async () => {
+    const serveIcon = (headers: Record<string, string> = {}) =>
+      serveThemeArtifact({
+        request: new Request("https://shop.example.com/favicon.ico", {
+          headers,
+        }),
+        artifactPrefix: "builds/b1",
+        manifest,
+        artifactPath: "preview/favicon.ico",
+        r2Bucket: r2(),
+        policy: PRODUCTION_ARTIFACT_POLICY,
+      });
+    const first = await serveIcon();
+    if (!first.success) throw new Error(first.failure.kind);
+    expect(first.response.headers.get("Cache-Control")).toBe(
+      "public, max-age=0, must-revalidate",
+    );
+    const again = await serveIcon({
+      "If-None-Match": first.response.headers.get("etag") ?? "",
+    });
+    if (!again.success) throw new Error(again.failure.kind);
+    expect(again.response.status).toBe(304);
+    expect(again.response.headers.get("Cache-Control")).toBe(
+      "public, max-age=0, must-revalidate",
+    );
+  });
+
+  it.each([
+    ["runtime/client/_astro/page.BPVs7gZ3.js", true],
+    ["runtime/client/_astro/hero.CkQ1_Z2abc.webp", true],
+    ["runtime/client/assets/index-B7xk_2Qa.js", true],
+    ["runtime/client/assets/fonts/inter-Dx4kXJAl.woff2", true],
+    ["runtime/client/assets/app-a-Bcdefg.css", true],
+    ["runtime/client/favicon.ico", false],
+    ["runtime/client/images/hero-B7xk_2Qa.png", false],
+    ["runtime/client/assets/photo-20261224.jpg", false],
+    ["runtime/client/assets/my-homepage.png", false],
+    ["runtime/client/assets/photo-my-image.png", false],
+    ["runtime/client/assets/logo.png", false],
+  ])("knows whether the build named %s after its content", (path, hashed) => {
+    expect(isContentHashedArtifactPath(path)).toBe(hashed);
   });
 });
 

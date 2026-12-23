@@ -159,7 +159,8 @@ export const PREVIEW_ARTIFACT_POLICY: ThemeArtifactServingPolicy = {
  * shared cache keeps a page, as with the Theme Worker's own answers
  * (storefront-production.service.ts), while the browser may still revalidate
  * it with the release-bound ETag, which Core checks after resolving the
- * active release. Hashed bundle assets stay public and immutable.
+ * active release. Hashed bundle assets are public and immutable; a file the
+ * build did not name after its content is public and revalidated.
  */
 export const PRODUCTION_ARTIFACT_POLICY: ThemeArtifactServingPolicy = {
   cacheVisibility: "public",
@@ -249,8 +250,38 @@ function documentPolicyHeaders(
   };
 }
 
-function immutableCacheControl(visibility: "private" | "public"): string {
-  return `${visibility}, max-age=31536000, immutable`;
+/**
+ * Whether the build named this file after its content, so another version of
+ * it has another URL: everything Astro writes under `_astro/`, and a file
+ * under `assets/` with the eight-character hash Vite puts before the
+ * extension. A date or a plain word of that length is an author's own name
+ * from `public/`. A name this does not recognise is only asked about again.
+ */
+export function isContentHashedArtifactPath(path: string): boolean {
+  if (/(?:^|\/)_astro\//.test(path)) return true;
+  const hash = /(?:^|\/)assets\/(?:[^/]+\/)*[^/]*-([\w-]{8})\.[^/]+$/.exec(
+    path,
+  )?.[1];
+  return (
+    hash !== undefined &&
+    !/^\d+$/.test(hash) &&
+    !/^[A-Za-z][a-z-]*$/.test(hash)
+  );
+}
+
+/**
+ * A preview's URL names its build, so any file under it never changes. The
+ * store's own URL does not: `/logo.png` is a new file after the next publish,
+ * so a browser keeps it but asks before it uses it again, as Cloudflare's own
+ * static assets do.
+ */
+function assetCacheControl(
+  visibility: "private" | "public",
+  path: string,
+): string {
+  return visibility === "private" || isContentHashedArtifactPath(path)
+    ? `${visibility}, max-age=31536000, immutable`
+    : "public, max-age=0, must-revalidate";
 }
 
 /**
@@ -453,7 +484,7 @@ export async function serveThemeArtifact(
 
   const cacheControl = isHtml
     ? policy.htmlCacheControl
-    : immutableCacheControl(policy.cacheVisibility);
+    : assetCacheControl(policy.cacheVisibility, canonicalPath);
 
   const ifNoneMatch = request.headers.get("if-none-match");
   if (
