@@ -1949,8 +1949,15 @@ export function configureThemeTypeScript(
     (packageName) => !hasGeneratedRoot(packageName),
   );
   defaults.setEagerModelSync(true);
+  // A root package-lock.json means the project installs its own packages
+  // (theme-dependency-install.ts). Morph has types only for the packages it
+  // provides, so every import of another one, and every value that comes from
+  // it, would be reported as an error the project does not have.
+  const installsOwnPackages = workspaceFiles.some(
+    (file) => file.path === "package-lock.json",
+  );
   defaults.setDiagnosticsOptions({
-    noSemanticValidation: false,
+    noSemanticValidation: installsOwnPackages,
     noSyntaxValidation: false,
   });
   defaults.setModeConfiguration({
