@@ -100,6 +100,58 @@ describe("the container's own file reads", () => {
     expect(most).toBeLessThanOrEqual(24);
   });
 
+  it("moves what the container was started with into place, and asks for the rest", async () => {
+    bodies = ["one", "two", "three", "four"].map((text) => Buffer.from(text));
+    const kept = path.join(root, "kept");
+    mkdirSync(kept);
+    const hold = (i: number, bytes = bodies[i]!) =>
+      writeFileSync(path.join(kept, sha256(bodies[i]!)), bytes);
+    hold(0);
+    // One of another size is not that file.
+    hold(1, Buffer.from("tw"));
+    const files = [
+      file(0, "out/a"),
+      file(1, "out/b"),
+      file(2, "out/c"),
+      file(3, "out/d"),
+      // The same bytes a second time.
+      { ...file(0, "out/again") },
+    ];
+    const ran = await run({ kept, files });
+    expect(ran).toMatchObject({ code: 0, stderr: "" });
+    expect(files.map((f) => readFileSync(f.path, "utf8"))).toEqual([
+      "one", "two", "three", "four", "one",
+    ]);
+    expect(asked).toEqual(["/1-3"]);
+    expect(JSON.parse(ran.stdout)).toEqual({ keptFiles: 2, keptMs: expect.any(Number) });
+    expect(existsSync(path.join(kept, sha256(bodies[0]!)))).toBe(false);
+  });
+
+  it("asks for every file where the container was started with none", async () => {
+    bodies = [Buffer.from("one"), Buffer.from("two")];
+    const files = bodies.map((_, i) => file(i, `out/${i}`));
+    expect(await run({ kept: path.join(root, "absent"), files })).toMatchObject({ code: 0 });
+    expect(asked).toEqual(["/0-1"]);
+  });
+
+  it("moves an archive that is unpacked already, and reads it where it is not", async () => {
+    const plan = archive();
+    const kept = path.join(root, "kept-archive");
+    mkdirSync(kept);
+    writeFileSync(path.join(kept, "held"), "held");
+    const directory = path.join(root, "new", "place");
+    expect(await run({ archive: { ...plan, directory, kept } })).toMatchObject({
+      code: 0,
+      stdout: '{"keptArchive":1}',
+    });
+    expect(readFileSync(path.join(directory, "held"), "utf8")).toBe("held");
+    expect(asked).toEqual([]);
+
+    const read = await run({ archive: { ...plan, kept } });
+    expect(read).toMatchObject({ code: 0, stderr: "" });
+    expect(asked.length).toBeGreaterThan(0);
+  });
+
   // One answer takes about 0.2 s on Cloudflare: 737 of a site's 971 files
   // were under 100 kB and took most of the time (2026-12-23).
   it("asks for small files that follow each other together, each checked", async () => {
@@ -288,6 +340,18 @@ describe("pullSandboxFiles", () => {
       },
     });
     expect([...s.written.values()].join()).not.toContain("theme-source/k");
+  });
+
+  it("says where the container may hold them, in a transfer that opened only", async () => {
+    const s = session();
+    const held = { ...wanted, kept: "/opt/k", archive: { ...wanted.archive, kept: "/opt/v" } };
+    await pullSandboxFiles(s, held);
+    const plan = JSON.parse([...s.written.values()].find((text) => text.startsWith("{"))!);
+    expect(plan).toMatchObject({ kept: "/opt/k", archive: { kept: "/opt/v" } });
+    // None opens once Theme code may have run and changed what is there.
+    const closed = session(0, null);
+    expect(await pullSandboxFiles(closed, held)).toBe(false);
+    expect(closed.written.size).toBe(0);
   });
 
   it("lists files by size, so the small ones follow each other", async () => {
