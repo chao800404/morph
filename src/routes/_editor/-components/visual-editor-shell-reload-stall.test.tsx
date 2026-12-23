@@ -471,6 +471,28 @@ describe("the heartbeat of a ready round", () => {
     expect(frame()).not.toBe(first);
   });
 
+  it("keeps the frame when the editor itself was asleep, and still catches one that stays silent", async () => {
+    await frameUp(DOC_A);
+    const first = frame();
+    await live(10_000);
+
+    // A background tab, or a computer that slept: no timer ran, and the
+    // first ones to run find the last answer long past.
+    vi.setSystemTime(Date.now() + 82_000);
+    await live(20_000);
+    expect(frame()).toBe(first);
+    expect(startThemePreviewServer).not.toHaveBeenCalled();
+
+    // A preview that did die meanwhile is found in the usual time.
+    vi.setSystemTime(Date.now() + 82_000);
+    silent = true;
+    await live(14_000);
+    expect(frame()).toBe(first);
+    await live(3_000);
+    expect(startThemePreviewServer).toHaveBeenCalledTimes(1);
+    expect(frame()).not.toBe(first);
+  });
+
   it("starts again for a new document whose ready and source confirmation land in one render", async () => {
     await frameUp(DOC_A);
     const first = frame();

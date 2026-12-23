@@ -14,6 +14,11 @@ import type { LivePreviewLifecyclePhase } from "./live-preview-lifecycle";
  *
  * The heartbeat belongs to one ready round of one frame. Once a new document
  * is confirmed, or the frame is replaced, it says nothing more.
+ *
+ * Both are judged only over time the editor was running. A browser stops the
+ * timers of a background tab, and a computer that sleeps stops them all: the
+ * first check afterwards would find an old answer to a ping that nothing had
+ * let the page answer. Such a gap starts the wait again.
  */
 
 /** How long a ready frame may go without answering a ping. */
@@ -35,6 +40,9 @@ export type PreviewHeartbeat = {
   navigationUntil: number | null;
   /** When the document first answered that it is reloading, until it answers plainly. */
   reloadingSince: number | null;
+  lastCheckedAt: number;
+  /** The first check after the editor's own timers had stopped; no wait began before it. */
+  resumedAt: number;
   failed: boolean;
 };
 
@@ -51,8 +59,25 @@ export function createPreviewHeartbeat(input: {
     lastPongAt: input.now,
     navigationUntil: null,
     reloadingSince: null,
+    lastCheckedAt: input.now,
+    resumedAt: input.now,
     failed: false,
   };
+}
+
+/**
+ * Notes that the heartbeat is being checked, before each check. The checks
+ * run every second, so a longer gap than a ping's interval means the editor
+ * was not running.
+ */
+export function recordPreviewHeartbeatCheck(
+  heartbeat: PreviewHeartbeat,
+  now: number,
+): void {
+  if (now - heartbeat.lastCheckedAt > PREVIEW_HEARTBEAT_INTERVAL_MS) {
+    heartbeat.resumedAt = now;
+  }
+  heartbeat.lastCheckedAt = now;
 }
 
 /**
@@ -146,7 +171,8 @@ export function previewHeartbeatExpiry(
   }
   if (
     heartbeat.lastSentAt > heartbeat.lastPongAt &&
-    now - heartbeat.lastPongAt >= PREVIEW_HEARTBEAT_TIMEOUT_MS &&
+    now - Math.max(heartbeat.lastPongAt, heartbeat.resumedAt) >=
+      PREVIEW_HEARTBEAT_TIMEOUT_MS &&
     (heartbeat.navigationUntil === null || now >= heartbeat.navigationUntil)
   ) {
     // Liveness names the failure. A document that had already said it is
@@ -156,7 +182,8 @@ export function previewHeartbeatExpiry(
   }
   if (
     heartbeat.reloadingSince === null ||
-    now - heartbeat.reloadingSince < PREVIEW_RELOAD_COMMIT_TIMEOUT_MS
+    now - Math.max(heartbeat.reloadingSince, heartbeat.resumedAt) <
+      PREVIEW_RELOAD_COMMIT_TIMEOUT_MS
   ) {
     return null;
   }

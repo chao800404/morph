@@ -4,6 +4,7 @@ import {
   PREVIEW_HEARTBEAT_TIMEOUT_MS,
   PREVIEW_RELOAD_COMMIT_TIMEOUT_MS,
   previewHeartbeatExpiry,
+  recordPreviewHeartbeatCheck,
   recordPreviewPong,
   recordPreviewNavigation,
 } from "./preview-heartbeat-watchdog";
@@ -138,6 +139,38 @@ describe("when the heartbeat expires", () => {
     expect(previewHeartbeatExpiry(hb, 70_000, current())).toEqual({
       reason: "unresponsive",
       at: 55_000,
+    });
+  });
+
+  it("counts silence from the first check after the editor's own timers stopped", () => {
+    const hb = heartbeat();
+    recordPreviewPong(hb, { heartbeatId: ping(hb, 1_000) }, KEY, 1_000);
+    ping(hb, 6_000);
+    recordPreviewHeartbeatCheck(hb, 6_000);
+    recordPreviewHeartbeatCheck(hb, 90_000);
+    expect(previewHeartbeatExpiry(hb, 90_000, current())).toBeNull();
+    for (let now = 91_000; now < 105_000; now += 1_000) {
+      recordPreviewHeartbeatCheck(hb, now);
+      expect(previewHeartbeatExpiry(hb, now, current())).toBeNull();
+    }
+    recordPreviewHeartbeatCheck(hb, 105_000);
+    expect(previewHeartbeatExpiry(hb, 105_000, current())).toEqual({
+      reason: "unresponsive",
+      at: 105_000,
+    });
+  });
+
+  it("gives a reload its full time after the editor's own timers stopped, and keeps its mark", () => {
+    const hb = heartbeat();
+    recordPreviewHeartbeatCheck(hb, 1_000);
+    recordPreviewPong(hb, { heartbeatId: ping(hb, 1_000), reloading: true }, KEY, 1_000);
+    recordPreviewHeartbeatCheck(hb, 90_000);
+    recordPreviewPong(hb, { heartbeatId: ping(hb, 90_000), reloading: true }, KEY, 90_000);
+    const deadline = 90_000 + PREVIEW_RELOAD_COMMIT_TIMEOUT_MS;
+    expect(previewHeartbeatExpiry(hb, deadline - 1, current())).toBeNull();
+    expect(previewHeartbeatExpiry(hb, deadline, current())).toEqual({
+      reason: "reload-stalled",
+      at: 1_000,
     });
   });
 
