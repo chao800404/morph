@@ -312,6 +312,41 @@ describe("syncing saved content into a preview that reads it on the server", () 
   // Codex review of a2baa30: the local transport stops the least recently
   // used preview to make room for another. The editor still framing it then
   // reconnects at once, instead of waiting for its once-a-minute check.
+  it("is settled once every saved content write was synced or refused", async () => {
+    const h = harness();
+    const settledAfter = (promise: Promise<void>) => {
+      const state = { done: false };
+      void promise.then(() => {
+        state.done = true;
+      });
+      return state;
+    };
+    const idle = settledAfter(h.sync.settled(60_000));
+    await settle();
+    expect(idle.done).toBe(true);
+
+    h.sync.requestSync();
+    h.sync.requestSync();
+    const waiting = settledAfter(h.sync.settled(60_000));
+    h.syncs[0]!.resolve(applied(1));
+    await settle();
+    // The second save's own sync is still out.
+    expect(waiting.done).toBe(false);
+    h.syncs[1]!.resolve(refused("PREVIEW_CONTENT_SYNC_FAILED", 2));
+    await settle();
+    expect(waiting.done).toBe(true);
+  });
+
+  it("stops waiting for a sync at the limit, and when it is disposed", async () => {
+    const h = harness();
+    h.sync.requestSync();
+    await h.sync.settled(1);
+    const waiting = h.sync.settled(60_000);
+    h.sync.dispose();
+    await waiting;
+    expect(h.syncs).toHaveLength(1);
+  });
+
   it("reports a preview whose server is no longer running, so the editor reconnects", async () => {
     const h = harness();
     h.sync.requestSync();
