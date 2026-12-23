@@ -41,6 +41,7 @@ import {
   type NativeThemeBuildPlan,
 } from "./cloudflare-native-build";
 import { configDeclaresViteProxy } from "./config-source";
+import { coreServedRouteWarnings } from "./core-served-routes";
 import { parseJsonc } from "./jsonc";
 import { isEmptySiteBindingDeclaration } from "../site-bindings/site-binding-admission";
 import type { SiteBindingDeclaration } from "../site-bindings/site-binding-types";
@@ -139,6 +140,7 @@ export function planNativeStartBuild(
       files.map((file) => file.path),
       themeNpmrcUse(files),
     ),
+    ...coreServedRouteWarnings(files.map((file) => file.path)),
   ];
   const authoredFiles = files.filter(
     (file) => !isIgnoredNativeProjectFile(file.path),

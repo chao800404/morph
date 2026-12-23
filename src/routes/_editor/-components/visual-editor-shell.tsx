@@ -1,4 +1,5 @@
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
+import { takeNewBuildNotes } from "./build-notes";
 import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
 import { previewRestartIntentDecision } from "@/lib/storefront/editor/preview-restart-intent";
 import { routeFileTargetingRefusal } from "@/lib/storefront/editor/route-file-targeting";
@@ -7874,6 +7875,7 @@ export function VisualEditorShell({
    */
   const buildWaitAbortRef = useRef<AbortController | null>(null);
   const buildIdRef = useRef<string | null>(null);
+  const shownBuildNotesRef = useRef(new Set<string>());
   const abortBuildWait = useCallback((reason: "user" | "unmount") => {
     const controller = buildWaitAbortRef.current;
     if (!controller || controller.signal.aborted) return;
@@ -15754,6 +15756,12 @@ export function VisualEditorShell({
         }
 
         if (build.status === "succeeded") {
+          for (const note of takeNewBuildNotes(
+            build.diagnosticsJson,
+            shownBuildNotesRef.current,
+          )) {
+            toast.warning(note.message, { id: note.key, duration: 20_000 });
+          }
           let token = (buildResult.data as StorefrontThemeBuildPreviewDTO)
             .previewToken;
           if (abortController.signal.aborted) return { ok: false };

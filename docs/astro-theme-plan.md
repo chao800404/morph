@@ -1713,6 +1713,8 @@ A6 分三個 PR：A6a 本機啟動、A6b bridge 的整頁模式與編輯器、A6
 | 伺服器端外連（預覽、建置）          | 不限制                                                                    | 見 7.1：安全邊界是容器的網路政策                                         | 見 7.1                                                                       |
 | `/@fs/` 讀取工作區外的檔案          | Vite `server.fs.strict`                                                   | 沿用 `fs.allow`                                                          | Run A：`/@fs/etc/passwd` 回 403；Run B 未測                                  |
 
+Core 自己回應的網址（`/api/auth/*` 等）與保留的 cookie 名稱，和 TanStack Start 相同，見 `docs/tanstack-start-compatibility.md` 的「Addresses Morph answers itself」。
+
 ### 7.1 外連隔離：與橋接注入分開
 
 **安全邊界是容器的網路政策，不是 Worker 裡的檢查。** Worker 中的 JavaScript 檢查看不到主機名稱實際解析到
