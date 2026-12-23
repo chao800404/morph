@@ -737,6 +737,13 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
       dependencyPlan?.ok && dependencyPlan.install
         ? { ...dependencyPlan.install, root: THEME_BUILD_DEPENDENCY_ROOT }
         : null;
+    // Built on the toolchain although it declares packages of its own: said
+    // before the build, and again by a build that then fails.
+    const ownPackagesNotUsed =
+      dependencyPlan?.ok && !dependencyPlan.install && dependencyPlan.notUsed
+        ? `The Theme's own packages are not installed; it is built with Morph's. ${dependencyPlan.notUsed.message}`
+        : null;
+    if (ownPackagesNotUsed) addLog("warn", ownPackagesNotUsed);
 
     let sandbox: CloudflareSandboxSession | null = null;
     let sandboxAcquireMs = 0;
@@ -959,7 +966,7 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
         input = { ...input, files: guarded.files, guardedFiles: undefined };
       }
       if (input.buildMode === "native") {
-        return keepUntilReleased(
+        const built = keepUntilReleased(
           await this.runNativeBuild(input, {
             toolchain,
             dependencyInstall,
@@ -973,6 +980,12 @@ export class CloudflareSandboxViteThemeBuildRunner implements ThemeBuildRunner {
             startTime,
           }),
         );
+        return ownPackagesNotUsed && !built.success
+          ? {
+              ...built,
+              errorMessage: `${built.errorMessage}\n${ownPackagesNotUsed}`,
+            }
+          : built;
       }
       const prerenderContent = input.contentSnapshot
         ? await createThemePrerenderContent(

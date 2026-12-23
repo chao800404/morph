@@ -20,8 +20,10 @@ import { sha256 } from "./theme-compiler-hasher";
  * This module is the part Core does before any container starts: it reads
  * the two files and answers a plan or a refusal. It runs nothing.
  *
- * v1 scope: Astro Themes, npm's `package-lock.json` (lockfileVersion 2 or 3).
- * A TanStack Start Theme keeps the toolchain link, as before.
+ * Scope: Astro Themes and TanStack Start Themes with their own Vite config,
+ * npm's `package-lock.json` (lockfileVersion 2 or 3). A Start Theme that
+ * declares nothing its toolchain lacks, or whose lockfile Morph cannot
+ * install from, keeps the toolchain link (`LINKS_WHEN_REFUSED`).
  */
 
 /**
@@ -119,7 +121,38 @@ const PLATFORM_PINNED: Readonly<
     ],
     tools: ["wrangler", "cf"],
   },
+  "tanstack-start": {
+    framework: [
+      "@tanstack/react-start",
+      "@tanstack/react-router",
+      "@tanstack/router-core",
+      "@tanstack/router-plugin",
+      "@cloudflare/vite-plugin",
+      "vite",
+    ],
+    tools: ["wrangler"],
+  },
 };
+
+/**
+ * Packages a Theme may hold at a version of its own, but only one copy of:
+ * React keeps its hooks' state in the module, so a component bound to a
+ * second copy fails at render ("Invalid hook call"), and `react-dom` refuses
+ * a `react` of another version. Morph pins neither version: the SDK is
+ * compiled with the Theme's own React.
+ */
+const SINGLE_COPY: Readonly<Record<string, readonly string[]>> = {
+  "tanstack-start": ["react", "react-dom"],
+};
+
+/**
+ * Frameworks whose Themes were built on the toolchain, whatever lockfile
+ * they carried, before they could install their own packages. For these a
+ * lockfile Morph cannot install from is not a refusal: the Theme keeps the
+ * toolchain link it had, and the plan says why (`notUsed`), so a build that
+ * then fails on a missing package names the reason.
+ */
+const LINKS_WHEN_REFUSED: ReadonlySet<string> = new Set(["tanstack-start"]);
 
 /**
  * Pinned packages another package may bring a copy of at its own version
@@ -151,9 +184,17 @@ const PLATFORM_SUPPLIED: Readonly<Record<string, string>> = {
   astro: "@astrojs/cloudflare",
 };
 
-/** The pinned package a framework's build cannot run without. */
-const PLATFORM_REQUIRED: Readonly<Record<string, string>> = {
-  astro: "astro",
+/** The packages a framework's build cannot run without. */
+const PLATFORM_REQUIRED: Readonly<Record<string, readonly string[]>> = {
+  astro: ["astro"],
+  "tanstack-start": [
+    "@tanstack/react-start",
+    "@tanstack/react-router",
+    "@cloudflare/vite-plugin",
+    "vite",
+    "react",
+    "react-dom",
+  ],
 };
 
 export type ThemeDependencyRefusalCode =
@@ -214,7 +255,15 @@ export type ThemeDependencyInstall = Readonly<{
 }>;
 
 export type ThemeDependencyPlan =
-  | Readonly<{ ok: true; install: null }>
+  | Readonly<{
+      ok: true;
+      install: null;
+      /**
+       * Why the packages the Theme declares are not installed, where it is
+       * built on the toolchain instead (`LINKS_WHEN_REFUSED`).
+       */
+      notUsed?: Readonly<{ code: ThemeDependencyRefusalCode; message: string }>;
+    }>
   | Readonly<{ ok: true; install: ThemeDependencyInstall }>
   | Readonly<{
       ok: false;
@@ -492,11 +541,74 @@ function isPlatformOwnedName(name: string): boolean {
  * What Core decides about a Theme's dependencies from its files alone.
  *
  * `install: null` is the toolchain link, unchanged: a Theme without a
- * lockfile that declares nothing the toolchain does not already hold.
+ * lockfile that declares nothing the toolchain does not already hold. For a
+ * Start Theme it is asked only where the Theme's own Vite config is used
+ * (a native build, an own-config preview): Morph's configuration builds with
+ * Morph's packages.
  */
 export function planThemeDependencyInstall(
   files: readonly SourceFile[],
-  toolchain: Pick<ThemeToolchain, "id" | "framework" | "root" | "directDependencies">,
+  toolchain: PlanToolchain,
+): ThemeDependencyPlan {
+  if (!LINKS_WHEN_REFUSED.has(toolchain.framework)) {
+    return planOwnPackages(files, toolchain);
+  }
+  // Declares nothing the toolchain lacks: linked, as it always was, with no
+  // install to wait for.
+  const declared = declaredPackages(
+    files.find((file) => file.path === THEME_PACKAGE_MANIFEST_PATH)?.content,
+  );
+  if (!declared || packagesOutside(declared, toolchain).length === 0) {
+    return { ok: true, install: null };
+  }
+  const plan = planOwnPackages(files, toolchain);
+  return plan.ok
+    ? plan
+    : {
+        ok: true,
+        install: null,
+        notUsed: { code: plan.code, message: plan.message },
+      };
+}
+
+type PlanToolchain = Pick<
+  ThemeToolchain,
+  "id" | "framework" | "root" | "directDependencies"
+>;
+
+/** Every package a manifest declares, sorted; null when it is no manifest. */
+function declaredPackages(manifestText: string | undefined): string[] | null {
+  if (manifestText === undefined) return null;
+  let manifest: Record<string, unknown> | null;
+  try {
+    manifest = record(JSON.parse(manifestText));
+  } catch {
+    return null;
+  }
+  if (!manifest) return null;
+  const fields = ["dependencies", "devDependencies", "optionalDependencies"];
+  return [
+    ...new Set(
+      fields.flatMap((field) => Object.keys(stringMap(manifest[field]))),
+    ),
+  ].sort();
+}
+
+/** The declared packages neither the toolchain nor Morph supplies. */
+function packagesOutside(
+  declared: readonly string[],
+  toolchain: PlanToolchain,
+): string[] {
+  return declared.filter(
+    (name) =>
+      !(name in toolchain.directDependencies) && !isPlatformOwnedName(name),
+  );
+}
+
+/** The plan for a Theme that installs whatever its lockfile names. */
+function planOwnPackages(
+  files: readonly SourceFile[],
+  toolchain: PlanToolchain,
 ): ThemeDependencyPlan {
   const pinned = PLATFORM_PINNED[toolchain.framework];
   if (!pinned) return { ok: true, install: null };
@@ -521,17 +633,9 @@ export function planThemeDependencyInstall(
   }
 
   if (lockText === undefined) {
-    const declared = manifest
-      ? [
-          ...new Set(
-            (["dependencies", "devDependencies", "optionalDependencies"] as const)
-              .flatMap((field) => Object.keys(stringMap(manifest![field]))),
-          ),
-        ].sort()
-      : [];
-    const outside = declared.filter(
-      (name) =>
-        !(name in toolchain.directDependencies) && !isPlatformOwnedName(name),
+    const outside = packagesOutside(
+      declaredPackages(manifestText) ?? [],
+      toolchain,
     );
     if (outside.length === 0) return { ok: true, install: null };
     const other = UNSUPPORTED_LOCKFILES.filter((path) => byPath.has(path));
@@ -688,8 +792,10 @@ export function planThemeDependencyInstall(
   }
 
   // The platform's own set, wherever the lockfile puts a copy.
-  const required = PLATFORM_REQUIRED[toolchain.framework];
-  if (required && !record(packages[`node_modules/${required}`])) {
+  const required = PLATFORM_REQUIRED[toolchain.framework]?.find(
+    (name) => !record(packages[`node_modules/${name}`]),
+  );
+  if (required) {
     return refuse(
       "UNSUPPORTED_THEME_TOOLCHAIN",
       `package-lock.json installs no "${required}". Morph builds this Theme with ${required} ${toolchain.directDependencies[required] ?? ""}: run ${npmAdd(`${required}@${toolchain.directDependencies[required] ?? "latest"}`)}.`,
@@ -786,6 +892,31 @@ export function planThemeDependencyInstall(
         `package-lock.json installs ${name} ${locked || "from another source"}${topLevel ? "" : ` (at ${key})`}, and Morph builds and proves ${toolchain.framework} Themes with ${name} ${certified}. Run ${npmAdd(`${name}@${certified}`)} and save package.json and package-lock.json together.`,
       );
     }
+  }
+
+  const single = SINGLE_COPY[toolchain.framework] ?? [];
+  for (const [key, value] of Object.entries(packages)) {
+    if (key === "") continue;
+    const entry = record(value) ?? {};
+    const name = lockedPackageIdentities(key, entry).find((identity) =>
+      single.includes(identity),
+    );
+    if (!name || key === `node_modules/${name}`) continue;
+    const holderKey = lockedPackageHolderKey(key);
+    const holder = holderKey ? lockedPackageName(holderKey) : null;
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `package-lock.json installs a second copy of ${name} (${typeof entry.version === "string" ? entry.version : "from another source"}, at ${key})${holder ? `, which "${holder}" brings` : ""}. A page runs on one copy of ${name}; two break its hooks. Update ${holder ? `"${holder}"` : "whatever asks for it"} or add "overrides": { "${name}": "$${name}" } to package.json, then write the lockfile again with ${RELOCK} and save package.json and package-lock.json together.`,
+    );
+  }
+  const singleVersions = new Map(
+    single.map((name) => [name, record(packages[`node_modules/${name}`])?.version]),
+  );
+  if (new Set(singleVersions.values()).size > 1) {
+    return refuse(
+      "UNSUPPORTED_THEME_TOOLCHAIN",
+      `package-lock.json installs ${[...singleVersions].map(([name, version]) => `${name} ${typeof version === "string" ? version : "from another source"}`).join(" and ")}, which must be the same version. Set both to one version in package.json, then write the lockfile again with ${RELOCK} and save package.json and package-lock.json together.`,
+    );
   }
 
   const scripts = stringMap(manifest.scripts);

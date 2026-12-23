@@ -486,7 +486,11 @@ export function planNativeStartPreviewWorkspace(
       ? []
       : [{ path: file.path.replace(/\\/g, "/"), content: file.content }],
   );
-  const allowedPackages = nativeAllowedPackages(input.approvedDependencies);
+  // Its own installed set, for a Theme that brings one
+  // (theme-dependency-install.ts); else what the platform approved.
+  const allowedPackages = nativeAllowedPackages(
+    input.allowedPackages ?? input.approvedDependencies,
+  );
   // The build's own plan, for its checks and its checked Wrangler copy. Its
   // workspace is not the preview's: the preview keeps editor markers.
   const build = planNativeStartBuild(textFiles, { allowedPackages });

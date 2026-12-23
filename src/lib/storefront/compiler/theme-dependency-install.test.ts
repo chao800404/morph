@@ -13,10 +13,11 @@ import {
   themeToolchainForFramework,
 } from "../theme-framework/theme-toolchains";
 import { materializeThemeBuildInput } from "./theme-build-materializer";
-import { serializeCompilerInput } from "./theme-compiler-hasher";
+import { serializeCompilerInput, sha256 } from "./theme-compiler-hasher";
 import {
   THEME_DEPENDENCY_INSTALL_POLICY_VERSION,
   planThemeDependencyInstall,
+  themeDependencyInstallIdentity,
   themeNpmrcUse,
   themeRootScriptRuns,
 } from "./theme-dependency-install";
@@ -26,6 +27,8 @@ import {
   astro75ProjectFiles,
   editedLockfile,
   editedManifest,
+  editedStartPackages,
+  startDependencyFixtureFiles,
   themeDependencyFixtureFiles,
 } from "./theme-dependency-install.test-support";
 
@@ -48,7 +51,10 @@ function install(files = themeDependencyFixtureFiles()) {
   return planned.install;
 }
 
-function materialize(files: { path: string; content: string }[]) {
+function materialize(
+  files: { path: string; content: string }[],
+  framework: "astro" | "tanstack-start" = "astro",
+) {
   return materializeThemeBuildInput({
     build: {
       id: "deps-build",
@@ -60,9 +66,9 @@ function materialize(files: { path: string; content: string }[]) {
       compilerId: null,
       compilerVersion: null,
       contentPublicationId: null,
-      framework: "astro",
+      framework,
       inputHashFormat: 2,
-      toolchainId: ASTRO.id,
+      toolchainId: themeToolchainForFramework(framework).id,
     } as StorefrontThemeBuildDTO,
     revision: {
       id: "rev",
@@ -72,6 +78,7 @@ function materialize(files: { path: string; content: string }[]) {
       snapshot: files,
     } as unknown as StorefrontThemeRevisionDTO,
     astroThemes: true,
+    nativeStartBuild: true,
   });
 }
 
@@ -783,10 +790,11 @@ describe("the identity of what is installed", () => {
     expect(adapterless.installKey).not.toBe(install().installKey);
   });
 
-  it("is not planned for a TanStack Start Theme (v1), which keeps its link", () => {
-    expect(plan(themeDependencyFixtureFiles(), START)).toEqual({
+  it("is not planned for a TanStack Start Theme whose lockfile is another framework's", () => {
+    expect(plan(themeDependencyFixtureFiles(), START)).toMatchObject({
       ok: true,
       install: null,
+      notUsed: { code: "UNSUPPORTED_THEME_TOOLCHAIN" },
     });
   });
 });
@@ -1055,5 +1063,153 @@ describe("the Astro 7.5 project fixture", () => {
     if (planned.ok && planned.install) {
       expect(planned.install.packageNames).toContain("wrangler");
     }
+  });
+});
+
+describe("a TanStack Start Theme's own packages", () => {
+  const start = (files: { path: string; content: string }[]) =>
+    plan(files, START);
+  const linked = (files: { path: string; content: string }[]) => {
+    const planned = start(files);
+    if (!planned.ok || planned.install) throw new Error("not linked");
+    return planned.notUsed;
+  };
+
+  it("are installed from its lockfile", () => {
+    const planned = start(startDependencyFixtureFiles());
+    if (!planned.ok || !planned.install) throw new Error("no install planned");
+    expect(planned.install.packageNames).toEqual(
+      expect.arrayContaining(["nanoid", "zustand", "react", "vite"]),
+    );
+    expect(planned.install.supplyFrom).toBeNull();
+    expect(planned.install.suppliedPackages).toEqual([]);
+  });
+
+  it("are not installed when it declares nothing the toolchain lacks, lockfile or not", () => {
+    const files = editedStartPackages((lock, manifest) => {
+      for (const name of ["nanoid", "zustand"]) {
+        delete manifest.dependencies[name];
+        delete lock.packages[""]!.dependencies[name];
+        delete lock.packages[`node_modules/${name}`];
+      }
+      // Its own React is no reason to install either: it was never read.
+      lock.packages["node_modules/react"]!.version = "19.3.1";
+    });
+    expect(start(files)).toEqual({ ok: true, install: null });
+  });
+
+  it("may hold another React than the toolchain's", () => {
+    const planned = start(
+      editedStartPackages((lock, manifest) => {
+        for (const name of ["react", "react-dom"]) {
+          manifest.dependencies[name] = "19.3.1";
+          lock.packages[""]!.dependencies[name] = "19.3.1";
+          lock.packages[`node_modules/${name}`]!.version = "19.3.1";
+        }
+      }),
+    );
+    expect(planned).toMatchObject({ ok: true, install: { mode: "install" } });
+  });
+
+  it("keep the toolchain link, saying why, where the lockfile cannot be used", () => {
+    expect(linked(startDependencyFixtureFiles({ lockfile: null }))).toMatchObject({
+      code: "THEME_DEPS_LOCKFILE_MISSING",
+      message: expect.stringContaining("nanoid, zustand"),
+    });
+    expect(
+      linked(
+        editedStartPackages((lock) => {
+          lock.packages["node_modules/@tanstack/react-start"]!.version = "1.168.0";
+        }),
+      ),
+    ).toMatchObject({
+      code: "UNSUPPORTED_THEME_TOOLCHAIN",
+      message: expect.stringContaining(
+        `@tanstack/react-start@${START.directDependencies["@tanstack/react-start"]}`,
+      ),
+    });
+    expect(
+      linked(
+        editedStartPackages((lock) => {
+          delete lock.packages["node_modules/@cloudflare/vite-plugin"];
+        }),
+      )?.message,
+    ).toContain("@cloudflare/vite-plugin");
+  });
+
+  it("are not used with a second copy of React or Router, naming who brings it", () => {
+    const second = (name: string) =>
+      linked(
+        editedStartPackages((lock) => {
+          lock.packages[`node_modules/zustand/node_modules/${name}`] = {
+            ...lock.packages[`node_modules/${name}`]!,
+          };
+        }),
+      );
+    for (const name of ["react", "react-dom", "@tanstack/react-router"]) {
+      expect(second(name)?.code, name).toBe("UNSUPPORTED_THEME_TOOLCHAIN");
+      expect(second(name)?.message, name).toContain(`a second copy of ${name}`);
+      expect(second(name)?.message, name).toContain("zustand");
+    }
+  });
+
+  it("are not used with a React and a react-dom of different versions", () => {
+    expect(
+      linked(
+        editedStartPackages((lock) => {
+          lock.packages["node_modules/react"]!.version = "19.3.1";
+        }),
+      )?.message,
+    ).toContain("must be the same version");
+  });
+
+  it("enter the build's input hash, and only when they are installed", () => {
+    const files = startDependencyFixtureFiles();
+    const input = materialize(files, "tanstack-start");
+    expect(input.buildMode).toBe("native");
+    const planned = start(files);
+    if (!planned.ok || !planned.install) throw new Error("no install planned");
+    const hashed = (installed: boolean) =>
+      sha256(
+        serializeCompilerInput(
+          {
+            files: input.files,
+            entry: input.entry,
+            framework: "tanstack-start",
+            inputHashFormat: 2,
+            toolchainId: START.id,
+            ...(installed
+              ? {
+                  dependencyInstall: themeDependencyInstallIdentity(
+                    planned.install!,
+                  ),
+                }
+              : {}),
+          },
+          { id: input.compilerId, version: input.compilerVersion },
+        ),
+      );
+    expect(input.inputHash).toBe(hashed(true));
+    expect(input.inputHash).not.toBe(hashed(false));
+  });
+
+  it("are held to the lockfile and not to the toolchain's own pins in package.json", () => {
+    const ranges = editedStartPackages((lock, manifest) => {
+      for (const field of ["dependencies", "devDependencies"]) {
+        for (const [name, version] of Object.entries(manifest[field])) {
+          manifest[field][name] = `^${version}`;
+          lock.packages[""]![field][name] = `^${version}`;
+        }
+      }
+    });
+    expect(() => materialize(ranges, "tanstack-start")).not.toThrow();
+    // Without the lockfile the pins still hold, and the refusal says what
+    // would let the project use its own.
+    expect(() =>
+      materialize(
+        ranges.filter((file) => file.path !== "package-lock.json"),
+        "tanstack-start",
+      ),
+    ).toThrow(/^INVALID_START_PACKAGE: .*own packages instead: THEME_DEPS_LOCKFILE_MISSING/s);
   });
 });
