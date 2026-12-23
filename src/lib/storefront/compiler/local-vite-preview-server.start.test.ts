@@ -9,6 +9,8 @@ import {
 } from "@/lib/storefront/compat/native-compat-theme";
 import { STARTER_THEME_FILES } from "@/lib/storefront/starter-theme-files";
 import { assertNativeRoutes } from "../compat/assert-native-routes";
+import { assertNativeSyntax } from "../compat/assert-native-syntax";
+import { NATIVE_COMPAT_SYNTAX_FILES } from "../compat/native-compat-syntax";
 import {
   assertCustomServerEntry,
   assertSelectiveRendering,
@@ -118,6 +120,7 @@ beforeAll(async () => {
       ...NATIVE_COMPAT_FILES,
       ...NATIVE_COMPAT_COOKIE_HELPER_FILES,
       ...NATIVE_COMPAT_SERVER_HELPER_FILES,
+      ...NATIVE_COMPAT_SYNTAX_FILES,
       SDK_THIN_ENTRY_ROUTE,
       ...NATIVE_COMPAT_PUBLIC_FILES.map((file) => {
         const bytes = new TextEncoder().encode(file.content);
@@ -240,6 +243,9 @@ describe(
     });
     it("supports dynamic and splat routes with route and method middleware", async () => {
       await assertNativeRoutes(request);
+    });
+    it("supports optional locale params, route groups, search, lazy routes, notFound and CSS modules", async () => {
+      await assertNativeSyntax(request);
     });
     it("delivers the first server-function stream bytes before releasing the remainder", async () => {
       await assertByteStreaming(request);

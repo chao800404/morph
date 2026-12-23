@@ -437,12 +437,16 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
   {
     name: "i18n routing: the default locale, the preferred locale and a localized link",
     read: async (get) => {
-      const { body } = await answer(
+      const { status, body } = await answer(
         await get("/about", { headers: { "accept-language": "fr,en;q=0.5" } }),
       );
-      return { text: visible(body), link: /href="([^"]+)"/.exec(body)?.[1] };
+      return {
+        status,
+        text: visible(body),
+        link: /<a[^>]* href="([^"]+)"/.exec(body)?.[1],
+      };
     },
-    expected: { text: "ABOUT en fr fr", link: "/fr/about/" },
+    expected: { status: 200, text: "ABOUT en fr fr", link: "/fr/about/" },
   },
   {
     name: "i18n routing: a prefixed locale",
@@ -560,7 +564,7 @@ export const NATIVE_COMPAT_ASTRO_CASES: readonly NativeCompatAstroCase[] = [
       const all = [body, ...linked].join("\n");
       return {
         status,
-        moduleClass: /<div class="[^"]*box[^"]*"/.test(body),
+        moduleClass: /<div[^>]* class="[^"]*box[^"]*"/.test(body),
         global: all.includes("--compat-global"),
         card: all.includes("--compat-card"),
         vars: body.includes("--tone"),

@@ -10,6 +10,7 @@ import {
   NATIVE_COMPAT_ASTRO_CASES,
   NATIVE_COMPAT_ASTRO_FILES,
 } from "../compat/native-compat-astro-theme";
+import { previewContentAsCoreWrites } from "./theme-preview-content.test-support";
 import type { StorefrontThemeBuildDTO } from "../dto/storefront-theme-build.dto";
 import type { StorefrontThemeRevisionDTO } from "../dto/storefront-theme-file.dto";
 import { noisyPng } from "../theme-image.test-support";
@@ -778,6 +779,49 @@ const { title, area } = Astro.props;
         ).toContain("<h1>PROPS-CONCRETE</h1>");
       },
     );
+
+    it(
+      '9. output: "static" with one page and one endpoint rendered on demand: publishes as a Worker, the other pages as files',
+      BUILD,
+      async () => {
+        const input = astroInput(
+          "gap-r3-static-on-demand",
+          stripSsr(
+            astroThemeFiles({
+              config: staticConfig(),
+              pages: [],
+              plain: true,
+              extra: [
+                {
+                  path: "src/pages/about.astro",
+                  content: `<html><body><p>HYBRID-STATIC-PAGE</p></body></html>\n`,
+                },
+                {
+                  path: "src/pages/search.astro",
+                  content: `---\nexport const prerender = false;\n---\n<html><body><p>{Astro.url.search}</p></body></html>\n`,
+                },
+                {
+                  path: "src/pages/api/contact.ts",
+                  content: `export const prerender = false;\nexport const POST = () => new Response("sent");\n`,
+                },
+              ],
+            }),
+          ),
+          null,
+        );
+        const result = await runBuild(input);
+        const { planned } = await persistAndPlanWorker(input, result);
+        expect(planned.success, planned.success ? undefined : planned.message).toBe(true);
+        if (!planned.success) return;
+        const served = planned.plan.assets.map((asset) => asset.servedPath);
+        expect(served).toContain("/about/index.html");
+        expect(served).not.toContain("/search/index.html");
+        expect(planned.plan.mainModule).toBe("entry.mjs");
+        expect(artifactText(result, "runtime/client/about/index.html")).toContain(
+          "HYBRID-STATIC-PAGE",
+        );
+      },
+    );
   },
 );
 
@@ -1040,6 +1084,12 @@ describe.skipIf(!astroToolchainInstalled)(
           const headers = new Headers(forwarded.headers);
           for (const name of ["connection", "content-length"]) headers.delete(name);
           const hasBody = !["GET", "HEAD"].includes(forwarded.method);
+          // `worker.fetch` holds a body until it is complete.
+          if (forwarded.url.endsWith("/stream")) {
+            return fetch(new URL("/stream", await worker!.url), {
+              headers: { "accept-encoding": "identity" },
+            });
+          }
           return (await worker!.fetch(forwarded.url, {
             method: forwarded.method,
             headers,
@@ -1098,6 +1148,7 @@ describe.skipIf(!astroToolchainInstalled)(
         platformHostEnv: {},
         framework: "astro",
         astroThemes: true,
+        previewContent: previewContentAsCoreWrites() as never,
       });
       if (!started.ok) {
         throw new Error(
