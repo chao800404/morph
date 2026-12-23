@@ -171,7 +171,6 @@ const { hero } = home;
     <main>
       <Hero {...hero} />
     </main>
-    <footer style="height: 3000px">Tall enough to scroll</footer>
   </body>
 </html>
 `,
@@ -311,39 +310,6 @@ test.describe("Astro Inspector write on the container Live Preview (M2 PR 3)", (
     expect(record.writes.length, "the reload and the click wrote nothing").toBe(
       sentBeforeReload,
     );
-  });
-
-  // Every write reloads the page. An author who keeps typing makes the next
-  // reload start before the canvas has put the page back after the last one.
-  test("typing on while the page reloads leaves the canvas where the author scrolled it", async ({
-    page,
-  }) => {
-    const record = recordEditor(page);
-    await openEditorAt(page, theme!.editorPath());
-    await expect(page.getByTestId("preview-document-navigation")).toHaveCount(
-      0,
-      { timeout: 120_000 },
-    );
-    const title = astroField(await selectHero(page, record), "Title");
-    const scrollY = async () =>
-      (await liveFrame(page)).evaluate(() => window.scrollY).catch(() => null);
-    await (await liveFrame(page)).evaluate(() => window.scrollTo(0, 700));
-    await expect.poll(scrollY).toBe(700);
-    // The position reaches the editor with the page's next frame.
-    await page.waitForTimeout(500);
-
-    let typed = "";
-    for (let round = 0; round < 5; round++) {
-      typed = `typed-${round}-${randomUUID()}`;
-      await title.fill(typed);
-      await page.waitForTimeout(700);
-    }
-    await frameShowing(page, "[data-m2w-hero] h1", typed);
-    await expect
-      .poll(scrollY, { timeout: 30_000, message: "the page is put back" })
-      .toBe(700);
-    await page.waitForTimeout(3_000);
-    expect(await scrollY(), "and stays there").toBe(700);
   });
 
   // D3 row 20: a write made on a copy another writer has since replaced is

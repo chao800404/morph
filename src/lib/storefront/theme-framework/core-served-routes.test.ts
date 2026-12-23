@@ -41,9 +41,19 @@ describe("a Theme route at an address Core answers itself", () => {
       "src/pages/api/auth/[...all].ts",
       "src/pages/api/store/products/index.ts",
     ]);
-    expect(auth!.message).toContain("/api/auth itself");
+    expect(auth!.message).toContain("Morph answers /api/auth on");
     expect(auth!.message).toContain("better-auth");
-    expect(products!.message).toContain("/api/store/products itself");
+    expect(products!.message).toContain("Morph answers /api/store/products on");
     expect(products!.message).not.toContain("better-auth");
+  });
+
+  it("says it once for all the files at one address", () => {
+    const files = [
+      "src/pages/api/auth/[...all].ts",
+      "src/pages/api/auth/me.ts",
+    ];
+    const warnings = coreServedRouteWarnings(files);
+    expect(warnings).toHaveLength(1);
+    for (const file of files) expect(warnings[0]!.message).toContain(file);
   });
 });

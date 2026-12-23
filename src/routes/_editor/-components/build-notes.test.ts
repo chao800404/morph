@@ -16,6 +16,18 @@ describe("the notes of a successful build", () => {
     ).toEqual(["two"]);
   });
 
+  it("leaves the notes that ask nothing of the author to the build log", () => {
+    expect(
+      messages({
+        warnings: [
+          { code: "NATIVE_PACKAGE_MANAGER_CONFIG_IGNORED", message: ".npmrc" },
+          { code: "NATIVE_ENV_EXAMPLE_IGNORED", message: ".env.example" },
+          { code: "NATIVE_ROUTE_SERVED_BY_MORPH", message: "route" },
+        ],
+      }),
+    ).toEqual(["route"]);
+  });
+
   it("has nothing to say about a build without readable warnings", () => {
     for (const diagnostics of [
       null,

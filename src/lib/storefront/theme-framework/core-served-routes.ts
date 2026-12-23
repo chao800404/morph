@@ -54,26 +54,25 @@ function startSegments(path: string): string[] | null {
 export function coreServedRouteWarnings(
   paths: readonly string[],
 ): readonly NativeBuildWarning[] {
-  return paths.flatMap((path) => {
+  const byAddress = new Map<string, string[]>();
+  for (const path of paths) {
     const segments = astroSegments(path) ?? startSegments(path);
     const served =
       segments &&
       CORE_SERVED_PATHS.find((prefix) =>
         prefix.every((segment, index) => segments[index] === segment),
       );
-    if (!served) return [];
-    const url = `/${served.join("/")}`;
-    const auth = served[1] === "auth";
-    return [
-      {
-        code: "NATIVE_ROUTE_SERVED_BY_MORPH",
-        path,
-        message: `${path} never runs on the published site: Morph answers ${url} itself. Move it to another path.${
-          auth
-            ? ' A sign-in library also needs its own cookie prefix, because Morph removes cookies that start with "better-auth".'
-            : ""
-        }`,
-      },
-    ];
-  });
+    if (!served) continue;
+    const address = `/${served.join("/")}`;
+    byAddress.set(address, [...(byAddress.get(address) ?? []), path]);
+  }
+  return [...byAddress].map(([address, files]) => ({
+    code: "NATIVE_ROUTE_SERVED_BY_MORPH",
+    path: files[0]!,
+    message: `Morph answers ${address} on the published site, so your own code there never runs: ${files.join(", ")}. Move it to another path.${
+      address === "/api/auth"
+        ? ' A sign-in library also needs its own cookie prefix, because Morph removes cookies that start with "better-auth".'
+        : ""
+    }`,
+  }));
 }

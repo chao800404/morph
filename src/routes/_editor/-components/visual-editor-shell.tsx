@@ -1,5 +1,6 @@
 import { isThemePreviewRestartPath } from "@/lib/storefront/compiler/theme-start-toolchain";
 import { takeNewBuildNotes } from "./build-notes";
+import { loadOrExplain } from "./lazy-workspace";
 import { isBuildContentCurrentForPublish } from "./editor-publish-build-seal";
 import { previewRestartIntentDecision } from "@/lib/storefront/editor/preview-restart-intent";
 import { routeFileTargetingRefusal } from "@/lib/storefront/editor/route-file-targeting";
@@ -1209,11 +1210,11 @@ function contentTargetRoutePath(routePath: string): string {
 }
 
 const loadEditorCodeWorkspace = () =>
-  import("./editor-code-workspace").then((module) => ({
-    default: module.EditorCodeWorkspace,
-  }));
+  import("./editor-code-workspace").then(
+    (module) => module.EditorCodeWorkspace,
+  );
 
-const EditorCodeWorkspace = lazy(loadEditorCodeWorkspace);
+const EditorCodeWorkspace = lazy(() => loadOrExplain(loadEditorCodeWorkspace));
 
 function preloadEditorCodeWorkspace() {
   // The browser deduplicates this import with React.lazy. Starting it from

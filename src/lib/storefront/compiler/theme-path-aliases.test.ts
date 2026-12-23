@@ -156,6 +156,26 @@ describe("Theme path aliases", () => {
     );
   });
 
+  it.each(["base", "strict", "strictest", "strict.json"])(
+    "reads the paths of a config that extends Astro's own %s preset",
+    (preset) => {
+      const files = [
+        {
+          path: "tsconfig.json",
+          content: JSON.stringify({
+            extends: `astro/tsconfigs/${preset}`,
+            compilerOptions: { baseUrl: ".", paths: { "@/*": ["./src/*"] } },
+          }),
+        },
+        { path: "src/a.ts", content: "" },
+      ];
+      const config = readThemePathAliases(files);
+      expect(config.diagnostics).toEqual([]);
+      const byPath = new Map(files.map((file) => [file.path, file]));
+      expect(resolveThemePathAlias("@/a", byPath, config)).toBe("src/a.ts");
+    },
+  );
+
   it("rejects package, missing, and cyclic extends without reading outside the workspace", () => {
     const packageConfig = readThemePathAliases([
       {

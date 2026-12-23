@@ -4047,7 +4047,7 @@ const EditorCodeWorkspaceContent = forwardRef<
           ref={createInputRef}
           autoFocus
           value={visibleName}
-          placeholder="Filename.tsx"
+          placeholder={framework === "astro" ? "Filename.astro" : "Filename.tsx"}
           aria-label={
             parentPath ? `New file inside ${parentPath}` : "New file name"
           }

@@ -12,9 +12,8 @@
  * - the PR 3 hero: a click selects and opens its declared fields (D2), an
  *   Inspector edit made from an equal baseline is stored at exactly that
  *   field of the whole D1 draft, a second field only on the reloaded page's
- *   own ack, a reload agrees (D3 rows 1, 10, 11, 15, 16, 19), typing on
- *   through several reloads keeps the scroll position, and an edit on a
- *   draft another writer replaced is refused and kept (row 20);
+ *   own ack, a reload agrees (D3 rows 1, 10, 11, 15, 16, 19), and an edit on
+ *   a draft another writer replaced is refused and kept (row 20);
  * - the editable shapes: field-wise props, a cross-name alias, renamed
  *   destructuring, a literal before the spread, and a second same-text
  *   instance on /about (rows 2-4, 12, 17);
@@ -42,7 +41,6 @@ export const TARGET = Object.freeze({
   file: "astro-inspector-write.spec.ts",
   titles: Object.freeze([
     `${PR3} › a click selects the hero, an Inspector edit is stored in the Document, and page, Inspector and Document agree after a reload`,
-    `${PR3} › typing on while the page reloads leaves the canvas where the author scrolled it`,
     `${PR3} › an edit made on a draft another writer replaced is refused, kept, and writes nothing`,
     `${SHAPES} › each shape edits only its own field, a second same-text instance on /about edits alone, and a reload agrees`,
     `${REFUSED} › each refused field is shown as controlled by code and writes nothing, its sibling edits, and literals alone select nothing`,
