@@ -199,14 +199,14 @@ export type StoredArtifactRecord = Readonly<{
 export const STORED_ARTIFACT_LISTING_MAX_PAGES = 200;
 
 /**
- * The most known paths one run of a listing is read for. R2 answers a page
- * the slower the more objects with metadata it holds, and the runs are read
- * at the same time, so several short ones are over before one long one.
+ * The most known paths one run of a listing is read for. Under a page's 1000
+ * objects, so a run stays one request with a few objects beside the known
+ * ones (the manifest), and a listing costs about what it did read in order.
  */
-const STORED_ARTIFACT_LISTING_RUN = 400;
+const STORED_ARTIFACT_LISTING_RUN = 900;
 
-/** Objects a run may meet beside the ones it is read for (the manifest). */
-const STORED_ARTIFACT_LISTING_SLACK = 10;
+/** Objects a run may meet beside the ones it is read for: up to a page. */
+const STORED_ARTIFACT_LISTING_SLACK = 100;
 
 /** A place in the storage's order just before `path`. */
 function placeBefore(path: string): string {
