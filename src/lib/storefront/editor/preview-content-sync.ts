@@ -89,6 +89,12 @@ export type PreviewContentSync = Readonly<{
   requestSync(): void;
   /** An edit that held a refresh back has ended. */
   editEnded(): void;
+  /**
+   * Resolves once no sync is running or still to come, whatever it was
+   * answered, or after `maxWaitMs`. For a page about to read the preview's
+   * content that nothing refreshes afterwards.
+   */
+  settled(maxWaitMs: number): Promise<void>;
   /** Answers arriving after this change nothing. */
   dispose(): void;
 }>;
@@ -103,6 +109,12 @@ export function createPreviewContentSync(
   let confirmed = 0;
   /** The highest ticket the canvas was refreshed for. */
   let refreshed = 0;
+  const settledWaiters = new Set<() => void>();
+
+  const noteSettled = () => {
+    for (const resolve of settledWaiters) resolve();
+    settledWaiters.clear();
+  };
 
   const noteConfirmed = (ticket: number) => {
     if (ticket > confirmed) confirmed = ticket;
@@ -169,6 +181,7 @@ export function createPreviewContentSync(
       running = false;
     }
     refreshIfDue();
+    noteSettled();
   };
 
   return {
@@ -183,8 +196,21 @@ export function createPreviewContentSync(
     editEnded() {
       refreshIfDue();
     },
+    settled(maxWaitMs) {
+      if (disposed || !running) return Promise.resolve();
+      return new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          settledWaiters.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(done, maxWaitMs);
+        settledWaiters.add(done);
+      });
+    },
     dispose() {
       disposed = true;
+      noteSettled();
     },
   };
 }

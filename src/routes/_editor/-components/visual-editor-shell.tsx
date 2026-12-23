@@ -1545,6 +1545,8 @@ const previewDefaultHeights = {
 const INLINE_EDIT_FINISH_TIMEOUT_MS = 2_000;
 /** Settling time before re-measuring, so a burst of edits measures once. */
 const PREVIEW_REMEASURE_DELAY_MS = 500;
+/** How long an opened preview tab waits for saved content to reach it. */
+const PREVIEW_TAB_CONTENT_WAIT_MS = 10_000;
 /**
  * How often a watched preview is renewed at the sandbox.
  *
@@ -6881,17 +6883,26 @@ export function VisualEditorShell({
         );
         if (!tabBinderHash) return;
         const tabWindow = tab.window as Window;
-        void issueThemePreviewAccess({
-          data: {
-            storefrontId,
-            themeId,
-            flowId: tab.flow.flowId,
-            binderHash: tabBinderHash,
-            kind: "tab",
-          },
-        }).then(
+        // Nothing refreshes a tab after it loads, so what was just saved
+        // reaches the preview before the tab may read it.
+        const issueTabAccess = async () => {
+          await previewContentSyncRef.current?.settled(
+            PREVIEW_TAB_CONTENT_WAIT_MS,
+          );
+          if (previewAccessTabRef.current !== tab) return null;
+          return issueThemePreviewAccess({
+            data: {
+              storefrontId,
+              themeId,
+              flowId: tab.flow.flowId,
+              binderHash: tabBinderHash,
+              kind: "tab",
+            },
+          });
+        };
+        void issueTabAccess().then(
           (result) => {
-            if (previewAccessTabRef.current !== tab) return;
+            if (!result || previewAccessTabRef.current !== tab) return;
             tab.window = null;
             if (!result.success) {
               tabWindow.close();
