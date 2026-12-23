@@ -65,8 +65,9 @@ const INSTANCE = { vcpu: 2, memoryMib: 6144, diskMb: 12000 } as const;
 /**
  * For a start whose packages are in place already. Memory is billed as
  * provided, not as used, for as long as the container runs. Measured on an
- * Astro site (2026-12-23): 1.9 GiB at most while it was edited, and 3.5 GiB
- * where its packages were unpacked first.
+ * Astro site (2026-12-23): 1.9 GiB at most while it was edited. Packages
+ * changed while it runs are unpacked in it: a 1.5 GB set, beside 2 GiB in
+ * use, fits (Docker, limited to 4 GiB); all but 0.1 GiB of that is page cache.
  */
 const PACKAGES_IN_PLACE_INSTANCE = { ...INSTANCE, memoryMib: 4096 } as const;
 const WORKSPACE = "/workspace";
@@ -627,7 +628,7 @@ export class PreviewContainer extends DurableObject<PreviewContainerBindings> {
 
   /**
    * Restores the packages from their archive, every digest checked. No Theme
-   * file and no Theme code is ever in a snapshot job's container.
+   * code ever runs in a snapshot job's container.
    */
   private restorePackages(installKey: string, bucket: R2Bucket) {
     return installThemeDependencies(
