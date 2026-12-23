@@ -30,6 +30,7 @@ import {
   THEME_PREVIEW_SERVER_HMR_PATH,
   themePreviewServerSourcePlugin,
   themePreviewServerSourcePluginSource,
+  themePreviewContentWritePluginSource,
   themePreviewSsrRouteDeletePluginSource,
 } from "./theme-preview-dev-server";
 import { START_TOOLCHAIN } from "./sandbox-toolchain.test-support";
@@ -315,6 +316,114 @@ describe("the HTTP HMR relay's account of files no page uses", () => {
       );
     }
     expect(await unaffected()).toBe(2);
+  });
+});
+
+describe("draft content write HMR guard", () => {
+  type ModuleNode = {
+    id: string | null;
+    file: string;
+    importers: Set<ModuleNode>;
+    importedModules: Set<ModuleNode>;
+  };
+  const plugin = new Function(
+    `return ${themePreviewContentWritePluginSource("/preview/one/", [
+      ".morph-preview-content.json",
+      "src/morph/preview-content-snapshot.ts",
+    ])};`,
+  )() as {
+    perEnvironmentWatchChangeDuringDev: boolean;
+    watchChange: (
+      this: {
+        environment: {
+          name: string;
+          moduleGraph: {
+            getModulesByFile: (file: string) => Set<ModuleNode> | undefined;
+          };
+        };
+      },
+      id: string,
+    ) => void;
+  };
+  const DATA = "/preview/one/.morph-preview-content.json";
+  const node = (file: string, id: string | null = file): ModuleNode => ({
+    id,
+    file,
+    importers: new Set(),
+    importedModules: new Set(),
+  });
+  const imports = (importer: ModuleNode, imported: ModuleNode) => {
+    importer.importedModules.add(imported);
+    imported.importers.add(importer);
+  };
+  const write = (
+    file: string,
+    entries: Set<ModuleNode> | undefined,
+    environment = "ssr",
+    id = file,
+  ) =>
+    plugin.watchChange.call(
+      {
+        environment: {
+          name: environment,
+          moduleGraph: {
+            getModulesByFile: (asked) => (asked === file ? entries : undefined),
+          },
+        },
+      },
+      id,
+    );
+
+  it("asks Vite for the hook in the server environment too", () => {
+    expect(plugin.perEnvironmentWatchChangeDuringDev).toBe(true);
+  });
+
+  it("takes only the stylesheet's watch entry out of the server graph", () => {
+    const css = node("/preview/one/src/styles/global.css");
+    const worker = node("/preview/one/__morph_preview_worker.ts");
+    const data = node(DATA);
+    const watched = node(DATA, null);
+    imports(css, watched);
+    imports(worker, data);
+    const entries = new Set([data, watched]);
+
+    write(DATA, entries, "ssr", "\\preview\\one\\.morph-preview-content.json");
+
+    expect([...entries]).toEqual([data]);
+    expect(watched.importers.size).toBe(0);
+    expect(css.importedModules.size).toBe(0);
+    expect([...data.importers]).toEqual([worker]);
+  });
+
+  it("keeps a watch entry that something other than a stylesheet holds", () => {
+    const css = node("/preview/one/src/styles/global.css");
+    const loader = node("/preview/one/src/data.ts");
+    const watched = node(DATA, null);
+    imports(css, watched);
+    imports(loader, watched);
+    const entries = new Set([watched]);
+
+    write(DATA, entries);
+
+    expect([...entries]).toEqual([watched]);
+    expect([...watched.importers]).toEqual([loader]);
+  });
+
+  it("leaves the browser's graph and every other file to Vite", () => {
+    for (const [file, environment] of [
+      [DATA, "client"],
+      ["/preview/one/src/routes/index.tsx", "ssr"],
+      ["/preview/two/.morph-preview-content.json", "ssr"],
+    ] as const) {
+      const css = node("/preview/one/src/styles/global.css");
+      const watched = node(file, null);
+      imports(css, watched);
+      const entries = new Set([watched]);
+      write(file, entries, environment);
+      expect([...entries]).toEqual([watched]);
+      expect([...watched.importers]).toEqual([css]);
+    }
+    expect(() => write(DATA, undefined)).not.toThrow();
   });
 });
 

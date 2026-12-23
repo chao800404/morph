@@ -7,8 +7,27 @@ function off(node?: Node) {
   return !node || (node.type === "BooleanLiteral" && !node.value);
 }
 
-/** Only a literal, adapter-backed configuration can opt in to assets-only
- * collection. Other builds still have to prove a complete Worker artifact. */
+/** Astro's own reading of the export (core/routing/prerender.js). */
+const ON_DEMAND = /^\s*export\s+const\s+prerender\s*=\s*false;?/m;
+
+/**
+ * Whether a file of `src/pages` asks to be rendered on demand. With one, a
+ * project with an adapter builds a Worker under `output: "static"` too.
+ */
+const rendersOnDemand = ({
+  path,
+  content,
+}: {
+  path: string;
+  content: string;
+}) =>
+  path.startsWith("src/pages/") &&
+  !path.split("/").some((segment) => segment.startsWith("_")) &&
+  ON_DEMAND.test(content);
+
+/** Only a literal, adapter-backed configuration whose every page is
+ * prerendered can opt in to assets-only collection. Other builds still have
+ * to prove a complete Worker artifact. */
 export function staticAstroConfig(
   files: readonly { path: string; content: string }[],
 ): boolean {
@@ -20,6 +39,7 @@ export function staticAstroConfig(
     !/^astro\.config\.(?:m?[jt]s)$/.test(configs[0]!.path)
   )
     return false;
+  if (files.some(rendersOnDemand)) return false;
   try {
     const { body } = parse(configs[0]!.content, {
       sourceType: "module",
